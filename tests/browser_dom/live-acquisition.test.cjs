@@ -311,7 +311,7 @@ test('a secret the collector already redacted is counted once, a missed one stil
   const inPage = JSON.parse(collected).stats.redactions;
   assert.ok(!JSON.stringify(result).includes('hunter2'));
   assert.equal(inPage.url_secret, 1);
-  assert.ok(inPage.assignment >= 1);
+  assert.equal(inPage.assignment, 1);
   // The trusted re-filter adds nothing for text the collector already redacted.
   assert.deepEqual(result.coverage.redaction_kinds, inPage);
   assert.equal(result.coverage.redactions, Object.values(inPage).reduce((a, b) => a + b, 0));

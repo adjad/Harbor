@@ -237,8 +237,12 @@
     const bump = kind => { if (counts) counts[kind] = (counts[kind] || 0) + 1; };
     for (const [kind, pattern, replace] of RULES) {
       text = text.replace(pattern, (...args) => {
-        bump(kind);
-        return replace ? replace(...args) : MARK;
+        const out = replace ? replace(...args) : MARK;
+        // A rule that rewrites its match to itself (a MARK already placed by an
+        // earlier rule, or a label with no secret value) found no new secret.
+        // Link checks pass anyMatch: a label with no value still withholds.
+        if (out !== args[0] || (options && options.anyMatch === true)) bump(kind);
+        return out;
       });
     }
     text = redactCards(text, bump);
@@ -256,9 +260,11 @@
     });
     return text;
   }
-  function looksSecret(value) {
+  // anyMatch: link checks withhold on any rule match, including a label whose
+  // value a catalogue exemption left readable in prose.
+  function looksSecret(value, options) {
     const counts = {};
-    redact(value, counts);
+    redact(value, counts, options && options.anyMatch === true ? {anyMatch: true} : undefined);
     return Object.keys(counts).length > 0;
   }
 
@@ -288,7 +294,7 @@
     let secret = false;
     try {
       for (const [name, value] of url.searchParams) {
-        if (sensitiveParam(name) || looksSecret(value)) { secret = true; break; }
+        if (sensitiveParam(name) || looksSecret(value, {anyMatch: true})) { secret = true; break; }
       }
     } catch (_) { secret = true; }
     if (secret || pathLooksSecret(url.pathname)) return {url: null, withheld: true};
@@ -335,7 +341,7 @@
   function pathLooksSecret(pathname) {
     const decoded = decodeSafe(pathname);
     const counts = {};
-    redact(decoded, counts, {skipEntropy: true});
+    redact(decoded, counts, {skipEntropy: true, anyMatch: true});
     if (Object.keys(counts).length > 0) return true;
     const runs = normalize(decoded).match(RUN) || [];
     return runs.some(run => (!isSlug(run) && highEntropyRun(run)) || vowelless(run));

@@ -37,6 +37,26 @@ test('secret-like substrings are redacted and counted by kind', () => {
   }
 });
 
+test('one secret is counted once, not again by a later rule that re-matches the mark', () => {
+  const cases = [
+    ['x?token=abc123def', {url_secret: 1}],
+    ['Open https://x.invalid/cb?token=abc123def now', {url_secret: 1}],
+    ['password: hunter22', {assignment: 1}],
+    ['Your verification code is 123-456', {one_time_code: 1}],
+    ['password: hunter22 and https://x.invalid/cb?token=abc123def', {assignment: 1, url_secret: 1}],
+  ];
+  for (const [input, expected] of cases) {
+    const counts = {};
+    F.redact(input, counts);
+    assert.deepEqual(counts, expected, input);
+  }
+  // Text that already carries the mark holds no new secret.
+  const again = {};
+  F.redact('x?token=[redacted] password: [redacted]', again);
+  assert.deepEqual(again, {});
+  assert.equal(F.looksSecret('x?token=[redacted]'), false);
+});
+
 test('ordinary course text is preserved', () => {
   const benign = [
     'Assignment 4 is due Oct 2 by 5pm.',
@@ -105,7 +125,8 @@ test('safeURL keeps ordinary HTTP(S) links and withholds secret- or fragment-bea
   assert.deepEqual(F.safeURL('../pages/intro?module_item_id=5', base),
     {url: 'https://course.invalid/courses/1/pages/intro?module_item_id=5', withheld: false});
   for (const href of ['/x?token=abc', '/x?nonce=1', '/x?authenticity_token=a', '/x?X-Amz-Signature=a',
-    '/x?q=Bearer%20abcdefghijkl', 'https://u:p@course.invalid/', '/reset/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlMQ']) {
+    '/x?q=Bearer%20abcdefghijkl', '/join/code/X7K2M9PQ', '/redeem/code/AB12CD34',
+    '/code/A1B2C3D4E5', '/x?v=Reset%20code%20ab12cd34ef', 'https://u:p@course.invalid/', '/reset/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlMQ']) {
     assert.deepEqual(F.safeURL(href, base), {url: null, withheld: true}, href);
   }
   for (const href of ['javascript:alert(1)', 'mailto:a@b.invalid', 'data:text/html,x', 'ftp://x.invalid/',
