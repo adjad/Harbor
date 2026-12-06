@@ -166,3 +166,68 @@ def test_literal_email_address_is_bound_without_contact_lookup():
     assert frozenset({"send_email"}) in decision.required_tool_groups
     assert decision.tool_argument_bindings["send_email"]["to"] == "sam.rivera@example.com"
     assert "lookup_contact" not in (decision.tool_subset or [])
+
+
+# A declined or uncertain text after a reminder was set this turn: the reply
+# still says the reminder was set, so nobody asks for it again.
+from tests.test_model_led_integration import call as _call, run as _run_led  # noqa: E402
+from tests.test_model_led_integration import synthetic  # noqa: E402,F401  (fixture)
+
+_REMINDER = "Reminder set: “Call the bank” at 5:00 PM."
+
+
+class _ApproveAllBut:
+    def __init__(self, denied):
+        self.denied, self.seen = denied, []
+
+    async def confirm(self, action):
+        self.seen.append(action["tool"])
+        return action["tool"] != self.denied
+
+
+def _reminder_then_text(synthetic, send_result, approval, **ledger):
+    from service.tools import registry
+    effects, register = synthetic
+
+    async def add(**args):
+        effects.append(("add_reminder", args))
+        return _REMINDER
+
+    async def send(**args):
+        effects.append(("send_message", args))
+        return send_result()
+
+    for name, module, category, func in (("add_reminder", "assistant_tools", "assistant_write", add),
+                                         ("send_message", "imessage_tools", "messages_send", send)):
+        func.__module__ = "service.tools." + module
+        register(name, module, category, parameters={"type": "object", "properties": {
+            "title": {"type": "string"}, "when": {"type": "string"}, "to": {"type": "string"},
+            "text": {"type": "string"}}, "additionalProperties": False}).func = func
+    _, events, answer = _run_led(
+        [[_call("add_reminder", title="Call the bank", when="5pm")],
+         [_call("send_message", to="Sam Fixture", text="Running late")], "Done."],
+        prompt="Remind me at 5 to call the bank and text Sam I'm running late.",
+        ask_quality=True, approval=approval, model_led_preload=["add_reminder", "send_message"], **ledger)
+    assert registry.classify_tool_outcome("add_reminder", _REMINDER).status == "succeeded"
+    return [name for name, _ in effects], events, answer
+
+
+def test_a_declined_text_keeps_the_reminder_set_before_it(synthetic):
+    approval = _ApproveAllBut("send_message")
+    ran, events, answer = _reminder_then_text(synthetic, lambda: "Message sent to Sam Fixture.", approval,
+                                              claim_effect=lambda tool, args: {"admitted": True},
+                                              finish_effect=lambda claim, ok: True)
+    assert ran == ["add_reminder"] and "send_message" in approval.seen
+    assert answer == _REMINDER + "\nOkay — I didn’t send it: you declined the approval."
+    assert [e["text"] for e in events if e["type"] == "text"] == [answer]
+
+
+def test_an_uncertain_text_keeps_the_reminder_set_before_it(synthetic):
+    from service.tools.registry import _OutboundUnknownResult
+    unknown = "I couldn't confirm the text to Sam Fixture went out. Check Messages before sending again."
+    ran, events, answer = _reminder_then_text(
+        synthetic, lambda: _OutboundUnknownResult(unknown, operation="send_message", action_id="synthetic"),
+        _ApproveAllBut(""), model_led_discovery=False, tools=["add_reminder", "send_message"])
+    assert ran == ["add_reminder", "send_message"]
+    assert answer == _REMINDER + "\n" + unknown
+    assert [e["text"] for e in events if e["type"] == "text"] == [answer]

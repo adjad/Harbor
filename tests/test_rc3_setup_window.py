@@ -270,3 +270,39 @@ def test_calendar_set_to_add_events_only_is_not_called_denied():
     assert "default: return .openSettings" in click
     assert "case .notAllowed: return .openSettings" in _body(
         page, "static func action(_ item: Item, _ state: State, waiting: Bool = false, contactsWait: Bool = false) -> Action?")
+
+
+def test_the_ask_shortcut_is_read_again_after_a_reset_clears_the_defaults():
+    """AppDelegate() reads the saved shortcut when it is built, before launch() clears every
+    harbor.* default (FreshStart, a committed Reset). The key registered and shown must be
+    read after those clears, or the first run holds the old custom key and says another."""
+    launch = _body(_read("AppDelegate.swift"), "private func launch() {")
+    clear = launch.index("HarborResetLaunch.run(")
+    again = launch.index("askShortcut = AskShortcut.stored()")
+    register = launch.index("registerAskKeys(askShortcut)")
+    assert clear < again < register
+    assert launch.index("FreshStart.run()") < again
+
+
+def test_permissions_opened_after_setup_never_promises_harbor_is_ready():
+    """Permissions… and Change Setup… open the setup window for someone set up long ago,
+    before anything has polled setup's status, so `status` is nil. Promising "Harbor is
+    ready" then, or when that window closes or its Done is pressed, sent the onboarding
+    notice (teaching the Ask key) a couple of seconds later. Only unfinished setup promises it."""
+    app = _read("AppDelegate.swift")
+    unfinished = "FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) })"
+    opened = _body(app, "private func openFirstRunSetup(at step: OnboardingStep? = nil)")
+    assert ("if FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }), setupModel.status?.canAnswer != true "
+            "{ notifyWhenReady() }") in opened
+    closed = _body(app, "private func firstRunClosed()")
+    early = closed[closed.index("guard ending == .closedEarly else { return }"):]
+    assert "if !canAnswer, FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }) {" in early
+    finish = _body(app, "private func finishFirstRun(asking prompt: String? = nil)")
+    # Read before the window closes: its close is what marks setup done.
+    assert f"let setupUnfinished = {unfinished}" in finish
+    assert finish.index("let setupUnfinished =") < finish.index("firstRunWindow?.close()")
+    assert "if setupUnfinished { oweFirstBrief() }" in finish
+    assert "if !ready, setupUnfinished {" in finish
+    # Each of the three makes its one promise under that guard.
+    for body in (opened, closed, finish):
+        assert body.count("notifyWhenReady()") == 1

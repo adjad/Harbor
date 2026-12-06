@@ -399,6 +399,38 @@ def test_attach_adds_overviews_only_for_readable_sources(isolated):
     assert "mail_overview" not in blocked and "texts_overview" not in blocked
 
 
+def _rows_shown(at):
+    workspace = {"source_coverage": [{"source": "email", "ready": True}, {"source": "messages", "ready": True}]}
+    G.attach(workspace, at)
+    return workspace["mail_overview"], workspace["texts_overview"]
+
+
+def test_a_gist_of_other_mail_or_texts_gives_way_once_its_rewrite_is_overdue(isolated, monkeypatch):
+    async def synth(system, material):
+        return "Mostly event updates" if "Tech Week" in material else "Mostly family check-ins"
+
+    assert asyncio.run(G.refresh(NOW, synth=synth, abort=lambda: False)) is True
+    assert asyncio.run(G.refresh(NOW + 1, synth=synth, abort=lambda: False)) is True
+    overdue = NOW + 2 * G._REWRITE_S + 60
+    # Nothing changed: the gists stand for as long as they are fresh.
+    assert [o["text"] for o in _rows_shown(overdue)] == ["Mostly event updates", "Mostly family check-ins"]
+    monkeypatch.setattr(G, "recent_mail", lambda now: [row(5, "Office hours moved")])
+    monkeypatch.setattr(G, "recent_texts", lambda now, counted=None: [convo("Sam", "are we still on for lunch")])
+    # New mail and texts: the gists stand until a rewrite is overdue, then the sentences
+    # about what is there now take over (a rewrite can fail or wait on the model).
+    assert [o["source"] for o in _rows_shown(NOW + 60)] == ["model", "model"]
+    mail, texts = _rows_shown(overdue)
+    assert mail == {"text": G.mail_fallback([row(5, "Office hours moved")]), "source": "summary"}
+    assert texts == {"text": "Texts with Sam", "source": "summary"}
+
+
+def test_the_texts_row_never_reads_whole_threads_on_the_today_request(isolated, monkeypatch):
+    G._load()["texts"] = {"gist": "Mostly family check-ins", "at": NOW - 60, "key": "k"}
+    monkeypatch.setattr(G, "_cloud", lambda: True)
+    monkeypatch.setattr(G, "attach_threads", lambda *a, **k: pytest.fail("whole threads read"))
+    assert _rows_shown(NOW)[1] == {"text": "Mostly family check-ins", "source": "model"}
+
+
 def test_day_planning_never_imports_the_gist_writer():
     """daily_workspace runs inside the sandboxed planning proof, which allows only
     its approved imports (tests/test_behavior_availability.py)."""

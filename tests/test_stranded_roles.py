@@ -144,6 +144,30 @@ def test_nothing_on_disk_keeps_base(engine):
     assert _resolved()["fast"] == BASE
 
 
+def test_an_8gb_mac_with_base_and_e2b_moves_to_e2b_which_fits(engine, monkeypatch):
+    # Base Gemma E4B is on disk but this Mac's memory can't hold it; setup's own pick is E2B.
+    engine(BASE, owner="Jundot")
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", 8))
+    assert _resolved()["agent"] == catalog.GEMMA_E2B_MTP.id
+    assert catalog.recommend(8, [BASE, catalog.GEMMA_E2B_MTP.id])["use"] == catalog.GEMMA_E2B_MTP.id
+
+
+@pytest.mark.parametrize("ram, others", [
+    (8, ()),                                  # only base: nothing else to run
+    (8, (TUNED,)),                            # the tuned Gemma doesn't fit either
+    (16, (catalog.GEMMA_E2B_MTP.id,)),        # base fits this Mac
+    (16, (TUNED, catalog.GEMMA_E2B_MTP.id)),
+    (0, (catalog.GEMMA_E2B_MTP.id,)),         # unreadable memory claims nothing
+])
+def test_base_on_disk_stays_unless_it_cannot_fit_and_another_can(engine, monkeypatch, ram, others):
+    engine(BASE, owner="Jundot")
+    for model_id in others:
+        engine(model_id)
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", ram))
+    assert _resolved()["fast"] == BASE
+
+
 def test_a_vault_in_the_home_is_never_looked_in(tmp_path, monkeypatch, request):
     """Run without the suite's HARBOR_HOME on a Mac with the encrypted vault on, the home's
     vault record names a models folder outside the vault. A test sees only its own folder."""
@@ -167,6 +191,42 @@ def test_a_vault_in_the_home_is_never_looked_in(tmp_path, monkeypatch, request):
 def test_the_persons_own_roles_are_never_changed(engine):
     engine(TUNED)
     assert _resolved({"roles": {"fast": BASE}})["fast"] == BASE
+
+
+def test_a_role_of_the_persons_own_leaves_the_other_stranded_roles_moving(engine):
+    # Picking only a Coding model in Settings writes just that role; the roles it did not
+    # name still come from the code defaults and must not fall back to a missing base.
+    engine(TUNED)
+    roles = _resolved({"roles": {"coder": "Some-Coder", "fast": BASE}})
+    assert {r: roles[r] for r in ("agent", "general", "vision")} == dict.fromkeys(
+        ("agent", "general", "vision"), TUNED)
+    assert roles["coder"] == "Some-Coder" and roles["fast"] == BASE     # their own, untouched
+
+
+def test_a_role_of_the_persons_own_on_an_8gb_mac_with_only_e2b(engine, monkeypatch):
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", 8))
+    roles = _resolved({"roles": {"coder": "Some-Coder"}})
+    assert roles["agent"] == roles["fast"] == catalog.GEMMA_E2B_MTP.id
+    assert roles["coder"] == "Some-Coder"
+
+
+def test_picking_only_a_coding_model_keeps_every_other_role_on_the_installed_gemma(engine, tmp_path,
+                                                                                    monkeypatch):
+    monkeypatch.setattr(config, "USER_CONFIG", tmp_path / "cfg" / "config.yaml")
+    engine(TUNED)
+    config.models_config.cache_clear()
+    try:
+        assert config.models_config()["roles"]["agent"] == TUNED
+        config.set_roles({"coding": "Some-Coder-Model"})
+        roles = config.models_config()["roles"]
+        assert roles["coding"] == "Some-Coder-Model"
+        assert {r: roles[r] for r in ("fast", "router", "general", "agent", "reasoning")} == dict.fromkeys(
+            ("fast", "router", "general", "agent", "reasoning"), TUNED)
+        assert config.role_to_model("agent") == TUNED
+        assert config.role_to_model("coding") == "Some-Coder-Model"
+    finally:
+        config.models_config.cache_clear()
 
 
 def test_external_mode_never_looks(engine, monkeypatch):

@@ -96,8 +96,9 @@ async def sync_messages(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 
 def _ingest(source: str, parse, text: str, body: dict[str, Any]) -> dict[str, Any]:
-    if isinstance(body.get("diagnostics"), dict):
-        store.set_diagnostic(source, body["diagnostics"])
+    diag = body.get("diagnostics")
+    if isinstance(diag, dict):
+        store.set_diagnostic(source, diag)
 
     items = parse(text or "")
     added = store.add_items(source, items)
@@ -105,13 +106,47 @@ def _ingest(source: str, parse, text: str, body: dict[str, Any]) -> dict[str, An
     # The cursor may advance as soon as items are on disk — see store.py's
     # module docstring for why that's safe here and why it is NOT the same as
     # advancing before the summary exists.
+    before = store.get_cursor(source)
     newest = readers.newest_ts(items)
     if newest:
         store.set_cursor(source, newest)
+    if isinstance(diag, dict):
+        _track_backfill(source, diag, before)
 
     log.info("ingest %s: %d parsed, %d new", source, len(items), added)
     return {"ok": True, "parsed": len(items), "new": added,
             "cursor": store.get_cursor(source)}
+
+
+def _number(value: Any) -> float | None:
+    """A time a reader reported, or None. The same 2001-2100 window as
+    readers._epoch: the cut comes back to the reader as `scan_to`, so a wild
+    number (a mail subject can forge the script's cut line) must not."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if 978307200 <= n <= 4102444800 else None
+
+
+def _track_backfill(source: str, diag: dict[str, Any], before: float) -> None:
+    """Keep a capped read from hiding the rows it cut off.
+
+    The readers read newest first and stop at a row cap, so after a long
+    outage (or on the first run) one push can hold only the newest rows while
+    the cursor moves past all of them. A push that says where the cap cut it
+    short (`cut_at`) leaves the span below the cut owed, and /cursors sends the
+    reader back into it (`scan_to`) until a pass reads it to the bottom. A cut
+    at or below the old cursor only dropped overlap an earlier pass had read.
+    """
+    if not diag.get("available"):
+        return
+    page = _number(diag.get("scanned_to")) is not None
+    cut = _number(diag.get("cut_at")) if diag.get("truncated") else None
+    if cut is not None and (page or cut > before):
+        store.set_backfill(source, _number(diag.get("scanned_from")) or 0.0, cut)
+    elif page:
+        store.clear_backfill(source)
 
 
 @app.get("/cursors", dependencies=[Depends(require_key)])
@@ -122,6 +157,10 @@ async def get_cursors() -> dict[str, Any]:
     to know the rule — it just scans from the number it's given. The overlap
     exists because some IMAP servers deliver mail with a backdated
     `date received`, which pure early-termination would skip forever.
+
+    While a capped read has left rows unread (_track_backfill), the reader is
+    sent into that span instead: `scan_to` is its top, and it reads nothing
+    newer until the span is done.
     """
     cfg = config.load()
     overlap = cfg["reader_overlap_hours"] * 3600
@@ -132,6 +171,9 @@ async def get_cursors() -> dict[str, Any]:
             "cursor": cur,
             "scan_from": max(0.0, cur - overlap) if cur else 0.0,
         }
+        owed = store.get_backfill(source)
+        if owed:
+            out[source]["scan_from"], out[source]["scan_to"] = owed
     return out
 
 

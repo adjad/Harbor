@@ -198,6 +198,62 @@ struct MarkdownChecks {
         same("Pay $100 for the US$", "prose between dollars")
         same("Use $HOME/$PATH and echo $a$b", "shell variables")
         same("That costs $$ and $$ more", "dollar slang")
+        // A price level ($$, $$$) is never a delimiter: both of its dollars stay as written,
+        // in lists, table cells and sentences, finished or still streaming.
+        let priced = ["- **Bella Napoli** ($$) - Italian, great for groups\n- **Sushi Zen** ($$$) - omakase",
+                      "Try **Luigi's** ($$) - a family-run trattoria.",
+                      "Luigi's ($$, family-run) or Sushi Zen ($$$, omakase)",
+                      "- Bella — $$ — Italian, family-run\n- Sushi — $$$ — Japanese",
+                      "Price range: $$-$$$ - book ahead", "$$/$$$ - mid-range",
+                      "- A: $$ - Italian\n- B: $$ - pizza",
+                      "- Bella · $$ · Italian, family-run\n- Sushi · $$ · Japanese",
+                      "Bella · $$ · family-run · Sushi · $$ · Japanese",
+                      "| Bella | $$ | Italian, family-run |\n| Sushi | $$ | Japanese |",
+                      "Bella is $$ and family-run; Sushi is $$ too.",
+                      "Bella is $$. Sushi-Zen is $$ too.",
+                      "Try Luigi's — $$ - a family-run trattoria.",
+                      "Key: $$ = mid-range, $$$ = pricey", "Price: $$ to $$$",
+                      "- **Bella** – Italian – $$\n- **Sushi** – Japanese – $$$",
+                      "Sushi ($$$) - omakase\n- Bella ($$) - Italian",
+                      "1. Bella — $$ (Italian, family-run)\n2. Sushi — $$ (Japanese)"]
+        for text in priced {
+            check(prettifyMath(text) == text && prettifyMath(text, forSpeech: true) == text,
+                  "a price level stays as written: \(prettifyMath(text))")
+        }
+        // (An equals sign before a "$$$" whose third dollar has not arrived reads as a formula.)
+        for text in priced where !text.hasPrefix("Key:") {
+            for count in 0...text.count {
+                let partial = String(text.prefix(count))
+                check(prettifyMath(partial) == partial, "a price level while streaming: \(prettifyMath(partial))")
+            }
+        }
+        let restaurants = parse("- **Bella Napoli** ($$) - Italian, great for groups\n- **Sushi Zen** ($$$) - omakase")
+        check(kindNames(restaurants) == ["list"] && restaurants[0].listItems.map(\.text)
+              == ["**Bella Napoli** ($$) - Italian, great for groups", "**Sushi Zen** ($$$) - omakase"],
+              "a priced restaurant list keeps both items: \(visibleText(restaurants))")
+        let pricedTable = parse("| Place | Price |\n|---|---|\n| Bella | $$ |\n| Sushi-Zen | $$ |")
+        check(kindNames(pricedTable) == ["table"]
+              && pricedTable[0].tableRows == [["Place", "Price"], ["Bella", "$$"], ["Sushi-Zen", "$$"]],
+              "priced table cells: \(visibleText(pricedTable))")
+        // Display math beside a price, back to back, in plain words, or with its dollars
+        // on lines of their own still converts, and as one formula, not "$" + inline math + "$".
+        check(body("Cheap ($$) or see $$a = b$$") == "Cheap ($$) or see\na = b", "a price level before display math")
+        check(body("$$x^2$$$$y^2$$") == "x²\ny²", "two display formulas back to back: \(body("$$x^2$$$$y^2$$"))")
+        check(body("$$a+b$$$5") == "a+b\n$5", "display math before a price: \(body("$$a+b$$$5"))")
+        check(body("$$revenue - cost$$") == "revenue - cost", "display math in words: \(body("$$revenue - cost$$"))")
+        check(body("$$x + abc$$") == "x + abc", "a three-letter name in display math: \(body("$$x + abc$$"))")
+        check(body("$$ revenue - cost $$") == "revenue - cost", "spaced display math on its own line")
+        // A spaced formula in words mid-line, with no prose punctuation between its dollars.
+        check(body("Total $$ price + tax $$.") == "Total\nprice + tax.",
+              "spaced display math in words mid-line: \(body("Total $$ price + tax $$."))")
+        check(body("Formula: $$ rate - fee $$") == "Formula:\nrate - fee",
+              "spaced display math after a colon: \(body("Formula: $$ rate - fee $$"))")
+        check(body("The profit is $$ revenue - cost $$") == "The profit is\nrevenue - cost",
+              "spaced display math ending the line: \(body("The profit is $$ revenue - cost $$"))")
+        check(body("The formula is $$\nE = mc^2\n$$") == "The formula is\nE = mc²",
+              "display dollars on lines of their own after prose: \(body("The formula is $$\nE = mc^2\n$$"))")
+        check(body("$$\na^2 + b^2 = c^2\n$$ where c is the long side") == "a² + b² = c²\nwhere c is the long side",
+              "display dollars on their own lines, prose after the closer")
         check(body("Paid \\$5 for $x$") == "Paid \\$5 for x", "an escaped dollar is not a delimiter")
         check(body("It is $5 and $x^2$ later") == "It is $5 and x² later", "a price before real math")
         check(body("See \\[1\\] and \\[link\\](u)") == "See \\[1\\] and \\[link\\](u)", "escaped brackets stay prose")
@@ -216,6 +272,19 @@ struct MarkdownChecks {
                          ("2^3^2", "2³²"), ("x^2...", "x²..."), ("lodash ^4.17.21 and x^2", "lodash ^4.17.21 and x²")]
         for (text, shown) in exponents {
             check(body(text) == shown, "\(text) still reads \(shown): \(body(text))")
+        }
+        // A caret after "@" or "~" is a range, and so is one with nothing to raise before ".x";
+        // an exponent before ".x" or closing emphasis still converts.
+        for version in ["npm install react@^18", "update to ^1.x of the plugin", "^0.x", "~^1", "^1.X",
+                        "pin lodash@^4 and react@^18", "^2.x.x", "react@^18, react-dom@^18.", "\"react\": \"^1.x\"",
+                        "@types/node@^20", "version=^1.x", "(^1.x)", "range: ^1.x", "^1.x-beta"] {
+            check(prettifyMath(version) == version, "a version range stays as written: \(prettifyMath(version))")
+        }
+        let raised = [("x^2.x", "x².x"), ("(a+b)^2.x", "(a+b)².x"), ("x^{2}.x", "x².x"), ("*so it is x^2.*", "*so it is x².*"),
+                      ("**x^2.**", "**x².**"), ("a@b^2", "a@b²"), ("x ~ y^2", "x ~ y²"), ("x^2.xyz", "x².xyz"),
+                      ("e^2.Xavier", "e².Xavier"), ("2^10 bytes", "2¹⁰ bytes"), ("x^n.", "xⁿ."), ("x^{2}.", "x².")]
+        for (text, shown) in raised {
+            check(prettifyMath(text) == shown, "\(text) still reads \(shown): \(prettifyMath(text))")
         }
 
         // Code is never touched, in either form.

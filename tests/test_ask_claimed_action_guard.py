@@ -382,13 +382,83 @@ def test_yes_with_no_offer_still_forbids_every_write(endpoint):
     assert {"add_reminder", "update_reminder"} <= set(endpoint.agent_calls[0]["forbidden_tools"])
 
 
-def test_an_earlier_write_in_the_chat_reaches_the_loop(endpoint):
+def _settle(endpoint, sid, tool, **outcome):
+    """Claim and settle one model-led effect the way the loop does."""
+    claim = endpoint.store.claim_model_effect(sid, "req-" + tool + str(sorted(outcome)),
+                                              tool, {"title": "x"})
+    assert claim["admitted"]
+    assert endpoint.store.finish_model_effect(sid, claim, **outcome)
+
+
+def _earlier_effects_after(endpoint, tool, **outcome):
     _entry_tools(endpoint)
     sid = endpoint.store.create_session()
     endpoint.store.add_turn(sid, "user", "remind me at 9")
-    endpoint.store.add_turn(sid, "assistant", "Reminder added.", tool_digest="add_reminder")
+    endpoint.store.add_turn(sid, "assistant", "Reminder added.", tool_digest=tool)
+    if outcome:
+        _settle(endpoint, sid, tool, **outcome)
     endpoint.request("did you set it?", sid)
-    assert endpoint.agent_calls[0]["earlier_effects"] is True
+    return endpoint.agent_calls[0]["earlier_effects"]
+
+
+def test_an_earlier_write_in_the_chat_reaches_the_loop(endpoint):
+    assert _earlier_effects_after(endpoint, "add_reminder", verified=True) is True
+
+
+@pytest.mark.parametrize("outcome", [
+    {},                                  # named in the digest, never claimed (denied at the card)
+    {"verified": False},                 # ran with no verified receipt: uncertain
+    {"verified": False, "not_sent": True},
+    {"verified": False, "not_done": True},
+    {"verified": False, "not_delivered": True},
+])
+def test_an_attempt_that_was_denied_or_failed_is_not_an_earlier_write(endpoint, outcome):
+    assert _earlier_effects_after(endpoint, "add_reminder", **outcome) is False
+
+
+def test_a_prepared_draft_is_not_an_earlier_send(endpoint):
+    _entry_tools(endpoint)
+    async def fake(**args):
+        return "Synthetic draft."
+    fake.__module__ = "service.tools.assistant_tools"
+    registry.REGISTRY["draft_message"] = registry.Tool(
+        "draft_message", "Synthetic draft", {"type": "object", "properties": {}},
+        "messages_draft", fake)
+    assert _earlier_effects_after(endpoint, "draft_message", verified=True) is False
+
+
+def test_a_mail_draft_is_not_an_earlier_send(endpoint):
+    _entry_tools(endpoint)
+    async def fake(**args):
+        return "Synthetic mail draft."
+    fake.__module__ = "service.tools.action_tools"
+    registry.REGISTRY["draft_email"] = registry.Tool(
+        "draft_email", "Synthetic mail draft", {"type": "object", "properties": {}},
+        "email_draft", fake)
+    assert _earlier_effects_after(endpoint, "draft_email", verified=True) is False
+
+
+def test_a_legacy_task_marked_completed_without_proof_is_not_an_earlier_write(endpoint):
+    import json
+    import time
+    sid = endpoint.store.create_session()
+    now = time.time()
+    # A legacy typed task whose row the user's attestation set to completed
+    # while its own state never got past running.
+    endpoint.store._db.execute(
+        "INSERT INTO workflows (id,session_id,kind,status,state_json,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        ("legacy-1", sid, "task.reminder", "completed",
+         json.dumps({"id": "legacy-1", "status": "running"}), now, now))
+    endpoint.store._db.commit()
+    assert endpoint.store.verified_effects(sid) == []
+    endpoint.store._db.execute(
+        "INSERT INTO workflows (id,session_id,kind,status,state_json,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        ("done-1", sid, "task.reminder", "completed",
+         json.dumps({"id": "done-1", "status": "completed"}), now, now))
+    endpoint.store._db.commit()
+    assert endpoint.store.verified_effects(sid) == ["task.reminder"]
 
 
 def test_a_draft_turn_is_stored_as_a_note_not_an_empty_reply(endpoint, monkeypatch):

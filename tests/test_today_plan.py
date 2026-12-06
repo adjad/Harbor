@@ -190,6 +190,27 @@ def test_restart_and_source_replace_do_not_delete_local_tasks(store):
         second._db.close()
 
 
+def test_running_late_accepts_the_day_end_and_refuses_past_it():
+    end = day_bounds(DAY, ZONE)[1]
+    assert validate_preferences(DAY, ZONE, 540, 1080, end)["not_before"] == end
+    with pytest.raises(ValueError, match="within the selected day"):
+        validate_preferences(DAY, ZONE, 540, 1080, end + 900)
+
+
+def test_a_hold_harbor_made_is_marked_on_its_block_and_nothing_else_is():
+    held = plan(tasks=[task(pinned_start=at(14), harbor_hold=True), task(id="t2", pinned_start=at(16))])
+    marks = {b["task_id"]: b.get("harbor_hold") for b in held["blocks"]}
+    assert marks == {"t1": True, "t2": None}
+    # A hold left undone loses its pin on carry-forward, or the person unpins it:
+    # the flexible block must still carry the mark.
+    loose = plan(tasks=[task(harbor_hold=True), task(id="t2")])
+    assert {b["task_id"]: b.get("harbor_hold") for b in loose["blocks"]} == {"t1": True, "t2": None}
+    assert validate_task(task(timezone=ZONE, harbor_hold=True))["harbor_hold"] is True
+    for bad in ("yes", 1, [True]):
+        with pytest.raises(ValueError):
+            validate_task(task(timezone=ZONE, harbor_hold=bad))
+
+
 def test_task_revision_conflict_across_connections(store):
     saved = store.today_save_task(dict(title="Study", day=DAY, duration_minutes=45))
     second = AssistantStore(store.path)

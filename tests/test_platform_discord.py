@@ -596,6 +596,51 @@ async def test_a_pick_during_a_running_backfill_is_read_right_after_it(adapter, 
     await adapter.stop_listener()
 
 
+def _many_channels(fake, count: int) -> list[str]:
+    """`count` more text channels in the second server, each with one message."""
+    ids = [f"3000000000001{n:05d}" for n in range(count)]
+    listing = [{"id": G2_GENERAL, "type": 0, "name": "general", "permission_overwrites": []}] + [
+        {"id": cid, "type": 0, "name": f"room-{n}", "permission_overwrites": []}
+        for n, cid in enumerate(ids)]
+    route = fake.route
+
+    def with_many(method, path, body, request):
+        if path == f"/guilds/{G2}/channels":
+            return httpx.Response(200, json=listing)
+        return route(method, path, body, request)
+    fake.route = with_many
+    for n, cid in enumerate(ids):
+        fake.history[cid] = [msg(1000 + n, channel=cid, guild=G2, text=f"hello room {n}")]
+    return ids
+
+
+async def test_every_picked_channel_is_backfilled_however_many_are_picked(adapter, fake):
+    # A server's "All" pill picks every channel at once: each gets its history.
+    rooms = _many_channels(fake, 40)
+    await connected(adapter, pick=rooms)
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.sync_state("discord") == "ready")
+    fetched = {p.split("/")[2] for m, p, _ in fake.requests if m == "GET" and p.endswith("/messages")}
+    assert fetched == set(rooms)
+    assert store.count("discord") == 40
+    await adapter.stop_listener()
+
+
+async def test_a_channel_picked_into_a_large_selection_is_read_first(adapter, fake):
+    from service.platforms import api
+    rooms = _many_channels(fake, 31)
+    await connected(adapter, pick=rooms[:30])
+    await adapter.start_listener(store.add)
+    await wait_for(lambda: store.count("discord") == 30)
+    before = len(_history_fetches(fake))
+    await api.set_channels("discord", {"selected": rooms})
+    await wait_for(lambda: store.count("discord") == 31)
+    fetched = [p.split("/")[2] for m, p, _ in fake.requests if m == "GET" and p.endswith("/messages")]
+    assert fetched[before] == rooms[30]                        # the new pick, ahead of the rest
+    assert "hello room 30" in {m.text for m in store.messages("discord")}
+    await adapter.stop_listener()
+
+
 @pytest.mark.parametrize("failure", [
     httpx.Response(503, json={"message": "Service Unavailable", "code": 0}),
     httpx.ReadTimeout("slow"),
@@ -1203,6 +1248,33 @@ async def test_a_picked_thread_that_archives_is_not_marked_not_found(adapter, fa
     await restarted.connect()
     again = await restarted.send(THREAD, "Still on for Saturday?")
     assert again.dispatch_started is False and "archived" in again.error
+
+
+async def test_a_thread_that_becomes_active_again_is_posted_to_after_a_refusal(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    active = fake.route
+    _archive_thread(fake)
+    await _refresh(adapter)
+    refused = await adapter.send(THREAD, "Still on for Saturday?")
+    assert refused.status == "not_sent" and "archived" in refused.error
+    fake.route = active                              # someone posts: Discord unarchives it
+    result = await adapter.send(THREAD, "Still on for Saturday?")
+    assert result.status == "sent" and [p for p, _ in fake.posts()] == [
+        f"/channels/{THREAD}/messages"]
+
+
+async def test_a_thread_still_archived_stays_refused_and_a_failed_recheck_keeps_it(adapter, fake):
+    await connected(adapter, pick=(GENERAL, THREAD))
+    active = fake.route
+    _archive_thread(fake)
+    await _refresh(adapter)
+    fake.queue("GET", f"/channels/{THREAD}", httpx.Response(500, json={"message": "oops"}))
+    first = await adapter.send(THREAD, "Still on for Saturday?")
+    assert first.status == "not_sent" and "archived" in first.error
+    again = await adapter.send(THREAD, "Still on for Saturday?")
+    assert again.status == "not_sent" and "archived" in again.error and fake.posts() == []
+    fake.route = active
+    assert (await adapter.send(THREAD, "Still on for Saturday?")).status == "sent"
 
 
 async def test_a_picked_thread_that_was_deleted_is_marked_not_found(adapter, fake):

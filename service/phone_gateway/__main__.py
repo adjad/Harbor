@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -23,7 +24,6 @@ def _computer_name() -> str:
             return out
     except (OSError, subprocess.TimeoutExpired):
         pass
-    import socket
     return socket.gethostname()
 
 
@@ -44,8 +44,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from .app import create_app
 
     link_key = ""
+    sock = None
     try:
         host = tailscale.resolve_bind_host(args.host)
+        # Take the port first: a run that cannot bind (another gateway holds it) must
+        # not replace that gateway's link key.
+        sock = socket.create_server((host, args.port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
         # A new key for every run, removed when it ends (service/gateway_link.py).
         link_key = gateway_link.start_secret()
         app = create_app(state=state_dir(), backend=args.backend, link_key=link_key,
@@ -53,14 +57,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except (tailscale.BindError, ValueError, StoreError, OSError) as exc:
         if link_key:
             gateway_link.end_secret(link_key)
+        if sock is not None:
+            sock.close()
         return _err(str(exc))
     config = uvicorn.Config(app, host=host, port=args.port, log_level="warning", access_log=False,
                             proxy_headers=False, server_header=False, ws="none")
     print(f"Harbor phone gateway listening on http://{host}:{args.port} -> {args.backend}", flush=True)
     try:
-        uvicorn.Server(config).run()
+        uvicorn.Server(config).run(sockets=[sock])
     finally:
         gateway_link.end_secret(link_key)
+        sock.close()
     return 0
 
 

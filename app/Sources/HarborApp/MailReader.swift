@@ -65,7 +65,7 @@ private final class MailIdentityCaptureOrder {
 // by date is what makes a second account actually appear.
 final class MailReader {
     private var timer: Timer?
-    private let dbReader = MailDBReader()
+    private let dbReader = MailDBReader(enabledOnly: true)
 
     // 200 (not 25) so a full day's mail is actually covered, not just the
     // newest handful — a summary of "today" needs everything from today, not
@@ -664,15 +664,19 @@ final class MailReader {
         mailAppOpen() && Self.automationAllowed("com.apple.mail")
     }
 
-    /// Mail is open and its index (or -wal) has been written since it launched. An open Mail that
-    /// is offline or signed out never writes, so it must not vouch for the read.
+    /// Mail is open, the Mac is online, and Mail's index (or -wal) has been written since it
+    /// launched. An open Mail that is offline or signed out never fetches, so it must not vouch
+    /// for the read.
     private func mailFetchIsLive() -> Bool {
         guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.mail" })
         else { return false }
         let last = dbReader.indexFiles().compactMap {
             (try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date
         }.max()
-        return MailRecache.indexReadIsLive(launchDate: app.launchDate, lastIndexChange: last)
+        recacheLock.lock()
+        let isOnline = online
+        recacheLock.unlock()
+        return MailRecache.indexReadIsLive(launchDate: app.launchDate, lastIndexChange: last, online: isOnline)
     }
 
     private func mailAppOpen() -> Bool {

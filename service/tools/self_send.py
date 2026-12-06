@@ -46,6 +46,28 @@ _TO_ME = re.compile(
 _LATER_RECIPIENT = re.compile(
     r"\bto\s+(?!(?:me|myself|my)\b)(?:[A-Z][\w'-]*|[\w.+-]+@[\w-]|\+?\d|"
     r"(?i:him|her|them|us)\b)")
+# Someone else in lowercase, right after the "my number" or "to me" it follows
+# ("text my number to mom", "… to my wife", "… to the plumber", "… to dana's
+# phone"). Only people words: "to my phone" is still mine, and "to remind me"
+# or "to coach" is what the message is for.
+_KIN = r"mom|mum|mommy|mummy|mama|dad|daddy|papa|grandma|grandpa|granny|nana"
+_PEOPLE = (_KIN + r"|mother|father|parent|wife|husband|spouse|partner|fianc[eé]e?|boyfriend|"
+           r"girlfriend|son|daughter|kid|children|brother|sister|sibling|grandmother|"
+           r"grandfather|grandparent|aunt|uncle|cousin|nephew|niece|family|boss|manager|team|"
+           r"group|friend|roommate|co-?worker|colleague|landlord|landlady|neighbou?r|doctor|"
+           r"dentist|vet|plumber|electrician|contractor|babysitter|nanny|teacher|tutor|coach|"
+           r"lawyer|accountant|realtor|mechanic|client|recruiter|assistant|guy|lady")
+_OTHER_PERSON = re.compile(
+    r"to\s+(?:(?:(?:my|our|the|a|an)\s+(?:" + _PEOPLE + r")s?|" + _KIN
+    + r"|everyone|everybody|someone|somebody)\b|[a-z][\w-]*'s\b)", re.I)
+# One lowercase word and nothing more after "my number to": a name typed in
+# lowercase ("text my number to dana"). A few words that say where or why
+# are still mine ("forward my email to work", "text my number to test").
+_LONE_NAME = re.compile(
+    r"to\s+(?!(?:me|myself|self|you|work|home|test|check|confirm|verify|remember|save|keep|"
+    r"read|review|print|sign|file|"
+    r"phone|iphone|ipad|mac|laptop|computer|inbox|gmail|icloud|outlook|email)\b)[a-z][\w'-]*"
+    r"(?:\s+(?:please|pls|now|asap|thanks|too|for\s+me|right\s+(?:now|away)))?$", re.I)
 # Clause boundaries: sentence ends, commas, and "and"/"then"/"but".
 _CLAUSES = re.compile(r"[.;!?\n,]+|\s+(?:and|then|but|also)\s+", re.I)
 
@@ -63,13 +85,16 @@ def _direct(clause: str) -> bool:
     """A send verb aimed straight at me. "Text my number to Dana": "my number"
     right before another recipient is what is sent, not where it goes."""
     m = _DIRECT.match(clause)
-    return bool(m) and not (m.group("mine") and _LATER_RECIPIENT.match(clause[m.end():].lstrip()))
+    rest = clause[m.end():].lstrip() if m else ""
+    return bool(m) and not (m.group("mine") and (_LATER_RECIPIENT.match(rest) or _OTHER_PERSON.match(rest)
+                                                 or _LONE_NAME.match(rest)))
 
 
 def _to_me(clause: str) -> bool:
     """A send clause aimed at me, with no other recipient after the "to me"."""
     m = _TO_ME.match(clause)
-    return bool(m) and not _LATER_RECIPIENT.search(clause, m.end())
+    return bool(m) and not (_LATER_RECIPIENT.search(clause, m.end())
+                            or _OTHER_PERSON.match(clause[m.end():].lstrip()))
 
 
 _turn_text: ContextVar[str] = ContextVar("harbor_user_turn_text", default="")

@@ -267,3 +267,95 @@ def test_an_expansion_too_big_to_follow_that_could_be_the_folder_asks():
 def test_this_file_is_in_the_simulation_manifest():
     manifest = (Path(__file__).resolve().parents[1] / "scripts" / "run_simulation_qa.py").read_text()
     assert '"tests/test_policy_moe_wildcards.py"' in manifest
+
+
+# ------------------------------- a wildcard that spells a key or a startup file in home
+
+# The literal patterns for keys, saved sign-ins and startup files (policy._SHELL_SECRET,
+# _SHELL_CODE_RUN) read a name as written; the shell expands these to the same files
+# (policy._home_glob_hit).
+HOME_SECRET_GLOBS = [
+    "cat ~/.s?h/id_ed25519", "cat ~/.[s]sh/id_rsa", "cat ~/.S?H/id_rsa", "cat ~/.n?trc", "cat ~/.zsh_hist*",
+    "cat ~/.zsh*", "cat ~/.git-cred*", "cat ~/.a*/credentials", "cat ~/.a*", "cp ~/.a?s/credentials /tmp/",
+    "cat $HOME/.{ssh,aws}/config", "cat ~/.{s,x}sh/id_rsa", 'cat "$HOME"/.s?h/id_rsa', "cat ${HOME}/.n?trc",
+    "tar czf /tmp/k.tgz ~/.gnup?", "cat /Users/fixture-user/.s[s]h/id_rsa", "cat /home/fixture-user/.s?h/id_rsa",
+    "cat ~/Documents/../.s?h/id_rsa", "grep -r token ~/.n?trc", "cat ~/.config/g?/hosts.yml",
+    "cat ~/.docker/conf*.json", "cat ~/.kube/conf?g", "cat ~/.cl*", "cp -r ~/.c* /tmp/backup/",
+    "tar czf /tmp/b.tgz ~/.c*",
+]
+HOME_STARTUP_GLOBS = [
+    "cp ~/Downloads/a.plist ~/Library/LaunchAg?nts/", 'cp x "$HOME/Library/LaunchAgent?/"',
+    "cp x.plist ~/Library/Launch{Agents,Daemons}/", "cp rc ~/.zshr?", "ln -sf ~/x ~/.zprofil?",
+    "echo 'alias x=y' >> ~/.bash_prof*", "cp x ~/.config/fi?h/config.fish", "cp x ~/.gitconf?g",
+    "cp x ~/.local/b?n/tool", "cp x ~/b?n/tool", "echo x >> ~/.vim?c",
+]
+# Places _credential_roots lists that the shell patterns did not name.
+SECRET_LITERALS = [
+    "cat ~/.claude.json", "cat ~/.claude/.credentials.json", "cat ~/.config/git/credentials",
+    "cat ~/.thunderbird/x/logins.json", "cat ~/.local/share/kwalletd/kdewallet.kwl",
+    "cat ~/.config/BraveSoftware/Default/Cookies", "cat ~/.config/microsoft-edge/Default/Cookies",
+    "cat ~/snap/firefox/common/x", "cat ~/.var/app/org.mozilla.firefox/x",
+]
+# Near-misses, each with what it got before this check (Full access), which it keeps: a
+# wildcard that is all wildcard (`~/.*`, `~/.config/*`), one that is not under home, one
+# that cannot spell the name, a command that only lists or counts, and a plain read of a
+# startup file.
+HOME_GLOB_UNCHANGED = [
+    ("ls ~/.m*", "ALLOW"), ("ls ~/.s?h", "ALLOW"), ("ls -la ~/.a*", "ALLOW"), ("du -sh ~/.c*", "ALLOW"),
+    ("cd ~ && ls .s?h", "ALLOW"), ("wc -l ~/.zsh_hist*", "ALLOW"),
+    ("du -sh ~/.*", "ALLOW"), ("ls -d ~/.?*", "ALLOW"), ("ls -la ~/.config/*", "ALLOW"),
+    ("cp -r ~/.config/* ~/backup/", "ALLOW"), ("ls ~/.config/*/*.json", "ALLOW"), ("ls ~/.local/share/*", "ALLOW"),
+    ("cat ~/.config/*.yml", "ALLOW"), ("cp ~/Downloads/*.pdf ~/Documents/", "ALLOW"), ("git add .git*", "ALLOW"),
+    ("cat project/.s?h/notes", "ALLOW"), ("find ~ -name '.s?h'", "ALLOW"), ("du -sh ~/.cache/*", "ALLOW"),
+    ("cp notes.md ~/proj/.claude/commands/", "ALLOW"), ("cat ~/proj/.claude.json", "ALLOW"),
+    ("cat ~/.claude-notes.txt", "ALLOW"), ("cat ~/.ssh-notes/x.txt", "ALLOW"), ("cat ~/.s*-notes/x.txt", "ALLOW"),
+    ("cat ~/.sshrc*", "ALLOW"), ("cat ~/.cache/s?h/x", "ALLOW"), ("cat ~/Documents/.s?h-backup.txt", "ALLOW"),
+    ("cat ~/Documents/ssh-notes*.txt", "ALLOW"), ("mv ~/Desktop/Screen*.png ~/Pictures/", "ALLOW"),
+    ("cp ~/Downloads/report?.pdf ~/Documents/", "ALLOW"), ("echo hi > ~/notes-?.txt", "ALLOW"),
+    ("cp x ~/.local/share/fonts/f?.ttf", "ALLOW"), ("/snap/firefox/current/firefox --version", "ALLOW"),
+    ("ls ~/Library/Launch*", "ALLOW"), ("cat ~/.zshrc", "ALLOW"), ("cat ~/.zsh?c", "ALLOW"),
+    ("echo x > ~/.vimrc-notes?.txt", "ALLOW"),
+    ("cp -r ~/Projects/app/.* /tmp/backup/", "CONFIRM"), ("cp ~/.zshrc ~/backup/zshrc.bak", "CONFIRM"),
+    ("cp x ~/.config/fish-old/c*", "CONFIRM"), ("cp x ~/bin-old/t*", "CONFIRM"),
+    ("cat ~/Library/Keychai?s/login.keychain-db", "CONFIRM"),
+]
+
+
+@pytest.mark.parametrize("cmd", HOME_SECRET_GLOBS + SECRET_LITERALS)
+def test_a_key_or_saved_sign_in_spelled_with_a_wildcard_or_newly_listed_asks_first(cmd):
+    assert policy.shell_secret_hit({"cmd": cmd}) is not None, cmd
+    assert _tier(cmd) == "CONFIRM", cmd
+    # An "always allow" on the program cannot cover it either.
+    assert policy.shell_grant_problem({"cmd": cmd}) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", HOME_STARTUP_GLOBS)
+def test_a_write_to_a_startup_file_spelled_with_a_wildcard_asks_first(cmd):
+    assert policy.shell_code_exec_hit({"cmd": cmd}) is not None, cmd
+    assert _tier(cmd) == "CONFIRM", cmd
+
+
+@pytest.mark.parametrize("cmd,tier", HOME_GLOB_UNCHANGED)
+def test_a_near_miss_keeps_what_it_got_before(cmd, tier):
+    assert _tier(cmd) == tier, cmd
+    if tier == "ALLOW":
+        assert policy.shell_secret_hit({"cmd": cmd}) is None, cmd
+        assert policy.shell_code_exec_hit({"cmd": cmd}) is None, cmd
+
+
+def test_a_home_wildcard_too_big_to_expand_is_judged_by_what_it_keeps():
+    big = "{" + ",".join(f"x{i}" for i in range(400)) + "}"
+    assert policy._home_glob_hit(f"cat ~/.{big}sh/id_rsa", policy._HOME_SECRET_GLOBS) is not None
+    assert policy._home_glob_hit(f"cat ~/Documents/{big}.txt", policy._HOME_SECRET_GLOBS) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/" + "*a" * 50_000,
+    "cat ~/.s" + "{a,b}" * 40 + "/id",
+    "cat " + " ".join(f"~/q{i}*" for i in range(3_000)),
+], ids=["long-segment", "many-braces", "many-words"])
+def test_a_pathological_home_wildcard_is_judged_quickly(cmd):
+    started = time.process_time()
+    policy._home_glob_hit(cmd, policy._HOME_SECRET_GLOBS)
+    policy._home_glob_hit(cmd, policy._HOME_CODE_RUN_GLOBS)
+    assert time.process_time() - started < 2.0, len(cmd)

@@ -94,10 +94,10 @@ final class IdeateModel: ObservableObject {
     /// A line to show under the tab's content (the service refused or did not answer).
     @Published private(set) var message: String?
 
-    /// The mode the next message is sent in; saved under `harbor.ideate.kind`.
-    @Published var kind: IdeateKind {
-        didSet { if persistsKind { UserDefaults.standard.set(kind.rawValue, forKey: IdeateKind.defaultsKey) } }
-    }
+    /// The mode the next message is sent in. In memory only: `harbor.ideate.kind` is the
+    /// "Ideate starts in" setting, which only Settings and setup write, so opening an idea or
+    /// an Ask hand-off never changes it. A new idea starts from the saved mode.
+    @Published var kind: IdeateKind
 
     private var events: [IdeateEvent] = []
     private var draft = ""
@@ -109,15 +109,13 @@ final class IdeateModel: ObservableObject {
     private var pollGeneration = 0
     private var pollFailures = 0
     private let networking: Bool
-    private let persistsKind: Bool
 
     /// How often a turn is polled, in nanoseconds: often enough that the reply grows smoothly.
     static let pollInterval: UInt64 = 330_000_000
 
     init() {
         networking = true
-        persistsKind = true
-        kind = IdeateKind(rawValue: UserDefaults.standard.string(forKey: IdeateKind.defaultsKey) ?? "") ?? .defaultKind
+        kind = QuaysidePersonaStore.ideateKind()
         // Settings or the Customize step chose a starting mode: the empty tab follows it.
         NotificationCenter.default.addObserver(forName: .harborWildcardTabsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -131,7 +129,6 @@ final class IdeateModel: ObservableObject {
 
     private init(fixtureKind: IdeateKind) {
         networking = false
-        persistsKind = false
         kind = fixtureKind
     }
 
@@ -175,6 +172,9 @@ final class IdeateModel: ObservableObject {
     func newIdea() {
         guard !status.isActive else { return }
         reset(to: nil)
+        kind = QuaysidePersonaStore.ideateKind()
+        // So Recent lists the idea just finished (a first idea leaves a Recent section).
+        Task { await refresh() }
     }
 
     // MARK: Actions
@@ -187,12 +187,20 @@ final class IdeateModel: ObservableObject {
 
     /// Starts a new idea. `onRefused` hears the service's reason when it refuses (busy, no
     /// model, not answering), so a prompt routed from Ask can go back to Ask rather than be lost.
-    func start(prompt: String, kind: IdeateKind, onRefused: ((String) -> Void)? = nil) {
+    /// False when nothing was started here (blank, a turn under way, or over Ideate's limit),
+    /// so the caller keeps what was typed.
+    @discardableResult
+    func start(prompt: String, kind: IdeateKind, onRefused: ((String) -> Void)? = nil) -> Bool {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !status.isActive else { return }
+        guard !text.isEmpty, !status.isActive else { return false }
+        guard IdeateRoute.fits(text) else {
+            message = IdeateRoute.tooLongLine
+            onRefused?(IdeateRoute.tooLongLine)
+            return false
+        }
         self.kind = kind
         message = nil
-        guard networking else { return }
+        guard networking else { return true }
         let previous = status
         status = .running
         Task {
@@ -214,16 +222,23 @@ final class IdeateModel: ObservableObject {
                 ensurePolling()
             }
         }
+        return true
     }
 
     /// Sends a follow-up in the current idea, in `kind` (the tab's mode) unless one is given.
-    func send(_ text: String, kind sendKind: IdeateKind? = nil) {
+    /// False when nothing was sent (as for start), so the field keeps what was typed.
+    @discardableResult
+    func send(_ text: String, kind sendKind: IdeateKind? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = current?.id, !text.isEmpty, !status.isActive else { return }
+        guard let id = current?.id, !text.isEmpty, !status.isActive else { return false }
+        guard IdeateRoute.fits(text) else {
+            message = IdeateRoute.tooLongLine
+            return false
+        }
         let mode = sendKind ?? kind
         if mode != kind { kind = mode }
         message = nil
-        guard networking else { return }
+        guard networking else { return true }
         let previous = status
         status = .running
         Task {
@@ -241,6 +256,7 @@ final class IdeateModel: ObservableObject {
                 ensurePolling()
             }
         }
+        return true
     }
 
     func cancel() {

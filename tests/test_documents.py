@@ -968,6 +968,23 @@ def test_local_chat_waits_for_a_busy_model_and_gives_up_at_the_deadline():
     assert not client.calls and idle._foreground_turns == 0
 
 
+def test_a_notes_pass_reports_its_engine_wait_to_the_pass_budget(monkeypatch):
+    # The wait behind another call is not this Mac's pass speed: it must not shrink the later parts.
+    async def waited(client, model, deadline):
+        return 7.0
+    monkeypatch.setattr(D.vision, "wait_for_engine", waited)
+    seen = []
+
+    async def fake_read(text, name, question, budget, chat, passes):
+        await chat([{"role": "user", "content": "u"}], 10)
+        seen.append(passes.waited_s)
+        return L.Condensed("notes", "", complete=True)
+    monkeypatch.setattr(L, "read_in_parts", fake_read)
+    run(D.answer_request("?", {"name": "long.txt", "data": b64(("Rent is due monthly. " * 3000).encode())},
+                         client=StubClient(), model=MODEL))
+    assert seen == [7.0]
+
+
 def test_local_chat_never_records_the_messages_text():
     recorded = []
     with patch("service.debug_capture.record", lambda *a, **k: recorded.append(k)):

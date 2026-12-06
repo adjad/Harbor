@@ -397,6 +397,51 @@ def test_a_sentence_several_lines_or_no_list_asked_for_are_left_alone(fake, said
     assert "Alpha, Beta, Gamma" in f.scripts[-1] and "<li>" not in f.scripts[-1]
 
 
+def test_an_item_with_and_in_it_stays_one_item(fake, said):
+    # "mac and cheese" became two bullets, "mac" and "cheese", in a real note.
+    f = fake()
+    said("Make a grocery list note: mac and cheese, bread, and salt and pepper")
+    notes_write.create_note("Groceries", "mac and cheese, bread, and salt and pepper")
+    assert "<ul><li>mac and cheese</li><li>bread</li><li>salt and pepper</li></ul>" in f.scripts[-1]
+
+
+@pytest.mark.parametrize("body, items", [
+    # In a run with commas only the last item's "and" joins two items; an
+    # "and" before that is part of its item, and after ", and" the last is whole.
+    ("mac and cheese, bread, salt and pepper", ["mac and cheese", "bread", "salt", "pepper"]),
+    ("mac and cheese, bread, and salt and pepper", ["mac and cheese", "bread", "salt and pepper"]),
+    ("fish and chips, milk", ["fish and chips", "milk"]),
+    ("salt and pepper; olive oil; rice", ["salt and pepper", "olive oil", "rice"]),
+    ("pros and cons, next steps", ["pros and cons", "next steps"]),
+    ("Q and A, demo, wrap-up", ["Q and A", "demo", "wrap-up"]),
+    ("milk, eggs, and bread and butter", ["milk", "eggs", "bread and butter"]),
+    # Read either way; before, four items.
+    ("eggs and milk, bread, butter", ["eggs and milk", "bread", "butter"]),
+    # Unchanged.
+    ("Alpha, Beta, Gamma", ["Alpha", "Beta", "Gamma"]), ("Alpha, Beta and Gamma.", ["Alpha", "Beta", "Gamma"]),
+    ("Alpha, Beta, and Gamma", ["Alpha", "Beta", "Gamma"]), ("- Alpha, Beta, Gamma", ["Alpha", "Beta", "Gamma"]),
+    ("eggs and milk", ["eggs", "milk"]), ("socks and a hat", ["socks", "a hat"]),
+    ("mac and cheese", ["mac", "cheese"]), ("bread and butter", ["bread", "butter"]),
+    ("milk; eggs; bread", ["milk", "eggs", "bread"]), ("milk, eggs", ["milk", "eggs"]),
+    ("bread, peanut butter and jelly", ["bread", "peanut butter", "jelly"]),
+    ("milk, eggs, bread and butter", ["milk", "eggs", "bread", "butter"]),
+    ("Alpha, Beta, Gamma and Delta", ["Alpha", "Beta", "Gamma", "Delta"]),
+    ("tea; coffee and milk", ["tea", "coffee", "milk"]), ("apples, oranges and", ["apples", "oranges and"]),
+    ("A and B and C", ["A", "B", "C"]), ("Milk, Eggs And Bread", ["Milk", "Eggs", "Bread"]),
+    ("milk,eggs,bread", ["milk", "eggs", "bread"]), ("milk , eggs , bread", ["milk", "eggs", "bread"]),
+])
+def test_which_and_joins_two_items(said, body, items):
+    said("Make a grocery list note with these")
+    assert notes_write._split_one_list_line(body) == "\n".join(f"- {i}" for i in items)
+
+
+@pytest.mark.parametrize("body", [
+    "Alpha", "milk, eggs\nbread", "We met Dana, who runs the lab, and agreed to send the full draft by Friday"])
+def test_one_item_several_lines_or_a_sentence_stay_as_written(said, body):
+    said("Make a grocery list note with these")
+    assert notes_write._split_one_list_line(body) == body
+
+
 # ------------------------------------------ findings from a real Mac, 2026-11-13
 
 def test_the_title_the_person_typed_wins_over_a_shortened_one(fake, said):

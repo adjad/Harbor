@@ -234,6 +234,22 @@ func studyChecks(_ check: (Bool, String) -> Void) {
           "all-day due today")
     check(StudyText.due(assignment("a", at(15, 0), allDay: true), now: now, calendar: calendar) == "Due tomorrow",
           "all-day due tomorrow")
+    // The service keeps a date-only due at 23:59 on its day: due all that day, missing from the next.
+    check(StudyText.due(assignment("a", at(13, 23, 59), allDay: true), now: now, calendar: calendar) == "Missing since Nov 13"
+          && StudyText.dueShort(assignment("a", at(13, 23, 59), allDay: true), now: now, calendar: calendar)
+          == "Missing since Nov 13", "an all-day item due yesterday is missing today")
+    check(StudyText.due(assignment("a", at(14, 23, 59), allDay: true), now: now, calendar: calendar) == "Due today"
+          && StudyText.due(assignment("a", at(15, 23, 59), allDay: true), now: now, calendar: calendar) == "Due tomorrow",
+          "an all-day item at 23:59 is due on its own day")
+    check(StudyText.due(assignment("a", at(14, 23, 59), allDay: true), now: at(14, 23, 59), calendar: calendar) == "Due today"
+          && StudyText.due(assignment("a", at(14, 23, 59), allDay: true), now: at(15, 0), calendar: calendar)
+          == "Missing since Nov 14", "an all-day item is due through the last minute of its day, missing at midnight")
+    let allDayGroups = StudyDue.groups([assignment("yesterday", at(13, 23, 59), allDay: true),
+                                        assignment("today", at(14, 23, 59), allDay: true),
+                                        assignment("handed-in", at(13, 23, 59), status: "submitted", allDay: true)],
+                                       now: now, calendar: calendar)
+    check(allDayGroups.map { "\($0.id):\($0.items.map { $0.id })" } == ["missing:[\"yesterday\"]", "today:[\"today\"]"],
+          "all-day items group by their own day: \(allDayGroups.map { $0.id })")
     check(StudyText.due(assignment("a", at(15, 9, 30)), now: now, calendar: calendar) == "Due tomorrow, 9:30 AM",
           "timed due tomorrow")
     check(StudyText.due(assignment("a", at(16, 9)), now: now, calendar: calendar) == "Due Mon, Nov 16",

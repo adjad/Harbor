@@ -126,8 +126,12 @@ def _denied_outbound_text(result: object = "") -> str:
     return f"{_DENIED_OUTBOUND_TEXT[:-1]}: {reason}."
 
 
-async def _finish_denied_outbound(emit: Emit, result: object = "") -> str:
+async def _finish_denied_outbound(emit: Emit, result: object = "",
+                                  wrap: Callable[[str], str] | None = None) -> str:
+    """`wrap` puts the receipts of writes that already succeeded this turn first."""
     text = _denied_outbound_text(result)
+    if wrap is not None:
+        text = wrap(text)
     await emit({"type": "text", "text": text})
     await emit({"type": "done"})
     return text
@@ -776,13 +780,75 @@ _EMPTY_MESSAGE = (
 _ASK_WEB_TOOLS = frozenset({"web_search", "web_fetch", "wikipedia_summary"})
 # Web lookups whose not-offered rejection must leave general knowledge answerable.
 _WEB_LOOKUP_TOOLS = frozenset({"web_search", "web_fetch", "http_request", "wikipedia_summary"})
-# A direct writing answer that dodged: a refusal, or only a question back.
+# A direct writing answer that dodged: a refusal of the task, or only an
+# announcement (a question back is _ask_write_dodged's). "Sorry I ate your
+# leftovers" and "I can't wait for our trip" are the requested text itself.
+_DODGE_SORRY = r"sorry[\s,.!:;—–-]*(?:but\s+)?"
+# What the writing needs: "your job title", "the company name".
+_DODGE_INFO = (r"(?:[\w'’-]+\s+){0,2}?(?:details|info|information|context|specifics|title|role|name|"
+               r"company)")
+# "I can't", "I won't", "I'm unable to"; after "Sorry" the "I" may be left
+# out ("sorry, can't do that").
+_DODGE_NOT = r"(?:can(?:'|’)?t|cannot|won(?:'|’)?t|will\s+not)"
+_DODGE_REFUSER = (r"(?:(?:" + _DODGE_SORRY + r"(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?)?"
+                  r"(?:i\s+(?:" + _DODGE_NOT + r"|am\s+(?:unable|not\s+able)\s+to)"
+                  r"|i(?:'|’)m\s+(?:unable|not\s+able)\s+to)"
+                  r"|" + _DODGE_SORRY + r"(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?"
+                  r"(?:" + _DODGE_NOT + r"|(?:unable|not\s+able)\s+to))")
+# The task it refuses. "Do it" and "answer" only end the refusal: "I can't do
+# it tonight" and "I can't answer the phone" are texts; "again" makes a promise.
+_DODGE_TASK = (
+    r"(?:really\s+)?(?:(?:write|draft|compose|create|generate|produce|assist|access|provide|complete|"
+    r"fulfill|comply)\b|do\s+(?:that|this)\b(?!\s+(?:again|anymore|ever)\b)"
+    r"|do\s+(?:it|so)(?=\s*(?:[.!,;:]|$|for\s+you\b|without\b|unless\b|right\s+now\b))"
+    r"|answer(?:\s+(?:that|this|it)(?:\s+question)?)?(?=\s*(?:[.!,;:]|$|for\s+you\b|without\b))"
+    r"|help(?:\s+you)?(?:\s+(?:write|draft|compose|create|with\s+(?:that|this|"
+    r"it|writing|drafting|creating|requests?))\b|\s*[.!,]|\s*$))")
 _ASK_WRITE_DODGE = re.compile(
-    r"^\s*(?:sorry|i\s+(?:can(?:'|’)?t|cannot|am unable|'m unable|’m unable|don(?:'|’)t have))\b"
-    r"|\?\s*$"
+    r"^\s*(?:sorry\W*$"
+    r"|" + _DODGE_SORRY + r"(?:(?:i\s+(?:need|would\s+need)|i(?:'|’)d\s+need)\s+"
+    r"(?:(?:a\s+(?:few|bit|little)\s+)?(?:more|some(?:\s+more)?)\s+(?:details|info|information|context)"
+    r"|to\s+know\s+more|(?:to\s+know\s+)?(?:your|the|a|some)\s+" + _DODGE_INFO + r")"
+    r"|i\s+don(?:'|’)t\s+know\s+(?:enough|(?:any|the|that|this|your|those|these|more|specific)\s+"
+    + _DODGE_INFO + r")"
+    r"|(?:that|this|it)(?:'|’)?s\s+not\s+something\s+i\s+can|i(?:'|’)m\s+not\s+sure\s+what)\b"
+    r"|" + _DODGE_REFUSER + r"\s+" + _DODGE_TASK +
+    # A bare refusal: "I can't.", "Sorry, I'm unable to."
+    r"|(?:(?:" + _DODGE_SORRY + r")?(?:i\s+(?:" + _DODGE_NOT + r"|am\s+(?:unable|not\s+able)(?:\s+to)?)"
+    r"|i(?:'|’)m\s+(?:unable|not\s+able)(?:\s+to)?)"
+    r"|" + _DODGE_SORRY + r"(?:" + _DODGE_NOT + r"|(?:unable|not\s+able)(?:\s+to)?))\s*[.!]?\s*$"
+    r"|(?:" + _DODGE_SORRY + r"(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?)?"
+    r"i\s+don(?:'|’)t\s+have\s+(?:enough|access|(?:any|the|that|this|your|those|these|more|specific)\s+"
+    + _DODGE_INFO + r"|details|info|information|context)\b)"
     # An announcement with no text after it: "Got it. I'll write a brief note…"
     r"|^\s*(?:(?:got it|sure|okay|ok|alright)[.,!]?\s*)?(?:i(?:'|’)ll|i will|let me)\s+"
     r"(?:write|draft|compose|check|look|put)\b[^\n]{0,160}$", re.I)
+# A text to someone that asks them something ("Hey Dana! Want to grab lunch this
+# week?") greets a person the request names, or a [placeholder].
+_ASK_WRITE_GREETING = re.compile(
+    r"^\s*(?:hey|hi|hello|hiya|dear|yo)\s+(?:(\[[^\]\n]{1,40}\])|((?-i:[A-Z])[\w'’-]*))", re.I)
+# A question back that talks to the user about the writing.
+_ASK_WRITE_QUESTION_BACK = re.compile(
+    r"\b(?:you(?:'|’)d like|would you like (?:me|it|the)|do you want (?:me|it|the)|should (?:i|it)|"
+    r"(?:more|any|some|a few|additional)\s+(?:details|info|information|context)|let me know|"
+    r"(?:tell|share with|provide) me|clarify|specify|for me to|so i can|before i|"
+    r"the\s+(?:text|message|e-?mail|post|note|letter|invite|invitation|draft|tone))\b", re.I)
+
+
+def _ask_write_dodged(text: str, prompt: str) -> bool:
+    """A direct writing answer that refused, only announced, or only asked
+    back. A reply ending in "?" is the text itself when it greets a person
+    the request names and never talks to the user about the writing."""
+    if _ASK_WRITE_DODGE.search(text):
+        return True
+    if not re.search(r"\?\s*$", text):
+        return False
+    greeting = _ASK_WRITE_GREETING.match(text)
+    addressed = bool(greeting) and bool(greeting.group(1) or re.search(
+        r"\b" + re.escape(greeting.group(2).rstrip("'’-")) + r"\b", prompt or "", re.I))
+    return not addressed or bool(_ASK_WRITE_QUESTION_BACK.search(text))
+
+
 # A send the user asked for, with what it is about: "schedule send dad a message to
 # return it", "text Sam that I'm late", "email Priya about the deck".
 _ASK_SEND_WITH_GIST = re.compile(
@@ -995,22 +1061,39 @@ _ASK_TOO_LONG_MESSAGE = (
 _ASK_SUGGESTED_CONTEXT = 16384
 
 
-def _ask_too_long_text(model: str, window: int, short_request: bool) -> str:
+def _ask_too_long_text(model: str, window: int, short_request: bool,
+                       setting: str = "oMLX's model settings") -> str:
     """The reply when an Ask step cannot fit the model's window.
 
     A short request that still does not fit means the window is too small for
     Harbor's prompt and tools, not that the user sent too much: an oMLX model
     with no context window set leaves Harbor at an 8,000-token fallback, and
     then every question fails. Telling them to send less would fail the same
-    way every time, so name the model and the setting to raise instead."""
+    way every time, so name the model and the setting to raise instead.
+    `setting` is where that window is set ("" when the person has none: the
+    Linux engine's window is pinned by its lock file)."""
     name = model or "your model"
     if short_request:
-        return (f"{name}'s context window ({window:,} tokens) is too small for "
-                f"Harbor's tools, so I can't answer anything with it yet. Increase "
-                f"the context size for {name} in oMLX's model settings to "
+        too_small = (f"{name}'s context window ({window:,} tokens) is too small for "
+                     f"Harbor's tools, so I can't answer anything with it yet.")
+        if not setting:
+            return too_small
+        return (f"{too_small} Increase the context size for {name} in {setting} to "
                 f"{_ASK_SUGGESTED_CONTEXT:,} tokens or more, then ask again.")
+    if not setting:
+        return _ASK_TOO_LONG_MESSAGE
     return (f"{_ASK_TOO_LONG_MESSAGE[:-1]}, or increase the context size for "
-            f"{name} in oMLX's model settings (it is {window:,} tokens now).")
+            f"{name} in {setting} (it is {window:,} tokens now).")
+
+
+def _ask_window_setting(client) -> str:
+    """Where the person sets the window _ask_too_long_text names: the Linux
+    engine's is pinned, a cloud model's is its connection's Context window."""
+    if _host.IS_LINUX:
+        return ""
+    if getattr(getattr(client, "target", None), "profile", "") == "remote-only":
+        return "Harbor's cloud model settings (Context window)"
+    return "oMLX's model settings"
 # Room a model-only Ask step always leaves for messages outside the system
 # prefix, and the slack kept on top of what the step must carry when that is
 # more (see _ask_window).
@@ -1667,10 +1750,27 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
         if at < boundary:
             boundary -= 1
 
-    def reduce_older_results(keep_chars: int | None) -> None:
+    # The results of the newest step's calls, when the model has not answered
+    # since: one step can ask several sources at once, and none of those has
+    # been read yet. Walked back from the end, past host nudges, to that call.
+    # Keyed by identity; the values keep each message alive so no id is reused.
+    unread: dict[int, dict] = {}
+    for m in reversed(msgs[request + 1:]):
+        if m.get("role") == "tool":
+            unread[id(m)] = m
+        elif m.get("role") == "assistant":
+            if not m.get("tool_calls"):
+                unread.clear()
+            break
+        elif m.get("role") != "user":
+            unread.clear()
+            break
+
+    def reduce_older_results(keep_chars: int | None, *, current: bool = False) -> None:
         """Shorten (keep_chars) or clear (None) this turn's older tool results,
-        oldest first, while over budget. The newest result is never touched:
-        droppable() protects the last two messages."""
+        oldest first, while over budget: the ones the model already read, or
+        (current) the unread ones of the newest step. The newest result is never
+        touched: droppable() protects the last two messages."""
         nonlocal overhead
         for k in range(protected_prefix_count, len(msgs)):
             if not over():
@@ -1678,7 +1778,7 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
             m = msgs[k]
             content = m.get("content")
             if (m.get("role") != "tool" or not droppable(k) or not isinstance(content, str)
-                    or content.startswith(_CLEARED_RESULT_HEAD)):
+                    or content.startswith(_CLEARED_RESULT_HEAD) or (id(m) in unread) != current):
                 continue
             if keep_chars is None:
                 head, mark, tail = content.partition(_TRIMMED_RESULT_MARK)
@@ -1695,6 +1795,8 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
                 continue
             overhead += _msg_tokens(reduced) - _msg_tokens(m)
             msgs[k] = reduced
+            if current:
+                unread[id(reduced)] = reduced
 
     # 1a0. Shorten this turn's OLDER tool results first. The model already read
     # each one in the step that followed it, so its head is usually what still
@@ -1776,7 +1878,14 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
             continue
         pop(i)
 
-    # 1e. Only now the conversation floor: the digest's remaining lines, then
+    # 1e. Only then the newest step's own results that the model has not read
+    # yet (several calls in one step), shortened and then cleared, oldest first.
+    # Still before the floor: its notes say what not to resend, which a call
+    # can fetch again but nothing else in the window carries.
+    reduce_older_results(_OLDER_RESULT_CHARS, current=True)
+    reduce_older_results(None, current=True)
+
+    # 1f. Only now the conversation floor: the digest's remaining lines, then
     # the digest and the kept notes themselves, oldest first.
     trim_digest(1)
     i = 1
@@ -1977,6 +2086,8 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
     # queries) would otherwise get two identically-labelled sections. Every
     # distinct result goes in its block, and a retry that found something
     # replaces the empty first try ("No notes found.") rather than hiding behind it.
+    # An empty answer that names its own lookup ("No messages matching 'Sam'…"),
+    # or came after a find, is a separate lookup and stays.
     grouped: dict[str, list[str]] = {}
     for name, result in results:
         texts = grouped.setdefault(name, [])
@@ -1984,9 +2095,11 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
             texts.append(text)
     blocks: list[str] = []
     for name, texts in grouped.items():
-        found = [text for text in texts if not _empty_read(name, text)]
+        found = [i for i, text in enumerate(texts) if not _empty_read(name, text)]
+        shown = [text for i, text in enumerate(texts)
+                 if not found or i in found or i > found[-1] or _NAMED_LOOKUP.search(text)]
         label = _SOURCE_LABELS.get(name, name)
-        blocks.append(f"**{label}:**\n" + "\n\n".join(found or texts))
+        blocks.append(f"**{label}:**\n" + "\n\n".join(shown))
     return "\n\n".join(blocks)
 
 
@@ -1995,6 +2108,8 @@ def _merge_results(results: list[tuple[str, str]]) -> str:
 # ("No meetings on Fridays.", "None of the results mention a date.") is not one.
 _EMPTY_READ_NOTICE = re.compile(
     r"\(?(?:no|nothing)\b[^\n]*\b(?:found|match\w*|results?)\b", re.I)
+# A quoted query in a notice: "No messages matching 'Sam'", "matching “Dana”".
+_NAMED_LOOKUP = re.compile(r"(?<!\w)['\"“‘]\w")
 
 
 def _empty_read(name: str, text: str) -> bool:
@@ -3476,6 +3591,15 @@ async def run_agent(
     #     that could not be written). These are not retries that might succeed;
     #     the model has to find another way, which is thinking. Never cleared.
     tools_answered: set[str] = set()
+    # Reads that ran and found nothing, and whether every required tool is a
+    # registered read: an empty source then counts as answered (see _read_empty).
+    # By category, not only _EFFECT_TOOLS: create_note, set_timer, run_shell and
+    # other writes are not on that list, and an empty source cannot feed them.
+    tools_read_empty: set[str] = set()
+    _reads_only = all(
+        name not in _EFFECT_TOOLS
+        and getattr(_registry().get(name), "category", None) in _read_categories()
+        for group in required_tool_groups for name in group)
     failed_tools: set[str] = set()
     hard_failed: set[str] = set()
     skills_misnamed: set[str] = set()
@@ -3486,9 +3610,17 @@ async def run_agent(
     tool_outcomes: list[tuple[str, object]] = []
     fresh_personal_evidence = False
     completed_effects: dict[str, str] = {}
+    # The words this turn's successful writes carried (a text's body, a
+    # reminder's title), for model_only.own_switch_claim.
+    written_this_turn: list[str] = []
     # Effects that succeeded (or were planned, in a dry run) this turn, keyed by
     # _effect_duplicate_key. A distinct second write runs; a repeat does not.
     effect_keys_done: set[str] = set()
+    # The same effects keyed on the arguments as the model first wrote them: a
+    # send to the name "Sam" is recorded under Sam's bound address, and a repeat
+    # of the name is checked before that binding. Kept apart so the cap above
+    # still counts one change once.
+    effect_key_aliases: set[str] = set()
     executed_strict_reads: dict[str, int] = {}
     # Reads that already succeeded this turn, keyed by tool and exact
     # arguments. An identical repeat returns a pointer to the earlier result
@@ -3529,12 +3661,14 @@ async def run_agent(
             from dataclasses import replace
             outcome = replace(outcome, status="succeeded")
         from service.tools.registry import not_done_receipt
-        if (outcome.status == "needs_input" and not planned and not denied
-                and not_done_receipt(get_tool(name), result)):
-            # The tool's proven "Which one?" before any write: what the person
-            # reads is its question, as _stopped_text says it, not a failure.
+        if (not planned and not denied and not_done_receipt(get_tool(name), result)
+                and (outcome.status == "needs_input"
+                     or (name == "update_reminder" and result.question))):
+            # The tool's proven "Which one?" before any write, or its own question
+            # ("What time today should it be due?"): what the person reads is its
+            # question, as _stopped_text says it, not a failure.
             from dataclasses import replace
-            outcome = replace(outcome, facts={
+            outcome = replace(outcome, status="needs_input", facts={
                 **outcome.facts, "question": result.question or _user_facing_failure(result)})
         if model_led_discovery and str(result).startswith((
                 "(error: Action was attempted but", "(error: Action did not return a verified")):
@@ -3599,6 +3733,7 @@ async def run_agent(
         if outcome.status == "succeeded":
             if outcome.effect != "read" and args is not None:
                 completed_effects[_action_fingerprint(name, args)] = result
+                written_this_turn.extend(value for value in args.values() if isinstance(value, str))
             low = outcome.text.lower()
             for source, action, predicate, value in conditional_tools:
                 if source != name:
@@ -3619,10 +3754,17 @@ async def run_agent(
                         waived_tools.add(action)
         return outcome
 
-    def _unmet_group() -> frozenset[str] | None:
-        covered = tools_answered | waived_tools
+    def _read_empty(group) -> bool:
+        """On a turn that only reads, a required source that was checked and
+        found nothing ("Nothing scheduled in today.") has answered. Only once
+        every tool in its group came back empty, so another source is still tried."""
+        return _reads_only and bool(group) and group <= tools_read_empty
+
+    def _unmet_group(asked: frozenset[str] = frozenset()) -> frozenset[str] | None:
+        """`asked`: tools that stopped on their own question to the person."""
+        covered = tools_answered | waived_tools | asked
         return next((group for group in required_tool_groups
-                     if not (group & covered)), None)
+                     if not (group & covered) and not _read_empty(group)), None)
 
     def _unmet_candidates(group) -> set[str]:
         latest = dict(tool_outcomes)
@@ -3681,7 +3823,11 @@ async def run_agent(
             return ("Dry run only — planned update_reminder. No message, email, reminder, "
                     "file, calendar item, or setting was changed.")
         receipts = []
-        incomplete = _unmet_group() is not None
+        # A required update that asked the person a question is waiting on
+        # their answer, not left undone.
+        asked = any(outcome.status == "needs_input" and outcome.facts.get("question")
+                    for _, outcome in actions)
+        incomplete = _unmet_group(frozenset({"update_reminder"}) if asked else frozenset()) is not None
         for _, outcome in actions:
             if outcome.status == "succeeded" and outcome.text.startswith("Reminder updated:"):
                 receipts.append(outcome.text)
@@ -3721,7 +3867,8 @@ async def run_agent(
         if uncertain:
             # A missing receipt proves neither sent nor not sent. Stop before
             # the generic verifier can replace it with a definite negative.
-            return uncertain[-1].text
+            # Writes that did succeed this turn are still said first.
+            return _earlier_effect_receipts(uncertain[-1].text)
         if "BLOCKED by safety policy" in (text or ""):
             # A denied tool's line is for the model, never the answer.
             if ask_blocked & {"web_search", "web_fetch", "http_request"} or "Private data is in context" in text:
@@ -4082,7 +4229,7 @@ async def run_agent(
             hard_failed.add(_name)
             if _direct_outcome.effect != "read":
                 if _name in _TERMINAL_OUTBOUND_DENIALS:
-                    return await _finish_denied_outbound(emit, _result)
+                    return await _finish_denied_outbound(emit, _result, _earlier_effect_receipts)
                 response = (_reminder_update_receipts() or
                             _earlier_effect_receipts(
                                 "The requested action was not completed because approval was denied."))
@@ -4097,6 +4244,8 @@ async def run_agent(
             return response
         elif _direct_outcome.status in {"failed", "needs_input", "no_match", "unsupported"}:
             failed_tools.add(_name)
+            if _direct_outcome.status == "no_match" and _direct_outcome.effect == "read":
+                tools_read_empty.add(_name)
             if _direct_outcome.effect != "read":
                 response = (_reminder_update_receipts() or
                             _earlier_effect_receipts(_stopped_text(_registry().get(_name), _result)))
@@ -4114,13 +4263,15 @@ async def run_agent(
                 return ""
         if (_direct_outcome.status == "denied"
                 and _name in _TERMINAL_OUTBOUND_DENIALS):
-            return await _finish_denied_outbound(emit, _result)
+            return await _finish_denied_outbound(emit, _result, _earlier_effect_receipts)
         # Typed workflow source groups are singletons. Once one of those
         # required reads fails, later contact lookups cannot make the payload
         # complete and only add latency. Stop dispatching downstream reads;
-        # the terminal response below reports the source failure.
+        # the terminal response below reports the source failure. An empty
+        # read on a turn that only reads is an answer: the other sources run.
         if (_direct_outcome.effect == "read"
                 and _direct_outcome.status in {"failed", "no_match", "needs_input", "unsupported"}
+                and not (_direct_outcome.status == "no_match" and _reads_only)
                 and frozenset({_name}) in required_tool_groups):
             break
 
@@ -4134,9 +4285,22 @@ async def run_agent(
         (name, outcome) for name, outcome in tool_outcomes
         if outcome.effect == "read"
         and outcome.status in {"failed", "no_match", "needs_input", "unsupported"}
+        and not (outcome.status == "no_match" and _reads_only)
         and any(name in group and not (group & tools_answered)
                 for group in required_tool_groups)
     ), None)
+    if (required_direct_failure is None and required_tool_groups
+            and all(_read_empty(group) for group in required_tool_groups)):
+        # Every required source was read and is empty: each one's own words,
+        # with no narration (the strict lookup below does the same).
+        response = "\n".join(text for text in dict.fromkeys(
+            next((outcome.text for name, outcome in tool_outcomes
+                  if name in group and outcome.status == "no_match"), "")
+            for group in required_tool_groups) if text)
+        response = _reminder_update_receipts() or response
+        await emit({"type": "text", "text": response})
+        await emit({"type": "done"})
+        return response
     if required_direct_failure is not None:
         name, outcome = required_direct_failure
         if outcome.status == "no_match":
@@ -4898,7 +5062,8 @@ async def run_agent(
                 # Within the room an ordinary step always has: what refused it
                 # is the window, not the size of what the user sent.
                 short_request = _ask_must_carry() <= _ASK_STEP_MESSAGE_FLOOR
-                too_long = _ask_too_long_text(model, model_window, short_request)
+                too_long = _ask_too_long_text(model, model_window, short_request,
+                                              _ask_window_setting(client))
                 audit("ask_step_too_large", step=_step, results=len(clean_results),
                       window=model_window, short_request=short_request)
                 if clean_results:
@@ -5202,7 +5367,7 @@ async def run_agent(
                     if text:
                         audit("ask_salvaged_reasoning", step=_step)
                 if (ask_direct and not ask_write_nudged and _step < max_steps - 1
-                        and pure_writing(memory_query) and _ASK_WRITE_DODGE.search(text or "")):
+                        and pure_writing(memory_query) and _ask_write_dodged(text or "", memory_query)):
                     # "I can't write a LinkedIn post… what's the job title?":
                     # one nudge to write it with placeholders instead.
                     ask_write_nudged = True
@@ -5445,7 +5610,7 @@ async def run_agent(
                 text = ASK_UNKNOWN_MESSAGE
             if ask_quality and not test_mode:
                 from service.model_only import OWN_SWITCH_ANSWER, own_switch_claim
-                if own_switch_claim(text):
+                if own_switch_claim(text, written=" ".join(written_this_turn)):
                     # "I've turned on Full access": no tool changes Harbor's own
                     # permissions or switches, so this is never true.
                     audit("ask_own_switch_claim", step=_step)
@@ -5577,7 +5742,8 @@ async def run_agent(
             (_bcid, _batch_name, _batch_args) for _bcid, _batch_name, _batch_args in _batch_calls
             if not (_batch_name == "add_calendar_event"
                     and calendar_time_problem(_batch_args.get("when_iso")))]
-        if len(_batch_calls) > 1:
+        # A dry run never asks: its per-call stub answers before any card.
+        if len(_batch_calls) > 1 and not test_mode:
             for _bcid, _batch_name, _batch_args in _batch_calls:
                 if _batch_name == "add_calendar_event":
                     _batch_args["when_iso"] = bind_calendar_local_start(
@@ -5813,7 +5979,9 @@ async def run_agent(
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
                 continue
 
-            if name in _EFFECT_TOOLS and _effect_duplicate_key(name, args) in effect_keys_done:
+            _raw_effect_key = _effect_duplicate_key(name, args) if name in _EFFECT_TOOLS else None
+            if name in _EFFECT_TOOLS and (_raw_effect_key in effect_keys_done
+                                          or _raw_effect_key in effect_key_aliases):
                 # Only a true repeat: the same tool on the same target or with
                 # equivalent arguments. A different reminder, event or setting
                 # in the same turn is its own action and runs (with its own
@@ -6086,7 +6254,8 @@ async def run_agent(
                 await emit({"type": "tool_result", "id": cid, "result": result})
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
                 continue
-            if name in _EFFECT_TOOLS and _effect_duplicate_key(name, args) in effect_keys_done:
+            if name in _EFFECT_TOOLS and (_effect_duplicate_key(name, args) in effect_keys_done
+                                          or _raw_effect_key in effect_key_aliases):
                 # The same repeat check, on the arguments as bound: a send to
                 # "Sam" became Sam's verified address only just above.
                 result = (f"({name} already succeeded earlier this turn with these arguments; "
@@ -6419,6 +6588,10 @@ async def run_agent(
                 name, result, args=args,
                 denied=(dec.tier is Tier.DENY or
                         (dec.tier is Tier.CONFIRM and result == "The user denied this action.")))
+            if (_raw_effect_key is not None and outcome.status in {"succeeded", "planned"}):
+                # A send to a name was just recorded under its bound address: a
+                # repeat that names the contact again is the same send.
+                effect_key_aliases.add(_raw_effect_key)
             if (name in (strict_read_limits or {})
                     and (dec.tier is Tier.ALLOW
                          or (dec.tier is Tier.CONFIRM
@@ -6452,7 +6625,7 @@ async def run_agent(
                 hard_failed.add(name)
                 if outcome.effect != "read":
                     if name in _TERMINAL_OUTBOUND_DENIALS:
-                        return await _finish_denied_outbound(emit, result)
+                        return await _finish_denied_outbound(emit, result, _earlier_effect_receipts)
                     response = (_reminder_update_receipts() or
                                 _earlier_effect_receipts(
                                     "The requested action was not completed because approval was denied."))
@@ -6487,6 +6660,8 @@ async def run_agent(
                     return response
             elif outcome.status == "succeeded":
                 tools_answered.add(name)
+            elif outcome.status == "no_match" and outcome.effect == "read":
+                tools_read_empty.add(name)
             ran_tool = _registry().get(name)
             if read_key is None and (ran_tool is None or ran_tool.category not in _read_categories()):
                 # Any non-read tool that ran (even one that failed part-way) may
@@ -6531,7 +6706,7 @@ async def run_agent(
                     await emit({"type": "done"})
                     return ""
             if outcome.status == "denied" and name in _TERMINAL_OUTBOUND_DENIALS:
-                return await _finish_denied_outbound(emit, result)
+                return await _finish_denied_outbound(emit, result, _earlier_effect_receipts)
             if name == "create_tool" and get_tool(str(args.get("name", "")).strip().lower()):
                 # A tool created THIS turn is usable for the rest of it. The
                 # schema list is otherwise built once before the loop, so a

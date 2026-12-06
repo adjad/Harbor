@@ -128,8 +128,10 @@ async def disconnect(platform: str) -> dict[str, Any]:
         pass
 
     def erase() -> None:
-        store.erase(platform)
+        # The selection first: a sync that takes the store's lock after the
+        # erase finds nothing picked and keeps nothing.
         selection.clear(platform)
+        store.erase(platform)
         for account in credentials.accounts_for(platform):
             credentials.delete(account)
     await asyncio.to_thread(erase)

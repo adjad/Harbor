@@ -11,8 +11,8 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(unconfirmed.status == nil && unconfirmed.rest.hasPrefix("Not confirmed"), "unconfirmed Full access is never off")
     check(QuickSettingsText.fullAccess(on: true, pending: true).status == nil, "a pending change shows no status word")
 
-    // Save memory: neutral lines; unconfirmed is never "off"; the help names the
-    // 5.5 GB, both timers, the reload on opening Ask, the ~6 s wait, the hourly
+    // Save memory: neutral lines; unconfirmed is never "off"; the help names no
+    // fixed size, both timers, the reload on opening Ask, the ~6 s wait, the hourly
     // catch-up and what off means.
     check(QuickSettingsText.saveMemory(on: true, pending: false).contains("memory")
           && QuickSettingsText.saveMemory(on: true, pending: false).contains("not using"), "Save memory on")
@@ -20,9 +20,9 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsText.saveMemory(on: nil, pending: false) == "Not confirmed", "unconfirmed Save memory is never off")
     check(QuickSettingsText.saveMemory(on: true, pending: true).hasPrefix("Updating"), "a pending Save memory change waits")
     let memoryHelp = QuickSettingsText.saveMemoryHelp
-    check(memoryHelp.contains("5.5 GB") && memoryHelp.contains("5 minutes without using Harbor")
+    check(!memoryHelp.contains("GB") && memoryHelp.contains("5 minutes without using Harbor")
           && memoryHelp.contains("sooner when your Mac runs low on memory"),
-          "Save memory help names the size and when it unloads")
+          "Save memory help names no fixed size and says when it unloads")
     check(memoryHelp.contains("Research and Smart Search keep it loaded"), "Save memory help says running work holds it")
     check(memoryHelp.contains("Opening Ask") && memoryHelp.contains("6 seconds") && memoryHelp.contains("once an hour"),
           "Save memory help names the reload, the wait and the catch-up")
@@ -36,6 +36,7 @@ func quickSettingsChecks(_ check: (Bool, String) -> Void) {
     check(QuickSettingsText.saveMemory(on: true, pending: false, detail: omlx).contains("Gemma memory"),
           "on oMLX it names the Gemma")
     let omlxHelp = QuickSettingsText.saveMemoryHelp(detail: omlx)
+    check(!omlxHelp.contains("GB"), "the oMLX help names no fixed size")
     check(omlxHelp.contains("only ever unloads that one model") && omlxHelp.contains("another app has used")
           && omlxHelp.contains("unless another model is loaded"), "the oMLX help says what it leaves alone")
     check(!omlxHelp.lowercased().contains("notch"), "the oMLX help names no notch")

@@ -37,8 +37,8 @@ Rules kept here:
   reaches the app, the app's own refusal proves nothing (outbox.py, by design),
   so everything that can be refused is refused HERE, before outbox.request:
   not turned on, chat not picked, a group or a number-less chat, empty or too
-  long, WhatsApp not installed, no Full Disk Access, no Accessibility (the last
-  two as the app's latest read reported them).
+  long, WhatsApp not installed, no Full Disk Access, a store the app couldn't
+  read, no Accessibility (the last three as the app's latest read reported them).
 """
 from __future__ import annotations
 
@@ -60,6 +60,8 @@ FULL_DISK_ACCESS = ("Give Harbor Full Disk Access in System Settings › Privacy
 ACCESSIBILITY = ("Harbor needs Accessibility to press Send in WhatsApp. Turn Harbor on in System "
                  "Settings › Privacy & Security › Accessibility, then try again.")
 NOT_INSTALLED = "WhatsApp isn't installed on this Mac, so nothing was sent."
+STORE_UNREADABLE = ("Harbor can't read WhatsApp's chats on this Mac right now, so it couldn't check that a "
+                    "send went out. Nothing was sent.")
 GROUPS_REFUSED = ("Harbor can't send to WhatsApp groups: WhatsApp gives Harbor no way to open "
                   "one exact group, so nothing was sent. Send it in WhatsApp yourself.")
 NO_NUMBER = ("WhatsApp doesn't show this chat's phone number to Harbor, so Harbor can't open "
@@ -223,6 +225,11 @@ class WhatsAppAdapter(PlatformAdapter):
             # Without it the sent row can't be looked for, so a send could never
             # be confirmed: refused here rather than reported as unknown later.
             return "Harbor can't read WhatsApp without Full Disk Access, so nothing was sent. " + FULL_DISK_ACCESS
+        if kind == "unreadable":
+            # The same for a store Harbor can't read (a layout it doesn't recognise).
+            # The app checks again before opening WhatsApp (WhatsAppSender's
+            # store_unreadable), since this is only the last read's word.
+            return STORE_UNREADABLE
         if self._accessibility is False:
             return ACCESSIBILITY
         return None

@@ -88,6 +88,9 @@ struct ComposedBrief: Equatable {
 
     /// Which top-level section a header opens, or nil for a sub-header.
     static func kind(_ header: String) -> Kind? {
+        // A texted person or group ("**👤 Maile**") is a Messages sub-header, even
+        // when the name starts like a section ("Maile", "Today", "Inbox").
+        if header.hasPrefix("\u{1F464}") || header.hasPrefix("\u{1F465}") { return nil }
         let name = String(header.unicodeScalars.drop { !CharacterSet.alphanumerics.contains($0) })
             .lowercased()
         if name.hasPrefix("how harbor works") { return .intro }

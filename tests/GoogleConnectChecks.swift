@@ -95,6 +95,25 @@ struct GoogleConnectChecks {
         let tasksNote = GoogleErase.note(account: "a@gmail.com", response: ["ok": true, "removed": ["a@gmail.com"],
             "erased": ["a@gmail.com": ["mail": "erased", "google_tasks": "erased 2"]]])
         check(tasksNote.contains("Google Tasks copy"), "erase note names the Google Tasks copy")
+        // A part that failed to erase is named, never read as a complete erase.
+        let tasksFailed = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"],
+            "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased",
+                                       "proactive": "erased", "google_tasks": "failed: OSError"]]])
+        check(tasksFailed.contains("Not confirmed erased: Google Tasks copy.") && !tasksFailed.contains("erased its mail, calendar events, to-dos and Google Tasks copy"),
+              "a failed Google Tasks erase is called out")
+        let otherFailed = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"],
+            "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased",
+                                       "proactive": "erased", "daily_summary": "failed: OSError"]]])
+        check(otherFailed.contains("Not confirmed erased: saved daily summary."), "any other failed part is called out too")
+        let silentFailure = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"], "erased": [String: Any]()])
+        check(silentFailure.hasSuffix("Not confirmed erased: calendar events, mail, mail summary, to-dos."),
+              "an erase that reports nothing names every part as not confirmed")
+        let unnamedFailure = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"],
+            "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased", "proactive": "erased"]]])
+        check(unnamedFailure.hasSuffix("Some local data may remain."), "an erase that is not ok never reads as complete")
+        let oldService = GoogleErase.note(account: "a@gmail.com", response: ["ok": false, "removed": ["a@gmail.com"],
+            "erased": ["a@gmail.com": ["mail": "erased", "calendar": "erased 3", "mail_overviews": "erased", "proactive": "failed: OSError"]]])
+        check(oldService.hasSuffix("Not confirmed erased: to-dos."), "a part not reported by an older service is not named")
 
         // Google Tasks: its own line per account, never the account's state.
         check(connected.tasks == nil, "a service without Google Tasks shows no Tasks line")

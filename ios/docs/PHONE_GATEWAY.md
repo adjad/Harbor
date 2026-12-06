@@ -14,7 +14,7 @@ iPhone ──(Tailscale / WireGuard)──> gateway  100.x.y.z:8799 ──> 127.
 - Binds **only** to this Mac's Tailscale IPv4 (`tailscale ip -4`). It refuses to
   start when Tailscale has no address, and never binds `0.0.0.0`, `::` or a LAN
   address. `--host 127.0.0.1` exists for tests and local debugging only.
-- State lives in `$MOE_DIR/phone_gateway/` (default `~/.moe/phone_gateway/`),
+- State lives in `$HARBOR_HOME/phone_gateway/` (default `~/.moe/phone_gateway/`),
   directory `0700`, files `0600`.
 - Upstream is fixed at `http://127.0.0.1:8765` (`--backend` overrides it, for
   tests and the isolated 8775 backend only).

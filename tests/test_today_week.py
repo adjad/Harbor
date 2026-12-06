@@ -65,6 +65,39 @@ def test_seven_days_with_counts_from_the_calendar(client):
     assert got["days"][3]["due"] == 1
 
 
+NY = "America/New_York"
+
+
+def ny(month, day, hour, minute=0, second=0, fold=0):
+    return datetime(2026, month, day, hour, minute, second, fold=fold, tzinfo=ZoneInfo(NY)).timestamp()
+
+
+@pytest.mark.parametrize("day,start,end,span", [
+    # Spring forward (2026-03-08, 2:00 -> 3:00) and fall back (2026-11-01, 2:00 -> 1:00):
+    # the app draws spans on the day's clock face, so 9:00 is 540 whatever the day's length.
+    ("2026-03-08", ny(3, 8, 9), ny(3, 8, 10), [540, 600]),
+    ("2026-11-01", ny(11, 1, 9), ny(11, 1, 10), [540, 600]),
+    ("2026-03-08", ny(3, 8, 1, 30), ny(3, 8, 3, 30), [90, 210]),        # across the skipped hour
+    ("2026-03-08", ny(3, 8, 22), ny(3, 9, 1), [1320, 1440]),             # runs past midnight
+    ("2026-03-08", ny(3, 7, 23), ny(3, 8, 1), [0, 60]),                  # began the day before
+    ("2026-11-01", ny(11, 1, 0, 30), ny(11, 1, 1, 30), [30, 90]),        # the first 1:30
+    ("2026-11-01", ny(11, 1, 1, 30, fold=1), ny(11, 1, 2, 30), [90, 150]),  # the repeated 1:30
+    ("2026-11-01", ny(11, 1, 1, 50), ny(11, 1, 1, 10, fold=1), [110, 130]),  # ends "before" it starts
+    ("2026-11-01", ny(11, 1, 23), ny(11, 2, 2), [1380, 1440]),
+    # An ordinary day keeps the numbers it always had, rounded out to whole minutes.
+    ("2026-03-09", ny(3, 9, 9), ny(3, 9, 10), [540, 600]),
+    ("2026-03-09", ny(3, 9, 9, 0, 30), ny(3, 9, 9, 59, 30), [540, 600]),
+    ("2026-03-09", ny(3, 9, 0), ny(3, 9, 0, 1), [0, 1]),
+    ("2026-03-09", ny(3, 9, 23, 59), ny(3, 10, 0), [1439, 1440]),
+])
+def test_spans_are_clock_minutes_on_a_daylight_saving_day(client, day, start, end, span):
+    c, store = client
+    store.sync_source("calendar", [event("e1", start, end)],
+                      diagnostics=dict(coverage_start=ny(1, 1, 0), coverage_end=ny(12, 31, 0)))
+    got = c.get("/assistant/today/week", params={"start": day, "timezone": NY}).json()["days"][0]
+    assert got["calendar_ready"] is True and got["spans"] == [span + ["calendar"]]
+
+
 def test_a_day_without_a_current_calendar_has_no_numbers(client, monkeypatch):
     c, store = client
     sync(store, "calendar", [event("e1", at(22, 9), at(22, 10))])

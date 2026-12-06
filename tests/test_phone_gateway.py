@@ -1,4 +1,4 @@
-"""Phone gateway tests. Hermetic: fake upstream via httpx.MockTransport, MOE_DIR in
+"""Phone gateway tests. Hermetic: fake upstream via httpx.MockTransport, HARBOR_HOME in
 tmp_path, no processes, no real backend, no Tailscale."""
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ class Env:
 
 @contextmanager
 def make_env(tmp_path, monkeypatch, **app_kwargs):
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     env = Env()
     env.state = tmp_path / "moe" / "phone_gateway"
     env.upstream = Upstream()
@@ -277,7 +277,7 @@ def test_cli_revoke_waits_for_a_server_write_in_progress(tmp_path):
 
 
 def test_cli_pair_devices_revoke(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     monkeypatch.setattr(tailscale, "tailscale_ipv4", lambda: "100.101.102.103")
     monkeypatch.setattr(tailscale, "magicdns_name", lambda: "macbook.tail1234.ts.net")
     monkeypatch.setattr(cli, "_computer_name", lambda: "Hollis's MacBook")
@@ -308,14 +308,14 @@ def test_cli_pair_devices_revoke(tmp_path, monkeypatch, capsys):
 
 
 def test_cli_pair_without_tailscale_creates_nothing(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     monkeypatch.setattr(tailscale, "tailscale_ipv4", lambda: None)
     assert cli.main(["pair"]) == 2
     assert not (tmp_path / "moe" / "phone_gateway" / "devices.json").exists()
 
 
 def test_cli_pair_falls_back_to_url_when_qr_unavailable(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     monkeypatch.setattr(tailscale, "tailscale_ipv4", lambda: "100.64.0.9")
     monkeypatch.setattr(tailscale, "magicdns_name", lambda: None)
     monkeypatch.setattr(qrmod, "render_qr", lambda text, color=True: None)
@@ -418,7 +418,7 @@ def test_agent_upstream_error_status_passes_through(env):
 
 
 def test_phone_disconnect_closes_upstream_stream(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     upstream = Upstream()
     upstream.stream = ChunkStream(SSE_CHUNKS, hang_after_first=True)
     app = create_app(transport=httpx.MockTransport(upstream))
@@ -782,7 +782,7 @@ def test_magicdns_name_strips_trailing_dot(monkeypatch):
 
 def test_serve_refuses_0000_and_never_starts_uvicorn(tmp_path, monkeypatch, capsys):
     import uvicorn
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     started = []
     monkeypatch.setattr(uvicorn.Server, "run", lambda self, *a, **k: started.append(self.config.host))
     assert cli.main(["serve", "--host", "0.0.0.0"]) == 2
@@ -793,36 +793,68 @@ def test_serve_refuses_0000_and_never_starts_uvicorn(tmp_path, monkeypatch, caps
     assert "refused" in capsys.readouterr().err
 
 
+def _fake_listener(monkeypatch):
+    """Record the addresses serve binds; the sandbox can't open a real listener."""
+    import socket
+    bound = []
+
+    class Listener:
+        def close(self):
+            pass
+
+    def create_server(address, **kwargs):
+        bound.append(address)
+        return Listener()
+
+    monkeypatch.setattr(socket, "create_server", create_server)
+    return bound
+
+
 def test_serve_binds_tailscale_ip_and_loopback_override(tmp_path, monkeypatch):
     import uvicorn
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     started = []
     monkeypatch.setattr(uvicorn.Server, "run",
                         lambda self, *a, **k: started.append((self.config.host, self.config.port)))
     monkeypatch.setattr(tailscale, "_run", lambda a, timeout=8.0: "100.88.1.2\n")
     monkeypatch.setattr(cli, "_computer_name", lambda: "Mac")
+    bound = _fake_listener(monkeypatch)
     assert cli.main(["serve"]) == 0
     assert cli.main(["serve", "--host", "127.0.0.1", "--port", "18799"]) == 0
     assert started == [("100.88.1.2", 8799), ("127.0.0.1", 18799)]
+    assert bound == [("100.88.1.2", 8799), ("127.0.0.1", 18799)]
 
 
 def test_backend_must_be_loopback(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOE_DIR", str(tmp_path / "moe"))
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     with pytest.raises(ValueError):
         create_app(backend="http://example.com:8765")
     with pytest.raises(ValueError):
         create_app(backend="https://127.0.0.1:8765")
     create_app(backend="http://127.0.0.1:8775")
+    _fake_listener(monkeypatch)
     assert cli.main(["serve", "--host", "127.0.0.1", "--backend", "http://10.0.0.1:1"]) == 2
 
 
 def test_state_dir_defaults_under_home(tmp_path, monkeypatch):
     from service.phone_gateway.store import state_dir
-    monkeypatch.delenv("MOE_DIR", raising=False)
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     path = state_dir()
     assert path == Path(tmp_path) / ".moe" / "phone_gateway"
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
+
+
+def test_state_dir_follows_harbor_home_beside_the_link_key(tmp_path, monkeypatch):
+    from service import gateway_link
+    from service.phone_gateway.store import state_dir
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "scratch"))
+    monkeypatch.setenv("MOE_DIR", str(tmp_path / "old-name"))
+    monkeypatch.setenv("HOME", str(tmp_path / "realhome"))
+    path = state_dir()
+    assert path == tmp_path / "scratch" / "phone_gateway"
+    assert path == gateway_link.secret_path().parent
+    assert not (tmp_path / "old-name").exists() and not (tmp_path / "realhome").exists()
 
 
 def test_qr_matrix_trims_coreimage_border():

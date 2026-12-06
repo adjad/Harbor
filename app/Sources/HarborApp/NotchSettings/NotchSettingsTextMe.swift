@@ -191,6 +191,7 @@ struct NotchSettingsTextMe: View {
         // Brief's hours do; a read that got through replaces them, whatever it says.
         if let confirmed {
             state = confirmed
+            waitingForNumber = TextMeFlow.waitingAfterRead(waiting: waitingForNumber, serviceEnabled: confirmed.enabled)
             if handleDraft.isEmpty || handleDraft == seededHandle { handleDraft = confirmed.handle }
             seededHandle = confirmed.handle
         }
@@ -216,6 +217,11 @@ struct NotchSettingsTextMe: View {
             case .refused(let reason):
                 message = reason
                 messageIsError = true
+                // A refused turn-on leaves Text me off: keep the switch on, waiting for a
+                // corrected number, so the next Save turns it on.
+                waitingForNumber = TextMeFlow.waitingAfterRefusal(
+                    waiting: waitingForNumber, askedOn: enabled, kindChange: kinds != nil,
+                    serviceEnabled: state?.enabled ?? false)
             case .lost:
                 // A lost reply may mean the write happened; only a fresh read can tell, by
                 // comparing what it shows with what was asked for.
@@ -252,7 +258,8 @@ struct NotchSettingsTextMe: View {
         if refreshes { Self.remember(confirmed) }
         handleDraft = confirmed.handle
         seededHandle = confirmed.handle
-        if confirmed.enabled { waitingForNumber = false }
+        // A confirmed reply never needs the wait: a waiting save sends on, an off-toggle ends it.
+        waitingForNumber = false
         if kinds == nil, confirmed.enabled {
             message = TextMeFlow.savedLine(handle: confirmed.handle)
             messageIsError = false

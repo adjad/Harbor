@@ -314,6 +314,7 @@ struct NotchAppsDelegateSlot: View {
                              + "name is only what \(person.app) shows.", detailLines: nil) {
                 Text((person.status == "blocked" ? "Ignored"
                      : person.status == "once" ? "Allowed once today"
+                     : person.status == "once_expired" ? "Was allowed once"
                      : person.autoAccept ? "Allowed · books without asking" : "Allowed"))
             } control: {
                 HStack(spacing: 6) {

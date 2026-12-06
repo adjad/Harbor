@@ -56,14 +56,45 @@ _CITIES = {
     "lagos": "Africa/Lagos", "nairobi": "Africa/Nairobi",
     "honolulu": "Pacific/Honolulu", "anchorage": "America/Anchorage",
     "utc": "UTC", "gmt": "UTC",
+    # Countries and states with one zone, and US zone abbreviations, as people say them.
+    "new york city": "America/New_York", "california": "America/Los_Angeles",
+    "india": "Asia/Kolkata", "china": "Asia/Shanghai", "south korea": "Asia/Seoul",
+    "uk": "Europe/London", "united kingdom": "Europe/London", "great britain": "Europe/London",
+    "britain": "Europe/London", "england": "Europe/London", "scotland": "Europe/London",
+    "wales": "Europe/London", "ireland": "Europe/Dublin", "france": "Europe/Paris",
+    "germany": "Europe/Berlin", "spain": "Europe/Madrid", "italy": "Europe/Rome",
+    "netherlands": "Europe/Amsterdam",
+    "pst": "America/Los_Angeles", "pdt": "America/Los_Angeles", "edt": "America/New_York",
+    "cst": "America/Chicago", "cdt": "America/Chicago", "mdt": "America/Denver",
 }
 
 
-def _resolve_zone(place: str) -> ZoneInfo | None:
+def _key(place: str) -> str:
     key = re.sub(r"\s+", " ", (place or "").strip().lower())
     key = re.sub(r"^(?:in|at|the)\s+", "", key)
+    # "Tokyo time", "Pacific time zone": the place, not the words after it.
+    return re.sub(r"\s+(?:time(?:\s*zone)?|timezone)$", "", key)
+
+
+def _resolve_zone(place: str) -> ZoneInfo | None:
+    key = _key(place)
     if not key:
         return None
+    zone = _lookup(key)
+    if zone is None and key.count(",") == 1:
+        # "Paris, France": the city, when the place after the comma keeps the same
+        # time. "Paris, Texas" or "London, Ontario" is another city: not guessed.
+        city, region = (part.strip() for part in key.split(","))
+        a = _lookup(city) if city else None
+        b = _lookup(region) if region else None
+        if a is not None and b is not None:
+            now = dt.datetime.now(dt.timezone.utc)
+            if now.astimezone(a).utcoffset() == now.astimezone(b).utcoffset():
+                return a
+    return zone
+
+
+def _lookup(key: str) -> ZoneInfo | None:
     if key in _CITIES:
         return ZoneInfo(_CITIES[key])
     # An exact IANA name, however the user cased it.
@@ -83,7 +114,9 @@ def _fmt(when: dt.datetime) -> str:
 
 
 _DISPLAY = {"sf": "San Francisco", "la": "Los Angeles", "nyc": "New York",
-            "utc": "UTC", "gmt": "GMT"}
+            "utc": "UTC", "gmt": "GMT", "uk": "UK",
+            "pst": "Pacific Time", "pdt": "Pacific Time", "edt": "Eastern Time",
+            "cst": "Central Time", "cdt": "Central Time", "mdt": "Mountain Time"}
 
 
 def _label(place: str, zone: ZoneInfo) -> str:
@@ -93,12 +126,14 @@ def _label(place: str, zone: ZoneInfo) -> str:
     ("New York"). Short abbreviations are expanded ("sf" -> San Francisco, not
     "Sf"), and an IANA name they typed ("Europe/London") shows its own city.
     """
-    key = re.sub(r"\s+", " ", (place or "").strip().lower())
-    key = re.sub(r"^(?:in|at|the)\s+", "", key)
+    key = _key(place)
+    if "," in key:
+        key = key.split(",", 1)[0].strip()       # "Paris, France" -> Paris
     if key in _DISPLAY:
         return _DISPLAY[key]
     if key and "/" not in key:
-        return key.title()
+        # An IANA name keeps its own spelling: "EST" and "GB", not "Est" and "Gb".
+        return str(zone) if str(zone).lower() == key else key.title()
     city = str(zone).rsplit("/", 1)[-1].replace("_", " ")
     return city if city.upper() == "UTC" else city.title()
 

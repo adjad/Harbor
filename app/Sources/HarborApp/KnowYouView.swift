@@ -65,6 +65,18 @@ final class KnowYouModel: ObservableObject {
         loaded = true
     }
 
+    /// Read the profile again for the setup window, which keeps this model while
+    /// Harbor runs: answers changed since (the notch's /about, Memory › About you)
+    /// show, and Continue never sends back the ones read last time. A fresh opening
+    /// is a fresh flow, so an earlier Done or Not now no longer holds its buttons.
+    /// Not while a save is under way.
+    func reload() async {
+        guard !busy else { return }
+        loaded = false
+        ended = false
+        await load()
+    }
+
     // MARK: Moving
 
     func back() { error = ""; flow.back() }

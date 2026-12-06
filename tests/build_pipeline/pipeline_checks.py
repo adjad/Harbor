@@ -903,14 +903,21 @@ class PipelineTests(unittest.TestCase):
                    GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
         # The native contract cold-compiles Swift; slow hosted runners have
         # needed more than 120 s for it, so allow 300 s.
-        def run(profile, args):
+        def run(profile, args, extra_env=None):
             return subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, str(python), "-B", *args],
-                                  env=env, capture_output=True, text=True, timeout=300)
+                                  env=dict(env, **(extra_env or {})), capture_output=True, text=True, timeout=300)
         probe = "import subprocess; subprocess.run(['/usr/bin/codesign','--version'],check=True)"
         self.assertNotEqual(run(normal, ["-c", probe]).returncode, 0)
         result = run(signing, [str(Path(__file__).resolve()),
                               "PipelineTests.check_adhoc_sign_seals_bundle_for_strict_verification", "-q"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The real re-sign tests must run under real codesign here, never skip.
+        resign = run(signing, [str(Path(__file__).resolve()),
+            "PipelineTests.test_signature_insensitive_inventory_accepts_real_macos_resigning",
+            "PipelineTests.test_real_nested_targets_then_app_root_preserve_exact_entitlement_roles", "-q"],
+            {"HARBOR_REQUIRE_CODESIGN": "1"})
+        self.assertEqual(resign.returncode, 0, resign.stdout + resign.stderr)
+        self.assertNotIn("skipped", resign.stderr)
         native = run(signing, [str(ROOT / "tests/build_pipeline/managed_live_qa_checks.py"),
             "ManagedQAStagingTests.test_native_unavailable_contract_compiles_runs_and_blocks_without_child",
             "ManagedQAStagingTests.test_compiled_native_inventory_rejects_special_mode_mutations", "-q"])
@@ -1861,6 +1868,25 @@ print('external venv readable; private home and writes denied')
                     self.assertEqual(result.stdout, expected,
                                      f"{role} entitlement attempt {attempt + 1}")
 
+    def codesign_denied_or_skip(self, exc):
+        """A sandbox that denies codesign skips these real re-sign tests visibly;
+        the signing-sandbox run sets HARBOR_REQUIRE_CODESIGN so it fails instead."""
+        if exc.filename != "/usr/bin/codesign" or os.environ.get("HARBOR_REQUIRE_CODESIGN") == "1":
+            raise exc
+        self.skipTest("codesign is denied by this sandbox")
+
+    def test_codesign_denial_skips_unless_required(self):
+        denied = PermissionError(1, "denied", "/usr/bin/codesign")
+        with patch.dict(os.environ, {"HARBOR_REQUIRE_CODESIGN": ""}):
+            with self.assertRaises(unittest.SkipTest):
+                self.codesign_denied_or_skip(denied)
+        with patch.dict(os.environ, {"HARBOR_REQUIRE_CODESIGN": "1"}):
+            with self.assertRaises(PermissionError):
+                self.codesign_denied_or_skip(denied)
+        with patch.dict(os.environ, {"HARBOR_REQUIRE_CODESIGN": ""}):
+            with self.assertRaises(PermissionError):
+                self.codesign_denied_or_skip(PermissionError(1, "denied", "/usr/bin/xcrun"))
+
     def test_real_nested_targets_then_app_root_preserve_exact_entitlement_roles(self):
         bundle = self.root / "RealSequence.app"
         main = bundle / "Contents/MacOS/Harbor"
@@ -1901,9 +1927,7 @@ print('external venv readable; private home and writes denied')
                         pass_fds=(descriptor,), stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, text=True, timeout=120)
                 except PermissionError as exc:
-                    if exc.filename != "/usr/bin/codesign":
-                        raise
-                    return
+                    self.codesign_denied_or_skip(exc)
                 self.assertEqual(signed.returncode, 0, signed.stderr)
             release.verify_signed_entitlements(bundle, entitlements)
             self.assertEqual(release.signed_entitlements(main),
@@ -2029,9 +2053,7 @@ print('external venv readable; private home and writes denied')
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", executable],
                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except PermissionError as exc:
-            if exc.filename != "/usr/bin/codesign":
-                raise
-            return
+            self.codesign_denied_or_skip(exc)
         before = release.signature_insensitive_inventory(bundle)
         entitlements = self.root / "fixture.entitlements"
         entitlements.write_text("""<?xml version="1.0" encoding="UTF-8"?>

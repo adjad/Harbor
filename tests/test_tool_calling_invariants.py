@@ -149,20 +149,55 @@ def _outcome(name, effect, status='succeeded'):
     return (name, ToolOutcome(status, f'Synthetic {name} receipt.', effect))
 
 
-# "I've scheduled it" after a calendar booking is the booking, not a send.
+# "I've scheduled it" after a calendar booking or a reminder is the booking, not a send.
 @pytest.mark.parametrize('text', ["Done — I've scheduled it for tomorrow at 12 PM.",
                                   "I've scheduled lunch with Sam for noon — it's on your calendar.",
-                                  "I've scheduled that for 4 PM instead.", 'I have scheduled it.'])
+                                  "I've scheduled that for 4 PM instead.", 'I have scheduled it.',
+                                  "I've scheduled that reminder for 5 PM."])
 @pytest.mark.parametrize('name,effect', [('add_calendar_event', 'created'), ('update_event', 'updated'),
-                                         ('commit_private_meeting', 'created')])
+                                         ('commit_private_meeting', 'created'), ('add_reminder', 'created'),
+                                         ('update_reminder', 'updated')])
 def test_a_calendar_booking_backs_a_scheduled_it(text, name, effect):
+    assert verify_delivery_claims(text, [_outcome(name, effect)]) == text
+
+
+# A message noun in another action joined by "and" is not what was scheduled.
+@pytest.mark.parametrize('text,name,effect', [
+    ("I've scheduled the call for 3 PM and added the email thread to its notes.", 'add_calendar_event', 'created'),
+    ("I've scheduled the meeting with Sam and attached the summary.", 'add_calendar_event', 'created'),
+    ("I've scheduled the review and linked the report in the invite.", 'update_event', 'updated'),
+    ("I've scheduled the dentist appointment for Monday and noted the confirmation email.",
+     'add_calendar_event', 'created'),
+    ("I've scheduled it and added the text from Sam to the notes.", 'add_reminder', 'created'),
+])
+def test_a_message_noun_in_another_action_keeps_the_booking(text, name, effect):
     assert verify_delivery_claims(text, [_outcome(name, effect)]) == text
 
 
 @pytest.mark.parametrize('text,outcomes', [
     ("Done — I've scheduled it for tomorrow at 12 PM.", []),
-    ("Done — I've scheduled it for tomorrow at 12 PM.", [_outcome('add_reminder', 'created')]),
     ("Done — I've scheduled it for tomorrow at 12 PM.", [_outcome('add_calendar_event', 'created', 'failed')]),
+    ("Done — I've scheduled it for tomorrow at 12 PM.", [_outcome('add_reminder', 'created', 'failed')]),
+    ("I've queued it for 9 AM.", [_outcome('add_reminder', 'created')]),
+    ("I've scheduled the text for 9 AM.", [_outcome('add_reminder', 'created')]),
+    ("I've scheduled it, and the text to Sam is scheduled too.", [_outcome('add_reminder', 'created')]),
+    ("I've scheduled it for 9 AM.", [_outcome('add_reminder', 'created'),
+                                     _outcome('schedule_send', 'scheduled', 'failed')]),
+    # The message is in the scheduling clause, or scheduled in a second one.
+    ("I've scheduled it to send the email at 9 AM.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it to send the email at 9 AM.", [_outcome('add_reminder', 'created')]),
+    ("I've scheduled it, the text goes out at 9.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it — the email goes out at 9.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled the call and scheduled the email for 9.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it and queued the text for 9.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled the email and the call for 9.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled a text and added the call to your calendar.", [_outcome('add_calendar_event', 'created')]),
+    # A send joined by "and" still claims a message went out.
+    ("I've scheduled the meeting and forwarded the email to Sam.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled the meeting and emailed the summary to Sam.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it and mailed the report.", [_outcome('add_calendar_event', 'created')]),
+    ("I've scheduled it and texted the summary to Sam.", [_outcome('add_reminder', 'created')]),
+    ("I've scheduled the call and replied to the email from Sam.", [_outcome('add_calendar_event', 'created')]),
     ("I've queued it for 9 AM.", [_outcome('add_calendar_event', 'created')]),
     # A message noun is a scheduled send, whatever else ran.
     ("I've scheduled the text for 9 AM.", [_outcome('add_calendar_event', 'created')]),
@@ -175,6 +210,51 @@ def test_a_calendar_booking_backs_a_scheduled_it(text, name, effect):
 ])
 def test_a_scheduled_send_claim_without_its_receipt_is_still_replaced(text, outcomes):
     assert 'haven\'t sent' in verify_delivery_claims(text, outcomes)
+
+
+# "Did my email to the landlord go through?": what a read of the mail found
+# about an earlier send, dated or with what someone did next, on a turn that
+# tried no send. With nothing read, or with a send tried, it is checked as before.
+_READ_REPORTS = [
+    'Your email was sent to the landlord yesterday.',
+    'It did. Your email was sent successfully to the landlord yesterday at 4:12 PM.',
+    'Your message was delivered and Dana read it at 9:14 PM.',
+    'The report was sent to your manager by Alex.',
+    'Your email was sent, and Dana replied an hour later.',
+    'Your email was sent to the landlord 2 days ago.', 'Your email was sent to Dana last Tuesday.',
+    'Your email was sent to the landlord on Monday.', 'Your message was delivered to Sam on November 3.',
+    'The email was forwarded to your team by your manager.', 'Your email was sent to Dana earlier this week.',
+    'Your text was delivered and Sam responded right away.', 'Your email was sent to Dana and she replied.',
+    'Your email was sent to the landlord, who opened it this morning.',
+]
+
+
+@pytest.mark.parametrize('text', _READ_REPORTS)
+def test_a_read_reporting_an_earlier_send_is_kept(text):
+    assert verify_delivery_claims(text, [_outcome('view_emails', 'read')]) == text
+    assert verify_delivery_claims(text, [_outcome('view_messages', 'read')]) == text
+
+
+@pytest.mark.parametrize('text', _READ_REPORTS)
+def test_the_same_report_without_a_read_or_beside_a_send_is_checked(text):
+    assert 'haven\'t sent' in verify_delivery_claims(text, [])
+    assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read', 'failed')])
+    assert 'haven\'t sent' in verify_delivery_claims(
+        text, [_outcome('view_emails', 'read'), _outcome('send_email', 'sent', 'failed')])
+    assert 'haven\'t sent' in verify_delivery_claims(
+        text, [_outcome('view_emails', 'read'), _outcome('schedule_send', 'scheduled', 'denied')])
+
+
+# A claim of this turn's send is checked after a read too.
+@pytest.mark.parametrize('text', [
+    'Your email was sent to Dana.', 'Your email has been sent to Dana.', 'Your message was sent to Sam at 3:15 PM.',
+    'The email was sent successfully.', 'Your email was sent to Dana by me.', 'Your email was sent to Dana by Harbor.',
+    'I sent your email to the landlord yesterday.', "I've sent the email to Dana.",
+    'Done — your message was sent to Sam.', 'Message delivered to Dad.', 'Your email was sent to Morgan at 3 PM.',
+    'Your message is scheduled at 9 PM.',
+])
+def test_a_send_claim_after_a_read_is_still_replaced(text):
+    assert 'haven\'t sent' in verify_delivery_claims(text, [_outcome('view_emails', 'read')])
 
 
 @pytest.mark.parametrize("tool_name,result", [

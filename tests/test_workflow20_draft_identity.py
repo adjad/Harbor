@@ -11,6 +11,8 @@ from service.tools import action_tools as A, registry as R
 
 PHONE = "+15555550123"
 OTHER = "+15555550456"
+OWN = "pat.fixture@synthetic.invalid"
+_REAL_OWN_ADDRESS_GUARD = A._own_address_guard
 
 
 @pytest.fixture(autouse=True)
@@ -317,6 +319,45 @@ def test_self_address_guard_still_prevents_native_dispatch(monkeypatch):
     result = asyncio.run(main.assistant_send_message_draft({"to": "me@synthetic.invalid", "text": "Hi"}))
     assert result["ok"] is False and "confirm self-send" in result["result"]
     assert A._unreviewed()
+
+
+def _own_address(monkeypatch):
+    from service.safety import policy
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    monkeypatch.setattr(policy, "_FULL_ACCESS", False)
+    monkeypatch.setattr(A, "_own_address_guard", _REAL_OWN_ADDRESS_GUARD)
+    monkeypatch.setattr("service.memory.identity.user_emails", lambda: [OWN])
+
+
+def test_a_draft_to_the_users_own_address_sends_on_the_tap(monkeypatch):
+    """The card shows the literal recipient, so tapping Send confirms a self-send.
+    The tap comes outside any turn, where nothing else can confirm one."""
+    from service import main
+    from service.tools import self_send
+    _own_address(monkeypatch)
+
+    async def prepare():
+        self_send.mark_turn("text myself buy milk but let me see it first")
+        return await A.draft_message(OWN, "buy milk")
+    receipt = asyncio.run(prepare())
+    assert R._valid_message_draft(receipt) and receipt.resolved_to == OWN
+    calls = []
+    async def sink(operation, payload):
+        calls.append((operation, payload))
+        return {"ok": True, "status": "succeeded"}
+    monkeypatch.setattr(A, "app_request", sink)
+    result = asyncio.run(main.assistant_send_message_draft({"to": OWN, "text": "buy milk"}))
+    assert result["ok"] is True
+    assert calls == [("send_message", {"to": OWN, "text": "buy milk"})]
+
+
+def test_only_the_draft_cards_tap_confirms_a_self_send(monkeypatch):
+    # The Brief's reply card and a model's send keep the own-address refusal.
+    from service.proactive import executor
+    _own_address(monkeypatch)
+    assert "USER'S OWN address" in executor._text_policy_problem(OWN, "buy milk")
+    assert executor._text_policy_problem(OWN, "buy milk", confirmed_self_send=True) is None
+    assert "USER'S OWN address" in asyncio.run(A.send_message(OWN, "buy milk"))
 
 
 @pytest.mark.parametrize("direct", [True, False])

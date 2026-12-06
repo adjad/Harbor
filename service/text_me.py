@@ -318,8 +318,8 @@ def _words(entry: dict, now: float) -> str:
 def _offer(key: str, kind: str, text: str, expires_at: float, now: float, *, item: str | None = None,
            extra: dict | None = None) -> bool:
     """Queue one text unless it is switched off or this item already has one queued or sent.
-    A text that was skipped (the daily limit, an absent app) does not stop a later stage of
-    the same item."""
+    A text that was skipped (the daily limit, an absent app) or that Messages did not send
+    (not_sent) does not stop a later stage of the same item; one that may have gone does."""
     state = settings()
     if not (state["enabled"] and state["kinds"].get(kind)):
         return False
@@ -327,7 +327,8 @@ def _offer(key: str, kind: str, text: str, expires_at: float, now: float, *, ite
         queue = _load_queue()
         if key in queue:
             return False
-        if item and any(e.get("item") == item and e.get("state") != "skipped" for e in queue.values()):
+        if item and any(e.get("item") == item and e.get("state") not in ("skipped", "not_sent")
+               for e in queue.values()):
             return False
         queue[key] = {"kind": kind, "text": text, "expires_at": float(expires_at), "state": "pending",
                       "queued_at": now, **({"item": item} if item else {}), **(extra or {})}
@@ -513,9 +514,12 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
                 _finish(queue, key, "not_sent", "This Mac can't send SMS texts", t)
             elif ok and delivery == "uncertain":
                 _finish(queue, key, "unknown", "Sending was not confirmed", t)
-            elif ok:
+            elif ok and delivery in (None, "delivered", "sent"):
                 _finish(queue, key, "sent", "", t)
                 sent.append(key)
+            elif ok:
+                # Messages never showed it as sent (still unsent, or not seen): not a clear success.
+                _finish(queue, key, "unknown", "Sending was not confirmed", t)
             elif not_started:
                 _finish(queue, key, "not_sent", str(result.get("error") or "Messages did not send it")[:200], t)
             else:

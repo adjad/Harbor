@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -66,6 +67,20 @@ def test_simulation_wrapper_compiles_and_runs_the_proactive_contract() -> None:
     assert script_sources and set(script_sources) <= set(sources)
     assert all((simqa.ROOT / "app/Sources/HarborApp" / name).is_file() for name in sources)
     assert (simqa.ROOT / "tests" / contract).is_file()
+
+
+def test_the_real_brief_render_contract_is_gated_or_listed_as_a_manual_check(tmp_path: Path) -> None:
+    # tests/BriefTimeViewChecks.swift is the only check of the real NotchBriefView and
+    # BriefContent renders (an unread calendar, a 1 AM event, the minute tick). The
+    # pure-lede gate (native/brief-time-contract) does not compile those views.
+    from scripts import qa_affected
+    gated = " ".join(" ".join(command) for _, command in simqa._native_gates(tmp_path))
+    contracts = {contract for _, _, contract in qa_affected.wrapper_gate_table(
+        (simqa.ROOT / "build-support/simulation.py").read_text(encoding="utf-8"))}
+    guide = (simqa.ROOT / "TESTING.md").read_text(encoding="utf-8")
+    assert "scripts/test_brief_time.sh" in gated     # the scan itself still sees the gate list
+    assert ("scripts/test_brief_time_view.sh" in gated or "BriefTimeViewChecks.swift" in contracts
+            or "bash scripts/test_brief_time_view.sh" in guide)
 
 
 def test_source_text_cannot_reclassify_an_ordinary_pytest_module(
@@ -742,10 +757,43 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 "tests/test_shell_sandbox.py", "tests/test_security_fix_skill_sandbox.py",
                 "tests/test_security_fix_skill_scopes.py", "tests/test_audit_document_child_sandbox.py",
                 # textutil, which the profile does not allow to run.
-                "tests/test_documents.py"}
+                "tests/test_documents.py",
+                # A loopback connection for the native-owner kernel checks.
+                "tests/test_attestation_reuse.py",
+                # Tools the profile does not allow to run: id and plutil, afconvert, lsof,
+                # mkdir/cp/chmod/cmp, and chmod +a.
+                "tests/test_mac_controls_skill.py",
+                "tests/test_attachment_child.py", "tests/test_attachment_seams.py",
+                "tests/test_runtime_proc_path.py",
+                "tests/test_cache_restore_recorded_install.py", "tests/test_rc3_cache_fixture_scripts.py",
+                "tests/test_runtime_attestation_t0.py"}
     assert gate.UNSANDBOXED_SOCKET_TESTS == expected
-    assert selected == expected
+    # The Air node's tests sit outside tests/, so Simulation QA never lists them.
+    assert selected == expected | {"air/tests/test_air.py"}
     assert expected <= set(simqa.SAFE_FULL_TESTS)
+
+
+# Skip reasons that fire only because Simulation QA's sandbox refused something.
+_SANDBOX_REFUSED_SKIP = re.compile(
+    r"sandbox does not allow|refused by this sandbox|loopback sockets unavailable"
+    r"|lsof cannot run|afconvert cannot (?:be )?run")
+# Sandbox-skipped modules another pull request job runs for real, and this
+# module, which only names the reasons.
+_RUN_FOR_REAL_ELSEWHERE = {
+    # The Linux job runs the packaged scripts' shell tools on every pull request.
+    "tests/test_linux_packaging.py",
+    "tests/test_simulation_qa_runner.py",
+}
+
+
+def test_every_module_that_skips_in_the_sandbox_is_rerun_unsandboxed_on_pull_requests() -> None:
+    from scripts import test_replay_failure_fixes as gate
+    refused = {name for name in simqa.SAFE_FULL_TESTS
+               if name.endswith(".py") and (simqa.ROOT / name).is_file()
+               and _SANDBOX_REFUSED_SKIP.search((simqa.ROOT / name).read_text(encoding="utf-8"))}
+    assert "tests/test_attestation_reuse.py" in refused     # the scan itself still finds them
+    missing = sorted(refused - _RUN_FOR_REAL_ELSEWHERE - gate.UNSANDBOXED_SOCKET_TESTS)
+    assert missing == [], f"real branches only the push to main would run: {missing}"
 
 
 def test_parallel_start_hint_changes_only_scheduling(monkeypatch) -> None:

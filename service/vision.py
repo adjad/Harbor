@@ -715,6 +715,8 @@ async def answer_request(prompt: str, *, image: str | None = None, video: dict |
                     transcript = (await voice._transcribe(data, client, model)) or None
                 except (voice.VoiceUnavailable, TimeoutError, asyncio.TimeoutError):
                     sound_dropped = True          # frames alone still answer
+                except Exception:  # noqa: BLE001 - the sound is optional: an engine or cloud error too
+                    sound_dropped = True
             result = await _answer(prompt, list(frames), transcript, float(seconds), client, model)
         finally:
             idle.end_foreground()
@@ -737,6 +739,11 @@ def proposal_call(proposal: dict) -> tuple[str, dict]:
         minutes = 60
         if end and _hhmm_minutes(end) > _hhmm_minutes(start):
             minutes = _hhmm_minutes(end) - _hhmm_minutes(start)
+        elif end and _hhmm_minutes(end) < _hhmm_minutes(start):
+            # An evening event that ends after midnight (22:00 to 01:00); a longer wrap is a misread.
+            wrapped = _hhmm_minutes(end) + 24 * 60 - _hhmm_minutes(start)
+            if wrapped <= 12 * 60:
+                minutes = wrapped
         args = {"title": proposal["title"], "when_iso": f"{proposal['date']}T{start}",
                 "duration_min": minutes}
         if proposal.get("location"):

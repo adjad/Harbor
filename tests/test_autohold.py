@@ -462,6 +462,32 @@ class FakeDay:
         return dict(self.tasks[task_id]) if self.read_back and task_id in self.tasks else None
 
 
+def test_a_hold_is_flagged_so_the_calendar_sync_leaves_it_in_harbor(setting, store):
+    acting.set_enabled(True, now=NOW - 60)
+    flagged: list[str] = []
+    held = autohold.step([card(1), card(2)], now=NOW, tz="UTC", store=store, abort=lambda: False,
+                         hold=Holds(), hours=lambda slot, tz: True, mark_hold=flagged.append)
+    assert held == {"card:deadline1", "card:deadline2"}
+    assert flagged == ["task-card:deadline1", "task-card:deadline2"]
+    failed: list[str] = []
+    autohold.step([card(3)], now=NOW, tz="UTC", store=store, abort=lambda: False,
+                  hold=Holds({"ok": False, "status": "failed"}), hours=lambda slot, tz: True, mark_hold=failed.append)
+    assert failed == []                                                        # nothing was held, nothing flagged
+    assert autohold.step([card(4)], now=NOW, tz="UTC", store=store, abort=lambda: False, hold=Holds(),
+                         hours=lambda slot, tz: True,
+                         mark_hold=lambda task_id: 1 / 0) == {"card:deadline4"}  # a failed flag never undoes the hold
+
+
+def test_the_flag_goes_on_the_saved_day_task_once(setting):
+    day = FakeDay()
+    day.today_save_task({"title": "Worksheet 1", "pinned_start": NOW, "duration_minutes": 60})
+    autohold._flag_hold("t1", day)
+    assert day.tasks["t1"]["harbor_hold"] is True and day.tasks["t1"]["revision"] == 2
+    autohold._flag_hold("t1", day)
+    assert day.tasks["t1"]["revision"] == 2                                    # already flagged: no second write
+    autohold._flag_hold("missing", day)                                        # an unreadable task is left alone
+
+
 def test_the_real_hold_retry_and_already_paths_end_in_one_tracked_block_with_undo(setting, store):
     from service.proactive import deadlines
     acting.set_enabled(True, now=NOW - 60)

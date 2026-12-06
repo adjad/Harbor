@@ -310,7 +310,8 @@ final class NotchSetupNotices: ObservableObject {
         case .downloading(let model, _, _, _, _, _):
             transfer = .downloading(model: model,
                                     bytes: downloads.first { $0.model == model }?.downloadedBytes ?? 0)
-        case .failed: transfer = .stopped
+        case .failed(let model, _, _, let paused):
+            transfer = SleepPause.failedTransfer(model: model, paused: paused, wake: wake)
         default: transfer = .other
         }
         return SleepPause.line(wake, now: transfer, at: Date())

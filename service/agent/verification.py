@@ -13,9 +13,26 @@ import re
 # you by Dana.", "…was delivered at 9:02 PM"), not that Harbor sent one.
 _REPORTED_FACT = (r"\*{0,2}\s+(?:to\s+(?:you|us)\s+)?"
                   r"(?:(?:by(?!\s+(?:me|harbor)\b)|from|on|at|in|last|yesterday|earlier|today|around|about)\b|\d)")
+# After a read and no send, a passive "was sent/delivered" that dates it or says
+# what someone did next reports what the read found: "Your email was sent to the
+# landlord yesterday.", "…was delivered and Dana read it at 9:14 PM."
+_READ_REPORT = re.compile(
+    r"\b(?:yesterday|ago|earlier|last\s+(?:night|week|month|year|\w+day)"
+    r"|on\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july"
+    r"|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec))\b"
+    r"|(?:(?-i:\b[A-Z])\w+|\b(?:she|he|they|who))\s+(?:replied|responded|answered|wrote\s+back|read\s+it|opened\s+it)\b"
+    r"|\bby\s+(?:(?!harbor\b)(?-i:[A-Z])\w+|(?:your|his|her|their)\s+\w+)", re.I)
 # "I've scheduled it for noon" after one of these is the booking itself.
-_CALENDAR_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting"})
+_BOOKING_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting",
+                             "add_reminder", "update_reminder"})
 _MESSAGE_NOUN = r"\b(?:message|email|text|report|summary)\b"
+# A clause joined by "and" with another past-tense verb is another action: in
+# "I've scheduled the call and added the email thread to its notes" the email
+# is not what was scheduled. A send verb is no split: "…and forwarded the
+# email to Sam" still claims a message went out.
+_ANOTHER_ACTION = re.compile(
+    r"\band\s+(?:also\s+)?(?!(?:scheduled|queued|sent|forwarded|delivered|emailed|mailed|texted|messaged"
+    r"|replied|responded|answered|shared|posted)\b)\w+ed\b", re.I)
 
 
 def verify_delivery_claims(text: str, outcomes: list) -> str:
@@ -27,6 +44,8 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
     }
     claims = set()
     scheduled_message = False
+    read_only = (any(outcome.effect == "read" and outcome.status == "succeeded" for _, outcome in outcomes)
+                 and not any(outcome.effect in {"sent", "scheduled", "drafted"} for _, outcome in outcomes))
     for line in text.splitlines():
         if line.lstrip().startswith(('>', '"', '`')):
             continue
@@ -44,21 +63,27 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                 # "Scheduled at 9 PM" is how a scheduling claim reads, so only a
                 # sent/delivered sentence can be a report about someone else's mail.
                 reported = rf"(?!{_REPORTED_FACT})" if effect == "sent" else ""
-                if re.search(
-                    rf"^\s*(?:\*\*)?(?:(?:I(?:'ve| have)?\s+(?:successfully\s+)?{verb})|"
+                if claim := re.search(
+                    rf"^\s*(?:\*\*)?(?:(?P<i>I(?:'ve| have)?\s+(?:successfully\s+)?{verb})|"
                     rf"(?:(?:the|your|a)\s+)?(?:message|email|text|report|summary|draft)\s+"
                     rf"(?:(?:has been|was|is)\s+)?(?:successfully\s+)?{verb}\b{reported})\b",
                     sentence, re.I):
+                    if (effect == "sent" and read_only and not claim.group("i")
+                            and _READ_REPORT.search(sentence, claim.end())):
+                        continue
                     claims.add(effect)
-                    if effect == "scheduled" and re.search(_MESSAGE_NOUN + r"|\bqueued\b", sentence, re.I):
+                    if effect == "scheduled" and any(
+                            re.search(r"\b(?:scheduled|queued)\b", clause, re.I)
+                            and re.search(_MESSAGE_NOUN + r"|\bqueued\b", clause, re.I)
+                            for clause in _ANOTHER_ACTION.split(sentence)):
                         scheduled_message = True
     successful = {outcome.effect for _, outcome in outcomes if outcome.status == "succeeded"}
     missing = claims - successful
     if ("scheduled" in missing and not scheduled_message
-            and any(name in _CALENDAR_WRITES and outcome.status == "succeeded" for name, outcome in outcomes)
+            and any(name in _BOOKING_WRITES and outcome.status == "succeeded" for name, outcome in outcomes)
             and not any(outcome.effect == "scheduled" for _, outcome in outcomes)):
-        # Only "it/this/that" was scheduled, a calendar write succeeded and no
-        # scheduled send was tried: the claim is the booking.
+        # Only "it/this/that" was scheduled, a calendar or reminder write
+        # succeeded and no scheduled send was tried: the claim is the booking.
         missing.discard("scheduled")
     if not missing:
         return text

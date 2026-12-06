@@ -155,6 +155,23 @@ def _text(part) -> str:
         return payload.decode("utf-8", "replace")
 
 
+def _visible(parts) -> str:
+    """The plain text of these parts, or the HTML's visible text when there is none.
+    Many receipts carry an EMPTY text/plain part beside the real HTML one: blank plain
+    text is no text, or the model is handed an empty email."""
+    plain, markup = [], []
+    for part in parts:
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        kind = part.get_content_type()
+        if kind == "text/plain":
+            plain.append(_text(part))
+        elif kind == "text/html":
+            markup.append(_text(part))
+    text = "\n".join(plain)
+    return text if text.strip() else _html_text("\n".join(markup))
+
+
 class _Text(HTMLParser):
     """Visible text of an HTML part, as a browser lays it out: line breaks at block
     ends, a space between table cells, nothing between inline tags ("<b>31</b>."
@@ -304,23 +321,19 @@ def parse_raw(raw: bytes, fallback_ts: float, *, reminders: bool = False, sent_b
     if end > HEADER_CAP:
         raise ValueError("header block too large")
     msg = BytesParser(policy=policy.default).parsebytes(raw)
-    plain, markup = [], []
     calendar = any(p.get_content_type() == "text/calendar" or str(p.get_filename() or "").lower().endswith(".ics")
                    for p in _own_parts(msg))
-    for part in msg.walk():
-        if part.is_multipart() or part.get_content_disposition() == "attachment":
-            continue
-        kind = part.get_content_type()
-        if kind == "text/plain":
-            plain.append(_text(part))
-        elif kind == "text/html":
-            markup.append(_text(part))
-    # Many receipts carry an EMPTY text/plain part beside the real HTML one: blank
-    # plain text is no text, or the model is handed an empty email.
-    text = "\n".join(plain)
+    text = _visible(_own_parts(msg))
+    # A message attached whole (Mail's Forward as Attachment) was written by someone else:
+    # it goes below Apple Mail's forward divider, where `_clean`, the reminder pass and
+    # profile_facts.own_words already stop or label a forward, never into this email's words.
+    for part in _own_parts(msg):
+        if part.get_content_type() == "message/rfc822":
+            attached = _visible(part.walk())
+            if attached.strip():
+                text += "\n\nBegin forwarded message:\n\n" + attached
     forward = bool(_FORWARD.match(str(msg.get("Subject", ""))))
-    body = _clean(text if text.strip() else _html_text("\n".join(markup)), forward=forward,
-                  reminders=reminders, sent_by_user=sent_by_user)
+    body = _clean(text, forward=forward, reminders=reminders, sent_by_user=sent_by_user)
     try:
         sent = parsedate_to_datetime(str(msg.get("Date", "")))
         if sent.tzinfo is None:

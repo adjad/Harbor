@@ -296,6 +296,21 @@ def test_delete_refuses_fresh_and_a_list_that_is_not_current(store, monkeypatch)
     request.assert_not_awaited()
 
 
+def test_delete_in_view_only_mode_sends_nothing_and_says_why(store, monkeypatch):
+    _standard(store)
+    request = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(outbox, "request", request)
+    monkeypatch.setattr("service.safety.read_only", lambda: True)
+    client = TestClient(main.app)
+    response = client.post("/assistant/stale_reminders/delete", json={"source_id": "a"})
+    # 409 with its own detail: the Day row shows the service's words for a 409.
+    assert response.status_code == 409 and "View-only" in response.json()["detail"]
+    request.assert_not_awaited()
+    assert store.stale_reminder_target("a") is not None
+    # Keep changes only Harbor's own list, never Reminders, so View-only allows it.
+    assert client.post("/assistant/stale_reminders/keep", json={"source_id": "a"}).status_code == 200
+
+
 def test_unknown_native_outcome_is_not_reported_as_deleted(store, monkeypatch):
     _standard(store)
     monkeypatch.setattr(outbox, "request", AsyncMock(return_value={

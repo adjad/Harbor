@@ -26,6 +26,7 @@ import contextlib
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -476,6 +477,72 @@ def test_daily_summary_reports_launch_sync_instead_of_stale_mail() -> None:
     check("no model-facing scaffold leaks", not any(s in out for s in SCAFFOLD), out)
 
 
+def test_the_brief_render_stays_off_the_event_loop() -> None:
+    """The render reads sqlite stores and chat caches; run on the loop it stalls
+    every other coroutine (Ask stream, hub fan-out) for the whole build."""
+    print("\nthe brief render runs on a worker thread, not the event loop")
+    import asyncio
+    import threading
+    import service.assistant.sync_status as sync_mod
+
+    names = ("_read_chat_conversations", "_today_card", "_messages_card",
+             "_messages_section", "_render_brief")
+    real = {n: getattr(B, n) for n in names}
+    real_ensure = sync_mod.ensure_daily_sources
+    threads: dict[str, int] = {}
+
+    def slow(name, value):
+        def run(*args, **kwargs):
+            threads[name] = threading.get_ident()
+            time.sleep(0.1)
+            return value
+        return run
+
+    async def ready(timeout_seconds: float = 8.0) -> dict:
+        return {"syncing": False}
+
+    async def drive() -> tuple[dict, float, int]:
+        loop_thread = threading.get_ident()
+        worst = 0.0
+        stop = False
+
+        async def ticker() -> None:
+            nonlocal worst
+            last = time.monotonic()
+            while not stop:
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                worst = max(worst, now - last)
+                last = now
+
+        task = asyncio.ensure_future(ticker())
+        await asyncio.sleep(0.03)
+        out = await B._sections("morning", snapshot={"syncing": False})
+        stop = True
+        await task
+        return out, worst, loop_thread
+
+    sync_mod.ensure_daily_sources = ready
+    B._read_chat_conversations = slow("_read_chat_conversations", [])
+    B._today_card = slow("_today_card", "today")
+    B._messages_card = slow("_messages_card", "msgs")
+    B._messages_section = slow("_messages_section", "msec")
+    B._render_brief = slow("_render_brief", "full brief")
+    try:
+        out, worst, loop_thread = asyncio.run(drive())
+    finally:
+        for n, fn in real.items():
+            setattr(B, n, fn)
+        sync_mod.ensure_daily_sources = real_ensure
+    check("the render's pieces all ran", set(threads) == set(names), str(threads))
+    check("none of them ran on the loop thread",
+          all(t != loop_thread for t in threads.values()), str(threads))
+    check("the loop kept ticking during the render", worst < 0.2, f"{worst:.3f}s")
+    check("the brief still comes back", out.get("FULL") == "full brief", str(out))
+    check("the render's chat read does not outlive it",
+          B._RENDER_CHATS.get() is None)
+
+
 def main() -> int:
     test_empty_response_uses_the_given_fallback()
     test_real_response_is_untouched()
@@ -491,6 +558,7 @@ def main() -> int:
     test_summary_noise_is_ranked_without_dropping_mail()
     test_the_button_never_raises()
     test_daily_summary_reports_launch_sync_instead_of_stale_mail()
+    test_the_brief_render_stays_off_the_event_loop()
     test_summary_request_is_bounded_and_rejects_truncation()
     test_message_times_name_the_real_day()
     _run_with_fixtures(test_brief_clock_follows_the_macs_24_hour_setting)

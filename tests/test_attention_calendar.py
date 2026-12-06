@@ -238,6 +238,118 @@ async def test_capture_timeout_reuses_unclaimed_or_late_receipt_identity(tmp_pat
         store._db.close()
 
 
+class ClaimingChannel:
+    """A connected app that claims each published Calendar action and answers it with the
+    next queued receipt (None leaves it claimed with no receipt: the outcome is unknown)."""
+    has_subscribers = True
+
+    def __init__(self, store, receipts):
+        self.store, self.receipts, self.published = store, list(receipts), []
+
+    async def publish(self, payload, **kwargs):
+        row = self.store.enqueue_event(payload, **kwargs)
+        self.published.append(payload['action_id'])
+        claim = self.store.claim_calendar_action(row['id'], payload['type'], payload['action_id'], payload)
+        receipt = self.receipts.pop(0)
+        if receipt is not None:
+            self.store.complete_calendar_action(row['id'], payload['type'], claim['claim_token'], receipt)
+            outbox.complete(payload['action_id'], receipt)
+
+
+DENIED = {'ok': False, 'status': 'failed', 'error': 'Calendar access denied or no writable default calendar'}
+ADDED = {'ok': True, 'status': 'succeeded', 'error': '', 'source_id': 'native:fixture'}
+
+
+@pytest.mark.asyncio
+async def test_capture_verified_failure_is_tried_again_under_a_new_generation(tmp_path, monkeypatch):
+    # A verified pre-write failure (Calendar access denied) wrote nothing. After the person
+    # fixes access, the same capture reaches the app again, once, under the next generation.
+    store = AssistantStore(tmp_path / 'assistant.db')
+    channel = ClaimingChannel(store, [DENIED, ADDED])
+    monkeypatch.setattr(outbox, 'hub', channel)
+    payload, key = event_payload(), 'capture:proactive:card-fixture'
+    action = 'calendar-capture:' + hashlib.sha256(key.encode()).hexdigest()
+    try:
+        assert (await outbox.request('create_calendar_event', payload, idempotency_key=key))['status'] == 'failed'
+        assert await outbox.request('create_calendar_event', payload, idempotency_key=key) == ADDED
+        assert channel.published == [action, action + ':1']
+        # The success is never dispatched again, and a changed plan never reuses the key.
+        assert await outbox.request('create_calendar_event', payload, idempotency_key=key) == ADDED
+        changed = await outbox.request('create_calendar_event', {**payload, 'title': 'Other'}, idempotency_key=key)
+        assert changed['status'] == 'failed' and 'identity changed' in changed['error']
+        assert channel.published == [action, action + ':1']
+        assert [row['result']['status'] for row in store.reminder_actions_by_prefix(action)] == ['failed', 'succeeded']
+    finally:
+        store._db.close()
+
+
+@pytest.mark.asyncio
+async def test_capture_expired_before_execution_is_tried_again(tmp_path, monkeypatch):
+    # The app claimed the action only after it expired: nothing ran, the store says "failed".
+    store = AssistantStore(tmp_path / 'assistant.db')
+    payload, key = event_payload(), 'capture:expired-fixture'
+    action = 'calendar-capture:' + hashlib.sha256(key.encode()).hexdigest()
+    body = {'type': 'create_calendar_event', 'action_id': action, **payload}
+    event = store.enqueue_event(body, dedupe_key='action:' + action, target={'type': 'calendar'},
+                                expires_at=time.time() - 1)
+    assert store.claim_calendar_action(event['id'], body['type'], action, body)['result']['status'] == 'failed'
+    channel = ClaimingChannel(store, [ADDED])
+    monkeypatch.setattr(outbox, 'hub', channel)
+    try:
+        assert await outbox.request('create_calendar_event', payload, idempotency_key=key) == ADDED
+        assert channel.published == [action + ':1']
+    finally:
+        store._db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('second', ['unknown', 'claimed'])
+async def test_capture_retry_after_failure_still_never_replays_an_unknown(tmp_path, monkeypatch, second):
+    # The retry's own outcome is unknown (or claimed with no receipt): it may have landed,
+    # so no later request dispatches a third generation.
+    store = AssistantStore(tmp_path / 'assistant.db')
+    unknown = {'ok': False, 'status': 'unknown', 'error': 'Calendar save outcome is unknown; check Calendar before retrying'}
+    channel = ClaimingChannel(store, [DENIED, unknown if second == 'unknown' else None])
+    monkeypatch.setattr(outbox, 'hub', channel)
+    payload, key = event_payload(), 'capture:unknown-fixture'
+    action = 'calendar-capture:' + hashlib.sha256(key.encode()).hexdigest()
+    try:
+        await outbox.request('create_calendar_event', payload, idempotency_key=key)
+        await outbox.request('create_calendar_event', payload, timeout=.01, idempotency_key=key)
+        again = await outbox.request('create_calendar_event', payload, idempotency_key=key)
+        assert again['status'] == 'unknown'
+        assert channel.published == [action, action + ':1']
+    finally:
+        store._db.close()
+
+
+@pytest.mark.asyncio
+async def test_brief_calendar_card_tapped_again_after_access_is_fixed_adds_the_event(tmp_path, monkeypatch):
+    # The Brief's "Add to calendar?" card keeps one capture key for its card id: a second tap
+    # after a verified failure reaches the app instead of replaying the stored failure.
+    from service.inference import remote_policy
+    from service.proactive import executor
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    monkeypatch.setattr(policy, "_FULL_ACCESS", False)
+    monkeypatch.setattr(grants, "check", lambda *a: None)
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    store = AssistantStore(tmp_path / 'assistant.db')
+    channel = ClaimingChannel(store, [DENIED, ADDED])
+    monkeypatch.setattr(outbox, 'hub', channel)
+    start = time.time() + 3 * 86400
+    card = {'id': 'card-dentist-fixture', 'action': {'event': {
+        'title': 'Dentist', 'day': datetime.fromtimestamp(start, ZoneInfo('UTC')).date().isoformat(),
+        'timezone': 'UTC', 'start_ts': start, 'duration_min': 60, 'all_day': False}}}
+    try:
+        first = await executor._calendar_event(card, lambda: True)
+        assert first['ok'] is False and first['status'] == 'failed'
+        second = await executor._calendar_event(card, lambda: True)
+        assert second['ok'] is True and second['source_id'] == 'native:fixture'
+        assert len(channel.published) == 2
+    finally:
+        store._db.close()
+
+
 @pytest.mark.asyncio
 async def test_revocation_during_app_reconnect_prevents_publication(tmp_path, monkeypatch):
     store = AssistantStore(tmp_path / 'assistant.db')

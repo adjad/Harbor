@@ -2249,12 +2249,25 @@ FOLDER_MAX_AGE = 3600.0
 # Never a folder: Inbox, Sent, Drafts, Trash, Junk and Spam (noise and phishing),
 # Archive and All Mail, Outbox, and other system mailboxes; the app and Gmail
 # leave them out already, and this holds whatever an older or odd source sends.
+# Case and accents folded away; a non-Gmail account names Trash, Junk, Drafts and
+# Sent in its own language ("Papierkorb", "Spamverdacht", "Corbeille", "Bozze").
+# MailDBReader.systemMailboxNames holds the same names.
 _SYSTEM_FOLDERS = frozenset({
     "inbox", "sent", "sent messages", "sent mail", "sent items", "drafts", "draft", "trash", "bin",
     "deleted", "deleted messages", "deleted items", "junk", "junk e-mail", "junk email", "spam",
     "bulk mail", "archive", "archives", "all mail", "outbox", "notes", "starred", "important",
     "chats", "recovered messages", "conversation history", "sync issues", "conflicts",
-    "local failures", "server failures", "scheduled", "snoozed", "[gmail]", "[google mail]"})
+    "local failures", "server failures", "scheduled", "snoozed",
+    "papierkorb", "geloscht", "geloschte elemente", "geloschte objekte", "corbeille", "elements supprimes",
+    "papelera", "elementos eliminados", "lixeira", "lixo", "itens excluidos", "cestino", "posta eliminata",
+    "prullenbak", "verwijderde items", "papperskorgen", "borttagna objekt", "papirkurv", "slettede elementer",
+    "junk-e-mail", "spamverdacht", "courrier indesirable", "correo no deseado", "lixo eletronico",
+    "posta indesiderata", "ongewenste e-mail", "skrappost",
+    "entwurfe", "brouillons", "borradores", "rascunhos", "bozze", "concepten", "utkast", "kladder",
+    "gesendet", "gesendete elemente", "gesendete objekte", "envoyes", "messages envoyes", "elements envoyes",
+    "enviados", "elementos enviados", "mensajes enviados", "itens enviados", "posta inviata", "inviati",
+    "verzonden", "verzonden items", "verzonden berichten", "skickat", "sendt",
+    "[gmail]", "[google mail]"})
 
 
 def cache_folder_headers(text: str) -> None:
@@ -2265,7 +2278,10 @@ def cache_folder_headers(text: str) -> None:
 
 
 def _system_folder(name: str) -> bool:
-    return any(part.strip().casefold() in _SYSTEM_FOLDERS for part in name.split("/"))
+    def fold(part: str) -> str:
+        text = unicodedata.normalize("NFKD", part.strip().casefold())
+        return "".join(c for c in text if not unicodedata.combining(c))
+    return any(fold(part) in _SYSTEM_FOLDERS for part in name.split("/"))
 
 
 def _folder_texts(part: str = "folders") -> list[str]:
@@ -2559,7 +2575,8 @@ def _one_row_per_message(rows: list[dict]) -> list[dict]:
     """The same email reaches Harbor through Mail's snapshot, the body cache and
     the headers, and through Mail and Gmail for one mailbox: keep one, the copy
     with a body first, then the snapshot's. Copies match by RFC Message-ID, and
-    a header without one by sender, subject and minute."""
+    a header without one by sender, subject and minute. Mail's own index gives
+    only a numeric id, which never equals the snapshot's RFC id: that is no id."""
     def rank(row):
         return (bool(row.get("body")), _ORIGIN_RANK.get(row.get("_origin"), 0))
 
@@ -2571,7 +2588,7 @@ def _one_row_per_message(rows: list[dict]) -> list[dict]:
     best: dict[str, dict] = {}
     without: list[dict] = []
     for row in rows:
-        key = _norm_mid(row.get("message_id") or "")
+        key = _rfc_mid(row)
         if not key:
             without.append(row)
         elif key not in best or rank(row) > rank(best[key]):
@@ -3255,6 +3272,52 @@ _CRITICAL_PROMO = re.compile(
     r"\b(?:webinar|workshop|hackathon|summit|conference|meetup|register|join us|is starting|starts|"
     r"launch(?:es|ing|ed)?|announcing|introducing|new feature|try (?:it|now|free)|free trial|"
     r"learn (?:how|more)|course|ebook|guide to|tips|best practices|% off|upgrade to|now available)\b", re.I)
+# List mail that borrows a notice's words ("Final notice: free shipping ends", "Episode 12:
+# jury duty stories", "Your reservation has been changed: new hours", a music service's
+# Premium "past due"). List mail only: a real trip, court or bill notice from a bulk-mail
+# host says none of these.
+_LIFE_PROMO_KINDS = frozenset({"travel_change", "legal_notice", "housing_notice"})
+_LIFE_PROMO = re.compile(
+    r"\b(?:shipping|deals?|episode|podcast|readers?|ideas?|subscription|stories|"
+    r"(?:new|opening|store|holiday|business) hours)\b", re.I)
+# Loyalty words: a promotion in a court or home notice ("FINAL NOTICE: your reward points
+# expire"), but ordinary in a trip's ("your reservation was cancelled: points refunded").
+_LOYALTY_PROMO = re.compile(r"\b(?:points|rewards?)\b", re.I)
+# A subscription's Premium tier, read in a home or bill notice only (a trip's "Premium room"
+# or "Premium Economy" is the reader's own booking): a name before it ("Acme Music Premium")
+# or a plan word after it ("Premium membership"). An insurer's premium ("Your premium payment
+# is past due", "Monthly Premium Past Due", "home policy premium") is a bill and keeps its notice.
+_SUBSCRIPTION_PREMIUM = re.compile(
+    r"\b(?!(?i:your|the|our|my|this|a|an|monthly|annual|yearly|quarterly|auto|car|home|homeowners?|"
+    r"renters?|life|health|dental|vision|pet|insurance|policy|final|notice|reminder|overdue|past|due)\b)"
+    r"[A-Z][\w&'’+.-]*\s+(?i:premium)\b|(?i:\bpremium\s+(?:membership|member|plan|subscription|tier|trial)s?\b)")
+_INSURANCE = re.compile(r"\b(?:insurance|insurer|policy|coverage)\b", re.I)
+# What makes the notice the reader's own, whatever else it says: a flight, a train, a gate or
+# an itinerary ("Your Premium Economy flight has been changed"); a court, its clerk or a notice
+# to appear, a court's own document; a card, a balance, an account, a loan, rent or a lease
+# ("Your Rewards Visa payment is past due").
+_OWN_LIFE_NOTICE = {
+    "travel_change": re.compile(r"\b(?:flight|train|gate|itinerary)\b", re.I),
+    "legal_notice": re.compile(r"\b(?:court|clerk|notice to appear)\b", re.I),
+    "housing_notice": re.compile(r"\b(?:card|visa|mastercard|amex|balance|account|statement|loan|mortgage|"
+                                 r"rent|lease|utility|utilities)\b", re.I),
+}
+
+
+def life_mail_promo(kind: str | None, subject: str) -> bool:
+    """Whether a trip, court or home notice `kind` read from list mail's `subject` is a
+    promotion, a podcast or a subscription that borrows a notice's words. The caller has
+    established that the mail is bulk or list mail."""
+    if kind not in _LIFE_PROMO_KINDS or _OWN_LIFE_NOTICE[kind].search(subject):
+        return False
+    if _LIFE_PROMO.search(subject):
+        return True
+    if kind == "travel_change":
+        return False
+    return bool(_LOYALTY_PROMO.search(subject) or (kind == "housing_notice" and _SUBSCRIPTION_PREMIUM.search(subject)
+                                                   and not _INSURANCE.search(subject)))
+
+
 _CRITICAL_PHRASE = {
     "exposed_secret": "flagged a possible exposed secret{where}",
     "security_advisory": "sent a security vulnerability alert{where}",
@@ -3293,6 +3356,11 @@ def critical_account_mail(row: dict) -> str | None:
         subject = _social_account_security_subject(subject)
     # Airlines, banks and utilities send these from bulk-mail hosts too.
     life = None if social else next((kind for kind, pattern in _CRITICAL_LIFE_MAIL if pattern.search(subject)), None)
+    # List mail (a bulk sender, or a List-Unsubscribe or List-Id header) whose subject
+    # borrows a notice's words for a promotion, a podcast or a subscription.
+    listed = broadcast or any(str(row.get(key) or "").strip() for key in ("list_unsubscribe", "list_id"))
+    if listed and life_mail_promo(life, subject):
+        life = None
     if broadcast and not (_ACCOUNT_SECURITY_RE.search(subject) or _PAYMENT_PROBLEM_RE.search(subject) or life):
         return None
     for kind, pattern in _CRITICAL_MAIL:
@@ -4532,25 +4600,30 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
         header_hits = header_hits + archive_hits
         if beyond_notes:
             note_beyond = "; ".join(beyond_notes) + ". "
+        text_scope = (f"the text of {searched} saved {'email' if searched == 1 else 'emails'} {scope}"
+                      if searched else "the saved email text, which has nothing in this range")
+        reach = "" if searched else reach
+
+        def headers_only(missed: str) -> str:
+            """Only saved headers match: list them, and say their text is not saved."""
+            lines = "\n".join(_mail_line(r) for r in header_hits[:MAX_HEADER_LINES])
+            more = len(header_hits) - min(len(header_hits), MAX_HEADER_LINES)
+            return (f"Result coverage: {missed} in {text_scope}{reach}, but "
+                    f"{len(header_hits)} older {'unread ' if unread else ''}"
+                    f"{'email matches' if len(header_hits) == 1 else 'emails match'} "
+                    "by sender or subject. Only these headers are saved, not the text, so say that "
+                    f"plainly and point the user to Mail for the rest.\n\n{lines}"
+                    + (f"\n(+{more} more)" if more > 0 else "")
+                    + (f"\n\n{note_beyond.strip()}" if note_beyond else ""))
         if not rows:
-            text_scope = (f"the text of {searched} saved {'email' if searched == 1 else 'emails'} {scope}"
-                          if searched else "the saved email text, which has nothing in this range")
             header_scope = (f", and the sender and subject of saved headers from "
                             f"{_short_date(headers_back_to)} on" if headers_back_to is not None else "")
-            reach = "" if searched else reach
             if not header_hits:
                 return (f"No emails matching “{query}” were found in the mail Harbor searched: "
                         f"{text_scope}{reach}{header_scope}. "
                         + ("Unread mail only was searched; " if unread else "Read and unread mail were both searched; ")
                         + "anything older was not." + (f" {note_beyond.strip()}" if note_beyond else ""))
-            lines = "\n".join(_mail_line(r) for r in header_hits[:MAX_HEADER_LINES])
-            more = len(header_hits) - min(len(header_hits), MAX_HEADER_LINES)
-            return (f"Result coverage: nothing matching “{_clip(query, 60)}” in {text_scope}{reach}, but "
-                    f"{len(header_hits)} older {'email matches' if len(header_hits) == 1 else 'emails match'} "
-                    "by sender or subject. Only these headers are saved, not the text, so say that "
-                    f"plainly and point the user to Mail for the rest.\n\n{lines}"
-                    + (f"\n(+{more} more)" if more > 0 else "")
-                    + (f"\n\n{note_beyond.strip()}" if note_beyond else ""))
+            return headers_only(f"nothing matching “{_clip(query, 60)}”")
     note = ""
     if unread:
         # Same rule as summarize_emails: read status only exists for what's
@@ -4572,6 +4645,10 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
         had_scoped_rows = bool(rows)
         rows = [r for r in known if r["unread"]]
         label = f"UNREAD in {label}" if label != "your recent inbox" else "your UNREAD email"
+        if not rows and header_hits:
+            # The saved text matched only read mail (or mail of unknown status), but an
+            # unread email matches by its sender or subject (header_hits is unread only).
+            return note + headers_only(f"no unread email matching “{_clip(query, 60)}”")
         if not rows and unknown:
             return note + "No known unread emails were found in this raw-cache scope."
         if not rows and had_scoped_rows:

@@ -437,6 +437,9 @@ final class OverlayModel: ObservableObject {
         }
     }
     @Published var turns: [Turn] = []      // conversation history
+    // Moves on every reset (New chat, a reopened chat, Ask about this), so Ask's
+    // kept scroll position is never used for another conversation of the same length.
+    @Published private(set) var chatGeneration = 0
     // Keepalive pings since the answer last moved (a long think, a stall): a
     // delta, text, reasoning or a cleared answer starts the count again.
     @Published var heartbeats = 0
@@ -958,12 +961,13 @@ final class OverlayModel: ObservableObject {
     }
 
     /// A spoken question arrives like a typed one. Into an empty box it is sent
-    /// at once, as Siri does; next to words already typed it is added for the
-    /// person to finish and send.
+    /// at once, as Siri does; next to words already typed, or a file still being
+    /// read, it is added for the person to finish and send.
     func askByVoice(_ text: String) {
         let typed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // Voice asks, never researches: anywhere but Ask the words wait in the box.
-        guard typed.isEmpty, tab == .ask else {
+        // So they do while a file is read: sending now would cancel the read.
+        guard typed.isEmpty, tab == .ask, attachmentReadTask == nil else {
             input = typed.isEmpty ? text : typed + " " + text
             return
         }
@@ -979,7 +983,9 @@ final class OverlayModel: ObservableObject {
     /// VoiceOver either way, so a reply never arrives silently.
     private func answered(_ text: String, question: String?, isError: Bool) {
         var byVoice = false
-        if let question, let i = voicePrompts.firstIndex(of: question) {
+        // A question asked with an attachment is kept as "<question> [screen]";
+        // askByVoice remembered only the spoken words.
+        if let question, let i = voicePrompts.firstIndex(of: QueuedPrompt.withoutHistoryMarker(question)) {
             voicePrompts.remove(at: i)
             byVoice = true
         }
@@ -1025,6 +1031,24 @@ final class OverlayModel: ObservableObject {
             : "Always allow applies to \(tool) on \(scopeHint)"
     }
 
+    /// The notification for a scheduled send that just fired on its own. A text
+    /// went out only when Messages showed it sent or delivered; for any other
+    /// reading (unknown, still pending, none) it was handed to Messages and no
+    /// more is claimed, as Ask's send_message says for the same reading.
+    nonisolated static func scheduledSendNotice(channel: String, display: String, ok: Bool,
+                                                delivery: String, error: String) -> (title: String, body: String) {
+        let kind = channel == "email" ? "Email" : "Text"
+        guard ok else {
+            return (title: "⚠️ Scheduled \(kind.lowercased()) failed", body: "Couldn't send to \(display): \(error)")
+        }
+        if kind == "Email" || delivery == "delivered" || delivery == "sent" {
+            return (title: "✅ \(kind) sent", body: "Your scheduled \(kind.lowercased()) to \(display) went out.")
+        }
+        return (title: "📨 Scheduled text handed to Messages",
+                body: "Your scheduled text to \(display) was handed to Messages, but delivery isn't confirmed yet. "
+                    + "Check Messages before sending it again.")
+    }
+
     func submit() {
         var prompt = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if prompt.isEmpty, let defaultPrompt = attachmentDefaultPrompt { prompt = defaultPrompt }
@@ -1059,11 +1083,15 @@ final class OverlayModel: ObservableObject {
         let ideateOn = NotchTab.strip.contains(.ideate)
         if ideateOn, NotchCommand.isBareIdeate(prompt) { input = ""; tab = .ideate; return }
         if !researchMode, !hasAttachment {
-            let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)
-            if case .ideate = routing, !IdeateModel.shared.canStart {
-                // Ideate is answering another idea, or can't answer here yet: answer here
-                // rather than drop it.
-                showTransientNotice(IdeateModel.shared.isActive
+            let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn, askHasContext: !turns.isEmpty)
+            let fits = IdeateRoute.fits(IdeateRoute.promptBody(prompt))
+            if case .ideate = routing, !IdeateModel.shared.canStart || !fits {
+                // Ideate is answering another idea, can't answer here yet, or can't take
+                // a prompt this long (it would refuse it every time): answer here rather
+                // than drop it.
+                showTransientNotice(!fits
+                                    ? "That's too long for Ideate, so Ask is answering it."
+                                    : IdeateModel.shared.isActive
                                     ? "Ideate is still answering another idea, so Ask is answering this one."
                                     : "Ideate can't answer here yet, so Ask is answering this one.",
                                     duration: 6, info: true)
@@ -1276,7 +1304,7 @@ final class OverlayModel: ObservableObject {
         var merged: [Turn] = []
         var next = 0
         for saved in history {
-            if let match = local[next...].firstIndex(where: { $0.role == saved.role && $0.text == saved.text }) {
+            if let match = local[next...].firstIndex(where: { sameTurn($0, saved) }) {
                 merged += local[next...match]
                 next = match + 1
             } else {
@@ -1293,10 +1321,47 @@ final class OverlayModel: ObservableObject {
         var overlap = min(history.count, local.count)
         while overlap > 0 {
             let tail = history.suffix(overlap), head = local.prefix(overlap)
-            if zip(tail, head).allSatisfy({ $0.role == $1.role && $0.text == $1.text }) { break }
+            if zip(tail, head).allSatisfy({ sameTurn($0, $1) }) { break }
             overlap -= 1
         }
         return Array(history.dropLast(overlap)) + local
+    }
+
+    /// The line the service saves for each attachment marker the transcript keeps.
+    private static let savedAttachmentLines: [String: String] = [
+        "[image]": "[image attached]", "[screen]": "[screen capture attached]",
+        "[clip]": "[video clip attached]", "[document]": "[document attached]",
+    ]
+
+    /// One turn, here and in the saved history. A question sent with an attachment
+    /// reads "What's this? [image]" here (QueuedPrompt.historyMarker) and
+    /// "What's this?\n[image attached]" saved (service/main.py), or the marker line
+    /// alone when nothing was typed: the same question with the same attachment.
+    static func sameTurn(_ a: Turn, _ b: Turn) -> Bool {
+        guard a.role == b.role else { return false }
+        if a.text == b.text { return true }
+        guard a.role == "user" else { return false }
+        return savedForm(a.text) == savedForm(b.text)
+    }
+
+    /// A user turn's text as the service saves it: "question\n[image attached]", or the
+    /// marker line alone. Text with no attachment marker is returned as it is.
+    private static func savedForm(_ text: String) -> String {
+        var question = text
+        var line: String?
+        if let marker = QueuedPrompt.historyMarkers.first(where: { text.hasSuffix(" " + $0) }) {
+            question = String(text.dropLast(marker.count + 1))
+            line = savedAttachmentLines[marker]
+        } else if let saved = AskRecall.serviceMarkers.first(where: { text.hasSuffix("\n" + $0) }) {
+            question = String(text.dropLast(saved.count + 1))
+            line = saved
+        } else if let saved = AskRecall.serviceMarkers.first(where: { text.trimmingCharacters(in: .whitespacesAndNewlines) == $0 }) {
+            question = ""
+            line = saved
+        }
+        guard let line else { return text }
+        let asked = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        return asked.isEmpty ? line : asked + "\n" + line
     }
 
     func run(_ command: NotchCommand) {
@@ -1419,16 +1484,37 @@ final class OverlayModel: ObservableObject {
     /// Open Ask with a request already typed, for the person to finish and send
     /// (the check-in's Move and Cancel). Nothing is sent here.
     func askAbout(_ text: String) {
-        input = text
+        prefillInput(text)
         tab = .ask
         onResize()
+    }
+
+    /// The last text a prefill put in the box, so a second prefill can tell an
+    /// untouched earlier one (replace it) from the person's own typing (keep it).
+    private var lastPrefill: String?
+    /// What the person had typed before that prefill, kept so a second prefill
+    /// replaces only the first one's text and not their own.
+    private var prefillBase = ""
+
+    /// The box is shared across tabs, so text the person typed stays and the new
+    /// request goes after it, as a nudge's prefill does. A box still holding an
+    /// earlier prefill, untouched, has that prefill swapped for the new one so its
+    /// stale context is not sent; what was typed before it stays.
+    private func prefillInput(_ text: String) {
+        if input != lastPrefill {
+            let draft = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            prefillBase = draft.isEmpty ? "" : input
+        }
+        input = prefillBase.isEmpty ? text : prefillBase + "\n\n" + text
+        lastPrefill = input
     }
 
     /// Ask Harbor about something Today says needs you: Ask opens with it quoted.
     func askAbout(_ title: String, reference: String) {
         let quoted = "About “\(title)”" + (reference.isEmpty ? "" : " (\(reference))") + ": "
-        input = quoted
+        prefillInput(quoted)
         tab = .ask
+        onResize()
     }
 
     // Refreshes overlap (panel open, New chat, a finished turn); only the newest
@@ -1647,6 +1733,7 @@ final class OverlayModel: ObservableObject {
         // Only on an empty chip. An attachment already there keeps its own label
         // until the new one is read (setAttachment), so a clip that can't be read
         // never leaves "Reading clip…" beside the old one.
+        cancelAttachmentRead()   // clears an older read's label before this one writes its own
         if kind == .movie && !hasAttachment { attachedLabel = "Reading clip…" }
         loadAttachment(name: url.lastPathComponent) { [weak self] in
             let reader = Task.detached(priority: .userInitiated) { () -> MediaAttachment.Pending? in
@@ -1685,6 +1772,7 @@ final class OverlayModel: ObservableObject {
     /// A picked, dropped or pasted document: size-checked, then read in memory.
     private func loadDocument(url: URL) {
         // Only on an empty chip, as for a clip (loadAttachment(url:)).
+        cancelAttachmentRead()   // as for a clip (loadAttachment(url:))
         if !hasAttachment { attachedLabel = "Reading document…" }
         loadAttachment(name: url.lastPathComponent) { [weak self] in
             let reader = Task.detached(priority: .userInitiated) { () -> MediaAttachment.Pending? in
@@ -1723,6 +1811,15 @@ final class OverlayModel: ObservableObject {
     }
 
     func cancelAttachmentRead() {
+        // A cancelled read never reaches its own cleanup, so a "Reading…" chip it
+        // put on an empty box would stay when nothing is attached after it (Look
+        // cancelled, a command, a failed paste). A new read writes its label after
+        // this call, and an attachment already there keeps its own label.
+        if attachmentReadTask != nil, !hasAttachment,
+           attachedLabel == "Reading clip…" || attachedLabel == "Reading document…" {
+            attachedLabel = ""
+            attachedImageName = nil
+        }
         attachmentReadID = UUID()
         attachmentReadTask?.cancel()
         attachmentReadTask = nil
@@ -2012,6 +2109,7 @@ final class OverlayModel: ObservableObject {
         routeSource = ""; statusText = ""
         clearAttachmentState(); messageDraft = nil; phase = .idle
         collapsed = false; turns = []
+        chatGeneration &+= 1
         reopenedChatTitle = nil
         liveChatForgotten = false
     }
@@ -2626,10 +2724,12 @@ final class OverlayModel: ObservableObject {
 
     /// Try again on an error reply that ran nothing: the question that led to it
     /// goes back in the box and is sent again. Whatever is already in the box
-    /// is the person's: it is never replaced or sent along with the old question.
+    /// (text, an attachment, a file still being read) is the person's: it is
+    /// never replaced, cancelled or sent along with the old question.
     func tryAgain(_ turn: Turn) {
         guard offersTryAgain(turn) else { return }
-        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment else {
+        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment,
+              attachmentReadTask == nil else {
             showTransientNotice("Send or clear what's in the box first, then try again.")
             return
         }
@@ -3124,14 +3224,10 @@ final class OverlayModel: ObservableObject {
             // weren't necessarily watching, so this is a notification rather
             // than a transcript line — especially on failure, where silence
             // would leave them believing it went out.
-            let who = ev.str("display")
-            let kind = ev.str("channel") == "email" ? "Email" : "Text"
-            if ev.payload["ok"] as? Bool ?? false {
-                await post(title: "✅ \(kind) sent", body: "Your scheduled \(kind.lowercased()) to \(who) went out.")
-            } else {
-                await post(title: "⚠️ Scheduled \(kind.lowercased()) failed",
-                                   body: "Couldn't send to \(who): \(ev.str("error"))")
-            }
+            let notice = Self.scheduledSendNotice(channel: ev.str("channel"), display: ev.str("display"),
+                                                  ok: ev.payload["ok"] as? Bool ?? false,
+                                                  delivery: ev.str("delivery"), error: ev.str("error"))
+            await post(title: notice.title, body: notice.body)
         case "scheduled_send_missed":
             // Came due while Harbor wasn't running and is now too late to send
             // (see outbound_queue). Never delivered late and never dropped

@@ -568,8 +568,12 @@ async def fetch_account(http: httpx.AsyncClient, account: str) -> dict:
             "tasks_truncated": tasks_truncated}
 
 
-async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport | None = None) -> int:
-    """Read one account's lists and open tasks and replace its cache. Returns the count."""
+async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport | None = None,
+                          keep_schedule: bool = False) -> int:
+    """Read one account's lists and open tasks and replace its cache. Returns the count.
+    With `keep_schedule` (Ask's bounded read), a read cancelled before it saved leaves the
+    time of the last attempt as it was, so the background pass still runs on time; after
+    a failure the new time stays, holding the next searches off."""
     account = account.strip().lower()
     item = G.connected_accounts().get(account)
     if item is None or not account_settings(account)["enabled"] or not can_read(account, item):
@@ -577,7 +581,8 @@ async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport |
         return 0
     async with _account_lock(account):
         state = _status.setdefault(account, {})
-        state["attempted"] = time.time()
+        before = state.get("attempted", 0)
+        stamp = state["attempted"] = time.time()
         generation = _generation.get(account, 0)
         try:
             with G.bound_account(account):
@@ -606,6 +611,10 @@ async def refresh_account(account: str, *, transport: httpx.AsyncBaseTransport |
         except OSError as exc:
             state["error"] = f"Harbor couldn't save the Google Tasks copy ({type(exc).__name__})"
             return 0
+        except asyncio.CancelledError:
+            if keep_schedule and not state.get("error") and state.get("attempted") == stamp:
+                state["attempted"] = before
+            raise
         state.update(error="", scope_lost=False)
     await _publish_changed()
     return len(fetched["tasks"])
@@ -645,7 +654,7 @@ async def refresh_if_stale(max_age: float = 120.0, timeout: float = 3.0) -> None
 
     async def one(account: str) -> None:
         try:
-            await asyncio.wait_for(refresh_account(account), timeout)
+            await asyncio.wait_for(refresh_account(account, keep_schedule=True), timeout)
         except asyncio.TimeoutError:
             pass
         except Exception:  # noqa: BLE001 — the cached copy still answers
@@ -841,17 +850,28 @@ async def create(title: str, due_date: str | None, notes: str, target: tuple[str
     return True, f"Reminder set: “{entry['title']}” — {due_label(row)} in {where(row)}. Google Tasks keeps the date only, so there is no timed alert."
 
 
-async def _current(http, row: dict) -> dict | str:
-    """The task as Google has it now, or why it may not be changed: it must still be
-    open and still carry the title and due date Harbor showed."""
+async def _current(http, row: dict) -> dict | tuple[str, dict | None]:
+    """The task as Google has it now, or (why it may not be changed, its cached form as
+    Google has it now, None when it is no longer open): it must still be open and still
+    carry the title and due date Harbor showed."""
     task = await _call(http, row["account"], "GET",
                        f"lists/{quote(row['list_id'], safe='')}/tasks/{quote(row['task_id'], safe='')}")
     entry = task_entry(task or {}, row["list_id"]) if task else None
     if entry is None:
-        return f"“{row['title']}” is no longer an open task in Google Tasks; nothing was changed."
+        return f"“{row['title']}” is no longer an open task in Google Tasks; nothing was changed.", None
     if _norm(entry["title"]) != _norm(row["title"]) or entry["due"] != row.get("due_date"):
-        return f"“{row['title']}” changed in Google Tasks since Harbor read it; nothing was changed."
+        return f"“{row['title']}” changed in Google Tasks since Harbor read it; nothing was changed.", entry
     return task
+
+
+async def _refused(row: dict, refusal: tuple[str, dict | None], generation: int) -> tuple[bool, str]:
+    """A write _current refused. The copy takes the task as Google has it now (gone when
+    it is no longer open), so the Day, the Brief and the next try see what Google has,
+    not the old row until the next background read."""
+    why, entry = refusal
+    _cache_put(row["account"], entry, remove=(row["list_id"], row["task_id"]), generation=generation)
+    await _publish_changed()
+    return False, f"(error: {why})"
 
 
 async def complete(row: dict, *, transport=None) -> tuple[bool, str]:
@@ -862,17 +882,15 @@ async def complete(row: dict, *, transport=None) -> tuple[bool, str]:
 
     async def work(http):
         current = await _current(http, row)
-        if isinstance(current, str):
+        if isinstance(current, tuple):
             return current
         return await _call(http, row["account"], "PATCH", path, body={"status": "completed"})
     try:
         done, generation = await _with_account(row["account"], work, transport)
     except (G.GmailError, httpx.HTTPError) as exc:
         return False, _failure(exc, "check Google Tasks before trying again.")
-    if isinstance(done, str):
-        if "no longer" in done:
-            _cache_put(row["account"], None, remove=(row["list_id"], row["task_id"]), generation=generation)
-        return False, f"(error: {done})"
+    if isinstance(done, tuple):
+        return await _refused(row, done, generation)
     if not isinstance(done, dict) or done.get("status") != "completed":
         return False, "(error: Google Tasks did not confirm the task as done; check it before trying again.)"
     _cache_put(row["account"], None, remove=(row["list_id"], row["task_id"]), generation=generation)
@@ -899,17 +917,15 @@ async def update(row: dict, *, title: str | None = None, due_date: str | None = 
 
     async def work(http):
         current = await _current(http, row)
-        if isinstance(current, str):
+        if isinstance(current, tuple):
             return current
         return await _call(http, row["account"], "PATCH", path, body=body)
     try:
         changed, generation = await _with_account(row["account"], work, transport)
     except (G.GmailError, httpx.HTTPError) as exc:
         return False, _failure(exc, "check Google Tasks before trying again.")
-    if isinstance(changed, str):
-        if "no longer" in changed:
-            _cache_put(row["account"], None, remove=(row["list_id"], row["task_id"]), generation=generation)
-        return False, f"(error: {changed})"
+    if isinstance(changed, tuple):
+        return await _refused(row, changed, generation)
     entry = task_entry(changed or {}, row["list_id"])
     want_due = row.get("due_date") if due_date is ... else due_date
     if (entry is None or ("title" in body and entry["title"] != _clean(body["title"]))
@@ -929,7 +945,7 @@ async def delete(row: dict, *, transport=None) -> tuple[bool, str]:
 
     async def work(http):
         current = await _current(http, row)
-        if isinstance(current, str):
+        if isinstance(current, tuple):
             return current
         await _call(http, row["account"], "DELETE", path)
         # Read back: gone, or marked deleted.
@@ -939,6 +955,8 @@ async def delete(row: dict, *, transport=None) -> tuple[bool, str]:
         outcome, generation = await _with_account(row["account"], work, transport)
     except (G.GmailError, httpx.HTTPError) as exc:
         return False, _failure(exc, "check Google Tasks before trying again.")
+    if isinstance(outcome, tuple):
+        return await _refused(row, outcome, generation)
     if outcome != "deleted":
         return False, f"(error: {outcome if outcome != 'still there' else 'Google Tasks did not confirm the delete; check it before trying again.'})"
     _cache_put(row["account"], None, remove=(row["list_id"], row["task_id"]), generation=generation)
@@ -1014,11 +1032,26 @@ def search_section(query: str, scope: str, horizon_days: int | None = None, *,
     return "\n".join([head, *lines, *notes])
 
 
+def expired_accounts(accounts: dict[str, dict] | None = None) -> list[str]:
+    """Switched-on accounts whose Google sign-in expired. Their copy is never read
+    again until a reconnect, so the Day and the Brief withhold it (Ask still lists it,
+    with gap_notes saying it is old)."""
+    accounts = G.connected_accounts() if accounts is None else accounts
+    return [a for a in active_accounts(accounts) if accounts[a].get("auth_expired")]
+
+
+def _current_accounts() -> list[str]:
+    accounts = G.connected_accounts()
+    expired = set(expired_accounts(accounts))
+    return [a for a in active_accounts(accounts) if a not in expired]
+
+
 def day_records(lo: float, hi: float, now: float) -> list[dict]:
     """Day evidence records (daily_workspace.collect_evidence): tasks due before the
-    day ends, overdue less than STALE_OVERDUE_S, plus undated ones."""
+    day ends, overdue less than STALE_OVERDUE_S, plus undated ones. An account whose
+    sign-in expired is left out (expired_accounts)."""
     out = []
-    for r in rows():
+    for r in rows(_current_accounts()):
         due = r["when_ts"]
         if due is not None and (due >= hi or now - due >= STALE_OVERDUE_S):
             continue
@@ -1033,8 +1066,9 @@ def day_records(lo: float, hi: float, now: float) -> list[dict]:
 
 def brief_items(day_end: float, now: float) -> list[dict]:
     """Brief agenda items: dated tasks due by the end of today, overdue less than
-    STALE_OVERDUE_S, shaped like the agenda's reminder rows."""
-    return [{**r, "kind": "reminder"} for r in rows()
+    STALE_OVERDUE_S, shaped like the agenda's reminder rows. An account whose sign-in
+    expired is left out (expired_accounts)."""
+    return [{**r, "kind": "reminder"} for r in rows(_current_accounts())
             if r["when_ts"] is not None and r["when_ts"] < day_end and now - r["when_ts"] < STALE_OVERDUE_S]
 
 

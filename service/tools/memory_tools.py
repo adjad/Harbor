@@ -10,6 +10,24 @@ from service.memory.retrieval import retrieve, dated
 _SAVE = re.compile(r'^(?:(?:please|can you|could you|i want you to)\s+)*(?:remember|save|update|correct)\b', re.I)
 _CORRECT = re.compile(r'\b(?:update|correct|correction|instead|no longer|now|actually)\b', re.I)
 _ATTRIBUTION_RISK = re.compile(r'\b(?:hypothetical|example|pretend|fiction|story|roleplay|test|fixture|quote|quoted|said|wrote)\b|["“”`>]', re.I)
+# Read in the fact itself too, which remember copies with its qualifications: words that
+# only ever frame a statement, quotation marks, and a phrase that frames it ("it's just a
+# test", "as an example", "for the story", "in the story", "this example:"). A bare noun
+# in the person's own words ("my chem test", "my favorite story") is not one. "In this
+# story" or "in our story" opening the fact counts only before a name or a role for the
+# person ("in our story I am a pilot"), not a journalist's "in this story I quoted Dana".
+_ALWAYS_FRAMING = re.compile(
+    r'\b(?:hypothetical|pretend|roleplay)\b|["“”`>]|'
+    r'\b(?:just|only) (?:an? )?(?:test|example|story)\b|'
+    r'\b(?:this|that|it)(?:\s+is|\s+was|[\'’]s)\s+(?:just\s+|only\s+)?(?:an?\s+)?(?:test|example|story)\b|'
+    r'\b(?:for|as an?) example\b|\bas an? test\b|\bfor (?:the|a) story\b|\bin (?:the|a|my) (?:story|fiction)\b|'
+    r'^\W*(?:that\s+)?in (?:this|that|our|your) story,?\s+(?:i(?:\s+am|[\'’]m)\s+(?:an?|the)\b|my name is\s+(?-i:[A-Z]))|'
+    r'\b(?:this|that|an?|the) (?:test|example|story)\s*:|^\W*(?:test|example|story)\s*:', re.I)
+
+
+# What remember's refusals tell the person: a reply that works. A bare "Yes" or the
+# fact restated on its own is not a request to remember, so asking for one loops.
+_HOW_TO_SAVE = ' To save it, start your message with "Remember" and the exact words to keep.'
 
 
 _SCOPE = ' Searched conversation memory only; Notes and Mail were not searched.'
@@ -53,20 +71,28 @@ async def remember(fact: str, category: str = 'fact', supersedes_id: int | None 
     source = current_source.get()
     if not source or not _SAVE.search(source.get('quote', '').strip()):
         return not_done('Nothing saved. Explicit saving requires the current user to ask to remember, save, update or correct a statement.',
-                        question="I didn't save that, because I only save what you ask me to remember. Should I remember it?")
+                        question="I didn't save that, because I only save what you ask me to remember." + _HOW_TO_SAVE)
     if not fact.strip() or fact not in source['quote']:
         return not_done('Nothing saved. Copy the complete statement exactly from the current user request; do not infer or paraphrase.',
-                        question="I didn't save that. What exactly should I remember?")
+                        question="I didn't save that." + _HOW_TO_SAVE)
     after = source['quote'].split(fact, 1)[1]
-    if _ATTRIBUTION_RISK.search(source['quote']) or (after.strip() and not re.match(r'\s*[.!?\n]', after)
-            and not (re.search(r'[.!?]\s*$', fact) and re.match(r'\s+\S', after))):
+    # An everyday framing word ("this is a test", "in the story", "Dana said:") counts in
+    # the request around the fact, where it would be dropped; inside the fact it is the
+    # person's own words ("my chem test is on Friday") and is saved with them. A fact
+    # that swallowed the request itself is read whole.
+    frame = source['quote'].replace(fact, ' ', 1)
+    if not _SAVE.search(frame.strip()):
+        frame = source['quote']
+    if (_ATTRIBUTION_RISK.search(frame) or _ALWAYS_FRAMING.search(fact)
+            or (after.strip() and not re.match(r'\s*[.!?\n]', after)
+            and not (re.search(r'[.!?]\s*$', fact) and re.match(r'\s+\S', after)))):
         return not_done('Nothing saved. The statement is quoted, ambiguous, or missing a qualification. Use Memory review to save the intended wording explicitly.',
-                        question="I didn't save that, because the wording could be read more than one way. What exactly should I remember?")
+                        question="I didn't save that, because the wording could be read more than one way." + _HOW_TO_SAVE)
     if supersedes_id is not None:
         old = store.get(supersedes_id)
         if not _CORRECT.search(source['quote']) or not old or old['status'] != 'active':
             return not_done('Nothing changed. A correction needs an explicit current request and an active memory ID.',
-                            question="I didn't change that memory. What exactly should it say?")
+                            question="I didn't change that memory. To change it, start your message with \"Update\" and the exact new wording.")
         old_slot, new_slot = claim_slot(old['text']), claim_slot(fact)
         if old_slot[0] and new_slot[0] and old_slot != new_slot:
             return not_done('Nothing changed. These statements concern different attributes; choose the correct memory to replace.',

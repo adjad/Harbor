@@ -120,18 +120,35 @@ async def _view_all_chats(channel, query, period, day, count, unread) -> str:
     if not apps:
         return (f"(No {chat_app_names()} chats are connected and picked for Harbor to read. "
                 "Pick them in Harbor's notch › Settings › Apps.)")
-    notes, rows = [], []
+    # A period or day it can't read is the same for every app: say it once,
+    # as the one-app read does, not once per app above a "nothing found".
+    if period:
+        try:
+            resolve_span(period)
+        except BadPeriod as e:
+            return str(e)
+    elif day:
+        try:
+            _day_bounds(day)
+        except ValueError:
+            return f"(couldn't understand the date {day!r} — use 'today', 'yesterday', or YYYY-MM-DD)"
+    notes, rows, read = [], [], []
     for adapter in apps:
         found = await _chat_rows(adapter, channel, query, period, day, unread)
         if isinstance(found, str):
             notes.append(found)
         else:
+            read.append(adapter)
             rows += [(adapter, m) for m in found[0]]
             if found[1]:
                 notes.append(found[1].strip())
     head = "\n".join(n for n in notes if n)
+    if not read:
+        # Nothing was read, so nothing can be said to be missing from it.
+        return head or (f"(No {chat_app_names()} chats are connected and picked for Harbor to "
+                        "read. Pick them in Harbor's notch › Settings › Apps.)")
     head = head + "\n\n" if head else ""
-    names = " or ".join(a.label for a in apps)
+    names = " or ".join(a.label for a in read)
     if not rows:
         what = f"matching {query!r} " if query else ""
         where = f" in a chat matching {channel!r}" if channel else ""

@@ -366,6 +366,21 @@ enum MailDBReaderRegression {
                     "ews://A/Outbox", "imap://A/INBOX/Trash", "imap://A", "not a url"] {
             precondition(MailDBReader.personalFolderName(url: url) == nil, "A system mailbox is never a folder")
         }
+        // A non-Gmail account names Trash, Junk, Drafts and Sent in its own language.
+        for url in ["imap://A/Papierkorb", "imap://A/Spamverdacht", "imap://A/Entw%C3%BCrfe", "imap://A/Gel%C3%B6scht",
+                    "ews://A/Gel%C3%B6schte%20Elemente", "ews://A/Junk-E-Mail", "imap://A/Gesendet",
+                    "imap://A/Corbeille", "ews://A/%C3%89l%C3%A9ments%20supprim%C3%A9s",
+                    "ews://A/Courrier%20ind%C3%A9sirable", "imap://A/Brouillons", "imap://A/Papelera",
+                    "ews://A/Correo%20no%20deseado", "imap://A/Cestino", "imap://A/Bozze", "imap://A/Lixeira",
+                    "ews://A/Lixo%20Eletr%C3%B4nico", "imap://A/Prullenbak", "ews://A/Skr%C3%A4ppost",
+                    "imap://A/INBOX/Papierkorb", "imap://A/Bozze/2025"] {
+            precondition(MailDBReader.personalFolderName(url: url) == nil, "A system mailbox in another language is never a folder")
+        }
+        for (url, name) in [("imap://A/Corbeille%20Studio", "Corbeille Studio"), ("imap://A/Papierkorb%20alt", "Papierkorb alt"),
+                            ("imap://A/Kladde", "Kladde"), ("imap://A/Concepts", "Concepts"), ("imap://A/Archiv", "Archiv"),
+                            ("imap://A/%C3%89quipe/R%C3%A9unions", "Équipe/Réunions"), ("imap://A/Sentiments", "Sentiments")] {
+            precondition(MailDBReader.personalFolderName(url: url) == name, "A folder near a system name stays a folder")
+        }
         precondition(MailDBReader.personalFolderName(url: "imap://A/Finance") == "Finance"
                      && MailDBReader.personalFolderName(url: "imap://A/INBOX/School") == "School"
                      && MailDBReader.personalFolderName(url: "local://L/Re%C3%A7us") == "Reçus"
@@ -377,6 +392,13 @@ enum MailDBReaderRegression {
         }
         for url in ["imap://A/INBOX", "imap://A/Finance", "imap://A/Spam%20filters", "imap://A/Trash", "imap://A"] {
             precondition(!MailDBReader.isJunkMailbox(url: url), "Only Junk/Spam itself is Junk")
+        }
+        for url in ["imap://A/Spamverdacht", "ews://A/Junk-E-Mail", "ews://A/Courrier%20ind%C3%A9sirable",
+                    "ews://A/Correo%20no%20deseado", "imap://A/INBOX/Posta%20indesiderata", "ews://A/Skr%C3%A4ppost"] {
+            precondition(MailDBReader.isJunkMailbox(url: url), "Junk in another language is Junk")
+        }
+        for url in ["imap://A/Papierkorb", "imap://A/Corbeille", "imap://A/Entw%C3%BCrfe", "imap://A/Gesendet"] {
+            precondition(!MailDBReader.isJunkMailbox(url: url), "Trash, Drafts and Sent in another language are not Junk")
         }
         do {
             let folderPath = root.appendingPathComponent("Folder Envelope Index").path
@@ -434,6 +456,51 @@ enum MailDBReaderRegression {
             fsql("BEGIN EXCLUSIVE")
             precondition(folders.readFolderHeaders() == nil, "A locked read is a failure, never an empty read")
             fsql("ROLLBACK")
+        }
+        // Mail closed: an account turned off in Mail stays out of every index read.
+        do {
+            let enabledPath = root.appendingPathComponent("Enabled Envelope Index").path
+            var edb: OpaquePointer?
+            precondition(sqlite3_open(enabledPath, &edb) == SQLITE_OK)
+            defer { sqlite3_close(edb) }
+            func esql(_ query: String) {
+                precondition(sqlite3_exec(edb, query, nil, nil, nil) == SQLITE_OK, "Enabled fixture SQL failed")
+            }
+            esql("CREATE TABLE mailboxes (url TEXT)")
+            esql("CREATE TABLE messages (date_received REAL, read INTEGER, subject INTEGER, sender INTEGER, mailbox INTEGER)")
+            esql("CREATE TABLE subjects (subject TEXT)")
+            esql("CREATE TABLE addresses (address TEXT, comment TEXT)")
+            esql("INSERT INTO mailboxes VALUES ('imap://acct-on/INBOX'), ('imap://acct-off/INBOX'), " +
+                 "('imap://acct-on/Finance'), ('imap://acct-off/Finance'), ('imap://acct-off/Junk')")
+            esql("INSERT INTO subjects VALUES ('Kept inbox'), ('Dropped inbox'), ('Kept folder'), " +
+                 "('Dropped folder'), ('Dropped junk')")
+            esql("INSERT INTO addresses VALUES ('sender@example.test', 'Fixture sender')")
+            let stamp = Date().timeIntervalSince1970
+            for (offset, mailbox) in [(60.0, 1), (61.0, 2), (62.0, 3), (63.0, 4), (64.0, 5)] {
+                esql("INSERT INTO messages VALUES (\(stamp - offset), 0, \(mailbox), 1, \(mailbox))")
+            }
+            let everything = MailDBReader(indexPath: enabledPath)
+            let scoped = MailDBReader(indexPath: enabledPath, enabledOnly: true)
+            AccountLabelCache.learn(accounts: [:])
+            precondition(scoped.readHeadersAndHistory()!.headers.contains("Dropped inbox"),
+                         "With no accounts learned yet, nothing is left out")
+            AccountLabelCache.learn(accounts: ["acct-on": "Personal"])
+            let both = scoped.readHeadersAndHistory()!
+            precondition(both.headers.contains("Kept inbox") && !both.headers.contains("Dropped inbox"),
+                         "A disabled account's inbox stays out of the headers")
+            precondition(both.history.contains("Kept inbox") && !both.history.contains("Dropped inbox"),
+                         "A disabled account's inbox stays out of the history")
+            precondition(everything.readHeadersAndHistory()!.headers.contains("Dropped inbox"),
+                         "A reader not limited to enabled accounts still reads them all")
+            precondition(scoped.readFolderHeaders()!.contains("Kept folder")
+                         && !scoped.readFolderHeaders()!.contains("Dropped folder"),
+                         "A disabled account's folders stay out")
+            precondition(scoped.readJunkHeaders() == "", "A disabled account's junk stays out")
+            precondition(everything.readJunkHeaders()!.contains("Dropped junk"),
+                         "A reader not limited to enabled accounts still reads its junk")
+            precondition(scoped.readFolderHeaders(accounts: ["acct-off"])!.contains("Dropped folder"),
+                         "An explicit account list from Mail wins")
+            AccountLabelCache.learn(accounts: [:])
         }
         print("MailDBReader: regression checks passed")
     }

@@ -135,6 +135,73 @@ def main() -> int:
         sync_left = [(r["source"], r["title"]) for r in remaining if r["title"] == "Team sync"]
         check("the calendar event stays and the reminder is gone",
               sync_left == [("calendar", "Team sync")], str(sync_left))
+
+        # Clearing past-due reminders never touches Calendar: not a past event
+        # of the user's own, not one they were invited to (which used to stop
+        # the run after earlier events were already deleted), and not the
+        # Calendar twin of a past reminder.
+        past = AssistantStore(SCRATCH / "past.db")
+        assistant_tools.assistant_store = past
+        gym = (now - timedelta(days=2)).replace(hour=7, minute=0, second=0, microsecond=0)
+        review = gym - timedelta(days=1)
+        plants = gym - timedelta(days=2)
+
+        def event(source_id: str, title: str, start: datetime, **extra) -> dict:
+            return {"source_id": source_id, "kind": "meeting", "title": title,
+                    "when_ts": start.timestamp(), "end_ts": start.timestamp() + 3600,
+                    "invitee_count": 0, "calendar_writable": True, **extra}
+
+        past.sync_source("calendar", [
+            event("cal-gym", "Gym", gym),
+            event("cal-review", "Quarterly review", review, invitee_count=3,
+                  organizer_is_user=False),
+            event("cal-plants", "Water plants", plants),
+        ])
+        past.add_manual("Pay rent", (review - timedelta(hours=3)).timestamp())
+        past.add_manual("Water plants", plants.timestamp())
+        listed = assistant_tools.past_due_matching()
+        check("past-due clear lists reminders only, never Calendar events",
+              sorted(r["title"] for r in listed) == ["Pay rent", "Water plants"]
+              and all(r["source"] != "calendar" for r in listed), str(listed))
+        check("past-due clear drops a reminder's Calendar twin",
+              all("calendar" not in (r.get("duplicate_sources") or [])
+                  and not r.get("duplicate_ids") for r in listed), str(listed))
+        native_calls: list[str] = []
+
+        async def record_native(kind, payload, *args, **kwargs):
+            native_calls.append(kind)
+            return {"ok": True, "status": "succeeded", "error": "", "is_absent": True}
+
+        with patch.object(outbox, "request", record_native):
+            result = asyncio.run(assistant_tools.clear_past_reminders(
+                expected_ids=[str(r["id"]) for r in listed]))
+        check("past-due clear removes every past reminder",
+              result == "Cleared 2 past-due item(s).", result)
+        check("past-due clear sends no Calendar cancellation",
+              native_calls == [], str(native_calls))
+        left = sorted((r["source"], r["title"]) for r in past.history(include_stale=True))
+        check("past Calendar events stay and past reminders are gone",
+              left == [("calendar", "Gym"), ("calendar", "Quarterly review"),
+                       ("calendar", "Water plants")], str(left))
+
+        # A refusal part-way through says how many were already cleared.
+        past.sync_source("reminders", [
+            {"source_id": "ek-bins", "kind": "reminder", "title": "Take out bins",
+             "when_ts": (gym - timedelta(hours=1)).timestamp()},
+            {"source_id": "ek-library", "kind": "reminder", "title": "Return library books",
+             "when_ts": (review - timedelta(hours=1)).timestamp()},
+        ])
+
+        async def refuse_library(kind, payload, *args, **kwargs):
+            if payload.get("expected_title") == "Return library books":
+                return {"ok": False, "status": "failed", "error": "Reminders refused the change."}
+            return {"ok": True, "status": "succeeded", "error": "", "is_absent": True}
+
+        with patch.object(outbox, "request", refuse_library):
+            result = asyncio.run(assistant_tools.clear_past_reminders())
+        check("a part-way refusal reports what was already cleared",
+              result == ("(error: stopped before completing all removals: Reminders refused "
+                         "the change. 1 of 2 past-due item(s) were already cleared.)"), result)
     finally:
         assistant_tools.assistant_store = real
         shutil.rmtree(SCRATCH, ignore_errors=True)

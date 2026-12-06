@@ -46,6 +46,21 @@ func briefSummaryChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: 
     check(ComposedBrief.header("**Bold** and more") == nil && ComposedBrief.header("#hashtag") == nil
           && ComposedBrief.header("### Messages") == "Messages", "only whole-line headers count")
 
+    // A conversation named like a section stays a Messages sub-header.
+    let named = ComposedBrief.parse("""
+    **💬 Messages**
+    **👤 Maile Kahale**
+    - Sent the notes.
+    **👥 Today Club**
+    - Moved to 6.
+    **👤 Sam**
+    - Said hi.
+    """)
+    check(named.sections.map(\.kind) == [.messages],
+          "a person named Maile or Today opens no section: \(named.sections.map(\.kind))")
+    check(named.lines(.messages) == ["👤 Maile Kahale", "Sent the notes.", "👥 Today Club", "Moved to 6.", "👤 Sam", "Said hi."],
+          "every conversation stays in Messages: \(named.lines(.messages))")
+
     // Upcoming: the week's events and reminders, without today's remaining calendar.
     let hour = 3600.0
     let dayEnd = dayStart + 24 * hour

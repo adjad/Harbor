@@ -319,6 +319,7 @@ def test_a_window_that_must_not_have_ended_keeps_this_months_bare_day(period, no
     (datetime(2026, 12, 7, 10, 0), "2026-12-11"),    # Monday
     (datetime(2026, 12, 9, 21, 43), "2026-12-11"),   # Wednesday night
     (datetime(2026, 12, 10, 8, 0), "2026-12-11"),    # Thursday
+    (datetime(2026, 12, 11, 8, 0), "2026-12-18"),    # Friday, before the hour
     (datetime(2026, 12, 11, 10, 0), "2026-12-18"),   # Friday, after the hour
     (datetime(2026, 12, 13, 23, 30), "2026-12-18"),  # Sunday night
 ])
@@ -334,6 +335,46 @@ def test_next_friday_is_one_day_on_every_path(now, expected):
     assert f"{resolve_alert_datetime('remind me next friday at 9am to call', now=now):%Y-%m-%d %H:%M}" == at_nine
     named, defaulted = resolve_named_time("text Sam next friday at 9am saying hi", now=now)
     assert (f"{named:%Y-%m-%d %H:%M}", defaulted) == (at_nine, "")
+
+
+MON_EARLY = datetime(2026, 12, 7, 8, 0)     # a Monday, before 9
+FRI_DAWN = datetime(2026, 12, 11, 7, 30)    # a Friday, before 9
+
+
+@pytest.mark.parametrize("text,now,expected", [
+    # Said on that weekday before the clock, "next" was dropped and the
+    # reminder went off today.
+    ("remind me next monday at 9am to call the bank", MON_EARLY, "2026-12-14T09:00"),
+    ("remind me next friday at 5pm to pay rent", FRI_DAWN, "2026-12-18T17:00"),
+    ("remind me to renew the passport next friday", FRI_DAWN, "2026-12-18T09:00"),
+    ("remind me to pay rent next friday at 5pm", FRI_DAWN, "2026-12-18T17:00"),
+    ("remind me next friday evening to call mom", FRI_DAWN, "2026-12-18T18:00"),
+    ("remind me at 9am next friday to renew the passport", FRI_DAWN, "2026-12-18T09:00"),
+    ("remind me 5pm next friday to pay rent", FRI_DAWN, "2026-12-18T17:00"),
+    ("remind me at noon next friday to call mom", FRI_DAWN, "2026-12-18T12:00"),
+    ("remind me to pay rent at 5pm next friday", FRI_DAWN, "2026-12-18T17:00"),
+    ("set a reminder for next friday at 5pm to pay rent", FRI_DAWN, "2026-12-18T17:00"),
+    # Unchanged: a bare weekday is today, "next" on another day is the coming
+    # one, and a "next" that names no weekday.
+    ("remind me friday at 5pm to pay rent", FRI_DAWN, "2026-12-11T17:00"),
+    ("remind me this friday at 9am to renew the passport", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me to renew the passport friday", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me next friday at 9am to renew the passport", datetime(2026, 12, 10, 10, 0),
+     "2026-12-11T09:00"),
+    ("remind me next tuesday at 9 to call mom", MON_EARLY, "2026-12-08T09:00"),
+    ("remind me to call the next door neighbor friday at 9am", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me to book the next flight friday at 9am", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me to pay rent next friday at 5pm", datetime(2026, 12, 11, 18, 30), "2026-12-18T17:00"),
+])
+def test_next_weekday_said_that_day_is_a_week_out_on_every_reminder_path(text, now, expected):
+    from service import model_only as mo
+    from service.reminder_intent import resolve_alert_datetime
+    from service.tasks.temporal import resolve_named_time
+
+    want = datetime.fromisoformat(expected)
+    assert resolve_alert_datetime(text, now=now) == want
+    assert resolve_named_time(text, now=now)[0] == want
+    assert mo.typed_reminder(text, now=now)["when_iso"] == expected
 
 
 MON = datetime(2026, 12, 7, 10, 0)
@@ -513,10 +554,12 @@ def test_an_iso_timestamp_keeps_its_clock_time():
 
 # --- at night, a bare 1 to 4 is the small hours that follow, never the afternoon ---------------
 # "remind me tonight at 1" used to fire at 1 PM the same day. A night's 1 to 4 is
-# the morning after; 5 and later stay that evening, 12 stays midnight, and an
-# am/pm, a 24-hour hour or a day said without a night keeps its old reading.
+# the morning after; 5 and later stay that evening, 12 stays midnight, and a pm,
+# a 24-hour hour or a day said without a night keeps its old reading.
 TUE = datetime(2026, 11, 10, 10, 30)       # a Tuesday morning
 FRI_LATE = datetime(2026, 11, 13, 23, 0)   # late on a Friday
+WED_SMALL = datetime(2026, 11, 11, 0, 30)  # just after midnight, Tuesday night
+WED_3AM = datetime(2026, 11, 11, 3, 0)
 
 
 @pytest.mark.parametrize("phrase,now,expected", [
@@ -543,10 +586,8 @@ FRI_LATE = datetime(2026, 11, 13, 23, 0)   # late on a Friday
     ("tomorrow night at 10", TUE, datetime(2026, 11, 11, 22, 0)),
     ("tonight at 12:30", TUE, datetime(2026, 11, 11, 0, 30)),
     ("friday night at 12", TUE, datetime(2026, 11, 14, 0, 0)),
-    # Unchanged: an explicit am/pm or 24-hour hour, and a day said without a night.
+    # Unchanged: an explicit pm or 24-hour hour, and a day said without a night.
     ("tonight at 2pm", TUE, datetime(2026, 11, 10, 14, 0)),
-    ("tonight at 1am", TUE, datetime(2026, 11, 10, 1, 0)),
-    ("tomorrow night at 2am", TUE, datetime(2026, 11, 11, 2, 0)),
     ("tonight at 13:00", TUE, datetime(2026, 11, 10, 13, 0)),
     ("tonight at 0:30", TUE, datetime(2026, 11, 10, 0, 30)),
     ("tomorrow at 2", TUE, datetime(2026, 11, 11, 14, 0)),
@@ -566,10 +607,68 @@ def test_a_small_hour_at_night_names_the_morning_after():
     assert resolve_when("tonight at 1", now=TUE)[1] == "Wednesday Nov 11 at 1:00 AM"
 
 
+# "friday night at 1am" was Friday 01:00, the night before, a day early; "tonight at
+# 1am" was this morning's, already past. 12am to 4:59am said after a night is the
+# morning that ends it, as a bare 1 to 4 already was. "tonight" said in those small
+# hours keeps a time still ahead, and every other am/pm reading is unchanged.
+@pytest.mark.parametrize("phrase,now,expected", [
+    ("friday night at 1am", TUE, datetime(2026, 11, 14, 1, 0)),
+    ("this friday night at 1am", TUE, datetime(2026, 11, 14, 1, 0)),
+    ("next friday night at 1am", TUE, datetime(2026, 11, 14, 1, 0)),
+    ("friday night at 12am", TUE, datetime(2026, 11, 14, 0, 0)),
+    ("tonight at 1am", TUE, datetime(2026, 11, 11, 1, 0)),
+    ("tonight at 1 am", TUE, datetime(2026, 11, 11, 1, 0)),
+    ("tonight at 12am", TUE, datetime(2026, 11, 11, 0, 0)),
+    ("tonight at 12:30am", TUE, datetime(2026, 11, 11, 0, 30)),
+    ("tonight at 4:59am", TUE, datetime(2026, 11, 11, 4, 59)),
+    ("today night at 2am", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tuesday night at 3am", TUE, datetime(2026, 11, 11, 3, 0)),
+    ("tomorrow night at 2am", TUE, datetime(2026, 11, 12, 2, 0)),
+    ("tomorrow night at 4am", TUE, datetime(2026, 11, 12, 4, 0)),
+    ("tonight at 1am", FRI_LATE, datetime(2026, 11, 14, 1, 0)),
+    ("friday night at 1am", FRI_LATE, datetime(2026, 11, 14, 1, 0)),
+    ("tonight at 12am", WED_SMALL, datetime(2026, 11, 12, 0, 0)),
+    ("tonight at 2am", WED_3AM, datetime(2026, 11, 12, 2, 0)),
+    # Unchanged: "tonight" in the small hours while the time is still ahead.
+    ("tonight at 1am", WED_SMALL, datetime(2026, 11, 11, 1, 0)),
+    ("today night at 1am", WED_SMALL, datetime(2026, 11, 11, 1, 0)),
+    ("tonight at 4am", WED_3AM, datetime(2026, 11, 11, 4, 0)),
+    ("tonight at 1", WED_SMALL, datetime(2026, 11, 11, 1, 0)),
+    ("tonight at midnight", WED_SMALL, datetime(2026, 11, 12, 0, 0)),
+    # Unchanged: 5am and later, pm, and an am said without a night.
+    ("tonight at 5am", TUE, datetime(2026, 11, 10, 5, 0)),
+    ("friday night at 6am", TUE, datetime(2026, 11, 13, 6, 0)),
+    ("tonight at 1pm", TUE, datetime(2026, 11, 10, 13, 0)),
+    ("tonight at 9pm", TUE, datetime(2026, 11, 10, 21, 0)),
+    ("friday night at 11pm", TUE, datetime(2026, 11, 13, 23, 0)),
+    ("friday night at 12pm", TUE, datetime(2026, 11, 13, 12, 0)),
+    ("tomorrow morning at 1am", TUE, datetime(2026, 11, 11, 1, 0)),
+    ("tomorrow evening at 2am", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tomorrow afternoon at 2am", TUE, datetime(2026, 11, 11, 2, 0)),
+    ("tonight evening at 1am", TUE, datetime(2026, 11, 10, 1, 0)),
+    ("tomorrow at 1am", TUE, datetime(2026, 11, 11, 1, 0)),
+    ("tomorrow at 12am", TUE, datetime(2026, 11, 11, 0, 0)),
+    ("today at 1am", TUE, datetime(2026, 11, 10, 1, 0)),
+    ("friday at 2am", TUE, datetime(2026, 11, 13, 2, 0)),
+    ("friday at 12am", TUE, datetime(2026, 11, 13, 0, 0)),
+    ("friday morning at 2am", TUE, datetime(2026, 11, 13, 2, 0)),
+    ("at 1am", TUE, datetime(2026, 11, 11, 1, 0)),
+])
+def test_a_night_said_with_am_is_the_morning_after(phrase, now, expected):
+    assert resolve_when(phrase, now=now)[0] == expected
+
+
+def test_a_night_said_with_am_names_the_morning_after():
+    wed_late = datetime(2026, 12, 9, 22, 0)
+    assert resolve_when("friday night at 1am", now=wed_late)[1] == "Saturday Dec 12 at 1:00 AM"
+
+
 @pytest.mark.parametrize("text,expected", [
     ("remind me tonight at 1 to take my meds", "2026-11-11T01:00"),
     ("remind me friday night at 2 to check the oven", "2026-11-14T02:00"),
     ("remind me tonight at 9 to lock up", "2026-11-10T21:00"),
+    ("remind me friday night at 1am to check the oven", "2026-11-14T01:00"),
+    ("remind me tonight at 1am to take my meds", "2026-11-11T01:00"),
 ])
 def test_a_reminder_at_night_is_not_twelve_hours_early(text, expected):
     from service.reminder_intent import resolve_alert_datetime

@@ -15,7 +15,7 @@
       review.disabled = true;
       try {
         port = chrome.runtime.connect({name: 'harbor-public-disclosure'});
-        port.onDisconnect.addListener(unavailable);
+        port.onDisconnect.addListener(() => { if (phase !== 'completed') unavailable(); });
         port.onMessage.addListener(message => {
           if (phase === 'closed' || phase === 'completed') return;
           if (message.type === 'disclosure' && phase === 'awaiting') {

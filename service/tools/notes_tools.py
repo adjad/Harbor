@@ -13,6 +13,7 @@ import hashlib
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from types import MappingProxyType
@@ -369,6 +370,13 @@ _IMPORTANCE_MARK = re.compile(r"\b(?:important|urgent|urgently|priority|asap|dea
 # topic ("to do list", "find my list").
 _BROWSE_HINTS = frozenset("note notes recent recently latest newest".split())
 _VERBS = frozenset("show find search".split())
+# A to-do list asked for by name: "to-do", "todo(s)" or "to do list". A spaced "to do"
+# alone is left to the words ("what do I need to do").
+_TODO_QUERY = re.compile(r"\bto(?:[-\u2010\u2011]?dos?\b|\s+dos?\s+lists?\b)", re.I)
+# A note that is one: a title, folder or line that is just "To-Do", "To Do" or "Todo"
+# (a list after it or not), or "to do list" anywhere.
+_TODO_NOTE = re.compile(r"^\W*to[-\u2010\u2011\s]?dos?(?:\s+lists?)?\W*$|\bto[-\u2010\u2011\s]?dos?\s+lists?\b",
+                        re.I | re.M)
 
 
 def _words(text: str) -> list[str]:
@@ -537,29 +545,50 @@ def stem_keys(word: str) -> frozenset[str]:
     return frozenset(_end(k) for k in out)
 
 
+# A Latin letter with an accent, mapped to the letter without it ("é" -> "e"). Only
+# Latin: a Japanese voiced mark or a Hangul syllable is part of the letter itself.
+_LATIN_FOLD = {i: unicodedata.normalize("NFD", chr(i))[0]
+               for i in (*range(0xC0, 0x250), *range(0x1E00, 0x1F00))
+               if unicodedata.normalize("NFD", chr(i))[0] != chr(i)}
+
+
+def _fold(text: str) -> str:
+    """Casefolded without Latin accents, so "cafe" meets "Café" and a composed "é"
+    meets a decomposed one (e + U+0301)."""
+    return unicodedata.normalize("NFC", text).translate(_LATIN_FOLD).casefold()
+
+
+def _term_in(term: str, keys: set[str]) -> bool:
+    parts = re.split(r"[-\u2010\u2011]", term)
+    if len(parts) > 1:
+        # A hyphenated query word: its joined spelling, or every part.
+        return bool(stem_keys("".join(parts)) & keys or all(stem_keys(p) & keys for p in parts if p))
+    return bool(stem_keys(term) & keys)
+
+
 def all_terms_match(terms: list[str], *texts: str) -> bool:
-    hay = " ".join(texts).casefold()
+    # The text as casefolded and as folded: a term matches either. Folding only adds
+    # matches ("cafe" meets "Caf\u00e9"); the casefolded reading keeps the ones the query
+    # tokenizer relies on ("\u0130zmir" reads as "zmir" on both sides).
+    text = " ".join(texts)
+    hays = tuple(dict.fromkeys((text.casefold(), _fold(text))))
     keys: set[str] | None = None
     for term in terms:
-        if _has_cjk(term):
+        forms = tuple(dict.fromkeys((term, _fold(term))))
+        if any(_has_cjk(f) for f in forms):
             # No word boundaries in CJK: the old substring behaviour is the right one.
-            if term not in hay:
+            if not any(f in hay for f in forms for hay in hays):
                 return False
             continue
         if keys is None:
             keys = set()
-            for w in re.findall(r"\w+", hay):
-                keys |= stem_keys(w)
-            # "Wi-Fi" in a note is also the word "wifi".
-            for m in re.finditer(r"\w+(?:[-\u2010\u2011]\w+)+", hay):
-                keys |= stem_keys(re.sub(r"[-\u2010\u2011]", "", m.group()))
-        parts = re.split(r"[-\u2010\u2011]", term)
-        if len(parts) > 1:
-            # A hyphenated query word: its joined spelling, or every part.
-            if not (stem_keys("".join(parts)) & keys
-                    or all(stem_keys(p) & keys for p in parts if p)):
-                return False
-        elif not (stem_keys(term) & keys):
+            for hay in hays:
+                for w in re.findall(r"\w+", hay):
+                    keys |= stem_keys(w)
+                # "Wi-Fi" in a note is also the word "wifi".
+                for m in re.finditer(r"\w+(?:[-\u2010\u2011]\w+)+", hay):
+                    keys |= stem_keys(re.sub(r"[-\u2010\u2011]", "", m.group()))
+        if not any(_term_in(f, keys) for f in forms):
             return False
     return True
 
@@ -727,14 +756,24 @@ async def search_notes_impl(query: str | None = None, count: int | None = None,
                  "or deadline are listed first, then the most recent.)\n\n")
     if topic and strict:
         terms = significant_terms(query) or _fallback_terms(query)
+        # "to do list", "my to-do list", "todo list": the words are request words, "list"
+        # or "todo", which miss a note titled "To Do" ("list" misses "To-Do" too). With no
+        # other topic word, a to-do note matches as well as whatever the words match.
+        todo = (bool(_TODO_QUERY.search(query))
+                and all(stem_keys(t) & {"todo", "list"} for t in significant_terms(query)))
+
+        def is_todo(*texts: str) -> bool:
+            return todo and (all_terms_match(["todo"], *texts) or any(_TODO_NOTE.search(t) for t in texts))
         if terms:
-            matched = [r for r in rows if all_terms_match(terms, r["title"], r["folder"], r["body"])]
-            shown = " and ".join(repr(t) for t in terms)
+            matched = [r for r in rows if all_terms_match(terms, r["title"], r["folder"], r["body"])
+                       or is_todo(r["title"], r["folder"], r["body"])]
+            shown = " and ".join(repr(t) for t in terms) + (" or a to-do note" if todo else "")
             # a note whose title carries every term is the better answer
-            matched.sort(key=lambda r: (not all_terms_match(terms, r["title"]),
+            matched.sort(key=lambda r: (not (all_terms_match(terms, r["title"]) or is_todo(r["title"])),
                                         importance and not _marked_important(r)))
         else:
-            matched = [r for r in rows if _matches(query, r["title"], r["folder"], r["body"])]
+            matched = [r for r in rows if _matches(query, r["title"], r["folder"], r["body"])
+                       or is_todo(r["title"], r["folder"], r["body"])]
             shown = repr(query.strip())
         if not matched:
             return _strict_miss(shown, receipt, total, f" in {label}" if label else "", len(rows))

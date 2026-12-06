@@ -371,6 +371,61 @@ def test_release_notes_headlines_group_and_cap(monkeypatch):
     assert "nested" not in out and "Detail" not in out
 
 
+_NOTES_WITH_SETUP = """# Harbor 9.8.7
+
+## What's new in 9.8.7
+
+### Lanterns
+
+- **Lantern mode** lights the notch at dusk.
+- **Lanterns dim** when the battery is low.
+
+## For developers
+
+- **The lantern build step is gone.** Detail.
+
+## Requirements
+
+- A Mac with Apple silicon.
+- macOS 14 or newer.
+
+## Before you install
+
+- **Harbor is not notarized.** Allow it once.
+
+## What was and was not tested
+
+- **Automated checks:** all passed.
+
+## Fixed
+
+- **The notch no longer flickers.** Detail.
+
+## Known issues
+
+- **Lanterns stay on in screenshots.** Detail.
+"""
+
+
+def test_whats_new_lists_changes_and_known_issues_not_setup_steps():
+    out = misc_t1.release_notes_headlines(_NOTES_WITH_SETUP, "9.8.7")
+    assert out == ("What's new in Harbor 9.8.7 (from its release notes; headlines only):\n"
+                   "Lanterns:\n- Lantern mode lights the notch at dusk.\n- Lanterns dim when the battery is low.\n"
+                   "For developers:\n- The lantern build step is gone.\n"
+                   "Fixed:\n- The notch no longer flickers.\n"
+                   "Known issues:\n- Lanterns stay on in screenshots.")
+    for setup in ("Requirements", "Apple silicon", "Before you install", "notarized", "Automated checks"):
+        assert setup not in out
+
+
+def test_every_shipped_release_page_shows_its_known_issues_before_setup_steps():
+    releases = Path(misc_t1.__file__).resolve().parents[2] / "docs" / "releases"
+    for page in sorted(releases.glob("*.md")):
+        out = misc_t1.release_notes_headlines(page.read_text(), page.stem)
+        assert "Requirements:" not in out and "Before you install:" not in out, page.name
+        assert "Automated checks" not in out, page.name
+
+
 def test_whats_new_prefers_release_notes_and_falls_back_to_the_changelog(monkeypatch, tmp_path):
     notes = tmp_path / "0.5.0-dev8.md"
     notes.write_text(_NOTES)

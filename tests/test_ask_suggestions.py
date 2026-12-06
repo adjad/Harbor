@@ -163,6 +163,23 @@ def test_free_tomorrow_needs_a_two_hour_gap_and_the_tool_finds_it(world):
     assert run(schedule_extras.find_free_time(**found["args"])).startswith("No matches")
 
 
+@pytest.mark.parametrize("calendar", ["Birthdays", "US Holidays"])
+def test_free_tomorrow_is_offered_past_a_read_only_birthday_or_holiday(world, calendar):
+    """A contact's birthday (or a public holiday) on its read-only calendar is not the
+    person being busy: find_free_time answers with a time, so the prompt is offered. On
+    the person's own writable calendar the same all-day entry still fills the day."""
+    now = world["now"]
+    midnight = tomorrow_at(now, 0)
+    marker = event("Invented Friend's Birthday", midnight, hours=24, all_day=True,
+                   context=calendar, calendar_writable=False)
+    world["sync"](calendar=[marker], reminders=[])
+    found = next(s for s in S.build(now) if s["id"] == "free_tomorrow")
+    assert run(schedule_extras.find_free_time(**found["args"])).startswith("120-minute candidate slots")
+    world["sync"](calendar=[marker | {"calendar_writable": True}], reminders=[])
+    assert "free_tomorrow" not in ids(S.build(now))
+    assert run(schedule_extras.find_free_time(**found["args"])).startswith("No matches")
+
+
 def test_free_tomorrow_is_absent_without_a_fresh_calendar_and_reminders_read(world):
     now = world["now"]
     assert "free_tomorrow" not in ids(S.build(now))

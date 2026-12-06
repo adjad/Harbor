@@ -171,16 +171,23 @@ async def _request(event_type: str, payload: dict,
             return {"ok": False, "status": "failed", "error": "Invalid Calendar capture identity"}
         capture_id = "calendar-capture:" + hashlib.sha256(idempotency_key.encode()).hexdigest()
         try:
-            expected = hub.store.calendar_payload(event_type, {"type": event_type,
-                                                               "action_id": capture_id, **payload})
-            previous = hub.store.event_by_key("action:" + capture_id)
+            # Every generation of this capture, newest last. Like a reminder, a verified
+            # pre-write failure (access denied, expired before execution) is tried again
+            # under the next generation; a success or an unknown outcome never is.
+            attempts = hub.store.reminder_actions_by_prefix(capture_id)
+            previous = max(attempts, key=lambda row: _generation(capture_id, row)) if attempts else None
+            expected = hub.store.calendar_payload(event_type, {
+                "type": event_type, "action_id": previous["payload"]["action_id"] if previous else capture_id,
+                **payload})
             if previous:
                 if previous["payload"] != expected:
                     return {"ok": False, "status": "failed", "error": "Calendar capture identity changed"}
-                if previous["result"]:
+                if previous["result"] and previous["result"].get("status") != "failed":
                     return previous["result"]
-                if previous["claim_token"]:
+                if previous["claim_token"] and not previous["result"]:
                     return {"ok": False, "status": "unknown", "error": "Prior Calendar capture is unconfirmed"}
+                capture_id = (capture_id + ":" + str(_generation(capture_id, previous) + 1) if previous["result"]
+                              else previous["payload"]["action_id"])
         except Exception:
             return {"ok": False, "status": "failed", "error": "Calendar capture claim store is unavailable"}
     # send_whatsapp: send_chat's WhatsApp adapter, sent by the app (WhatsAppSender.swift).

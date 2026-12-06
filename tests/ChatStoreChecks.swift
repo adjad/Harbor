@@ -618,6 +618,32 @@ struct ChatStoreChecks {
             check(backend.listCalls == 1 && store.reachable, "a drop re-reads the service, which is still up")
         }
 
+        // Words typed while the reply was pending are never replaced by the message that came back.
+        do {
+            let backend = ScriptedBackend()
+            backend.script = { _ in [ev("error", ["message": "The assistant didn't respond.", "dropped": true])] }
+            let store = ChatStore(backend: backend)
+            store.send("hello there")
+            let chat = store.selected!
+            chat.composerDraft.text = "and what about the weekend plans"
+            await settle()
+            check(chat.restoredInput == nil && chat.composerDraft.text == "and what about the weekend plans",
+                  "what was typed meanwhile stays in the box: \(chat.restoredInput ?? "nil")")
+            check(chat.messages.count == 2 && chat.messages[0].role == .user && chat.messages[0].text == "hello there"
+                    && chat.messages[1].isError && chat.messages[1].phase == .failed && !chat.busy,
+                  "the message that didn't go through stays in the chat, marked unanswered")
+            check(chat.notice == "Harbor didn't answer. Your message stays in the chat above, and what you typed is still in the box.",
+                  "the note says where both are: \(chat.notice ?? "nil")")
+            // Spaces alone are not typing: the message comes back to the box as before.
+            store.newChat()
+            store.send("hello again")
+            let spaced = store.selected!
+            spaced.composerDraft.text = "   "
+            await settle()
+            check(spaced !== chat && spaced.messages.isEmpty && spaced.restoredInput == "hello again",
+                  "a blank box still gets the message back")
+        }
+
         // A message the service never took says why, and the sidebar learns the service is down.
         do {
             let backend = ScriptedBackend()
@@ -970,6 +996,22 @@ struct ChatStoreChecks {
             await settle()
             check(beta.loaded && beta.messages.count == 8 && beta.messages.last?.text == "Yes, in writing.",
                   "the window's own turn is kept, not reloaded away: \(beta.messages.map(\.text))")
+            // Turns the notch added since the window last listed, then a reply sent from the
+            // window: the count holds both, and the notch's turns are shown, not absorbed.
+            backend.history["b"] = beta.messages + [ChatMessage(role: .user, text: "Parking?"),
+                                                    ChatMessage(role: .assistant, text: "One space."),
+                                                    ChatMessage(role: .user, text: "Pets?"),
+                                                    ChatMessage(role: .assistant, text: "Cats are fine.")]
+            backend.chats?[1].turnCount = 10   // the notch's two turns, not yet listed here
+            backend.script = { _ in [ev("delta", ["text": "Cats are fine."]), ev("done")] }
+            store.send("Pets?")
+            backend.chats?[1].turnCount = 12   // plus the window's own exchange
+            await settle()
+            store.select(alpha)
+            store.select(beta)
+            await settle()
+            check(beta.loaded && beta.messages.map(\.text).contains("One space.") && beta.messages.count == 12,
+                  "a reply sent from the window does not hide the notch's turns: \(beta.messages.map(\.text))")
             backend.script = { _ in [] }
             backend.history["zz"] = [ChatMessage(role: .user, text: "From the notch"), ChatMessage(role: .assistant, text: "Hi")]
             await store.open(sessionId: "zz")

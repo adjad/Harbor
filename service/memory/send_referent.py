@@ -44,7 +44,7 @@ _MAX_SHORT_ANSWER_WORDS = 6
 
 SEND_TOOLS = {"send_message": ("text",), "draft_message": ("text",),
               "send_email": ("body",), "draft_email": ("body",),
-              "schedule_send": ("body", "text")}
+              "schedule_send": ("body", "text"), "send_chat": ("text",)}
 
 _VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|pass|shoot|drop|imessage)"
 _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
@@ -52,10 +52,15 @@ _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
           r"what\s+you\s+(?:just\s+)?(?:said|wrote|sent|told\s+me|gave\s+me))")
 # "send this to Trishy", "can you forward that along to mom", "share this with dad",
 # "send this" alone. The pointer must END or lead into a destination: in
-# "text mom that I'm late" the "that" opens the message itself.
+# "text mom that I'm late" the "that" opens the message itself. What follows
+# is a whole word, so in "send this tool to Sam" or "forward that onboarding
+# email to Sam" the pointer names something else. A stretched or misspelt one
+# ("pleaseee", "tooo", "tommorow") still leads on.
 _POINTER_THEN_DEST = re.compile(
     rf"\b{_VERB}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
-    rf"(?:\s+(?:over|along|on))?(?=\s*(?:to|with|over\s+to|via|by|through|on|please|[.!?]|$))", re.I)
+    rf"(?:\s+(?:over|along|on))?(?=\s*(?:(?:to|with|over\s+to|via|by|through|on|pleas+e+)\b(?!-)"
+    rf"|(?:too+|towards?|to-?(?:day|nig?h?t|m+o?r+o?w)|tonite|together|one|ones|only|once|onto|onwards?"
+    rf"|within|without|throughout)\b|[.!?]|$))", re.I)
 # A decline: "I'll pass on that", "pass on that.", "drop that", "let's drop
 # this." The request is the whole prompt, or follows "I'll", "we'd", "let's"
 # and the like, and nothing comes after the pointer but "one" or "please", so
@@ -68,10 +73,39 @@ _DECLINE = re.compile(
 # "text Trishy this", "send mom the above": verb, one or two name words, pointer, end.
 _DEST_THEN_POINTER = re.compile(
     rf"\b{_VERB}\s+(?!me\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+{_THING}\s*[.!?]*\s*$", re.I)
+# What comes right before a pointer that asks for no send: it is turned down
+# ("don't send this to mom", "let's not ...", "never ...", "don't you dare ...",
+# "I don't want to ...", "you shouldn't ...", "no need to ...") or asked about
+# ("did you send that to Sam?", "who'd you send that to?", "didn't you ...",
+# "should I send this to my boss?", "do you think I should ...", "not sure if
+# I should ..."). Not "why don't you send this", "don't forget to send this",
+# "never mind, send this", "I want to send this" or "do you think you could
+# send this".
+_NOT_ASKED = re.compile(
+    r"(?:(?:(?<!\bwhy\s)\b(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not)|\bnever"
+    r"|\b(?:let['’]?s|rather|better|maybe|probably)\s+not|\bnot\s+to|\bno\s+need\s+to"
+    r"|\b(?:don['’]?t|do\s+not)\s+(?:you|u)\s+(?:(?:even|ever)\s+)?dare"
+    r"|\b(?:don['’]?t|do\s+not|didn['’]?t|did\s+not)\s+(?:(?:really|even|actually)\s+)?"
+    r"(?:(?:want|need|have|mean)\s+(?:(?:you|u)\s+)?to|wanna))"
+    r"\s+(?:(?:ever|even|actually|yet)\s+)?"
+    r"|\b(?:(?:did(?:n['’]?t|\s+not)?|(?:who|where|why|when|how|what)['’]d)\s+(?:you|u|we|i)"
+    r"|should(?:n['’]?t)?\s+i|(?:think|if|whether)\s+i\s+should)"
+    r"\s+(?:(?:already|ever|actually|just|really|also|even|not)\s+)?)$", re.I)
 # The user says what to write, or adds to it: the model writes that message.
 _OWN_BODY = re.compile(
     r"[:\"“”]|,\s*(?!please\b)\w|\b(?:saying|that\s+says|and\s+(?:say|tell|add|ask|write|mention|let))\b|"
     r"\bwith\s+(?:a|an|the|my|this|some)?\s*(?:note|message|subject|comment|line|caption|title|intro)\b", re.I)
+# A second message the user dictates beside the pointer: "send this to Sam and
+# text Robin I'm late", "Text mom that I'm late and send this to dad". A clause
+# opens on a message verb, names someone (one word, "my sister", "Robin Park")
+# and goes on with what to say as "I ..." or "we ...". Not "and text Robin
+# too", "and text it to Robin" or "and text mom when we land".
+_DICTATED = re.compile(
+    r"(?:^|[.;!?]\s*|\b(?:and|then|also|plus)\s+)(?:(?:then|also|please)\s+)?"
+    r"(?:text|message|msg|imessage|email|e-mail|mail|dm|tell|ask|remind)\s+"
+    r"(?!(?:this|that|these|those|it|me|all|what)\b)"
+    r"(?:(?:my|the|our)\s+(?:[\w'’-]+\s+)?)?(?!(?:to|with)\b)[\w'’-]+(?:\s+(?-i:[A-Z])[\w'’-]*)?"
+    r"\s+(?:that\s+)?(?:i|i['’]m|im|i['’]ll|i['’]ve|i['’]d|we|we['’]re|we['’]ll)\b", re.I)
 # A short reply that is not a recipient: it declines, moves on, or dictates.
 _NOT_A_RECIPIENT = re.compile(
     r"\b(?:no|nope|nah|cancel|stop|don['’]?t|do\s+not|never\s*mind|nvm|forget|actually|instead|"
@@ -97,6 +131,9 @@ _WHO_QUESTION = re.compile(
     r"|\bwho(?:['’]s|\s+is)\s+(?:it|this|that)\s+for\b"
     r"|\bwhich\s+(?:contact|person|recipient)\b"
     r"|\b(?:send|text|message|email|forward|share)\s+(?:it|this|that)\s+to\s+who(?:m)?\b", re.I)
+# Where a sentence of Harbor's reply ends; a title ("Dr. Lee") ends none.
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bSt\.)"
+                           r"(?<!\bJr\.)(?<!\bSr\.)(?<!\bMt\.)(?<!\bProf\.)\s+|\n")
 # Words a person's name can be, lower case or not.
 _RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister", "brother", "sis",
               "bro", "wife", "husband", "partner", "grandma", "grandpa", "nana", "aunt", "uncle",
@@ -120,6 +157,11 @@ _OFFERED_ALTERNATIVE = re.compile(r"\bor\s+(?:sent|scheduled)\b", re.I)
 _DRAFT_OFFER = re.compile(
     r"\b(?:want\s+me\s+to|should\s+i|shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+send|"
     r"here(?:'s|’s|\s+is)\s+(?:a|the|your)\s+draft)\b[^?]*\b(?:send|text|email|draft)\b", re.I)
+# The host's own stored note for a reply that ended on a draft card
+# (service/main._draft_turn_note): 'Drafted a text to Mom for you to review:
+# "..." This reply sent nothing; the draft card's Send button sends it.'
+_DRAFT_NOTE = re.compile(r"^\s*Drafted a text to .{1,200}? for you to review:"
+                         r"|\bThis reply sent nothing; the draft card's Send button sends it\.\s*$")
 # The same "Here's a draft text for Sam" in the first line of a draft too long
 # for its lead to fall in the last 400 characters.
 _DRAFT_TITLE = re.compile(
@@ -134,16 +176,25 @@ _ASKS_FOR_WORDS = re.compile(
     r"|\b(?:write|draft|compose)\s+(?:me\s+)?(?:a|an)\s+(?:\w+\s+)?(?:text|message|reply|email)\b", re.I)
 # ...and Harbor's answer opens by handing that message over, with no closing
 # offer: 'You could say: "..."', "Sure! Here's a message you could send Robin:"
-# and the message below, 'Something like this works:' and nothing but the
-# quoted message. The lead ends its line with a colon or with one quoted span,
-# so "You can text "READY" to 55501 to confirm", "You could try leaving by
-# 8:15" and "Here's the latest message from Robin:" stay answers.
+# and the message below, "Here's a text for Robin:", "Here's what you could say
+# to Robin:", "How about this:", "Here you go:", "Try something like:", "Here's
+# a quick one:", 'Something like this works:' and nothing but the quoted
+# message. The lead ends its line with a colon or with one quoted span, so "You
+# can text "READY" to 55501 to confirm", "You could try leaving by 8:15", "How
+# about this: you text her after 5" and "Here's the latest message from Robin:"
+# stay answers.
 _HANDS_OVER = re.compile(
     r"[\s*_]*(?:[^\s.!?:,]+(?:[ \t]+[^\s.!?:,]+){0,2}[.!,]\s+)?(?:"
     r"(?:you\s+(?:could|can|might)\s+(?:say|write|send|text)(?:\s+something\s+like)?"
     r"(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?"
     r"|here(?:'s|’s|\s+is)\s+(?:a|an|one)\s+(?:\w+\s+){0,2}?(?:message|text|reply|email|note)"
-    r"\s+you\s+(?:could|can|might)\s+send(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?)"
+    r"\s+you\s+(?:could|can|might)\s+send(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*))?"
+    r"|here(?:'s|’s|\s+is)\s+(?:a|an|one|your)\s+(?:\w+\s+){0,2}?(?:message|text|reply|email)"
+    r"\s+for\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*(?:\s+(?-i:[A-Z])[\w'’-]*)?)"
+    r"|here(?:'s|’s|\s+is)\s+what\s+you\s+(?:could|can|might)\s+(?:say|write|send|text)"
+    r"(?:\s+to)?(?:\s+(?:her|him|them|(?-i:[A-Z])[\w'’-]*(?:\s+(?-i:[A-Z])[\w'’-]*)?))?"
+    r"|here(?:'s|’s|\s+is)\s+(?:a|one)\s+(?:quick|short)\s+one|here\s+you\s+go"
+    r"|how\s+about(?:\s+something\s+like)?\s+this|try\s+(?:something\s+like|saying)(?:\s+this)?)"
     r"[*_]*(?:[ \t]*:[*_]*[ \t]*\n|[ \t]*:?[*_]*[ \t]*[\"“][^\"“”\n]{8,}[\"”][.!]?[ \t]*(?:\n|$))"
     r"|something\s+like(?:\s+this)?(?:\s+(?:works|would\s+work|could\s+work|might\s+work))?[*_]*"
     r"[ \t]*:\s*[\"“][^\"“”]{8,}[\"”][.!]?\s*$)", re.I)
@@ -207,14 +258,18 @@ _CLOSING_OFFER = re.compile(
 def points_at_answer(prompt: str) -> bool:
     """True when the prompt sends "this" (Harbor's answer) somewhere."""
     text = (prompt or "").strip()
-    if not text or _OWN_BODY.search(text) or len(text.split()) > _MAX_POINTER_WORDS:
+    if (not text or _OWN_BODY.search(text) or _DICTATED.search(text)
+            or len(text.split()) > _MAX_POINTER_WORDS):
         return False
     # A decline after a send request ("Send this to Sam. I'll pass on that.")
     # turns down something else, so the send stands.
     decline = _DECLINE.search(text)
     if decline and not points_at_answer(text[:decline.start()]):
         return False
-    return bool(_POINTER_THEN_DEST.search(text) or _DEST_THEN_POINTER.search(text))
+    # One pointer that is not turned down or asked about is enough: "don't
+    # send this to mom. send this to dad".
+    return any(not _NOT_ASKED.search(text[:m.start()])
+               for pointer in (_POINTER_THEN_DEST, _DEST_THEN_POINTER) for m in pointer.finditer(text))
 
 
 def _short_answer(prompt: str) -> bool:
@@ -254,9 +309,24 @@ def _names_recipient(prompt: str, question: str) -> bool:
     if re.fullmatch(_CHANNEL, core, re.I):
         return bool(re.search(rf"\b{_CHANNEL}\b", asked, re.I))
     found = re.search(rf"(?<![\w]){re.escape(core)}(?![\w])", asked, re.I) if core else None
-    # "Should I add the Standup too?" -> "Standup" is about the message.
-    about_content = re.search(r"\b(?:add|include|keep|drop|leave|remove|mention|put|skip|cut)\b", asked, re.I)
-    if found and not (about_content and not _WHO_QUESTION.search(asked)):
+    # "Should I add the Standup too?" -> "Standup" is about the message. A
+    # sentence about it before the closing question ("I'll keep the bullet
+    # points as they are. Trishy or the family group?") leaves the names that
+    # question offers as recipients: one of an "or" choice, or the one it is
+    # sent "to" or "for". "I'll leave out the dentist. Standup too?", "...
+    # Should the Retro go in, or not?" and "... Should I change it to Spanish?"
+    # offer none.
+    about_content = re.compile(r"\b(?:add|include|keep|drop|leave|remove|mention|put|skip|cut)\b", re.I)
+    if found and about_content.search(asked) and not _WHO_QUESTION.search(asked):
+        last = _SENTENCE_END.split(asked[:asked.rfind("?")])[-1]
+        det, name = r"(?:(?:the|my|our|your)\s+)?", rf"{re.escape(core)}(?![\w])"
+        item = rf"{det}[\w'’.-]+(?:\s+[\w'’.-]+)?"
+        sent = r"\b(?:send|sent|text|message|email|e-mail|forward|share|go|goes|going)\b.*?"
+        offered = re.compile(rf"\bor\s+(?:(?:to|for)\s+)?{det}{name}|{sent}\b(?:to|for)\s+{det}{name}"
+                             rf"|(?<![\w]){name}(?:\s*,\s*{item})*\s*,?\s+or\b", re.I)
+        found = None if about_content.search(last) else offered.search(last)
+        found = found and re.search(rf"(?<![\w]){name}", found.group(), re.I)
+    if found:
         words = re.findall(r"[\w'’.-]+", found.group())
         if (not any(w.lower() in _NOT_NAMES for w in words)
                 and all(w[0].isupper() or w[0].isdigit() or w.lower() in _GROUP_WORDS
@@ -360,6 +430,7 @@ def referent(exchanges: list[tuple[str, str]], prompt: str) -> str | None:
         return None
     asked, answer = exchanges[start - 1]
     if (_DRAFT_OFFER.search(answer[-400:]) or _DRAFT_TITLE.search(answer.lstrip().split("\n", 1)[0])
+            or _DRAFT_NOTE.search(answer)
             or (_ASKS_FOR_WORDS.search(asked) and _HANDS_OVER.match(answer))):
         return None
     text = for_text(answer)

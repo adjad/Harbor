@@ -48,7 +48,8 @@ _PREFIXED = (
     _WORD_START + r"hf_[A-Za-z0-9]{30,}",              # Hugging Face
     r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",  # JWT
 )
-_PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+# PEM and OpenSSH private keys, and an armored PGP secret key ("PRIVATE KEY BLOCK").
+_PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)"
 _BEARER = r"(?i:\bBearer)\s+[A-Za-z0-9._~+/=-]{20,}"
 # Only as a header: "Basic" alone starts ordinary sentences.
 _BASIC = r"(?i:\bAuthorization\s*[:=]\s*[\"']?\s*Basic)\s+[A-Za-z0-9+/]{8,}={0,2}"

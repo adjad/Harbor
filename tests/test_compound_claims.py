@@ -305,7 +305,23 @@ def test_write_intent_is_per_domain() -> None:
     check("no cancel_event on a calendar READ", "cancel_event" not in got, f"got {got}")
 
 
+def _pin_compiler_clock_to_morning() -> None:
+    """"tonight" in these rows is read on the compiler's clock: after 8pm its
+    default hour has passed and the reminder clause asks for a time instead."""
+    from datetime import datetime
+    from service.tasks import compiler
+    morning = datetime.now().replace(hour=10, minute=0, second=0, microsecond=0)
+
+    class MorningClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return morning if tz is None else morning.astimezone(tz)
+
+    compiler.datetime = MorningClock
+
+
 if __name__ == "__main__":
+    _pin_compiler_clock_to_morning()
     test_audit_rows_keep_both_halves()
     test_the_reported_case()
     test_named_channel_skips_the_question()

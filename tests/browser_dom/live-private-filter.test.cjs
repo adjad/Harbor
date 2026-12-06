@@ -37,6 +37,26 @@ test('secret-like substrings are redacted and counted by kind', () => {
   }
 });
 
+test('one secret is counted once, not again by a later rule that re-matches the mark', () => {
+  const cases = [
+    ['x?token=abc123def', {url_secret: 1}],
+    ['Open https://x.invalid/cb?token=abc123def now', {url_secret: 1}],
+    ['password: hunter22', {assignment: 1}],
+    ['Your verification code is 123-456', {one_time_code: 1}],
+    ['password: hunter22 and https://x.invalid/cb?token=abc123def', {assignment: 1, url_secret: 1}],
+  ];
+  for (const [input, expected] of cases) {
+    const counts = {};
+    F.redact(input, counts);
+    assert.deepEqual(counts, expected, input);
+  }
+  // Text that already carries the mark holds no new secret.
+  const again = {};
+  F.redact('x?token=[redacted] password: [redacted]', again);
+  assert.deepEqual(again, {});
+  assert.equal(F.looksSecret('x?token=[redacted]'), false);
+});
+
 test('ordinary course text is preserved', () => {
   const benign = [
     'Assignment 4 is due Oct 2 by 5pm.',
@@ -48,11 +68,66 @@ test('ordinary course text is preserved', () => {
     'Supercalifragilisticexpialidociousness',
     'Order number 1234 5678 9012 3456',
     'Tokenization and passwords are discussed in week 5.',
+    'Unit 2: Basic Statistics review',
+    'CS 101 Basic Programming',
+    'Basic Programming.',
+    'Basic Self-Assessment due Friday',
+    'BASIC STATISTICS',
+    'Token Authentication overview',
+    'Course code: BIO-2210-F24',
+    'course code ENGL1010',
+    'Section code: ENGL1010-02',
+    'Department code: CSCI-0420',
+    'Zip code 90210',
   ];
   for (const text of benign) {
     assert.equal(F.redact(text), text.replace(/\s+/g, ' ').trim(), text);
     assert.equal(F.looksSecret(text), false, text);
   }
+});
+
+test('credentials and qualified codes keep their redaction beside plain course words', () => {
+  const cases = [
+    ['Basic Math/Statistics', 'Basic [redacted]'],
+    ['Authorization: Bearer abcDEF123456789xyz', 'Authorization: Bearer [redacted]'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [redacted]'],
+    ['Authorization: Basic Statistics', 'Authorization: Basic [redacted]'],
+    ['Basic dXNlcjpwYXNz', 'Basic [redacted]'],
+    ['Basic dXNlcjpwYXNzd29yZA==', 'Basic [redacted]'],
+    ['Bearer abcdefghij', 'Bearer [redacted]'],
+    ['Bearer abc12345', 'Bearer [redacted]'],
+    ['Token ghijklmnopqrst', 'Token [redacted]'],
+    ['Digest username=alice', 'Digest [redacted]'],
+    ['bearer Zm9vYmFy', 'bearer [redacted]'],
+    ['Authorization: bearer abcdefghij', 'Authorization: bearer [redacted]'],
+    ['Proxy-Authorization: Basic abcdefghij', 'Proxy-Authorization: Basic [redacted]'],
+    ['Room code 1203 in building 42', 'Room code [redacted] in building 42'],
+    ['Promo code SAVE2024', 'Promo code [redacted]'],
+    ['Invite code: X7K2M9PQ', 'Invite code: [redacted]'],
+    ['Source code 12345 lines', 'Source code [redacted] lines'],
+    ['Verification code 482913', 'Verification code [redacted]'],
+    ['verification code: ab12cd34ef', 'verification code: [redacted]'],
+    ['Course verification code: 482913', 'Course verification code: [redacted]'],
+    ['Course recovery code: ab12-cd34', 'Course recovery code: [redacted]'],
+    ['recovery code: ab12-cd34', 'recovery code: [redacted]'],
+    ['Backup code 12345678', 'Backup code [redacted]'],
+    ['Code: 482913', 'Code: [redacted]'],
+    ['Login code 4829', 'Login code [redacted]'],
+    ['Reset code ab12cd34ef', 'Reset code ab12cd34ef'],
+    ['Your code is 482913', 'Your code is [redacted]'],
+    ['Subject code MATH101A', 'Subject code MATH101A'],
+    ['Course code MATH 101', 'Course code MATH 101'],
+    ['Room code: 1203', 'Room code: [redacted]'],
+    ['Product code: 7KJ2M-9PQXR-4TW8N', 'Product code: [redacted]'],
+    ['Item code ABCD1234EFGH', 'Item code [redacted]'],
+    ['Bearer ABCDEFGHJKLMNPQR', 'Bearer [redacted]'],
+    ['Bearer AbCdEfGhIjKlMn', 'Bearer [redacted]'],
+    ['X-Auth: Bearer Abcdefghijklmnop', 'X-Auth: Bearer [redacted]'],
+    ['{"Authorization": "Bearer Abcdefghijklmnop"}', '{"Authorization": "Bearer [redacted]"}'],
+    ['Authorization: Basic Abcdefghijklmnop', 'Authorization: Basic [redacted]'],
+    ['Basic ABCDEFGHJKLMNPQR', 'Basic [redacted]'],
+  ];
+  for (const [input, expected] of cases) assert.equal(F.redact(input), expected, input);
 });
 
 test('normalization removes controls and lone surrogates without changing content', () => {
@@ -105,7 +180,8 @@ test('safeURL keeps ordinary HTTP(S) links and withholds secret- or fragment-bea
   assert.deepEqual(F.safeURL('../pages/intro?module_item_id=5', base),
     {url: 'https://course.invalid/courses/1/pages/intro?module_item_id=5', withheld: false});
   for (const href of ['/x?token=abc', '/x?nonce=1', '/x?authenticity_token=a', '/x?X-Amz-Signature=a',
-    '/x?q=Bearer%20abcdefghijkl', 'https://u:p@course.invalid/', '/reset/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlMQ']) {
+    '/x?q=Bearer%20abcdefghijkl', '/join/code/X7K2M9PQ', '/redeem/code/AB12CD34',
+    '/code/A1B2C3D4E5', '/x?v=Reset%20code%20ab12cd34ef', 'https://u:p@course.invalid/', '/reset/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlMQ']) {
     assert.deepEqual(F.safeURL(href, base), {url: null, withheld: true}, href);
   }
   for (const href of ['javascript:alert(1)', 'mailto:a@b.invalid', 'data:text/html,x', 'ftp://x.invalid/',

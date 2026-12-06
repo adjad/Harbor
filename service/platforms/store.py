@@ -270,8 +270,11 @@ def replace(platform: str, records, *, read_at: float | None = None) -> int:
             continue
         kept[msg.message_id] = msg
     with _lock:
+        # Again under the lock (as add): a chat unpicked or disconnected while the
+        # records were read was erased under it, so it is not put back.
+        chosen = selection.selected(platform)
         entry = _store(platform)
-        entry.messages = kept
+        entry.messages = {k: m for k, m in kept.items() if m.channel_id in chosen}
         _bound(entry)
         _ready(entry, read_at)
         _save_now(entry)

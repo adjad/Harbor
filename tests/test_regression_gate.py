@@ -13,7 +13,7 @@ from scripts import test_replay_failure_fixes as gate
 
 def test_gate_discovers_every_configured_test_module() -> None:
     expected = []
-    for root in (gate.ROOT / "tests",):
+    for root in (gate.ROOT / "tests", gate.ROOT / "air" / "tests"):
         for directory, _subdirs, files in os.walk(root):
             expected.extend(
                 Path(directory) / name
@@ -158,4 +158,21 @@ def test_legacy_manifest_is_explicit_and_fully_discovered() -> None:
     discovered = {str(path.relative_to(gate.ROOT)) for path in gate._tests()}
 
     assert gate.LEGACY_SCRIPT_TESTS <= discovered
-    assert "air/tests/test_air.py" not in gate.LEGACY_SCRIPT_TESTS
+    # The Air node's suite counts its own checks and never raises under pytest,
+    # so it must run as a script and be graded on its "N passed, 0 failed" line.
+    assert "air/tests/test_air.py" in gate.LEGACY_SCRIPT_TESTS
+
+
+def test_air_suite_runs_as_a_script_in_the_gate() -> None:
+    air = gate.ROOT / "air" / "tests" / "test_air.py"
+
+    assert air in gate._tests()
+    assert gate._command(air)[-1] == "air/tests/test_air.py"
+    assert "-m" not in gate._command(air)
+
+
+def test_pull_request_run_includes_the_air_suite() -> None:
+    # Simulation QA discovers only tests/, so the supplement must carry it.
+    air = gate.ROOT / "air" / "tests" / "test_air.py"
+
+    assert air in gate._outside_simulation_qa([air])

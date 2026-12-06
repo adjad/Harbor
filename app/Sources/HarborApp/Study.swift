@@ -324,17 +324,22 @@ struct StudyAssignment: Decodable, Equatable, Identifiable {
     /// Submitted or graded: nothing left to do.
     var isDone: Bool { status == "submitted" || status == "graded" }
 
-    /// Past its due time. An all-day item is due through the end of its day.
-    func isPast(now: Date) -> Bool {
+    /// Past its due time. An all-day item is due through the end of its day: the
+    /// service keeps it at 23:59 that day (a midnight one reads the same), so it is
+    /// past once the next day starts.
+    func isPast(now: Date, calendar: Calendar = .current) -> Bool {
         guard let due = dueTS else { return false }
-        return (allDay ? due + 86_400 : due) <= now.timeIntervalSince1970
+        guard allDay else { return due <= now.timeIntervalSince1970 }
+        let day = calendar.startOfDay(for: Date(timeIntervalSince1970: due))
+        let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+        return next <= now
     }
 
     /// Not done, and either marked missing or past its due time.
-    func isMissing(now: Date) -> Bool {
+    func isMissing(now: Date, calendar: Calendar = .current) -> Bool {
         if isDone { return false }
         if status == "missing" { return true }
-        return isPast(now: now)
+        return isPast(now: now, calendar: calendar)
     }
 
     /// SF Symbol for the assignment's kind.
@@ -1360,7 +1365,7 @@ enum StudyDue {
         var undated: [StudyAssignment] = []
 
         for item in items {
-            if item.isMissing(now: now) {
+            if item.isMissing(now: now, calendar: calendar) {
                 missing.append(item)
                 continue
             }
@@ -1368,7 +1373,7 @@ enum StudyDue {
                 undated.append(item)
                 continue
             }
-            if item.isDone && item.isPast(now: now) { continue }
+            if item.isDone && item.isPast(now: now, calendar: calendar) { continue }
             let date = Date(timeIntervalSince1970: due)
             if date < tomorrow {
                 dueToday.append(item)
@@ -1828,12 +1833,12 @@ enum StudyText {
     /// "Due today, 11:59 PM", "Due tomorrow", "Due Mon, Nov 16", "Missing since Nov 12", "No due date".
     /// The time follows `locale`'s clock, as in `time`.
     static func due(_ a: StudyAssignment, now: Date, calendar: Calendar, locale: Locale = HarborClock.fixedLocale) -> String {
-        if a.isMissing(now: now) {
+        if a.isMissing(now: now, calendar: calendar) {
             guard let date = a.dueDate else { return "Missing" }
             return "Missing since " + dayText(date, now: now, calendar: calendar, weekday: false)
         }
         guard let date = a.dueDate else { return "No due date" }
-        if a.isDone && a.isPast(now: now) { return a.status == "graded" ? "Graded" : "Submitted" }
+        if a.isDone && a.isPast(now: now, calendar: calendar) { return a.status == "graded" ? "Graded" : "Submitted" }
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
         let dayAfter = calendar.date(byAdding: .day, value: 2, to: today) ?? today.addingTimeInterval(172_800)
@@ -1851,7 +1856,9 @@ enum StudyText {
     /// submitted and graded work read as in `due`.
     static func dueShort(_ a: StudyAssignment, now: Date, calendar: Calendar,
                          locale: Locale = HarborClock.fixedLocale) -> String {
-        if a.isMissing(now: now) || (a.isDone && a.isPast(now: now)) { return due(a, now: now, calendar: calendar, locale: locale) }
+        if a.isMissing(now: now, calendar: calendar) || (a.isDone && a.isPast(now: now, calendar: calendar)) {
+            return due(a, now: now, calendar: calendar, locale: locale)
+        }
         guard let date = a.dueDate else { return "No date" }
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)

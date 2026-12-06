@@ -131,6 +131,20 @@ def test_standing_style_negatives(text):
     "You always give me short answers and I hate it. Fix that.",
     "I hate that you always give short answers. What's the weather?",
     "Ugh. I hate how you always give such brief replies.",
+    # the grumble in a sentence of its own
+    "You always give short answers. I hate it.",
+    "You always give short answers. I hate that.",
+    "You always give short answers. It's annoying.",
+    "You always give short answers. Honestly, I hate it.",
+    "You always give detailed answers. It annoys me.",
+    "Ugh. You always give such short answers.",
+    "You always give such short answers. Sigh.",
+    "You always give me short answers. Why?",
+    "You always give short answers. Stop that.",
+    "You always give direct answers. Stop that.",
+    "I hate it. You always give short answers.",
+    "You always give short answers, which I hate",
+    "You always give short answers, which is annoying",
 ])
 def test_a_description_of_how_harbor_answers_is_not_saved_or_carried(text):
     assert A.standing_style(text) == {}
@@ -224,7 +238,7 @@ def test_a_complaint_does_not_replace_an_earlier_instruction_in_the_chat():
     ("No, you always give short answers to me", {"detail": "short"}, ["keep answers short"]),
     ("You're always so brief", {}, []),
     ("You always give answers that are too short", {"detail": "short"}, ["keep answers short"]),
-    ("Stop giving me short answers", {}, ["keep answers short"]),
+    ("Stop giving me short answers", {}, []),
     ("You're always so gentle", {"tone": "gentle"}, ["be gentle"]),
     ("You always give short answers, so keep it that way", {"detail": "short"}, ["keep answers short"]),
     ("I want short answers, you always give long ones", {"detail": "short"}, ["keep answers short"]),
@@ -244,8 +258,120 @@ def test_a_complaint_does_not_replace_an_earlier_instruction_in_the_chat():
      ["give fuller, more detailed answers"]),
     ("Be honest, you always give short answers. That's what I want.", {"detail": "short"}, ["keep answers short"]),
     ("You always give me short answers every time. Perfect.", {"detail": "short"}, ["keep answers short"]),
+    # a sentence beside the description that is not only a grumble
+    ("You always give short answers. I love it.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. It's great.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers, which I love", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. I hate it when my boss rambles.", {"detail": "short"},
+     ["keep answers short"]),
+    ("You always give short answers. Why not keep it that way?", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. Stop giving me lists.", {"detail": "short"},
+     ["keep answers short", "no lists or bullet points"]),
+    ("Stop. You always give short answers from now on.", {"detail": "short"}, ["keep answers short"]),
+    # a grumble beside a real instruction leaves the instruction alone
+    ("From now on keep answers short. Ugh.", {"detail": "short"}, ["keep answers short"]),
+    ("I hate it. From now on keep it short.", {"detail": "short"}, ["keep answers short"]),
+    ("Ugh. From now on be direct.", {"tone": "direct"}, ["be direct"]),
+    ("You always give short answers. Stop that. Keep answers short from now on.", {"detail": "short"},
+     ["keep answers short"]),
+    ("You always give short answers. I hate it. Be more detailed from now on.", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
 ])
 def test_requests_and_mixed_messages_near_a_description_keep_their_result(text, patch, carried):
+    assert A.standing_style(text) == patch
+    assert A.session_style_instructions([text]) == carried
+
+
+# "Stop giving short answers" asks for the opposite of short: a style word right
+# after stop / quit / avoid / no (more) / enough with names no style.
+_REVERSED_STYLES = [
+    "From now on, stop giving short answers",
+    "No more short answers from now on",
+    "From now on avoid short answers",
+    "From now on no short answers",
+    "Stop giving me short answers from now on",
+    "Going forward, stop giving me such short replies",
+    "I want no short answers from now on",
+    "From now on, stop giving detailed answers",
+    "From now on avoid giving detailed answers",
+    "No more detailed answers from now on",
+    "from now on stop being so direct",
+    "Stop being so direct",
+    "Stop being so blunt from now on",
+    "From now on no more direct answers",
+    "From now on stop being so gentle",
+    # The style phrase starts at a verb before the reversal.
+    "From now on give me no detailed answers",
+    "give me no more short replies",
+    "Always give me no short answers",
+    "reply with no blunt answers",
+    "From now on reply with no blunt answers",
+    # Two style words joined after one reversal are both dropped.
+    "From now on, stop being so blunt and direct",
+    "Stop being so short and terse from now on",
+    "From now on no short or detailed answers",
+]
+
+
+@pytest.mark.parametrize("text", _REVERSED_STYLES)
+def test_a_reversed_style_is_not_saved_or_carried(text):
+    assert A.standing_style(text) == {}
+    assert A.session_style_instructions([text]) == []
+
+
+@pytest.mark.parametrize("text", _REVERSED_STYLES[:3] + [
+    "from now on stop being so direct", "From now on give me no detailed answers",
+    "Always give me no short answers", "From now on reply with no blunt answers"])
+def test_apply_for_turn_saves_nothing_for_a_reversed_style(isolated_profile, text):
+    assert A.apply_for_turn(text, []) == ""
+    assert not isolated_profile.exists()
+
+
+# Everything around the reversed shape keeps its result: a vice after the
+# reversal ("stop being so wordy"), a word that is not a style ("stop being so
+# harsh, be gentler"), "no" with a comma or before another axis, a new style
+# after the reversed one ("stop being so direct, be gentle").
+@pytest.mark.parametrize("text,patch,carried", [
+    ("Stop being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("From now on stop being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("Stop being too wordy", {}, ["keep answers short"]),
+    ("From now on stop being too wordy", {"detail": "short"}, ["keep answers short"]),
+    ("From now on avoid being so wordy", {"detail": "short"}, ["keep answers short"]),
+    ("From now on stop rambling and be brief", {"detail": "short"}, ["keep answers short"]),
+    ("From now on stop being so harsh, be gentler", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on stop being so harsh and be more gentle", {"tone": "gentle"}, ["be gentle"]),
+    ("Stop being so brief, be thorough from now on", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("Stop being so short with me, be more detailed from now on", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("No, keep answers short from now on", {"detail": "short"}, ["keep answers short"]),
+    ("No keep answers short from now on", {"detail": "short"}, ["keep answers short"]),
+    ("From now on no be brief", {"detail": "short"}, ["keep answers short"]),
+    ("No, more detail from now on", {"detail": "thorough"}, ["give fuller, more detailed answers"]),
+    ("Stop, always give me short answers", {"detail": "short"}, ["keep answers short"]),
+    ("No more lists and keep it short from now on", {"detail": "short"},
+     ["no lists or bullet points", "keep answers short"]),
+    ("No lists and keep it short from now on", {"detail": "short"},
+     ["no lists or bullet points", "keep answers short"]),
+    ("No emojis and be brief from now on", {"detail": "short"}, ["no emoji", "keep answers short"]),
+    ("always no fluff", {"tone": "direct"}, ["be direct"]),
+    ("From now on, avoid the fluff and be direct", {"tone": "direct"}, ["be direct"]),
+    ("Always give short answers, no long ones", {"detail": "short"}, ["keep answers short"]),
+    ("Stop the long answers, give me short ones from now on", {"detail": "short"}, ["keep answers short"]),
+    ("No more rambling, short answers from now on", {"detail": "short"}, ["keep answers short"]),
+    ("From now on avoid long answers and be brief", {"detail": "short"}, ["keep answers short"]),
+    ("Never stop giving short answers", {}, []),
+    ("Stop using lists", {}, ["no lists or bullet points"]),
+    ("Stop giving short answers, be more direct from now on", {"tone": "direct"}, ["be direct"]),
+    ("Stop giving me short answers, give me detailed ones from now on", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("No more detail, from now on keep it short", {"detail": "short"}, ["keep answers short"]),
+    ("Stop being so direct, be gentle from now on", {"tone": "gentle"}, ["be gentle"]),
+    ("Stop being so direct and be gentle from now on", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on stop being so gentle, be direct", {"tone": "direct"}, ["be direct"]),
+    ("From now on be gentle, no blunt answers", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on be brief, no more detailed answers", {"detail": "short"}, ["keep answers short"]),
+])
+def test_phrasings_near_a_reversed_style_keep_their_result(text, patch, carried):
     assert A.standing_style(text) == patch
     assert A.session_style_instructions([text]) == carried
 
@@ -467,3 +593,74 @@ def test_a_style_for_someone_or_something_else_is_not_saved(text):
     ("be direct with me from now on", {"tone": "direct"})])
 def test_more_ways_to_ask_for_a_standing_style(text, patch):
     assert A.standing_style(text) == patch
+
+
+# --- knowledge notes and style examples are data (service/main.py) -----------------
+
+_ID = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize("text,saved,carried", [
+    # The user is saving or editing a note: its title and body are never their style.
+    ("Save a knowledge note titled Feedback from my manager:\nKeep your answers short "
+     "and use bullet points from now on.", None, []),
+    ("Save a knowledge note titled Writing rules:\nAlways keep answers short.", None, []),
+    ("Save a knowledge note titled Writing rules:\nGoing forward be more detailed.", None, []),
+    ("Save as a style example:\nKeep answers short from now on.", None, []),
+    ("Save a style example titled Short replies:\nFrom now on keep answers short.", None, []),
+    ("Please save a knowledge note titled Team norms:\nAlways be concise.", None, []),
+    ("Remember a knowledge note titled Team norms:\nNo emoji from now on.", None, []),
+    ("Store a style example titled Tone:\nFrom now on be more upbeat.", None, []),
+    (f"Update knowledge {_ID} titled Rules:\nAlways keep answers short.", None, []),
+    ("Save a follow-up candidate titled Reply style:\nFrom now on use bullet points.", None, []),
+    ("Please save as knowledge:\nAlways keep answers short.", None, []),
+    ("save as a knowledge note:\nfrom now on no emoji", None, []),
+    # Near misses keep what they did before.
+    ("Save a knowledge note titled From now on keep answers short:\nThe team prefers brevity.",
+     None, []),
+    ("Remember as knowledge: keep answers short from now on.", None, []),
+    ("Save this as a style example: keep answers short from now on", None, []),
+    ("Save a knowledge note titled Rules: keep answers short from now on", None, []),
+    ("Save a knowledge note about keeping answers short", None, []),
+    ("Save email abc123 in account work as a style example titled From now on be brief", None, []),
+    ("Read my knowledge notes", None, []),
+    ("Show my style examples", None, []),
+    (f"Delete knowledge {_ID}", None, []),
+    ("From now on keep answers short", {"detail": "short"}, ["keep answers short"]),
+    ("From now on keep answers short and don't save style examples.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Don't save style examples. From now on keep answers short.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Don't save style examples:\nFrom now on keep answers short.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("From now on keep it short, I'll save knowledge notes myself",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Remember this:\nFrom now on keep answers short.", {"detail": "short"}, ["keep answers short"]),
+    ("Remember this:\nFrom now on keep answers short. Don't save it as a knowledge note.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Note for you:\nAlways be concise.", {"detail": "short"}, ["keep answers short"]),
+    ("From now on keep answers short.\nAlso, what's a knowledge note?",
+     {"detail": "short"}, ["keep answers short"]),
+    ("What is a style example? From now on keep answers short.",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Keep answers short from now on. Save a knowledge note titled Groceries:\nmilk, eggs",
+     {"detail": "short"}, ["keep answers short"]),
+    ("Always be concise", {"detail": "short"}, ["keep answers short"]),
+    ("Going forward, be brief.", {"detail": "short"}, []),
+    ("By default, give me detailed answers", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
+    ("From now on be gentler with me", {"tone": "gentle"}, ["be gentle"]),
+    ("From now on use bullet points", None, ["use bullet points"]),
+    ("No more lists from now on", None, ["no lists or bullet points"]),
+])
+def test_a_knowledge_note_or_style_example_is_never_the_users_style(
+        isolated_profile, monkeypatch, text, saved, carried):
+    import re
+    import service.main as main
+    updates = []
+    monkeypatch.setattr(P, "update", lambda patch: updates.append(dict(patch)))
+    main._answer_style_for_turn(text, [])
+    assert updates == ([saved] if saved else [])
+    # The same message earlier in the chat.
+    hint = main._answer_style_for_turn("thanks", [text])
+    assert re.findall(r"Earlier in this chat they asked you to: (.+?)\. Keep following it", hint) == carried

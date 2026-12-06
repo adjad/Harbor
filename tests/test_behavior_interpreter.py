@@ -83,6 +83,56 @@ def test_malformed_or_action_schema_returns_unknown(raw):
     assert result["demands"] == [] and result["patterns"] == []
 
 
+def _one_demand_reply():
+    text = "Your sculpture assessment is due tomorrow at 4pm UTC."
+    r = record(text)
+    times = temporal_choices(text, NOW, "UTC")
+    return r, json.dumps(dict(demands=[dict(
+        source_id=r["id"], quote=text, kind="preparation", title="Possible preparation",
+        temporal_id=times[0]["id"], ownership="user", importance="unknown")], patterns=[]))
+
+
+@pytest.mark.parametrize("wrap,state,count", [
+    # A local chat model often fences its JSON or puts a line of prose around it.
+    (lambda b: "```json\n" + b + "\n```", "tentative", 1),
+    (lambda b: "```\n" + b + "\n```", "tentative", 1),
+    (lambda b: "```JSON\n" + b + "\n```", "tentative", 1),
+    (lambda b: "```json " + b + "```", "tentative", 1),
+    (lambda b: "Here is the JSON:\n" + b, "tentative", 1),
+    (lambda b: b + "\nLet me know if you need anything else.", "tentative", 1),
+    (lambda b: "Sure!\n```json\n" + b + "\n```\nDone.", "tentative", 1),
+    (lambda b: "```json\n" + b, "tentative", 1),
+    (lambda b: "```json\n{}\n```", "tentative", 0),
+    # Unchanged: what parsed before still parses the same way, and the rest stays unknown.
+    (lambda b: b, "tentative", 1),
+    (lambda b: "  \n" + b + "\n  ", "tentative", 1),
+    (lambda b: '{"demands": [], "patterns": []}', "tentative", 0),
+    (lambda b: '{"demands": {}}', "tentative", 0),
+    (lambda b: "", "unknown", 0),
+    (lambda b: "not json", "unknown", 0),
+    (lambda b: "[]", "unknown", 0),
+    (lambda b: "[" + b + "]", "unknown", 0),
+    (lambda b: json.dumps(b), "unknown", 0),
+    (lambda b: "null", "unknown", 0),
+    (lambda b: '{"actions":["send"]}', "unknown", 0),
+    (lambda b: '```json\n{"actions":["send"]}\n```', "unknown", 0),
+    (lambda b: 'Plan: {"actions":["send"]}', "unknown", 0),
+    (lambda b: 'Result: {"demands": [], "patterns": [], "notes": "x"}', "unknown", 0),
+    (lambda b: '```json\n{"demands": [], "patterns": [], "links": []}\n```', "unknown", 0),
+    (lambda b: "```json\nnot json\n```", "unknown", 0),
+    (lambda b: "Sorry, I can't help with that.", "unknown", 0),
+    (lambda b: "{broken", "unknown", 0),
+    (lambda b: b + " " + b, "unknown", 0),
+    (lambda b: "I considered {nothing} here.\n" + b, "unknown", 0),
+    (lambda b: "```json\n" + b + " " * 16000 + "\n```", "unknown", 0),
+])
+def test_a_fenced_or_prose_wrapped_reply_is_read_like_a_bare_one(wrap, state, count):
+    r, body = _one_demand_reply()
+    raw = wrap(body)
+    result = Interpreter(lambda *a, **k: raw).interpret([r], [], now=NOW, timezone="UTC")
+    assert (result["state"], len(result["demands"])) == (state, count)
+
+
 def test_hallucinated_reference_quote_or_date_never_schedules():
     r = record("The calibration is due tomorrow at 4pm UTC.")
     base = dict(

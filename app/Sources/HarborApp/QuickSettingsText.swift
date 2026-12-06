@@ -266,7 +266,7 @@ enum QuickSettingsText {
         }
     }
 
-    static let saveMemoryHelp = "Harbor's model uses about 5.5 GB of memory. After 5 minutes without using "
+    static let saveMemoryHelp = "Harbor's model takes memory while it's loaded. After 5 minutes without using "
         + "Harbor, or sooner when your Mac runs low on memory, Harbor unloads it so other apps get that "
         + "memory back. Research and Smart Search keep it loaded while they run. Opening Ask or the "
         + "Harbor window loads it again while you type; a question asked right away waits about 6 "
@@ -296,7 +296,7 @@ enum QuickSettingsText {
         }
         guard detail.onOMLX else { return saveMemoryHelp }
         return """
-            Harbor's Gemma chat model uses about 5.5 GB of memory. After 5 minutes without using Harbor, or \
+            Harbor's Gemma chat model takes memory while it's loaded. After 5 minutes without using Harbor, or \
             sooner when your Mac runs low on memory, Harbor unloads it from your oMLX app so other apps get \
             that memory back. Save memory only ever unloads that one model. It waits while another app \
             has used the model in the last 30 minutes. Research and Smart Search keep it loaded while \

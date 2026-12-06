@@ -223,6 +223,42 @@ private func webDownload(port: Int, maxBytes: Int64 = 11, allowedHosts: [String]
     #expect(StubProtocol.requests(port: port).count == 1)
 }
 
+@Test func webBusyAnswersAreRetriedAndOtherRefusalsAreNot() {
+    for status in [408, 429, 500, 502, 503, 504, 599] {
+        #expect(VerifiedFileDownloader.Failure.refused(status).isTransient)
+    }
+    for status in [300, 400, 401, 403, 404, 410, 416, 600] {
+        #expect(!VerifiedFileDownloader.Failure.refused(status).isTransient)
+    }
+    #expect(!VerifiedFileDownloader.Failure.oversized.isTransient)
+    #expect(!VerifiedFileDownloader.Failure.needsWiFi.isTransient)
+}
+
+@Test func webDownloadResumesAfterABusyServer() async throws {
+    // The connection drops part-way, the resume gets a 503 once, and the next try resumes again.
+    let port = 18_907
+    let calls = Box(0)
+    let reply: StubProtocol.ReplyHandler = { request in
+        calls.value += 1
+        if calls.value == 1 { return StubReply(status: 200, body: Data("hello ".utf8), dropAfterBody: true) }
+        if calls.value == 2 { return StubReply(status: 503) }
+        guard request.value(forHTTPHeaderField: "Range") == "bytes=6-" else { return StubReply(status: 400) }
+        return StubReply(status: 206, headers: ["Content-Range": "bytes 6-10/11"], body: Data("world".utf8))
+    }
+    #expect(try await webDownload(port: port, reply: reply) == "hello world")
+    let seen = StubProtocol.requests(port: port)
+    #expect(seen.count == 3)
+    #expect(seen.dropFirst().allSatisfy { $0.value(forHTTPHeaderField: "Range") == "bytes=6-" })
+}
+
+@Test func webDownloadGivesUpOnAServerThatStaysBusy() async throws {
+    let port = 18_908
+    await #expect(throws: VerifiedFileDownloader.Failure.refused(503)) {
+        _ = try await webDownload(port: port) { _ in StubReply(status: 503) }
+    }
+    #expect(StubProtocol.requests(port: port).count == 4)
+}
+
 @Test func partialsLeftByAKilledAppAreRemoved() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("harbor-partials-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

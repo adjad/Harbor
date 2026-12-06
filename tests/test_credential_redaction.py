@@ -190,6 +190,52 @@ def test_pem_private_key_block_is_redacted():
     assert "MIIEvQ" not in clean and count == 1 and "please store" in clean
 
 
+_ARMOR_BODY = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0MjQy"
+
+
+def _armored(kind, end=True, extra=""):
+    text = f"-----BEGIN {kind}-----\n{extra}{_ARMOR_BODY}\n{_ARMOR_BODY[::-1]}\n"
+    return text + (f"-----END {kind}-----" if end else "")
+
+
+# (text, how many blocks are redacted). An armored PGP secret key (`gpg --armor
+# --export-secret-keys`) ends its marker in "PRIVATE KEY BLOCK"; every other block
+# keeps what it got before: private keys redacted, public material, signatures,
+# messages and prose left alone.
+ARMORED = [
+    ("is this my key?\n" + _armored("PGP PRIVATE KEY BLOCK", extra="Version: GnuPG v2\n\n") + "\nthanks", 1),
+    ("here " + _armored("PGP PRIVATE KEY BLOCK", end=False), 1),
+    (_armored("PGP PRIVATE KEY BLOCK") + "\nand\n" + _armored("OPENSSH PRIVATE KEY") + "\ndone", 2),
+    (_armored("PGP PRIVATE KEY BLOCK", end=False) + "-----END PGP PUBLIC KEY BLOCK-----\nafter", 1),
+    ("my key:\n" + _armored("OPENSSH PRIVATE KEY") + "\nplease store", 1),
+    (_armored("RSA PRIVATE KEY"), 1), (_armored("EC PRIVATE KEY"), 1), (_armored("ENCRYPTED PRIVATE KEY"), 1),
+    ("key " + _armored("OPENSSH PRIVATE KEY", end=False), 1),
+    (_armored("OPENSSH PRIVATE KEY") + "\nlater -----END PGP PRIVATE KEY BLOCK----- text", 1),
+    ("before\n" + _armored("PRIVATE KEY") + "\nafter", 1),
+    ("my public key\n" + _armored("PGP PUBLIC KEY BLOCK") + "\nshare it", 0),
+    (_armored("PGP SIGNATURE"), 0), (_armored("PGP MESSAGE"), 0), (_armored("CERTIFICATE"), 0),
+    (_armored("PUBLIC KEY"), 0), (_armored("PRIVATE KEY BLOCKS"), 0), (_armored("pgp private key block"), 0),
+    ("the header says PRIVATE KEY BLOCK at the top of the export", 0),
+    ("BEGIN PGP PRIVATE KEY BLOCK then some words END PGP PRIVATE KEY BLOCK", 0),
+    ("My PGP key fingerprint is 1234 ABCD 5678 EF90 1234 ABCD 5678 EF90 1234 ABCD", 0),
+    ("how do I export with gpg --armor --export-secret-keys to a file", 0),
+]
+
+
+@pytest.mark.parametrize("text,blocks", ARMORED)
+def test_an_armored_pgp_secret_key_is_redacted_like_a_pem_key(text, blocks):
+    from service.tools.imessage_tools import redact_secret_values
+    clean, count = scrub(text)
+    assert count == blocks, clean
+    if _ARMOR_BODY in text:
+        assert (_ARMOR_BODY in clean) == (blocks == 0)
+        assert (_ARMOR_BODY in redact_secret_values(text)) == (blocks == 0)
+    else:
+        assert clean == text and redact_secret_values(text) == text
+    for tail in ("thanks", "please store", "done", "share it"):
+        assert (tail in clean) == (tail in text)
+
+
 def test_bearer_header_and_assignments_are_redacted_keeping_the_label():
     clean, _ = scrub("curl -H 'Authorization: Bearer " + "x" * 30 + "' https://example.test")
     assert "x" * 30 not in clean

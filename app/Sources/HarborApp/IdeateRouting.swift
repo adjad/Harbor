@@ -21,6 +21,9 @@ import Foundation
 /// Overrides: "/ideate <idea>" always routes (when Ideate is available);
 /// "/ask <text>" or "ask: <text>" always stays in Ask.
 ///
+/// With an Ask conversation under way (`askHasContext`), a follow-up that points back at
+/// it ("brainstorm replies to that") stays in Ask: Ideate can't see that conversation.
+///
 /// Checked by tests/IdeateRoutingChecks.swift without the app.
 enum IdeateRoute {
     enum Decision: Equatable {
@@ -30,7 +33,7 @@ enum IdeateRoute {
 
     // MARK: Public API
 
-    static func classify(_ text: String, ideateEnabled: Bool = true) -> Decision {
+    static func classify(_ text: String, ideateEnabled: Bool = true, askHasContext: Bool = false) -> Decision {
         guard ideateEnabled else { return .ask }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .ask }
@@ -55,6 +58,8 @@ enum IdeateRoute {
         // A request to do something ("… and remind me friday") or about the person's own day or
         // lists ("sketch out my day tomorrow") is Ask's: Ideate can neither act nor read them.
         if asksForAction(core) || namesOwnPlans(tokens, kind: kind) { return .ask }
+        // "brainstorm replies to that" after an Ask answer means that answer.
+        if askHasContext && pointsBack(core) { return .ask }
         return .ideate(reason: "A \(kind.title.lowercased()) request", ideaName: name(for: core), kind: kind)
     }
 
@@ -81,6 +86,17 @@ enum IdeateRoute {
             }
         }
     }
+
+    /// The longest prompt or follow-up Ideate takes (service/ideate/config.py PROMPT_CHARS),
+    /// counted the way the service counts: Unicode scalars, as Python's len.
+    static let promptLimit = 8000
+
+    /// Whether `text`, as it will be sent, is within Ideate's limit. The service refuses a
+    /// longer one, and trying again can never work.
+    static func fits(_ text: String) -> Bool { text.unicodeScalars.count <= promptLimit }
+
+    /// What the Ideate tab says about text over the limit.
+    static let tooLongLine = "That's too long for Ideate: 8,000 characters at most."
 
     // MARK: Overrides
 
@@ -179,11 +195,40 @@ enum IdeateRoute {
     /// An action after the creative part, with or without an object: "… and remind sam friday",
     /// ", then send it", "… and add to my list", "… and save them". "ways to remind me …",
     /// "songs that remind me …" and "a gift to send to …" are not: no joining word before the verb.
+    /// Nor are the verbs as nouns or participles: "… and save money", "a play, set in london",
+    /// "a cafe and book shop", "a picnic and order of games".
     private static let actionAfter = try! NSRegularExpression(
-        pattern: #"(?:\band|\bthen|\balso|\bplease|[,;.]) +(?:just +)?(?:remind|send|add|save|share|create|set|order|post|put|book|schedule|forward|text|email|message|buy)\b(?!-)"#)
+        pattern: #"(?:\band|\bthen|\balso|\bplease|[,;.]) +(?:just +)?(?:remind|send|add|save(?! +(?:money|time|energy|space) *(?:[,;.!?]|$))|share|create|set(?! +(?:in|during|against|within|amid|aboard|across|around|beneath)\b)|order(?! +of\b)|post|put|book(?! +(?:shop|store|club|cover|covers|fair|stall) *(?:[,;.!?]|$))|schedule|forward|text|email|message|buy)\b(?!-)"#)
 
     private static func asksForAction(_ core: String) -> Bool {
         actionAfter.firstMatch(in: core, range: NSRange(core.startIndex..., in: core)) != nil
+    }
+
+    /// Words that name Ask's own answer: "what you suggested", "your answer", "the above".
+    private static let askAnswer = try! NSRegularExpression(
+        pattern: #"\b(?:you (?:said|suggested|mentioned|listed|wrote|gave)|your (?:answer|reply|suggestions)|the above)\b(?!-)"#)
+    /// A reference that ends the prompt or its first clause: "replies to that", "how to answer
+    /// her", "ideas based on that", "refine this idea", "names for this one".
+    private static let backReference = try! NSRegularExpression(
+        pattern: #"(?:\b(?:to|for|about|like|from|of|answer|improve|(?:based|build|expand|riff) on) (?:that|this|it|those|these|them|him|her)|\b(?:this|that|these|those) (?:idea|ideas|plan|one|ones|list|answer|reply|draft)) *(?:[,.;!?]|$)"#)
+    /// Before the reference, the prompt names a thing of its own the words can mean: another
+    /// clause, or "the", "my", "this" … ("a cake with a dinosaur on it" has two articles).
+    private static let ownThing = try! NSRegularExpression(
+        pattern: #"[,;]|\b(?:and|or|but|then|the|my|our|his|her|their|your|its|this|that|these|those)\b"#)
+    private static let article = try! NSRegularExpression(pattern: #"\b(?:a|an)\b"#)
+
+    /// Whether a creative ask points back at the Ask conversation rather than at something it
+    /// names itself. Narrow on purpose: "a gift for a teacher to thank her", "games, frisbee and
+    /// things like that" and "names like this: …" still route.
+    private static func pointsBack(_ core: String) -> Bool {
+        let all = NSRange(core.startIndex..., in: core)
+        if askAnswer.firstMatch(in: core, range: all) != nil { return true }
+        guard let match = backReference.firstMatch(in: core, range: all),
+              let at = Range(match.range, in: core) else { return false }
+        let before = String(core[..<at.lowerBound])
+        let span = NSRange(before.startIndex..., in: before)
+        return ownThing.firstMatch(in: before, range: span) == nil
+            && article.numberOfMatches(in: before, range: span) <= 1
     }
 
     private static let ownLists: Set<String> = ["to-do", "todo", "to-dos", "todos", "tasks"]

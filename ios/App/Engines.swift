@@ -32,6 +32,7 @@ enum OnDeviceError: Error, LocalizedError {
     case notInstalled
     case unknownModel
     case notEnoughMemory(OnDeviceModelKind, Int)
+    case loadInterrupted(OnDeviceModelKind)
 
     var errorDescription: String? {
         switch self {
@@ -47,6 +48,8 @@ enum OnDeviceError: Error, LocalizedError {
             "The model on this iPhone isn't one Harbor can run. Delete it in Settings → iPhone and get Gemma or Ling."
         case .notEnoughMemory(let kind, let bytes):
             "\(kind.shortName) needs about \(ByteCountFormatter.string(fromByteCount: Int64(kind.requiredMemory), countStyle: .memory)) of memory but iOS is only giving Harbor \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)). Close other apps, or check that the Increased Memory Limit entitlement is signed."
+        case .loadInterrupted(let kind):
+            "\(kind.shortName) stopped loading to free memory or change models. Send your message again."
         }
     }
 }
@@ -62,6 +65,8 @@ actor OnDeviceHost {
 
     func runtime(for directory: URL, kind: OnDeviceModelKind) async -> any OnDeviceRuntime {
         if let runtime, self.directory == directory, self.kind == kind { return runtime }
+        // Returns once the old weights are gone, a load a stopped turn began included, so the
+        // new model's memory check doesn't count them.
         await runtime?.unload()
         runtime = nil
         let fresh: any OnDeviceRuntime
@@ -115,7 +120,12 @@ struct OnDeviceEngine: ChatEngine {
                             }
                         }
                         continuation.yield(.status("Loading \(kind.shortName)…"))
-                        try await runtime.load()
+                        do {
+                            try await runtime.load()
+                        } catch is CancellationError where !Task.isCancelled {
+                            // An unload (a memory warning, a model change) ended the load this turn waited for.
+                            throw OnDeviceError.loadInterrupted(kind)
+                        }
                     }
                     continuation.yield(.status("Thinking…"))
                     // A smaller window than Cloud: the KV cache is the phone's real memory cost.

@@ -47,6 +47,9 @@ KNOWN_BASELINE_FAILURES = frozenset(KNOWN_BASELINE_RESULTS)
 # A script runs only what its own ``__main__`` path calls, so a pytest-style
 # test added to one of these never runs: see _unreferenced_legacy_tests.
 LEGACY_SCRIPT_TESTS = frozenset({
+    # The Air node's suite counts its own checks (check() never raises), so
+    # only its "N passed, 0 failed" line and exit code grade it.
+    "air/tests/test_air.py",
     "tests/test_action_tools_sanitize.py",
     "tests/test_alias_reachability.py",
     "tests/test_approver_timeout.py",
@@ -121,6 +124,7 @@ def _tests() -> list[Path]:
     """Discover every repository test module in the pytest-configured roots."""
     return sorted({
         *(ROOT / "tests").rglob("test_*.py"),
+        *(ROOT / "air" / "tests").rglob("test_*.py"),
     })
 
 
@@ -251,6 +255,20 @@ UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_audit_document_child_sandbox.py",
     # textutil's RTF reading.
     "tests/test_documents.py",
+    # A loopback connection: the native-owner checks against the kernel's own pair.
+    "tests/test_attestation_reuse.py",
+    # id and plutil: whose console session is locked.
+    "tests/test_mac_controls_skill.py",
+    # afconvert: the real audio child.
+    "tests/test_attachment_child.py",
+    "tests/test_attachment_seams.py",
+    # lsof: the oracle the in-process executable lookup is compared with.
+    "tests/test_runtime_proc_path.py",
+    # mkdir, cp, chmod and cmp: the cache fixture install and restore scripts.
+    "tests/test_cache_restore_recorded_install.py",
+    "tests/test_rc3_cache_fixture_scripts.py",
+    # chmod +a: an extended ACL on a runtime tree.
+    "tests/test_runtime_attestation_t0.py",
 })
 
 
