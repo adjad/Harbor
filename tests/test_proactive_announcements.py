@@ -305,6 +305,13 @@ WORD_NAME_MAIL = [
     ("Will", "Hello all,\nWill everyone's projects be graded by Friday?", False),
     ("Will", "Will someone please take notes?", False),
     ("Will", "Will there be snacks?", False),
+    ("Will", "Will anybody's parents be joining?", False),
+    ("Will", "Will somebody's laptop be free Friday?", False),
+    ("Will", "Will nobody's name be left off the list?", False),
+    ("Will", "Will anybody bring chairs?", False),
+    ("Will", "Will nobody volunteer?", False),
+    ("Hope", "Hope someone'll be there early.", False),
+    ("Hope", "Hope anybody's welcome to join.", False),
     # The name itself: it named the user before and still does.
     ("Will", "Hi Will, can you take the QA checklist?", True),
     ("Will", "Will, can you take the QA checklist?", True),
@@ -340,6 +347,12 @@ WORD_NAME_MAIL = [
     ("Hope", "Thanks Hope, that's helpful.", True),
     ("Hope", "Hope is bringing the snacks. Hope that's okay.", True),
     ("Will", "Will and Priya will check everyone's slides.", True),
+    # Any other contraction of everyone/someone… is a clause said to the name, as before.
+    ("Will", "Will everyone'll be there?", True),
+    ("Will", "Will everybody've finished?", True),
+    ("Will", "Will someone'd better call.", True),
+    ("Mark", "Mark anybody're welcome to join.", True),
+    ("Will", "Will nobody'll mind if you start.", True),
     ("Rowan", "i asked rowan to take QA", True),           # not an everyday word: as before
     ("Rowan", "Rowan you should take QA", True),
 ]
