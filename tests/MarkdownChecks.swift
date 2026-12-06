@@ -210,6 +210,7 @@ struct MarkdownChecks {
                       "Bella · $$ · family-run · Sushi · $$ · Japanese",
                       "| Bella | $$ | Italian, family-run |\n| Sushi | $$ | Japanese |",
                       "Bella is $$ and family-run; Sushi is $$ too.",
+                      "Bella is $$. Sushi-Zen is $$ too.",
                       "Try Luigi's — $$ - a family-run trattoria.",
                       "Key: $$ = mid-range, $$$ = pricey", "Price: $$ to $$$",
                       "- **Bella** – Italian – $$\n- **Sushi** – Japanese – $$$",
@@ -242,6 +243,13 @@ struct MarkdownChecks {
         check(body("$$revenue - cost$$") == "revenue - cost", "display math in words: \(body("$$revenue - cost$$"))")
         check(body("$$x + abc$$") == "x + abc", "a three-letter name in display math: \(body("$$x + abc$$"))")
         check(body("$$ revenue - cost $$") == "revenue - cost", "spaced display math on its own line")
+        // A spaced formula in words mid-line, with no prose punctuation between its dollars.
+        check(body("Total $$ price + tax $$.") == "Total\nprice + tax.",
+              "spaced display math in words mid-line: \(body("Total $$ price + tax $$."))")
+        check(body("Formula: $$ rate - fee $$") == "Formula:\nrate - fee",
+              "spaced display math after a colon: \(body("Formula: $$ rate - fee $$"))")
+        check(body("The profit is $$ revenue - cost $$") == "The profit is\nrevenue - cost",
+              "spaced display math ending the line: \(body("The profit is $$ revenue - cost $$"))")
         check(body("The formula is $$\nE = mc^2\n$$") == "The formula is\nE = mc²",
               "display dollars on lines of their own after prose: \(body("The formula is $$\nE = mc^2\n$$"))")
         check(body("$$\na^2 + b^2 = c^2\n$$ where c is the long side") == "a² + b² = c²\nwhere c is the long side",

@@ -177,9 +177,10 @@ private enum MathSpans {
     /// or nil. Three or more in a row ("$$$"), two before a closing bracket or a comma
     /// ("($$)", "$$, family-run"), two paired with only a dash between ("$$-$$$"), with
     /// prose before a longer run ("$$ = mid-range, $$$"), or with prose set apart by
-    /// spaces ("Bella · $$ · family-run · Sushi · $$"), and two mid-line with no closer
-    /// and no formula mark after them. Only a pair that would otherwise convert is
-    /// judged, and the whole run stays as written, so neither dollar opens inline math.
+    /// spaces and punctuation ("Bella · $$ · family-run · Sushi · $$"), and two
+    /// mid-line with no closer and no formula mark after them. Only a pair that would
+    /// otherwise convert is judged, and the whole run stays as written, so neither
+    /// dollar opens inline math.
     private static func priceLevelEnd(_ c: [Character], at i: Int) -> Int? {
         guard i + 1 < c.count, c[i + 1] == "$", i == 0 || c[i - 1] != "$" else { return nil }
         var end = i
@@ -198,10 +199,13 @@ private enum MathSpans {
                 }
                 let loose = (c[end].isWhitespace || ".:!?".contains(c[end]))
                     && (c[j - 1].isWhitespace || "([".contains(c[j - 1]))
-                // A formula on lines of its own keeps its words ("$$\nprofit - cost\n$$").
+                // A formula on lines of its own keeps its words ("$$\nprofit - cost\n$$"),
+                // and so does one in words mid-line ("Total $$ price + tax $$.") unless
+                // punctuation sets prose items apart between the dollars.
                 let ownLines = (startsLine(c, at: i) && endsLine(c, at: j + 2))
                     || (endsLine(c, at: end) && startsLine(c, at: j))
-                return loose && readsAsProse(between) && !ownLines ? end : nil
+                let prose = readsAsProse(between) && hasProsePunctuation(between)
+                return loose && prose && !ownLines ? end : nil
             }
             j += 1
         }
@@ -258,6 +262,18 @@ private enum MathSpans {
     /// Prose rather than a formula: a word of three letters or more and no LaTeX mark.
     private static func readsAsProse(_ s: String) -> Bool {
         !hasFormulaMark(s) && hasWord(s, minimum: 3)
+    }
+
+    /// Punctuation that sets prose items apart and that a formula in words never needs:
+    /// a comma, semicolon, list dot, dash, bar, colon, apostrophe, line break, ! or ?,
+    /// or a full stop that ends a sentence (not the point in "0.5").
+    private static func hasProsePunctuation(_ s: String) -> Bool {
+        let c = Array(s)
+        for (k, ch) in c.enumerated() {
+            if ch.isNewline || ",;·—–|:'!?".contains(ch) { return true }
+            if ch == ".", k + 1 < c.count, c[k + 1].isWhitespace { return true }
+        }
+        return false
     }
 
     private static func hasWord(_ s: String, minimum: Int = 2) -> Bool {
