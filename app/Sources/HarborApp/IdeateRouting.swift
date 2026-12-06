@@ -82,6 +82,17 @@ enum IdeateRoute {
         }
     }
 
+    /// The longest prompt or follow-up Ideate takes (service/ideate/config.py PROMPT_CHARS),
+    /// counted the way the service counts: Unicode scalars, as Python's len.
+    static let promptLimit = 8000
+
+    /// Whether `text`, as it will be sent, is within Ideate's limit. The service refuses a
+    /// longer one, and trying again can never work.
+    static func fits(_ text: String) -> Bool { text.unicodeScalars.count <= promptLimit }
+
+    /// What the Ideate tab says about text over the limit.
+    static let tooLongLine = "That's too long for Ideate: 8,000 characters at most."
+
     // MARK: Overrides
 
     private enum Override { case ideate(String), ask(String) }

@@ -187,12 +187,20 @@ final class IdeateModel: ObservableObject {
 
     /// Starts a new idea. `onRefused` hears the service's reason when it refuses (busy, no
     /// model, not answering), so a prompt routed from Ask can go back to Ask rather than be lost.
-    func start(prompt: String, kind: IdeateKind, onRefused: ((String) -> Void)? = nil) {
+    /// False when nothing was started here (blank, a turn under way, or over Ideate's limit),
+    /// so the caller keeps what was typed.
+    @discardableResult
+    func start(prompt: String, kind: IdeateKind, onRefused: ((String) -> Void)? = nil) -> Bool {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !status.isActive else { return }
+        guard !text.isEmpty, !status.isActive else { return false }
+        guard IdeateRoute.fits(text) else {
+            message = IdeateRoute.tooLongLine
+            onRefused?(IdeateRoute.tooLongLine)
+            return false
+        }
         self.kind = kind
         message = nil
-        guard networking else { return }
+        guard networking else { return true }
         let previous = status
         status = .running
         Task {
@@ -214,16 +222,23 @@ final class IdeateModel: ObservableObject {
                 ensurePolling()
             }
         }
+        return true
     }
 
     /// Sends a follow-up in the current idea, in `kind` (the tab's mode) unless one is given.
-    func send(_ text: String, kind sendKind: IdeateKind? = nil) {
+    /// False when nothing was sent (as for start), so the field keeps what was typed.
+    @discardableResult
+    func send(_ text: String, kind sendKind: IdeateKind? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = current?.id, !text.isEmpty, !status.isActive else { return }
+        guard let id = current?.id, !text.isEmpty, !status.isActive else { return false }
+        guard IdeateRoute.fits(text) else {
+            message = IdeateRoute.tooLongLine
+            return false
+        }
         let mode = sendKind ?? kind
         if mode != kind { kind = mode }
         message = nil
-        guard networking else { return }
+        guard networking else { return true }
         let previous = status
         status = .running
         Task {
@@ -241,6 +256,7 @@ final class IdeateModel: ObservableObject {
                 ensurePolling()
             }
         }
+        return true
     }
 
     func cancel() {

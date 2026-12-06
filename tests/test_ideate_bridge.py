@@ -467,3 +467,56 @@ def test_the_first_token_wait_scales_with_the_chip_and_never_shrinks(monkeypatch
         raise RuntimeError("no estimate")
     monkeypatch.setattr(throughput, "local_timeout", broken)
     assert runner.first_token_limit(long_chat) == 10.0
+
+
+# ------------------------------------------------------------- the prompt limit ----
+
+def _swift(name: str) -> str:
+    from pathlib import Path
+    return (Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp" / name).read_text()
+
+
+def _swift_body(text: str, signature: str) -> str:
+    start = text.index(signature)
+    open_at = text.index("{", start)
+    depth = 0
+    for i in range(open_at, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[open_at:i + 1]
+    raise AssertionError(f"unbalanced body after {signature!r}")
+
+
+def test_a_prompt_over_the_limit_is_kept_and_answered_in_ask(routes):
+    """The service refuses a prompt or follow-up over PROMPT_CHARS with a 422 the app read as
+    "Try again", which could never work: Ask handed the same text back to Ideate on every
+    Return, and the tab cleared what was pasted. The app now checks the limit first."""
+    client, _, model = routes
+    assert config.PROMPT_CHARS == 8000
+    over = "x" * (config.PROMPT_CHARS + 1)
+    assert client.post("/ideate/ideas", json={"prompt": over}).status_code == 422
+    started = client.post("/ideate/ideas", json={"prompt": "y" * config.PROMPT_CHARS})
+    assert started.status_code == 200, started.text
+    wait_done(client, started.json()["id"])
+    assert client.post(f"/ideate/ideas/{started.json()['id']}/message", json={"text": over}).status_code == 422
+    assert len(model.calls) == 1
+
+    routing = _swift("IdeateRouting.swift")
+    assert f"static let promptLimit = {config.PROMPT_CHARS}" in routing
+    assert "text.unicodeScalars.count <= promptLimit" in _swift_body(routing, "static func fits(_ text: String) -> Bool")
+    # The model refuses over-long text before sending, and says whether it sent.
+    ideate = _swift("IdeateModel.swift")
+    start = _swift_body(ideate, "func start(prompt: String, kind: IdeateKind, onRefused: ((String) -> Void)? = nil) -> Bool")
+    assert start.index("IdeateRoute.fits(text)") < start.index('call("POST", "ideas"')
+    send = _swift_body(ideate, "func send(_ text: String, kind sendKind: IdeateKind? = nil) -> Bool")
+    assert send.index("IdeateRoute.fits(text)") < send.index('call("POST", "ideas/\\(id)/message"')
+    # The tab keeps what was typed unless it went.
+    view = _swift("NotchIdeateView.swift")
+    assert "if ideate.start(prompt: text, kind: kind) { prompt = \"\" }" in _swift_body(view, "private func begin()")
+    assert "if ideate.send(text) { followUp = \"\" }" in view
+    # Ask answers an over-long creative prompt itself instead of handing it over.
+    overlay = _swift("OverlayModel.swift")
+    submit = _swift_body(overlay, "    func submit() {")
+    handoff = submit[submit.index("let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)"):]
+    assert handoff.index("IdeateRoute.fits(IdeateRoute.promptBody(prompt))") \
+        < handoff.index("IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: kind,")

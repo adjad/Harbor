@@ -131,6 +131,16 @@ struct IdeateRoutingChecks {
         }
         check(IdeateRoute.handoffLine(.ask).isEmpty, "no line for Ask")
 
+        // Ideate's length limit, counted as the service counts (Unicode scalars, Python's len).
+        check(IdeateRoute.promptLimit == 8000, "the service's PROMPT_CHARS")
+        check(IdeateRoute.fits(String(repeating: "a", count: 8000)), "8,000 characters fit")
+        check(!IdeateRoute.fits(String(repeating: "a", count: 8001)), "8,001 characters don't")
+        check(IdeateRoute.fits(String(repeating: "e\u{301}", count: 4000)), "4,000 accented letters are 8,000 scalars")
+        check(!IdeateRoute.fits(String(repeating: "e\u{301}", count: 4001)),
+              "4,001 accented letters are 8,002 scalars, as the service counts them")
+        check(IdeateRoute.fits("brainstorm names for a plant shop"), "an ordinary prompt fits")
+        check(!IdeateRoute.tooLongLine.isEmpty && IdeateRoute.tooLongLine.contains("8,000"), "the line says the limit")
+
         print("\(count) ideate routing checks passed.")
     }
 }

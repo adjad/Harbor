@@ -1028,10 +1028,14 @@ final class OverlayModel: ObservableObject {
         if ideateOn, NotchCommand.isBareIdeate(prompt) { input = ""; tab = .ideate; return }
         if !researchMode, !hasAttachment {
             let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)
-            if case .ideate = routing, !IdeateModel.shared.canStart {
-                // Ideate is answering another idea, or can't answer here yet: answer here
-                // rather than drop it.
-                showTransientNotice(IdeateModel.shared.isActive
+            let fits = IdeateRoute.fits(IdeateRoute.promptBody(prompt))
+            if case .ideate = routing, !IdeateModel.shared.canStart || !fits {
+                // Ideate is answering another idea, can't answer here yet, or can't take
+                // a prompt this long (it would refuse it every time): answer here rather
+                // than drop it.
+                showTransientNotice(!fits
+                                    ? "That's too long for Ideate, so Ask is answering it."
+                                    : IdeateModel.shared.isActive
                                     ? "Ideate is still answering another idea, so Ask is answering this one."
                                     : "Ideate can't answer here yet, so Ask is answering this one.",
                                     duration: 6, info: true)
