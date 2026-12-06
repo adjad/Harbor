@@ -160,6 +160,37 @@ def test_world_time() -> None:
     check("an asked-for city is not swapped for the zone city",
           "Boston" in world_time("Boston") and "New York" not in world_time("Boston"))
     check("comparison names both places", "Sydney" in out, out)
+    # The tool is advertised for "the time difference with India" and "Monday in
+    # California": countries, states, zone abbreviations and "City, Country" forms
+    # used to come back as "I don't know a place called ...".
+    from service.tools.reference_tools import _resolve_zone
+    for asked, zone, shown in [
+            ("India", "Asia/Kolkata", "India"), ("California", "America/Los_Angeles", "California"),
+            ("UK", "Europe/London", "UK"), ("the UK", "Europe/London", "UK"),
+            ("England", "Europe/London", "England"), ("France", "Europe/Paris", "France"),
+            ("PST", "America/Los_Angeles", "Pacific Time"), ("EDT", "America/New_York", "Eastern Time"),
+            ("New York City", "America/New_York", "New York City"), ("Tokyo time", "Asia/Tokyo", "Tokyo"),
+            ("Paris, France", "Europe/Paris", "Paris"), ("London, UK", "Europe/London", "London"),
+            ("Mumbai, India", "Asia/Kolkata", "Mumbai"), ("Tokyo, Japan", "Asia/Tokyo", "Tokyo")]:
+        got = _resolve_zone(asked)
+        out = world_time(asked)
+        check(f"{asked!r} is {zone}", got is not None and str(got) == zone, str(got))
+        check(f"{asked!r} is shown as {shown!r}", out.startswith(f"In {shown} it's"), out)
+    out = world_time("Tokyo", "India")
+    check("a difference with India is answered", "Tokyo is 3 h 30 min ahead of India" in out, out)
+    # A region that disagrees with the city, or that is unknown, is not guessed.
+    for asked in ("Paris, Texas", "London, Ontario", "Seattle, Washington", "Narnia, Earth"):
+        check(f"{asked!r} is not guessed", world_time(asked).startswith("(error"), world_time(asked))
+    # Unchanged: what resolved before resolves the same; an IANA name keeps its spelling.
+    for asked, zone in [("EST", "EST"), ("MST", "MST"), ("Japan", "Japan"), ("Pacific", "Canada/Pacific"),
+                        ("NYC", "America/New_York"), ("Boston", "America/New_York"),
+                        ("Washington", "America/New_York"), ("Mexico City", "America/Mexico_City"),
+                        ("Europe/London", "Europe/London"), ("gmt", "UTC"), ("Arizona", "US/Arizona")]:
+        check(f"{asked!r} still resolves to {zone}", str(_resolve_zone(asked)) == zone, str(_resolve_zone(asked)))
+    check("'EST' is shown as EST", world_time("EST").startswith("In EST it's"), world_time("EST"))
+    check("'Boston' is still shown as Boston", world_time("Boston").startswith("In Boston it's"))
+    for unknown in ("IST", "Panama City", "Kansas City", "Texas", "Georgia", "Australia"):
+        check(f"{unknown!r} is still refused", world_time(unknown).startswith("(error"), world_time(unknown))
 
 
 async def test_routes_reach_the_new_tools() -> None:
