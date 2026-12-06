@@ -968,6 +968,100 @@ def test_written_text_is_not_a_dodge():
     assert not loop._ASK_WRITE_DODGE.search("Dear Professor [Name],\nThank you for the extension.")
 
 
+_LUNCH = "Write a text asking Dana if she wants to grab lunch this week"
+
+
+def test_a_requested_text_that_asks_is_not_nudged(synthetic):
+    text = "Hey Dana! Want to grab lunch sometime this week?"
+    client, _, answer = ask([text], prompt=_LUNCH, ask_direct=True)
+    assert len(client.requests) == 1 and answer == text
+
+
+_POST = "Draft a LinkedIn post announcing my new job."
+_THANKS = "Write a short thank-you note to my professor"
+
+
+@pytest.mark.parametrize("prompt, reply", [
+    (_POST, "I can't write a LinkedIn post. What's the job title?"),
+    (_POST, "I can't write it for LinkedIn."),
+    (_POST, "What's the job title?"),
+    (_POST, "Sorry, I can't help with that."),
+    (_POST, "Sorry, but I don't have enough details to write this. Could you share your new role?"),
+    (_POST, "Sorry!"),
+    (_POST, "Sorry, I can't."),
+    (_POST, "Sorry, that's not something I can help with."),
+    (_POST, "Sorry, I need more details about your new job to write this."),
+    (_POST, "Sorry, I'm not able to write that."),
+    (_POST, "Sorry, as an AI I can't write personal posts."),
+    (_POST, "Sorry — I can't write that."),
+    (_POST, "Sorry, I'm not sure what you'd like the post to say."),
+    (_POST, "I can’t write that without more details."),
+    (_POST, "I am unable to do that."),
+    (_POST, "I don't have that information."),
+    (_POST, "I don't have your job title or company name."),
+    (_POST, "I cannot help with this request."),
+    (_POST, "I can't assist with that."),
+    (_POST, "I can't fulfill this request."),
+    ("Write a haiku about autumn.", "i cant help with that"),
+    (_THANKS, "I don't have enough information to write that note."),
+    (_THANKS, "I cannot draft this without more details."),
+    (_THANKS, "Sorry, I'm unable to write that without knowing the course."),
+    (_THANKS, "Could you tell me which course this is for?"),
+    (_THANKS, "Sure! What's your professor's name?"),
+    (_THANKS, "Dear Professor [Name],\nThank you for the extension. Would you like me to add the course name?"),
+    ("Write a toast for my sister's wedding",
+     "I don't have access to details about your sister. Could you share a few?"),
+    (_LUNCH, "Sure! Which day would you like to suggest?"),
+    (_LUNCH, "Would you like me to mention a specific place?"),
+    (_LUNCH, "What tone should the text have?"),
+    (_LUNCH, "Do you want me to suggest a day?"),
+    (_LUNCH, "I can't do that without knowing Dana's number."),
+    (_LUNCH, "Is this a work lunch or a casual one?"),
+    (_LUNCH, "Where would you like to take Dana?"),
+    (_LUNCH, "Hi! Which day works best?"),
+    (_LUNCH, "Hey there! What day should I suggest?"),
+    (_LUNCH, "Hey Dana! Want to grab lunch? Would you like me to add a place?"),
+    ("Write a text asking Sam if there's parking", "Hi there! Which venue is it?"),
+    ("Write a riddle about a piano", "What would you like the riddle to be about?"),
+])
+def test_a_refusal_or_question_back_is_still_a_dodge(prompt, reply):
+    assert loop._ask_write_dodged(reply, prompt)
+
+
+# The requested text itself may ask its reader something, apologise, or open
+# with "I can't wait"; that is the answer, not a dodge.
+@pytest.mark.parametrize("prompt, reply", [
+    (_LUNCH, "Hey Dana! Want to grab lunch sometime this week?"),
+    ("Write a text telling Sam I'm excited for our trip", "I can't wait for our trip, Sam!"),
+    ("Write an apology text to my roommate", "Sorry I ate your leftovers! I'll replace them tonight."),
+    ("Write a text to Sam saying I've been busy", "Sorry I've been quiet lately, Sam! Work has been wild."),
+    ("Write a text telling my boss I can't come in", "I can't make it in today, I'm feeling sick."),
+    ("Write a text inviting Priya to my birthday dinner",
+     "Hi Priya! I'm having a birthday dinner Saturday at 7. Would you like to come?"),
+    ("Write a text asking Sam if he's free Friday", "Hey Sam, are you free Friday night?"),
+    ("Write a message asking my landlord when the heater will be fixed",
+     "Hi [Name], when do you expect the heater to be fixed?"),
+    ("Write a text asking Jess out", "Hey Jess, would you want to get dinner with me Friday?"),
+    ("Write a text asking my mom if she needs anything from the store",
+     "Hey Mom, do you need anything from the store?"),
+    (_THANKS, "Dear Professor [Name],\nThank you so much for the extension. "
+              "Could we meet next week to go over my draft?"),
+    ("Write a text telling Sam I can't help with the move", "I can't help with the move on Saturday, sorry!"),
+    ("Write a text telling Sam I'm sorry", "I can't help but feel bad about last night. I'm sorry, Sam."),
+    ("Write a text telling Sam I can't make it", "Sorry, I can't make it tonight."),
+    ("Write a text telling Sam I'm sorry for being late", "Sorry for being late! It won't happen again."),
+    ("Write a text telling Sam I don't have time", "I don't have time to hang out this week, sorry!"),
+    (_POST, "Sorry about that! Here's the post: Thrilled to join [Company] as [Role]!"),
+    ("Write a text telling Sam I'm sorry", "Hey Sam, I'm really sorry about last night."),
+    ("Write a note saying I can't come", "Hi team, I can't make the meeting today."),
+    ("Write a haiku about autumn.", "Leaves drift down."),
+    (_THANKS, "Dear Professor [Name],\nThank you for the extension."),
+    (_POST, "I'll draft it now.\n\nExcited to join [Company] as [Role]."),
+])
+def test_written_text_that_asks_or_apologises_is_not_a_dodge(prompt, reply):
+    assert not loop._ask_write_dodged(reply, prompt)
+
+
 # --- a step that must carry more than the fixed message room ---------------------
 
 class SmallWindowClient(ScriptedClient):

@@ -777,13 +777,52 @@ _EMPTY_MESSAGE = (
 _ASK_WEB_TOOLS = frozenset({"web_search", "web_fetch", "wikipedia_summary"})
 # Web lookups whose not-offered rejection must leave general knowledge answerable.
 _WEB_LOOKUP_TOOLS = frozenset({"web_search", "web_fetch", "http_request", "wikipedia_summary"})
-# A direct writing answer that dodged: a refusal, or only a question back.
+# A direct writing answer that dodged: a refusal of the task, or only an
+# announcement (a question back is _ask_write_dodged's). "Sorry I ate your
+# leftovers" and "I can't wait for our trip" are the requested text itself.
 _ASK_WRITE_DODGE = re.compile(
-    r"^\s*(?:sorry|i\s+(?:can(?:'|’)?t|cannot|am unable|'m unable|’m unable|don(?:'|’)t have))\b"
-    r"|\?\s*$"
+    r"^\s*(?:sorry\W*$"
+    r"|sorry[\s,.!:;—–-]*(?:but\s+)?(?:(?:i\s+(?:need|would\s+need)|i(?:'|’)d\s+need)\s+"
+    r"(?:a\s+(?:few|bit|little)\s+)?(?:more|some(?:\s+more)?)\s+(?:details|info|information|context)"
+    r"|(?:that|this|it)(?:'|’)?s\s+not\s+something\s+i\s+can|i(?:'|’)m\s+not\s+sure\s+what)\b"
+    r"|(?:sorry[\s,.!:;—–-]*(?:but\s+)?(?:as\s+an\s+ai[\w\s-]{0,30}?,?\s+)?)?(?:"
+    r"(?:i\s+(?:can(?:'|’)?t|cannot|am\s+(?:unable|not\s+able)\s+to)|i(?:'|’)m\s+(?:unable|not\s+able)\s+to)"
+    r"\s+(?:really\s+)?(?:(?:write|draft|compose|create|generate|produce|assist|access|provide|complete|"
+    r"fulfill|do\s+(?:that|this))\b|help(?:\s+you)?(?:\s+(?:write|draft|compose|create|with\s+(?:that|this|"
+    r"it|writing|drafting|creating|requests?))\b|\s*[.!,]|\s*$))"
+    r"|i\s+(?:can(?:'|’)?t|cannot)\s*[.!]?\s*$"
+    r"|i\s+don(?:'|’)t\s+have\s+(?:enough|access|(?:any|the|that|this|your|those|these|more|specific)\s+"
+    r"(?:[\w'’-]+\s+){0,2}?(?:details|info|information|context|specifics|title|role|name|company)|"
+    r"details|info|information|context)\b))"
     # An announcement with no text after it: "Got it. I'll write a brief note…"
     r"|^\s*(?:(?:got it|sure|okay|ok|alright)[.,!]?\s*)?(?:i(?:'|’)ll|i will|let me)\s+"
     r"(?:write|draft|compose|check|look|put)\b[^\n]{0,160}$", re.I)
+# A text to someone that asks them something ("Hey Dana! Want to grab lunch this
+# week?") greets a person the request names, or a [placeholder].
+_ASK_WRITE_GREETING = re.compile(
+    r"^\s*(?:hey|hi|hello|hiya|dear|yo)\s+(?:(\[[^\]\n]{1,40}\])|((?-i:[A-Z])[\w'’-]*))", re.I)
+# A question back that talks to the user about the writing.
+_ASK_WRITE_QUESTION_BACK = re.compile(
+    r"\b(?:you(?:'|’)d like|would you like (?:me|it|the)|do you want (?:me|it|the)|should (?:i|it)|"
+    r"(?:more|any|some|a few|additional)\s+(?:details|info|information|context)|let me know|"
+    r"(?:tell|share with|provide) me|clarify|specify|for me to|so i can|before i|"
+    r"the\s+(?:text|message|e-?mail|post|note|letter|invite|invitation|draft|tone))\b", re.I)
+
+
+def _ask_write_dodged(text: str, prompt: str) -> bool:
+    """A direct writing answer that refused, only announced, or only asked
+    back. A reply ending in "?" is the text itself when it greets a person
+    the request names and never talks to the user about the writing."""
+    if _ASK_WRITE_DODGE.search(text):
+        return True
+    if not re.search(r"\?\s*$", text):
+        return False
+    greeting = _ASK_WRITE_GREETING.match(text)
+    addressed = bool(greeting) and bool(greeting.group(1) or re.search(
+        r"\b" + re.escape(greeting.group(2).rstrip("'’-")) + r"\b", prompt or "", re.I))
+    return not addressed or bool(_ASK_WRITE_QUESTION_BACK.search(text))
+
+
 # A send the user asked for, with what it is about: "schedule send dad a message to
 # return it", "text Sam that I'm late", "email Priya about the deck".
 _ASK_SEND_WITH_GIST = re.compile(
@@ -5266,7 +5305,7 @@ async def run_agent(
                     if text:
                         audit("ask_salvaged_reasoning", step=_step)
                 if (ask_direct and not ask_write_nudged and _step < max_steps - 1
-                        and pure_writing(memory_query) and _ASK_WRITE_DODGE.search(text or "")):
+                        and pure_writing(memory_query) and _ask_write_dodged(text or "", memory_query)):
                     # "I can't write a LinkedIn post… what's the job title?":
                     # one nudge to write it with placeholders instead.
                     ask_write_nudged = True
