@@ -173,6 +173,12 @@ def _apply_people(body: dict[str, Any]) -> dict[str, Any]:
                 data["people"].pop(key)
                 # Everything waiting for or from them goes with them.
                 store.purge_person(data, key)
+                # And they start over as someone new: told the one sentence and shown here when
+                # they ask again, today too (a block keeps both, so it stays silent).
+                data["told"].pop(key, None)
+                asked_today = data["counters"].get("asks_by")
+                if isinstance(asked_today, dict):
+                    asked_today.pop(key, None)
             else:
                 on = body.get("on")
                 if type(on) is not bool or person.get("status") != "approved":

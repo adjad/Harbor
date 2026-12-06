@@ -858,6 +858,26 @@ def test_api_is_native_only_and_checks_its_input(world):
     assert client.post("/delegate/log/clear", json={}).json()["log"] == []
 
 
+@pytest.mark.parametrize("decision", ["always", "never"])
+def test_a_removed_person_who_asked_before_shows_up_again(world, decision):
+    from service.delegate.api import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    turn_on()
+    assert say("when is Sam free thursday?") == STRANGER
+    asyncio.run(engine.decide_ask(waiting_ask(), decision))
+    asyncio.run(delegate.drain("slack"))
+    key = store.person_key("slack", "T1", "U100")
+    world.now += 3600
+    assert client.post("/delegate/people", json={"action": "remove", "key": key}).status_code == 200
+    # As the card says: if they ask again (the same day, too), they show up here.
+    assert say("is Sam free now?") == STRANGER
+    (row,) = store.load_state()["asks"].values()
+    assert row["key"] == key and row["kind"] == K.FREE_NOW
+    assert ask("is Sam free now?") is None                    # told again: then silence, as before
+
+
 def test_settings_card_uses_the_notch_kit_and_native_requests():
     app = Path(__file__).resolve().parents[1] / "app" / "Sources" / "HarborApp"
     card = (app / "NotchSettings" / "NotchAppsDelegateSlot.swift").read_text()
