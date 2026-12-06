@@ -702,6 +702,20 @@ enum MailMemoryReaderRegression {
         check(MailMemoryReader.attachmentFile(emlxPath: emlxPath, versionDirectory: version, rowid: 10,
                                               attachmentID: "1", name: "..") == nil, "a directory is never a file")
 
+        // A listing reads the .emlx map again (at most once per rebuildInterval), not only the
+        // first time: a message Mail saved after the first listing is found on disk.
+        let relisting = makeReader(attRoot, rebuildInterval: 0)
+        func sentOnDisk() -> Bool? {
+            let reply = relisting.1.ask(relisting.0, attachmentsRequest(["terms": ["sent"]]))
+            let rows = reply["rows"] as? [[String: Any]] ?? []
+            return rows.first(where: { $0["name"] as? String == "sent.pdf" })?["on_disk"] as? Bool
+        }
+        check(sentOnDisk() == false, "before Mail saves the message: not on disk")
+        try emlx("\(store)/Messages/19.emlx", "Subject: Sent\r\n\r\ny")
+        try put("19/1/sent.pdf", Data("SENT".utf8))
+        check(sentOnDisk() == true, "a message saved after the first listing is on disk in the next one")
+        try FileManager.default.removeItem(atPath: "\(store)/Messages/19.emlx")
+        try FileManager.default.removeItem(atPath: "\(store)/Attachments/19")
 
         // MARK: Archive search (kind "archive_search"): mail outside the Inbox and Sent, headers only
 

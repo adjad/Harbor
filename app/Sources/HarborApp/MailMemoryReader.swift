@@ -332,7 +332,9 @@ final class MailMemoryReader {
         guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
             return ["ok": false, "error": "no_mail_index"]
         }
-        if emlxBuiltAt == nil { _ = rebuildEmlx() }
+        // Every listing, not only the first: mail that arrived or moved since the last build
+        // would read as not on disk. `rebuildEmlx` builds at most once per `rebuildInterval`.
+        _ = rebuildEmlx()
         let base = MailMemoryReader.versionDirectory(mailRoot)
         let map = emlx
         do {
