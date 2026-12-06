@@ -1032,10 +1032,11 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     # on Calendar/Reminders through the verified writes, then a "Harbor did this"
     # card leads. Never once a turn has started; every write re-checks it.
     if not light:      # adding from mail and texts waits for a build
+        skip_add = yielded or abort()
         await _auto_add(cards_by_account, accounts, own,
                         _add_candidates(items, actionable, store) + _chat_candidates(chats), sched,
                         now=now, tz=tz, store=store,
-                        abort=abort, autoadd_fn=None if yielded or abort() else autoadd_fn)
+                        abort=abort, autoadd_fn=None if skip_add else autoadd_fn, keep_tap=skip_add)
     else:
         # A light cycle adds from texts only (_light_add), by code alone; email waits for a
         # build. What it added, and an hour it just held (step 3), show their "Harbor did this"
@@ -1192,16 +1193,26 @@ def _merge_done(cards_by_account: dict, accounts: list[str], own: str, store, no
 
 
 async def _auto_add(cards_by_account: dict, accounts: list[str], own: str, survivors: list[dict], sched: dict, *,
-                    now: float, tz: str, store, abort, autoadd_fn) -> None:
+                    now: float, tz: str, store, abort, autoadd_fn, keep_tap: bool = False) -> None:
     """Run auto-add (when given one), then put its cards in each account's
     list: done cards first, tap-to-add ones after replies. Cards from an
-    earlier cycle's auto-add are rebuilt, never carried over."""
+    earlier cycle's auto-add are rebuilt, never carried over, unless this one
+    skipped auto-add for a turn (`keep_tap`): then the saved tap-to-add cards
+    stand until a build reads them again, as between builds."""
     from service.proactive import autoadd
     auto = {"tap": [], "items": set()}
     if autoadd_fn is not None:
         try:
             auto = await autoadd_fn(survivors, sched, now=now, tz=tz, store=store, abort=abort)
         except Exception:  # noqa: BLE001 — no auto-add this time; the Brief still saves
+            traceback.print_exc()
+    carried = autoadd_fn is None and keep_tap
+    if carried:
+        # From the saved Brief: a judged account's list no longer holds them (stable.carry).
+        try:
+            auto = {"tap": [c for c in store.state().get("cards") or [] if c.get("auto_add_tap")],
+                    "items": set()}
+        except Exception:  # noqa: BLE001 — unreadable: no tap cards this time, as before
             traceback.print_exc()
     done = autoadd.done_cards(store, now)
     added_items = set(auto.get("items") or set())
@@ -1215,6 +1226,13 @@ async def _auto_add(cards_by_account: dict, accounts: list[str], own: str, survi
         held = autoadd.held_items(store)
     except Exception:  # noqa: BLE001 — unreadable: the cards stand
         held = set()
+    if carried:
+        # One for an item Harbor has since added, or holds an hour for, goes (as merge_cards does for the rest).
+        ref = lambda c: str(((c.get("sources") or [{}])[0] or {}).get("ref") or "")      # noqa: E731
+        method = lambda c: (c.get("action") or {}).get("method")                          # noqa: E731
+        auto["tap"] = [c for c in auto.get("tap") or []
+                       if not (ref(c) in added_items and method(c) in autoadd._TAP_METHODS)
+                       and not (ref(c) in held and method(c) in autoadd._HOLD_METHODS)]
     for acct in accounts:
         mine_done = [c for c in done if (c.get("account") or own) == acct]
         mine_tap = [{**c, "auto_add_tap": True} for c in auto.get("tap") or [] if (c.get("account") or own) == acct]
