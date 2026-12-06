@@ -561,6 +561,13 @@ def speech_saves_file(tool: str | None, args: dict) -> bool:
     return tool == "text_to_speech" and bool(str(args.get("save_to") or "").strip())
 
 
+def screenshot_saves_file(tool: str | None, args: dict) -> bool:
+    """screen_capture with a `path` writes its PNG there, replacing any file
+    already in place: it is judged as fs_write, every floor rule included, not
+    as the system_write a capture to the Desktop is."""
+    return tool == "screen_capture" and bool(str(args.get("path") or "").strip())
+
+
 def _speech_save_problem(args: dict) -> str | None:
     """Why a text_to_speech save is refused before it runs, or None: a
     `/Users/<account>` that is not this one, or a file that already exists
@@ -4079,7 +4086,7 @@ def decide(category: str, args: dict, tool: str | None = None) -> Decision:
     run, only reads run without asking; in a picture turn, only local reads."""
     if category == "shell" and len(shell_text(args)) > SHELL_TEXT_LIMIT:
         return _too_long_for_card(args)
-    if speech_saves_file(tool, args):
+    if speech_saves_file(tool, args) or screenshot_saves_file(tool, args):
         category = "fs_write"
     decision = _decide(category, args, tool)
     if category == "shell" and decision.tier is Tier.CONFIRM and len(shell_text(args)) > CARD_TEXT_LIMIT:

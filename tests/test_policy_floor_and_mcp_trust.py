@@ -742,6 +742,59 @@ def test_a_standing_speech_grant_never_covers_a_save(monkeypatch, tmp_path):
     assert saved.tier == policy.Tier.CONFIRM
 
 
+# ------------------------------------------------ screen_capture's `path`
+
+# screen_capture writes its PNG wherever `path` says and replaces a file there,
+# so a call with a path is judged as the file write it is.
+def _capture(path):
+    return policy.decide("system_write", {"region": "screen", "path": path}, "screen_capture")
+
+
+@pytest.mark.parametrize("full_access", [False, True])
+@pytest.mark.parametrize("path", ["~/.ssh/authorized_keys", "~/.ssh", "~/Library/Keychains/login.keychain-db",
+                                  "/System/x.png", "/etc/hosts"])
+def test_a_screenshot_into_a_protected_place_is_refused(monkeypatch, full_access, path):
+    _mode(monkeypatch, full_access=full_access)
+    decision = _capture(path)
+    assert decision.tier == policy.Tier.DENY, decision.reason
+
+
+@pytest.mark.parametrize("path", ["~/.zshrc", "~/Library/LaunchAgents/com.example.helper.plist",
+                                  "~/Library/LaunchAgents", "~/.moe/access_mode.json", "~/.moe/grants.json"])
+def test_a_screenshot_over_a_startup_file_or_harbor_setting_asks_even_with_full_access(monkeypatch, path):
+    _mode(monkeypatch, full_access=True)
+    decision = _capture(path)
+    assert decision.tier == policy.Tier.CONFIRM and "always confirmed" in decision.reason, decision.reason
+    _mode(monkeypatch, read_only=True)
+    assert _capture(path).tier == policy.Tier.DENY
+
+
+def test_a_standing_screenshot_grant_never_covers_a_startup_file(monkeypatch):
+    _mode(monkeypatch)
+    from service.safety import grants
+    monkeypatch.setattr(grants, "check", lambda tool, args: "allow")
+    monkeypatch.setattr(grants, "is_grantable", lambda tool, args=None: True)
+    assert _capture("~/Desktop/shot.png").tier == policy.Tier.ALLOW
+    assert _capture("~/.zshrc").tier == policy.Tier.CONFIRM
+
+
+def test_an_ordinary_screenshot_keeps_its_access_mode_rules(monkeypatch, tmp_path):
+    shot = str(tmp_path / "shot.png")
+    _mode(monkeypatch, full_access=True)
+    assert _capture(shot).tier == policy.Tier.ALLOW
+    assert _capture("").tier == policy.Tier.ALLOW
+    _mode(monkeypatch)
+    decision = _capture(shot)
+    assert decision.tier == policy.Tier.CONFIRM and shot in decision.reason, decision.reason
+    blank = _capture("  ")
+    assert blank.tier == policy.Tier.CONFIRM and blank.reason == "system state change"
+    no_path = policy.decide("system_write", {"region": "window"}, "screen_capture")
+    assert no_path.reason == "system state change"
+    _mode(monkeypatch, read_only=True)
+    assert _capture(shot).tier == policy.Tier.DENY
+    assert _capture("").tier == policy.Tier.DENY
+
+
 # ------------------------------- macOS's /System/Volumes/Data spelling of a path
 
 # /System/Volumes/Data/Users/<me>/... is a firmlink to the same files as
