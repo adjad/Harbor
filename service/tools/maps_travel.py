@@ -137,6 +137,19 @@ def _arrival_identity(value: str) -> str:
     return name
 
 
+# Places only the person knows. A map lookup of "home" finds a town called
+# Home, so these are asked about, never looked up.
+_AMBIGUOUS_PLACES = frozenset({
+    "home", "my home", "my house", "my place", "office", "my office", "the office", "work",
+    "my work", "here", "there", "current location", "current_location", "my location",
+    "my current location"})
+
+
+def _place_label(name: str) -> str:
+    """Enough of a resolved name to show a wrong match ("Home, Pierce County")."""
+    return ", ".join(part.strip() for part in name.split(",")[:2])
+
+
 def _arrival_time(value: object, zone: ZoneInfo) -> datetime:
     """An explicit instant or an unambiguous wall clock in the named zone."""
     if not isinstance(value, str) or len(value) > 80 or "T" not in value:
@@ -218,10 +231,9 @@ async def route_to_arrive(destination: str, arrive_by: str, timezone: str = "",
     if not isinstance(destination, str) or not isinstance(origin, str):
         return "(ask the user for an exact destination and starting address)"
     destination, origin = (destination or "").strip(), (origin or "").strip()
-    ambiguous = {"home", "my home", "office", "my office", "here", "there", "current location", "current_location"}
-    if not destination or _arrival_identity(destination) in ambiguous | {"airport", "the airport"}:
+    if not destination or _arrival_identity(destination) in _AMBIGUOUS_PLACES | {"airport", "the airport"}:
         return "(ask the user for the exact destination and arrival date/time; do not guess an airport)"
-    if origin and _arrival_identity(origin) in ambiguous:
+    if origin and _arrival_identity(origin) in _AMBIGUOUS_PLACES:
         return "(ask the user for the actual starting address, or use an empty origin for measured current location; do not guess home)"
     try:
         if not isinstance(timezone, str) or not timezone:
@@ -470,6 +482,10 @@ async def travel_time(origin: str, destination: str) -> str:
     mode = "driving"
     profile = "car"
 
+    if _arrival_identity(origin or "") in _AMBIGUOUS_PLACES:
+        return "(ask the user for the actual starting address; do not guess home or the current location)"
+    if _arrival_identity(destination or "") in _AMBIGUOUS_PLACES:
+        return "(ask the user for the actual destination address; do not guess home, work or the office)"
     a = await _geocode(origin)
     if isinstance(a, str):
         return a
@@ -485,11 +501,11 @@ async def travel_time(origin: str, destination: str) -> str:
         return data
     routes = data.get("routes") if isinstance(data, dict) else None
     if not routes:
-        return (f"No {mode} route found between {aname.split(',')[0]} and "
-                f"{bname.split(',')[0]}.")
+        return (f"No {mode} route found between {_place_label(aname)} and "
+                f"{_place_label(bname)}.")
     route = routes[0]
     dist, dur = route.get("distance", 0), route.get("duration", 0)
-    return (f"{aname.split(',')[0]} to {bname.split(',')[0]} by car: "
+    return (f"{_place_label(aname)} to {_place_label(bname)} by car: "
             f"{_mins(dur)}, {_km(dist)} "
             f"(free-flow estimate — live traffic not included). {OSM_ATTRIBUTION}.")
 
