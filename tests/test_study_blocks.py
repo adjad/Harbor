@@ -237,6 +237,36 @@ def test_after_an_undo_adding_again_books_with_a_new_key(env, monkeypatch):
     assert keys == [f"capture:study:{BID}:{DAY}", f"capture:study:{BID}:{DAY}:1"]
 
 
+def test_two_blocks_with_one_title_are_each_booked(env, monkeypatch):
+    # "Quiz 3" in two courses: two items, two blocks, one title. Day's snapshot is marked as day_hook does.
+    client, store, calls = env
+    cs = {**BLOCK, "id": "study-block:cs-q3", "title": "Study: Quiz 3"}
+    bio = {**BLOCK, "id": "study-block:bio-q3", "title": "Study: Quiz 3", "start": BLOCK["end"],
+           "end": BLOCK["end"] + 2700}
+    monkeypatch.setattr(blocks_api, "_snapshot", lambda day, tz: {
+        "blocks": blocks_api.mark([dict(cs), dict(bio)], [], day, blocks_api.records())[0]})
+    first = client.post(f"/study/blocks/{bio['id']}/add", json={"day": DAY, "timezone": TZ}).json()
+    assert first["block_id"] == bio["id"]
+    blocks, _ = blocks_api.mark([dict(cs), dict(bio)], [], DAY, blocks_api.records())
+    assert {b["id"]: b["added"] for b in blocks} == {cs["id"]: False, bio["id"]: True}
+    calls["create_result"] = {"ok": True, "status": "succeeded", "source_id": "EVT-2"}
+    second = client.post(f"/study/blocks/{cs['id']}/add", json={"day": DAY, "timezone": TZ}).json()
+    assert second == {"ok": True, "status": "succeeded", "block_id": cs["id"], "source_id": "EVT-2"}
+    assert [p["source_id"] for p in calls["create"]] == [f"study:{bio['id']}", f"study:{cs['id']}"]
+    assert set(store.meta(blocks_api.META)) == {cs["id"], bio["id"]}
+
+
+def test_a_booking_under_an_id_day_no_longer_shows_still_covers_its_title(env):
+    # Its item was re-keyed or folded into a twin since: the same study time is never booked twice.
+    client, store, calls = env
+    store.set_meta(blocks_api.META, {"study-block:old": {"source_id": "EVT-0", "title": BLOCK["title"],
+                                                         "start": BLOCK["start"], "end": BLOCK["end"], "day": DAY,
+                                                         "timezone": TZ, "at": 1000.0}})
+    got = client.post(f"/study/blocks/{BID}/add", json={"day": DAY, "timezone": TZ}).json()
+    assert got == {"ok": True, "status": "succeeded", "block_id": "study-block:old", "source_id": "EVT-0"}
+    assert not calls["create"]
+
+
 def test_day_stops_showing_a_block_deleted_in_calendar():
     forgot = []
     booked = {BID: _rec()}

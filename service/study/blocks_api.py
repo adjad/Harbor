@@ -198,9 +198,13 @@ async def add_block(block_id: str, request: Request):
         start, end = float(block["start"]), float(block["end"])
         # The same study block under another id (its twin folded away, or Calendar moved and re-issued
         # its event) is already booked: its title that day is its identity, so it is never booked twice.
+        # A booking whose id Day still shows is a block of its own: two items in different courses can
+        # share a title ("Study: Quiz 3"), and each is booked.
         title = str(block.get("title") or "Study").strip()[:200]
+        shown = {b.get("id") for b in snap.get("blocks") or [] if isinstance(b, dict) and b.get("kind") == "study"}
         for other_id, other in records().items():
             if (isinstance(other, dict) and other.get("day") == body.day and other_id != block_id
+                    and other_id not in shown
                     and str(other.get("title") or "").strip() == title and other.get("source_id")):
                 return {"ok": True, "status": "succeeded", "block_id": other_id, "source_id": other["source_id"]}
         plan = {"capture_key": _key(block_id, body.day), "source_id": f"study:{block_id}",
