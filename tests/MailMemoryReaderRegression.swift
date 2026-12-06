@@ -486,6 +486,21 @@ enum MailMemoryReaderRegression {
                   "imap://A/Trashed%20ideas", "imap://A/Trash/Old", "imap://A/Binder", "imap://A/Draftsmen", "imap://Trash", ""] {
             check(!MailMemoryReader.isHiddenMailbox(url: u), "not hidden: \(u)")
         }
+        // Gmail and Exchange name Trash, Junk and Drafts in the account's language.
+        for u in ["imap://A/%5BGmail%5D/Corbeille", "imap://A/%5BGmail%5D/Entw%C3%BCrfe", "ews://A/Gel%C3%B6schte%20Elemente",
+                  "ews://A/Junk-E-Mail", "ews://A/%C3%89l%C3%A9ments%20supprim%C3%A9s", "imap://A/%5BGmail%5D/Brouillons",
+                  "ews://A/Courrier%20ind%C3%A9sirable", "imap://A/%5BGmail%5D/Papelera", "imap://A/%5BGmail%5D/Borradores",
+                  "imap://A/%5BGmail%5D/Lixeira", "ews://A/Itens%20Exclu%C3%ADdos", "imap://A/%5BGmail%5D/Cestino",
+                  "imap://A/%5BGmail%5D/Bozze", "imap://A/%5BGmail%5D/Prullenbak", "ews://A/Verwijderde%20items",
+                  "imap://A/%5BGmail%5D/Papperskorgen", "ews://A/Skr%C3%A4ppost", "imap://A/%5BGmail%5D/Kladder",
+                  "imap://A/CORBEILLE", "imap://A/TRASH"] {
+            check(MailMemoryReader.isHiddenMailbox(url: u), "hidden in another language: \(u)")
+        }
+        for u in ["imap://A/Projects/Corbeille%20Studio", "imap://A/Papierkorb%20alt", "imap://A/Bozze/2025",
+                  "imap://A/Lixo%20antigo", "imap://A/Kladde", "imap://A/Concepts", "imap://A/%5BGmail%5D/Gesendet",
+                  "ews://W/%C3%89l%C3%A9ments%20envoy%C3%A9s"] {
+            check(!MailMemoryReader.isHiddenMailbox(url: u), "not hidden in another language: \(u)")
+        }
         check(MailMemoryReader.likePattern("50%_off\\") == "%50\\%\\_off\\\\%", "LIKE terms are escaped")
 
         // Fixture mail folder: one Gmail account, hidden folders, labels, files on disk.

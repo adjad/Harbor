@@ -454,9 +454,24 @@ final class MailMemoryReader {
         return sentMailboxNames.contains(folded)
     }
 
+    /// What servers call Trash, Junk and Drafts, with case and accents folded away: English,
+    /// then the languages of `sentMailboxNames` (Gmail and Exchange name these folders in the
+    /// account's language too: "[Gmail]/Corbeille", "Gelöschte Elemente", "Bozze").
+    static let hiddenMailboxNames: Set<String> = [
+        "trash", "deleted messages", "deleted items", "bin", "junk", "junk e-mail", "junk email", "spam", "drafts",
+        "papierkorb", "geloschte elemente", "geloschte objekte", "entwurfe", "junk-e-mail", "spamverdacht",
+        "corbeille", "elements supprimes", "brouillons", "courrier indesirable",
+        "papelera", "elementos eliminados", "borradores", "correo no deseado",
+        "lixeira", "lixo", "itens excluidos", "rascunhos", "lixo eletronico",
+        "cestino", "posta eliminata", "bozze", "posta indesiderata",
+        "prullenbak", "verwijderde items", "concepten", "ongewenste e-mail",
+        "papperskorgen", "borttagna objekt", "utkast", "skrappost", "papirkurv", "slettede elementer", "kladder",
+    ]
+
     /// True for a mailbox nothing is read from: Trash, Deleted Messages/Items, Bin, Junk
-    /// (Junk E-mail/Email), Spam or Drafts, by the last path component only. A name that
-    /// merely contains one ("Spam filters", "Trashed ideas") is not hidden.
+    /// (Junk E-mail/Email), Spam or Drafts, in any language of `hiddenMailboxNames` and
+    /// whatever its case or accents, by the last path component only. A name that merely
+    /// contains one ("Spam filters", "Trashed ideas") is not hidden.
     static func isHiddenMailbox(url: String) -> Bool {
         let decoded = url.removingPercentEncoding ?? url
         guard let scheme = decoded.range(of: "://") else { return false }
@@ -464,8 +479,8 @@ final class MailMemoryReader {
         guard let slash = rest.firstIndex(of: "/") else { return false }
         let name = rest[rest.index(after: slash)...].split(separator: "/", omittingEmptySubsequences: true).last
         guard let name else { return false }
-        return ["trash", "deleted messages", "deleted items", "bin", "junk", "junk e-mail", "junk email",
-                "spam", "drafts"].contains(name.lowercased())
+        let folded = String(name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        return hiddenMailboxNames.contains(folded)
     }
 
     /// The saved file for one attachment:
