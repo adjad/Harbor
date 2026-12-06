@@ -117,6 +117,27 @@ def test_a_correction_reads_as_newer(chat):
     assert lines[0].startswith("- (14 exchanges ago)") and lines[1].startswith("- (7 exchanges ago)")
 
 
+def test_a_correction_is_kept_when_long_excerpts_do_not_all_fit(chat):
+    # Long run-on turns (dictated): three matching lines do not all fit, so the
+    # oldest one gives way, never the newest.
+    store, sid = chat
+    ramble = " and then we talked about the drive over and the weather and the playlist for a long while" * 3
+    filler = [("Tell me something about tea.", "Green tea likes cooler water.")] * 8
+    play(store, sid, [("So my gym locker code is 4817" + ramble, "Got it, your gym locker code is 4817" + ramble)]
+         + filler
+         + [("Is my gym locker code still 4817" + ramble, "Yes, your gym locker code is still 4817" + ramble)]
+         + filler
+         + [("Update, they reset my gym locker code to 5528" + ramble,
+             "Noted, your gym locker code is now 5528" + ramble)]
+         + filler)
+    lines = context.recall_excerpts(sid, "What's my gym locker code?", store.turn_count(sid) - 6)
+    assert 1 <= len(lines) < 3
+    assert "5528" in lines[-1] and lines[-1].startswith("- (9 exchanges ago)")
+    assert len(context.excerpts_content(lines)) <= context._EXCERPT_MAX_CHARS
+    block = excerpts(context.build_messages(sid, max_tokens=ASK_BUDGET, query="What's my gym locker code?"))
+    assert "5528" in block
+
+
 def test_forgotten_turns_are_not_excerpted_and_a_failed_check_shows_none(long_chat, monkeypatch):
     store, sid = long_chat
     from service.memory import queue

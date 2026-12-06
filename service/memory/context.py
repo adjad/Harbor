@@ -404,7 +404,9 @@ def recall_excerpts(sid: str, query, before_idx: int, *,
             (sid, chosen[0][1]))]
     lines: list[str] = []
     used = len(EXCERPT_HEADER) + 1
-    for _, key, hit in chosen:
+    # Newest first while they fit, so a line that does not is an older one and
+    # never the later correction; shown oldest first.
+    for _, key, hit in reversed(chosen):
         parts = []
         for t in exchanges[key]:
             if t["role"] == "user":
@@ -415,7 +417,7 @@ def recall_excerpts(sid: str, query, before_idx: int, *,
         line = f"- ({ago} exchange{'s' if ago != 1 else ''} ago) " + " | ".join(parts)
         if used + len(line) + 1 > max_chars:
             continue
-        lines.append(line)
+        lines.insert(0, line)
         used += len(line) + 1
     return lines
 
