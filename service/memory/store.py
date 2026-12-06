@@ -934,16 +934,17 @@ class SessionStore:
 
     def verified_effects(self, sid: str) -> list[str]:
         """What this session really changed: the tool of every model-led effect
-        that settled with a verified receipt, and the kind of every completed
-        typed task. A denied, failed, unproven or not-sent attempt is not here
+        that settled with a verified receipt, and the kind of every typed task
+        whose own state says completed (a legacy task the user's attestation
+        marked completed without proof is not here). A denied, failed, unproven or not-sent attempt is not here
         (a refusal also settles the row as completed, but its state status is
         not_sent/not_done/not_delivered, and an expired or resolved hold was
         never proven)."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT kind, state_json FROM workflows WHERE session_id=? AND status='completed' "
-                "AND (kind LIKE 'task.%' OR (kind='model_led_effect' "
-                "AND json_extract(state_json,'$.status')='completed'))",
+                "AND (kind LIKE 'task.%' OR kind='model_led_effect') "
+                "AND json_extract(state_json,'$.status')='completed'",
                 (sid,)).fetchall()
         done: list[str] = []
         for row in rows:

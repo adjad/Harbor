@@ -2908,7 +2908,7 @@ def _earlier_effects(sid: str) -> bool:
     input to run_agent's unbacked-claim guard: "I set that earlier" may stand
     after a real earlier write. The turn's tool digest names every tool the
     model called, including a send the user denied or one that came back not
-    sent, so it is not evidence. A prepared draft sent nothing. Any failure
+    sent, so it is not evidence. A prepared draft (a text or a Mail compose window) sent nothing. Any failure
     counts as no earlier write, which only keeps the guard strict."""
     try:
         from service.tools.registry import REGISTRY
@@ -2916,7 +2916,8 @@ def _earlier_effects(sid: str) -> bool:
             if name.startswith("task."):
                 return True
             tool = REGISTRY.get(name.strip())
-            if (tool is not None and name != "draft_message"
+            if (tool is not None
+                    and tool.category not in {"messages_draft", "email_draft"}
                     and needs_effect_owner(tool.category)):
                 return True
     except Exception:  # noqa: BLE001

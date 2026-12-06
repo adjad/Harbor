@@ -427,6 +427,40 @@ def test_a_prepared_draft_is_not_an_earlier_send(endpoint):
     assert _earlier_effects_after(endpoint, "draft_message", verified=True) is False
 
 
+def test_a_mail_draft_is_not_an_earlier_send(endpoint):
+    _entry_tools(endpoint)
+    async def fake(**args):
+        return "Synthetic mail draft."
+    fake.__module__ = "service.tools.action_tools"
+    registry.REGISTRY["draft_email"] = registry.Tool(
+        "draft_email", "Synthetic mail draft", {"type": "object", "properties": {}},
+        "email_draft", fake)
+    assert _earlier_effects_after(endpoint, "draft_email", verified=True) is False
+
+
+def test_a_legacy_task_marked_completed_without_proof_is_not_an_earlier_write(endpoint):
+    import json
+    import time
+    sid = endpoint.store.create_session()
+    now = time.time()
+    # A legacy typed task whose row the user's attestation set to completed
+    # while its own state never got past running.
+    endpoint.store._db.execute(
+        "INSERT INTO workflows (id,session_id,kind,status,state_json,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        ("legacy-1", sid, "task.reminder", "completed",
+         json.dumps({"id": "legacy-1", "status": "running"}), now, now))
+    endpoint.store._db.commit()
+    assert endpoint.store.verified_effects(sid) == []
+    endpoint.store._db.execute(
+        "INSERT INTO workflows (id,session_id,kind,status,state_json,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        ("done-1", sid, "task.reminder", "completed",
+         json.dumps({"id": "done-1", "status": "completed"}), now, now))
+    endpoint.store._db.commit()
+    assert endpoint.store.verified_effects(sid) == ["task.reminder"]
+
+
 def test_a_draft_turn_is_stored_as_a_note_not_an_empty_reply(endpoint, monkeypatch):
     from service import main
 
