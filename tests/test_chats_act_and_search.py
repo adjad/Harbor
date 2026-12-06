@@ -164,6 +164,33 @@ def test_without_an_app_nothing_matching_says_so_for_the_apps_searched():
     assert out == "No WhatsApp or Slack messages matching 'invoice' were found in the chats you picked."
 
 
+def test_an_app_that_could_not_be_read_is_never_named_as_searched():
+    # "No WhatsApp or Slack messages ... were found" right after "Can't read WhatsApp"
+    # told the model nothing in WhatsApp mentioned it.
+    connect([slack("See you soon")], [whatsapp("ok")])
+    store.mark_unavailable("whatsapp", "Full Disk Access is off", "full_disk_access")
+    out = view(query="invoice")
+    assert out == ("(Can't read WhatsApp: Full Disk Access is off.)\n\n"
+                   "No Slack messages matching 'invoice' were found in the chats you picked.")
+
+
+def test_when_no_app_could_be_read_only_the_reasons_are_given():
+    connect([slack("See you soon")], [whatsapp("ok")])
+    store.mark_unavailable("whatsapp", "Full Disk Access is off", "full_disk_access")
+    store.mark_unavailable("slack", "the token was revoked", "auth")
+    out = view(query="invoice")
+    assert out == ("(Can't read WhatsApp: Full Disk Access is off.)\n"
+                   "(Can't read Slack: the token was revoked.)")
+
+
+@pytest.mark.parametrize("args", [{"period": "blorp"}, {"day": "blorp"}])
+def test_a_period_or_day_it_cant_read_is_said_once_and_nothing_is_called_searched(args):
+    connect([slack("See you soon")], [whatsapp("ok")])
+    out = view(query="invoice", **args)
+    one = view(app="slack", query="invoice", **args)
+    assert out == one and "blorp" in out and "were found" not in out
+
+
 # -- what auto-add may read --------------------------------------------------------------------
 
 def test_chat_items_hold_only_lines_written_to_the_owner_from_picked_chats():
