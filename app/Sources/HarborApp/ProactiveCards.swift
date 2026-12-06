@@ -120,6 +120,9 @@ final class ProactiveActions: ObservableObject {
     /// view, so the notch tucking away or a tab change keeps the typed text and
     /// the result of a send. Not published: each composer observes its own.
     private(set) var replyModels: [String: BriefReplyModel] = [:]
+    /// The message each kept reply answers (BriefReplied.key), so a reply
+    /// whose send is unconfirmed gives way once its thread has a newer one.
+    private var replyKeys: [String: String] = [:]
 
     /// Threads answered from the Brief with a send the service verified, keyed
     /// on the thread and the message answered (BriefReplied.key): the row
@@ -146,15 +149,20 @@ final class ProactiveActions: ObservableObject {
                                    transport: transport ?? BriefReplyModel.defaultTransport,
                                    onSent: { [weak self] in self?.markReplied(thread) })
         replyModels[thread.id] = made
+        replyKeys[thread.id] = BriefReplied.key(id: thread.id, receivedTs: thread.receivedTs)
         return made
     }
 
     /// Cancel, Done or Close reply. The reply is forgotten unless its send is
-    /// still out: that one is kept, so opening Reply again shows what happened
-    /// to it instead of a new draft with a live Send.
+    /// still out or ended unconfirmed (Mail may have sent it): that one is
+    /// kept, so opening Reply again shows what happened to it instead of a
+    /// new draft with a live Send.
     func closeReply(_ id: String) {
         if replying == id { replying = nil }
-        if let kept = replyModels[id], kept.phase != .sending { replyModels[id] = nil }
+        if let kept = replyModels[id], kept.phase != .sending, kept.phase != .unknown {
+            replyModels[id] = nil
+            replyKeys[id] = nil
+        }
     }
 
     /// Reply on an email's own card (Ready's large card, the Emails board): no
@@ -187,11 +195,16 @@ final class ProactiveActions: ObservableObject {
     /// be reached never keeps the panel open. A send still out is kept.
     /// `answered` is the listed threads' BriefReplied keys: a reply to an
     /// older message of a thread still listed is forgotten too. Without it,
-    /// only threads that left the list are.
+    /// only threads that left the list are. An unconfirmed send is kept
+    /// while its thread is listed, until the thread has a newer message.
     func pruneReplies(keeping listed: Set<String>, answered: Set<String>? = nil) {
         if let id = replying, !listed.contains(id) { replying = nil }
-        for (id, kept) in replyModels where !listed.contains(id) && kept.phase != .sending {
+        for (id, kept) in replyModels where kept.phase != .sending {
+            let superseded = kept.phase == .unknown
+                && answered.map { keys in replyKeys[id].map { !keys.contains($0) } ?? false } == true
+            guard !listed.contains(id) || superseded else { continue }
             replyModels[id] = nil
+            replyKeys[id] = nil
         }
         repliedThreads = BriefReplied.kept(repliedThreads, listed: listed, answered: answered)
     }

@@ -309,3 +309,26 @@ def test_a_reply_on_an_email_card_holds_the_panel_while_its_card_shows():
         < carded.index('"Reply on an email card holds the panel while drafting"') \
         < carded.index("replies.showingPage(nil)") \
         < carded.index('"An email card that left view closes its reply and holds nothing"')
+
+
+def test_closing_a_reply_whose_send_is_unconfirmed_keeps_it():
+    """A send that ended with no confirmation (Mail may have sent it) went to
+    phase .unknown with no Send, but Cancel or Close reply forgot it: Reply
+    then drafted again with a live Send, and a second email could go out.
+    Close now keeps it as it keeps a send still out; it gives way only when
+    the thread leaves the Brief or gets a newer message."""
+    cards = swift("ProactiveCards.swift")
+    close = body(cards, "func closeReply(_ id: String) {")
+    assert "kept.phase != .sending, kept.phase != .unknown" in close
+    made = body(cards, "func replyModel(for thread: ProactiveThread, transport: BriefReplyModel.Transport? = nil) -> BriefReplyModel {")
+    assert "replyKeys[thread.id] = BriefReplied.key(id: thread.id, receivedTs: thread.receivedTs)" in made
+    prune = body(cards, "func pruneReplies(keeping listed: Set<String>, answered: Set<String>? = nil) {")
+    assert "kept.phase != .sending" in prune
+    assert "kept.phase == .unknown" in prune
+    # The native check closes an unconfirmed reply and finds it again, with no Send.
+    delegate = swift("AppDelegate.swift")
+    check = body(delegate, "static func checkBriefReplyHoldsAndSurvives() async {")
+    unknown = check[check.index("// A send Mail didn't confirm"):]
+    assert unknown.index('apply(send: ["ok": false, "status": "unknown"])') \
+        < unknown.index("replies.closeReply(thread.id)") \
+        < unknown.index('"A reply whose send is unconfirmed is kept, with no live Send"')

@@ -3713,6 +3713,20 @@ extension AppDelegate {
         replies.pruneReplies(keeping: ["t-other"])
         precondition(replies.replying == nil && replies.replyModels.isEmpty && !model.holdsOpen,
                      "A reply to a thread that left the Brief is dropped and holds nothing")
+        // A send Mail didn't confirm may have gone out: Cancel keeps it, so
+        // Reply shows that outcome again instead of a new draft with a live Send.
+        let unconfirmed = replies.replyModel(for: thread, transport: transport)
+        replies.replying = thread.id
+        unconfirmed.apply(send: ["ok": false, "status": "unknown"])
+        replies.closeReply(thread.id)
+        precondition(replies.replying == nil && !model.holdsOpen, "Cancel closes an unconfirmed reply's composer")
+        precondition(replies.replyModel(for: thread, transport: transport) === unconfirmed
+                     && unconfirmed.phase == .unknown && !unconfirmed.sendEnabled,
+                     "A reply whose send is unconfirmed is kept, with no live Send")
+        replies.pruneReplies(keeping: [thread.id], answered: [BriefReplied.key(id: thread.id, receivedTs: nil)])
+        precondition(replies.replyModels[thread.id] === unconfirmed, "The same message still listed keeps it")
+        replies.pruneReplies(keeping: [thread.id], answered: [BriefReplied.key(id: thread.id, receivedTs: 2)])
+        precondition(replies.replyModels.isEmpty, "A newer message in the thread can be answered with a new reply")
         // Reply on an email's own card (Ready's large card, the Emails board):
         // no row is opened, and the reply still holds the panel.
         replies.expanded = []
