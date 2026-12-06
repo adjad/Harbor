@@ -1086,6 +1086,18 @@ def _child_tasks() -> list:
     return found
 
 
+def running_children() -> list:
+    """The scheduler's own runs (a Daily Summary, a behavior tick) and the work it
+    starts on its ticks, still running on this loop. Each is its own task, so
+    cancelling the scheduler leaves them running: shutdown (service/main.py's
+    lifespan) cancels them before the inference client closes."""
+    from service.assistant import scheduler
+    loop = asyncio.get_running_loop()
+    tasks = [getattr(scheduler, "_brief_task", None), getattr(scheduler, "_behavior_task", None),
+             *_child_tasks()]
+    return [t for t in tasks if isinstance(t, asyncio.Task) and not t.done() and t.get_loop() is loop]
+
+
 def _summary_folds() -> list:
     """Rolling-summary folds a finished turn left running (service/main.py). They are
     not requests, so _cancel_requests never sees them."""

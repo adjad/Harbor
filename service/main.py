@@ -669,10 +669,18 @@ async def lifespan(app: FastAPI):
         attachment_prune_task.cancel()
         platforms_task.cancel()
         await step("chat platforms", chat_platforms.stop_all(), _SHUTDOWN_STEP_SECONDS)
-        for task in (cache_sweep_task, *started_tasks):
+        # The scheduler's runs and the work it started on its ticks (gists, attention,
+        # the day-plan email, the proactive cycle, mail memory, indexing) are tasks of
+        # their own: stopped here too, or they go on calling the client closed below.
+        try:
+            from service.harbor_reset import running_children
+            children = running_children()
+        except Exception:  # noqa: BLE001 — collecting them never stops the shutdown
+            children = []
+        for task in (cache_sweep_task, *started_tasks, *children):
             task.cancel()
         await step("background tasks", asyncio.gather(recovery_task, attachment_prune_task, cache_sweep_task,
-                                                       *started_tasks, return_exceptions=True),
+                                                       *started_tasks, *children, return_exceptions=True),
                    _SHUTDOWN_TASKS_SECONDS)
         await step("summaries", _stop_summary_folds(), _SHUTDOWN_STEP_SECONDS)
         if profile is None or parity:

@@ -540,6 +540,49 @@ def test_an_in_flight_summary_fold_cannot_write_after_the_erase(monkeypatch):
     assert written == []
 
 
+def test_the_running_children_are_the_schedulers_runs_and_its_childrens_tasks(monkeypatch):
+    """Cancelling the scheduler leaves the work it started running: each is its own
+    task. running_children finds them on this loop, and only the ones still running."""
+    from service.assistant import attention_runner, mail_gists, scheduler
+
+    async def call():
+        await asyncio.sleep(10)                  # a model call still in flight
+
+    async def go():
+        brief, gist = asyncio.create_task(call()), asyncio.create_task(call())
+        finished = asyncio.create_task(asyncio.sleep(0))
+        await asyncio.sleep(0.01)
+        monkeypatch.setattr(scheduler, "_brief_task", brief)
+        monkeypatch.setattr(scheduler, "_behavior_task", None)
+        monkeypatch.setattr(mail_gists, "_task", gist)
+        monkeypatch.setattr(attention_runner, "_task", finished)
+        found = R.running_children()
+        for task in (brief, gist):
+            task.cancel()
+        await asyncio.gather(brief, gist, return_exceptions=True)
+        return found, brief, gist
+
+    loop = asyncio.new_event_loop()
+    try:
+        found, brief, gist = loop.run_until_complete(go())
+    finally:
+        loop.close()
+    assert found == [brief, gist]
+
+
+def test_shutdown_cancels_the_scheduler_children_before_the_client_closes():
+    """A brief, gist, attention or mail-memory call left running at quit called the
+    closed client. The lifespan cancels running_children with the background tasks."""
+    from service import main
+    text = Path(main.__file__).read_text()
+    lifespan = text[text.index("async def lifespan(app: FastAPI):"):text.index("app = FastAPI(title=")]
+    shutdown = lifespan[lifespan.index("    finally:"):]
+    collected = shutdown.index("running_children()")
+    gathered = shutdown.index('step("background tasks"')
+    assert collected < gathered < shutdown.index('step("client"')
+    assert "*children" in shutdown[gathered:shutdown.index('step("summaries"')]
+
+
 def test_the_reset_knows_every_scheduler_child():
     """Every child whose schedule_tick the scheduler calls is stopped by the reset."""
     import importlib
