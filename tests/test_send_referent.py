@@ -800,6 +800,19 @@ CONTENT_BEFORE_THE_QUESTION = [
     ("I'll put it in a text. Should I send it now or later?", "now", False),
     ("I can keep it as is. Text or email?", "text", True),
     ("I'll keep it short. What's her number?", "+1 555 010 0123", True),
+    ("I'll put Robin's notes at the top. Want it to go to Sam?", "Sam", True),
+    ("I'll keep the bullets. Should it go to the family group?", "the family group", True),
+    ("I'll keep the bullets. Trishy, Sam, or the family group?", "Trishy", True),
+    ("I'll keep the bullets. Robin Park, Sam Lee or the family group?", "Sam Lee", True),
+    ("I'll keep the bullets. Should I text it to Robin?", "Robin", True),
+    ("I'll keep the bullets. Is the plan for Robin or for Sam?", "Sam", True),
+    # The closing question names something in the message, offering no one.
+    ("I'll leave out the dentist. Standup too?", "Standup", False),
+    ("Should I mention the Standup? And the Retro?", "Retro", False),
+    ("I'll keep the bullets. Should the Retro go in too?", "Retro", False),
+    ("I'll keep the bullets. Should the Retro go in, or not?", "Retro", False),
+    ("I'll keep the bullets. Should I change it to Spanish?", "Spanish", False),
+    ("I'll skip the dentist. The Standup and the Retro?", "Retro", False),
 ]
 
 

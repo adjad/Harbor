@@ -312,12 +312,20 @@ def _names_recipient(prompt: str, question: str) -> bool:
     # "Should I add the Standup too?" -> "Standup" is about the message. A
     # sentence about it before the closing question ("I'll keep the bullet
     # points as they are. Trishy or the family group?") leaves the names that
-    # question offers.
+    # question offers as recipients: one of an "or" choice, or the one it is
+    # sent "to" or "for". "I'll leave out the dentist. Standup too?", "...
+    # Should the Retro go in, or not?" and "... Should I change it to Spanish?"
+    # offer none.
     about_content = re.compile(r"\b(?:add|include|keep|drop|leave|remove|mention|put|skip|cut)\b", re.I)
     if found and about_content.search(asked) and not _WHO_QUESTION.search(asked):
         last = _SENTENCE_END.split(asked[:asked.rfind("?")])[-1]
-        found = None if about_content.search(last) else re.search(
-            rf"(?<![\w]){re.escape(core)}(?![\w])", last, re.I)
+        det, name = r"(?:(?:the|my|our|your)\s+)?", rf"{re.escape(core)}(?![\w])"
+        item = rf"{det}[\w'’.-]+(?:\s+[\w'’.-]+)?"
+        sent = r"\b(?:send|sent|text|message|email|e-mail|forward|share|go|goes|going)\b.*?"
+        offered = re.compile(rf"\bor\s+(?:(?:to|for)\s+)?{det}{name}|{sent}\b(?:to|for)\s+{det}{name}"
+                             rf"|(?<![\w]){name}(?:\s*,\s*{item})*\s*,?\s+or\b", re.I)
+        found = None if about_content.search(last) else offered.search(last)
+        found = found and re.search(rf"(?<![\w]){name}", found.group(), re.I)
     if found:
         words = re.findall(r"[\w'’.-]+", found.group())
         if (not any(w.lower() in _NOT_NAMES for w in words)
