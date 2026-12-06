@@ -43,7 +43,7 @@ struct NotchSettingsPrivacySources: View {
 
     static let linkedAccountsLine = "Harbor reads permitted Mail and Calendar accounts configured in macOS. "
         + "Mail’s local cache can be out of date while Mail is closed. "
-        + "Use the Google section to connect each Google inbox directly and see its last successful refresh. "
+        + "Connect each Google inbox directly under Google accounts in Settings ▸ Privacy to see its last successful refresh. "
         + "Other native accounts can be added in Internet Accounts settings."
 
     static let writingStyleTitle = "Write reply drafts in my style"
