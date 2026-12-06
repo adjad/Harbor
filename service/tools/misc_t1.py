@@ -262,21 +262,28 @@ def _headlines_out(intro: str, groups: list[tuple[str, list[str]]], source: str)
     return "\n".join(out)
 
 
+# The sections of a release page that are changes. Requirements, "Before you
+# install" and "What was and was not tested" are not, and listed first they
+# pushed the known issues out of the answer.
+_CHANGE_SECTION = re.compile(r"what['’]?s\s+(?:new|in)\b|(?:bug\s+)?fix(?:es|ed)\b|known\s+issues\b"
+                             r"|for\s+developers\b", re.I)
+
+
 def release_notes_headlines(text: str, build: str) -> str:
     """The headlines of a docs/releases page, grouped under its own headings:
     "What's new" sub-sections, then Fixes and Known issues."""
     groups: list[tuple[str, list[str]]] = []
-    section = ""
+    section, keep = "", False
     for line in text.splitlines():
         if line.startswith("## "):
             section = line[3:].strip()
-            if not section.lower().startswith("what"):
+            keep = bool(_CHANGE_SECTION.match(section))
+            if keep:
+                # Empty for a "What's new" made of sub-sections; not shown.
                 groups.append((section, []))
-        elif line.startswith("### "):
+        elif line.startswith("### ") and keep:
             groups.append((line[4:].strip(), []))
-        elif line.startswith("- ") and section:
-            if not groups:
-                groups.append((section, []))
+        elif line.startswith("- ") and section and keep:
             groups[-1][1].append(_headline(line))
     intro = f"What's new in Harbor {build} (from its release notes; headlines only):"
     return _headlines_out(intro, groups, "release notes")
