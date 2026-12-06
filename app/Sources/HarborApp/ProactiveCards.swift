@@ -1981,6 +1981,10 @@ struct ProactiveBriefSection: View, Equatable {
                 Spacer(minLength: 4)
             }
             .padding(.top, 3)
+            if let error = actions.todoErrors[todo.id] {
+                Text(error).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let failure = itemActions.failures[todo.briefRow.id] {
                 Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
                     .fixedSize(horizontal: false, vertical: true)

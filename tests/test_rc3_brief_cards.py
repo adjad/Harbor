@@ -119,3 +119,18 @@ def test_a_reply_cards_recipients_are_never_cut_to_one_line():
     # Still only shown when the card has one, and it sits above the draft's Send.
     assert "if !action.recipient.isEmpty {" in DRAFT_EDITOR[:start]
     assert start < DRAFT_EDITOR.index("fireButton(card, action, fire)")
+
+
+def test_a_to_do_cards_failed_done_or_add_to_day_says_so():
+    """An email or text to-do is shown only as a card (Ready, the Emails board), and
+    changeTodo files a failed Done or Add to Day under todoErrors[todo.id]. The card
+    showed only Clear's failure, so the spinner went and the same buttons came back."""
+    card = _body(CARDS, "private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View")
+    assert "if let error = actions.todoErrors[todo.id] {" in card
+    shown = card[card.index("if let error = actions.todoErrors[todo.id] {"):]
+    assert "Text(error)" in shown[:shown.index("}")] and "Theme.bad" in shown[:shown.index("}")]
+    # Below the buttons, and each button resizes the panel once its change returns.
+    assert card.index("todoPrimary(\"Done\")") < card.index("actions.todoErrors[todo.id]")
+    assert card.count("today: today); model.onResize() }") >= 3
+    change = _body(CARDS, "private func changeTodo(_ todo: ProactiveTodo, body: [String: Any], today: TodayModel")
+    assert "todoErrors[todo.id] = outcome.message.isEmpty" in change and "catch { todoErrors[todo.id] =" in change
