@@ -242,10 +242,13 @@ def main(argv=None) -> int:
         merge_base = _git("merge-base", args.base, args.head).strip()
         identities = commit_findings(merge_base, args.head)
         # quotePath=false keeps non-ASCII names readable; diff_path decodes the names git still quotes.
+        # --submodule=short, --inter-hunk-context=0 and suppressBlankEmpty=false undo user settings that
+        # change the diff's shape (a "log" submodule section, merged hunks, blank context without its space).
         # --text scans files git would call binary (a NUL byte, a "binary" attribute) like any other.
         diff = _git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--unified=0",
                     "--no-renames", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
-                    f"{merge_base}..{args.head}", config=("core.quotePath=false",))
+                    "--submodule=short", "--inter-hunk-context=0",
+                    f"{merge_base}..{args.head}", config=("core.quotePath=false", "diff.suppressBlankEmpty=false"))
         failures, warnings = diff_findings(diff)
     except (GitError, DiffError) as exc:
         print(f"HYGIENE SCAN NOT COMPLETED: {exc}", file=sys.stderr)

@@ -1674,6 +1674,12 @@ def main():
     if args.fetch_engine and args.engine_app:
         p.error("--fetch-engine and --engine-app are mutually exclusive")
     if args.dry_run:
+        # A dry run must refuse what the real command refuses, or its plan reads as an approval.
+        try:
+            check_whatsapp_flag(args.command, args.with_whatsapp)
+        except BuildError as exc:
+            print(f"BUILD FAILED: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps({"command": args.command, "toolchain": CONFIG, "stages": ["preflight and lock validation", "pinned runtime and hash-checked binary dependencies", "pipeline contracts + isolated Python suites + Swift contracts" if args.command != "preview" else "SKIPPED for preview: Simulation QA, native/browser peer gates, benchmark contracts, distribution evidence", "Swift release build and icon generation", "tracked source + relocatable runtime assembly", "ad-hoc sealed native/resource/relocation verification", "normalized ZIP, checksums, dependency inventory, provenance, release notes"],
                           "external_release": "release requires protected CI, an exact version tag, credentials, and explicit dispatch", "installs_app": False, "offline": args.offline}, indent=2))
         return 0

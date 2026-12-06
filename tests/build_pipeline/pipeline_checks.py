@@ -2451,6 +2451,24 @@ print('external venv readable; private home and writes denied')
         for command in ("all", "preview"):
             p.check_whatsapp_flag(command, True)
         p.check_whatsapp_flag("release", False)
+
+    def test_dry_run_refuses_with_whatsapp_like_the_real_command(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        for command in ("release", "release-ad-hoc", "notarize-dry-run", "verify"):
+            with self.subTest(command=command):
+                err, out = io.StringIO(), io.StringIO()
+                with patch.object(sys, "argv", ["pipeline.py", command, "--with-whatsapp", "--dry-run"]), \
+                        patch.object(p, "Runner") as runner, redirect_stderr(err), redirect_stdout(out):
+                    self.assertEqual(p.main(), 1)
+                self.assertIn(f"BUILD FAILED: {p.WHATSAPP_RELEASE_REFUSED}", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                runner.assert_not_called()
+        for command in ("all", "preview"):
+            with self.subTest(command=command), \
+                    patch.object(sys, "argv", ["pipeline.py", command, "--with-whatsapp", "--dry-run"]), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(p.main(), 0)
         source = (ROOT / "build-support/release.py").read_text()
         body = source[source.index("def notarize_dry_run("):]
         self.assertIn("require_no_whatsapp(meta)", body[:body.index("prepare_private_candidate(")])

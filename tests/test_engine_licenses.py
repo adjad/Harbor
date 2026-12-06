@@ -542,8 +542,9 @@ def test_hygiene_scan() -> None:
         hygiene_scan._git = real_git
     diff_call = next((call for call in calls if call[0][:1] == ("diff",)), None)
     check("the pull request diff is read with core.quotePath=false, b/ targets, as text, no renames",
-          diff_call is not None and diff_call[1] == ("core.quotePath=false",)
-          and {"--dst-prefix=b/", "--text", "--no-textconv", "--no-renames", "--no-ext-diff"} <= set(diff_call[0]),
+          diff_call is not None and diff_call[1] == ("core.quotePath=false", "diff.suppressBlankEmpty=false")
+          and {"--dst-prefix=b/", "--text", "--no-textconv", "--no-renames", "--no-ext-diff",
+               "--submodule=short", "--inter-hunk-context=0"} <= set(diff_call[0]),
           str(calls))
     hygiene_scan_structure(secret, key)
     hygiene_scan_real_git(secret, key)
