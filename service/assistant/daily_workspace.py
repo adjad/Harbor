@@ -1219,7 +1219,10 @@ def collect_evidence(store, state, day, timezone, *, now):
             named = bool(row.get("account_id")) and bool(row.get("message_id"))
             if origin == "header" or not named:
                 # Only a header was read: no body, so nothing is quoted but the subject.
-                return dict(id=header_record_id(row, subject), title=subject, quote=subject,
+                # An email Mail's newest bodies no longer hold is the same email: it
+                # keeps the id its body copy had, so a Clear or a Remove still holds.
+                return dict(id=email_record_id(row) if named else header_record_id(row, subject),
+                    title=subject, quote=subject,
                     reference="email-header-cache:" + key("item", _header_identity(row, subject)),
                     review_reason="Header-only review suggestion; read the original email. Body, ownership, reply status and deadlines are unverified.",
                     **_sender_fields(row), **answered(row))
