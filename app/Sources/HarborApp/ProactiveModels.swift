@@ -383,7 +383,8 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         var slot: Slot? = nil
         /// "unknown" while the service holds the card locked (store.locked): a send of
         /// it, or of another reply in its conversation within the hour, wasn't
-        /// confirmed. The lock outlives a relaunch, and the service refuses a second send.
+        /// confirmed. "not_delivered" once Messages marked a text from it Not Delivered.
+        /// The lock outlives a relaunch, and the service refuses a second send.
         var locked = ""
         struct Slot: Decodable, Equatable { var start: Double; var end: Double }
         private enum Keys: String, CodingKey { case method, button, draft, recipient, slot, locked }
@@ -430,10 +431,15 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         /// A reply the service holds locked: it may already have gone out, so the
         /// card offers no Send and says where to check, as after a send this
         /// session couldn't confirm.
-        var isUnconfirmed: Bool { sendsDraft && locked == "unknown" }
+        var isUnconfirmed: Bool { sendsDraft && (locked == "unknown" || locked == "not_delivered") }
 
-        /// What such a card says (ProactiveOutcome.unconfirmedLine); nil for any other.
-        var lockedLine: String? { isUnconfirmed ? ProactiveOutcome.unconfirmedLine(method: method) : nil }
+        /// What such a card says (ProactiveOutcome.unconfirmedLine, or the Not
+        /// Delivered line for a text Messages marked so); nil for any other.
+        var lockedLine: String? {
+            guard isUnconfirmed else { return nil }
+            return locked == "not_delivered" ? ProactiveOutcome.notDeliveredLine
+                : ProactiveOutcome.unconfirmedLine(method: method)
+        }
 
         /// How long the app waits for the service to answer a fire. A reply is
         /// two round trips to Mail, each allowed 45 seconds, so it gets the
@@ -841,11 +847,16 @@ struct ProactiveOutcome: Equatable {
         if reply, status == "confirm" {
             return .confirm(message.isEmpty ? "The recipients changed. Check them, then tap Send to confirm." : message)
         }
-        if reply, status == "unknown" || status == "locked" {
-            return .unconfirmed(message.isEmpty ? Self.unconfirmedLine(method: method) : message)
+        if reply, status == "unknown" || status == "locked" || status == "not_delivered" {
+            let fallback = status == "not_delivered" ? Self.notDeliveredLine : Self.unconfirmedLine(method: method)
+            return .unconfirmed(message.isEmpty ? fallback : message)
         }
         return .retry(message.isEmpty ? "That didn't go through. Try again." : message)
     }
+
+    /// What a text card says once Messages shows the send as Not Delivered
+    /// (the service never sends the same one again from the card).
+    static let notDeliveredLine = "Messages shows it as Not Delivered. Check Messages before trying again."
 
     /// What a reply card says when nothing answered whether it was sent.
     static func unconfirmedLine(method: String) -> String {

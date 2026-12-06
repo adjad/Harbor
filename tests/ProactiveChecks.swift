@@ -750,6 +750,20 @@ struct ProactiveChecks {
         check(lockedMarks == [.none, .drafted, .none], "a locked reply is not marked drafted: \(lockedMarks)")
         check(ProactiveCard.Action(method: "text_reply", draft: "ok", locked: "unknown").lockedLine
                 == ProactiveOutcome.unconfirmedLine(method: "text_reply"), "a locked text says to check Messages")
+        // A text Messages marked Not Delivered is locked by the service too: no Send after a
+        // relaunch, and the first answer in the session is not a plain "try again".
+        let notDelivered = decode("""
+        {"state":"ready","cards":[{"id":"c-nd","title":"Reply to Jo","action":{"method":"text_reply","draft":"ok","locked":"not_delivered"}}]}
+        """)?.cards ?? []
+        check(notDelivered.first?.action?.isUnconfirmed == true
+                && notDelivered.first?.action?.lockedLine == ProactiveOutcome.notDeliveredLine
+                && BriefReady.replyState(card: notDelivered[0]) == .none,
+              "a text marked Not Delivered offers no Send and says so")
+        check(ProactiveCard.Action(method: "reminder", locked: "not_delivered").lockedLine == nil,
+              "only a reply is held for Not Delivered")
+        let undelivered = ProactiveOutcome.parse(Data(#"{"ok":false,"status":"not_delivered","error":"Messages shows it as Not Delivered. Check Messages before trying again."}"#.utf8))
+        check(undelivered.refusal(method: "text_reply") == .unconfirmed("Messages shows it as Not Delivered. Check Messages before trying again."),
+              "a Not Delivered send offers no second Send")
         print("Proactive checks: \(count) passed")
     }
 }
