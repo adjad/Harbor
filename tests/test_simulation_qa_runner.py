@@ -69,6 +69,20 @@ def test_simulation_wrapper_compiles_and_runs_the_proactive_contract() -> None:
     assert (simqa.ROOT / "tests" / contract).is_file()
 
 
+def test_the_real_brief_render_contract_is_gated_or_listed_as_a_manual_check(tmp_path: Path) -> None:
+    # tests/BriefTimeViewChecks.swift is the only check of the real NotchBriefView and
+    # BriefContent renders (an unread calendar, a 1 AM event, the minute tick). The
+    # pure-lede gate (native/brief-time-contract) does not compile those views.
+    from scripts import qa_affected
+    gated = " ".join(" ".join(command) for _, command in simqa._native_gates(tmp_path))
+    contracts = {contract for _, _, contract in qa_affected.wrapper_gate_table(
+        (simqa.ROOT / "build-support/simulation.py").read_text(encoding="utf-8"))}
+    guide = (simqa.ROOT / "TESTING.md").read_text(encoding="utf-8")
+    assert "scripts/test_brief_time.sh" in gated     # the scan itself still sees the gate list
+    assert ("scripts/test_brief_time_view.sh" in gated or "BriefTimeViewChecks.swift" in contracts
+            or "bash scripts/test_brief_time_view.sh" in guide)
+
+
 def test_source_text_cannot_reclassify_an_ordinary_pytest_module(
         monkeypatch, tmp_path: Path) -> None:
     path = tmp_path / "tests" / "test_adversarial.py"
