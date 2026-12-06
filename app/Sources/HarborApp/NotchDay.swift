@@ -1784,11 +1784,18 @@ struct DayTimeline: Equatable {
         return members.isEmpty ? (item.evidenceID.map { [$0] } ?? []) : members
     }
 
-    /// The Undo bar's words after Remove. A grouped review says how many emails
-    /// went, since Undo brings them all back together.
+    /// The Undo bar's words after Remove. A grouped review says how many items
+    /// went, in the kind its title names ("Review 3 messages"), since Undo
+    /// brings them all back together.
     static func removedNotice(_ item: DayItem) -> String {
-        item.members.count > 1 ? "Removed \(item.members.count) emails from your day"
-                               : "Removed “\(item.title)” from your day"
+        guard item.members.count > 1 else { return "Removed “\(item.title)” from your day" }
+        let words = item.title.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var noun = "items"
+        if words.count >= 3, words[0] == "review", Int(words[1]) != nil,
+           ["emails", "messages", "notes"].contains(words[2]) {
+            noun = words[2]
+        }
+        return "Removed \(item.members.count) \(noun) from your day"
     }
 
     /// The ⋯ entry that brings back today's removed suggestions, or nil when
