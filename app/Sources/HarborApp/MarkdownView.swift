@@ -233,7 +233,9 @@ struct MarkdownView: View {
             Self.parsed.setObject(second, forKey: key, cost: key.length)
             return second.blocks
         }
-        let fresh = blocks()
+        // A reply still streaming reuses the blocks of the part of it that can no
+        // longer change and parses only the rest (see "Streaming parse" below).
+        let fresh = Self.streamingBlocks(text)
         Self.seenOnce.setObject(ParsedBlocks(fresh), forKey: key)
         return fresh
     }
@@ -361,6 +363,299 @@ struct MarkdownView: View {
 
     /// Styled, link-checked and remembered by its source (MarkdownInline).
     private func inline(_ s: String) -> AttributedString { MarkdownInline.cached(s) }
+}
+
+// MARK: - Streaming parse
+
+/// While an answer streams, its text grows on every flush and `blocks()` would
+/// parse all of it again each time: the longer the answer, the more each flush
+/// costs. Instead the parse is remembered up to a stable cut, a point that no
+/// text appended later can change the blocks before, and the next flush reuses
+/// those blocks and parses only what follows. The result is always the same as
+/// `blocks()` on the whole text; tests/MarkdownChecks.swift streams documents
+/// through both, prefix by prefix, and compares them field by field.
+///
+/// Where a cut is safe, read off `blocks()` and `parseProse`:
+/// - Right after a closing ``` fence, or right before an opening one. Prose
+///   between fences is parsed on its own, and a code block from its own text.
+/// - Inside the last prose segment, right after a blank line ("\n\n", without a
+///   backslash before it, which would carry a math span over it), when:
+///   * the last non-blank line before it is a list item or a table row. The
+///     blank line has flushed that list or table and left only blank lines in
+///     the paragraph, which trimming drops. A paragraph line is never a cut:
+///     paragraph lines join across blank lines.
+///   * no inline-code span (prettifyMath's backticks) is still open since the
+///     previous cut. Such a span may close paragraphs later. Math spans stop at
+///     a blank line, so only backticks can reach past one. When the stretch has
+///     both backticks and `$` or `\`, math could hide a backtick, so no cut.
+///   * the block of that last line has no `$` or `\`, so math has not changed
+///     which lines are list items or table rows (a caret exponent cannot).
+/// A remembered cut is reused only when the new text starts with the same
+/// bytes (through the fence a cut sits before) and the cut falls between two
+/// characters of it. A streamed text whose tail changes (an unpaired `**`
+/// dropped by StreamingMarkdown.withoutOpenBold) therefore reuses a cut only
+/// when the change is after it.
+extension MarkdownView {
+    /// Blocks of `text`, equal to `MarkdownView(text: text).blocks()`.
+    static func streamingBlocks(_ text: String) -> [Block] {
+        let hit = streamMemo.lookup(text)
+        let start = hit?.cut ?? 0
+        let base = hit?.blocks ?? []
+        let tail = start == 0 ? text : String(text[text.utf8.index(text.utf8.startIndex, offsetBy: start)...])
+        guard let (cut, keep) = stableCut(tail), cut > 0 else {
+            if let hit { streamMemo.touch(hit.id) }
+            return base + MarkdownView(text: tail).blocks()
+        }
+        let cutIndex = tail.utf8.index(tail.utf8.startIndex, offsetBy: cut)
+        let stable = base + MarkdownView(text: String(tail[..<cutIndex])).blocks()
+        let rest = MarkdownView(text: String(tail[cutIndex...])).blocks()
+        streamMemo.remember(check: Array(text.utf8.prefix(start + cut + keep)), cut: start + cut,
+                            blocks: stable, replacing: hit?.id)
+        return stable + rest
+    }
+
+    /// How many leading bytes of `text` a remembered cut would let a parse skip.
+    static func streamingReusableBytes(_ text: String) -> Int {
+        streamMemo.lookup(text, touching: false)?.cut ?? 0
+    }
+
+    /// Forgets every remembered cut (for checks and timing).
+    static func resetStreamingMemo() { streamMemo.reset() }
+
+    private static let streamMemo = StreamPrefixMemo()
+
+    /// The last safe cut in `tail` as a UTF-8 offset, and how many bytes after it
+    /// must also be unchanged for it to hold (the fence it sits before), or nil.
+    private static func stableCut(_ tail: String) -> (cut: Int, keep: Int)? {
+        let segs = tail.components(separatedBy: "```")
+        let bytes = Array(tail.utf8)
+        var starts: [Int] = []
+        var offset = 0
+        for (i, seg) in segs.enumerated() {
+            if i > 0 {
+                guard offset + 3 <= bytes.count, bytes[offset] == 96, bytes[offset + 1] == 96,
+                      bytes[offset + 2] == 96 else { return nil }
+                offset += 3
+            }
+            starts.append(offset)
+            offset += seg.utf8.count
+        }
+        guard offset == bytes.count, let last = segs.indices.last else { return nil }
+        var cut: Int?
+        var keep = 0
+        if last % 2 == 1 {
+            // An open code block: right before its fence.
+            cut = starts[last] - 3
+            keep = 3
+        } else if let inner = proseCut(segs[last]) {
+            cut = starts[last] + inner
+        } else if last > 0 {
+            // Right after the last closing fence.
+            cut = starts[last]
+        }
+        guard let cut, cut > 0, splitsCharacters(tail, at: cut),
+              keep == 0 || splitsCharacters(tail, at: cut + keep) else { return nil }
+        return (cut, keep)
+    }
+
+    /// Whether a cut at this UTF-8 offset falls between two characters of `text`
+    /// (a combining mark right after a fence would join the fence's last
+    /// backtick, and then the fence is no fence). Cuts only ever sit after a
+    /// newline, after a backtick or before one, and for those the two scalars
+    /// either side decide it.
+    static func splitsCharacters(_ text: String, at offset: Int) -> Bool {
+        let utf8 = text.utf8
+        guard offset > 0, offset < utf8.count else { return offset >= 0 && offset <= utf8.count }
+        let scalars = text.unicodeScalars
+        guard let i = utf8.index(utf8.startIndex, offsetBy: offset).samePosition(in: scalars) else { return false }
+        let before = scalars[scalars.index(before: i)], after = scalars[i]
+        guard before == "\n" || before == "`" || after == "`" else { return false }
+        var pair = String.UnicodeScalarView()
+        pair.append(before)
+        pair.append(after)
+        return String(pair).count == 2
+    }
+
+    /// The last safe cut inside a prose segment, as a UTF-8 offset into it.
+    private static func proseCut(_ seg: String) -> Int? {
+        // A carriage return makes a line break that the parser, the math pass and
+        // this scan may not all split the same way.
+        guard !seg.utf8.contains(13), seg.utf8.count > 2 else { return nil }
+        let c = Array(seg)
+        let newline: Character = "\n", tick: Character = "`", dollar: Character = "$", slash: Character = "\\"
+        func isMath(_ ch: Character) -> Bool { ch == dollar || ch == slash }
+
+        var best: Int?
+        var regionStart = 0     // the previous accepted cut: parsing restarts here
+        var scan = 0            // the inline-code walk has decided everything before this
+        var lastTick = -1, lastMath = -1, seen = 0
+
+        func lineStart(before end: Int) -> Int {
+            var s = end
+            while s > regionStart, c[s - 1] != newline { s -= 1 }
+            return s
+        }
+        func blankish(_ s: Int, _ e: Int) -> Bool { c[s..<e].allSatisfy { $0 == " " || $0 == "\t" } }
+
+        // The blank line ends at k (c[k-2] and c[k-1] are newlines).
+        func groupsCleanly(at k: Int) -> Bool {
+            var end = k - 2
+            while true {
+                let s = lineStart(before: end)
+                let line = String(c[s..<end])
+                if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if s == regionStart { return true }   // nothing but blank lines since the cut
+                    end = s - 1
+                    continue
+                }
+                guard lineMatches(tableRowRE, line) || lineMatches(bulletRE, line)
+                        || lineMatches(numberedRE, line) else { return false }
+                // The block this line is in, back to a blank line no math span crosses.
+                var top = s
+                while top > regionStart {
+                    let prevStart = lineStart(before: top - 1)
+                    if blankish(prevStart, top - 1), prevStart - 2 < regionStart || c[prevStart - 2] != slash { break }
+                    top = prevStart
+                }
+                return !c[top..<k].contains(where: isMath)
+            }
+        }
+
+        var k = 2
+        while k <= c.count {
+            defer { k += 1 }
+            // The whole blank line since the previous cut.
+            guard k - 2 >= regionStart, c[k - 1] == newline, c[k - 2] == newline else { continue }
+            if k - 3 >= regionStart, c[k - 3] == slash { continue }
+            // Walk inline code up to k, exactly as MathSpans.render does when the
+            // stretch has no math (or no backticks).
+            while scan < k {
+                if c[scan] == tick {
+                    var run = 0
+                    while scan + run < c.count, c[scan + run] == tick { run += 1 }
+                    guard let end = closingTicks(c, from: scan + run, run: run) else {
+                        // Open to the end: nothing after this can be a cut.
+                        return best.map { utf8Count(c, $0) }
+                    }
+                    scan = end
+                } else {
+                    scan += 1
+                }
+            }
+            while seen < k {
+                if c[seen] == tick { lastTick = seen } else if isMath(c[seen]) { lastMath = seen }
+                seen += 1
+            }
+            if lastTick >= regionStart, lastMath >= regionStart {
+                // Math might hide a backtick from here on.
+                return best.map { utf8Count(c, $0) }
+            }
+            guard scan == k, groupsCleanly(at: k) else { continue }
+            best = k
+            regionStart = k
+        }
+        return best.map { utf8Count(c, $0) }
+    }
+
+    /// The end of the next run of exactly `run` backticks (MathSpans.closingBackticks).
+    private static func closingTicks(_ c: [Character], from start: Int, run: Int) -> Int? {
+        var j = start
+        while j < c.count {
+            guard c[j] == "`" else { j += 1; continue }
+            var n = 0
+            while j + n < c.count, c[j + n] == "`" { n += 1 }
+            if n == run { return j + n }
+            j += n
+        }
+        return nil
+    }
+
+    private static func utf8Count(_ c: [Character], _ end: Int) -> Int {
+        c[..<end].reduce(0) { $0 + $1.utf8.count }
+    }
+
+    private static func lineMatches(_ re: NSRegularExpression, _ s: String) -> Bool {
+        re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+}
+
+/// The remembered cuts: a handful, one per text being streamed. A finished
+/// reply drawn for the first time also leaves one, but it can only push out
+/// another that has never been reused, never a stream's.
+private final class StreamPrefixMemo: @unchecked Sendable {
+    struct Hit { let id: UInt64; let cut: Int; let blocks: [MarkdownView.Block] }
+    private struct Entry {
+        let id: UInt64
+        var check: [UInt8]       // the text must start with these bytes
+        var cut: Int             // a UTF-8 offset no later than check.count
+        var blocks: [MarkdownView.Block]   // blocks() of the text before the cut
+        var hits: Int
+        var used: UInt64
+    }
+    private static let limit = 8
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+    private var clock: UInt64 = 0
+
+    func lookup(_ text: String, touching: Bool = true) -> Hit? {
+        lock.lock(); defer { lock.unlock() }
+        let count = text.utf8.count
+        var best: Int?
+        for (i, e) in entries.enumerated() {
+            guard e.check.count <= count, e.cut > (best.map { entries[$0].cut } ?? 0),
+                  Self.startsWith(text, e.check) else { continue }
+            guard MarkdownView.splitsCharacters(text, at: e.cut),
+                  e.check.count == e.cut || MarkdownView.splitsCharacters(text, at: e.check.count) else { continue }
+            best = i
+        }
+        guard let best else { return nil }
+        if touching {
+            clock += 1
+            entries[best].used = clock
+        }
+        let e = entries[best]
+        return Hit(id: e.id, cut: e.cut, blocks: e.blocks)
+    }
+
+    func touch(_ id: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[i].hits += 1
+    }
+
+    func remember(check: [UInt8], cut: Int, blocks: [MarkdownView.Block], replacing id: UInt64?) {
+        lock.lock(); defer { lock.unlock() }
+        clock += 1
+        // The same stream moved on: its older, shorter cut is no longer needed.
+        if let id, let i = entries.firstIndex(where: { $0.id == id }) {
+            entries[i].check = check
+            entries[i].cut = cut
+            entries[i].blocks = blocks
+            entries[i].hits += 1
+            entries[i].used = clock
+            return
+        }
+        entries.append(Entry(id: clock, check: check, cut: cut, blocks: blocks, hits: 0, used: clock))
+        guard entries.count > Self.limit else { return }
+        // Push out the least recently used entry never reused, else the least recent.
+        let unused = entries.indices.filter { entries[$0].hits == 0 && entries[$0].id != clock }
+        let pool = unused.isEmpty ? Array(entries.indices.dropLast()) : unused
+        if let oldest = pool.min(by: { entries[$0].used < entries[$1].used }) { entries.remove(at: oldest) }
+    }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        entries.removeAll()
+    }
+
+    private static func startsWith(_ text: String, _ prefix: [UInt8]) -> Bool {
+        var text = text
+        return text.withUTF8 { buf in
+            buf.count >= prefix.count && prefix.withUnsafeBufferPointer { p in
+                p.isEmpty || memcmp(buf.baseAddress!, p.baseAddress!, p.count) == 0
+            }
+        }
+    }
 }
 
 

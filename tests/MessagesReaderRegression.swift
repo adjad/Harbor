@@ -19,6 +19,15 @@ enum MessagesReaderRegression {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("chat.db").path
         let reader = MessagesReader(dbPath: path)
+        // POST /assistant/sync/unchanged: the same lane hash as service/tools/sync_lanes.py
+        // (VECTOR_HEX, tests/test_sync_unchanged.py); a field given as nil is left out.
+        precondition(SyncLaneHash.hash([("lines", "V2 | 1 | U | chat:1 | Ann | Ann: hi \u{2615}")])
+                     == "d18070c797ed18b736d07292e417bf0eadfaa06e0b2e0c97dbabfdba51b35cf5",
+                     "Swift and Python lane hashes agree")
+        precondition(SyncLaneHash.hash([("headers", "a"), ("folder_headers", nil), ("junk_headers", "")])
+                     == "3ffbf6093f02b02bb6edd6307d9705d09424cf0413cfb6b4c5a399f543999838",
+                     "Absent fields are left out of the lane hash")
+        precondition(MessagesStoreSignature.of(dbPath: path) == nil, "No chat.db, no signature")
         precondition(reader.readRecentMessages() == nil, "Missing db is unavailable")
         // Why it failed comes from the error itself: a missing file is not a
         // Full Disk Access problem, so the user isn't sent to that setting.
@@ -57,6 +66,13 @@ enum MessagesReaderRegression {
             "char(13) || char(8232) || char(8233) || 'More', " +
             "NULL, 0, 1, 0, 0, 'message-guid-1', 0)")
         sql("INSERT INTO chat_message_join VALUES (1, 1)")
+        // A store signature is stable while nothing is written and moves with any commit.
+        let before = MessagesStoreSignature.of(dbPath: path)
+        precondition(before != nil && before == MessagesStoreSignature.of(dbPath: path),
+                     "An untouched store keeps its signature")
+        sql("INSERT INTO handle VALUES ('+15555550199')")
+        precondition(MessagesStoreSignature.of(dbPath: path) != before, "A commit changes the signature")
+        sql("DELETE FROM handle WHERE id = '+15555550199'")
 
         let edited = NSMutableAttributedString(string: "Edited: book a time")
         edited.addAttribute(.link, value: URL(string: "https://calendar.example.test/booking")!,
