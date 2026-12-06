@@ -13,6 +13,7 @@ All notable changes to Harbor are documented here.
 
 ### Fixed
 - **Encrypted vault: Turn On now works on the builds Harbor ships.** The vault key could not be saved, so turning the vault on always failed. The key is now kept in your login keychain, trusted only for Harbor.
+- Encrypted vault: Turn On no longer fails with "you don't have permission to view .Spotlight-V100". Harbor now leaves alone the folders macOS keeps for itself on the new vault volume, and says what went wrong in plain words.
 - With the encrypted vault on, the built-in engine's log, prompt cache, settings and key are now kept inside the vault; only the downloaded models stay outside. A vault turned on by an older build is brought in line the next time Harbor starts.
 - Models downloaded after the encrypted vault is turned on no longer land inside the vault image.
 - Reset Harbor with the encrypted vault on no longer reports a failed reset because of the folders macOS itself keeps on the vault's volume.

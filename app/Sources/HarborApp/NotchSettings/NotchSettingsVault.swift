@@ -98,7 +98,7 @@ struct NotchSettingsVault: View {
         do {
             try HarborVault.request()
         } catch {
-            problem = "Harbor couldn't ask for the vault: \(error)"
+            problem = "Harbor couldn't ask for the vault: \(HarborVault.plainWords(error))"
             return
         }
         requested = true

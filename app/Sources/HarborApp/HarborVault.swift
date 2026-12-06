@@ -58,7 +58,9 @@ enum HarborVault {
     static let volumeName = "Harbor Vault"
     /// A sparse bundle only takes the space its files use; this is a ceiling.
     static let maximumSize = "256g"
-    /// Entries macOS itself puts at the root of a volume; never part of a comparison.
+    /// Entries macOS itself puts at the root of a volume, and Harbor's own two there; never
+    /// part of a comparison, and never opened: macOS makes some of them (.Spotlight-V100,
+    /// .fseventsd, .Trashes) for root alone, so listing one fails with "permission denied".
     static let volumeHousekeeping: Set<String> = [
         marker, ".metadata_never_index", ".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems",
         ".DocumentRevisions-V100",
@@ -671,12 +673,32 @@ enum HarborVault {
                     try enable(layout, keys: keys)
                     noteProblem(nil, layout)
                 } catch {
-                    noteProblem("Harbor couldn't turn on its vault: \(error). Your data is where it was.", layout)
+                    // The whole error, with its domain, code and path, only in the log.
+                    NSLog("%@", "Harbor vault: turning on failed: \(error)")
+                    // enable's own rollback may not have finished (the half-made vault couldn't
+                    // be closed, say). Never on with "your data is where it was" over a vault
+                    // that is still mounted and half made: tried once more here, and what stops
+                    // it is what launch shows, with Try Again.
+                    if !(error is SimulatedCrash), readState(layout)?.state == "migrating" {
+                        try rollBack(layout, keys: keys)
+                    }
+                    noteProblem("Harbor couldn't turn on its vault: \(plainWords(error)) Your data is where it was.",
+                                layout)
                 }
             }
         }
         try unlockIfNeeded(layout, keys: keys)
         eraseLeftoverPlainCopy(layout)
+    }
+
+    /// An error as one plain sentence ending in a full stop: the vault's own failures say
+    /// what happened already, and anything else gives the system's sentence, never the
+    /// whole error with its domain, code and paths.
+    static func plainWords(_ error: Error) -> String {
+        var text = (error as? Failure)?.description ?? (error as NSError).localizedDescription
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { text = "Something went wrong" }
+        return ".!?".contains(text.last!) ? text : text + "."
     }
 
     /// For tests: stop just after a step as a crash would (no rollback in this
@@ -731,6 +753,13 @@ enum HarborVault {
         // Never over models already outside: a move-in never merges two model folders.
         guard !present(modelsOutside) else {
             throw Failure.unavailable("\(modelsOutside.path) already exists.")
+        }
+        // A name macOS keeps for itself at the root of a disk can't move in under that name:
+        // said now, in words, instead of as a copy that fails and is undone.
+        if let taken = (try manager.contentsOfDirectory(atPath: layout.home.path)).sorted()
+            .first(where: { volumeHousekeeping.contains($0) }) {
+            throw Failure.unavailable("~/.moe/\(taken) has a name macOS keeps for its own use on a disk, so it "
+                                      + "can't move into the vault. Rename or remove it, and turn the vault on again.")
         }
         // Everything moves in except the models, the engine's log and prompt cache included.
         let personalBytes = try treeSize(layout.home, skipping: ["engine/models"])
@@ -790,9 +819,15 @@ enum HarborVault {
             try record("staged")
             try attach(layout, key: key)
             try record("mounted")
-            // Off the system volume's Spotlight index: the index would be a plain copy.
+            // Spotlight is asked to leave the volume alone, twice over; neither is checked,
+            // and mdutil may need an administrator. An index macOS builds anyway is the
+            // volume's own (.Spotlight-V100 at its root), inside the encrypted image.
             try Data().write(to: layout.home.appendingPathComponent(".metadata_never_index"))
-            _ = runTool("/usr/bin/mdutil", ["-i", "off", layout.home.path], nil)
+            let (indexing, said) = runTool("/usr/bin/mdutil", ["-i", "off", layout.home.path], nil)
+            if indexing != 0 {
+                NSLog("%@", "Harbor vault: mdutil -i off ended with \(indexing): "
+                      + said.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             let (status, _) = runTool("/usr/bin/ditto", [layout.staging.path, layout.home.path], nil)
             guard status == 0 else { throw Failure.tool("ditto", status) }
             _ = chmod(layout.home.path, 0o700)
@@ -1055,11 +1090,17 @@ enum HarborVault {
         }
     }
 
-    static func listTree(_ root: URL) throws -> [String: Entry] {
+    /// Every folder, link and file under a folder, by path relative to it; no link is
+    /// followed. Entries named in `leavingOutAtRoot` are left out when they sit directly in
+    /// the folder itself, unopened and with everything under them: the volume's own
+    /// housekeeping (volumeHousekeeping) at the root of a mounted vault. The same name
+    /// anywhere deeper is listed like any other entry.
+    static func listTree(_ root: URL, leavingOutAtRoot: Set<String> = []) throws -> [String: Entry] {
         var result: [String: Entry] = [:]
         let manager = FileManager.default
         func walk(_ folder: URL, _ prefix: String) throws {
             for name in try manager.contentsOfDirectory(atPath: folder.path) {
+                if prefix.isEmpty, leavingOutAtRoot.contains(name) { continue }
                 let url = folder.appendingPathComponent(name)
                 let relative = prefix.isEmpty ? name : prefix + "/" + name
                 var info = stat()
@@ -1093,9 +1134,8 @@ enum HarborVault {
     /// content (SHA-256); the copy has nothing else apart from volume housekeeping.
     static func verifySameTree(_ original: URL, _ copy: URL) throws {
         let source = try listTree(original)
-        let target = try listTree(copy).filter {
-            !volumeHousekeeping.contains(String($0.key.split(separator: "/").first ?? ""))
-        }
+        // Left out before they are opened, not after: the volume's own folders are root's.
+        let target = try listTree(copy, leavingOutAtRoot: volumeHousekeeping)
         for (relative, entry) in source {
             guard let other = target[relative], other == entry else { throw Failure.verifyFailed(relative) }
             if case .file(_, let a) = entry, case .file(_, let b) = other {

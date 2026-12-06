@@ -86,11 +86,13 @@ enum HarborVaultLaunch {
     /// Try Again or Quit Harbor, and Enter Recovery Key… when the key couldn't be read or
     /// didn't open the vault (HarborVault.recoveryHelps).
     private static func retry(after error: Error) -> Choice {
+        NSLog("%@", "Harbor vault: couldn't open: \(error)")
         let offersRecovery = HarborVault.recoveryHelps(error)
         let alert = NSAlert()
         alert.messageText = "Harbor couldn't open its encrypted vault"
         alert.informativeText = offersRecovery
-            ? "\(error) You can also open it with the recovery key you saved." : "\(error)"
+            ? "\(HarborVault.plainWords(error)) You can also open it with the recovery key you saved."
+            : HarborVault.plainWords(error)
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Try Again")
         if offersRecovery { alert.addButton(withTitle: "Enter Recovery Key…") }

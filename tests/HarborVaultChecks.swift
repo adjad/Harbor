@@ -114,6 +114,52 @@ struct HarborVaultChecks {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let manager = FileManager.default
 
+        // The volume's own folders at the root of a mounted vault are root's alone on a real
+        // Mac: the comparison never opens them. Stood in for here by folders nobody may list.
+        do {
+            let root = scratch.appendingPathComponent("housekeeping")
+            let original = root.appendingPathComponent("original"), copy = root.appendingPathComponent("copy")
+            for side in [original, copy] {
+                try manager.createDirectory(at: side.appendingPathComponent("cache/.Spotlight-V100"), withIntermediateDirectories: true)
+                try Data("invented".utf8).write(to: side.appendingPathComponent("cache/.Spotlight-V100/kept.txt"))
+                try Data("invented note".utf8).write(to: side.appendingPathComponent("note.txt"))
+            }
+            let closed = [".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100"]
+            defer { for name in closed { _ = chmod(copy.appendingPathComponent(name).path, 0o700) } }
+            for name in closed {
+                let folder = copy.appendingPathComponent(name)
+                try manager.createDirectory(at: folder.appendingPathComponent("Store-V2"), withIntermediateDirectories: true)
+                _ = chmod(folder.path, 0)
+            }
+            check((try? manager.contentsOfDirectory(atPath: copy.appendingPathComponent(".Spotlight-V100").path)) == nil,
+                  "housekeeping: the stand-in folder can't be listed")
+            check((try? HarborVault.listTree(copy)) == nil, "housekeeping: a plain listing fails on it")
+            let listed = try HarborVault.listTree(copy, leavingOutAtRoot: HarborVault.volumeHousekeeping)
+            check(Set(listed.keys) == ["cache", "cache/.Spotlight-V100", "cache/.Spotlight-V100/kept.txt", "note.txt"],
+                  "housekeeping: left out at the root only, unopened; the same name deeper is listed")
+            check((try? HarborVault.verifySameTree(original, copy)) != nil, "housekeeping: the copy still verifies")
+            try Data("changed".utf8).write(to: copy.appendingPathComponent("cache/.Spotlight-V100/kept.txt"))
+            check((try? HarborVault.verifySameTree(original, copy)) == nil, "housekeeping: a difference deeper is still caught")
+            try Data("invented".utf8).write(to: copy.appendingPathComponent("cache/.Spotlight-V100/kept.txt"))
+            let unreadable = copy.appendingPathComponent("private")
+            try manager.createDirectory(at: original.appendingPathComponent("private"), withIntermediateDirectories: true)
+            try manager.createDirectory(at: unreadable, withIntermediateDirectories: true)
+            check((try? HarborVault.verifySameTree(original, copy)) != nil, "housekeeping: the same folder on both sides verifies")
+            _ = chmod(unreadable.path, 0)
+            check((try? HarborVault.verifySameTree(original, copy)) == nil, "housekeeping: any other unreadable folder still fails the check")
+            _ = chmod(unreadable.path, 0o700)
+            let raw = NSError(domain: NSCocoaErrorDomain, code: 257,
+                              userInfo: [NSFilePathErrorKey: "/invented/.moe/.Spotlight-V100"])
+            let words = HarborVault.plainWords(raw)
+            check(!words.contains("Error Domain") && !words.contains("Code=") && words.hasSuffix("."),
+                  "words: a system error is one sentence, not the raw error")
+            check(HarborVault.plainWords(HarborVault.Failure.notEnoughSpace)
+                  == "There isn't enough free disk space to move Harbor's data into the vault.", "words: the vault's own failures as written")
+            check(HarborVault.plainWords(HarborVault.Failure.unavailable("invented reason")) == "invented reason.", "words: always ends a sentence")
+        } catch {
+            check(false, "housekeeping: \(error)")
+        }
+
         // The key's Keychain item, by shape only: no Keychain call is made here.
         do {
             typealias Store = HarborVault.KeychainKeyStore
@@ -186,7 +232,28 @@ struct HarborVaultChecks {
             let keys = MemoryKeys()
             check(HarborVault.status(l) == .off, "starts off")
             try HarborVault.request(l)
+            // On a real Mac the new volume gets folders at its root that only root may list
+            // (.Spotlight-V100, .fseventsd). A scratch image usually gets none this fast, so
+            // they are stood in for on the mounted volume, right before the copy.
+            let realTool = HarborVault.runTool
+            var standIns = 0
+            HarborVault.runTool = { path, arguments, stdin in
+                if path == "/usr/bin/mdutil" {
+                    for name in [".Spotlight-V100", ".fseventsd"] {
+                        let folder = l.home.appendingPathComponent(name)
+                        if (try? manager.createDirectory(at: folder.appendingPathComponent("Store-V2"),
+                                                         withIntermediateDirectories: true)) != nil { standIns += 1 }
+                        _ = chmod(folder.path, 0)
+                    }
+                }
+                return realTool(path, arguments, stdin)
+            }
+            defer { HarborVault.runTool = realTool }
             try HarborVault.prepareAtLaunch(l, keys: keys)
+            HarborVault.runTool = realTool
+            check(standIns == 2, "the volume's root holds folders that can't be listed, as on a real Mac")
+            check((try? manager.contentsOfDirectory(atPath: l.home.appendingPathComponent(".Spotlight-V100").path)) == nil,
+                  "and they stay closed")
             check(HarborVault.status(l) == .active(unlocked: true), "active and unlocked after the move")
             check(HarborVault.mountedOn(l.home), "~/.moe is the vault's mount point")
             check(keys.key?.count == 32, "a 256-bit key is kept")
@@ -201,7 +268,7 @@ struct HarborVaultChecks {
                   && !HarborVault.present(l.engine.appendingPathComponent("base")), "nothing but the models outside")
             check(HarborVault.readState(l)?.engine == l.engine.path, "the record names the folder outside")
             check(HarborVault.readState(l)?.models_only == true, "the record says only the models moved out")
-            let after = try HarborVault.listTree(l.home).filter { !HarborVault.volumeHousekeeping.contains(String($0.key.split(separator: "/").first ?? "")) }
+            let after = try HarborVault.listTree(l.home, leavingOutAtRoot: HarborVault.volumeHousekeeping)
             check(after == before, "every file, folder and link moved in")
             check(try HarborVault.sha256(l.home.appendingPathComponent("cache/mail/big.bin")) == digest, "contents unchanged")
             check(manager.fileExists(atPath: l.home.appendingPathComponent(".metadata_never_index").path), "kept out of Spotlight")
@@ -636,7 +703,7 @@ struct HarborVaultChecks {
                   "no-engine: the folder outside is made")
             check((try manager.contentsOfDirectory(atPath: l.engine.path)).isEmpty, "no-engine: and holds nothing yet")
             check(!HarborVault.present(l.home.appendingPathComponent("engine")), "no-engine: no engine folder made in the vault")
-            let after = try HarborVault.listTree(l.home).filter { !HarborVault.volumeHousekeeping.contains(String($0.key.split(separator: "/").first ?? "")) }
+            let after = try HarborVault.listTree(l.home, leavingOutAtRoot: HarborVault.volumeHousekeeping)
             check(after == before, "no-engine: everything moved in")
             check(HarborVault.lockIfActive(l), "no-engine: locks")
         } catch {
@@ -688,7 +755,7 @@ struct HarborVaultChecks {
         // A link inside ~/.moe/engine (its log, its base/ folder, or the prompt cache and logs
         // inside base/), a pipe anywhere in ~/.moe or a socket outside the engine's TMPDIR, or a
         // folder outside that is a link: refused before anything is made or moved.
-        for refused in ["base-link", "log-link", "cache-link", "logs-link", "pipe", "socket", "outside-link"] {
+        for refused in ["base-link", "log-link", "cache-link", "logs-link", "pipe", "socket", "volume-name", "outside-link"] {
             do {
                 let l = layout(scratch.appendingPathComponent("refused-\(refused)"))
                 try populate(l)
@@ -721,6 +788,9 @@ struct HarborVaultChecks {
                 case "socket":
                     check(leaveSocket(named: "s", in: l.home.appendingPathComponent("cache")),
                           "refused-socket: made a socket")
+                case "volume-name":
+                    // A file of the person's with a name macOS keeps for itself at a disk's root.
+                    try Data("invented".utf8).write(to: l.home.appendingPathComponent(".Trashes"))
                 default:
                     try manager.createDirectory(at: l.engine.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try manager.createSymbolicLink(atPath: l.engine.path, withDestinationPath: elsewhere.path)

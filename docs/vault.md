@@ -84,8 +84,12 @@ everything under `~/.moe` except the engine's models.
   rest: its log (`engine.log`, `engine.log.1`), which can hold request text; `base/`,
   with its settings and API key and its prompt cache and logs; and its `home/` and
   `tmp/` (the engine's HOME and TMPDIR). The space check counts all of it.
-- **Spotlight.** The volume carries `.metadata_never_index`, and indexing is turned
-  off for it. Otherwise the system's index would keep a plain copy.
+- **Spotlight.** Harbor writes `.metadata_never_index` on the volume and asks `mdutil`
+  to stop indexing it. Neither is checked, and `mdutil` may need an administrator (a
+  refusal goes to the log). An index macOS builds anyway is the volume's own, in
+  `.Spotlight-V100` at its root, so it is inside the encrypted image. macOS makes that
+  folder and `.fseventsd` for root alone; turning on never opens them, and a file of
+  that name already in `~/.moe` is refused up front.
 - **Overrides.** A `HARBOR_HOME` override (tests, the QA sandbox, development) is
   never the vault.
 
@@ -299,7 +303,8 @@ be opened.**
   said at once, and so is a folder of the person's own that can't even be listed. With
   the vault attached with owners on, macOS is expected to keep `.fseventsd`,
   `.Spotlight-V100` and `.DocumentRevisions-V100` as root's, which the person's account
-  can't list (not yet checked on a real vault). A folder of another account's that
+  can't list (seen for `.Spotlight-V100` on a real vault; the reset itself is not yet
+  checked on one). A folder of another account's that
   can't be listed, and entries of another account's that can't be deleted from a
   folder that can, are out of the reset's reach rather than a failure: the reset
   doesn't say it couldn't finish, since nothing the person could do in Harbor would
