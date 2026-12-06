@@ -267,6 +267,56 @@ TODO:    | 2026-01-01T00:00:00
         check(f"real title {body!r} kept",
               [t for t, _ in got] == [title], str(got))
 
+    # Markdown around a TODO header (a list marker, bold, italic or code
+    # marks) still makes the to-do, and leaves no raw TODO text in the summary.
+    marked = [
+        "**TODO:** Pay invoice 4021 | none", "- TODO: Pay invoice 4021 | none",
+        "1. TODO: Pay invoice 4021 | none", "**TODO**: Pay invoice 4021 | none",
+        "**TODO: Pay invoice 4021 | none**", "* TODO: Pay invoice 4021 | none",
+        "2) TODO: Pay invoice 4021 | none", "- **TODO:** Pay invoice 4021 | none",
+        "*TODO:* Pay invoice 4021 | none", "`TODO:` Pay invoice 4021 | none",
+        "+ todo: Pay invoice 4021 | none", "__TODO:__ Pay invoice 4021 | none",
+    ]
+    for line in marked:
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"marked-up TODO {line!r} parsed",
+              got == ("Quiet day.", [("Pay invoice 4021", None)]), str(got))
+    for line in ("**TODO:** none", "**TODO:**"):
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"empty marked-up TODO {line!r} makes nothing", got == ("Quiet day.", []), str(got))
+    # Lines the plain rules already handled keep their result.
+    for line, title in {"TODO: Pay invoice 4021 | none": "Pay invoice 4021",
+                        "  TODO : Pay invoice 4021 | none": "Pay invoice 4021",
+                        "todo: Pay invoice 4021": "Pay invoice 4021",
+                        "Todo: **Pay rent** | none": "Pay rent"}.items():
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"plain TODO {line!r} unchanged",
+              got[0] == "Quiet day." and [t for t, _ in got[1]] == [title], str(got))
+    prose = [
+        "Sarah's TODO: send slides", "TODO list is long", "TODOS: Pay rent",
+        "- Pay invoice 4021 | none", "1. Pay rent", "**Note:** Pay rent", "- To do: Pay rent",
+        "## TODO: Pay rent", "12345. TODO: Pay rent", "-TODO: Pay rent", "> TODO: Pay rent",
+        "- [ ] TODO: Pay rent", "- TODO:",
+    ]
+    for line in prose:
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"prose {line!r} stays prose", got == (f"Quiet day.\n{line}", []), str(got))
+    # A marked-up SUMMARY header gives clean prose; marks inside the prose stay.
+    headers = {
+        "**SUMMARY:** Busy day.": "Busy day.", "**SUMMARY: Busy day.**": "Busy day.",
+        "*Summary:* Busy day.": "Busy day.", "__Summary__: Busy day.": "Busy day.",
+        "SUMMARY: Busy day.": "Busy day.", "- Summary: Busy day.": "- Summary: Busy day.",
+        "Summary of the week: busy": "Summary of the week: busy",
+        "1. SUMMARY: Busy day.": "1. SUMMARY: Busy day.",
+        "SUMMARY: Paid `rent`": "Paid `rent`", "SUMMARY: **Rent** paid": "**Rent** paid",
+    }
+    for line, want in headers.items():
+        got = jobs.parse_response(f"{line}\nTODO: Call Sam | none")
+        check(f"summary header {line!r}", got == (want, [("Call Sam", None)]), str(got))
+    got = jobs.parse_response("**SUMMARY:** Busy day.\n\n**TODO:** Pay invoice 4021 | none\n")
+    check("bold headers give a clean summary and the to-do",
+          got == ("Busy day.", [("Pay invoice 4021", None)]), str(got))
+
 
 def test_reminder_dedupe() -> None:
     print("\nreminder dedupe ledger")

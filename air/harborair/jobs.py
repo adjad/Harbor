@@ -87,8 +87,19 @@ def build_prompt(source: str, payloads: list[str],
 # Response parsing
 # --------------------------------------------------------------------------
 
-_TODO_RE = re.compile(r"^\s*TODO\s*:\s*(.+)$", re.IGNORECASE)
-_SUMMARY_RE = re.compile(r"^\s*SUMMARY\s*:\s*(.*)$", re.IGNORECASE)
+# Markdown a model wraps the headers in: a list marker ("- ", "1. ") before a
+# TODO, and bold, italic or code marks around either keyword ("**TODO:**",
+# "**TODO**:", "**TODO: Pay rent | none**"). The marks after a TODO's colon are
+# safe to drop, since _parse_todo strips them from the title anyway. A SUMMARY
+# drops them only when they close the ones before the keyword, so the prose
+# "SUMMARY: **Rent** paid" keeps its bold.
+_TODO_RE = re.compile(
+    r"^\s*(?:[-*+]\s+|\d{1,2}[.)]\s+)?[*_`]{0,3}\s*TODO\s*[*_`]{0,3}\s*:\s*[*_`]{0,3}\s*(.+)$",
+    re.IGNORECASE)
+_SUMMARY_RE = re.compile(
+    r"^\s*(?P<em>[*_`]{0,3})\s*SUMMARY\s*"
+    r"(?:(?P=em)\s*:\s*(?P<a>.*?)|:\s*(?P=em)\s*(?P<b>.*?)|:\s*(?P<c>.*?)\s*(?P=em))\s*$",
+    re.IGNORECASE)
 
 
 def parse_response(text: str) -> tuple[str, list[tuple[str, float | None]]]:
@@ -114,8 +125,9 @@ def parse_response(text: str) -> tuple[str, list[tuple[str, float | None]]]:
         m = _SUMMARY_RE.match(line)
         if m:
             seen_summary_header = True
-            if m.group(1).strip():
-                summary_lines.append(m.group(1).strip())
+            rest = (m.group("a") or m.group("b") or m.group("c") or "").strip()
+            if rest:
+                summary_lines.append(rest)
             continue
         # Strip markdown fences the model sometimes wraps the block in.
         if line.strip().startswith("```"):
