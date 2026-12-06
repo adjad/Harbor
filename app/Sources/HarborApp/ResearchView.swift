@@ -88,7 +88,7 @@ struct ResearchView: View {
                     .accessibilityLabel(model.evidenceCount == 1 ? "1 piece of evidence" : "\(model.evidenceCount) pieces of evidence")
             }
             if !model.sources.isEmpty {
-                let readCount = model.sources.filter { $0.status == "read" }.count
+                let readCount = model.sources.filter { $0.status == "read" || $0.status == "extracted" }.count
                 chip("\(readCount) read", icon: "doc.text.magnifyingglass")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(readCount == 1 ? "1 source read" : "\(readCount) sources read")
