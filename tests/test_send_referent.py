@@ -385,7 +385,6 @@ PASS_OR_DROP_AS_BEFORE = [
     ("drop that one in the chat", True),
     ("drop that one off", True),
     ("can you drop that?", True),
-    ("should I drop that?", True),
     ("please drop this", True),
     ("drop this now", False),
     ("pass on the plan", True),
@@ -696,6 +695,75 @@ def test_naming_one_of_the_offered_recipients_continues(question, answer):
 
 def test_a_scheduled_send_is_bound_too():
     assert sr.bindings("x")["schedule_send"] == {"body": "x", "text": "x"}
+
+
+# ---- "don't send this to mom", "did you send that to Sam?": no send asked ----
+# A send turned down, asked about after the fact, or asked advice on binds
+# nothing and tells the model nothing about a send.
+NOT_ASKED_TO_SEND = [
+    "don't send this to mom", "do not forward this to Robin", "never send this to Sam",
+    "did you send that to Sam?", "should I send this to my boss?", "don't send this to mom yet",
+    "dont text Robin this", "Don't forward that to dad", "please don't send this to Sam",
+    "did you already send this to Robin?", "Did you forward that to mom yet?", "should I forward this to Robin?",
+    "why did you send this to Sam?", "let's not send this to mom", "I'd rather not share this with Robin",
+    "do NOT email this to Sam", "never ever send that to Robin", "don’t send this to the group",
+    "Should I text mom this?", "did u send that to Sam", "maybe not send this to dad", "don't drop that",
+    "should I drop that?", "don't you dare send this to mom", "dont you dare send this to mom",
+    "Don't you even dare forward that to dad", "do you think I should send this to Sam?",
+    "I think I should send this to mom", "I don't think I should send this to mom",
+    "you think I should forward this to Robin?", "I don't want to send this to Sam",
+    "I do not want to send this to Sam", "I don't need to send this to Sam", "I don't wanna send this to Sam",
+    "I don't want you to send this to Sam", "you don't have to send this to Robin",
+    "didn't you send this to Sam?", "didnt you send that to Robin", "did you not send this to Sam?",
+    "didn't I already send this to Robin?", "I didn't mean to send this to Sam", "no need to send this to Sam",
+    "I'd prefer not to send this to mom", "I told you not to send this to mom",
+    "I'm not sure if I should send this to Sam", "wondering whether I should forward this to Robin",
+    "should I not send this to Sam?", "you shouldn't send this to mom", "shouldn't I send this to Sam?",
+]
+
+
+@pytest.mark.parametrize("prompt", NOT_ASKED_TO_SEND)
+def test_a_send_turned_down_or_asked_about_is_not_a_send(prompt):
+    assert not sr.points_at_answer(prompt)
+    assert sr.referent([("what's tomorrow", PLAN)], prompt) is None
+
+
+def test_asking_whether_harbor_sent_it_starts_no_second_send():
+    history = [("what's tomorrow", PLAN), ("send this to Sam", "Done, I sent your text to Sam.")]
+    assert sr.referent(history, "did you send that to Sam?") is None
+    assert sr.referent(history, "didn't you send that to Sam?") is None
+    # ...and that question does not carry the send chain on to a later name.
+    history += [("did you send that to Sam?", "Which Sam do you mean, Sam Lee or Sam Park?")]
+    assert sr.referent(history, "Sam Park") is None
+
+
+# A request, an "if you don't mind", a negation of something else, or a second
+# request after a turned-down one sends the answer as before.
+ASKED_TO_SEND_AS_BEFORE = [
+    ("why don't you send this to mom?", True), ("why not send this to Sam?", True),
+    ("don't forget to send this to mom", True), ("never mind send this to Sam", True),
+    ("nevermind send this to Robin", True), ("can you send this to Sam?", True),
+    ("could you forward that to mom?", True), ("would you send this to my boss?", True),
+    ("will you text Robin this?", True), ("please send this to Sam", True),
+    ("send this to Sam, don't wait", False), ("don't send this to mom. send this to dad", True),
+    ("send this to Sam. don't text Robin this", True), ("did you get that? send this to Sam", True),
+    ("I don't know send this to mom", True), ("do you think you could send this to Sam?", True),
+    ("send this to mom if you don't mind", True), ("Do not hesitate, send this to Sam", False),
+    ("don't hesitate to send this to Sam", True), ("can you drop that?", True),
+    ("why don't we forward this to Robin", True), ("I didn't get it, send that to Sam again", False),
+    ("Send this to Sam now, don't ask", False), ("you should send this to Sam", True),
+    ("should we send this to the group?", True), ("shall I send this to Robin?", True),
+    ("not sure. send this to mom", True), ("if not send this to mom", True),
+    ("I want to send this to Sam", True), ("I want you to send this to Sam", True),
+    ("can't you just send this to Sam?", True), ("I think you should send this to Sam", True),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", ASKED_TO_SEND_AS_BEFORE)
+def test_other_requests_with_a_negation_or_question_read_as_before(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == (sr.for_text(PLAN) if sends else None)
 
 
 # ---- End to end: real /agent turns, real send tool, scripted model ----------
