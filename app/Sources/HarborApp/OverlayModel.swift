@@ -3213,7 +3213,10 @@ final class OverlayModel: ObservableObject {
         case "send_whatsapp":
             // send_chat with app "whatsapp", approved on its card (WhatsAppSender).
             // `name` is the chat's name as WhatsApp stores it, matched on the open
-            // conversation's header before Return.
+            // conversation's header before Return. A build without WhatsApp never opens
+            // it: that build's service lists no WhatsApp and never asks, and an ask anyway
+            // gets no answer, which the service reports as unconfirmed.
+            guard BuildFeatures.whatsApp else { break }
             WhatsAppSender.send(actionId: ev.str("action_id"), to: ev.str("to"), text: ev.str("text"),
                                 name: ev.str("name"))
         case "scheduled_send_result":

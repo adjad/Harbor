@@ -945,6 +945,13 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_chats_act_and_search.py",
     "tests/test_chats_quote_scrub.py",
     "tests/test_delegate.py",  # People can ask Harbor: synthetic calendar, recorders, no model or network
+    # The WhatsApp build switch (service/build_features.py): scratch app layouts in a temp
+    # dir, and a child Python with its own scratch HARBOR_HOME, a stubbed Keychain reader
+    # and an in-process TestClient; no Keychain, network or WhatsApp.
+    "tests/test_build_features.py",
+    # The "Drafted with Harbor, an AI assistant." line (service/mail_mark.py): scratch
+    # HARBOR_HOME, stubbed model, bridge and approver; no Mail, model or network.
+    "tests/test_mail_drafted_line.py",
     "tests/test_study_generate.py",
     "tests/test_study_canvas_parse.py",
     "tests/test_study_plan.py",
@@ -1709,6 +1716,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
                 "-module-cache-path", module_cache,
                 "app/Sources/HarborApp/QuickSettingsText.swift",
+                "app/Sources/HarborApp/BuildFeatures.swift",
                 "tests/ModelUseGroupsChecks.swift", "-o", model_use_groups,
             ],
         ),
@@ -1795,6 +1803,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "app/Sources/HarborApp/NotchDay.swift",
                 "app/Sources/HarborApp/BriefSummary.swift",
                 "app/Sources/HarborApp/QuickSettingsText.swift",
+                "app/Sources/HarborApp/BuildFeatures.swift",
                 "app/Sources/HarborApp/StaleReminders.swift",
                 "app/Sources/HarborApp/NeedsYouActions.swift",
                 "app/Sources/HarborApp/NeedsYouSnooze.swift",

@@ -752,6 +752,8 @@ class StudyStore:
         with self._lock:
             row = self._db.execute(_SOURCE_SELECT.replace(" FROM sources", ", text FROM sources") + " WHERE id=?",
                                    (source_id,)).fetchone()
+        if row and _from_drive(row["kind"], row["url"]):
+            _note_google_read()
         return dict(row) if row else None
 
     def delete_source(self, source_id: str) -> bool:
@@ -800,6 +802,10 @@ class StudyStore:
         with self._lock:
             rows = self._db.execute("SELECT * FROM deck_pages WHERE source_id=? ORDER BY page",
                                     (source_id,)).fetchall()
+            source = self._db.execute("SELECT kind, url FROM sources WHERE id=?", (source_id,)).fetchone() \
+                if rows else None
+        if source and _from_drive(source["kind"], source["url"]):
+            _note_google_read()
         return [_page_out(r) for r in rows]
 
     def search_pages(self, query: str, *, course_id: str | None = None, limit: int = 8) -> list[dict]:
@@ -811,14 +817,15 @@ class StudyStore:
         if not words:
             return []
         limit = max(1, min(int(limit), 100))
-        sql = ("SELECT p.*, s.title AS deck, s.course_id AS course_id FROM deck_pages p"
-               " JOIN sources s ON s.id = p.source_id")
+        sql = ("SELECT p.*, s.title AS deck, s.course_id AS course_id, s.kind AS source_kind,"
+               " s.url AS source_url FROM deck_pages p JOIN sources s ON s.id = p.source_id")
         with self._lock:
             if course_id is None:
                 rows = self._db.execute(sql).fetchall()
             else:
                 rows = self._db.execute(sql + " WHERE s.course_id=?", (course_id,)).fetchall()
         deck_terms: dict[str, set[str]] = {}
+        drive = {row["source_id"] for row in rows if _from_drive(row["source_kind"], row["source_url"])}
         found = []
         for row in rows:
             page = _page_out(row)
@@ -834,6 +841,8 @@ class StudyStore:
             found.append(page | {"source_id": row["source_id"], "deck": deck, "course_id": row["course_id"],
                                  "score": float(score)})
         found.sort(key=lambda p: (-p["score"], p["deck"].casefold(), p["source_id"], p["page"]))
+        if any(p["source_id"] in drive for p in found[:limit]):
+            _note_google_read()
         return found[:limit]
 
     # --- misses -----------------------------------------------------------------
@@ -1015,6 +1024,25 @@ def _page_in(item) -> tuple | None:
     points = _text_list(item.get("points"), _POINTS, _POINT)
     topics = _text_list(item.get("topics"), _TOPICS, _TOPIC)
     return (page, title, json.dumps(points, ensure_ascii=False), figure, json.dumps(topics, ensure_ascii=False))
+
+
+_DRIVE_URL = re.compile(r"^https?://(?:docs|drive)\.google\.com/", re.I)
+
+
+def _from_drive(kind, url) -> bool:
+    """A source read through the Google Drive API (drive_api saves kind "drive"; a read
+    again keeps an older row's kind, so a Drive link counts too)."""
+    return kind == "drive" or bool(_DRIVE_URL.match(str(url or "")))
+
+
+def _note_google_read() -> None:
+    """Drive text was read: set "Learn from my use"'s Google latch
+    (service/inference/use_log.py). Never raises."""
+    try:
+        from service.inference import use_log
+        use_log.note_google_read()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _page_out(row: sqlite3.Row) -> dict:

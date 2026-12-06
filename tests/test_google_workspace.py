@@ -354,6 +354,29 @@ class BundledUV(unittest.TestCase):
              patch.object(G, "_UVX_FALLBACKS", ()):
             self.assertEqual(G.find_uvx(), "")
 
+    def test_a_build_without_uv_says_it_has_no_google_tools(self):
+        info = self.bundled.parent.parent / "build-info.json"
+        self.bundled.unlink()
+        with patch.object(G, "BUNDLED_UVX", self.bundled), \
+             patch.object(G.shutil, "which", return_value=str(self.path_uvx)):
+            for record, without_uv in (({"uv": None}, True),          # --no-uv
+                                       ({}, True),                    # from before bundled uv
+                                       ({"uv": {"version": "0.0.1"}}, False),
+                                       (None, False)):                # unreadable: damaged bundle
+                with self.subTest(record=record):
+                    info.write_text("not json" if record is None else json.dumps(record))
+                    self.assertEqual(G.built_without_uv(), without_uv)
+                    # Still fail closed: never the uvx on PATH.
+                    self.assertEqual(G.find_uvx(), "")
+                    result = asyncio.run(G.enable("id.apps.googleusercontent.com", "s", "a@example.com"))
+                    self.assertFalse(result["ok"])
+                    if without_uv:
+                        self.assertEqual(result["error"],
+                                         "This build of Harbor was made without uv, so it has no Google tools.")
+                    else:
+                        self.assertIn("Reinstall Harbor", result["error"])
+        self.assertFalse(G.built_without_uv())             # a source checkout has no bundle
+
     def test_uv_state_lives_under_harbor_home(self):
         env = G.uv_env()
         self.assertEqual(set(env), {"UV_CACHE_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR", "UV_NO_CONFIG"})

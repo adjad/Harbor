@@ -2542,9 +2542,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         messagesReader?.start()
         browserHistoryReader?.start()
         activityReader?.start()
-        // WhatsApp's store, like Messages': reads only once Settings › Apps turns it on.
-        whatsAppReader = WhatsAppReader()
-        whatsAppReader?.start()
+        // WhatsApp's store, like Messages': reads only once Settings › Apps turns it on,
+        // and only in a build that includes WhatsApp. Without it the reader stays nil, so
+        // every whatsAppReader?.sync() below does nothing.
+        if BuildFeatures.whatsApp {
+            whatsAppReader = WhatsAppReader()
+            whatsAppReader?.start()
+        }
         startAccessProbe()
     }
 

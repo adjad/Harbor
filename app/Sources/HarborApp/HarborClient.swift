@@ -1083,6 +1083,34 @@ final class HarborClient {
         return AttachmentBackground(enabled: flag.boolValue, kept: kept)
     }
 
+    /// The "Mark mail drafted by Harbor" switch (GET /assistant/mail/drafted-line), or nil when
+    /// it can't be read.
+    func mailDraftedLineState() async -> Bool? {
+        let url = Self.baseURL.appendingPathComponent("assistant/mail/drafted-line")
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return Self.mailDraftedLineFlag(data)
+    }
+
+    /// PUT the switch. Returns what the service confirmed, or nil when the reply was lost
+    /// or unreadable (the write may still have happened).
+    func setMailDraftedLine(_ on: Bool) async -> Bool? {
+        var req = URLRequest(url: Self.baseURL.appendingPathComponent("assistant/mail/drafted-line"))
+        req.httpMethod = "PUT"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["enabled": on])
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return Self.mailDraftedLineFlag(data)
+    }
+
+    private static func mailDraftedLineFlag(_ data: Data) -> Bool? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let flag = obj["enabled"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+        return flag.boolValue
+    }
+
     /// The "Save memory" switch (GET /memory_saver), or nil when it can't be read.
     func saveMemoryState() async -> Bool? {
         let url = Self.baseURL.appendingPathComponent("memory_saver")
@@ -1248,7 +1276,8 @@ final class HarborClient {
     }
 
 
-    // GET /use_log -> "Learn from my use": ["enabled": Bool, "bytes": Int, "files": Int].
+    // GET /use_log -> "Learn from my use": ["enabled": Bool, "bytes": Int, "files": Int,
+    // "google_paused": Bool (absent from an older service)].
     func useLogState() async -> [String: Any]? {
         guard let (data, _) = try? await URLSession.shared.data(from: Self.baseURL.appendingPathComponent("use_log"))
         else { return nil }

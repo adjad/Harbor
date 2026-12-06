@@ -235,7 +235,9 @@ final class PlatformsModel: ObservableObject {
             discord.detail = "Discord isn't available in this build yet."
             whatsapp.storeReasonKind = "full_disk_access"
         }
-        return fixture([whatsapp, slack, discord], channels: channels, selected: selected)
+        // A build without WhatsApp shows no WhatsApp card (its service lists none).
+        return fixture(BuildFeatures.whatsApp ? [whatsapp, slack, discord] : [slack, discord],
+                       channels: channels, selected: selected)
     }
 
     private func url(_ path: String) -> URL { HarborClient.baseURL.appendingPathComponent(path) }

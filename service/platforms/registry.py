@@ -9,12 +9,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 
-from service.platforms.base import PLATFORM_IDS, AdapterStatus, PlatformAdapter
+from service.platforms.base import PLATFORM_IDS, AdapterStatus, PlatformAdapter, chat_app_names
 
 # The chat tools (service/tools/chat_tools.py, action_tools.send_chat). With no
 # platform connected they are not offered to the model at all.
 CHAT_TOOL_NAMES = ("view_chats", "send_chat")
-NOT_CONNECTED_REASON = ("No chat app is connected. Connect WhatsApp, Slack or Discord in "
+NOT_CONNECTED_REASON = (f"No chat app is connected. Connect {chat_app_names()} in "
                         "Harbor's notch › Settings › Apps.")
 
 _adapters: dict[str, PlatformAdapter] = {}
@@ -161,6 +161,9 @@ async def start_all() -> None:
     """At service start (a background task in main.py's lifespan): reconnect token
     platforms whose token is saved, once each, then set tool availability and
     start the listeners of the connected ones."""
+    if "whatsapp" not in PLATFORM_IDS:
+        from service.platforms import whatsapp
+        await asyncio.to_thread(whatsapp.erase_left_over)
     sync_tool_availability()
     await asyncio.gather(*(reconnect_saved(pid) for pid in adapters()), return_exceptions=True)
     sync_tool_availability()

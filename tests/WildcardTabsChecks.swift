@@ -11,7 +11,14 @@ func wildcardTabsChecks(_ check: (Bool, String) -> Void) {
 
     // Seven top-level answers; every leaf belongs to one, none is lost.
     check(QuaysidePersonaGroup.allCases.count == 7, "seven top-level answers")
-    check(QuaysidePersona.allCases.allSatisfy { $0.group.leaves.contains($0) }, "every answer sits in its group")
+    check(QuaysidePersona.allCases.allSatisfy { $0.group.leaves.contains($0) == $0.isOffered }, "every offered answer sits in its group")
+    // Harbor is for people 18 and over: "High school" is no longer offered, but a saved one still reads back.
+    check(!QuaysidePersona.studentHighSchool.isOffered && QuaysidePersona.allCases.filter { !$0.isOffered }.count == 1,
+          "only High school is withdrawn")
+    check(!QuaysidePersonaGroup.student.leaves.contains(.studentHighSchool)
+          && QuaysidePersonaGroup.student.leaves == [.studentCollege, .studentGrad], "the student question offers College and Grad school")
+    check(QuaysidePersona(rawValue: "student.highschool") == .studentHighSchool
+          && QuaysidePersona.studentHighSchool.group == .student, "a saved High school answer still reads back")
     check(Set(QuaysidePersona.allCases.map(\.rawValue)).count == QuaysidePersona.allCases.count, "persona ids are unique")
     check(QuaysidePersonaGroup.student.hasSubtypes && QuaysidePersonaGroup.builder.hasSubtypes
           && !QuaysidePersonaGroup.meetings.hasSubtypes && !QuaysidePersonaGroup.basics.hasSubtypes,

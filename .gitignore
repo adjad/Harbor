@@ -46,6 +46,10 @@ docs/routing_stress/results/
 # public; never commit it.
 service/google_oauth_client.json
 
+# The WhatsApp build switch as the service reads it: generated into the app bundle at
+# build time (build-support/pipeline.py). A source checkout never has one.
+service/build_features.json
+
 # Local agent state, secrets and signing material — never commit
 .claude/
 .env

@@ -17,7 +17,10 @@ full schema, parameter prose included. Keep each line at 90 characters or fewer.
 """
 from __future__ import annotations
 
+from service.platforms.base import chat_app_labels
+
 MAX_LEN = 90
+_CHAT_APPS = "/".join(chat_app_labels())  # "WhatsApp/Slack/Discord", or without WhatsApp
 
 SHORT: dict[str, str] = {
     # calendar and reminders
@@ -77,8 +80,8 @@ SHORT: dict[str, str] = {
     "summarize_messages": "Digest of IMPORTANT texts only; for who texted / latest texts use view_messages.",
     "draft_message": "Prepare an editable text draft in Harbor without sending it.",
     "send_message": "Send an iMessage/SMS now; recipient can be a contact name.",
-    "view_chats": "RAW WhatsApp/Slack/Discord text from chats the user picked; no `app` searches them all.",
-    "send_chat": "Send a WhatsApp/Slack/Discord message now to a picked chat; `app` required.",
+    "view_chats": f"RAW {_CHAT_APPS} text from chats the user picked; no `app` searches them all.",
+    "send_chat": f"Send a {_CHAT_APPS} message now to a picked chat; `app` required.",
     "schedule_send": "Send a NEW email or text LATER; `when` in the user's own words.",
     "list_scheduled_sends": "Only messages scheduled to send later (not to-dos); queue by exact ID.",
     "cancel_scheduled_send": "Cancel a still-pending scheduled send; exact ID from list_scheduled_sends.",

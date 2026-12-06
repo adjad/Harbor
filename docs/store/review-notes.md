@@ -77,5 +77,12 @@ notes must also explain: the model download the person starts after install (wei
 Hugging Face) and that no other engine app is required; which actions ask first and which run
 without asking under Full access, "Let Harbor act for me" and the meeting bot (as listed in
 [PRIVACY.md](../../PRIVACY.md#security)); which features were left out of the store edition
-and why (App Sandbox). Rate it per [age-rating.md](age-rating.md) and answer encryption per
-[export-compliance.md](export-compliance.md).
+and why (App Sandbox); and the line "Drafted with Harbor, an AI assistant." that Harbor adds under
+mail its model wrote (on by default, Settings › Advanced › Replies). Rate it per
+[age-rating.md](age-rating.md) and answer encryption per [export-compliance.md](export-compliance.md).
+
+## Age
+
+Harbor is for people 18 and over; the App Store rating is 16+ ([age-rating.md](age-rating.md)).
+If App Review asks, say so: the app asks no age and keeps none, it is not directed at children,
+and its cloud providers set their own minimum ages (the Gemini API's is 18).

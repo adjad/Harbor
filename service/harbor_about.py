@@ -417,7 +417,9 @@ def _auto_add_lines(add: bool = True, reply: bool = True, hold: bool = True) -> 
                       "an email from someone you know that Google verified")
             short = "an iMessage, a text, a group chat or a verified email"
         if _auto_add_chats():
-            source += (", or a WhatsApp or Slack direct message, or a Slack message that @mentions you, "
+            from service.platforms.base import PLATFORM_IDS
+            direct = "WhatsApp or Slack" if "whatsapp" in PLATFORM_IDS else "Slack"   # the build switch
+            source += (f", or a {direct} direct message, or a Slack message that @mentions you, "
                        "in a chat you picked")
             short += " or a picked chat"
         does.append((f"add a time-sensitive event or deadline from {source} to your Calendar or Reminders on my own",
@@ -568,19 +570,20 @@ def _try_its(sources: list[dict] | None, tools: set[str]) -> list[str]:
 
 
 def _can_lines(tools: set[str]) -> list[str]:
+    from service.platforms.base import chat_app_names
     lines = []
     reads = [label for label, needed in (
         ("calendar", {"get_upcoming"}), ("reminders", {"get_upcoming"}),
         ("mail", {"summarize_emails"}), ("messages", {"summarize_messages"}),
         ("notes", {"search_notes"}),
-        ("WhatsApp, Slack and Discord chats you picked", {"view_chats"})) if needed <= tools]
+        (f"{chat_app_names('and')} chats you picked", {"view_chats"})) if needed <= tools]
     if reads:
         lines.append(f"Read and sum up your {_join(reads)}, and tell you what needs a reply.")
     acts = [label for label, needed in (
         ("draft and send emails and texts", {"send_email", "send_message"}),
         ("add reminders and calendar events", {"add_reminder", "add_calendar_event"}),
         ("move events on your calendar", {"update_event"}),
-        ("send chat messages on WhatsApp, Slack or Discord", {"send_chat"})) if needed <= tools]
+        (f"send chat messages on {chat_app_names()}", {"send_chat"})) if needed <= tools]
     if acts:
         joined = "; ".join(acts) if len(acts) > 2 else " and ".join(acts)
         lines.append(joined[0].upper() + joined[1:] + ". " + _confirm_line())

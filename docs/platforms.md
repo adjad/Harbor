@@ -1,5 +1,9 @@
 # Connected apps: WhatsApp, Slack and Discord
 
+WhatsApp is not in Harbor's release builds: it is off in every packaged build
+unless the builder turns it on (see [Build switch](#build-switch)). What follows
+describes WhatsApp as it works in a build that has it.
+
 Harbor uses WhatsApp, Slack and Discord the way it uses Messages. It can read,
 search and summarize them, and it sends only after a confirmed card. The owner
 picks which chats Harbor listens to. People the owner allows on Slack and
@@ -30,8 +34,9 @@ What each app sends and keeps, for users: [PRIVACY.md](../PRIVACY.md). In short:
 
 **Platform terms.** WhatsApp has no official API for a person's own account:
 Harbor reads the WhatsApp app's private store and sends by opening the chat with
-WhatsApp's own link and pressing Return, which WhatsApp's [terms](https://www.whatsapp.com/legal/terms-of-service) may not
-permit, and WhatsApp could restrict the account. Connecting Slack may need the
+WhatsApp's own link and pressing Return. The project could not show that this
+keeps within WhatsApp's [Terms of Service](https://www.whatsapp.com/legal/terms-of-service),
+so release builds leave it out (see [Build switch](#build-switch)). Connecting Slack may need the
 workspace admin's permission (many workspaces require it), and the employer's
 rules apply in a work workspace ([Slack API Terms](https://slack.com/terms-of-service/api)). On
 Discord the owner creates the bot, so the owner is its developer under
@@ -350,7 +355,135 @@ only when the current words name the app, even on a continuation
 (`context_open`), so the planner menu is at most as wide. The confirm card
 stays the safety net.
 
+## Build switch
+
+WhatsApp is off in every packaged build, previews included, unless the builder
+turns it on.
+
+**Why.** Under "Acceptable Use Of Our Services", WhatsApp's
+[Terms of Service](https://www.whatsapp.com/legal/terms-of-service) bar
+"auto-messaging" among impermissible communications, and they bar collecting
+information about users, and reaching WhatsApp through automated means, in ways
+WhatsApp has not authorised. Harbor's send opens WhatsApp's own link with the
+text and presses Return in the WhatsApp app through Accessibility, one message
+per approval; that most likely is auto-messaging. Harbor's read of WhatsApp's
+local message store (read-only, Full Disk Access) is not expressly barred, but
+it is not authorised either. So it cannot be shown that the connection keeps
+within the terms, and WhatsApp is not in release builds. This is the project's
+reading, not legal advice. A design that most likely complies (no store read;
+fill the message through WhatsApp's click-to-chat link and leave Send to the
+person) is possible later.
+
+**Turning it on.** `harbor-build preview --with-whatsapp`, or
+`harbor-build all --allow-dirty --with-whatsapp` on a tree with uncommitted
+changes. Every other command refuses the flag with:
+
+> --with-whatsapp is for preview builds only. A release build never includes
+> WhatsApp, because WhatsApp's terms may not allow its automated sending.
+
+`release`, `release-ad-hoc` and `notarize-dry-run` also refuse a candidate whose
+build record does not say WhatsApp is off ("Release candidate must record
+WhatsApp as off; rebuild without --with-whatsapp"). A builder who turns it on
+does so against the reading above and at the risk of the WhatsApp account it is
+used with.
+
+**What the build records.** Every Mac bundle has all three, false unless the
+flag was given, and structure validation checks that they agree:
+
+- `Contents/Info.plist` › `HarborWhatsAppEnabled` (Boolean), read by the app
+  (`BuildFeatures.whatsApp` in `app/Sources/HarborApp/BuildFeatures.swift`).
+- `Contents/Resources/backend/service/build_features.json` › `"whatsapp"`
+  (true or false), read by the service (`service/build_features.py`,
+  `whatsapp_enabled()`). It sits inside the backend's own folder because the
+  service reads it while it is being imported, and a packaged backend opens
+  nothing else of the bundle then (the build's relocated smoke fails on any
+  such read).
+- `Contents/Resources/build-info.json` › `"whatsapp"` (true or false), the
+  build's record, which the release checks read.
+
+**How the service decides** (`service/build_features.py`):
+
+- In a packaged build, WhatsApp is on only if `build_features.json` beside
+  the service's modules has `"whatsapp": true` (a JSON true; `"true"` or `1` do not count). A missing or
+  unreadable file, or a missing key, means off, and `HARBOR_WHATSAPP` is
+  ignored. A packaged Linux build writes no such file, so it is off. If the
+  layout cannot be probed (an error reading the folder), the build counts as
+  packaged with an unreadable file, so off; only a folder too
+  shallow to be a bundle counts as a source checkout.
+- From a source checkout and in tests, WhatsApp is on unless the environment
+  has `HARBOR_WHATSAPP=0`.
+- The answer is read once, when `service.platforms.base` is first imported:
+  `PLATFORM_IDS` and the tool schemas are fixed then, so a change needs a
+  service restart.
+
+**How the app decides** (`BuildFeatures.decideWhatsApp`): if the Info.plist has
+`HarborWhatsAppEnabled`, its Boolean value decides (a value that is not a
+Boolean means off). Without the key, WhatsApp is on only when the Info.plist
+also has no `HarborSourceCommit`, which every pipeline bundle has; so a
+`swift build` run keeps WhatsApp, as a source checkout does on the service side,
+and a pipeline bundle without the key counts as off. The app never reads the
+environment for it.
+
+**What an off build does.**
+
+- `PLATFORM_IDS` is `("slack", "discord")`. `GET /platforms` lists only those,
+  every `/platforms/whatsapp/*` route answers 404 "No such app.", and sync
+  status, the Brief and Day chat sources and auto-add leave WhatsApp out.
+- `view_chats` and `send_chat` take only `slack` and `discord`. Every model- and
+  person-facing list reads "Slack or Discord" (`chat_app_names()` in
+  `service/platforms/base.py`); with the switch on, every string is
+  byte-identical to before.
+- **When someone asks to send on WhatsApp,** in the default local Ask (the
+  model-led path, `service/agent/loop.py`) Harbor says "WhatsApp isn't part of
+  this build of Harbor." and sends nothing through another app. The word
+  "WhatsApp" no longer offers `send_chat` (`names_chat_app` matches only this
+  build's apps). The system prompt's chat paragraph gains one sentence telling
+  the model to say exactly that (`left_out_apps_note()`; empty with the switch
+  on). `service/safety/intent_guard.py` refuses a send (`send_chat`,
+  `send_message`, email, `schedule_send`) only when the request asks to send
+  on WhatsApp: WhatsApp as the verb ("WhatsApp Sam ..."), after a word that
+  belongs to the send ("message Sam on WhatsApp", "via", "over", "through",
+  "in the family WhatsApp group"), or as the thing sent ("send Sam a
+  WhatsApp"). It lets the send through when the request also names the app the
+  send goes out on ("send it on Slack", "or text him"), when WhatsApp is only
+  part of the message ("tell mom I'll call her on WhatsApp tonight", words
+  after "saying" or a colon, quoted text), or when the call's own text, body,
+  note or subject holds the word. Unclear cases are let through; the send then
+  shows its confirm card naming the real app (Messages, Mail or Slack) and
+  waits for a yes. A bare "yes" is read with the message before it. The tool
+  result says nothing was sent, and the reply's final wording is the model's,
+  steered by that result.
+- **On other paths there is no stop.** The guard runs only on the model-led
+  path. On another path (for example a cloud model without parity routing)
+  WhatsApp is simply not offered, and any send still shows its confirm card
+  naming the real app. `view_chats` answers that WhatsApp isn't part of this
+  build when the model passes `whatsapp` as the app.
+- **Known limit: reading.** In a build without WhatsApp, a question such as
+  "what did Priya say on WhatsApp?" is answered from the model's instructions
+  only (the one sentence above). If the model leaves the app out of
+  `view_chats`, the read searches the Slack and Discord chats that are picked.
+- The app never creates `WhatsAppReader` (no 60-second poll, no read of
+  WhatsApp's store) and ignores a `send_whatsapp` event, so it never opens
+  WhatsApp. Settings › Apps has no WhatsApp card, terms note or Full Disk Access
+  row, because that page is drawn from `GET /platforms`.
+
+**Data from an earlier build.** When an off build's service starts
+(`registry.start_all`), `whatsapp.erase_left_over()` erases what a build with
+WhatsApp kept: the flag and stored messages in `~/.moe/platforms/whatsapp`
+and their temp files (then the folder, if empty), the `"whatsapp"` entry in
+`~/.moe/platforms/selection.json` (Slack and Discord picks stay), the names
+learned from it, and the chat quotes auto-add kept for dates it added from
+WhatsApp chats. It prints one line to the service log: "[platforms] WhatsApp
+isn't part of this build: erased Harbor's copy of its chats." It does so only
+when it removed something or the selection still listed WhatsApp; a file
+Harbor never wrote that keeps the folder is left alone, with no log line on
+each start. As with
+Disconnect & erase, chats in Harbor that quoted those messages, the "Learn from
+my use" log and memory facts are not touched, and nothing in WhatsApp itself is.
+
 ## WhatsApp hooks in the app
+
+These run only when `BuildFeatures.whatsApp` is true.
 
 - `AppDelegate.startNativeSourceReaders` creates and starts `WhatsAppReader`.
 - `sync_assistant_sources_now` with `"whatsapp"` calls `whatsAppReader?.sync()`.
@@ -395,8 +528,10 @@ the task (see the top of this page).
 access, reverse engineering and automated messaging. Reading the private store
 and pressing Return in the app may not be permitted, and WhatsApp could
 restrict or ban the account. Every send still waits for the
-owner's confirmed card. Whether WhatsApp ships at all is an open owner decision
-(NEW-01, NEW-07 in [docs/store/OWNER_CHECKLIST.md](store/OWNER_CHECKLIST.md)).
+owner's confirmed card. The owner decided on 2026-12-05 to leave WhatsApp out of
+release builds (NEW-01, NEW-07 in
+[docs/store/OWNER_CHECKLIST.md](store/OWNER_CHECKLIST.md)); see
+[Build switch](#build-switch).
 
 **Turning it on.** No token: `POST /platforms/whatsapp/connect` writes a flag
 file (`~/.moe/platforms/whatsapp/enabled`, 0600). Disconnect & erase removes it.
@@ -1265,6 +1400,13 @@ The repository's `conftest.py` already sets a temporary `HARBOR_HOME` for a
 normal pytest run. The guard covers the ways around it: `--noconftest`, another
 rootdir, a script, or a runner that builds the environment by hand. The adapter
 and delegate test modules use the same two lines.
+
+The build switch is covered by `tests/test_build_features.py` (in the Simulation
+QA full manifest): packaged and source decisions, the off build's
+`PLATFORM_IDS`, tool enums and wording, and the erase of a left-over copy. The
+existing WhatsApp tests run with it on, the source-checkout default. The Swift
+side is checked by `tests/QuickSettingsChecks.swift` (`decideWhatsApp` and the
+Settings › Apps wording).
 
 
 Tests never run `swiftc` inside pytest. Swift regressions are Simulation QA

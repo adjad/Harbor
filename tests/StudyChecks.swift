@@ -372,7 +372,8 @@ func studyChecks(_ check: (Bool, String) -> Void) {
     check(StudyText.geminiFreeKey == "On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use "
             + "what Harbor sends, including other people's mail and messages, to improve its products, and "
             + "people at Google may read it. Use a key from a project with billing turned on."
-          && StudyText.providerAge.contains("18"),
+          && StudyText.providerAge.hasPrefix("Harbor is for people 18 and over.")
+          && StudyText.providerAge.contains("Each cloud provider also sets its own minimum age"),
           "the free-key and minimum-age lines")
     check(StudyText.problem(code: "no_private_provider")
             == "OpenRouter found no provider for this model that meets Harbor's request not to keep your data, "

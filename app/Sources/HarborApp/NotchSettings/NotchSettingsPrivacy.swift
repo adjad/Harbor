@@ -45,6 +45,10 @@ struct NotchSettingsPrivacy: View {
         + "It can't be undone."
 
     static let useLogExplanation = UseLogCopy.explanation
+    static let useLogPausedLabel = "On · paused on this Mac"
+    static let useLogPausedExplanation = "Paused: Harbor keeps what it reads from Google out of this log, and "
+        + "Google has been linked or set up on this Mac, so only a count of exchanges is kept here. "
+        + "Disconnecting does not start it again."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -350,13 +354,24 @@ struct NotchSettingsPrivacy: View {
     /// The private use log. It stays on this Mac and nothing is trained from it.
     @ViewBuilder private var useLogRows: some View {
         let size = ByteCountFormatter.string(fromByteCount: Int64(settings.useLogBytes), countStyle: .file)
-        NotchSettingsRow("Learn from my use", help: Self.useLogExplanation, detailLines: nil) {
+        // Once a Google account has been linked the service keeps only a count (use_log.py),
+        // so while paused the row says that and nothing about recording.
+        let paused = settings.useLogEnabled && settings.useLogGooglePaused
+        NotchSettingsRow("Learn from my use",
+                         help: paused ? Self.useLogPausedExplanation : Self.useLogExplanation,
+                         detailLines: nil) {
             VStack(alignment: .leading, spacing: 2) {
                 // Whether it is recording right now, said in words beside the switch.
-                Label(settings.useLogEnabled ? "On · recording on this Mac" : "Off · nothing is recorded",
-                      systemImage: settings.useLogEnabled ? "record.circle" : "circle")
-                    .foregroundStyle(settings.useLogEnabled ? Theme.textPrimary : Theme.textSecondary)
-                Text(Self.useLogExplanation)
+                if paused {
+                    Label(Self.useLogPausedLabel, systemImage: "pause.circle")
+                        .foregroundStyle(Theme.textSecondary)
+                    Text(Self.useLogPausedExplanation)
+                } else {
+                    Label(settings.useLogEnabled ? "On · recording on this Mac" : "Off · nothing is recorded",
+                          systemImage: settings.useLogEnabled ? "record.circle" : "circle")
+                        .foregroundStyle(settings.useLogEnabled ? Theme.textPrimary : Theme.textSecondary)
+                    Text(Self.useLogExplanation)
+                }
             }
         } control: {
             Toggle("Learn from my use", isOn: Binding(get: { settings.useLogEnabled },

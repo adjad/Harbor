@@ -54,13 +54,27 @@ def git(*args: str) -> str:
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
 
 
-def metadata(allow_dirty=False, build_number=None, preview=False) -> dict:
+# WhatsApp's terms may not allow Harbor's automated sending, so a packaged build leaves WhatsApp
+# out unless the builder passes --with-whatsapp, and only a build that can never be published may.
+WHATSAPP_RELEASE_REFUSED = ("--with-whatsapp is for preview builds only. A release build never "
+                            "includes WhatsApp, because WhatsApp's terms may not allow its automated sending.")
+
+
+def check_whatsapp_flag(command: str, with_whatsapp: bool) -> None:
+    """Only a packaging command takes --with-whatsapp; metadata() then refuses a release candidate."""
+    if with_whatsapp and command not in ("all", "preview"):
+        raise BuildError(WHATSAPP_RELEASE_REFUSED)
+
+
+def metadata(allow_dirty=False, build_number=None, preview=False, whatsapp=False) -> dict:
     version = CONFIG["version"]
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version):
         raise BuildError("toolchain.json version must be a numeric major.minor.patch")
     dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
     if dirty and not (allow_dirty or preview):
         raise BuildError("Commit source changes first, or use --allow-dirty for a local preview.")
+    if whatsapp and not (dirty or preview):
+        raise BuildError(WHATSAPP_RELEASE_REFUSED)
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise BuildError("Full Git history is required for build numbers and release notes (fetch-depth: 0).")
     number = build_number or git("rev-list", "--count", "HEAD")
@@ -77,7 +91,7 @@ def metadata(allow_dirty=False, build_number=None, preview=False) -> dict:
     return {"version": version, "build_number": number, "commit": commit,
             "source_epoch": int(git("show", "-s", "--format=%ct", "HEAD")),
             "dirty": dirty, "preview": bool(preview), "architecture": CONFIG["architecture"],
-            "minimum_macos": CONFIG["minimum_macos"]}
+            "minimum_macos": CONFIG["minimum_macos"], "whatsapp": bool(whatsapp)}
 
 
 def source_fingerprint():
@@ -550,7 +564,7 @@ def plist(meta: dict) -> dict:
         # Required by App Store uploads, harmless elsewhere. No ITSAppUsesNonExemptEncryption here:
         # only a store build declares its export classification.
         "LSApplicationCategoryType": "public.app-category.productivity",
-        "NSHumanReadableCopyright": "Copyright © 2026 The Harbor Authors. Apache License 2.0.",
+        "NSHumanReadableCopyright": "Copyright © 2026 Adi Jain. Apache License 2.0.",
         "NSCalendarsFullAccessUsageDescription": CALENDAR_PURPOSE,
         "NSCalendarsUsageDescription": CALENDAR_PURPOSE,
         "NSRemindersFullAccessUsageDescription": REMINDERS_PURPOSE,
@@ -573,6 +587,8 @@ def plist(meta: dict) -> dict:
         "NSDocumentsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Documents"),
         "NSDownloadsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Downloads"),
         "HarborSourceCommit": meta["commit"], "HarborPreviewBuild": bool(meta["dirty"] or meta.get("preview")),
+        # Read once by the app (BuildFeatures.whatsApp); build-info.json "whatsapp" says the same.
+        "HarborWhatsAppEnabled": bool(meta.get("whatsapp")),
     }
 
 
@@ -655,6 +671,44 @@ def validate_google_oauth_client(bundle: Path, meta: dict) -> None:
         raise BuildError("Unreadable bundled Google OAuth client") from None
     if canonical != shipped.read_bytes():
         raise BuildError("Bundled Google OAuth client is not in canonical form")
+
+
+# The service's own copy of the switch, inside the backend (service/build_features.py reads it
+# when the service starts): a packaged backend reads nothing of the bundle outside its own folder
+# at import, which the relocated smoke enforces.
+BUILD_FEATURES_BUNDLE = "Contents/Resources/backend/service/build_features.json"
+
+
+def write_build_features(bundle: Path, meta: dict) -> None:
+    json_write(bundle / BUILD_FEATURES_BUNDLE, {"whatsapp": meta.get("whatsapp") is True})
+
+
+def validate_build_features(bundle: Path, meta: dict) -> None:
+    """build-info.json and the backend's build_features.json record "whatsapp" as a boolean that
+    matches the build and Info.plist (whose HarborWhatsAppEnabled validate_structure checks
+    against plist(meta)); a build that is not a preview or dirty never has it on."""
+    if "whatsapp" not in meta:        # metadata from before the WhatsApp switch
+        return
+    expected = meta["whatsapp"]
+    if not isinstance(expected, bool):
+        raise BuildError("Build metadata must record whatsapp as true or false")
+    if expected and not (meta["dirty"] or meta.get("preview")):
+        raise BuildError(WHATSAPP_RELEASE_REFUSED)
+    try:
+        info = json.loads((bundle / "Contents/Resources/build-info.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise BuildError("Unreadable build-info.json") from None
+    if not isinstance(info, dict) or info.get("whatsapp") is not expected:
+        raise BuildError("build-info.json whatsapp does not match the build")
+    try:
+        features = json.loads((bundle / BUILD_FEATURES_BUNDLE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise BuildError("Unreadable build_features.json in the backend") from None
+    if not isinstance(features, dict) or features.get("whatsapp") is not expected:
+        raise BuildError("The backend's build_features.json whatsapp does not match the build")
+    shipped = plistlib.loads((bundle / "Contents/Info.plist").read_bytes()).get("HarborWhatsAppEnabled")
+    if shipped is not expected:
+        raise BuildError("Info.plist HarborWhatsAppEnabled does not match build-info.json")
 
 
 def packaging_output(requested: Path | None, meta: dict, preview: bool) -> Path:
@@ -895,6 +949,7 @@ def assemble(runner, binary, destination, meta, offline=False, engine_app=None, 
         except engine_licenses.LicenseError as exc:
             raise BuildError(str(exc)) from None
     json_write(resources / "build-info.json", meta)
+    write_build_features(bundle, meta)
     # Normalize modes before signing so umask does not change candidate archives.
     for path in bundle.rglob("*"):
         if not path.is_symlink():
@@ -951,6 +1006,7 @@ def validate_structure(bundle: Path, meta: dict):
         if not os.access(bundle / name, os.X_OK):
             raise BuildError(f"Bundle program is not executable: {name}")
     validate_google_oauth_client(bundle, meta)
+    validate_build_features(bundle, meta)
     validate_licences(bundle, meta)
     if "uv" in meta:                 # metadata from before bundled uv has no record
         try:
@@ -1616,8 +1672,12 @@ def main():
                    help="Local JSON file with the built-in Google OAuth client ({client_id, client_secret}); "
                         "otherwise $HARBOR_GOOGLE_OAUTH_CLIENT; without either the app ships no built-in client")
     p.add_argument("--no-uv", action="store_true",
-                   help="Build without the bundled uv/uvx (Google tools then need uv on the Mac); "
-                        "otherwise a missing or mismatched pinned uv release fails the build")
+                   help="Build without the bundled uv/uvx; such a build has no Google tools (a packaged app "
+                        "never runs a uv it did not ship); otherwise a missing or mismatched pinned uv "
+                        "release fails the build")
+    p.add_argument("--with-whatsapp", action="store_true",
+                   help="Include WhatsApp (off by default, because WhatsApp's terms may not allow its "
+                        "automated sending); preview or dirty builds only, a release build refuses it")
     p.add_argument("--test-python", type=Path, help="Existing interpreter for test/swift auditing only")
     p.add_argument("--qa-runtime", type=Path,
                    help="Closed Python runtime tree for the separate managed-QA artifact")
@@ -1631,10 +1691,19 @@ def main():
     if args.fetch_engine and args.engine_app:
         p.error("--fetch-engine and --engine-app are mutually exclusive")
     if args.dry_run:
+        # A dry run must refuse what the real command refuses, or its plan reads as an approval.
+        try:
+            check_whatsapp_flag(args.command, args.with_whatsapp)
+        except BuildError as exc:
+            print(f"BUILD FAILED: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps({"command": args.command, "toolchain": CONFIG, "stages": ["preflight and lock validation", "pinned runtime and hash-checked binary dependencies", "pipeline contracts + isolated Python suites + Swift contracts" if args.command != "preview" else "SKIPPED for preview: Simulation QA, native/browser peer gates, benchmark contracts, distribution evidence", "Swift release build and icon generation", "tracked source + relocatable runtime assembly", "ad-hoc sealed native/resource/relocation verification", "normalized ZIP, checksums, dependency inventory, provenance, release notes"],
                           "external_release": "release requires protected CI, an exact version tag, credentials, and explicit dispatch", "installs_app": False, "offline": args.offline}, indent=2))
         return 0
     if args.command == "qa-assemble":
+        if args.with_whatsapp:
+            print(f"BUILD FAILED: {WHATSAPP_RELEASE_REFUSED}", file=sys.stderr)
+            return 1
         if args.allow_dirty:
             print("BUILD FAILED: managed QA requires clean committed source", file=sys.stderr)
             return 1
@@ -1667,6 +1736,7 @@ def main():
             return 1
     runner = Runner()
     try:
+        check_whatsapp_flag(args.command, args.with_whatsapp)
         if args.command == "verify":
             if not args.output:
                 raise BuildError("verify requires --output <artifact-directory>")
@@ -1700,7 +1770,8 @@ def main():
                 raise BuildError("--test-python is only allowed for test auditing, never packaging")
             packaging = args.command in ("all", "preview")
             preview = args.command == "preview"
-            meta = metadata(args.allow_dirty, args.build_number, preview) if packaging else None
+            meta = (metadata(args.allow_dirty, args.build_number, preview, whatsapp=args.with_whatsapp)
+                    if packaging else None)
             # Settled before any test or build step, so a taken or misplaced directory fails at once.
             output = packaging_output(args.output, meta, preview) if packaging else None
             # Read (and drop from the environment) before any test or build step runs.

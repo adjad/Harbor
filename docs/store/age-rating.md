@@ -5,6 +5,35 @@ App Store Connect › the app › App Information › Age Rating. Apple's tiers 
 when answering. The questionnaire's wording changes; check each answer against the live form and
 Apple's "Age ratings values and definitions" page before submitting.
 
+## Decision (owner, 5 December 2026)
+
+**Harbor is for people 18 and over** (option 1 below). **The App Store rating stays 16+.** Why:
+
+- the Gemini API's terms, one of the two providers Study offers, require users to be 18 or older
+  and bar apps aimed at, or likely to be used by, people under 18; other providers set their own
+  ages;
+- an adult audience keeps Harbor outside the rules for children's data (COPPA, GDPR's rules for
+  children) and gives the plainest record under Brazil's ECA Digital;
+- 16+ is what the content questions call for (below); an 18+ rating would add Apple's
+  adult-confirmation download gate in Brazil, Australia and Singapore for no gain, since Harbor
+  asks no age either way.
+
+What changed to match:
+
+- First-run setup shows "Harbor is for people 18 and over." under the privacy policy link on its
+  first screen.
+- The Study key card says "Harbor is for people 18 and over. Each cloud provider also sets its own
+  minimum age; for the Gemini API it is 18." (`StudyText.providerAge`).
+- Setup's "What do you do" question no longer offers "High school" under Student; it offers
+  "College" and "Grad school or research". A "High school" answer saved before still reads back
+  (its saved value, `student.highschool`, is unchanged), so nobody's choice is lost.
+- [TERMS.md](../../TERMS.md) ("Who can use Harbor"), [PRIVACY.md](../../PRIVACY.md) ("Children"),
+  the README, [listing.md](listing.md), [app-privacy.md](app-privacy.md),
+  [review-notes.md](review-notes.md), [docs/STUDY_TAB.md](../STUDY_TAB.md) and
+  [docs/inference-providers.md](../inference-providers.md) say the same.
+
+Harbor does not check age. The age laws below still need counsel's answer.
+
 ## Recommendation
 
 - **Rate the iPhone app 16+.** Its chat is open-ended. iPhone mode runs an unfiltered on-device
@@ -16,8 +45,8 @@ Apple's "Age ratings values and definitions" page before submitting.
   Singapore to confirm they are adults before downloading an 18+ app. That is a real cost for a
   free tool; take it only if the owner decides Harbor is for adults only (below).
 - **Write store copy for adults.** No "for students", "high school" or "K-12" in the listing or
-  screenshots. The Mac app's Study tab currently offers a "High school" choice; until that is
-  reworded, keep Study out of iPhone store copy (the iPhone app has no Study anyway).
+  screenshots. The "High school" choice is no longer offered (see the decision above); keep Study
+  out of iPhone store copy anyway, since the iPhone app has no Study.
 
 ## Questionnaire answers for the iPhone app
 
@@ -49,32 +78,31 @@ Apple's "Age ratings values and definitions" page before submitting.
   through the person's own apps.
 - The rest matches the iPhone app.
 
-## Minimum age: the owner's decision
+## Minimum age: the options the owner weighed
 
-Facts that bear on it:
+The owner chose option 1 on 5 December 2026 (see the decision at the top). The record of what was
+weighed:
 
 - Harbor has no accounts and asks no age. It is a productivity tool, not designed for children
   ([PRIVACY.md](../../PRIVACY.md), "Children").
 - **Providers set their own minimum ages.** Google's Gemini API terms require users to be 18 or
   older and bar apps likely to be used by people under 18. Study's other choice, OpenRouter, has
-  its own terms; read them. Harbor's own text says "Each cloud provider sets its own minimum age.
-  For the Gemini API it is 18."
-- Study reads Canvas, which schools use from primary school to university, and offers a "High
-  school" choice.
+  its own terms; read them.
+- Study reads Canvas, which schools use from primary school to university, and setup offered a
+  "High school" choice.
 
 Options:
 
 1. **Harbor is for adults (18+ in the listing, PRIVACY.md and the Study card).** Simplest against
    provider terms and the Brazil and age-assurance rules below. Rate 16+ or 18+ (see above). Reword
-   the "High school" choice.
+   the "High school" choice. **Chosen**, with a 16+ rating; "High school" is no longer offered.
 2. **Harbor is for 16 and over, Study's cloud features for adults.** Rate 16+, keep the provider-age
    line on the Study card, and add Apple's age-range signal (below) so Study's cloud providers can
    be hidden for a younger range.
 3. **Harbor targets school-age students.** Not recommended without removing Gemini from Study, a
    COPPA and GDPR-K review, and the age-assurance work below.
 
-Record the choice in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) and make README, PRIVACY.md, the
-listing and the rating agree.
+The choice is recorded in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 6).
 
 ## Age laws that bear on the choice
 
@@ -93,9 +121,9 @@ release.
   providers for an under-18 range. Owner and counsel to confirm the duties for a free app with no
   accounts, and any amendment, before that date.
 - **Brazil, ECA Digital (in force 17 March 2026).** Applies to services likely to be used by
-  minors, and does not accept self-declared age alone. With adult-aimed copy and 16+ or 18+, the
-  record is that Harbor is not likely to be used by minors. Otherwise leave Brazil out of
-  availability.
+  minors, and does not accept self-declared age alone. With adult-aimed copy, the 18-and-over
+  statement and a 16+ rating, the record is that Harbor is not likely to be used by minors.
+  **Counsel:** confirm; otherwise leave Brazil out of availability.
 - **South Korea.** No age rule specific to Harbor; see [listing.md](listing.md) for the AI Basic
   Act and the Korea storefront.
 - **Australia, Brazil, Singapore.** Apple's adult-confirmation gate applies to 18+ apps only.
