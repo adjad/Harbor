@@ -1969,12 +1969,33 @@ def _said_by_known_person(text: str) -> bool:
         return True
     import difflib
     from service.tools.imessage_tools import contact_names
-    for name in contact_names():
+    for name in [*contact_names(), *_picked_chat_people()]:
         full = name.casefold()
         for part in (full, *full.split()):
             if who == part or difflib.SequenceMatcher(None, who, part).ratio() >= 0.8:
                 return True
     return False
+
+
+def _picked_chat_people() -> list[str]:
+    """People in the WhatsApp, Slack and Discord chats the owner picked: the
+    other side of a picked one-to-one chat and whoever wrote in a picked chat.
+    A coworker known only from Slack is someone in the user's life too."""
+    try:
+        from service.platforms import selection, store
+        from service.platforms.base import PLATFORM_IDS
+        names: set[str] = set()
+        for platform in PLATFORM_IDS:
+            picked = selection.selected(platform)
+            if not picked:
+                continue
+            names.update(c.label for c in selection.discovered(platform)
+                         if c.kind == "dm" and c.id in picked and c.label)
+            names.update(m.sender_name for m in store.messages(platform)
+                         if m.direction == "in" and m.sender_name and m.channel_id in picked)
+        return sorted(names)
+    except Exception:  # noqa: BLE001 - a chat store never breaks routing
+        return []
 # A bare calendar noun, for COMPOUND read requests where "calendar" isn't
 # preceded by "my/the" — e.g. "what's on my messages and calendar". Only used
 # inside _domain_subset, which now offers write tools alongside reads, so a
@@ -6728,10 +6749,25 @@ _HISTORY_READ_TOOLS = frozenset({'view_messages', 'summarize_messages', 'view_em
                                  'view_chats'})
 
 
+def _with_chat_history_read(names: list[str]) -> list[str]:
+    """A history menu that reads both Messages and Mail names no channel, so
+    the picked WhatsApp, Slack and Discord chats are read too: Ask tells the
+    model to check view_chats then ("what did Jo say?"). A named channel
+    ("what did Jo text me?") keeps its own reads, and nothing is added while
+    no chat app is connected."""
+    from service.tools.registry import is_tool_routable
+    present = set(names)
+    if ("view_chats" not in present and present & {"view_messages", "summarize_messages"}
+            and present & {"view_emails", "summarize_emails"} and is_tool_routable("view_chats")):
+        return [*names, "view_chats"]
+    return names
+
+
 def _inherited_history_reads(text: str, subset) -> list[str]:
     """Keep an existing finite person-said read owner, never a generic menu."""
     names = list(subset or ())
-    return names if names and set(names) <= _HISTORY_READ_TOOLS and _PERSON_SAID_RE.search(text) else []
+    return (_with_chat_history_read(names)
+            if names and set(names) <= _HISTORY_READ_TOOLS and _PERSON_SAID_RE.search(text) else [])
 
 
 def _history_read_contract(text: str) -> list[str] | None:
@@ -6746,7 +6782,7 @@ def _history_read_contract(text: str) -> list[str] | None:
         return None
     scoped = _domain_subset(text)
     existing = scoped.tool_subset if scoped is not None else ()
-    return [name for name in (existing or ()) if name in _HISTORY_READ_TOOLS]
+    return _with_chat_history_read([name for name in (existing or ()) if name in _HISTORY_READ_TOOLS])
 
 
 def _explanation_clause_contract(text: str) -> tuple[list[str], dict[str, dict]] | None:

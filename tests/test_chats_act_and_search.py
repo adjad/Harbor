@@ -388,6 +388,83 @@ def test_a_view_chats_result_is_masked_for_a_cloud_model_like_a_text(monkeypatch
     assert masker.unmask(masked) == out
 
 
+_MESSAGES_READS = {"view_messages", "summarize_messages"}
+_MAIL_READS = {"view_emails", "summarize_emails"}
+_CHANNEL_LESS = _MESSAGES_READS | _MAIL_READS | {"view_chats"}
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("What did Jo say?", _CHANNEL_LESS),
+    ("What did my boss say?", _CHANNEL_LESS),
+    ("What did Jo write?", _CHANNEL_LESS),
+    ("What did Jo send me?", _CHANNEL_LESS),
+    ("What did my mom say yesterday?", _CHANNEL_LESS),
+    ("what has my wife sent", _CHANNEL_LESS),
+    ("What did I send yesterday?", _CHANNEL_LESS),
+    # A named channel keeps only its own reads, as before.
+    ("What did Jo text me?", _MESSAGES_READS),
+    ("What did my mom text me?", _MESSAGES_READS),
+    ("Did my boss message me?", _MESSAGES_READS),
+    ("What messages did I send yesterday?", _MESSAGES_READS),
+    ("What did Jo email me?", _MAIL_READS),
+    ("Did Jo email me back?", _MAIL_READS),
+    ("What emails did I send yesterday?", _MAIL_READS),
+])
+def test_a_history_question_that_names_no_channel_also_reads_the_picked_chats(prompt, expected):
+    # Ask tells the model to check view_chats when the owner names no channel, but the
+    # history guard kept only the Messages and Mail reads, so "What did Jo say?" could
+    # never read the Slack DM Jo wrote in.
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    connect([slack("The launch moved to Thursday")], None)
+    registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert set(REGISTRY) - forbidden == expected and not bindings, model_led
+
+
+def test_with_no_chat_app_connected_a_history_question_keeps_messages_and_mail_only():
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract("What did Jo say?", model_led=model_led)
+        assert set(REGISTRY) - forbidden == _MESSAGES_READS | _MAIL_READS, model_led
+
+
+@pytest.mark.parametrize("prompt", [
+    "What did Jo say yesterday?", "What did Jo say this morning?", "what did jo park say today",
+])
+def test_a_dated_question_about_someone_in_a_picked_chat_reads_chats_not_the_web(prompt):
+    # A time word made "What did Jo say yesterday?" look like news, and only a saved
+    # contact proved otherwise, so a Slack coworker's words went to a web search.
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    connect([slack("The launch moved to Thursday")], [whatsapp("ok")])
+    registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert set(REGISTRY) - forbidden == _CHANNEL_LESS and not bindings, model_led
+
+
+@pytest.mark.parametrize("prompt,connected", [
+    ("What did Jo say yesterday?", False),            # no chat app: an unknown name stays public
+    ("What did Pat say yesterday?", True),            # Pat Ray's chat was found but never picked
+    ("What did Trump say yesterday?", True),
+    ("What did the senator say yesterday?", True),
+])
+def test_a_name_in_no_picked_chat_keeps_the_web_reading(prompt, connected):
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    if connected:
+        connect([slack("The launch moved to Thursday")], [whatsapp("ok")])
+        registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert set(REGISTRY) - forbidden == {"web_search"}, model_led
+        assert bindings == {"web_search": {"query": prompt}}
+
+
 CHAT_APP_DENIALS = [
     "What did Sam say about the trip? Don't check my WhatsApp.",
     "Summarize what the team said today without checking Discord",
