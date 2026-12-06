@@ -137,6 +137,65 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
    every launch. The tests cover a cut just
    before and just after that move, and a plain copy gone after it, or copied back.
 
+## Turning it off
+
+1. Settings shows **Turn Off…** while the vault is on and open, and asks once. The request
+   is written to `~/Library/Application Support/Harbor/Vault/disable-requested`, and
+   Harbor quits normally and reopens.
+2. The next launch unlocks the vault as usual and then, before the service starts,
+   checks everything first and changes nothing if any check fails. Settings then says why,
+   with "Your data is still in the vault":
+   - the vault must be open. A locked vault whose key can't be read shows the usual alert
+     with Enter Recovery Key…, and the request waits for a launch that opens it;
+   - an engine still running from the vault is stopped as at quit, and only Harbor's own
+     (the same proof); one Harbor can't prove is its engine refuses;
+   - the plain copy sits beside the image until the image is deleted, so the disk the
+     home folder is on needs free space for everything in the vault plus 512 MB. The models
+     move back by a rename, so they need none;
+   - the engine's state must be in `~/.moe/engine`: on a Mac whose vault an older Harbor
+     turned on, while its state is still in the folder outside, Harbor asks to be opened
+     once more first. Models in both `~/.moe/engine/models` and the folder outside are
+     never merged; a pipe, socket or device in the vault is refused as when turning on;
+   - no plain copy from turning on (`~/.moe-vault-migrating`) or from an earlier try is
+     still there.
+3. Each step is recorded in `vault.json` first, with the state `disabling`, during which
+   the service refuses to start ("Harbor is still moving its data out of the vault").
+   1. `copying-out`: copy every entry at the volume's root into
+      `~/.moe-vault-returning` (0700), files and folders with `ditto`, links as links. The
+      volume's own folders (`HarborVault.volumeHousekeeping`: its marker,
+      `.metadata_never_index`, `.Spotlight-V100`, `.fseventsd`, `.Trashes`, ...) are never
+      opened or copied. Verify the copy against the mounted volume as turning on does
+      (every folder, link and file, files by SHA-256, nothing else in the copy), and every
+      folder's and file's permission bits, so private files stay private.
+   2. `copied-out`. Then remove from the copy what only means something with the vault
+      on: `.engine-moving-in`, `engine/.moved-in.json` and `engine/.state-moved-in`. A mark
+      left in a plain `~/.moe` would let a later vault erase what is outside as stale
+      without comparing it.
+   3. `cleaned`. Then `models-moving`: the models in the folder outside move into the
+      copy's `engine/models` by a rename; then `models-back`. Skipped with no models outside.
+   4. Close the vault (never forced; something still using it stops here), then
+      `detached`, with the inode number of `~/.moe-vault-returning`.
+   5. Remove the bare mount point (only if it is empty) and rename the copy to `~/.moe`,
+      then `in-place`.
+4. Only then are the image and the Keychain key deleted, the record removed and the
+   folder outside removed if nothing is left in it. The vault is off: the engine's state
+   and models are in `~/.moe/engine`, where a Harbor without the vault keeps them
+   (`service/vault.engine_dir` and `models_dir` give the default again). Turning it on
+   later makes a new key and a new image.
+
+A crash or failure part way: before `detached`, the vault is the copy that counts. The
+next launch (or the failure at once) moves the models back outside if they had moved,
+records the vault on again, erases the plain copy and opens the vault. From `detached` on,
+the verified plain copy is put in place (only an empty mount point may be in the way, never
+data) and the image and key go. If that plain copy has disappeared by then (deleted from
+outside Harbor), the vault, untouched since it was copied, stays on and Settings says so;
+models that had moved into that copy are gone with it and are downloaded again.
+The tests cover a crash after each step, and a cut after the mount point was removed, after
+the copy was renamed, and with the copy gone. What was left outside when the vault is
+turned off (an older Harbor's leftovers, what was kept from it) stays there; nothing reads
+it, and it can be deleted by hand. A key an earlier build kept in the data-protection
+keychain is never removed (see Key), so turning on again reuses it.
+
 ## Macs whose vault an older Harbor turned on
 
 An older Harbor moved the whole engine folder out of the vault, so the engine's log,
@@ -187,12 +246,13 @@ it as it is (the comparison below). As on the mark, `base/` outside is also left
 `~/.moe/engine` has no settings file of its own (the folder in the vault was emptied by
 hand), and an entry that appears outside while the rest is compared keeps the note for the
 next start. Apart from that, the note is stricter than the mark: once the note is gone,
-what an older Harbor writes outside is erased as a stale copy. A write that lands outside
-between an entry's comparison and its deletion is not seen.
+what an older Harbor writes outside is cleared away on the mark (below), its changed
+settings kept rather than erased. A write that lands outside between an entry's comparison
+and its deletion is not seen.
 
 If `~/.moe/engine` already exists without a note, the engine uses the folder in the
 vault, and nothing is moved into it or merged with it. The engine never reads the folder
-outside again, but the engine's entries there are erased only once they are proven a
+outside again, but the engine's entries there are cleared away only once they are proven a
 stale copy:
 
 - `~/.moe/engine` carries the mark of a move (an older Harbor ran after this one moved
@@ -201,7 +261,20 @@ stale copy:
   `base/settings.json` and `~/.moe/engine` has no `base/settings.json` of its own, the
   mark proves nothing: the file outside may be the only copy of the engine's settings
   and key, and the outcome names it as missing there. The engine writes its own at its
-  next start, and from then on the mark counts again; or
+  next start, and from then on the mark counts again. What the older Harbor wrote may hold
+  settings, a key or per-model settings the person changed while using it, so on the mark
+  an entry is erased only where `~/.moe/engine` holds every folder and file of it as it is
+  (the comparison below; `base/cache` and `base/logs` left out), or where it holds nothing
+  the person set: the log, `engine.pid`, `tmp/`, and `base/cache` and `base/logs`. Every
+  other entry that differs (`base/` with its settings and key, `home/`, the three records)
+  is kept: renamed, never copied, into a new folder named for the date and time in
+  `~/Library/Application Support/Harbor/engine/kept-from-an-older-harbor/`, both folders
+  private (0700), once its prompt cache and logs are erased. Nothing reads that folder as
+  the engine's state, and Harbor never erases it (not on a later start, not on turning the
+  vault off); the service's log names what was kept as a warning, and it can be looked
+  through and deleted by hand. It is a credential root in the tool policy, as the engine's
+  own key is. A link at that name is never followed: the entry then stays where it is and
+  is tried again at the next start; or
 - `~/.moe/engine` holds every folder and file of those entries, at the same place, a
   file with the same size and SHA-256, as the move compares them. A link outside is
   never matched this way, so only the mark proves such a copy stale: it could only be
@@ -228,10 +301,11 @@ once nothing in them is needed.
 Once the state outside is proven stale and no engine may run from there (asked again right
 before erasing, on the mark too, so an engine that started since the first question, before
 it wrote its pid file, stops the erase), every one of the engine's entries left there is
-erased: its log and prompt cache, and also
-`base/settings.json` with the old API key, `home/`, `tmp/`, `engine.pid` and the three
-records. A link is removed as a link, never followed, and models are never touched. What
-can't be erased is named in the service's log and tried again at the next start. Only a
+erased, apart from what the mark keeps (above): on the comparison, its log and prompt
+cache, and also `base/settings.json` with the old API key, `home/`, `tmp/`, `engine.pid`
+and the three records. A link is removed as a link, never followed (and kept as a link),
+and models are never touched. What can't be erased or kept is named in the service's log
+and tried again at the next start. Only a
 real folder at `~/.moe/engine` counts: if
 it is a link (to the folder outside, say), not a folder, or the folder outside itself,
 the engine may be running on the folder outside through it, so nothing there is moved
@@ -288,8 +362,12 @@ be opened.**
   the disk or the image while Harbor is closed. Against a backup or disk copy that also
   holds `~/Library/Keychains`, it is only as strong as the login keychain password (see
   Key); FileVault and encrypted Time Machine backups are what protect that file.
-- There is no "turn off" yet. Turning it off would move the data back out and delete
-  the image.
+- Turning off assumes no Harbor service is still running from a crashed launch, as the
+  move-in does: a leftover service that writes during the copy fails the check, which
+  undoes the turn-off; a write landing after the check is lost with the image. While the
+  plain copy waits in `~/.moe-vault-returning`, Time Machine or a local snapshot may
+  capture it, and once the vault is off `~/.moe` is plain files again, as before it was
+  turned on. The image's freed blocks are not shredded (see the note on APFS above).
 - Reset Harbor erases the data inside the vault and leaves the vault on. The vault's
   marker and `.metadata_never_index` stay as they are. macOS's own folders at the root
   of the volume stay too, since macOS needs them, but are emptied, since each can hold a
