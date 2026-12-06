@@ -3477,6 +3477,15 @@ async def run_agent(
     #     that could not be written). These are not retries that might succeed;
     #     the model has to find another way, which is thinking. Never cleared.
     tools_answered: set[str] = set()
+    # Reads that ran and found nothing, and whether every required tool is a
+    # registered read: an empty source then counts as answered (see _read_empty).
+    # By category, not only _EFFECT_TOOLS: create_note, set_timer, run_shell and
+    # other writes are not on that list, and an empty source cannot feed them.
+    tools_read_empty: set[str] = set()
+    _reads_only = all(
+        name not in _EFFECT_TOOLS
+        and getattr(_registry().get(name), "category", None) in _read_categories()
+        for group in required_tool_groups for name in group)
     failed_tools: set[str] = set()
     hard_failed: set[str] = set()
     skills_misnamed: set[str] = set()
@@ -3624,10 +3633,16 @@ async def run_agent(
                         waived_tools.add(action)
         return outcome
 
+    def _read_empty(group) -> bool:
+        """On a turn that only reads, a required source that was checked and
+        found nothing ("Nothing scheduled in today.") has answered. Only once
+        every tool in its group came back empty, so another source is still tried."""
+        return _reads_only and bool(group) and group <= tools_read_empty
+
     def _unmet_group() -> frozenset[str] | None:
         covered = tools_answered | waived_tools
         return next((group for group in required_tool_groups
-                     if not (group & covered)), None)
+                     if not (group & covered) and not _read_empty(group)), None)
 
     def _unmet_candidates(group) -> set[str]:
         latest = dict(tool_outcomes)
@@ -4103,6 +4118,8 @@ async def run_agent(
             return response
         elif _direct_outcome.status in {"failed", "needs_input", "no_match", "unsupported"}:
             failed_tools.add(_name)
+            if _direct_outcome.status == "no_match" and _direct_outcome.effect == "read":
+                tools_read_empty.add(_name)
             if _direct_outcome.effect != "read":
                 response = (_reminder_update_receipts() or
                             _earlier_effect_receipts(_stopped_text(_registry().get(_name), _result)))
@@ -4124,9 +4141,11 @@ async def run_agent(
         # Typed workflow source groups are singletons. Once one of those
         # required reads fails, later contact lookups cannot make the payload
         # complete and only add latency. Stop dispatching downstream reads;
-        # the terminal response below reports the source failure.
+        # the terminal response below reports the source failure. An empty
+        # read on a turn that only reads is an answer: the other sources run.
         if (_direct_outcome.effect == "read"
                 and _direct_outcome.status in {"failed", "no_match", "needs_input", "unsupported"}
+                and not (_direct_outcome.status == "no_match" and _reads_only)
                 and frozenset({_name}) in required_tool_groups):
             break
 
@@ -4140,9 +4159,22 @@ async def run_agent(
         (name, outcome) for name, outcome in tool_outcomes
         if outcome.effect == "read"
         and outcome.status in {"failed", "no_match", "needs_input", "unsupported"}
+        and not (outcome.status == "no_match" and _reads_only)
         and any(name in group and not (group & tools_answered)
                 for group in required_tool_groups)
     ), None)
+    if (required_direct_failure is None and required_tool_groups
+            and all(_read_empty(group) for group in required_tool_groups)):
+        # Every required source was read and is empty: each one's own words,
+        # with no narration (the strict lookup below does the same).
+        response = "\n".join(text for text in dict.fromkeys(
+            next((outcome.text for name, outcome in tool_outcomes
+                  if name in group and outcome.status == "no_match"), "")
+            for group in required_tool_groups) if text)
+        response = _reminder_update_receipts() or response
+        await emit({"type": "text", "text": response})
+        await emit({"type": "done"})
+        return response
     if required_direct_failure is not None:
         name, outcome = required_direct_failure
         if outcome.status == "no_match":
@@ -6478,6 +6510,8 @@ async def run_agent(
                     return response
             elif outcome.status == "succeeded":
                 tools_answered.add(name)
+            elif outcome.status == "no_match" and outcome.effect == "read":
+                tools_read_empty.add(name)
             ran_tool = _registry().get(name)
             if read_key is None and (ran_tool is None or ran_tool.category not in _read_categories()):
                 # Any non-read tool that ran (even one that failed part-way) may
