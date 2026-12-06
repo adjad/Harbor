@@ -1,4 +1,5 @@
 import Foundation
+import Security     // the key's item shape, checked without a Keychain call
 
 // Harbor's encrypted vault against real hdiutil images in a scratch folder.
 // Synthetic files only; a stand-in key store, never the Keychain; never ~/.moe.
@@ -9,6 +10,24 @@ final class MemoryKeys: HarborVault.KeyStore {
     func load() throws -> Data? { key }
     func save(_ key: Data) throws { self.key = key }
     func remove() throws { key = nil }
+}
+
+/// A store that takes the key but can't give it back, as a keychain item saved with an
+/// access list Harbor itself can't read would.
+final class ForgetfulKeys: HarborVault.KeyStore {
+    var saved: Data?
+    var removed = false
+    func load() throws -> Data? { nil }
+    func save(_ key: Data) throws { saved = key }
+    func remove() throws { saved = nil; removed = true }
+}
+
+/// A store that refuses to keep a key, as a login keychain whose update is denied or that is
+/// locked does.
+final class RefusingKeys: HarborVault.KeyStore {
+    func load() throws -> Data? { nil }
+    func save(_ key: Data) throws { throw HarborVault.Failure.unavailable("invented: the keychain refused the key") }
+    func remove() throws {}
 }
 
 @main
@@ -31,23 +50,57 @@ struct HarborVaultChecks {
                                   engine: harbor.appendingPathComponent("engine"))
     }
 
-    /// A small synthetic ~/.moe: a database-like file, nested folders, a link, an engine.
+    /// A small synthetic ~/.moe: a database-like file, nested folders, a link, an engine
+    /// with a model, a log and a prompt cache.
     static func populate(_ layout: HarborVault.Layout) throws {
         let manager = FileManager.default
         try manager.createDirectory(at: layout.home.appendingPathComponent("cache/mail"), withIntermediateDirectories: true)
         try manager.createDirectory(at: layout.home.appendingPathComponent("engine/models/tiny"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: layout.home.appendingPathComponent("engine/base/cache"), withIntermediateDirectories: true)
         try Data((sentinel + " invented chat history\n").utf8).write(to: layout.home.appendingPathComponent("assistant.db"))
         try Data(repeating: 0x5a, count: 300_000).write(to: layout.home.appendingPathComponent("cache/mail/big.bin"))
         try Data("model: invented\n".utf8).write(to: layout.home.appendingPathComponent("config.yaml"))
         try Data("weights".utf8).write(to: layout.home.appendingPathComponent("engine/models/tiny/w.bin"))
+        try Data((sentinel + " invented request text\n").utf8).write(to: layout.home.appendingPathComponent("engine/engine.log"))
+        try Data((sentinel + " invented prompt cache\n").utf8).write(to: layout.home.appendingPathComponent("engine/base/cache/kv.bin"))
         try manager.createSymbolicLink(atPath: layout.home.appendingPathComponent("latest").path,
                                        withDestinationPath: "cache/mail/big.bin")
         _ = chmod(layout.home.appendingPathComponent("assistant.db").path, 0o600)
     }
 
+    /// Leaves a socket file named `name` in `folder`, as an engine stopped by force leaves its
+    /// listener's. Bound by its bare name from inside the folder: a full scratch path can be
+    /// longer than a socket address holds.
+    static func leaveSocket(named name: String, in folder: URL) -> Bool {
+        let manager = FileManager.default
+        let back = manager.currentDirectoryPath
+        guard manager.changeCurrentDirectoryPath(folder.path) else { return false }
+        defer { _ = manager.changeCurrentDirectoryPath(back) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { _ = close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(name.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in
+            for (index, byte) in bytes.enumerated() { raw[index] = byte }
+        }
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        address.sun_len = UInt8(size)
+        let status = withUnsafeMutablePointer(to: &address) { pointer -> Int32 in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { generic in bind(fd, generic, size) }
+        }
+        return status == 0
+    }
+
     static func bundleContains(_ layout: HarborVault.Layout, _ needle: String) -> Bool {
+        treeContains(layout.bundle, needle)
+    }
+
+    static func treeContains(_ root: URL, _ needle: String) -> Bool {
         let data = Data(needle.utf8)
-        guard let walker = FileManager.default.enumerator(at: layout.bundle, includingPropertiesForKeys: nil) else { return false }
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return false }
         for case let url as URL in walker {
             if let bytes = try? Data(contentsOf: url), bytes.range(of: data) != nil { return true }
         }
@@ -61,25 +114,161 @@ struct HarborVaultChecks {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let manager = FileManager.default
 
+        // The volume's own folders at the root of a mounted vault are root's alone on a real
+        // Mac: the comparison never opens them. Stood in for here by folders nobody may list.
+        do {
+            let root = scratch.appendingPathComponent("housekeeping")
+            let original = root.appendingPathComponent("original"), copy = root.appendingPathComponent("copy")
+            for side in [original, copy] {
+                try manager.createDirectory(at: side.appendingPathComponent("cache/.Spotlight-V100"), withIntermediateDirectories: true)
+                try Data("invented".utf8).write(to: side.appendingPathComponent("cache/.Spotlight-V100/kept.txt"))
+                try Data("invented note".utf8).write(to: side.appendingPathComponent("note.txt"))
+            }
+            let closed = [".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100"]
+            defer { for name in closed { _ = chmod(copy.appendingPathComponent(name).path, 0o700) } }
+            for name in closed {
+                let folder = copy.appendingPathComponent(name)
+                try manager.createDirectory(at: folder.appendingPathComponent("Store-V2"), withIntermediateDirectories: true)
+                _ = chmod(folder.path, 0)
+            }
+            check((try? manager.contentsOfDirectory(atPath: copy.appendingPathComponent(".Spotlight-V100").path)) == nil,
+                  "housekeeping: the stand-in folder can't be listed")
+            check((try? HarborVault.listTree(copy)) == nil, "housekeeping: a plain listing fails on it")
+            let listed = try HarborVault.listTree(copy, leavingOutAtRoot: HarborVault.volumeHousekeeping)
+            check(Set(listed.keys) == ["cache", "cache/.Spotlight-V100", "cache/.Spotlight-V100/kept.txt", "note.txt"],
+                  "housekeeping: left out at the root only, unopened; the same name deeper is listed")
+            check((try? HarborVault.verifySameTree(original, copy)) != nil, "housekeeping: the copy still verifies")
+            try Data("changed".utf8).write(to: copy.appendingPathComponent("cache/.Spotlight-V100/kept.txt"))
+            check((try? HarborVault.verifySameTree(original, copy)) == nil, "housekeeping: a difference deeper is still caught")
+            try Data("invented".utf8).write(to: copy.appendingPathComponent("cache/.Spotlight-V100/kept.txt"))
+            let unreadable = copy.appendingPathComponent("private")
+            try manager.createDirectory(at: original.appendingPathComponent("private"), withIntermediateDirectories: true)
+            try manager.createDirectory(at: unreadable, withIntermediateDirectories: true)
+            check((try? HarborVault.verifySameTree(original, copy)) != nil, "housekeeping: the same folder on both sides verifies")
+            _ = chmod(unreadable.path, 0)
+            check((try? HarborVault.verifySameTree(original, copy)) == nil, "housekeeping: any other unreadable folder still fails the check")
+            _ = chmod(unreadable.path, 0o700)
+            let raw = NSError(domain: NSCocoaErrorDomain, code: 257,
+                              userInfo: [NSFilePathErrorKey: "/invented/.moe/.Spotlight-V100"])
+            let words = HarborVault.plainWords(raw)
+            check(!words.contains("Error Domain") && !words.contains("Code=") && words.hasSuffix("."),
+                  "words: a system error is one sentence, not the raw error")
+            check(HarborVault.plainWords(HarborVault.Failure.notEnoughSpace)
+                  == "There isn't enough free disk space to move Harbor's data into the vault.", "words: the vault's own failures as written")
+            check(HarborVault.plainWords(HarborVault.Failure.unavailable("invented reason")) == "invented reason.", "words: always ends a sentence")
+        } catch {
+            check(false, "housekeeping: \(error)")
+        }
+
+        // The key's Keychain item, by shape only: no Keychain call is made here.
+        do {
+            typealias Store = HarborVault.KeychainKeyStore
+            let login = Store.query(.login)
+            check(login[kSecClass as String] as? String == kSecClassGenericPassword as String, "key: a generic password")
+            check(login[kSecAttrService as String] as? String == "com.harbor.assistant.vault", "key: the same service as before")
+            check(login[kSecAttrAccount as String] as? String == "vault-key-v1", "key: the same account as before")
+            check(login[kSecUseDataProtectionKeychain as String] == nil, "key: the file-based login keychain")
+            check(login[kSecAttrAccessible as String] == nil, "key: no data-protection class on the login keychain")
+            let old = Store.query(.dataProtection)
+            check(old[kSecUseDataProtectionKeychain as String] as? Bool == true, "key: the old place is the data-protection keychain")
+            check(old[kSecAttrService as String] as? String == Store.service
+                  && old[kSecAttrAccount as String] as? String == Store.account, "key: the old place names the same item")
+            let key = Data(repeating: 0x2a, count: 32)
+            let item = Store.item(key)
+            check(item[kSecValueData as String] as? Data == key, "key: the new item carries the key")
+            check(item[kSecAttrSynchronizable as String] as? Bool == false, "key: never synchronized")
+            check(item[kSecUseDataProtectionKeychain as String] == nil && item[kSecAttrAccessible as String] == nil,
+                  "key: saved in the login keychain")
+            check(item[kSecAttrService as String] as? String == Store.service
+                  && item[kSecAttrAccount as String] as? String == Store.account, "key: saved under the same item")
+            check(Store.lookup(errSecSuccess, at: .login) == .found
+                  && Store.lookup(errSecSuccess, at: .dataProtection) == .found, "key: a key read is found")
+            check(Store.lookup(errSecItemNotFound, at: .login) == .absent, "key: no item is no key")
+            // Deny or Cancel on the prompt after an update, a locked login keychain, one out of step
+            // with the login password: the key may be there, so never "no key", and launch offers
+            // the recovery key for it.
+            check([errSecAuthFailed, errSecUserCanceled, errSecInteractionNotAllowed, Store.missingEntitlement]
+                    .allSatisfy { Store.lookup($0, at: .login) == .unreadable },
+                  "key: a refused or locked login keychain can't be read")
+            // A build without the keychain entitlement is refused in the old place rather than told,
+            // and the old place is only a fallback: nothing there may hide the recovery prompt.
+            check([errSecItemNotFound, Store.missingEntitlement, errSecNotAvailable, errSecInteractionNotAllowed,
+                   errSecAuthFailed].allSatisfy { Store.lookup($0, at: .dataProtection) == .absent },
+                  "key: any answer from the old place is no key there")
+            check(HarborVault.recoveryHelps(HarborVault.Failure.keyMissing)
+                  && HarborVault.recoveryHelps(HarborVault.Failure.keyUnreadable(errSecAuthFailed))
+                  && HarborVault.recoveryHelps(HarborVault.Failure.wrongKey),
+                  "key: the recovery key is offered when the key can't be read")
+            check(!HarborVault.recoveryHelps(HarborVault.Failure.strayData)
+                  && !HarborVault.recoveryHelps(HarborVault.Failure.tool("hdiutil attach", 2))
+                  && !HarborVault.recoveryHelps(CocoaError(.fileNoSuchFile)),
+                  "key: never for a failure the recovery key can't fix")
+        }
+
+        // A new key that can't be read back: refused and rolled back before anything is
+        // encrypted with it, so the vault never holds data only an unreachable key opens.
+        do {
+            let l = layout(scratch.appendingPathComponent("unreadable-key"))
+            try populate(l)
+            let before = try HarborVault.listTree(l.home)
+            let keys = ForgetfulKeys()
+            do { try HarborVault.enable(l, keys: keys); check(false, "unreadable-key: refuses") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .unavailable("Harbor couldn't read back its new vault key."), "unreadable-key: says why")
+            }
+            check(keys.removed && keys.saved == nil, "unreadable-key: the saved item is removed again")
+            check(HarborVault.status(l) == .off && !manager.fileExists(atPath: l.bundle.path), "unreadable-key: nothing made")
+            check(try HarborVault.listTree(l.home) == before, "unreadable-key: nothing moved")
+        } catch {
+            check(false, "unreadable-key threw \(error)")
+        }
+
         // Turning on: data moves in, engine moves out, plain copy erased, on disk only ciphertext.
         do {
             let l = layout(scratch.appendingPathComponent("enable"))
             try populate(l)
-            let before = try HarborVault.listTree(l.home).filter { !$0.key.hasPrefix("engine") }
+            let before = try HarborVault.listTree(l.home).filter { $0.key != "engine/models" && !$0.key.hasPrefix("engine/models/") }
             let digest = try HarborVault.sha256(l.home.appendingPathComponent("cache/mail/big.bin"))
             let keys = MemoryKeys()
             check(HarborVault.status(l) == .off, "starts off")
             try HarborVault.request(l)
+            // On a real Mac the new volume gets folders at its root that only root may list
+            // (.Spotlight-V100, .fseventsd). A scratch image usually gets none this fast, so
+            // they are stood in for on the mounted volume, right before the copy.
+            let realTool = HarborVault.runTool
+            var standIns = 0
+            HarborVault.runTool = { path, arguments, stdin in
+                if path == "/usr/bin/mdutil" {
+                    for name in [".Spotlight-V100", ".fseventsd"] {
+                        let folder = l.home.appendingPathComponent(name)
+                        if (try? manager.createDirectory(at: folder.appendingPathComponent("Store-V2"),
+                                                         withIntermediateDirectories: true)) != nil { standIns += 1 }
+                        _ = chmod(folder.path, 0)
+                    }
+                }
+                return realTool(path, arguments, stdin)
+            }
+            defer { HarborVault.runTool = realTool }
             try HarborVault.prepareAtLaunch(l, keys: keys)
+            HarborVault.runTool = realTool
+            check(standIns == 2, "the volume's root holds folders that can't be listed, as on a real Mac")
+            check((try? manager.contentsOfDirectory(atPath: l.home.appendingPathComponent(".Spotlight-V100").path)) == nil,
+                  "and they stay closed")
             check(HarborVault.status(l) == .active(unlocked: true), "active and unlocked after the move")
             check(HarborVault.mountedOn(l.home), "~/.moe is the vault's mount point")
             check(keys.key?.count == 32, "a 256-bit key is kept")
             check(!manager.fileExists(atPath: l.staging.path), "the plain copy is erased")
             check(HarborVault.readState(l)?.erase_pending == nil, "nothing left to erase")
             check(!HarborVault.isRequested(l), "the request is used up")
-            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path), "the engine lives outside")
-            check(!manager.fileExists(atPath: l.home.appendingPathComponent("engine").path), "no engine inside the vault")
-            let after = try HarborVault.listTree(l.home).filter { !HarborVault.volumeHousekeeping.contains(String($0.key.split(separator: "/").first ?? "")) }
+            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path), "the models live outside")
+            check(!HarborVault.present(l.home.appendingPathComponent("engine/models")), "no models inside the vault")
+            check(manager.fileExists(atPath: l.home.appendingPathComponent("engine/engine.log").path), "the engine's log is inside the vault")
+            check(manager.fileExists(atPath: l.home.appendingPathComponent("engine/base/cache/kv.bin").path), "its prompt cache too")
+            check(!HarborVault.present(l.engine.appendingPathComponent("engine.log"))
+                  && !HarborVault.present(l.engine.appendingPathComponent("base")), "nothing but the models outside")
+            check(HarborVault.readState(l)?.engine == l.engine.path, "the record names the folder outside")
+            check(HarborVault.readState(l)?.models_only == true, "the record says only the models moved out")
+            let after = try HarborVault.listTree(l.home, leavingOutAtRoot: HarborVault.volumeHousekeeping)
             check(after == before, "every file, folder and link moved in")
             check(try HarborVault.sha256(l.home.appendingPathComponent("cache/mail/big.bin")) == digest, "contents unchanged")
             check(manager.fileExists(atPath: l.home.appendingPathComponent(".metadata_never_index").path), "kept out of Spotlight")
@@ -91,6 +280,7 @@ struct HarborVaultChecks {
             check((try manager.contentsOfDirectory(atPath: l.home.path)).isEmpty, "the locked folder shows nothing")
             check(HarborVault.status(l) == .active(unlocked: false), "status says locked")
             check(!bundleContains(l, sentinel), "the image on disk holds no plain text")
+            check(!treeContains(l.engine, sentinel), "the folder outside holds no plain text either")
 
             // Unlocked again at the next launch, with the key from the store.
             try HarborVault.prepareAtLaunch(l, keys: keys)
@@ -148,11 +338,158 @@ struct HarborVaultChecks {
                 check(try HarborVault.listTree(l.home) == before, "\(step): the plain folder is back whole")
                 check(!manager.fileExists(atPath: l.staging.path), "\(step): no staging left")
                 check(!manager.fileExists(atPath: l.bundle.path), "\(step): no half-made image")
-                check(!manager.fileExists(atPath: l.engine.path), "\(step): engine back inside")
+                check(!HarborVault.present(l.engine.appendingPathComponent("models")), "\(step): models back inside")
                 check(keys.key == nil, "\(step): key removed")
             } catch {
                 check(false, "\(step): threw \(error)")
             }
+        }
+
+        // A rollback cut short, before or after the plain copy came back: the next launch finishes
+        // it, instead of refusing at every launch or recording the vault on over a plain ~/.moe.
+        for cut in ["rolling-back", "restored"] {
+            do {
+                let l = layout(scratch.appendingPathComponent("rollback-\(cut)"))
+                try populate(l)
+                let before = try HarborVault.listTree(l.home)
+                let keys = MemoryKeys()
+                HarborVault.crashAfterStep = "copied"
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.enable(l, keys: keys); check(false, "rollback-\(cut): crash simulated") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = cut
+                do { try HarborVault.prepareAtLaunch(l, keys: keys); check(false, "rollback-\(cut): cut short") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                check(HarborVault.readState(l)?.step == "rolling-back", "rollback-\(cut): recorded before the move back")
+                check(HarborVault.status(l) == .migrating, "rollback-\(cut): still moving, so the service waits")
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                check(HarborVault.status(l) == .off, "rollback-\(cut): back to off")
+                check(!HarborVault.mountedOn(l.home), "rollback-\(cut): nothing mounted")
+                check(try HarborVault.listTree(l.home) == before, "rollback-\(cut): the plain folder is back whole")
+                check(!manager.fileExists(atPath: l.staging.path) && !manager.fileExists(atPath: l.bundle.path),
+                      "rollback-\(cut): no staging and no image left")
+                check(!HarborVault.present(l.engine.appendingPathComponent("models")) && keys.key == nil,
+                      "rollback-\(cut): the models back inside, the key removed")
+            } catch {
+                check(false, "rollback-\(cut) threw \(error)")
+            }
+        }
+
+        // A rollback cut short whose plain copy then disappeared (deleted from outside Harbor):
+        // ~/.moe is only the bare mount point, which proves nothing, so the image and key are
+        // never deleted. A copy verified whole is simply on, and Settings says so; anything
+        // earlier refuses at every launch and says the image and key are kept.
+        for from in ["copied", "mounted"] {
+            do {
+                let l = layout(scratch.appendingPathComponent("rollback-gone-\(from)"))
+                try populate(l)
+                let keys = MemoryKeys()
+                HarborVault.crashAfterStep = from
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.enable(l, keys: keys); check(false, "rollback-gone \(from): crash simulated") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = "rolling-back"
+                do { try HarborVault.prepareAtLaunch(l, keys: keys); check(false, "rollback-gone \(from): cut short") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                let cut = HarborVault.readState(l)
+                check(cut?.step == "rolling-back" && cut?.rollback_from == from,
+                      "rollback-gone \(from): the step it replaced is recorded")
+                check(cut?.plain_copy_inode != nil && cut?.plain_copy_inode == HarborVault.folderInode(l.staging),
+                      "rollback-gone \(from): the plain copy's folder is recorded")
+                check(cut.map { !HarborVault.plainCopyIsBack(l, $0) } ?? false,
+                      "rollback-gone \(from): the bare mount point is not the plain copy")
+                try manager.removeItem(at: l.staging)
+                let key = keys.key
+                if from == "copied" {
+                    try HarborVault.prepareAtLaunch(l, keys: keys)
+                    check(HarborVault.status(l) == .active(unlocked: true), "rollback-gone copied: the vault is on")
+                    check(HarborVault.readState(l)?.rollback_from == nil && HarborVault.readState(l)?.plain_copy_inode == nil,
+                          "rollback-gone copied: nothing of the rollback is left in the record")
+                    check(manager.fileExists(atPath: l.home.appendingPathComponent("assistant.db").path),
+                          "rollback-gone copied: the data is readable")
+                    check(HarborVault.lastProblem(l) == HarborVault.rollbackTurnedOnProblem, "rollback-gone copied: the person is told")
+                    check(HarborVault.problemToShow(l) == HarborVault.rollbackTurnedOnProblem
+                          && HarborVault.problemToShow(l) == HarborVault.rollbackTurnedOnProblem,
+                          "rollback-gone copied: Settings says it until the recovery key is shown")
+                    HarborVault.recoveryKeyShown(l)
+                    check(HarborVault.problemToShow(l) == nil && HarborVault.lastProblem(l) == nil,
+                          "rollback-gone copied: cleared once the recovery key is shown")
+                    check(HarborVault.lockIfActive(l), "rollback-gone copied: locks")
+                } else {
+                    do { try HarborVault.prepareAtLaunch(l, keys: keys); check(false, "rollback-gone mounted: refuses") }
+                    catch let failure as HarborVault.Failure {
+                        check(failure == .unavailable(HarborVault.missingMidRollback(l)), "rollback-gone mounted: the person is told")
+                    }
+                    check(HarborVault.status(l) == .migrating && HarborVault.readState(l)?.step == "rolling-back",
+                          "rollback-gone mounted: still recorded mid-rollback, so the service waits")
+                    check((try? HarborVault.prepareAtLaunch(l, keys: keys)) == nil, "rollback-gone mounted: every launch refuses")
+                    check(!HarborVault.mountedOn(l.home), "rollback-gone mounted: nothing mounted")
+                    // Opened by hand on the bare mount point: the next refusal locks it again
+                    // rather than leaving it open with Harbor closed.
+                    if let key { try HarborVault.attach(l, key: key) }
+                    check(HarborVault.mountedOn(l.home), "rollback-gone mounted: opened by hand")
+                    check((try? HarborVault.prepareAtLaunch(l, keys: keys)) == nil, "rollback-gone mounted: still refuses")
+                    check(!HarborVault.mountedOn(l.home), "rollback-gone mounted: a vault opened by hand is locked again")
+                }
+                check(manager.fileExists(atPath: l.bundle.path) && keys.key != nil && keys.key == key,
+                      "rollback-gone \(from): the image and key are kept")
+                if HarborVault.mountedOn(l.home) { _ = HarborVault.detach(l) }
+            } catch {
+                check(false, "rollback-gone \(from) threw \(error)")
+            }
+        }
+
+        // A move that stopped with the half-made vault mounted (after "mounted", or after the
+        // attach but before "staged" was followed by its record), whose plain copy then
+        // disappeared: launch refuses and keeps the image and key, and locks the vault first
+        // instead of leaving the only copy decrypted on ~/.moe with Harbor closed.
+        for step in ["staged", "mounted"] {
+            do {
+                let l = layout(scratch.appendingPathComponent("gone-mid-move-\(step)"))
+                try populate(l)
+                let keys = MemoryKeys()
+                HarborVault.crashAfterStep = step
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.enable(l, keys: keys); check(false, "gone-mid-move \(step): crash simulated") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                let key = keys.key
+                if step == "staged", let key { try HarborVault.attach(l, key: key) }
+                check(HarborVault.mountedOn(l.home), "gone-mid-move \(step): mounted when the move stopped")
+                try manager.removeItem(at: l.staging)
+                check((try? HarborVault.prepareAtLaunch(l, keys: keys)) == nil, "gone-mid-move \(step): refuses")
+                check(!HarborVault.mountedOn(l.home), "gone-mid-move \(step): the half-made vault is locked")
+                check(HarborVault.status(l) == .migrating, "gone-mid-move \(step): still recorded mid-move")
+                check(manager.fileExists(atPath: l.bundle.path) && keys.key != nil && keys.key == key,
+                      "gone-mid-move \(step): the image and key are kept")
+                if HarborVault.mountedOn(l.home) { _ = HarborVault.detach(l) }
+            } catch {
+                check(false, "gone-mid-move \(step) threw \(error)")
+            }
+        }
+
+        // The same cut with the plain copy back in ~/.moe, but as a copy, not the folder that
+        // waited beside it: only that folder proves it came back, so the image and key stay.
+        do {
+            let l = layout(scratch.appendingPathComponent("rollback-copy"))
+            try populate(l)
+            let keys = MemoryKeys()
+            HarborVault.crashAfterStep = "mounted"
+            defer { HarborVault.crashAfterStep = nil }
+            do { try HarborVault.enable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = "rolling-back"
+            do { try HarborVault.prepareAtLaunch(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            try manager.removeItem(at: l.home)
+            try manager.copyItem(at: l.staging, to: l.home)
+            try manager.removeItem(at: l.staging)
+            check((try? HarborVault.prepareAtLaunch(l, keys: keys)) == nil, "rollback-copy: refuses")
+            check(manager.fileExists(atPath: l.bundle.path) && keys.key != nil, "rollback-copy: the image and key are kept")
+            check(manager.fileExists(atPath: l.home.appendingPathComponent("assistant.db").path), "rollback-copy: the copy is untouched")
+        } catch {
+            check(false, "rollback-copy threw \(error)")
         }
 
         // A crash after the vault was recorded active: the plain copy is erased at the next launch.
@@ -173,6 +510,38 @@ struct HarborVaultChecks {
             HarborVault.lockIfActive(l)
         } catch {
             check(false, "erase-later threw \(error)")
+        }
+
+        // The same plain copy when the recovery key opens the vault at launch, its key saved again
+        // or refused by the keychain: open either way, so it is erased as prepareAtLaunch erases
+        // it (HarborVaultLaunch.prepare), never left for a launch that reads the Keychain again.
+        for saves in [true, false] {
+            do {
+                let l = layout(scratch.appendingPathComponent("recovery-erase-\(saves)"))
+                try populate(l)
+                let keys = MemoryKeys()
+                try HarborVault.enable(l, keys: keys)
+                check(HarborVault.lockIfActive(l), "recovery-erase \(saves): locks")
+                try manager.createDirectory(at: l.staging, withIntermediateDirectories: true)
+                try Data("left behind".utf8).write(to: l.staging.appendingPathComponent("x"))
+                var state = HarborVault.readState(l)!
+                state.erase_pending = true
+                try HarborVault.writeState(state, l)
+                guard let key = keys.key else { throw HarborVault.Failure.keyMissing }
+                let store: HarborVault.KeyStore = saves ? MemoryKeys() : RefusingKeys()
+                do {
+                    try HarborVault.unlock(withRecovery: HarborVault.recoveryKey(key), l, keys: store)
+                    check(saves, "recovery-erase \(saves): a refused save is said")
+                } catch {
+                    check(!saves && HarborVault.isUnlocked(l), "recovery-erase \(saves): open though the save was refused")
+                }
+                HarborVault.eraseLeftoverPlainCopy(l)
+                check(!manager.fileExists(atPath: l.staging.path), "recovery-erase \(saves): the plain copy is erased")
+                check(HarborVault.readState(l)?.erase_pending == nil, "recovery-erase \(saves): recorded")
+                HarborVault.lockIfActive(l)
+            } catch {
+                check(false, "recovery-erase \(saves) threw \(error)")
+            }
         }
 
         // A second request while on changes nothing.
@@ -271,6 +640,286 @@ struct HarborVaultChecks {
             HarborVault.lockIfActive(l)
         } catch {
             check(false, "recovery-open threw \(error)")
+        }
+
+        // The space check counts everything that moves in: all but the models.
+        do {
+            let l = layout(scratch.appendingPathComponent("size"))
+            try populate(l)
+            let all = try HarborVault.treeSize(l.home, skipping: [])
+            let personal = try HarborVault.treeSize(l.home, skipping: ["engine/models"])
+            check(all - personal == Int64("weights".utf8.count), "size: only the models are left out")
+            check(try HarborVault.treeSize(l.home, skipping: ["engine"]) < personal, "size: the engine's log and cache count")
+        } catch {
+            check(false, "size threw \(error)")
+        }
+
+        // A move-in an older Harbor began took the whole engine folder out: it comes back whole.
+        do {
+            let l = layout(scratch.appendingPathComponent("older-move"))
+            try populate(l)
+            let before = try HarborVault.listTree(l.home)
+            try manager.createDirectory(at: l.engine.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.moveItem(at: l.home.appendingPathComponent("engine"), to: l.engine)
+            let older = HarborVault.State(state: "migrating", step: "engine", bundle: l.bundle.path,
+                                          mountpoint: l.home.path, engine: l.engine.path, erase_pending: nil,
+                                          key_created: nil, models_only: nil)
+            try HarborVault.writeState(older, l)
+            try HarborVault.prepareAtLaunch(l, keys: MemoryKeys())
+            check(HarborVault.status(l) == .off, "older-move: back to off")
+            check(try HarborVault.listTree(l.home) == before, "older-move: the whole engine folder is back")
+            check(!HarborVault.present(l.engine), "older-move: nothing left outside")
+        } catch {
+            check(false, "older-move threw \(error)")
+        }
+
+        // No engine folder yet: the folder outside is still recorded and made, so the models the
+        // engine downloads later land outside the vault. A crash either side of making it rolls
+        // back over a missing or an empty folder, and a later try works over the empty one.
+        do {
+            let l = layout(scratch.appendingPathComponent("no-engine"))
+            try populate(l)
+            try manager.removeItem(at: l.home.appendingPathComponent("engine"))
+            let before = try HarborVault.listTree(l.home)
+            for step in ["engine-moving", "engine"] {
+                let keys = MemoryKeys()
+                HarborVault.crashAfterStep = step
+                do { try HarborVault.enable(l, keys: keys); check(false, "no-engine \(step): crash simulated") }
+                catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                check(HarborVault.readState(l)?.engine == l.engine.path, "no-engine \(step): recorded before anything is made")
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                check(HarborVault.status(l) == .off, "no-engine \(step): back to off")
+                check(try HarborVault.listTree(l.home) == before, "no-engine \(step): the plain folder is back whole")
+                check(!manager.fileExists(atPath: l.bundle.path) && keys.key == nil, "no-engine \(step): image and key removed")
+                check(!HarborVault.present(l.engine.appendingPathComponent("models")), "no-engine \(step): no models outside")
+            }
+            let keys = MemoryKeys()
+            try HarborVault.enable(l, keys: keys)
+            check(HarborVault.status(l) == .active(unlocked: true), "no-engine: on")
+            check(HarborVault.readState(l)?.engine == l.engine.path, "no-engine: the record names the folder outside")
+            check(HarborVault.readState(l)?.models_only == true, "no-engine: only models will go there")
+            check((try manager.attributesOfItem(atPath: l.engine.path)[.type] as? FileAttributeType) == .typeDirectory,
+                  "no-engine: the folder outside is made")
+            check((try manager.contentsOfDirectory(atPath: l.engine.path)).isEmpty, "no-engine: and holds nothing yet")
+            check(!HarborVault.present(l.home.appendingPathComponent("engine")), "no-engine: no engine folder made in the vault")
+            let after = try HarborVault.listTree(l.home, leavingOutAtRoot: HarborVault.volumeHousekeeping)
+            check(after == before, "no-engine: everything moved in")
+            check(HarborVault.lockIfActive(l), "no-engine: locks")
+        } catch {
+            check(false, "no-engine threw \(error)")
+        }
+
+        // Models already in the folder outside: refused before anything is made or moved.
+        do {
+            let l = layout(scratch.appendingPathComponent("models-outside"))
+            try populate(l)
+            let before = try HarborVault.listTree(l.home)
+            try manager.createDirectory(at: l.engine.appendingPathComponent("models/other"), withIntermediateDirectories: true)
+            let keys = MemoryKeys()
+            do { try HarborVault.enable(l, keys: keys); check(false, "models-outside: refuses") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .unavailable("\(l.engine.appendingPathComponent("models").path) already exists."),
+                      "models-outside: says why")
+            }
+            check(HarborVault.status(l) == .off && !manager.fileExists(atPath: l.bundle.path) && keys.key == nil,
+                  "models-outside: nothing made")
+            check(try HarborVault.listTree(l.home) == before, "models-outside: nothing moved")
+            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/other").path),
+                  "models-outside: the folder outside untouched")
+        } catch {
+            check(false, "models-outside threw \(error)")
+        }
+
+        // ~/.moe/engine as a link: refused, so the engine's log never stays behind it in plain text.
+        do {
+            let l = layout(scratch.appendingPathComponent("engine-link"))
+            try populate(l)
+            let elsewhere = scratch.appendingPathComponent("engine-link/elsewhere-engine")
+            try manager.moveItem(at: l.home.appendingPathComponent("engine"), to: elsewhere)
+            try manager.createSymbolicLink(atPath: l.home.appendingPathComponent("engine").path,
+                                           withDestinationPath: elsewhere.path)
+            let before = try HarborVault.listTree(l.home)
+            let keys = MemoryKeys()
+            do { try HarborVault.enable(l, keys: keys); check(false, "engine-link: refuses") }
+            catch is HarborVault.Failure {}
+            check(HarborVault.status(l) == .off && !manager.fileExists(atPath: l.bundle.path) && keys.key == nil,
+                  "engine-link: nothing made")
+            check(try HarborVault.listTree(l.home) == before, "engine-link: nothing moved")
+            check(manager.fileExists(atPath: elsewhere.appendingPathComponent("models/tiny/w.bin").path),
+                  "engine-link: the models stay where they are")
+        } catch {
+            check(false, "engine-link threw \(error)")
+        }
+
+        // A link inside ~/.moe/engine (its log, its base/ folder, or the prompt cache and logs
+        // inside base/), a pipe anywhere in ~/.moe or a socket outside the engine's TMPDIR, or a
+        // folder outside that is a link: refused before anything is made or moved.
+        for refused in ["base-link", "log-link", "cache-link", "logs-link", "pipe", "socket", "volume-name", "outside-link"] {
+            do {
+                let l = layout(scratch.appendingPathComponent("refused-\(refused)"))
+                try populate(l)
+                let elsewhere = scratch.appendingPathComponent("refused-\(refused)/elsewhere")
+                try manager.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+                switch refused {
+                case "base-link":
+                    try manager.moveItem(at: l.home.appendingPathComponent("engine/base"),
+                                         to: elsewhere.appendingPathComponent("base"))
+                    try manager.createSymbolicLink(atPath: l.home.appendingPathComponent("engine/base").path,
+                                                   withDestinationPath: elsewhere.appendingPathComponent("base").path)
+                case "log-link":
+                    try manager.moveItem(at: l.home.appendingPathComponent("engine/engine.log"),
+                                         to: elsewhere.appendingPathComponent("engine.log"))
+                    try manager.createSymbolicLink(atPath: l.home.appendingPathComponent("engine/engine.log").path,
+                                                   withDestinationPath: elsewhere.appendingPathComponent("engine.log").path)
+                case "cache-link":
+                    try manager.moveItem(at: l.home.appendingPathComponent("engine/base/cache"),
+                                         to: elsewhere.appendingPathComponent("cache"))
+                    try manager.createSymbolicLink(atPath: l.home.appendingPathComponent("engine/base/cache").path,
+                                                   withDestinationPath: elsewhere.appendingPathComponent("cache").path)
+                case "logs-link":
+                    try manager.createSymbolicLink(atPath: l.home.appendingPathComponent("engine/base/logs").path,
+                                                   withDestinationPath: elsewhere.path)
+                case "pipe":
+                    try manager.createDirectory(at: l.home.appendingPathComponent("engine/tmp"),
+                                                withIntermediateDirectories: true)
+                    check(mkfifo(l.home.appendingPathComponent("engine/tmp/pipe").path, 0o600) == 0,
+                          "refused-pipe: made a pipe")
+                case "socket":
+                    check(leaveSocket(named: "s", in: l.home.appendingPathComponent("cache")),
+                          "refused-socket: made a socket")
+                case "volume-name":
+                    // A file of the person's with a name macOS keeps for itself at a disk's root.
+                    try Data("invented".utf8).write(to: l.home.appendingPathComponent(".Trashes"))
+                default:
+                    try manager.createDirectory(at: l.engine.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try manager.createSymbolicLink(atPath: l.engine.path, withDestinationPath: elsewhere.path)
+                }
+                let before = try HarborVault.listTree(l.home)
+                let keys = MemoryKeys()
+                do { try HarborVault.enable(l, keys: keys); check(false, "refused-\(refused): refuses") }
+                catch let failure as HarborVault.Failure {
+                    if case .unavailable = failure {} else { check(false, "refused-\(refused): says why (\(failure))") }
+                }
+                check(HarborVault.status(l) == .off && !manager.fileExists(atPath: l.bundle.path) && keys.key == nil,
+                      "refused-\(refused): nothing made")
+                check(try HarborVault.listTree(l.home) == before, "refused-\(refused): nothing moved")
+                check(HarborVault.present(l.home.appendingPathComponent("engine/models/tiny/w.bin")),
+                      "refused-\(refused): the models stay where they are")
+            } catch {
+                check(false, "refused-\(refused) threw \(error)")
+            }
+        }
+
+        // A socket an engine stopped by force left in its TMPDIR is not data: it is removed, and
+        // the vault turns on with the rest of the engine's TMPDIR moved in.
+        do {
+            let l = layout(scratch.appendingPathComponent("stale-socket"))
+            try populate(l)
+            let tmp = l.home.appendingPathComponent("engine/tmp")
+            try manager.createDirectory(at: tmp.appendingPathComponent("pymp-x"), withIntermediateDirectories: true)
+            check(leaveSocket(named: "listener-x", in: tmp.appendingPathComponent("pymp-x")), "stale-socket: made a socket")
+            try Data("invented scratch".utf8).write(to: tmp.appendingPathComponent("scratch.txt"))
+            let keys = MemoryKeys()
+            try HarborVault.enable(l, keys: keys)
+            check(HarborVault.status(l) == .active(unlocked: true), "stale-socket: the vault is on")
+            check(!HarborVault.present(tmp.appendingPathComponent("pymp-x/listener-x")), "stale-socket: the socket is gone")
+            check(manager.fileExists(atPath: tmp.appendingPathComponent("scratch.txt").path)
+                  && manager.fileExists(atPath: tmp.appendingPathComponent("pymp-x").path),
+                  "stale-socket: the rest of the engine's TMPDIR moved in")
+            check(HarborVault.lockIfActive(l), "stale-socket: locks")
+        } catch {
+            check(false, "stale-socket threw \(error)")
+        }
+
+        // An engine that outlived the service holds its log open in the vault: the quit stops
+        // it, but only the exact process engine.pid names, never a pid it can't prove.
+        do {
+            check(HarborVault.engineRecord("4242 1700000000 123456\n")
+                  == HarborVault.EngineRecord(pid: 4242, seconds: 1_700_000_000, microseconds: 123_456),
+                  "engine at quit: the record is read")
+            check(HarborVault.engineRecord("4242") == nil, "engine at quit: a bare pid names no one process")
+            check(HarborVault.engineRecord("1 2 3") == nil && HarborVault.engineRecord("x 2 3") == nil
+                  && HarborVault.engineRecord("") == nil, "engine at quit: nothing else is a record")
+            let l = layout(scratch.appendingPathComponent("engine-at-quit"))
+            try manager.createDirectory(at: l.home.appendingPathComponent("engine"), withIntermediateDirectories: true)
+            let pidFile = l.home.appendingPathComponent("engine/engine.pid")
+            func sleeper() throws -> Process {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+                process.arguments = ["60"]
+                try process.run()
+                return process
+            }
+            let other = try sleeper()
+            defer { if other.isRunning { other.terminate() } }
+            guard let seen = HarborVault.engineRecord(running: other.processIdentifier) else {
+                throw HarborVault.Failure.unavailable("no start time for a running process")
+            }
+            check(HarborVault.isRunning(seen), "engine at quit: a running process is seen")
+            // The sleepers stand in for the engine; /bin stands in for Harbor's engine folder.
+            let sleepers = URL(fileURLWithPath: "/bin")
+            check(HarborVault.runsFrom(other.processIdentifier, under: sleepers),
+                  "engine at quit: a process runs from the folder its executable is in")
+            check(!HarborVault.runsFrom(other.processIdentifier, under: URL(fileURLWithPath: "/bi"))
+                  && !HarborVault.runsFrom(other.processIdentifier, under: URL(fileURLWithPath: "/"))
+                  && !HarborVault.runsFrom(other.processIdentifier, under: scratch),
+                  "engine at quit: and from no other folder")
+            // The same pid with another start time: a recycled pid, never signalled.
+            try Data("\(seen.pid) \(seen.seconds + 1) \(seen.microseconds)".utf8).write(to: pidFile)
+            check(HarborVault.stopLeftoverEngine(l, grace: 1, engineRoot: sleepers),
+                  "engine at quit: a pid it can't prove is no engine")
+            check(other.isRunning, "engine at quit: that process is left alone")
+            let engine = try sleeper()
+            defer { if engine.isRunning { engine.terminate() } }
+            guard let record = HarborVault.engineRecord(running: engine.processIdentifier) else {
+                throw HarborVault.Failure.unavailable("no start time for a running process")
+            }
+            try Data("\(record.pid) \(record.seconds) \(record.microseconds)\n".utf8).write(to: pidFile)
+            // The exact process engine.pid names, but running something outside the engine.
+            check(!HarborVault.stopLeftoverEngine(l, grace: 1, engineRoot: scratch)
+                  && !HarborVault.stopLeftoverEngine(l, grace: 1, engineRoot: nil),
+                  "engine at quit: a process outside Harbor's engine is never signalled")
+            check(engine.isRunning, "engine at quit: it is left running")
+            check(HarborVault.stopLeftoverEngine(l, grace: 2, engineRoot: sleepers),
+                  "engine at quit: the recorded engine is stopped")
+            engine.waitUntilExit()
+            check(engine.terminationReason == .uncaughtSignal, "engine at quit: by a signal")
+            check(!HarborVault.isRunning(record), "engine at quit: gone")
+            check(other.isRunning, "engine at quit: nothing else was stopped")
+        } catch {
+            check(false, "engine-at-quit threw \(error)")
+        }
+
+        // A quit that can't lock notes it for Settings; the next one that locks clears it.
+        do {
+            let l = layout(scratch.appendingPathComponent("quit-note"))
+            try populate(l)
+            let keys = MemoryKeys()
+            try HarborVault.enable(l, keys: keys)
+            // Held in ways an unforced detach never gets past: a file open for writing, and a
+            // process whose working folder is in the volume.
+            let held = try FileHandle(forWritingTo: l.home.appendingPathComponent("assistant.db"))
+            let standing = Process()
+            standing.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            standing.arguments = ["60"]
+            standing.currentDirectoryURL = l.home
+            try standing.run()
+            defer { if standing.isRunning { standing.terminate() } }
+            let first = HarborVault.lockAtQuit(l)
+            check(!first, "quit-note: a vault in use stays open")
+            check(HarborVault.lastProblem(l) == HarborVault.stayedOpenProblem, "quit-note: an open vault is noted")
+            check(HarborVault.problemToShow(l) == HarborVault.stayedOpenProblem
+                  && HarborVault.lastProblem(l) == HarborVault.stayedOpenProblem, "quit-note: shown until a quit locks")
+            HarborVault.recoveryKeyShown(l)
+            check(HarborVault.lastProblem(l) == HarborVault.stayedOpenProblem, "quit-note: showing the recovery key keeps it")
+            try held.close()
+            standing.terminate()
+            standing.waitUntilExit()
+            check(HarborVault.lockAtQuit(l), "quit-note: locks once nothing holds it")
+            check(HarborVault.lastProblem(l) == nil, "quit-note: the note is cleared")
+        } catch {
+            check(false, "quit-note threw \(error)")
         }
 
         print("\(passed) passed, \(failures) failed")

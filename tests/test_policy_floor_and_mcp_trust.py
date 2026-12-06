@@ -782,6 +782,49 @@ def test_the_data_volume_spelling_of_harbor_settings_is_still_guarded(monkeypatc
     assert policy.private_read_path_hit({"path": prefix + str(home / ".ssh")}) is not None
 
 
+# ------------------------------- the vault's paths when service/vault.py can't be asked
+
+@pytest.mark.parametrize("failure", ["a lookup that raises", "a module that can't be imported"])
+def test_the_engine_key_and_the_vault_record_stay_credential_paths_when_the_vault_cant_be_asked(
+        monkeypatch, tmp_path, caplog, failure):
+    """_credential_roots asks service/vault.py where the engine's key and the vault's record
+    are. If that raises, it still returns every root, with the app's own folders for those
+    two, and warns once: a tool still asks before it reads the key, and the document readers,
+    which build their sandbox from these roots, keep it instead of reading the person's own
+    files with no sandbox at all."""
+    import sys
+    from service import documents
+    from service.engine import mode
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(mode, "_ENGINE_DATA_DIR", None)       # asked afresh, through service/vault.py
+    if failure == "a lookup that raises":
+        from service import vault
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("invented failure")
+
+        for name in ("engine_dir", "outside_engine_dir", "support_dir"):
+            monkeypatch.setattr(vault, name, broken)
+    else:
+        monkeypatch.setitem(sys.modules, "service.vault", None)
+    monkeypatch.setattr(policy, "_vault_roots_warned", False, raising=False)
+    harbor = home / "Library" / "Application Support" / "Harbor"
+    key, record = harbor / "engine" / "base" / "settings.json", harbor / "Vault" / "vault.json"
+    with caplog.at_level("WARNING", logger="harbor.policy"):
+        for _ in range(2):
+            for target in (str(key), str(record)):
+                assert policy.credential_path_hit({"path": target}, "read_file") == target
+            # The roots listed after the vault's are all still there.
+            for kept in (home / ".moe" / "grants.json", home / ".moe" / ".engine-moving-in"):
+                assert policy.credential_path_hit({"path": str(kept)}, "read_file") == str(kept)
+        profile = documents.child_profile(None)
+    deny = next(line for line in profile.splitlines() if line.startswith("(deny file-read*"))
+    assert f'(subpath "{key}")' in deny and f'(subpath "{harbor / "Vault"}")' in deny
+    assert sum("service/vault.py" in r.getMessage() for r in caplog.records) == 1, "warned once"
+
+
 # ------------------------------------------- where a Linux desktop keeps secrets
 
 # Browser profiles (saved logins, cookies), the desktop keyring and the pass

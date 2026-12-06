@@ -15,8 +15,10 @@ Harbor button. The app then calls POST /assistant/reset_harbor, which:
    and deletes provider keys left under the pre-rename Keychain services
    (keychain_legacy.remove), which the app's part never sees;
 5. deletes everything in Harbor's home except KEEP_ENTRIES (the model, the
-   engine and the plumbing that lets the engine start), and trims config.yaml
-   to the keys that pick the engine and the model (trimmed_config).
+   engine and the plumbing that lets the engine start; macOS's own folders at the
+   root of the vault's volume are kept but emptied, VOLUME_HOUSEKEEPING), and
+   trims config.yaml to the keys that pick the engine and the model
+   (trimmed_config).
 
 The route ends with MARKER at phase "first-pass": it never claims the reset is
 done. The app then stops the engine and this service and relaunches. The
@@ -100,9 +102,25 @@ KEEP_ENTRIES = frozenset({
     # With the encrypted vault on, ~/.moe is the vault volume's root (service/vault.py).
     ".harbor-vault",                   # vault.MARKER: without it the vault won't open again
     ".metadata_never_index",           # keeps Spotlight from indexing the volume
-    # The volume's own housekeeping, owned by macOS (HarborVault.volumeHousekeeping).
+    # The volume's own housekeeping, owned by macOS (HarborVault.volumeHousekeeping):
+    # kept as folders, emptied (VOLUME_HOUSEKEEPING).
     ".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100",
 })
+# The folders macOS keeps at the root of a volume, which with the vault on is ~/.moe.
+# macOS needs the folders, so they stay, but each can hold a copy or a trace of what
+# Harbor wrote, so a reset empties them. Per folder: whether it holds one folder per
+# user (kept, and emptied in turn), and the entries that are macOS's settings for the
+# volume, holding nothing of Harbor's, kept as they are.
+VOLUME_HOUSEKEEPING: dict[str, tuple[bool, frozenset[str]]] = {
+    ".Trashes": (True, frozenset()),                  # what was moved to the Trash from ~/.moe
+    ".TemporaryItems": (True, frozenset()),           # copies apps make while they save
+    ".DocumentRevisions-V100": (False, frozenset()),  # earlier versions of documents
+    ".Spotlight-V100": (False, frozenset({"VolumeConfiguration.plist"})),  # the index; its settings stay
+    ".fseventsd": (False, frozenset({"no_log"})),     # the log of changed paths; "don't log" stays
+}
+# The one folder per user each of those holds, by the account's uid: macOS makes .Trashes
+# writable but not readable, so an account reaches its own folder only by name.
+_OWN_FOLDER = {".Trashes": "{uid}", ".TemporaryItems": "folders.{uid}"}
 # Inside engine/: deleted even though the engine is kept (its log can hold request text).
 # engine.log.1 is the log a start set aside when it had grown large (engine.manager._rotate_log).
 ENGINE_DELETE = frozenset({"engine.log", "engine.log.1"})
@@ -320,72 +338,171 @@ def _erase_names(folder: Path, names: list[str], device: int, trash_id: str | No
             out["stuck"].append(prefix + name)
 
 
-def _engine_root(root: Path, user_home: Path) -> tuple[Path, int] | None:
-    """The bundled engine's folder and the device it must be on: engine/ in the
-    home, or, with the encrypted vault on, its folder outside the vault
-    (service/vault.engine_dir), which is on another file system than the vault.
-    None when that outside folder does not exist. OSError when it is not the
-    person's own real folder where the app moves it (a link, say): never followed."""
-    from service.vault import engine_dir, support_dir
+def _engine_roots(root: Path, user_home: Path) -> list[tuple[Path, int] | None]:
+    """The bundled engine's folders, each with the device it must be on: engine/ in
+    the home and, with the encrypted vault on, the folder outside the vault that
+    holds its models (service/vault.outside_engine_dir), on another file system than
+    the vault. The engine's log and prompt cache live in engine/, inside the vault;
+    on a Mac whose vault an older Harbor turned on they are outside until they have
+    moved in, and a move cut short can leave them in both, so a reset looks in both.
+    A folder outside that does not exist is left out. One that is not the person's
+    own real folder where the app keeps it (a link, say) is never followed: None when
+    it holds the engine's own state (an older layout, whose log and cache a reset
+    can't reach), and left out when it holds only models, which a reset never erases."""
+    from service.vault import _holds_engine_state, outside_engine_dir, support_dir
     inside = root / "engine"
-    engine = engine_dir(inside, user_home)
-    if engine == inside:
-        return inside, root.lstat().st_dev
+    found: list[tuple[Path, int] | None] = [(inside, root.lstat().st_dev)]
+    engine = outside_engine_dir(user_home)
+    if engine is None or engine == inside:
+        return found
     try:
         info = engine.lstat()
     except FileNotFoundError:
-        return None
+        return found
+    except OSError:
+        return found + [None]
+    foreign = found + ([None] if _holds_engine_state(engine) else [])
     try:
         real = engine.resolve(strict=True)
         expected = support_dir(Path(user_home)).parent.resolve(strict=True) / "engine"
-    except RuntimeError:            # a link loop
-        raise OSError(errno.ELOOP, "the engine's folder can't be resolved") from None
+    except (OSError, RuntimeError):     # RuntimeError: a link loop
+        return foreign
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or real != expected:
-        raise OSError(errno.EPERM, "the engine's folder is not where Harbor keeps it")
-    return real, info.st_dev
+        return foreign
+    return found + [(real, info.st_dev)]
 
 
 def _erase_engine(root: Path, user_home: Path, doomed: list[str], trash_id: str | None, out: dict) -> None:
-    """Delete these paths inside engine/ (``engine.log``, ``base/cache``...)."""
+    """Delete these paths inside engine/ (``engine.log``, ``base/cache``...), in each
+    of the engine's folders that holds them."""
     try:
-        found = _engine_root(root, user_home)
+        roots = _engine_roots(root, user_home)
     except OSError:
-        # Said, never retried: what it holds can't be reached safely.
-        out["failed"] += ["engine/" + rel for rel in doomed]
-        out["stuck"] += ["engine/" + rel for rel in doomed]
-        return
-    if found is None:
-        return
-    engine, device = found
-    if not _real_folder(engine, device):
-        return
-    for rel in doomed:
-        folder_rel, _, name = rel.rpartition("/")
-        folder = engine / folder_rel if folder_rel else engine
-        # Never through a link: base/ itself must be a real folder of this disk.
-        if not _real_folder(folder, device) or not os.path.lexists(folder / name):
+        roots = [None]
+    for found in roots:
+        if found is None:
+            # Said, never retried: what it holds can't be reached safely.
+            out["failed"] += ["engine/" + rel for rel in doomed]
+            out["stuck"] += ["engine/" + rel for rel in doomed]
             continue
-        _erase_names(folder, [name], device, trash_id, "engine/" + (folder_rel + "/" if folder_rel else ""), out)
+        engine, device = found
+        if not _real_folder(engine, device):
+            continue
+        for rel in doomed:
+            folder_rel, _, name = rel.rpartition("/")
+            folder = engine / folder_rel if folder_rel else engine
+            # Never through a link: base/ itself must be a real folder of this disk.
+            if not _real_folder(folder, device) or not os.path.lexists(folder / name):
+                continue
+            _erase_names(folder, [name], device, trash_id, "engine/" + (folder_rel + "/" if folder_rel else ""), out)
 
 
 def _engine_trash(root: Path, user_home: Path, trash_id: str) -> list[str]:
-    """This reset's trash entries in engine/ and engine/base/ (as paths inside engine/)."""
-    found: list[str] = []
+    """This reset's trash entries in engine/ and engine/base/ (as paths inside engine/),
+    in any of the engine's folders."""
+    found: set[str] = set()
     try:
-        located = _engine_root(root, user_home)
+        roots = _engine_roots(root, user_home)
     except OSError:
-        located = None
-    if located is None:
-        return found
-    engine, device = located
-    for rel in ("", "base"):
-        folder = engine / rel if rel else engine
-        if not _real_folder(engine, device) or not _real_folder(folder, device):
+        roots = []
+    for located in roots:
+        if located is None:
             continue
-        with contextlib.suppress(OSError):
-            found += [f"{rel}/{name}" if rel else name for name in sorted(os.listdir(folder))
-                      if trash_path_ok(f"engine/{rel}/{name}" if rel else f"engine/{name}", trash_id)]
-    return found
+        engine, device = located
+        for rel in ("", "base"):
+            folder = engine / rel if rel else engine
+            if not _real_folder(engine, device) or not _real_folder(folder, device):
+                continue
+            with contextlib.suppress(OSError):
+                found.update(f"{rel}/{name}" if rel else name for name in os.listdir(folder)
+                             if trash_path_ok(f"engine/{rel}/{name}" if rel else f"engine/{name}", trash_id))
+    return sorted(found)
+
+
+def _owned_by_another(path: Path) -> bool:
+    """Whether another account (root: macOS itself) owns this entry, read without
+    following a link. One that can't be read counts as this account's own."""
+    try:
+        return path.lstat().st_uid != os.getuid()
+    except OSError:
+        return False
+
+
+def _erase_housekeeping(folder: Path, names: list[str], device: int, prefix: str, out: dict) -> None:
+    """Delete these entries of one of macOS's own folders, as _erase_names does and never
+    to the trash. An entry another account owns (root's: macOS's own) that this account
+    isn't allowed to delete is out of its reach, as a folder it can't list is: the folder
+    (``prefix``) goes to ``unreachable``, never a failure. An entry of this account's own
+    that can't be deleted is still said."""
+    theirs = [name for name in names if _owned_by_another(folder / name)]
+    _erase_names(folder, [name for name in names if name not in theirs], device, None, prefix, out)
+    for name in theirs:
+        try:
+            _remove(folder / name, device)
+        except FileNotFoundError:
+            pass
+        except PermissionError:     # EACCES or EPERM
+            if prefix not in out["unreachable"]:
+                out["unreachable"].append(prefix)
+            continue
+        except OSError:
+            out["failed"].append(prefix + name)
+            out["stuck"].append(prefix + name)
+            continue
+        out["removed"].append(prefix + name)
+
+
+def _empty_housekeeping(root: Path, device: int, out: dict) -> None:
+    """Empty the volume's own folders (VOLUME_HOUSEKEEPING), keeping each folder, its
+    folders per user and macOS's settings for the volume. Only a real folder of the
+    home's file system is entered; under one of these names, a link or anything else is
+    deleted like any other entry (a link as a link, never followed). Nothing here goes
+    to the trash, since a later pass retries only Harbor's own names: what can't be
+    deleted is said at once, and a folder of this account's that can't even be listed
+    is said as its path with a trailing "/" (cant_delete_lines: "Couldn't empty"). A
+    folder macOS keeps as its own (another account's, root's, as with the vault attached
+    with owners on) that this account can't list is out of its reach, not a failure, and
+    so is a folder it can list whose entries are another account's and can't be deleted
+    (_erase_housekeeping): nothing the person could do here would reach them.
+    ``unreachable`` lists those folders, as paths with a trailing "/", and ``emptied`` each
+    folder left with nothing but those settings."""
+    for name, (per_user, keep) in sorted(VOLUME_HOUSEKEEPING.items()):
+        folder = root / name
+        if not os.path.lexists(folder):
+            continue
+        before = len(out["failed"]) + len(out["unreachable"])
+        if not _real_folder(folder, device):
+            _erase_names(root, [name], device, None, "", out)
+            continue
+        targets = [(folder, name + "/")]
+        if per_user:
+            own = _OWN_FOLDER[name].format(uid=os.getuid())
+            try:
+                entries = os.listdir(folder)
+            except OSError:
+                # Writable but not readable, as macOS makes .Trashes: each account reaches
+                # only its own folder, by name, and has nothing else there to empty.
+                entries = [own] if os.path.lexists(folder / own) else []
+            users = sorted(entry for entry in entries if _real_folder(folder / entry, device))
+            _erase_housekeeping(folder, sorted(set(entries) - set(users)), device, name + "/", out)
+            targets = [(folder / user, f"{name}/{user}/") for user in users]
+        for target, prefix in targets:
+            try:
+                names = sorted(entry for entry in os.listdir(target) if entry not in keep)
+            except PermissionError:
+                if _owned_by_another(target):
+                    out["unreachable"].append(prefix)
+                else:
+                    out["failed"].append(prefix)
+                    out["stuck"].append(prefix)
+                continue
+            except OSError:
+                out["failed"].append(prefix)
+                out["stuck"].append(prefix)
+                continue
+            _erase_housekeeping(target, names, device, prefix, out)
+        if len(out["failed"]) + len(out["unreachable"]) == before:
+            out["emptied"].append(name)
 
 
 def erase_engine_caches(home: Path, user_home: Path, trash_id: str) -> dict:
@@ -411,12 +528,17 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     pass retries) and ``stuck`` the entries that could not even be moved. A
     SQLite database is deleted only after its -wal/-shm/-journal files are, so a
     fresh database can never pick up an old write-ahead log on the next launch.
+    The volume's own folders are kept but emptied (_empty_housekeeping); ``emptied``
+    lists those it emptied, and ``unreachable`` those macOS keeps out of this account's
+    reach (never a failure).
     """
     root = checked_home(home, user_home)
     device = root.lstat().st_dev
-    out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": []}
+    out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": [], "emptied": [],
+                                 "unreachable": []}
     names = [entry.name for entry in os.scandir(root) if entry.name not in KEEP_ENTRIES]
     _erase_names(root, names, device, trash_id, "", out)
+    _empty_housekeeping(root, device, out)
     doomed = sorted(ENGINE_DELETE) + (list(ENGINE_CACHES) if engine_caches else [])
     if trash_id is not None:
         # Trash an earlier, interrupted pass of this reset left inside the engine.
@@ -429,19 +551,28 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
         out["failed"].append("config.yaml")
         out["stuck"].append("config.yaml")     # never retried: a later trim would drop new settings
     kept = sorted(name for name in os.listdir(root) if name in KEEP_ENTRIES)
-    return {"removed": sorted(out["removed"]), "failed": sorted(set(out["failed"])), "kept": kept,
-            "trashed": sorted(out["trashed"]), "stuck": sorted(set(out["stuck"]))}
+    return {"removed": sorted(set(out["removed"])), "failed": sorted(set(out["failed"])), "kept": kept,
+            "trashed": sorted(out["trashed"]), "stuck": sorted(set(out["stuck"])),
+            "emptied": sorted(out["emptied"]), "unreachable": sorted(out["unreachable"])}
 
 
 CONFIG_NOT_TRIMMED = "Couldn't trim config.yaml."
+# What the restart pass says when the plain copy left from turning the vault on is still
+# there (service/vault.plain_copy_left): a reset never reaches outside ~/.moe.
+PLAIN_COPY_LEFT = ("A plain, unencrypted copy of Harbor's data from before the vault was turned on is "
+                   "still in ~/.moe-vault-migrating. Harbor tries to erase it at every launch; you can "
+                   "also delete that folder yourself.")
 
 
 def cant_delete_lines(names) -> list[str]:
-    """The problem lines for entries left behind (config.yaml is trimmed, not deleted)."""
+    """The problem lines for entries left behind (config.yaml is trimmed, not deleted;
+    a path ending in "/" is one of the volume's own folders, which couldn't be emptied)."""
     names = sorted(set(names))
     lines = [CONFIG_NOT_TRIMMED] if "config.yaml" in names else []
-    rest = [n for n in names if n != "config.yaml"]
-    return (["Couldn't delete: " + ", ".join(rest)] if rest else []) + lines
+    folders = [n.rstrip("/") for n in names if n.endswith("/")]
+    rest = [n for n in names if n != "config.yaml" and not n.endswith("/")]
+    return ((["Couldn't delete: " + ", ".join(rest)] if rest else [])
+            + (["Couldn't empty macOS's own folders: " + ", ".join(folders)] if folders else []) + lines)
 
 
 def trash_path_ok(path: str, trash_id: str) -> bool:
@@ -467,29 +598,51 @@ def retry_trash(home: Path, user_home: Path, paths: list[str], trash_id: str) ->
             folder, _, name = path.rpartition("/")
             by_folder.setdefault(folder, []).append(name)
     for folder_rel, names in sorted(by_folder.items()):
-        folder, folder_device = root, device
         parts = folder_rel.split("/") if folder_rel else []
-        ok = True
         if parts[:1] == ["engine"]:
-            # The engine's own folder: outside the vault while it is on.
-            try:
-                located = _engine_root(root, user_home)
-            except OSError:
-                located = None
-            if located is None:
-                ok = False
-            else:
-                folder, folder_device = located
-                ok = _real_folder(folder, folder_device)
-            parts = parts[1:]
-        for part in parts:
-            folder = folder / part
-            ok = ok and _real_folder(folder, folder_device)
-        if not ok:
+            # The engine's folders: engine/ in the home and, with the vault on, the one
+            # outside it. The trash is in whichever of them it was made in.
+            folders, unreachable = _engine_trash_folders(root, user_home, parts[1:])
+        else:
+            reachable = all(_real_folder(root.joinpath(*parts[:i + 1]), device) for i in range(len(parts)))
+            folders, unreachable = ([(root.joinpath(*parts), device)], False) if reachable else ([], True)
+        for folder, folder_device in folders:
+            _erase_names(folder, names, folder_device, None, f"{folder_rel}/" if folder_rel else "", out)
+        if unreachable or not folders:
+            # Never called gone while a folder that may hold it can't be reached safely.
             out["failed"] += [f"{folder_rel}/{n}" for n in names]
+    return {"removed": sorted(set(out["removed"])), "pending": sorted(set(out["failed"]))}
+
+
+def _engine_trash_folders(root: Path, user_home: Path,
+                          parts: list[str]) -> tuple[list[tuple[Path, int]], bool]:
+    """This subfolder of each of the engine's folders that has it, with its device, and
+    whether one of those folders can't be reached safely (a link, another disk). The
+    trash in the ones that can is still deleted; what an unreachable one may hold is
+    never called gone."""
+    try:
+        roots = _engine_roots(root, user_home)
+    except OSError:
+        return [], True
+    found: list[tuple[Path, int]] = []
+    unreachable = False
+    for located in roots:
+        if located is None:
+            unreachable = True
             continue
-        _erase_names(folder, names, folder_device, None, f"{folder_rel}/" if folder_rel else "", out)
-    return {"removed": sorted(out["removed"]), "pending": sorted(set(out["failed"]))}
+        folder, device = located
+        if not os.path.lexists(folder):
+            continue
+        for part in ["", *parts]:
+            folder = folder / part if part else folder
+            if not os.path.lexists(folder):
+                break
+            if not _real_folder(folder, device):
+                unreachable = True
+                break
+        else:
+            found.append((folder, device))
+    return found, unreachable
 
 
 def leftover_entries(home: Path) -> list[str]:
@@ -810,17 +963,23 @@ def _engine_running(home: Path) -> bool:
     prompt cache forever. A process that can't be read counts as the engine:
     the cache is kept rather than deleted under it."""
     from service.engine.manager import recorded_engine
-    engine = Path(home) / "engine"
+    engines = [Path(home) / "engine"]
     from service.paths import MOE_DIR
     if Path(home) == MOE_DIR:
-        # With the encrypted vault on, the engine lives outside ~/.moe (service/vault.py).
-        # A light import: it resolves no engine mode.
-        from service.vault import engine_dir
-        engine = engine_dir(engine)
-    # No interpreter path: finding it means resolving the engine mode, which must not
-    # happen before the restart pass. A bare pid named like the engine counts as it.
-    record = recorded_engine(engine / "engine.pid", engine / "base", None, command_of=_command_of)
-    return record is not None and record[1] is not False
+        # With the encrypted vault on, an older Harbor's engine ran from the folder outside
+        # the vault until its state moved in (service/vault.py). A light import: it
+        # resolves no engine mode.
+        from service.vault import outside_engine_dir
+        outside = outside_engine_dir()
+        if outside is not None and outside != engines[0]:
+            engines.append(outside)
+    for engine in engines:
+        # No interpreter path: finding it means resolving the engine mode, which must not
+        # happen before the restart pass. A bare pid named like the engine counts as it.
+        record = recorded_engine(engine / "engine.pid", engine / "base", None, command_of=_command_of)
+        if record is not None and record[1] is not False:
+            return True
+    return False
 
 
 def _service_live(port: int = 8765) -> bool:
@@ -961,6 +1120,10 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
                 note(line)
             if doc["full_pass"] and not doc["engine_cache"]:
                 note("The engine's prompt cache was kept because the engine was still running.")
+            from service.vault import plain_copy_left
+            if plain_copy_left(user_home) is not None:
+                # The app erases it at every launch, before this pass; it couldn't.
+                note(PLAIN_COPY_LEFT)
             doc["phase"] = "erased"
             doc["in_progress"] = False
         else:
@@ -1279,6 +1442,7 @@ async def reset_harbor(request: Request) -> dict[str, Any]:
             state.running = False
     # Console record only: counts and Harbor's own file names, never personal data.
     _log(f"removed {len(sweep['removed'])} entries, kept {len(sweep['kept'])}, "
-         f"google accounts {accounts}, problems {[p['part'] for p in problems]}")
+         f"google accounts {accounts}, problems {[p['part'] for p in problems]}, "
+         f"macOS's own folders out of reach {sweep.get('unreachable', [])}")
     return _reply(erased=state.erased, accounts=accounts, problems=problems,
                   removed=len(sweep["removed"]), kept=sweep["kept"])
