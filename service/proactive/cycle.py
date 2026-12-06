@@ -833,6 +833,13 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         except Exception:  # noqa: BLE001 — no list means the item stands
             pass
     items = await asyncio.to_thread(collect or (lambda n, z: sources.collect(n, z, counts=looked)), now, tz)
+    # A Notes to-do's done mark or dismissal kept under the line-number id an earlier
+    # build gave it follows it to its new id, before anything below reads the marks.
+    if hasattr(store, "adopt_note_marks"):
+        try:
+            store.adopt_note_marks([i for i in items if i.get("source") == "notes"])
+        except Exception:  # noqa: BLE001 — an old mark not carried over only shows the to-do again
+            traceback.print_exc()
     # Picked WhatsApp, Slack and Discord chats: auto-add only (_chat_candidates), never triage or a card.
     # An injected collect (tests) reads none unless chat_collect is injected too.
     chats = await asyncio.to_thread(_read_chats, chat_collect if chat_collect is not None else

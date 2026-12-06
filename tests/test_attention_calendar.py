@@ -1,5 +1,6 @@
 """Synthetic capture consent, all-day wire and durable Calendar identities."""
 import hashlib
+import json
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -319,6 +320,67 @@ async def test_capture_retry_after_failure_still_never_replays_an_unknown(tmp_pa
         again = await outbox.request('create_calendar_event', payload, idempotency_key=key)
         assert again['status'] == 'unknown'
         assert channel.published == [action, action + ':1']
+    finally:
+        store._db.close()
+
+
+def _legacy_capture(path, key, result):
+    # A capture an earlier build claimed and answered with `result` as it stored it then.
+    store = AssistantStore(path)
+    action = 'calendar-capture:' + hashlib.sha256(key.encode()).hexdigest()
+    body = {'type': 'create_calendar_event', 'action_id': action, **event_payload()}
+    event = store.enqueue_event(body, dedupe_key='action:' + action, target={'type': 'calendar'},
+                                expires_at=time.time() + 60)
+    assert store.claim_calendar_action(event['id'], body['type'], action, body)['execute'] is True
+    with store.transaction():
+        store._db.execute("UPDATE assistant_events SET result=? WHERE id=?", (json.dumps(result), event['id']))
+    store._db.close()
+    return action
+
+
+SAVED_NO_ID = 'Calendar saved but returned no identity; check before retrying'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stored', [
+    {'ok': False, 'error': SAVED_NO_ID},                                   # never migrated
+    {'ok': False, 'status': 'failed', 'error': SAVED_NO_ID},               # migrated as failed
+    {'ok': False, 'error': 'Calendar save failed: The operation couldn’t be completed.'},
+    {'ok': False, 'status': 'failed', 'error': 'Calendar save failed: The operation couldn’t be completed.'},
+    {'ok': False, 'error': 'Wisp was interrupted; native Calendar outcome is unknown'},
+    {'ok': False, 'status': 'failed', 'error': 'Harbor was interrupted; native Calendar outcome is unknown'},
+], ids=['no-id', 'no-id-migrated', 'save-threw', 'save-threw-migrated', 'interrupted-old-name',
+        'interrupted-migrated'])
+async def test_capture_never_retries_an_old_build_result_whose_save_may_have_run(tmp_path, monkeypatch, stored):
+    # Earlier builds wrote these with no status after Calendar's save may already have run.
+    # Read as "failed", a capture would dispatch its next generation and could add the event twice.
+    key = 'capture:legacy-fixture'
+    action = _legacy_capture(tmp_path / 'assistant.db', key, stored)
+    store = AssistantStore(tmp_path / 'assistant.db')
+    channel = ClaimingChannel(store, [ADDED])
+    monkeypatch.setattr(outbox, 'hub', channel)
+    try:
+        assert [row['result']['status'] for row in store.reminder_actions_by_prefix(action)] == ['unknown']
+        again = await outbox.request('create_calendar_event', event_payload(), idempotency_key=key)
+        assert again['ok'] is False and again['status'] == 'unknown'
+        assert channel.published == []
+    finally:
+        store._db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', ['Calendar access denied or no writable default calendar',
+                                   'Calendar creation payload or handler is unavailable'])
+async def test_capture_still_retries_an_old_build_refusal_made_before_any_save(tmp_path, monkeypatch, error):
+    key = 'capture:legacy-refusal-fixture'
+    action = _legacy_capture(tmp_path / 'assistant.db', key, {'ok': False, 'error': error})
+    store = AssistantStore(tmp_path / 'assistant.db')
+    channel = ClaimingChannel(store, [ADDED])
+    monkeypatch.setattr(outbox, 'hub', channel)
+    try:
+        assert [row['result']['status'] for row in store.reminder_actions_by_prefix(action)] == ['failed']
+        assert await outbox.request('create_calendar_event', event_payload(), idempotency_key=key) == ADDED
+        assert channel.published == [action + ':1']
     finally:
         store._db.close()
 
