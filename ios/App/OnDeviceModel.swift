@@ -244,8 +244,10 @@ final class OnDeviceModel {
             let files = kind.filesToDownload(from: bundle)
             try await install(id: bundle.id, kind: kind, files: files, source: "your Mac's copy") { file in
                 // Proves the Mac again before every attempt, so a retry never sends the token unproved.
+                // Wi-Fi only, as from Hugging Face: Tailscale also runs over cellular.
                 try await VerifiedFileDownloader.download(
-                    gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size
+                    gateway: gateway, model: bundle.id, file: file.name, maxBytes: file.size,
+                    configuration: VerifiedFileDownloader.webConfiguration()
                 ) { [weak self] received, _ in
                     Task { @MainActor in
                         // A late update after a cancel or a failure must not make Settings busy again.

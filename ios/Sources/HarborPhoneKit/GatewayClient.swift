@@ -387,8 +387,9 @@ public enum VerifiedFileDownloader {
         }
     }
 
-    /// For model downloads from the web: Wi-Fi only. Cellular, personal hotspots and Low Data
-    /// Mode are refused at once (`Failure.needsWiFi`), so a multi-GB model never uses a data plan.
+    /// For model downloads, from the web or copied from the Mac: Wi-Fi only. Cellular, personal
+    /// hotspots and Low Data Mode are refused at once (`Failure.needsWiFi`), so a multi-GB model
+    /// never uses a data plan.
     public static func webConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         configuration.allowsExpensiveNetworkAccess = false

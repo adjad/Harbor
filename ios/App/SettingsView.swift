@@ -334,8 +334,8 @@ struct OnDeviceSettingsView: View {
                 Text(!anyFits
                      ? "This iPhone has too little memory to run a model on the device."
                      : model.gateway == nil
-                     ? "Pair your Mac first. It sends the model over Tailscale, checked file by file."
-                     : "Copies the model your Mac offers (\(recommended.displayName) if it has it) over Tailscale. Every file is checked against your Mac's copy before it's used.")
+                     ? "Pair your Mac first. It sends the model over Tailscale on Wi-Fi, checked file by file."
+                     : "Copies the model your Mac offers (\(recommended.displayName) if it has it) over Tailscale on Wi-Fi. Every file is checked against your Mac's copy before it's used.")
             }
         }
         .navigationTitle("iPhone")
