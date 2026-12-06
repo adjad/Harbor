@@ -82,7 +82,7 @@ struct SettingsView: View {
         if !OnDeviceModel.isSupportedHere { return "Unavailable here" }
         switch model.onDevice.state {
         case .installed: return "\(model.onDevice.activeKind?.shortName ?? "Model") ready"
-        case .downloading, .verifying: return "Downloading…"
+        case .preparing, .downloading, .verifying: return "Downloading…"
         default: return "Not installed"
         }
     }
@@ -274,6 +274,9 @@ struct OnDeviceSettingsView: View {
                     }
                 }
                 switch onDevice.state {
+                case .preparing:
+                    HStack { Text("Getting ready…"); Spacer(); ProgressView() }
+                    Button("Cancel", role: .destructive) { onDevice.cancelDownload() }
                 case .downloading(let file, let received, let total):
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Downloading \(file)")
