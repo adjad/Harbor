@@ -951,6 +951,11 @@ def test_google_connect_how_to_is_a_capability_answer():
     assert "Settings › Privacy" in hint.split("Disconnect & erase")[1]
     for stale in ("Settings → Google", "> Google >", "Quick Settings", "Harbor window"):
         assert stale not in hint, stale
+    # Disconnect & erase removes the account and what Harbor cached from it, not
+    # the chats, memory facts and logs (PRIVACY.md), so the hint must not promise more.
+    assert "everything Harbor derived" not in hint
+    erase = hint.split("Disconnect & erase")[1]
+    assert "chats" in erase and "memory facts" in erase and "logs" in erase and "stay" in erase
     assert "never mention internal tool names" in mo.ASK_KNOWLEDGE_HINT.lower().replace("never mention", "never mention")
     assert "is a contact:" in mo.ASK_STYLE_HINT
 

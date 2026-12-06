@@ -559,7 +559,8 @@ ASK_CAPABILITY_HINT = (
     "in the browser; (2) Harbor reads Gmail and "
     "Google Calendar and builds your to-dos in about a minute; (3) "
     "to remove it later, choose \"Disconnect & erase\" next to the account in Settings › Privacy, "
-    "which removes the account and everything Harbor derived from it. Never say it cannot be done."
+    "which removes the account and the mail, calendar and tasks Harbor cached from it; chats, "
+    "memory facts and logs stay (Reset removes those). Never say it cannot be done."
 )
 
 # Harbor's own reports, in the order a self-question should reach for them: each

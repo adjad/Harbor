@@ -48,9 +48,10 @@ the user untick it, and older tokens predate it, so the scopes Google actually
 granted are recorded per account and Calendar is fetched only when granted;
 mail never depends on it.
 
-Disconnecting an account also erases everything Harbor derived from it: its
-mail caches, its Google Calendar events, the mail overviews written from the
-combined inbox, and its proactive cards/to-dos (`erase_account_data`).
+Disconnecting an account also erases what Harbor cached from it: its mail
+caches, its Google Calendar events, the mail overviews written from the
+combined inbox, and its proactive cards/to-dos (`erase_account_data`). Chats
+that quoted it, memory facts learned from it and the logs are kept.
 
 Each account's refresh token lives in the login Keychain
 (service/config/google_tokens.py); ~/.moe/gmail.json (0600) holds the rest and
