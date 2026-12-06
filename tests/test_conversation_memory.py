@@ -1670,6 +1670,76 @@ def test_a_legacy_summary_keeps_the_numbers_that_open_its_sentences():
     assert '3.5% interest rate agreed with the bank.' in notes
 
 
+def _inline(context, text, default=None):
+    return {k: v for k, v in context.parse_checkpoint(
+        text, **({} if default is None else {'default': default})).items() if v}
+
+
+@pytest.mark.parametrize('line, where, note', [
+    ('Key details: Gate code 5521#', 'Key details', 'Gate code 5521#'),
+    ('About the user: Has a sister named Priya', 'About the user', 'Has a sister named Priya'),
+    ('Done or decided: Booked the vet', 'Done or decided', 'Booked the vet'),
+    ('Open threads: Find a plumber', 'Open threads', 'Find a plumber'),
+    ('Closed threads: Book the dentist for next week', 'Closed threads', 'Book the dentist for next week'),
+    ('- About the user: Has a sister named Priya', 'About the user', 'Has a sister named Priya'),
+    ('**Key details:** Gate code 5521#', 'Key details', 'Gate code 5521#'),
+    ('* **Key details**: Gate code 5521#', 'Key details', 'Gate code 5521#'),
+    ('key details : Gate code 5521#', 'Key details', 'Gate code 5521#'),
+    ('KEY DETAILS:Gate code 5521#', 'Key details', 'Gate code 5521#'),
+    ('Key details: **Gate code 5521#**', 'Key details', 'Gate code 5521#'),
+])
+def test_an_inline_section_heading_files_its_note_under_that_section(line, where, note):
+    from service.memory import context
+    for default in (context._DEFAULT_SECTION, context.CONDENSED):
+        assert _inline(context, line, default) == {where: [note]}
+
+
+@pytest.mark.parametrize('line', [
+    'Open threads: none', 'Closed threads: none', 'Key details: N/A', 'Open threads: (none)',
+    'About the user: nothing new', 'Open threads: **none**', 'Key details: none yet',
+    'Nothing new to add.', 'Nothing to add', 'No new notes.', '- no new notes', 'none yet',
+    'Done or decided: Nothing new to add.',
+])
+def test_placeholder_lines_are_not_kept_as_notes(line):
+    from service.memory import context
+    assert _inline(context, line) == {}
+
+
+@pytest.mark.parametrize('line', [
+    # Not a heading followed by a note: kept as the literal note it always was.
+    'Key details are in the doc', 'Open threads remain', '- Done or decided to go ahead',
+    'The key details: none of them', "About the user's sister: Priya", 'Key detail: gate 5521#',
+    'Remember: Key details matter', 'Notes: none', 'Closed threads are listed below',
+    'Details: Key details: gate', 'Condensed notes (reference only): foo',
+    'Booked the dentist for Thursday', '1. Call Dana', 'Gate code: 5521#',
+])
+def test_a_line_that_only_mentions_a_heading_stays_a_literal_note(line):
+    from service.memory import context
+    from service.memory.context import _DEFAULT_SECTION, _note
+    assert _inline(context, line, _DEFAULT_SECTION) == {_DEFAULT_SECTION: [_note(line)]}
+
+
+def test_inline_headings_in_a_fold_answer_are_filed_and_close_a_thread():
+    from service.memory import context
+    prior = context.parse_checkpoint('Open threads:\n- Book the dentist for next week\n- Find a plumber')
+    merged = context.merge_notes(prior, (
+        'About the user: Has a sister named Priya\n'
+        'Key details: Gate code 5521#\n'
+        'Open threads: none\n'
+        'Closed threads: Book the dentist for next week\n'
+        'Nothing new to add.'))
+    assert merged['About the user'] == ['Has a sister named Priya']
+    assert merged['Key details'] == ['Gate code 5521#']
+    assert merged['Open threads'] == ['Find a plumber']
+    assert merged['Done or decided'] == []
+
+
+def test_a_bare_line_after_an_inline_heading_follows_that_heading():
+    from service.memory import context
+    assert _inline(context, 'Key details: Gate code 5521#\n- Pool opens at 7', 'Done or decided') == {
+        'Key details': ['Gate code 5521#', 'Pool opens at 7']}
+
+
 def test_a_fold_that_drops_a_users_number_carries_the_line_forward(summary_world):
     context, sessions, sid, fill, fold = summary_world
     sessions.add_turn(sid, 'user', 'My library card number is 22190045 and my sister is Priya.')

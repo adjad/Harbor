@@ -584,7 +584,9 @@ _LIVE_TAIL = 8
 _PRESSURE_HIGH = 0.8
 _PRESSURE_LOW = 0.5
 
-_NOTHING_NEW = re.compile(r"^\(?\s*(?:nothing(?: new)?(?: worth keeping)?|none|n/?a)\s*\)?\.?$", re.I)
+_NOTHING_NEW = re.compile(
+    r"^\(?\s*(?:nothing(?: new)?(?: worth keeping)?(?: to add)?|no new notes?|none(?: yet)?|n/?a)\s*\)?\.?$",
+    re.I)
 # A numbered marker needs a space after it: "1. item" is a list, "3.5% rate" and
 # "9.30 call" are notes that start with a number.
 _BULLET = re.compile(r"^\s*(?:[-*•]\s*|\d+[.)](?:\s+|$))")
@@ -593,6 +595,25 @@ _BULLET = re.compile(r"^\s*(?:[-*•]\s*|\d+[.)](?:\s+|$))")
 # a lower-case word (a name mid-sentence, not the first word).
 _KEY_DIGITS = re.compile(r"[A-Za-z]*\d[\w#,.:/'-]*")
 _KEY_NAME = re.compile(r"(?<=[a-z0-9,;:] )[A-Z][a-z]{2,}")
+# A section name followed by its note on the same line, the way the fold prompt
+# lists them: "Key details: Gate code 5521#", "- **Closed threads:** Book the
+# dentist". A line that is only the heading is _heading's.
+_INLINE_HEADING = re.compile(
+    r"^[^\S\n]*(?:[-*•][^\S\n]*)?[*_#\s]*(" + "|".join(re.escape(n) for n in SECTIONS + ("Closed threads",))
+    + r")[*_\s]*:(?:[*_]+(?=\s))?\s*(\S.*)$", re.I)
+_EMPHASIZED = re.compile(r"^(\*\*|__|\*|_)(.+?)\1$")
+
+
+def _inline_heading(line: str) -> tuple[str, str] | None:
+    """(section, note) for a line that opens a section and carries its note."""
+    found = _INLINE_HEADING.match(line)
+    if not found:
+        return None
+    name = found.group(1).casefold()
+    section = next(n for n in SECTIONS + (_CLOSED,) if n.casefold() == name)
+    rest = found.group(2).strip()
+    wrapped = _EMPHASIZED.match(rest)
+    return section, (wrapped.group(2).strip() if wrapped else rest)
 
 
 def _heading(line: str) -> str | None:
@@ -644,7 +665,10 @@ def parse_checkpoint(text: str, *, default: str = CONDENSED) -> dict[str, list[s
         if heading is not None:
             current, headed = heading, True
             continue
-        if (not headed or current == CONDENSED) and len(line.strip()) > _NOTE_MAX_CHARS:
+        free_text = not headed or current == CONDENSED
+        if inline := _inline_heading(line):
+            (current, line), headed = inline, True
+        if free_text and len(line.strip()) > _NOTE_MAX_CHARS:
             # A paragraph from an earlier free-form summary (or the prior
             # summary an earlier fallback kept under its condensed-notes
             # label): one note per clause run, so no fact is cut off its end.
