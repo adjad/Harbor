@@ -186,12 +186,14 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
             chosen = day
         return (chosen, "") if unambiguous_local_time(chosen) else (None, "")
 
+    # "next friday" said on a Friday is a week out; a bare "friday" is today.
+    following = rf"(?:(?P<next>next)\s+(?=(?:{_WEEKDAY_NAMES})\b))?"
     phrases: list[tuple[str, str, tuple[int, int]]] = []
     if match := re.search(
-            rf"\b(?P<day>{day})\b(?:\s+(?P<word>{timeword}))?"
+            rf"\b{following}(?P<day>{day})\b(?:\s+(?P<word>{timeword}))?"
             rf"(?:\s+at\s+(?P<clock>{clock})|\s+at\s+(?P<bare>{bare})"
             rf"|\s+(?P<direct>{ampm})|\s+(?P<named>noon|midnight))?\b", value, re.I):
-        phrase = match.group("day")
+        phrase = ("next " if match.group("next") else "") + match.group("day")
         defaulted = ""
         if match.group("word"):
             phrase += " " + match.group("word")
@@ -209,9 +211,10 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
             defaulted = "tonight"
         phrases.append((phrase, defaulted, match.span()))
     if match := re.search(rf"(?:\bat\s+(?P<bare>{bare})|\b(?P<clock>{clock}))"
-                          rf"\s+(?:on\s+)?(?P<day>{day})\b", value, re.I):
+                          rf"\s+(?:on\s+)?{following}(?P<day>{day})\b", value, re.I):
         said = match.group("clock") or match.group("bare")
-        phrases.insert(0, (f"{match.group('day')} at {said}", "", match.span()))
+        day_said = ("next " if match.group("next") else "") + match.group("day")
+        phrases.insert(0, (f"{day_said} at {said}", "", match.span()))
     if not phrases and (match := re.search(rf"\b(?:at|by|this|next|later)?\s*(?P<word>{timeword})\b",
                                            value, re.I)):
         if clock_check and _unused_clock(value, [match.span()]):

@@ -100,15 +100,18 @@ _CLOCK_PHRASE = (
     r"(?:\s*(?:[ap]\.?m\.?|o['’]?clock))?"
     r"(?:\s*(?:or|/|-)\s*\d{1,2})?|noon|midnight)")
 _ALERT_DAY = rf"(?:today|tomorrow|tonight|{_WEEKDAY})"
+# The "next" of "next friday" stays with its day: said on a Friday, it is a
+# week out, where a bare "friday" is today.
+_NEXT_DAY = rf"(?:next\s+(?=(?:{_WEEKDAY})\b))?"
 # Detect attempted clock clauses independently of the supported parser. Keep
 # malformed clocks, but not following subject prose. Courtesy words do not
 # participate in identifying or validating the clock span.
 _ATTEMPTED_ALERT = re.compile(
-    rf"(?<![\w:])(?:(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_ALERT_DAY}\b|"
+    rf"(?<![\w:])(?:(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_NEXT_DAY}{_ALERT_DAY}\b|"
     rf"at\s+{_CLOCK_PHRASE}(?![\w:]))", re.I)
 _TRAILING_ALERT = re.compile(
-    rf"(?<![\w:])(?P<time>(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_ALERT_DAY}|"
-    rf"(?:on\s+)?{_ALERT_DAY}(?:\s+(?:{_TIME_WORD}))?(?:\s+at\s+{_CLOCK_PHRASE})?|"
+    rf"(?<![\w:])(?P<time>(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_NEXT_DAY}{_ALERT_DAY}|"
+    rf"(?:on\s+)?{_NEXT_DAY}{_ALERT_DAY}(?:\s+(?:{_TIME_WORD}))?(?:\s+at\s+{_CLOCK_PHRASE})?|"
     rf"at\s+{_CLOCK_PHRASE})\s*[.!?]*$", re.I)
 
 
@@ -189,7 +192,7 @@ def reminder_temporal_text(text: str) -> str:
     for attempt in attempts:
         # A count in the subject stays content when the following date has
         # its own explicit clock: 'reserve a table for six tomorrow at 9am'.
-        count = re.fullmatch(rf"for\s+{_HOUR_WORD}\s+(?P<day>{_ALERT_DAY})",
+        count = re.fullmatch(rf"for\s+{_HOUR_WORD}\s+(?P<day>{_NEXT_DAY}{_ALERT_DAY})",
                              attempt.group(), re.I)
         if count and re.match(r"\s+at\s+", subject[attempt.end():], re.I):
             spans.append((attempt.start() + count.start("day"), attempt.end()))
@@ -349,12 +352,12 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
     candidates: list[str] = []
     day_part = None  # where a part-of-day word said with a day sits
     if m := re.search(
-            rf"\b(?P<day>today|tomorrow|tonight|{_WEEKDAY})\b"
+            rf"\b(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|tonight|{_WEEKDAY})\b"
             rf"(?:\s+(?:in\s+the\s+)?(?P<word>{_TIME_WORD}))?"
             r"(?:\s+(?:at\s+)?(?P<named>noon|midnight)\b"
             r"|\s+at\s+(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?",
             lowered, re.I):
-        phrase = m.group("day")
+        phrase = m.group("next") + m.group("day")
         if word := m.group("word"):
             day_part = m.span("word")
             phrase += " " + word
@@ -366,8 +369,8 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
         candidates.append(phrase)
     if m := re.search(
             r"\b(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+"
-            rf"(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I):
-        candidates.insert(0, f"{m.group('day')} at {m.group('clock')}")
+            rf"(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I):
+        candidates.insert(0, f"{m.group('next')}{m.group('day')} at {m.group('clock')}")
     # "at 10 tonight" is "tonight at 10". An am clock is left out: "tonight
     # at 1am" would resolve to this morning. It is the alert only when no
     # other day is said and no day or clock comes before it: in "tomorrow at
@@ -380,9 +383,9 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
             or _CLOCK.search(lowered[:m.start()])):
         candidates.insert(0, f"tonight at {m.group('bare') or m.group('pm')}")
     if m := re.search(
-            rf"\b(?P<word>noon|midnight)\s+(?P<day>today|tomorrow|{_WEEKDAY})\b",
+            rf"\b(?P<word>noon|midnight)\s+(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b",
             lowered, re.I):
-        candidates.insert(0, f"{m.group('day')} {m.group('word')}")
+        candidates.insert(0, f"{m.group('next')}{m.group('day')} {m.group('word')}")
     if clock:
         candidates.append(clock.group(0))
 

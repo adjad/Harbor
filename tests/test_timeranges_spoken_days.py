@@ -319,6 +319,7 @@ def test_a_window_that_must_not_have_ended_keeps_this_months_bare_day(period, no
     (datetime(2026, 12, 7, 10, 0), "2026-12-11"),    # Monday
     (datetime(2026, 12, 9, 21, 43), "2026-12-11"),   # Wednesday night
     (datetime(2026, 12, 10, 8, 0), "2026-12-11"),    # Thursday
+    (datetime(2026, 12, 11, 8, 0), "2026-12-18"),    # Friday, before the hour
     (datetime(2026, 12, 11, 10, 0), "2026-12-18"),   # Friday, after the hour
     (datetime(2026, 12, 13, 23, 30), "2026-12-18"),  # Sunday night
 ])
@@ -334,6 +335,46 @@ def test_next_friday_is_one_day_on_every_path(now, expected):
     assert f"{resolve_alert_datetime('remind me next friday at 9am to call', now=now):%Y-%m-%d %H:%M}" == at_nine
     named, defaulted = resolve_named_time("text Sam next friday at 9am saying hi", now=now)
     assert (f"{named:%Y-%m-%d %H:%M}", defaulted) == (at_nine, "")
+
+
+MON_EARLY = datetime(2026, 12, 7, 8, 0)     # a Monday, before 9
+FRI_DAWN = datetime(2026, 12, 11, 7, 30)    # a Friday, before 9
+
+
+@pytest.mark.parametrize("text,now,expected", [
+    # Said on that weekday before the clock, "next" was dropped and the
+    # reminder went off today.
+    ("remind me next monday at 9am to call the bank", MON_EARLY, "2026-12-14T09:00"),
+    ("remind me next friday at 5pm to pay rent", FRI_DAWN, "2026-12-18T17:00"),
+    ("remind me to renew the passport next friday", FRI_DAWN, "2026-12-18T09:00"),
+    ("remind me to pay rent next friday at 5pm", FRI_DAWN, "2026-12-18T17:00"),
+    ("remind me next friday evening to call mom", FRI_DAWN, "2026-12-18T18:00"),
+    ("remind me at 9am next friday to renew the passport", FRI_DAWN, "2026-12-18T09:00"),
+    ("remind me 5pm next friday to pay rent", FRI_DAWN, "2026-12-18T17:00"),
+    ("remind me at noon next friday to call mom", FRI_DAWN, "2026-12-18T12:00"),
+    ("remind me to pay rent at 5pm next friday", FRI_DAWN, "2026-12-18T17:00"),
+    ("set a reminder for next friday at 5pm to pay rent", FRI_DAWN, "2026-12-18T17:00"),
+    # Unchanged: a bare weekday is today, "next" on another day is the coming
+    # one, and a "next" that names no weekday.
+    ("remind me friday at 5pm to pay rent", FRI_DAWN, "2026-12-11T17:00"),
+    ("remind me this friday at 9am to renew the passport", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me to renew the passport friday", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me next friday at 9am to renew the passport", datetime(2026, 12, 10, 10, 0),
+     "2026-12-11T09:00"),
+    ("remind me next tuesday at 9 to call mom", MON_EARLY, "2026-12-08T09:00"),
+    ("remind me to call the next door neighbor friday at 9am", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me to book the next flight friday at 9am", FRI_DAWN, "2026-12-11T09:00"),
+    ("remind me to pay rent next friday at 5pm", datetime(2026, 12, 11, 18, 30), "2026-12-18T17:00"),
+])
+def test_next_weekday_said_that_day_is_a_week_out_on_every_reminder_path(text, now, expected):
+    from service import model_only as mo
+    from service.reminder_intent import resolve_alert_datetime
+    from service.tasks.temporal import resolve_named_time
+
+    want = datetime.fromisoformat(expected)
+    assert resolve_alert_datetime(text, now=now) == want
+    assert resolve_named_time(text, now=now)[0] == want
+    assert mo.typed_reminder(text, now=now)["when_iso"] == expected
 
 
 MON = datetime(2026, 12, 7, 10, 0)
