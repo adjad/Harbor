@@ -915,6 +915,12 @@ _VOICE_LOCAL = ("Your voice is turned into text by my model on this Mac; I keep 
                 "leaves your Mac. It needs a model that can hear, like Gemma 4 E4B.")
 _VOICE_CLOUD = ("Your recording is sent to {host} to be turned into text, and Harbor keeps no recording. "
                 "It needs a cloud model that can hear, like Gemini 3.8 Flash.")
+# Where Mail suggestions read mail (service/mail_memory/runner.py): this Mac, or the cloud
+# model under cloud "Everything", which reads further back (CLOUD_WINDOW_DAYS).
+_MAIL_LOCAL = "from the last 90 days, on this Mac"
+_MAIL_CLOUD = "from the last {days} days, sending each email's text to the cloud model at {host}"
+_MAIL_UNSURE = "from recent months (I couldn't check just now whether that is on this Mac or with a cloud model)"
+_MAIL_PAUSED = "paused while a cloud model answers for me, so I read none of your mail for them now. Otherwise, "
 
 
 # How-to entries: (keywords that pick it, the step). A specific question
@@ -938,7 +944,7 @@ _HOWTO = (
      "window's Memory → About you."),
     (r"mail suggestion|suggestions? from (?:my )?(?:mail|email)|found in your mail|old(?:er)? (?:mail|email)|mail memory",
      "**Mail suggestions**: when nobody is asking me anything, I read your Sent mail and Mail's "
-     "Primary, Transactions and Updates from the last 90 days, on this Mac, and find dates you "
+     "Primary, Transactions and Updates " + _MAIL_LOCAL + ", and find dates you "
      "might forget. The Brief shows only the important ones (yours to keep, from a person, about "
      "money, an account or an appointment) due within 30 days: **Add** puts one in Reminders. "
      "I never read spam, trash or archive. Promotions (Mail's, and Gmail's Promotions and Social tabs) "
@@ -1006,10 +1012,31 @@ def _voice_step(step: str) -> str:
     return step.replace(_VOICE_LOCAL, cloud)
 
 
+def _mail_step(step: str) -> str:
+    """The Mail suggestions step as the walk stands now, by the walk's own checks
+    (runner._stand_down, runner.window_days): a remote-only profile with
+    remote_parity (cloud "Everything" answering) reads on the cloud model, one
+    without it stands the walk down. Pending Everything and an optional cloud
+    model leave it on this Mac."""
+    try:
+        from service.inference.remote_policy import remote_only_profile, remote_parity
+        profile = remote_only_profile()
+        if profile is None:
+            return step
+        if not remote_parity():
+            return step.replace("**Mail suggestions**: ", "**Mail suggestions**: " + _MAIL_PAUSED, 1)
+        from service.mail_memory.runner import CLOUD_WINDOW_DAYS
+        cloud = _MAIL_CLOUD.format(days=CLOUD_WINDOW_DAYS, host=_host(getattr(profile, "base_url", "")))
+    except Exception:  # noqa: BLE001 - never say "on this Mac" unchecked
+        cloud = _MAIL_UNSURE
+    return step.replace(_MAIL_LOCAL, cloud)
+
+
 def _howto_steps(guide: bool) -> list[tuple[str, str]]:
     """The how-to entries this build can follow: without Google sign-in or a
     connected account, the Google steps change (or drop out of the guide)."""
-    howto = [(keys, _voice_step(step) if _VOICE_LOCAL in step else step) for keys, step in _HOWTO]
+    howto = [(keys, _voice_step(step) if _VOICE_LOCAL in step else
+              _mail_step(step) if _MAIL_LOCAL in step else step) for keys, step in _HOWTO]
     if _google_connected() or _google_sign_in():
         return howto
     steps = []

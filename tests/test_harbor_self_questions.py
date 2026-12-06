@@ -331,6 +331,43 @@ def test_howto_mail_suggestions_says_which_promotions_are_still_read():
     assert "Forums" in text
 
 
+def test_howto_mail_suggestions_says_where_the_mail_is_read(monkeypatch):
+    # mail_memory/runner.py: under cloud "Everything" (a remote-only profile plus remote_parity)
+    # the walk reads CLOUD_WINDOW_DAYS of mail on the cloud model; a remote-only profile without
+    # parity stands it down; otherwise it reads 90 days on this Mac.
+    from types import SimpleNamespace
+    import service.inference.remote_policy as remote_policy
+    from service.mail_memory import runner
+    query = "what do mail suggestions read?"
+    monkeypatch.setattr(remote_policy, "remote_only_profile",
+                        lambda: SimpleNamespace(base_url="https://api.example.com/v1"))
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    assert remote_policy.cloud_everything_active() and runner.window_days() == runner.CLOUD_WINDOW_DAYS
+    for text in (harbor_about.howto(query), harbor_about.howto("How do I use Harbor?")):
+        assert "on this Mac, and find dates" not in text and "last 90 days" not in text
+        assert (f"from the last {runner.CLOUD_WINDOW_DAYS} days, sending each email's text to the cloud model "
+                "at api.example.com, and find dates you might forget") in text
+    # A remote-only profile without parity (or Everything turned off, until the restart).
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: False)
+    assert not remote_policy.cloud_everything_active()
+    text = harbor_about.howto(query)
+    assert text.startswith("- **Mail suggestions**: paused while a cloud model answers for me")
+    assert "sending each email's text" not in text
+    # Can't tell: never said to be on this Mac.
+    def broken():
+        raise RuntimeError("profile unreadable")
+    monkeypatch.setattr(remote_policy, "remote_only_profile", broken)
+    text = harbor_about.howto(query)
+    assert "on this Mac, and find dates" not in text and "I couldn't check" in text
+    # On this Mac, also while Everything waits for a restart (no profile until then).
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    for text in (harbor_about.howto(query), harbor_about.howto("How do I use Harbor?")):
+        assert ("I read your Sent mail and Mail's Primary, Transactions and Updates from the last 90 days, "
+                "on this Mac, and find dates you might forget") in text
+        assert "paused" not in text and "cloud model at" not in text
+
+
 def test_answers_name_only_settings_sections_that_exist(monkeypatch):
     # The notch's settings have General, Brief, Models, Apps, Privacy and
     # Advanced (QuickSettingsSection): Google lives in Privacy, Mail
