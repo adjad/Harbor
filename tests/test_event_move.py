@@ -529,6 +529,18 @@ def test_cancel_needs_the_count_the_card_showed_and_a_synced_occurrence(store, c
     assert calls == []
 
 
+def test_cancel_in_view_only_mode_sends_nothing_and_says_why(store, cancel_client, monkeypatch):
+    client, calls = cancel_client
+    start = _top_of_hour(26)
+    _calendar(store, _event("ek-1", "Dentist", start))
+    monkeypatch.setattr("service.safety.read_only", lambda: True)
+    response = _cancel(client, start)
+    assert response.status_code == 403 and response.json()["detail"]["outcome"] == "not_allowed"
+    assert "View-only" in response.json()["detail"]["message"]
+    assert calls == []
+    hub.publish.assert_not_awaited()
+
+
 def test_cancel_without_the_app_is_unavailable(store, cancel_client, monkeypatch):
     client, calls = cancel_client
     start = _top_of_hour(26)
