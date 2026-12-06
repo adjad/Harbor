@@ -256,7 +256,10 @@ def prune_summaries(older_than_days: int = 14) -> int:
 
 # How long an undated to-do blocks the same words. It has no due day to bucket
 # by, and a permanent block would drop every later "Call the dentist" for good.
-UNDATED_DEDUPE_DAYS = 7
+# Repeats of one ask land within a day or two (the 24 h re-scan overlap, a run
+# re-done after a crash), so this stays well under a week: a weekly ask such as
+# "Submit timesheet" must still queue each week, even a few hours early.
+UNDATED_DEDUPE_DAYS = 3
 
 
 def _norm_title(title: str) -> str:

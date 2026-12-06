@@ -280,7 +280,8 @@ Read this before "cleaning up" anything.
 - **Reminder dedupe buckets the due date to the DAY** and normalizes the title.
   The same email seen in two overlapping windows otherwise yields the "same"
   to-do minutes apart. The user must never get a reminder twice. An undated
-  to-do has no day, so it blocks the same words for a week, not forever.
+  to-do has no day, so it blocks the same words for three days, not forever:
+  long enough for a re-scanned email, short enough for a weekly ask.
 - **Reminders are polled from a durable queue, not pushed over SSE** (the Pro
   uses SSE). If the app is down or unauthorized the queue just doesn't drain —
   nothing is lost, and it drains once the grant arrives.
