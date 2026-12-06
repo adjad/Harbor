@@ -894,3 +894,67 @@ def test_a_folder_that_only_shares_a_prefix_with_a_linux_secret_store_is_not_one
     for path in (f"~/{neighbour}/readme.txt", f"~/{neighbour}"):
         assert policy.credential_path_hit({"path": path}, "read_file") is None, path
     assert policy.shell_secret_hit({"cmd": f"cat ~/{neighbour}/readme.txt"}) is None
+
+
+# ------------------------------------------------ an "Always allow" on pkill
+
+# A run_shell grant is kept under the command's first word, so one given for
+# `pkill Safari` answered every later pkill: `pkill -9 -f .` (every program
+# whose command line matches anything), `pkill -u <user>`, or a pattern that
+# matches Harbor itself. pkill's pattern is an unanchored regex over process
+# names, so `pkill o` reaches loginwindow as surely as `-f .` reaches
+# everything, and no reading of the arguments can tell a narrow pattern from a
+# broad one. pkill now asks every time, as diskutil does; a grant stored on it
+# is kept but no longer honoured. (command, grantable before, grantable after)
+_PKILL_GRANT_TABLE = [
+    # pkill in every spelling: was offered Always allow, now asks every time.
+    ("pkill Safari", True, False), ("pkill -9 -f .", True, False), ("pkill -f .", True, False),
+    ("pkill -u fixture-user", True, False), ("pkill -U 501", True, False),
+    ("pkill -KILL Preview", True, False), ("pkill -x Preview", True, False),
+    ("pkill -t ttys001", True, False), ("pkill -g 0", True, False), ("pkill -P 1", True, False),
+    ("pkill -HUP Dock", True, False), ("pkill -9 Harbor", True, False),
+    ("pkill python3", True, False), ("pkill o", True, False), ("pkill -l", True, False),
+    ("pkill", True, False), ("PKILL Safari", True, False), ("/usr/bin/pkill Safari", True, False),
+    ("/opt/homebrew/bin/pkill -f .", True, False),
+    # Near neighbours keep the answer they had.
+    ("pgrep Safari", True, True), ("pgrep -f .", True, True), ("pgrep -u fixture-user", True, True),
+    ("kill 4242", True, True), ("kill -9 4242", True, True), ("kill -TERM 4242", True, True),
+    ("ps aux", True, True), ("top -l 1", True, True), ("lsof -i tcp", True, True), ("uptime", True, True),
+    ("killall Safari", False, False), ("~/bin/pkill Safari", False, False),
+    ("./pkill Safari", False, False), ("pkillall x", False, False), ("pkill .*", False, False),
+    ("ps aux | grep Safari", False, False), ("pkill Safari; ls", False, False),
+]
+
+
+@pytest.fixture
+def isolated_grants(monkeypatch, tmp_path):
+    from service.safety import grants
+    monkeypatch.setattr(grants, "GRANTS_PATH", tmp_path / "grants.json")
+    monkeypatch.setattr(grants, "_CACHE", {})
+    _mode(monkeypatch)
+    return grants
+
+
+@pytest.mark.parametrize("cmd,before,after", _PKILL_GRANT_TABLE)
+def test_pkill_is_never_offered_always_allow(isolated_grants, cmd, before, after):
+    grants = isolated_grants
+    assert grants.is_grantable("run_shell", {"cmd": cmd}) is after, cmd
+    assert (grants.grant("run_shell", {"cmd": cmd}).get("ok") is True) is after, cmd
+
+
+@pytest.mark.parametrize("scope", ["pkill", "/usr/bin/pkill", ""])
+def test_a_stored_pkill_grant_no_longer_answers_for_any_pkill(isolated_grants, scope):
+    grants = isolated_grants
+    grants._CACHE["run_shell"] = {"allow": [{"scope": scope}], "deny": []}
+    prefix = scope or "pkill"
+    for cmd in (f"{prefix} -9 -f .", f"{prefix} -u fixture-user", f"{prefix} -9 Harbor", f"{prefix} Safari"):
+        assert grants.check("run_shell", {"cmd": cmd}) == "allow", cmd
+        decision = policy.decide("shell", {"cmd": cmd}, tool="run_shell")
+        assert decision.tier is policy.Tier.CONFIRM, (cmd, decision.reason)
+
+
+def test_a_stored_grant_on_kill_still_answers(isolated_grants):
+    grants = isolated_grants
+    grants._CACHE["run_shell"] = {"allow": [{"scope": "kill"}], "deny": []}
+    decision = policy.decide("shell", {"cmd": "kill -TERM 4242"}, tool="run_shell")
+    assert decision.tier is policy.Tier.ALLOW, decision.reason

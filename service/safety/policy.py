@@ -1828,8 +1828,12 @@ _UNGRANTABLE_SHELL_PROGRAMS = frozenset({
 # `defaults write com.apple.Terminal Shell` names the program Terminal starts,
 # and networksetup or scutil can send all traffic through another proxy or DNS
 # server. So does diskutil: a grant from `diskutil list` would cover every later
-# verb, deleting a volume or a snapshot included. A program missing from this
-# list only asks again; a launcher on it would be a blanket grant.
+# verb, deleting a volume or a snapshot included. So does pkill: its pattern is
+# an unanchored regex over every process name, so a grant from `pkill Safari`
+# would cover `pkill -9 -f .`, `pkill -u <user>` and `pkill o` (loginwindow),
+# and no reading of the arguments tells a narrow pattern from a broad one.
+# A program missing from this list only asks again; a launcher on it would be
+# a blanket grant.
 _GRANTABLE_SHELL_PROGRAMS = frozenset({
     "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "stat", "file", "tree",
     "grep", "egrep", "fgrep", "diff", "cmp", "comm", "cut", "tr", "uniq", "nl", "fold", "fmt",
@@ -1840,7 +1844,7 @@ _GRANTABLE_SHELL_PROGRAMS = frozenset({
     "md5", "md5sum", "shasum", "sha256sum", "cksum", "sum", "base64", "od", "hexdump", "xxd",
     "strings", "iconv", "uuidgen", "date", "cal", "sleep", "true", "false", "cd", "clear", "tput",
     "whoami", "id", "groups", "hostname", "uname", "uptime", "sw_vers", "printenv", "locale",
-    "df", "du", "ps", "top", "pgrep", "pkill", "kill", "lsof", "vm_stat", "sysctl", "ioreg",
+    "df", "du", "ps", "top", "pgrep", "kill", "lsof", "vm_stat", "sysctl", "ioreg",
     "system_profiler", "pmset", "ifconfig", "netstat",
     "log", "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay",
 })
