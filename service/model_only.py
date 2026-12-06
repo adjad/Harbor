@@ -1444,7 +1444,10 @@ SELF_SEND_HINT = ("SEND TO THE USER: the user named themselves as the recipient.
                   "use any words of the message as the recipient. Text after a colon is the message itself.")
 
 
-CHAT_TOOLS = frozenset({"view_chats", "send_chat"})
+# view_chats is not one: it is called with no app for any personal question
+# that names no channel ("what did Jo say about the launch?"), so it does not
+# show the person is talking about a chat app.
+CHAT_TOOLS = frozenset({"send_chat"})
 
 
 def chat_send_allowed(prompt: str, previous_prompt: str = "", last_tools: str = "") -> bool:
@@ -1452,14 +1455,16 @@ def chat_send_allowed(prompt: str, previous_prompt: str = "", last_tools: str = 
 
     Only on the owner's own words or the previous turn's actual tool use:
     the current or previous PROMPT names a chat app, or the previous turn
-    called view_chats or send_chat (`last_tools`, the stored tool digest).
+    called send_chat (`last_tools`, the stored tool digest). A previous
+    view_chats does not count (CHAT_TOOLS): a read that names the app is
+    covered by the previous prompt.
     The previous ANSWER's text never counts: an answer that merely mentions
     Slack must not turn "text Sam I'm late" into a Slack send. Applied on
     every path that offers tools (main.py, stage_warm, the retrievers'
     gated_tool_allowed); the confirm card stays the safety net.
 
     The tool digest records tool names, not their arguments, so a previous
-    view_chats/send_chat call opens the gate for whichever app it used."""
+    send_chat call opens the gate for whichever app it used."""
     from service.platforms.base import names_chat_app
     if names_chat_app(prompt or "") or names_chat_app(previous_prompt or ""):
         return True
@@ -1480,7 +1485,7 @@ def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
     (except contact lookups) for a pure writing request, every write, draft
     and send for a writing request with no destination, and send_chat unless
     chat_send_allowed (the request or the owner's previous prompt, `context`,
-    names a chat app, or the previous turn's `last_tools` used one)."""
+    names a chat app, or the previous turn's `last_tools` sent with one)."""
     forbidden: set[str] = set()
     if pure_writing(prompt):
         forbidden |= {n for n, t in registry.items() if n not in WRITING_ALLOWED_READS

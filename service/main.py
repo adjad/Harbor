@@ -3929,7 +3929,7 @@ async def agent(body: dict[str, Any]):
             # send_chat (WhatsApp, Slack, Discord), one gate for every path
             # above (model-led, rules, planner): only when the owner's own
             # current or previous prompt names the app, or the previous turn
-            # used view_chats/send_chat. A plain "text Sam" stays on iMessage;
+            # used send_chat. A plain "text Sam" stays on iMessage;
             # the confirm card remains the safety net.
             # A strict no-op unless send_chat is offered at all (a chat app is
             # connected): the decision is narrowed IN PLACE (later steps and

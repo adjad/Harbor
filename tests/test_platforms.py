@@ -1395,7 +1395,7 @@ def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypat
 
 
 # send_chat is offered only when the owner's own current or previous prompt
-# names the app, or the previous turn used view_chats/send_chat. The previous
+# names the app, or the previous turn used send_chat. The previous
 # answer's text never counts.
 
 def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
@@ -1426,7 +1426,12 @@ def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
     ("whatsapp Sam I'm late", "", "", False),
     ("post in the team discord that the game is at eight", "", "", False),
     ("Tell him I'm on my way", "What did Sam say on Slack?", "", False),
-    ("Tell him I'm on my way", "What did Sam say?", "view_chats", False),
+    ("Tell him I'm on my way", "What did Sam say on Slack?", "view_chats", False),
+    # A read that named no app searched every picked chat (view_chats with no
+    # app): it does not make the next "text Jo" a chat-app send.
+    ("Tell him I'm on my way", "What did Sam say?", "view_chats", True),
+    ("Text Jo I'm running late", "what did Jo say about the launch?", "view_chats", True),
+    ("Text Jo I'm running late", "what did Jo say about the launch?", "view_emails, view_chats", True),
     ("Tell him again", "Thanks", "lookup_contact, send_chat", False),
     ("Text Sam I'm running late", "What's on today?", "get_upcoming, summarize_messages", True),
     ("Tell him I'm on my way", "What did Sam say?", "summarize_messages", True),
