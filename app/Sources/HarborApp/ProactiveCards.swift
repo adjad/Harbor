@@ -668,7 +668,10 @@ struct ProactiveBriefSection: View, Equatable {
             actions.emailsTabShown = on
             model.onResize()
         }
-        .onDisappear { actions.emailsTabShown = false }
+        // Not reset when the section goes: the footer beside it goes with it, and
+        // a reset made every reopen on the Emails tab draw the footer for a pass
+        // (the panel a line taller) until the line above took it away again.
+        // `initial: true` still corrects it as the section appears.
     }
 
     /// A zone's heading: the name, and its count in a ring while there is one.
@@ -1223,36 +1226,53 @@ struct ProactiveBriefSection: View, Equatable {
     @ViewBuilder private func actingArea(_ did: [ProactiveCard]) -> some View {
         if let state = actingState, state.enabled {
             actingBox(state, did: did)
+        } else if actingRemembered {
+            // Not read yet this launch, and it was on last time: the box's room,
+            // invisible (no "ON", no count: that would be a guess), so the box
+            // arriving doesn't make the panel taller just after it opens.
+            actingBox(ActForMeModel.roomHolder, did: did, placeholder: true)
         } else if !did.isEmpty {
             actingAdded(did)
         }
     }
 
+    /// No acting state read yet this launch, but the last one said on (ActForMeModel.lastKnownOn).
+    /// The QA driver never reads it, so its renders stay exactly qaActing's.
+    private var actingRemembered: Bool {
+        #if HARBOR_NOTCH_QA
+        false
+        #else
+        actingState == nil && !acting.readAttempted && ActForMeModel.lastKnownOn
+        #endif
+    }
+
     /// Acting for you: on, today's count and the log, then what Harbor added
-    /// today, each with the Undo its card always had.
-    private func actingBox(_ state: ActForMe, did: [ProactiveCard]) -> some View {
+    /// today, each with the Undo its card always had. `placeholder`: only its
+    /// room (what Harbor added still shows, with its Undo), until the state is read.
+    private func actingBox(_ state: ActForMe, did: [ProactiveCard], placeholder: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let oneLine: Bool = !sideBySide && did.count == 1 && !did[0].isGroup && Theme.textScale < 1.2
+        let chrome: Double = placeholder ? 0 : 1
         return VStack(alignment: .leading, spacing: 6) {
             if oneLine {
                 // Stacked, one thing added: the state, it and its Undo, and Log share a line.
                 HStack(alignment: .center, spacing: 10) {
-                    actingLabel(state).fixedSize()
+                    actingLabel(state).fixedSize().opacity(chrome).accessibilityHidden(placeholder)
                     addedRow(did[0])
-                    actingLogButton
+                    actingLogButton.opacity(chrome).disabled(placeholder).accessibilityHidden(placeholder)
                 }
             } else {
-                actingHead(state)
+                actingHead(state).opacity(chrome).disabled(placeholder).accessibilityHidden(placeholder)
                 if !did.isEmpty { actingAdded(did) }
             }
-            if actions.showActingLog { actingLog(state) }
+            if actions.showActingLog && !placeholder { actingLog(state) }
         }
         .padding(EdgeInsets(top: 6, leading: 11, bottom: 8, trailing: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(Theme.raised))
-        .overlay(shape.stroke(Theme.chipStroke, lineWidth: 1))
+        .background(shape.fill(Theme.raised).opacity(chrome))
+        .overlay(shape.stroke(Theme.chipStroke, lineWidth: 1).opacity(chrome))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Acting for you")
+        .accessibilityLabel(placeholder ? "" : "Acting for you")
     }
 
     /// "ON  Acting for you · 1 today", then Log. The switch itself stays in
@@ -1908,6 +1928,12 @@ struct ProactiveBriefSection: View, Equatable {
                 if clearing {
                     ProgressView().controlSize(.mini)
                 } else if todo.briefRow.fingerprint != nil {
+                    if itemActions.actions(for: todo.briefRow).contains(.later) {
+                        glyphButton("moon.zzz", help: NeedsYouRowAction.later.help(todo.title),
+                                    spoken: NeedsYouRowAction.later.accessibilityLabel(todo.title)) {
+                            putOff(todo.briefRow)
+                        }
+                    }
                     glyphButton("xmark", help: "Clear: take it off your to-dos", spoken: "Clear") {
                         Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() }
                     }
@@ -1962,6 +1988,13 @@ struct ProactiveBriefSection: View, Equatable {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cardStroke, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(BriefReady.todoMeta(todo) + ". " + todo.title)
+    }
+
+    /// Later on a large card: the page leaves at once until tomorrow morning
+    /// (NeedsYouActionsModel.later), and the next page or the board shows.
+    private func putOff(_ row: NeedsYouRow) {
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { _ = itemActions.later(row) }
+        model.onResize()
     }
 
     // MARK: An email as a page of the Emails tab
@@ -2019,6 +2052,11 @@ struct ProactiveBriefSection: View, Equatable {
                 if clearing {
                     ProgressView().controlSize(.small)
                 } else if thread.briefRow.fingerprint != nil {
+                    if itemActions.actions(for: thread.briefRow).contains(.later) {
+                        secondary("Later") { putOff(thread.briefRow) }
+                            .help(NeedsYouRowAction.later.help(title))
+                            .accessibilityLabel(NeedsYouRowAction.later.accessibilityLabel(title))
+                    }
                     secondary("Done") { Task { await itemActions.perform(.clear, on: thread.briefRow); model.onResize() } }
                         .help("Taken care of: Harbor won't show this email again")
                         .accessibilityLabel("Done with \(title)")
@@ -3003,9 +3041,12 @@ struct BoardColumnRows<Row: View>: View {
     private var topIndex: Int { top.flatMap { ids.firstIndex(of: $0) } ?? 0 }
     private var below: Int { max(0, ids.count - topIndex - shown) }
 
+    /// Before this view measures its rows (a pass after it first lays out),
+    /// what the last board measured for the same row, so a reopened Brief's
+    /// column is its real height on the first frame rather than the guess.
     private var windowHeight: CGFloat {
         let first = ids.prefix(shown)
-        let rows: CGFloat = first.reduce(0) { $0 + (heights[$1] ?? Self.guessRow) }
+        let rows: CGFloat = first.reduce(0) { $0 + (heights[$1] ?? BoardRowHeightMemory.height($1) ?? Self.guessRow) }
         return rows + spacing * CGFloat(max(0, first.count - 1))
     }
 
@@ -3032,6 +3073,8 @@ struct BoardColumnRows<Row: View>: View {
                 .mask(fade)
                 .onPreferenceChange(BoardRowHeights.self) { new in
                     heights.merge(new) { $1 }
+                    // The preference callback runs on the main thread, as view updates do.
+                    MainActor.assumeIsolated { BoardRowHeightMemory.remember(new) }
                 }
                 .onChange(of: windowHeight) { _, _ in onResize() }
                 moreButton
@@ -3072,6 +3115,30 @@ struct BoardColumnRows<Row: View>: View {
         .buttonStyle(.plain)
         .help(more ? "Scroll this column to the next emails" : "Scroll this column back to the top")
         .accessibilityLabel(more ? "Show \(below) more" : "Back to top")
+    }
+}
+
+/// BoardColumnRows' last measured row heights, by row id, for the next board's
+/// first frame. In memory for the app's life only (a generic view can't hold a
+/// static); bounded so it can't grow without end. Off in the QA driver, so its
+/// renders never depend on what an earlier scenario measured.
+@MainActor
+private enum BoardRowHeightMemory {
+    private static var heights: [String: CGFloat] = [:]
+
+    static func height(_ id: String) -> CGFloat? {
+        #if HARBOR_NOTCH_QA
+        nil
+        #else
+        heights[id]
+        #endif
+    }
+
+    static func remember(_ measured: [String: CGFloat]) {
+        #if !HARBOR_NOTCH_QA
+        if heights.count + measured.count > 400 { heights.removeAll() }
+        heights.merge(measured) { $1 }
+        #endif
     }
 }
 
@@ -3369,7 +3436,25 @@ struct ClampedText: View {
     @State private var clampedHeight: CGFloat = 0
     @State private var fullHeight: CGFloat = 0
 
-    private var cut: Bool { fullHeight > clampedHeight + 1 }
+    /// Whether the text was cut, once both heights are measured; nil before.
+    private var measuredCut: Bool? {
+        guard clampedHeight > 0, fullHeight > 0 else { return nil }
+        return fullHeight > clampedHeight + 1
+    }
+
+    /// Until this view has measured (a pass after it first lays out), the
+    /// answer the last one with the same text measured, so a reopened Brief
+    /// draws More on its first frame instead of growing by a line a pass later.
+    private var cut: Bool { measuredCut ?? ClampedTextMemory.cut(memoryKey) ?? false }
+
+    /// A hash of the line count and the text, never the text itself: the
+    /// memory outlives the card, and the text is mail or plan content.
+    private var memoryKey: Int {
+        var hasher = Hasher()
+        hasher.combine(lines)
+        hasher.combine(text)
+        return hasher.finalize()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -3402,10 +3487,40 @@ struct ClampedText: View {
                 .accessibilityHint(open ? "Shows two lines" : "Shows the whole note")
             }
         }
+        // Only while closed: open, both heights are the whole text, which
+        // would read as "not cut" and lose More on the next first frame.
+        .onChange(of: measuredCut) { _, now in
+            if let now, !open { ClampedTextMemory.remember(memoryKey, cut: now) }
+        }
     }
 
     private func styled(_ t: Text) -> some View {
         t.font(.harbor(size: 12.5)).foregroundStyle(Theme.textSecondary).lineSpacing(1.5)
+    }
+}
+
+/// What ClampedText last measured, by a hash of its text (never the text): in
+/// memory for the app's life only, never written anywhere. Bounded so it can't
+/// grow without end. Off in the QA driver, so its renders never depend on what
+/// an earlier scenario measured.
+@MainActor
+private enum ClampedTextMemory {
+    private static var measured: [Int: Bool] = [:]
+
+    static func cut(_ key: Int) -> Bool? {
+        #if HARBOR_NOTCH_QA
+        nil
+        #else
+        measured[key]
+        #endif
+    }
+
+    static func remember(_ key: Int, cut value: Bool) {
+        #if !HARBOR_NOTCH_QA
+        guard measured[key] != value else { return }
+        if measured.count >= 400 { measured.removeAll() }
+        measured[key] = value
+        #endif
     }
 }
 

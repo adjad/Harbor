@@ -173,8 +173,12 @@ struct NeedsYouRow: Equatable, Identifiable {
     /// a thread's last message) to the minute, not to its wording. The proactive
     /// Brief's titles are written by the model and can be reworded by the next
     /// cycle with nothing new; a new message or a moved due time still brings
-    /// the row back early. Clear keeps its own key.
+    /// the row back early. Clear keeps its own key. A row that answers on the
+    /// Needs you route (a Day reminder) is a Needs you item under its own id
+    /// and fingerprint, so it keeps the Needs you key: one Later hides it in
+    /// the Top 3 and the to-do list alike.
     func laterTied(to stamp: Double?) -> NeedsYouRow {
+        guard route != NeedsYouRow.needsYouRoute else { return self }
         var row = self
         row.laterKey = NeedsYouRow.laterKey(route: route, id: id, stamp: stamp)
         return row

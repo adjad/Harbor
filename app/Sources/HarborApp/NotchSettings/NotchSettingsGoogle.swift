@@ -41,6 +41,17 @@ struct NotchSettingsGoogle: View {
             object = NotchGoogleAccounts.shared
         }
         _google = StateObject(wrappedValue: object)
+        // Read now, not only in onChange(initial:), which runs after the first
+        // frame: a note the person put away showed for a frame and then went,
+        // shrinking the panel every time Privacy opened.
+        _dismissedNotes = State(initialValue: Self.savedDismissedNotes(for: object.status.accounts.map(\.id)))
+    }
+
+    /// The note each account's "Not now" put away (UserDefaults, per account), "" for none.
+    private static func savedDismissedNotes(for ids: [String]) -> [String: String] {
+        ids.reduce(into: [:]) { notes, id in
+            notes[id] = UserDefaults.standard.string(forKey: "HarborGoogleNoteDismissed." + id) ?? ""
+        }
     }
 
     /// A fixture's account state and sign-in stage, shown the way a real sign-in shows them.

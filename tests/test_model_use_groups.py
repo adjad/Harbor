@@ -114,4 +114,4 @@ def test_a_local_app_paused_by_super_model_keeps_its_roles():
     assert "ModelUseGroups.onLocalApp(group, localAppRoles: savedLocalProviderRoles)" in on_local
     assert "let keep = savedCloudRoles.union(savedLocalProviderRoles)" in set_group
     apply = _swift_func(loader, "    private func applyLocalProviderState(_ object: [String: Any]) {")
-    assert "savedLocalProviderRoles = ModelUseGroups.localAppRoles(connected: localProviderConnected," in apply
+    assert "setIfChanged(\\.savedLocalProviderRoles, ModelUseGroups.localAppRoles(connected: localProviderConnected," in apply

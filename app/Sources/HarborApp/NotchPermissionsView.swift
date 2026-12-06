@@ -12,8 +12,26 @@ struct NotchPermissionsView: View {
     @ObservedObject private var probe = AccessProbeMonitor.shared
     /// The page's room under the header (SurfaceLayout.pageContentCap).
     let cap: CGFloat?
-    /// The title row's laid-out height, which grows with Text size.
-    @State private var titleHeight: CGFloat = 0
+    /// The title row's laid-out height, which grows with Text size. Starts at the
+    /// height measured the last time the page was open (or an estimate before the
+    /// first), not 0: it is learned a pass after the first layout, and from 0 the
+    /// scroll's first cap was too tall, so the page drew taller for a frame and shrank.
+    @State private var titleHeight: CGFloat = NotchPermissionsView.startingTitleHeight
+
+    /// The title row's height as last measured, kept for the app's lifetime only.
+    private static var lastTitleHeight: CGFloat?
+
+    /// The kept height, or one capsule button's height. The QA build's render
+    /// fixtures always start from the estimate and never keep one, so a fixture
+    /// never depends on the ones drawn before it.
+    private static var startingTitleHeight: CGFloat {
+        let estimate = (Theme.iconButtonSize + 4) * Theme.textScale
+        #if HARBOR_NOTCH_QA
+        return estimate
+        #else
+        return lastTitleHeight ?? estimate
+        #endif
+    }
 
     typealias Item = NotchPermissionPage.Item
 
@@ -50,8 +68,8 @@ struct NotchPermissionsView: View {
                     .help("Close this page and go back to \(model.showingQuickSettings ? "Settings" : model.tab.stripTab.title)")
             }
             .background(GeometryReader { geo in
-                Color.clear.onAppear { titleHeight = geo.size.height }
-                    .onChange(of: geo.size.height) { titleHeight = geo.size.height }
+                Color.clear.onAppear { measuredTitle(geo.size.height) }
+                    .onChange(of: geo.size.height) { measuredTitle(geo.size.height) }
             })
             CappedScroll(cap: cap.map(scrollCap), reveals: true) {
                 VStack(alignment: .leading, spacing: Self.spacing) { notices; rows }
@@ -64,6 +82,13 @@ struct NotchPermissionsView: View {
         .onChange(of: page.focus.map { access.state($0) }) { old, new in announce(old: old, new: new) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Mac permissions")
+    }
+
+    private func measuredTitle(_ height: CGFloat) {
+        if titleHeight != height { titleHeight = height }
+        #if !HARBOR_NOTCH_QA
+        Self.lastTitleHeight = height
+        #endif
     }
 
     /// What's left for the rows under the title.

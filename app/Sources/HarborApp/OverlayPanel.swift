@@ -378,7 +378,7 @@ final class OverlayPanel: NSPanel {
     ///   pending one, and a grow lands at once, so rapid switches never stack.
     /// - With Reduce Motion nothing animates, so every change applies at once.
     func resizeToFit() {
-        guard isVisible, !isRevealing, !isCompact(), let f = frame(compact: false) else { return }
+        guard fits, let f = frame(compact: false) else { return }
         cancelPendingShrink()
         guard differs(f) else { return }
         if reduceMotion() {
@@ -403,6 +403,10 @@ final class OverlayPanel: NSPanel {
         pendingShrink = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.shrinkSettle, execute: work)
     }
+
+    /// Whether resizeToFit measures now: the panel open, at rest, and not
+    /// revealing. Otherwise a fit does nothing, and the open's own end fits it.
+    var fits: Bool { isVisible && !isRevealing && !isCompact() }
 
     /// The smallest window that holds both the current frame and the target:
     /// the panel hangs from a fixed top and is centred, so this is the wider

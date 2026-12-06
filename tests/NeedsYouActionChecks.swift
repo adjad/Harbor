@@ -154,6 +154,31 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     var nights = weekdays
     nights.working = UserHours.Window(start: 22 * 60, end: 6 * 60)
     check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), nights)) == [3, 5, 8, 0], "a night shift's start isn't a morning")
+    // No working start that day: 8:00, unless quiet hours run past it.
+    var lateQuiet = UserHours()
+    lateQuiet.quiet = UserHours.Window(start: 23 * 60, end: 9 * 60)
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), lateQuiet)) == [3, 5, 9, 0],
+          "hours not set, quiet until 9:00: back at 9:00, not inside quiet hours")
+    check(wall(newYork, until(at(newYork, 2026, 3, 6, 15), { var h = weekdays; h.quiet = lateQuiet.quiet; return h }())) == [3, 7, 9, 0],
+          "no working hours on Saturday, quiet until 9:00: 9:00")
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), UserHours())) == [3, 5, 8, 0],
+          "the default quiet hours end at 8:00, which isn't inside them")
+    var quietOff = lateQuiet
+    quietOff.quiet = UserHours.Window(start: 0, end: 0)
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), quietOff)) == [3, 5, 8, 0], "quiet hours off: 8:00")
+    var dayQuiet = lateQuiet
+    dayQuiet.quiet = UserHours.Window(start: 6 * 60, end: 10 * 60 + 30)
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), dayQuiet)) == [3, 5, 10, 30], "quiet that doesn't wrap: its end")
+    var toMidnight = lateQuiet
+    toMidnight.quiet = UserHours.Window(start: 6 * 60, end: 1440)
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), toMidnight)) == [3, 5, 8, 0], "quiet until midnight: still 8:00")
+    var quietEarlyWork = weekdays
+    quietEarlyWork.quiet = lateQuiet.quiet
+    check(wall(newYork, until(at(newYork, 2026, 3, 4, 15), quietEarlyWork)) == [3, 5, 9, 30],
+          "the person's own working start wins")
+    check(NeedsYouSnooze.isInside(23 * 60, lateQuiet.quiet) && NeedsYouSnooze.isInside(0, lateQuiet.quiet)
+          && !NeedsYouSnooze.isInside(9 * 60, lateQuiet.quiet) && !NeedsYouSnooze.isInside(22 * 60, lateQuiet.quiet),
+          "inside a window that wraps midnight, its end not included")
     // After midnight, "tomorrow" is the coming morning.
     check(wall(newYork, until(at(newYork, 2026, 3, 5, 0, 30), weekdays)) == [3, 5, 9, 30], "00:30: this morning")
     check(wall(newYork, until(at(newYork, 2026, 3, 5, 3, 59), nil)) == [3, 5, 8, 0], "03:59: this morning")
@@ -220,15 +245,92 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     let again = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: store,
                                      now: { clock }, calendar: newYork, transport: transport)
     check(again.isHidden(later), "a running snooze survives a relaunch")
-    // The service doesn't answer: 8:00, and Later still works.
+    // The service doesn't answer: the hours last read, and Later still works.
     throwsError = true
     let quiet = NeedsYouRow(id: "thread:t9", label: nil, text: "Alex: Lunch?", overdue: false,
                             fingerprint: "121212121212121212121212", route: NeedsYouRow.threadRoute)
     confirmed = false
     run { confirmed = await model.perform(.later, on: quiet) }
+    check(confirmed && model.snoozed[quiet.snoozeKey] == back, "no answer: the hours read before, 9:30")
+    // Never read at all: 8:00.
+    let unread = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: .memory(),
+                                      now: { clock }, calendar: newYork, transport: transport)
+    confirmed = false
+    run { confirmed = await unread.perform(.later, on: quiet) }
     throwsError = false
-    check(confirmed && model.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 5, 8).timeIntervalSince1970,
-          "no hours from the service: 8:00 tomorrow")
+    check(confirmed && unread.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 5, 8).timeIntervalSince1970,
+          "no hours from the service, none read before: 8:00 tomorrow")
+    // The row's own control: gone at once, no spinner, then the time settles.
+    let instant = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: .memory(),
+                                       now: { clock }, calendar: newYork, transport: transport)
+    hold = true
+    requests = []
+    let settling = instant.later(later)
+    check(settling != nil && instant.isHidden(later) && instant.busy.isEmpty
+          && instant.snoozed[later.snoozeKey] == at(newYork, 2026, 3, 5, 8).timeIntervalSince1970,
+          "Later hides the row before the service answers, with nothing busy")
+    hold = false
+    run { await settling?.value }
+    check(instant.snoozed[later.snoozeKey] == back && requests.map(\.0) == ["GET /assistant/hours"],
+          "then the hours arrive and set 9:30")
+    check(instant.later(NeedsYouRow(id: "needs-you-1", label: nil, text: "x", overdue: false)) == nil,
+          "a row that offers nothing has no Later")
+    // Put off again before the hours arrive: the later answer doesn't undo it.
+    let racing = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: .memory(),
+                                      now: { clock }, calendar: newYork, transport: transport)
+    hold = true
+    let first = racing.later(quiet)
+    clock = clock.addingTimeInterval(13 * 3600)
+    let second = racing.later(quiet)
+    let secondAt = racing.snoozed[quiet.snoozeKey]
+    hold = false
+    run { await first?.value; await second?.value }
+    check(secondAt == at(newYork, 2026, 3, 6, 8).timeIntervalSince1970
+          && racing.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 6, 9, 30).timeIntervalSince1970,
+          "a second Later wins over the first one's late answer")
+    clock = at(newYork, 2026, 3, 4, 15)
+    // Hours read ahead (as the Brief appears): a Later whose own read fails is
+    // still timed by them, quiet hours included.
+    let ahead = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: .memory(),
+                                     now: { clock }, calendar: newYork, transport: transport)
+    hoursReply = ["quiet": ["start_minute": 23 * 60, "end_minute": 9 * 60], "is_set": false]
+    throwsError = true
+    run { await ahead.loadHoursIfNeeded() }
+    check(ahead.knownHours == nil, "a failed early read leaves the hours unknown")
+    throwsError = false
+    requests = []
+    run { await ahead.loadHoursIfNeeded() }
+    check(ahead.knownHours?.quiet == UserHours.Window(start: 23 * 60, end: 9 * 60)
+          && requests.map(\.0) == ["GET /assistant/hours"], "and the next try reads them")
+    requests = []
+    run { await ahead.loadHoursIfNeeded() }
+    check(requests.isEmpty, "once known, not read again ahead")
+    throwsError = true
+    run { await ahead.perform(.later, on: quiet) }
+    throwsError = false
+    check(ahead.snoozed[quiet.snoozeKey] == at(newYork, 2026, 3, 5, 9).timeIntervalSince1970,
+          "the Later's own read fails: 9:00 from the hours read ahead, not 8:00 inside quiet hours")
+    hoursReply = ["working": ["start_minute": 570, "end_minute": 1020, "days": [0, 1, 2, 3, 4]], "is_set": true]
+    // A Day reminder's snooze from build 174, keyed on its id and due minute,
+    // still hides it after the update, under either key.
+    let carriedStore = NeedsYouSnoozeStore.memory([
+        "later:assistant/needs_you/reminders:a9@29800000": back,
+        "later:assistant/proactive/todos/todo:b@29800000": back,
+        "email:x#y": back,
+    ])
+    let upgraded = NeedsYouActionsModel(baseURL: URL(string: "http://fixture.invalid")!, snoozeStore: carriedStore,
+                                        now: { clock }, calendar: newYork, transport: transport)
+    check(upgraded.snoozed == ["later-id:assistant/needs_you/reminders:a9": back,
+                               "later:assistant/proactive/todos/todo:b@29800000": back, "email:x#y": back]
+          && carriedStore.load() == upgraded.snoozed, "an old Day reminder key is carried to its id, and kept")
+    let a9 = NeedsYouRow(id: "reminders:a9", label: "DUE", text: "Invented chore", overdue: false,
+                         fingerprint: "676767676767676767676767", canComplete: true)
+    check(upgraded.isHidden(a9) && upgraded.isHidden(a9.laterTied(to: 1)), "carried over: hidden in the Top 3 and the list")
+    check(!upgraded.isHidden(NeedsYouRow(id: "reminders:a10", label: nil, text: "Invented chore", overdue: false,
+                                         fingerprint: "676767676767676767676767")), "another reminder isn't")
+    clock = Date(timeIntervalSince1970: back)
+    check(!upgraded.isHidden(a9), "and it comes back at its morning")
+    clock = at(newYork, 2026, 3, 4, 15)
     check(NeedsYouRowAction.later.title == "Later" && NeedsYouRowAction.later.path.isEmpty, "Later's words, and no route")
 
     // Later hides from the Brief only: Day's Done reads wasCleared, which a
@@ -236,6 +338,15 @@ func needsYouActionChecks(_ check: (Bool, String) -> Void) {
     check(model.isHidden(later) && !model.wasCleared(later), "a row put off is hidden in the Brief, not cleared")
     check(model.wasCleared(mail) && model.isHidden(mail), "a confirmed Clear is both")
     check(later.snoozeKey == later.dismissalKey, "a Needs you row's Later keys on its wording, like Clear")
+    // A Day reminder in the to-do list answers on the Needs you route under the
+    // Needs you item's id and fingerprint: one Later key, wherever it shows.
+    let topRow = NeedsYouRow(id: "reminders:a7", label: "DUE", text: "Invented errand", overdue: false,
+                             fingerprint: "454545454545454545454545", canComplete: true)
+    let listRow = NeedsYouRow(id: "reminders:a7", label: nil, text: "Invented errand", overdue: false,
+                              fingerprint: "454545454545454545454545", canComplete: true).laterTied(to: 1_788_000_000)
+    check(listRow.snoozeKey == topRow.snoozeKey, "the Top 3 row and the to-do row share one Later key")
+    run { await model.perform(.later, on: listRow) }
+    check(model.isHidden(topRow) && model.isHidden(listRow), "Later on one hides both")
 
     // A proactive thread's Later is tied to its id and last message, not its
     // model-written title: a reworded title stays away, a new message comes back.

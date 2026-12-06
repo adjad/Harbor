@@ -358,8 +358,24 @@ struct MemoryView: View {
     private struct SourceTurn: Decodable { let role: String; let idx: Int; let content: String? }
 }
 
+/// The last unreviewed-memory count read this launch, kept for the app's
+/// lifetime. The notice is rebuilt on every open of the panel; with its count in
+/// the view it started at 0 each time, and its button appeared a round trip
+/// later, pushing Ask taller. A count only, in memory only.
+@MainActor
+final class MemoryReviewCount: ObservableObject {
+    static let shared = MemoryReviewCount()
+    @Published private(set) var count = 0
+
+    /// Reads the count again. A failed read keeps the last one.
+    func refresh() async {
+        if let unreviewed = await MemoryModel.unreviewedCount(), unreviewed != count { count = unreviewed }
+    }
+}
+
 struct MemoryReviewNotice: View {
-    @State private var count = 0
+    @ObservedObject private var store = MemoryReviewCount.shared
+    private var count: Int { store.count }
     var body: some View {
         Group {
             if count > 0 {
@@ -368,10 +384,11 @@ struct MemoryReviewNotice: View {
             }
         }
         // On the notch's Ask page: only the status count, and only while Ask is
-        // in front. A failed read keeps the last count.
+        // in front. A failed read keeps the last count, and an open draws the last
+        // known count at once while it is read again.
         .notchPageTask {
             while !Task.isCancelled {
-                if let unreviewed = await MemoryModel.unreviewedCount() { count = unreviewed }
+                await store.refresh()
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
             }
         }
