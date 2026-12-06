@@ -212,6 +212,27 @@ def _is_holiday_calendar_item(item: dict) -> bool:
                for name in calendar_names)
 
 
+# The Mac's built-in Birthdays calendar (Contacts' birthdays), by its plural name in
+# the languages it most often appears in. A singular "Birthday party" calendar is
+# not it.
+_BIRTHDAY_CALENDAR_RE = re.compile(
+    r"\b(?:birthdays|geburtstage|anniversaires|cumpleaños|compleanni|verjaardagen|aniversários)\b",
+    re.I)
+
+
+def _is_birthday_calendar_item(item: dict) -> bool:
+    """True only for an EventKit event from a calendar named Birthdays. A Google row
+    never counts by its calendar's name, as for holidays above: every one is read-only
+    to Harbor, so a user's own Google calendar of that name can't be told apart."""
+    if item.get("source") != "calendar":
+        return False
+    from service.google_calendar_source import PREFIX
+    if str(item.get("source_id") or "").startswith(PREFIX):
+        return False
+    return any(_BIRTHDAY_CALENDAR_RE.search(str(item.get(key) or ""))
+               for key in ("context", "calendar", "calendar_name"))
+
+
 def _without_holiday_calendars(items: list[dict], *, include_holidays: bool) -> list[dict]:
     if include_holidays:
         return items

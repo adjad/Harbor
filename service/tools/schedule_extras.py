@@ -686,7 +686,7 @@ def _availability_result(options, period, timezone, now):
     def number(value):
         return type(value) in (int, float) and math.isfinite(value)
 
-    from service.tools.assistant_tools import _is_holiday_calendar_item
+    from service.tools.assistant_tools import _is_birthday_calendar_item, _is_holiday_calendar_item
 
     skipped = []
 
@@ -700,9 +700,10 @@ def _availability_result(options, period, timezone, now):
         # Day) is not the user being busy: it emptied whole days in the
         # 2026-10-29 Ask run. Only a read-only calendar counts: the user's own
         # "Family Holidays" calendar holds their trips, which still block, and
-        # so does any calendar whose writability was not reported.
+        # so does any calendar whose writability was not reported. A contact's
+        # birthday on the read-only Birthdays calendar is the same kind of marker.
         if (row.get("all_day") and row.get("calendar_writable") is False
-                and _is_holiday_calendar_item(row)):
+                and (_is_holiday_calendar_item(row) or _is_birthday_calendar_item(row))):
             return None
         if row.get("status") not in (None, "active", "tentative"):
             raise ValueError("An availability item has an unknown status; no slot was verified.")

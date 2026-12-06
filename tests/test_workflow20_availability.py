@@ -183,6 +183,68 @@ def test_a_holiday_calendar_all_day_entry_is_not_busy(source, legacy):
     assert 'No gaps' in invoke(legacy)
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_a_birthday_calendar_all_day_entry_is_not_busy(source, legacy):
+    """A contact's birthday from the read-only Birthdays calendar left the whole day with
+    no gaps, while the Day view and delegate free/busy showed it free."""
+    rows=[]
+    for n, (start, end) in enumerate((('2026-10-10T00:00', '2026-10-11T00:00'),
+                                      ('2026-10-11T00:00', '2026-10-12T00:00'))):
+        row=event(start=start, end=end, context='Birthdays'); row['all_day']=True
+        row.update(id=f'cal.bday{n}', source_id=f'native.bday{n}', title=f"Invented Friend {n}'s Birthday",
+                   calendar_writable=False)
+        rows.append(row)
+    source.rows=rows
+    assert 'No gaps' not in invoke(legacy)
+    for row in rows:
+        row['calendar_writable']=True
+    assert 'No gaps' in invoke(legacy)
+
+
+# (calendar name, calendar_writable, all_day, source_id, the day stays blocked).
+# The blocked cases are what the code did before the birthday rule and must keep:
+# a writable or unreported calendar, a timed event, a singular "Birthday ..." name,
+# other calendars, and any Google row named by its calendar alone.
+_MARKER_CASES = [
+    ('Birthdays', False, True, 'native.bday', False),
+    ('birthdays', False, True, 'native.bday', False),
+    ('Family Birthdays', False, True, 'native.bday', False),
+    ('Birthdays & Anniversaries', False, True, 'native.bday', False),
+    ('Geburtstage', False, True, 'native.bday', False),
+    ('Anniversaires', False, True, 'native.bday', False),
+    ('Cumpleaños', False, True, 'native.bday', False),
+    ('Compleanni', False, True, 'native.bday', False),
+    ('Verjaardagen', False, True, 'native.bday', False),
+    ('Aniversários', False, True, 'native.bday', False),
+    ('US Holidays', False, True, 'native.bday', False),
+    ('Holidays in United States', False, True, 'gcal:a@example.com:#holiday:abc', False),
+    ('Birthdays', True, True, 'native.bday', True),
+    ('Birthdays', None, True, 'native.bday', True),
+    ('Birthdays', False, False, 'native.bday', True),
+    ('Birthday Party', False, True, 'native.bday', True),
+    ("Invented Friend's Birthday Weekend", False, True, 'native.bday', True),
+    ('Geburtstag', False, True, 'native.bday', True),
+    ('Anniversaries', False, True, 'native.bday', True),
+    ('Rebirthdays', False, True, 'native.bday', True),
+    ('Work', False, True, 'native.bday', True),
+    ('Family Holidays', True, True, 'native.bday', True),
+    ('Birthdays', False, True, 'gcal:a@example.com:abc', True),
+    ('Holidays', False, True, 'gcal:a@example.com:abc', True),
+]
+
+
+@pytest.mark.parametrize('context,writable,all_day,source_id,blocked', _MARKER_CASES)
+def test_which_read_only_all_day_calendars_leave_the_day_free(source, context, writable, all_day,
+                                                             source_id, blocked):
+    row=event(start='2026-10-11T00:00',end='2026-10-12T00:00', context=context)
+    row['all_day']=all_day
+    row['source_id']=source_id
+    if writable is not None:
+        row['calendar_writable']=writable
+    source.rows=[row]
+    assert ('No gaps' in invoke(False)) is blocked
+
+
 @pytest.mark.parametrize('status,blocked', [('cancelled',False),('declined',False),('done',False),('tentative',True),('active',True)])
 def test_known_local_status_and_unknown_response_semantics(source,status,blocked):
     row=event(start='2026-10-11T09:00',end='2026-10-11T18:00'); row['status']=status
