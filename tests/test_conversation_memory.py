@@ -1734,10 +1734,29 @@ def test_inline_headings_in_a_fold_answer_are_filed_and_close_a_thread():
     assert merged['Done or decided'] == []
 
 
-def test_a_bare_line_after_an_inline_heading_follows_that_heading():
+def test_a_stored_checkpoint_with_an_inline_heading_keeps_its_plain_lines_where_they_were():
     from service.memory import context
-    assert _inline(context, 'Key details: Gate code 5521#\n- Pool opens at 7', 'Done or decided') == {
-        'Key details': ['Gate code 5521#', 'Pool opens at 7']}
+    # Written by the earlier code: an inline heading line, then plain notes.
+    stored = ('Done or decided:\n- Closed threads: Book the dentist\n'
+              '- Booked the vet\n- Paid the invoice')
+    assert _inline(context, stored) == {
+        'Closed threads': ['Book the dentist'],
+        'Done or decided': ['Booked the vet', 'Paid the invoice']}
+    prior = context.parse_checkpoint('Open threads:\n- Book the dentist')
+    merged = context.merge_notes(prior, stored)
+    assert merged['Open threads'] == []
+    assert merged['Done or decided'] == ['Booked the vet', 'Paid the invoice']
+    # "none" in an inline Open threads line does not pull later Done notes into Open threads.
+    merged = context.merge_notes({}, 'Done or decided:\n- Open threads: none\n- Booked the vet')
+    assert merged['Open threads'] == [] and merged['Done or decided'] == ['Booked the vet']
+
+
+def test_a_long_legacy_line_after_an_inline_heading_is_not_cut():
+    from service.memory import context
+    long_line = ' '.join(f'Item {n} was settled with Dana,' for n in range(30)) + ' and that is all.'
+    assert len(long_line) > context._NOTE_MAX_CHARS
+    notes = context.parse_checkpoint('Key details: x\n' + long_line)[context.CONDENSED]
+    assert len(notes) > 1 and 'and that is all.' in ' '.join(notes)
 
 
 def test_a_fold_that_drops_a_users_number_carries_the_line_forward(summary_world):

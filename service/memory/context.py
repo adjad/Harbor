@@ -666,8 +666,12 @@ def parse_checkpoint(text: str, *, default: str = CONDENSED) -> dict[str, list[s
             current, headed = heading, True
             continue
         free_text = not headed or current == CONDENSED
+        # An inline heading files only its own note; the lines after it stay
+        # under the section they were already in (a stored checkpoint, or a
+        # legacy summary, has plain lines after one).
+        section = current
         if inline := _inline_heading(line):
-            (current, line), headed = inline, True
+            section, line = inline
         if free_text and len(line.strip()) > _NOTE_MAX_CHARS:
             # A paragraph from an earlier free-form summary (or the prior
             # summary an earlier fallback kept under its condensed-notes
@@ -675,11 +679,11 @@ def parse_checkpoint(text: str, *, default: str = CONDENSED) -> dict[str, list[s
             for sentence in _SENTENCE.split(_BULLET.sub("", line.strip(), count=1)):
                 for piece in _pieces(sentence, _NOTE_MAX_CHARS):
                     if note := _note(piece):
-                        sections[current].append(note)
+                        sections[section].append(note)
             continue
         note = _note(line)
         if note:
-            sections[current].append(note)
+            sections[section].append(note)
     return sections
 
 
