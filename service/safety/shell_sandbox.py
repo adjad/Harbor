@@ -108,9 +108,16 @@ def protected_roots() -> list[Path]:
     and the standard one), the login Keychains, the vault's folder (its record and image), and
     the packaged app."""
     from service.paths import MOE_DIR
-    from service.vault import support_dir
     home = Path.home()
-    roots = [Path(MOE_DIR), home / ".moe", home / "Library" / "Keychains", support_dir(home)]
+    # Should service/vault.py fail to say where the vault's folder is, the app's own place
+    # stands in, never a raise: the document readers build their sandbox from these roots.
+    vault_dir = home / "Library" / "Application Support" / "Harbor" / "Vault"
+    try:
+        from service.vault import support_dir
+        vault_dir = support_dir(home)
+    except Exception:  # noqa: BLE001 - the folder stays protected, never lost to a raise
+        pass
+    roots = [Path(MOE_DIR), home / ".moe", home / "Library" / "Keychains", vault_dir]
     if (bundle := app_bundle()) is not None:
         roots.append(bundle)
     return list(dict.fromkeys(roots))
