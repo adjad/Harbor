@@ -932,6 +932,51 @@ def test_other_requests_with_a_second_clause_read_as_before(prompt, sends):
     assert got == (sr.for_text(PLAN) if sends else None)
 
 
+# ---- "send this tool to Sam": the pointer names something else ---------------
+# A word after "this" or "that" that only begins like "to", "on", "by", "with"
+# or "through" ("tool", "onboarding", "bypass", "withdrawal", "to-do") is no
+# destination. The words a send goes on with ("today", "too", "one", "only",
+# "onto", "without") read as before.
+WORD_AFTER_THE_POINTER = [
+    ("send this tool to Sam", False), ("send that total to my wife", False),
+    ("forward that onboarding email to Sam", False), ("email that tour schedule to mom", False),
+    ("send this withdrawal form to dad", False), ("message that bypass number to Sam", False),
+    ("send this todo list to Robin", False), ("send that to-do list to Robin", False),
+    ("send this topic to Sam", False), ("send this token to Robin", False),
+    ("send that tomato recipe to mom", False), ("forward this onsite schedule to mom", False),
+    ("send this on-call schedule to Sam", False), ("send that throughput report to Sam", False),
+    ("send this toast to Robin", False), ("pass this tool along to Sam", False),
+    ("send this tour info to Robin", False), ("forward that bylaw to dad", False),
+    ("share this topic with Robin", False), ("send this tool", False),
+    ("send this to Sam", True), ("send this today", True), ("send this tonight", True),
+    ("send this tonite", True), ("send this tomorrow", True), ("drop that tomorrow", True),
+    ("send this too", True), ("send that to dad too", True), ("send this together with the slides", True),
+    ("send this only to mom", True), ("send this once she's up", True), ("send this within the hour", True),
+    ("send this without changes to mom", True), ("send this onto Robin", True), ("pass this onto mom", True),
+    ("drop this onto my calendar", True), ("send that one to Sam", True), ("send that one", True),
+    ("drop that one in the chat", True), ("pass that one to Robin", True), ("drop that one off", True),
+    ("send these ones to Sam", True), ("pass this onward to Robin", True), ("send this onwards to Sam", True),
+    ("send this by text", True), ("send this by email to Sam", True), ("send this via text", True),
+    ("send this through iMessage", True), ("send this throughout the team", True), ("send this please", True),
+    ("send this on WhatsApp", True), ("send this on to Robin", True), ("send this over to Sam", True),
+    ("forward this along to Sam", True), ("send this with a smiley", True),
+    ("send this to the family WhatsApp group", True), ("share this with dad", True),
+    ("send this to my wife", True), ("send this now", False), ("send this later", False),
+    ("send this asap", False), ("send this pls", False), ("drop that on my calendar", True),
+    ("send that tomorrow morning", True), ("send this today to Sam", True), ("send this tonight please", True),
+    ("send this too please", True), ("send the plan to mom", True), ("send what you said to Robin", True),
+    ("forward what you told me tomorrow", True), ("send this within 5 minutes to Sam", True),
+    ("send this one to Sam too", True), ("send this to-morrow", True),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", WORD_AFTER_THE_POINTER)
+def test_a_word_after_the_pointer_must_lead_into_the_send(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
 # ---- End to end: real /agent turns, real send tool, scripted model ----------
 from tests.test_send_recipient_preflight import REAL_TOOLS, chat  # noqa: E402,F401
 from tests.test_model_led_entrypoint import endpoint, tool_call  # noqa: E402,F401

@@ -52,10 +52,14 @@ _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
           r"what\s+you\s+(?:just\s+)?(?:said|wrote|sent|told\s+me|gave\s+me))")
 # "send this to Trishy", "can you forward that along to mom", "share this with dad",
 # "send this" alone. The pointer must END or lead into a destination: in
-# "text mom that I'm late" the "that" opens the message itself.
+# "text mom that I'm late" the "that" opens the message itself. What follows
+# is a whole word, so in "send this tool to Sam" or "forward that onboarding
+# email to Sam" the pointer names something else.
 _POINTER_THEN_DEST = re.compile(
     rf"\b{_VERB}(?:\s+(?:it\s+)?(?:over|along|on))?\s+{_THING}"
-    rf"(?:\s+(?:over|along|on))?(?=\s*(?:to|with|over\s+to|via|by|through|on|please|[.!?]|$))", re.I)
+    rf"(?:\s+(?:over|along|on))?(?=\s*(?:(?:to|with|over\s+to|via|by|through|on|please)\b(?!-)"
+    rf"|(?:too|to-?(?:day|night|morrow)|tonite|together|one|ones|only|once|onto|onwards?|within|without"
+    rf"|throughout)\b|[.!?]|$))", re.I)
 # A decline: "I'll pass on that", "pass on that.", "drop that", "let's drop
 # this." The request is the whole prompt, or follows "I'll", "we'd", "let's"
 # and the like, and nothing comes after the pointer but "one" or "please", so
