@@ -1125,6 +1125,10 @@ never waits for it.
 - A group or channel message is listed only when it @mentions the owner by name
   (not `@here`, `@channel` or `@everyone`) or replies in a Slack thread the owner
   started or wrote in.
+- A WhatsApp group adds nothing yet. WhatsApp stores a mention as the person's
+  number or WhatsApp id (`@15550100999`), not a name, and Harbor doesn't know the
+  owner's own, so it can't tell a mention of the owner from anyone else's.
+  WhatsApp DMs are listed as above.
 - It is gone once the owner writes in that chat afterwards, or after a week.
   On Discord Harbor can't tell which account is the owner's (it has only a bot
   token), so there only a reply the owner sent through Harbor (`send_chat`)

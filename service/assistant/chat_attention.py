@@ -12,7 +12,10 @@ What needs the owner (`items`):
   (imessage_tools.important_message_reason, or a direct question to them);
 - a group or a channel: only an incoming message that @mentions the owner, or
   a reply in a Slack thread the owner started or wrote in. Channel chatter
-  addressed to nobody is never listed, however important it sounds.
+  addressed to nobody is never listed, however important it sounds. Not yet a
+  WhatsApp group: WhatsApp stores a mention as the person's number or id
+  ("@15550100999"), never a name, and Harbor doesn't know the owner's own;
+  the reader (app WhatsAppReader.swift) would have to flag it.
 - never noise (is_summary_noise_message: sign-in codes, promotions);
 - gone once the owner wrote in that chat after it (direction "out"), or once it
   is older than the window an unanswered text keeps (a week).
