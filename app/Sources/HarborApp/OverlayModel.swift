@@ -948,7 +948,9 @@ final class OverlayModel: ObservableObject {
     /// VoiceOver either way, so a reply never arrives silently.
     private func answered(_ text: String, question: String?, isError: Bool) {
         var byVoice = false
-        if let question, let i = voicePrompts.firstIndex(of: question) {
+        // A question asked with an attachment is kept as "<question> [screen]";
+        // askByVoice remembered only the spoken words.
+        if let question, let i = voicePrompts.firstIndex(of: QueuedPrompt.withoutHistoryMarker(question)) {
             voicePrompts.remove(at: i)
             byVoice = true
         }

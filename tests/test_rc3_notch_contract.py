@@ -414,3 +414,20 @@ def test_a_scheduled_send_result_reads_what_messages_showed():
     assert "was handed to Messages, but delivery isn't confirmed yet." in notice[handed:]
     scheduler = (ROOT / "service" / "assistant" / "scheduler.py").read_text()
     assert 'result["delivery"] = delivery' in scheduler
+
+
+# --- A spoken question sent with an attachment is answered aloud -------------
+
+
+def test_a_spoken_question_with_an_attachment_is_still_known_as_spoken():
+    # The transcript keeps "<question> <marker>" (start()), and askByVoice
+    # remembers the bare question; the marker comes off before they are matched.
+    model = swift("OverlayModel.swift")
+    answered = region(model, "private func answered(_ text: String, question: String?, isError: Bool) {", "\n    }\n")
+    assert "voicePrompts.firstIndex(of: QueuedPrompt.withoutHistoryMarker(question))" in answered
+    queue = swift("PromptQueue.swift")
+    strip = region(queue, "static func withoutHistoryMarker(_ text: String) -> String {", "\n    }\n")
+    assert 'historyMarkers.first(where: { text.hasSuffix(" " + $0) })' in strip
+    # Ask's ↑ recall drops the marker by the same rule.
+    recall = swift("AskRecall.swift")
+    assert "QueuedPrompt.withoutHistoryMarker(text)" in recall
