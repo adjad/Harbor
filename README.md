@@ -85,7 +85,8 @@ each action). See [CHANGELOG.md](CHANGELOG.md).
 
 Harbor is an AI assistant: its answers, summaries and drafts are written by an AI model and can be
 wrong. Check anything important. Mail Harbor's model writes for you in Ask (including a note on a
-forward), in the Brief's reply box and on "Reply drafted" cards ends with the line "Drafted with
+forward and Gmail written through the Google tools helper), in the Brief's reply box, on "Reply
+drafted" cards and in a workflow's report sent by email ends with the line "Drafted with
 Harbor, an AI assistant." unless you turn that off in Settings › Advanced › Replies › Mark mail
 drafted by Harbor (not yet released: 0.1.10 adds no such line). Which mail gets it and which does
 not is listed in [PRIVACY.md](PRIVACY.md#mail-harbor-drafts). Harbor is for
@@ -187,8 +188,8 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   That does not start again after you disconnect Google, because what Harbor learned from Google
   stays in its memory and can ride in later prompts. The first run of this version also empties
   the content of older lines, once, on a Mac with Google linked (or showing signs it was); on any
-  other Mac no older line is changed at that time, and if Google is linked later those lines are
-  blanked then, at the next start or when Settings is opened. While the pause is set, lines that another copy of Harbor
+  other Mac no older line is changed at that time, and if Google is linked or read later those lines
+  are blanked right away (or, if that fails, at the next start or when Settings is opened). While the pause is set, lines that another copy of Harbor
   without this rule (an older version sharing the same data folder) adds are blanked to count lines
   at the next start or when Settings is opened. None of this is in 0.1.10, which keeps Google
   results in the log. The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,

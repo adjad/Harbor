@@ -47,6 +47,15 @@ written; the engine key, headers and credentials are never read here.
   google:   {"v": 1, "kind": "google", "id": "<12 hex>", "ts": <epoch s>,
              "conversation": "...", "model": "...", "endpoint": "local",
              "calls": ["<name of a tool the reply called>", ...]}
+            Each field only in the shape Harbor itself gives it, else null (_marker),
+            so a value a client supplied can't carry text: id 12 lowercase hex
+            (start()); ts an int or float, never a bool, from 1e9 to 4e9 (2001 to
+            2096); conversation 12 lowercase hex (a chat's key,
+            MemoryStore.create_session) or 32 (a test-mode Ask, service/main.py);
+            model letters, digits and . _ - / only, starting with a letter or digit,
+            at most 128 (an engine folder or repo name such as
+            "Jundot/gemma-4-E4B-it-oQ4e-mtp"); endpoint exactly "local" (the only
+            managed endpoint's name). Called-tool names keep a tool name's shape.
 
 A followup is a second line that points at the exchange by id; lines are never
 rewritten (except by the scrub and, while latched, the clean-up below). Tool results
@@ -100,6 +109,15 @@ Nothing read from Google is kept (Google's Limited Use rules): the Google latch
   written again at the next save (later writes and checks retry a failed save).
   Erasing Harbor's data folder (/resetharbor) is the only way to clear it; the
   presence check sets it again while any of its signs is left.
+- The moment it is first set in a process, lines written before it are blanked
+  (_blank_earlier_lines: the one-time scrub if it has not run yet, then the
+  clean-up below), after both copies are saved and never on the event loop: by
+  the "use-log-latch" thread when note_google_read sets it, by the writer when its
+  presence check sets it, and by prune_now itself. The writer appends only while
+  holding the file lock and checks the latch under it, and the blanking takes the
+  same lock after the latch is set in memory, so a line being appended at that
+  moment is either refused or already in its file when the blanking reads it. A
+  latch save that fails leaves them to the next service start or settings read.
 - While it is set, each exchange leaves one "google" line (its time, ids, model,
   endpoint and the names of the tools its reply called) and nothing else: no
   request, system prompt, user text, answer, argument or tool result, and no
@@ -110,8 +128,8 @@ Nothing read from Google is kept (Google's Limited Use rules): the Google latch
   calls a tool makes inside a conversation.
 
 The one-time scrub of older lines (scrub_google_once, SCRUB_MARK; run by prune_now
-at service start, on the settings read and switch, always off the event loop, and
-by the writer before its first write of a process)
+at service start, on the settings read and switch, always off the event loop, by
+the writer before its first write of a process, and when the latch is first set)
 - It decides the latch first: already set, or the presence check finds a sign, or
   an older line shows a Google trace. A trace is a call to or a result of a tool
   of Harbor's own Google tools helper entry (``mcp_google_workspace_``, the name
@@ -122,7 +140,9 @@ by the writer before its first write of a process)
   that save fails, nothing is rewritten and the scrub is tried again later.
 - Latched: every exchange line and every earlier "google" line becomes a "google"
   line rebuilt by _marker, and every other line goes (followups, other kinds and
-  lines that are not JSON objects).
+  lines that are not JSON objects). Mark 4 runs it once more over a folder an
+  earlier build marked 3, so count lines written before the field shape checks
+  are rebuilt with them.
 - Not latched: no line is changed; only the scrub mark is saved.
 - Blank lines stay. Each day file is replaced whole (a new file, then rename), so
   a second run changes nothing. A day file that can't be read or written leaves
@@ -131,8 +151,8 @@ by the writer before its first write of a process)
   read, never at every write.
 
 The clean-up while latched (_clean_later_lines; run by prune_now after the scrub, so
-at service start and on the settings read and switch, never at every write and never
-on the event loop)
+at service start and on the settings read and switch, and once when the latch is
+first set in a process; never at every write and never on the event loop)
 - A build that shares this data folder and does not know the latch (an older or
   downgraded build) appends full lines to the same day files. Every day file whose
   modification time or size changed since it was last found clean is rewritten the
@@ -223,7 +243,8 @@ _closed = False                      # set by close(): no more file work in this
 
 GOOGLE_FILE = "google.json"           # in log_dir(): the latch and the scrub mark
 ANCHOR_FILE = ".google-linked-once"   # in the data folder (log_dir().parent): the latch's second copy
-SCRUB_MARK = 3                        # 1 and 2 were the earlier versions' scrubs
+SCRUB_MARK = 4                        # 1 to 3 were the earlier versions' scrubs; 4 rebuilds
+                                      # count lines written before _marker checked field shapes
 _google_lock = threading.RLock()      # guards google.json; never taken on the event loop
 _latched = False                      # only ever goes False -> True in a process
 _latched_at: float | None = None
@@ -251,6 +272,21 @@ _ROW_TOOLS = re.compile(r"calendar|event|remind|task|upcoming|agenda|schedul|fre
                         r"day|brief|recent_activity", re.I)
 # What a count line may name as a called tool: a tool name's shape, never free text.
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
+# The other fields a count line keeps, each only in the shape Harbor itself gives it, so
+# a value a client supplied (a conversation key sent to the local API, a model name in a
+# request) or an older line held can't carry text into the log. id: start()'s
+# uuid4().hex[:12]. conversation: the key main.py binds for an Ask, a chat's id from
+# MemoryStore.create_session (uuid4().hex[:12]; a session_id a client sends is used only
+# when the store has it) or a test-mode Ask's uuid4().hex. model: the managed engine's
+# model id, a folder or repo name ("gemma-4-E4B-it-oQ4e-mtp", "Jundot/gemma-4-E4B-it-
+# oQ4e-mtp"). endpoint: "local", the only name a managed endpoint has (config.endpoints).
+# ts: epoch seconds, round(time.time(), 3), from 2001 to 2096 (a NaN or infinity fails
+# the range check).
+_EXCHANGE_ID = re.compile(r"[0-9a-f]{12}")
+_CONVERSATION = re.compile(r"[0-9a-f]{12}|[0-9a-f]{32}")
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/\-]{0,127}")
+_ENDPOINT = "local"
+_TS_MIN, _TS_MAX = 1_000_000_000, 4_000_000_000
 
 
 # ---- the switch ----
@@ -525,22 +561,35 @@ def _save_if_pending() -> None:
         _save()
 
 
+def _blank_earlier_lines() -> None:
+    """Right after the latch is first set in this process: save it, then blank the lines
+    written before it (the one-time scrub if it has not run, then _clean_later_lines)
+    instead of leaving them to the next service start or settings read. The save comes
+    first, as in the scrub; if it fails nothing is rewritten here and prune_now retries.
+    Takes _lock, then _google_lock; blocking file work, off the event loop; does
+    nothing once closed; never raises."""
+    try:
+        _save_if_pending()
+    except Exception as exc:  # noqa: BLE001 - kept in memory; retried at later writes and checks
+        log.debug("use log google latch not saved: %s", exc)
+        return
+    scrub_google_once(retry=True)
+    _clean_later_lines()
+
+
 def _save_in_background() -> None:
+    """One "use-log-latch" thread: saves the latch and blanks earlier lines."""
     if _closed:
         return
-    def run():
-        try:
-            _save_if_pending()
-        except Exception as exc:  # noqa: BLE001 - kept in memory; retried at later writes
-            log.debug("use log google latch not saved: %s", exc)
-    threading.Thread(target=run, name="use-log-latch", daemon=True).start()
+    threading.Thread(target=_blank_earlier_lines, name="use-log-latch", daemon=True).start()
 
 
 def note_google_read(conversation: str | None = None) -> None:
     """Data from a Google account is being read, or an account is being linked: set
     the latch, whatever conversation is or is not bound (`conversation` is accepted
-    for older callers and not needed). Sets it in memory at once and saves it from a
-    background thread: safe on the event loop, cheap once set, never raises."""
+    for older callers and not needed). Sets it in memory at once; a background thread
+    saves it and blanks the lines written before it (_blank_earlier_lines): safe on the
+    event loop, cheap once set, never raises."""
     try:
         if _set_latch():
             _save_in_background()
@@ -653,10 +702,22 @@ def _call_name(call: Any) -> str:
     return ""
 
 
+def _shaped(value: Any, pattern: re.Pattern) -> str | None:
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _epoch_s(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if _TS_MIN <= value <= _TS_MAX else None
+
+
 def _marker(item: dict) -> dict:
     """The one line an exchange leaves while latched: no text of any kind. Only names
     of tools the request offered, so a made-up name can't carry text; rebuilding an
-    earlier "google" line keeps its names that have a tool name's shape."""
+    earlier "google" line keeps its names that have a tool name's shape. id, ts,
+    conversation, model and endpoint are kept only in the shape Harbor gives them
+    (_EXCHANGE_ID and the rules beside it), else null."""
     if item.get("kind") == "google":
         calls = item.get("calls") if isinstance(item.get("calls"), list) else []
     else:
@@ -666,9 +727,12 @@ def _marker(item: dict) -> dict:
         calls = [n for n in (_call_name(c) for c in (reply.get("tool_calls") or [])
                              if isinstance(c, dict)) if n and n in offered]
     calls = [n for n in calls if isinstance(n, str) and _TOOL_NAME.fullmatch(n)]
-    return {"v": VERSION, "kind": "google", "id": item.get("id"), "ts": item.get("ts"),
-            "conversation": item.get("conversation"), "model": item.get("model"),
-            "endpoint": item.get("endpoint"), "calls": calls}
+    endpoint = item.get("endpoint")
+    return {"v": VERSION, "kind": "google", "id": _shaped(item.get("id"), _EXCHANGE_ID),
+            "ts": _epoch_s(item.get("ts")),
+            "conversation": _shaped(item.get("conversation"), _CONVERSATION),
+            "model": _shaped(item.get("model"), _MODEL),
+            "endpoint": endpoint if endpoint == _ENDPOINT else None, "calls": calls}
 
 
 # ---- Google: the one-time scrub of older lines ----
@@ -756,8 +820,8 @@ def _clean_later_lines() -> None:
     modification time or size changed since they were last found clean ("checked" in
     google.json) are read, so a start with no changed file reads none. A file that
     can't be read or rewritten is not marked clean, so the next check tries it again;
-    the others go on. Blocking file work: prune_now only, off the event loop; never
-    raises."""
+    the others go on. Blocking file work, off the event loop: prune_now, and once when
+    the latch is first set (_blank_earlier_lines); never raises."""
     global _checked
     if not _scrub_done or not google_latched():
         return
@@ -812,8 +876,8 @@ def scrub_google_once(*, retry: bool = False) -> None:
     kept; without it, change nothing and only save the mark. Safe to run again or
     after an interruption; never creates the folder; never raises. Blocking file
     work: the writer tries it once per process before its first write; prune_now
-    (service start, the settings read and switch, all off the event loop) retries an
-    unfinished one."""
+    (service start, the settings read and switch, all off the event loop) and the
+    latch being first set (_blank_earlier_lines) retry an unfinished one."""
     global _scrub_tried, _scrub_done
     if _scrub_done or (_scrub_tried and not retry):
         return
@@ -1078,12 +1142,16 @@ def _handle(item: dict) -> None:
         return
     scrub_google_once()        # first: it can set the latch from an older line (_lock is reentrant)
     conv = item.get("conversation")
+    was_latched = _latched
     if _google_now():
         _last.clear()                                    # no followup line from now on
-        try:
-            _save_if_pending()
-        except Exception as exc:  # noqa: BLE001 - still set in memory; retried next write
-            log.debug("use log google latch not saved: %s", exc)
+        if not was_latched and _latched:
+            _blank_earlier_lines()                       # the presence check just set it: saves it too
+        else:
+            try:
+                _save_if_pending()
+            except Exception as exc:  # noqa: BLE001 - still set in memory; retried next write
+                log.debug("use log google latch not saved: %s", exc)
         if item["kind"] != "user":
             _write_line(_marker(item))
         return

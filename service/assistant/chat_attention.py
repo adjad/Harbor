@@ -34,8 +34,8 @@ nothing without loading an adapter.
 Acting for the owner (service/proactive/autoadd.py) reads only what
 `addressed` returns, through proactive.sources.chat_items: a Slack or WhatsApp
 DM's incoming lines, and a Slack group or channel line that mentions the owner's
-account id. It only adds events and deadlines, under its own yes
-(acting "add_chats"). Follow-ups, holds and drafts never read chats, and
+account id. It only adds events and deadlines, under each app's own yes
+(acting "add_chats" for Slack, "add_chats_whatsapp" for WhatsApp). Follow-ups, holds and drafts never read chats, and
 proactive.sources.collect does not include them.
 """
 from __future__ import annotations
@@ -167,7 +167,7 @@ def addressed(messages) -> set[str]:
     - A Slack group or channel: only a line whose own mention markup names the owner's
       account id (ChatMessage.mentions_owner, never a name in the text, so a lookalike
       name counts for nothing). A reply in the owner's thread that doesn't mention them
-      is shown (`items`), never read here: the "add_chats" yes doesn't name it.
+      is shown (`items`), never read here: the "add_chats" (Slack) yes doesn't name it.
     - Never a Discord channel (Harbor reads Discord as a bot and does not know the
       owner's own Discord id) or a WhatsApp group (Harbor doesn't know the owner's own
       WhatsApp number, which is how a mention there names them).

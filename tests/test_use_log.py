@@ -945,10 +945,10 @@ def test_marker_line_holds_only_its_fields(log, monkeypatch):
     _answer(monkeypatch, ANSWER, [call, _call("c10", "made_up_" + "Brightwave", {})])
     tools = [{"type": "function", "function": {"name": "view_emails", "parameters": {"type": "object"}}}]
     _ask(_client(), [{"role": "system", "content": "Facts: " + FACT_TEXT},
-                     {"role": "user", "content": "Brightwave 4471?"}], conv="conv-m", tools=tools)
+                     {"role": "user", "content": "Brightwave 4471?"}], conv="0123456789ab", tools=tools)
     [rec] = _lines(log)
     assert set(rec) == {"v", "kind", "id", "ts", "conversation", "model", "endpoint", "calls"}
-    assert rec["kind"] == "google" and rec["v"] == 1 and rec["conversation"] == "conv-m"
+    assert rec["kind"] == "google" and rec["v"] == 1 and rec["conversation"] == "0123456789ab"
     assert rec["model"] == "gemma" and rec["endpoint"] == "local" and len(rec["id"]) == 12
     assert rec["calls"] == ["view_emails"]                    # only names of offered tools
     assert _clean(_raw(log))
@@ -1270,15 +1270,15 @@ def test_earlier_scrub_markers_and_placeholders_are_not_google_traces(log, monke
 
 def test_latched_scrub_rebuilds_an_earlier_count_line(log, monkeypatch):
     # A "google" line with a field the rule does not list (hand-edited, say) loses it.
-    odd = {"v": 1, "kind": "google", "id": "g7", "ts": 1, "conversation": "old-g", "model": "m",
-           "endpoint": "local", "calls": ["view_emails", "Brightwave invoice 4471"],
+    odd = {"v": 1, "kind": "google", "id": "0123456789ab", "ts": 1.7e9, "conversation": "ba9876543210",
+           "model": "m", "endpoint": "local", "calls": ["view_emails", "Brightwave invoice 4471"],
            "messages": [{"role": "user", "content": MAIL_TEXT}]}
     path, _ = _write_old(log, [odd], cut=False)
     monkeypatch.setattr(use_log, "_google_present", lambda: True)
     use_log.prune_now()
     [row] = [json.loads(x) for x in path.read_text().split("\n") if x.strip()]
-    assert row == {"v": 1, "kind": "google", "id": "g7", "ts": 1, "conversation": "old-g", "model": "m",
-                   "endpoint": "local", "calls": ["view_emails"]}
+    assert row == {"v": 1, "kind": "google", "id": "0123456789ab", "ts": 1.7e9,
+                   "conversation": "ba9876543210", "model": "m", "endpoint": "local", "calls": ["view_emails"]}
     assert _clean(path.read_bytes())
 
 
@@ -1903,3 +1903,230 @@ def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
     assert set(named) == set(waited) | set(_THREADS_THE_GUARD_LEAVES), named
     assert not set(waited) & set(_THREADS_THE_GUARD_LEAVES)
     assert timers == {"service/platforms/store.py"}
+
+
+# -- the latch blanks the lines written before it, at once --
+
+def _latch_thread_ends():
+    """Wait for the one-shot "use-log-latch" thread (note_google_read starts it before it
+    returns, so it is either listed here or already done)."""
+    import threading
+    for thread in threading.enumerate():
+        if thread.name == "use-log-latch":
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def _every_line_is_a_count_line(folder):
+    rows = [json.loads(x) for p in sorted(folder.glob("use-*.jsonl"))
+            for x in p.read_text().split("\n") if x.strip()]
+    return bool(rows) and {r["kind"] for r in rows} == {"google"}
+
+
+@pytest.mark.parametrize("scrub_done", [False, True], ids=["first_run_scrub_not_done", "scrub_done_lines_added"])
+def test_the_latch_blanks_every_earlier_line_once_its_thread_ends(log, monkeypatch, scrub_done):
+    path, _ = _write_old(log, _plain_old_lines())
+    if scrub_done:
+        use_log.prune_now()                                   # no Google: the mark is saved, no line changes
+        assert use_log._scrub_done and not _clean(path.read_bytes())
+        with open(path, "a", encoding="utf-8") as handle:     # content lines added since
+            handle.write(_other_build_lines("x"))
+        later, _ = _write_old(log, [_ex("e9", "old-n", BASE, {"content": ANSWER, "tool_calls": None})],
+                              days_ago=3, cut=False)
+    else:
+        assert not use_log._scrub_done
+    use_log.note_google_read()
+    _latch_thread_ends()
+    assert _clean(_raw(log)) and _every_line_is_a_count_line(log)
+    assert _state(log)["latched"] is True and _state(log)["scrubbed"] == use_log.SCRUB_MARK
+    assert use_log._scrub_done
+
+
+def test_the_latch_with_nothing_on_disk_creates_only_what_saving_it_creates(log):
+    assert not log.exists()
+    use_log.note_google_read()
+    _latch_thread_ends()
+    assert sorted(_tree(log)) == [use_log.ANCHOR_FILE, f"use-log/{use_log.GOOGLE_FILE}"]
+    assert not list(log.glob("use-*.jsonl"))
+
+
+def test_the_latch_after_close_changes_no_file(log):
+    path, _ = _write_old(log, _plain_old_lines())
+    before = _tree(log)
+    assert use_log.close() is True
+    use_log.note_google_read()
+    _latch_thread_ends()
+    assert _tree(log) == before and not _clean(path.read_bytes())
+
+
+def test_a_line_being_appended_while_the_latch_is_set_does_not_survive_as_content(log, hold):
+    entered, release, order = hold("private_append_text")
+    use_log._enqueue(_ex("held", "0123456789ab", [{"role": "user", "content": MAIL_TEXT}],
+                         {"content": ANSWER, "tool_calls": None}))
+    assert entered.wait(10)                                   # the writer is inside the append, holding the file lock
+    use_log.note_google_read()                                # the latch is set at this very moment
+    release.set()
+    _latch_thread_ends()
+    assert use_log.flush()
+    assert order == ["written"]                               # the content line did reach its file first...
+    assert _clean(_raw(log)) and _every_line_is_a_count_line(log)   # ...and was blanked by the latch thread
+
+
+def test_a_line_the_writer_has_not_appended_yet_is_refused_once_latched(log, monkeypatch):
+    use_log.note_google_read()
+    _latch_thread_ends()
+    use_log._write_line(_ex("late", "0123456789ab", BASE, {"content": ANSWER, "tool_calls": None}))
+    assert not list(log.glob("use-*.jsonl")) or _clean(_raw(log))
+    assert not [r for r in _lines(log) if r["kind"] != "google"]
+
+
+def test_the_writers_own_presence_check_blanks_earlier_lines_at_once(log, monkeypatch):
+    path, _ = _write_old(log, _plain_old_lines())
+    use_log.prune_now()                                       # no Google yet: scrub done, nothing changed
+    assert not _clean(path.read_bytes())
+    monkeypatch.setattr(use_log, "_google_present", lambda: True)
+    use_log._enqueue(_ex("w1", "0123456789ab", BASE, {"content": ANSWER, "tool_calls": None}))
+    assert use_log.flush()
+    assert use_log._latched and _clean(_raw(log)) and _every_line_is_a_count_line(log)
+    assert _state(log)["latched"] is True
+
+
+def test_prune_now_that_finds_google_blanks_earlier_lines_in_the_same_call(log, monkeypatch):
+    path, _ = _write_old(log, _plain_old_lines())
+    use_log.prune_now()
+    monkeypatch.setattr(use_log, "_google_present", lambda: True)
+    use_log.prune_now()
+    assert _clean(path.read_bytes()) and _every_line_is_a_count_line(log)
+
+
+# -- _marker: each field only in the shape Harbor gives it --
+
+GOOD = {"id": "0123456789ab", "ts": 1_765_000_000.123, "conversation": "ba9876543210",
+        "model": "Jundot/gemma-4-E4B-it-oQ4e-mtp", "endpoint": "local"}
+BAD = {
+    "id": ["has space", "A" * 12, "0123456789abc", "", 12, {"a": 1}, None, "line\nbreak00"],
+    "ts": [True, False, float("nan"), float("inf"), -float("inf"), 0, 5, 1e12, "1700000000", None, {"a": 1}],
+    "conversation": ["free text about Brightwave", "0123456789a", "x" * 64, "a" * 31, {"a": 1}, True, 7, ""],
+    "model": ["gemma with spaces", "m" * 129, "-leading-dash", {"a": 1}, True, "bad\nname", "a:b", ""],
+    "endpoint": ["local ", "Local", "https://example.com", {"a": 1}, True, 0, ""],
+}
+
+
+def _fresh_item(**over):
+    item = _ex(GOOD["id"], GOOD["conversation"], BASE, {"content": ANSWER, "tool_calls": None})
+    item.update({k: v for k, v in GOOD.items() if k != "conversation"} | {"conversation": GOOD["conversation"]})
+    item.update(over)
+    return item
+
+
+def _older_google_line(**over):
+    row = {"v": 1, "kind": "google", **GOOD, "calls": ["view_emails"]}
+    row.update(over)
+    return row
+
+
+@pytest.mark.parametrize("make", [_fresh_item, _older_google_line], ids=["fresh_exchange", "rebuilt_google_line"])
+def test_marker_keeps_good_values_of_each_field(make):
+    rec = use_log._marker(make())
+    assert {k: rec[k] for k in GOOD} == GOOD
+    assert type(rec["ts"]) is float and rec["kind"] == "google"
+    for ts in (1_700_000_000, 1e9, 4e9):                       # ints and the range's ends
+        assert use_log._marker(make(ts=ts))["ts"] == ts
+    for model in ("gemma-4-E4B-it-oQ4e-mtp", "m", "a.b_c-d/e", "m" * 128):
+        assert use_log._marker(make(model=model))["model"] == model
+    for conv in ("0123456789ab", "0123456789abcdef0123456789abcdef"):
+        assert use_log._marker(make(conversation=conv))["conversation"] == conv
+
+
+@pytest.mark.parametrize("make", [_fresh_item, _older_google_line], ids=["fresh_exchange", "rebuilt_google_line"])
+@pytest.mark.parametrize("field", sorted(BAD))
+def test_marker_writes_null_for_a_value_that_does_not_fit(make, field):
+    for bad in BAD[field]:
+        rec = use_log._marker(make(**{field: bad}))
+        assert rec[field] is None, (field, bad)
+        assert {k: v for k, v in rec.items() if k != field} == \
+               {k: v for k, v in use_log._marker(make()).items() if k != field}   # no other field is touched
+    missing = make()
+    del missing[field]
+    assert use_log._marker(missing)[field] is None
+    json.dumps(use_log._marker(make(**{field: BAD[field][0]})), allow_nan=False)   # always valid JSON
+
+
+def test_an_exchange_a_client_named_with_free_text_leaves_a_count_line_without_it(log, monkeypatch):
+    use_log.note_google_read()
+    _answer(monkeypatch, ANSWER)
+    _ask(_client(), MSGS, conv="Brightwave invoice 4471")
+    [rec] = _lines(log)
+    assert rec["kind"] == "google" and rec["conversation"] is None and _clean(_raw(log))
+
+
+def test_an_older_count_line_with_free_text_is_rebuilt_once_and_then_left_alone(log, monkeypatch):
+    import os
+    old = _older_google_line(conversation="Brightwave invoice 4471", model="Quillon notes", id="Zephyr")
+    path, _ = _write_old(log, [old], cut=False)
+    # An earlier build's state: latched and scrubbed, with mark 3 (written before the shape checks).
+    (log / use_log.GOOGLE_FILE).write_text(json.dumps({"latched": True, "latched_at": 1.7e9, "scrubbed": 3}))
+    (log.parent / use_log.ANCHOR_FILE).write_text(json.dumps({"latched_at": 1.7e9}))
+    assert use_log.SCRUB_MARK > 3
+    use_log.prune_now()
+    [row] = [json.loads(x) for x in path.read_text().split("\n") if x.strip()]
+    assert row["conversation"] is None and row["model"] is None and row["id"] is None
+    assert row["ts"] == GOOD["ts"] and row["endpoint"] == "local" and row["calls"] == ["view_emails"]
+    assert _clean(_raw(log)) and _state(log)["scrubbed"] == use_log.SCRUB_MARK
+    written = path.read_bytes()
+    stamp = os.stat(path).st_mtime_ns
+    calls = _reads(monkeypatch)
+    for _ in range(2):                                         # restarts and settings reads
+        _fresh_latch(monkeypatch)
+        use_log.prune_now()
+    assert calls == [] and path.read_bytes() == written and os.stat(path).st_mtime_ns == stamp
+
+
+# -- the test teardown always removes the test home --
+
+def _stand_in_home():
+    import tempfile
+    home = tempfile.TemporaryDirectory(prefix="harbor-use-log-test-")
+    open(os.path.join(home.name, "kept.txt"), "w").close()
+    return home
+
+
+def test_the_clean_up_removes_the_home_after_a_good_stop():
+    home = _stand_in_home()
+    seen = []
+    _root_conftest()._clean_up_after(lambda: seen.append("stopped"), home.cleanup)
+    assert seen == ["stopped"] and not os.path.exists(home.name)
+
+
+def test_a_guard_that_raises_still_removes_the_home_and_its_error_is_the_one_reported():
+    home = _stand_in_home()
+
+    def stop():
+        raise RuntimeError("the use log did not stop its writer in time")
+    with pytest.raises(RuntimeError, match="did not stop its writer"):
+        _root_conftest()._clean_up_after(stop, home.cleanup)
+    assert not os.path.exists(home.name)
+
+
+def test_a_clean_up_that_also_fails_does_not_hide_the_guards_error():
+    def stop():
+        raise RuntimeError("gmail-keychain-sync was still running")
+
+    def cleanup():
+        raise OSError(66, "Directory not empty")
+    with pytest.raises(RuntimeError, match="gmail-keychain-sync") as raised:
+        _root_conftest()._clean_up_after(stop, cleanup)
+    assert raised.type is RuntimeError
+
+
+def test_a_clean_up_that_fails_after_a_good_stop_is_reported():
+    def cleanup():
+        raise OSError(66, "Directory not empty")
+    with pytest.raises(OSError, match="Directory not empty"):
+        _root_conftest()._clean_up_after(lambda: None, cleanup)
+
+
+def test_pytest_unconfigure_goes_through_the_clean_up_helper():
+    import inspect
+    source = inspect.getsource(_root_conftest().pytest_unconfigure)
+    assert "_clean_up_after(_stop_background_writers, _PYTEST_STATE.cleanup)" in source

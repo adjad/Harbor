@@ -411,7 +411,8 @@ def _chat_candidates(chats) -> list[dict]:
     """What auto-add may look at from the picked chats: each item `add_only`, with the neutral
     reading. Never triaged, so never a card, a thread, a summary or a reply; plan_for's own
     code decides everything (a line written to the owner, an explicit date in the sender's
-    words, after the yes to "add_chats", not withheld, secret or sensitive)."""
+    words, after the yes that names its app: "add_chats" for Slack, "add_chats_whatsapp" for
+    WhatsApp; not withheld, secret or sensitive)."""
     neutral = {"junk": False, "sensitive": False, "title": "", "summary": "", "asks_of_me": "", "fallback": True}
     return [{"item": item, "add_only": True, "result": dict(neutral)} for item in chats or ()]
 

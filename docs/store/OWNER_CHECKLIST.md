@@ -116,8 +116,8 @@ marked **counsel** need a lawyer's answer.
   first time this version runs: with the pause set, every exchange becomes a count line and the
   rest is deleted; without it no older line is changed at that time. While the pause is set, lines another copy
   of Harbor without this rule adds are blanked to count lines at the next start or when Settings
-  is opened, and so are earlier lines when the pause is set later (by linking Google, for
-  example). Limits (a trigger that does not fire; a Mac
+  is opened. Earlier lines are blanked right away when the pause is set later (by linking
+  Google, for example), and those checks retry it if that failed. Limits (a trigger that does not fire; a Mac
   that linked and fully erased Google before this version and left no sign; both pause files lost;
   rewritten files on disk) are stated in PRIVACY.md (Learn from my use, Limited Use), which the
   README, SECURITY.md and the verification kit follow.
@@ -237,9 +237,9 @@ marked **counsel** need a lawyer's answer.
   and whether approved, edited drafts fall under the assistive-editing exception. **Decided
   2026-12-05:** the visible line. Mail Harbor's model writes (Ask sends, replies, drafts and forward
   notes, the Brief reply composer, "Reply drafted" cards) ends with "Drafted with Harbor, an AI assistant.",
-  on by default, switch in Settings › Advanced › Replies › Mark mail drafted by Harbor. Left: the
-  two counsel questions; whether to block the Google tools helper's Gmail send or keep it recorded
-  as unmarked; machine-readable marking where feasible. The unmarked paths are listed in
+  on by default, switch in Settings › Advanced › Replies › Mark mail drafted by Harbor. Since 2026-12-06 the line also goes under Gmail the model writes through
+  the Google tools helper and under workflow reports sent by email. Left: the two counsel
+  questions; machine-readable marking where feasible. The unmarked paths are listed in
   [docs/ai-act.md](../ai-act.md).
 - [ ] **South Korea** (EU-12, GAP-10). Why: the AI Basic Act asks for advance notice and labelling of
   output that leaves the service. Next: leave Korea out of store availability until the marking

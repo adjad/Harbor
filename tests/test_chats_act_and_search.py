@@ -4,7 +4,8 @@
   each line naming its app and chat; an unpicked chat never appears.
 - sources.chat_items gives auto-add only the lines written to the owner (a DM's
   incoming lines, a group line that @mentions them), from picked chats only.
-- auto-add acts on them only under the "add_chats" yes, and never makes a card
+- auto-add acts on them only under each app's own yes ("add_chats" for Slack,
+  "add_chats_whatsapp" for WhatsApp), and never makes a card
   for one it may not add.
 
 Fake writers only: no native code, no live model. Every name, id, link and
@@ -306,7 +307,12 @@ def test_add_chats_is_its_own_consent_key_with_a_short_line():
     assert "add_chats" in acting.ACTIONS and "add_chats" in acting.SHORT
     assert all("add_chats" not in keys for keys in acting.KIND_KEYS.values())   # no inline yes grants it
     plan = {"source": "chats"}
-    assert autoadd._action_of({}, plan) == autoadd.ACTION_CHATS == "add_chats"
+    chat = lambda app: {"ref": {"kind": "chat", "platform": app, "channel_id": "x"}}   # noqa: E731
+    assert autoadd._action_of(chat("slack"), plan) == autoadd.ACTION_CHATS == "add_chats"
+    assert autoadd._action_of(chat("whatsapp"), plan) == autoadd.ACTION_CHATS_WHATSAPP == acting.CHATS_WHATSAPP
+    # Any other app, or none named, needs a yes no one can give: never added.
+    for item in (chat("discord"), chat(""), {}, {"ref": "slack"}, {"platform": "slack"}):
+        assert autoadd._action_of(item, plan) == "" and "" not in acting.ACTIONS
 
 
 def test_the_cycle_reads_chats_only_through_its_reader_and_never_fails_on_one():
@@ -387,17 +393,108 @@ def test_an_unmentioned_reply_in_the_owners_thread_adds_nothing(tmp_path):
 
 
 def test_the_chats_yes_names_only_what_auto_add_reads():
-    # acting.ACTIONS is what a yes is given to: it names DMs on Slack and WhatsApp and a Slack
-    # message that @mentions the owner, and nothing addressed() never reads.
+    # acting.ACTIONS is what a yes is given to: "add_chats" names a Slack DM and a Slack message
+    # that @mentions the owner, the WhatsApp key a WhatsApp DM, and nothing addressed() never reads.
     words = acting.ACTIONS["add_chats"]
-    assert "WhatsApp or Slack direct message" in words
+    assert "Slack direct message" in words and "WhatsApp" not in words
     assert "Slack group or channel message" in words and "@mentions you" in words
     assert "Discord" not in words and "Discord" not in acting.SHORT["add_chats"]
+    if acting.CHATS_WHATSAPP in acting.ACTIONS:
+        assert "WhatsApp direct message" in acting.ACTIONS[acting.CHATS_WHATSAPP]
+        assert "Discord" not in acting.ACTIONS[acting.CHATS_WHATSAPP] + acting.SHORT[acting.CHATS_WHATSAPP]
     from service import harbor_about
     from unittest import mock
-    with mock.patch.object(harbor_about, "_auto_add_chats", return_value=True):
+    with mock.patch.object(harbor_about, "_auto_add_chats", return_value=(True, True)):
         full, _short = harbor_about._auto_add_lines()
     assert "Discord" not in full and "@mentions you" in full
+
+
+# -- each chat app under its own yes (the real gate, a stored yes) -----------------------------
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch):
+    """acting's own file in this test's folder; `gate(*keys)` stores a yes naming those keys."""
+    import json
+    path = tmp_path / "gate" / acting.FILE
+    path.parent.mkdir()
+    monkeypatch.setattr(acting, "_path", lambda: path)
+    monkeypatch.setattr(acting, "_born", lambda: 0.0)          # the made-up clock (NOW), as in test_acting
+    monkeypatch.setattr(acting, "_revoked", False)
+    said = NOW - 3600
+
+    def give(*keys):
+        path.write_text(json.dumps({"enabled": True, "enabled_at": said, "asked": True,
+                                    "covers": {key: said for key in keys}}))
+    return give
+
+
+def real_step(tmp_path, items):
+    """autoadd.step with the real gate (acting.enabled, acting.allows) and fake writers."""
+    writers, proactive = Writers(), ProactiveStore(tmp_path / "proactive")
+    out = asyncio.run(autoadd.step(cycle._chat_candidates(items), {"calendar": [], "reminders": []},
+                                   now=NOW, tz=TZ, store=proactive, abort=lambda: False,
+                                   writers=writers.table(), existing=lambda n: []))
+    return out, [plan["app"] for _, plan in writers.calls]
+
+
+def both_dms():
+    later = AHEAD + timedelta(days=1)                # another day: the two are not one event
+    connect([slack(f"Can you come to the design meeting {WHEN}?", ago=900)],
+            [whatsapp(f"Dinner at mine {later:%a %b} {later.day} at 7pm?", ago=300)])
+    return sources.chat_items(NOW)
+
+
+def needs_whatsapp():
+    if acting.CHATS_WHATSAPP not in acting.ACTIONS:
+        pytest.skip("a build without WhatsApp")
+
+
+def test_a_yes_to_add_chats_adds_from_slack_and_never_from_whatsapp(tmp_path, gate):
+    needs_whatsapp()
+    gate("add", "add_more", "add_chats", "hold", "follow_up")     # every key there was before the split
+    out, apps = real_step(tmp_path, both_dms())
+    assert apps == ["Slack"]
+    assert out["tap"] == []                                        # a chat never becomes a card
+    assert acting.pending() == [acting.CHATS_WHATSAPP]             # asked again, for WhatsApp only
+
+
+def test_a_yes_naming_the_whatsapp_key_adds_from_whatsapp(tmp_path, gate):
+    needs_whatsapp()
+    gate("add", "add_more", "add_chats", acting.CHATS_WHATSAPP)
+    _out, apps = real_step(tmp_path, both_dms())
+    assert sorted(apps) == ["Slack", "WhatsApp"]
+
+
+def test_the_whatsapp_yes_alone_never_reaches_slack(tmp_path, gate):
+    needs_whatsapp()
+    gate("add", acting.CHATS_WHATSAPP)
+    _out, apps = real_step(tmp_path, both_dms())
+    assert apps == ["WhatsApp"]
+
+
+def test_about_says_for_each_app_only_what_its_yes_covers(gate):
+    needs_whatsapp()
+    from service import harbor_about
+    gate("add", "add_chats")
+    full, short = harbor_about._auto_add_lines(reply=False, hold=False)
+    assert "a Slack direct message, or a Slack message that @mentions you, in a chat you picked" in full
+    assert "WhatsApp" not in full and "or a picked chat" in short
+    gate("add", acting.CHATS_WHATSAPP)
+    full, short = harbor_about._auto_add_lines(reply=False, hold=False)
+    assert "a WhatsApp direct message in a chat you picked" in full
+    assert "Slack" not in full and "@mentions" not in full and "or a picked chat" in short
+    gate("add", "add_chats", acting.CHATS_WHATSAPP)
+    full, _short = harbor_about._auto_add_lines(reply=False, hold=False)
+    assert "a WhatsApp or Slack direct message, or a Slack message that @mentions you, in a chat you picked" in full
+    gate("add")
+    full, short = harbor_about._auto_add_lines(reply=False, hold=False)
+    assert "Slack" not in full and "WhatsApp" not in full and "picked chat" not in short
+    # "How much do you do on your own?": each app's line under its own label, the other not agreed yet.
+    gate("add", "add_more", "add_chats", "hold", "follow_up")
+    text = harbor_about.acting()
+    assert f"- **Picked Slack chats**: {acting.ACTIONS['add_chats']}" in text
+    assert "Picked WhatsApp chats**:" not in text
+    assert "- **Not agreed yet**: picked WhatsApp chats." in text
 
 
 # -- Ask: the same masking and own-source handling as Messages ---------------------------------

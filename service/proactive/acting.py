@@ -86,16 +86,26 @@ LANDED = ("added", "undone", "unknown", "undo_unknown")
 # an action whose meaning grows (its key must then change, e.g. "add" -> "add+mail"), is not
 # covered by an older yes: it does nothing until the person is asked once more and says yes to
 # it. Never widen what a key means without changing the key.
-# The apps whose direct messages "add_chats" reads; WhatsApp only in a build that has it.
-_DIRECT_MESSAGE_APPS = "WhatsApp or Slack" if "whatsapp" in PLATFORM_IDS else "Slack"
+# A picked chat is one key per app, because the build decides which apps there are: "add_chats"
+# is Slack in every build, and WhatsApp is "add_chats_whatsapp", which exists only in a build
+# that has WhatsApp (service/platforms/base.py PLATFORM_IDS). Until 2026-12-06 "add_chats" also
+# meant WhatsApp in such a build, so a yes given where it named Slack alone would have covered
+# WhatsApp once the same data folder was used by a build with it. A yes to "add_chats" saved
+# before the split, even one whose words named WhatsApp, no longer covers WhatsApp: the person
+# is asked once more (pending). That is intended; no shipped build had both.
+# Discord has no key: chat_attention.addressed never gives acting a Discord line.
+CHATS_WHATSAPP = "add_chats_whatsapp"
+_HAS_WHATSAPP = "whatsapp" in PLATFORM_IDS
 ACTIONS: dict[str, str] = {
     "add": ("Adds an event or deadline you missed in a one-to-one iMessage from someone saved in your Contacts to "
             "Calendar or Reminders."),
     "add_more": ("Does the same for a green-bubble text (SMS or RCS) or a group-chat message from someone saved in "
                  "your Contacts, and for an email from someone you know that your mail provider verified (Google "
                  "accounts you linked in Harbor). Never from an unknown number."),
-    "add_chats": (f"Does the same for a {_DIRECT_MESSAGE_APPS} direct message in a chat you picked in "
-                  "Settings › Apps, and for a Slack group or channel message there that @mentions you."),
+    "add_chats": ("Does the same for a Slack direct message in a chat you picked in Settings › Apps, and for "
+                  "a Slack group or channel message there that @mentions you."),
+    **({CHATS_WHATSAPP: "Does the same for a WhatsApp direct message in a chat you picked in Settings › Apps."}
+       if _HAS_WHATSAPP else {}),
     "hold": ("Holds a free hour on your Day plan for work due today or in the next three days "
              "(in Harbor only, never on your calendar)."),
     "follow_up": ("Adds a “Reply to <name>” reminder to Reminders when someone you email asked you something by "
@@ -108,8 +118,8 @@ DOES: list[str] = list(ACTIONS.values())
 SHORT: dict[str, str] = {
     "add": "Adds events and deadlines from your contacts' iMessages",
     "add_more": "Also adds them from texts, group chats and verified emails",
-    "add_chats": ("Also adds them from the Slack and WhatsApp chats you picked" if "whatsapp" in PLATFORM_IDS
-                  else "Also adds them from the Slack chats you picked"),
+    "add_chats": "Also adds them from the Slack chats you picked",
+    **({CHATS_WHATSAPP: "Also adds them from the WhatsApp chats you picked"} if _HAS_WHATSAPP else {}),
     "hold": "Holds time on your Day for work due soon",
     "follow_up": "Reminds you to reply to emails still waiting on you",
 }
@@ -124,8 +134,9 @@ NEVER = "Harbor never sends, replies, deletes or pays for anything by itself."
 # contact's all the same), a group-chat line whose own sender is saved (autoadd._group_sender),
 # and an email that passes autoadd.default_mail_proof (autoadd.MAIL_ACTS). It has its own key
 # so that a yes given before it existed does not cover it. "add_chats" (2026-12-05) is the
-# same for a picked chat (autoadd._action_of, sources.chat_items): only the lines its words
-# name (chat_attention.addressed), the sender being the platform's own field.
+# same for a picked Slack chat, and "add_chats_whatsapp" (2026-12-06) for a picked WhatsApp
+# chat (autoadd._action_of, sources.chat_items): only the lines its words name
+# (chat_attention.addressed), the sender being the platform's own field.
 # What the yes reaches, said the same way everywhere. True for the list above: adds read
 # messages (acting.allows on the line's own arrival); a hold reads the person's own calendar
 # and reminders, where "arrived" has no meaning, so it covers deadlines already there.

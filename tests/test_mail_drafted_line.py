@@ -371,6 +371,232 @@ def test_the_ask_loop_never_marks_a_text(chat):
     assert chat.dispatched == [("send_message", {"to": "+15550100199", "text": "Hi! The report is ready."})]
 
 
+# --- the Google tools helper's Gmail tools -----------------------------------------------
+
+HELPER = "mcp_google_workspace_"
+SEND_GMAIL = HELPER + "send_gmail_message"
+DRAFT_GMAIL = HELPER + "draft_gmail_message"
+HTML_BODY = "<p>Hi Sam,</p><p>The fixture report is ready for Thursday.</p>"
+PARA = f"<p>{MAIL_DRAFT_MARK}</p>"
+
+
+def test_the_helper_prefix_is_the_google_workspace_server_name():
+    from service import google_workspace
+    assert mail_mark.HELPER_PREFIX == f"mcp_{google_workspace.SERVER}_"
+
+
+@pytest.mark.parametrize("tool", [SEND_GMAIL, DRAFT_GMAIL, HELPER + "reply_to_gmail_message",
+                                  HELPER + "forward_gmail_message", HELPER + "update_gmail_draft",
+                                  HELPER + "send_gmail_reply_v2"])
+def test_a_helper_gmail_write_tool_with_a_body_gets_the_line(tool):
+    args = {"to": ADDRESS, "subject": "Report", "body": BODY, "thread_id": "t1"}
+    assert mail_mark.mail_field(tool, args) == "body"
+    out = mark_drafted_mail(tool, args)
+    assert out["body"] == BODY + LINE and out is not args and args["body"] == BODY
+    assert {k: v for k, v in out.items() if k != "body"} == {k: v for k, v in args.items() if k != "body"}
+    assert mark_drafted_mail(tool, out) is out, "never twice"
+
+
+@pytest.mark.parametrize("tool, args", [
+    (HELPER + "modify_gmail_message_labels", {"message_id": "m1", "body": BODY}),
+    (HELPER + "create_gmail_filter", {"criteria": "x", "body": BODY}),
+    (HELPER + "list_gmail_labels", {}),
+    (HELPER + "delete_gmail_draft", {"draft_id": "d1", "body": BODY}),
+    (HELPER + "get_gmail_message_content", {"message_id": "m1", "body": BODY}),
+    (HELPER + "send_message", {"space": "s", "body": BODY}),                 # Google Chat
+    (HELPER + "create_event", {"summary": "x", "body": BODY}),
+    (SEND_GMAIL, {"to": ADDRESS, "subject": "No body"}),
+    (SEND_GMAIL, {"to": ADDRESS, "body": ["a"]}),
+    (SEND_GMAIL, {"to": ADDRESS, "body": "  "}),
+    ("mcp_other_server_send_gmail_message", {"to": ADDRESS, "body": BODY}),  # the person's own server
+    ("send_gmail_message", {"to": ADDRESS, "body": BODY}),
+])
+def test_other_helper_tools_and_other_servers_are_untouched(tool, args):
+    blank = isinstance(args.get("body"), str) and not args["body"].strip()
+    assert blank or mail_mark.mail_field(tool, args) is None
+    assert mark_drafted_mail(tool, args) is args
+
+
+def test_a_helper_body_the_person_dictated_gets_no_line_and_off_takes_only_a_copy_out():
+    said = [f"email {ADDRESS} saying {BODY}"]
+    args = {"to": ADDRESS, "body": BODY}
+    assert mark_drafted_mail(SEND_GMAIL, args, said=said) is args
+    _off()
+    assert mark_drafted_mail(SEND_GMAIL, args) is args
+    echoed = {"to": ADDRESS, "body": BODY + LINE}
+    assert mark_drafted_mail(SEND_GMAIL, echoed)["body"] == BODY
+
+
+def test_unmarked_mail_works_for_the_helper_tools():
+    marked = mark_drafted_mail(SEND_GMAIL, {"to": ADDRESS, "body": BODY})
+    assert mail_mark.unmarked_mail(SEND_GMAIL, marked)["body"] == BODY
+    html = mark_drafted_mail(DRAFT_GMAIL, {"to": ADDRESS, "body": HTML_BODY, "body_format": "html"})
+    assert mail_mark.unmarked_mail(DRAFT_GMAIL, html)["body"] == HTML_BODY
+    plain = {"to": ADDRESS, "body": BODY}
+    assert mail_mark.unmarked_mail(SEND_GMAIL, plain) is plain
+
+
+def test_an_html_helper_body_gets_the_line_as_its_own_paragraph():
+    args = {"to": ADDRESS, "body": HTML_BODY, "body_format": "html"}
+    out = mark_drafted_mail(SEND_GMAIL, args)["body"]
+    assert out == HTML_BODY + "\n" + PARA
+    assert mark_drafted_mail(SEND_GMAIL, {**args, "body": out}) == {**args, "body": out}
+    assert mark_drafted_mail(SEND_GMAIL, {**args, "body_format": " HTML "})["body"] == out
+    # body_format "plain" or absent is plain text, with the same line as the other tools.
+    assert mark_drafted_mail(SEND_GMAIL, {**args, "body_format": "plain"})["body"] == HTML_BODY + LINE
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("<html><body><p>Hi</p></body></html>", f"<html><body><p>Hi</p>\n{PARA}\n</body></html>"),
+    ("<HTML><BODY>Hi<br><br></BODY></HTML>", f"<HTML><BODY>Hi\n{PARA}\n</BODY></HTML>"),
+    ("<html><p>Hi</p></html>", f"<html><p>Hi</p>\n{PARA}\n</html>"),
+    ("Hi<br>", f"Hi\n{PARA}"),
+])
+def test_the_html_line_goes_before_a_closing_body_or_html_tag(body, expected):
+    assert mark_drafted_body(body, html=True) == expected
+
+
+@pytest.mark.parametrize("copy", [
+    PARA, "<p><i>Drafted with <b>Harbor</b>, an AI assistant.</i></p>",
+    "<div>drafted with&nbsp;harbor, an AI assistant</div>", "<br><br>Drafted with Harbor, an AI assistant.",
+    "<p style=\"x\">Drafted with Harbor, an AI assistant.</p>", "\nDrafted with Harbor, an AI assistant.",
+])
+def test_an_html_copy_inside_tags_is_found_so_the_line_is_never_doubled(copy):
+    body = "<p>Hi Sam,</p>" + copy
+    once = mark_drafted_body(body, html=True)
+    assert once == "<p>Hi Sam,</p>\n" + PARA
+    assert mail_mark.has_mark(body, html=True) and mail_mark.has_mark(once, html=True)
+    assert mark_drafted_body(once, html=True) == once
+    assert strip_mark(once, html=True).strip() == "<p>Hi Sam,</p>"
+    assert not mail_mark.has_mark(strip_mark(once, html=True), html=True)
+
+
+def test_the_mark_words_inside_a_sentence_of_html_are_not_a_copy():
+    body = "<p>She wrote Drafted with Harbor, an AI assistant. in her note.</p>"
+    assert not mail_mark.has_mark(body, html=True)
+    assert strip_mark(body, html=True) == body
+    assert mark_drafted_body(body, html=True) == body + "\n" + PARA
+
+
+def test_html_dictated_words_are_judged_without_their_tags():
+    said = ["send Sam: <the report is ready for Thursday>"]
+    body = "<p>The report is ready for Thursday</p>"
+    args = {"to": ADDRESS, "body": body, "body_format": "html"}
+    assert mark_drafted_mail(SEND_GMAIL, args, said=said) is args
+
+
+def test_a_blank_html_body_and_the_switch_off_leave_the_body_alone():
+    blank = {"to": ADDRESS, "body": " <br> ", "body_format": "html"}
+    assert mark_drafted_mail(SEND_GMAIL, blank)["body"].strip() in ("<br>", "")
+    assert mark_drafted_body("   ", html=True) == "   "
+    _off()
+    off = {"to": ADDRESS, "body": HTML_BODY + "\n" + PARA, "body_format": "html"}
+    assert mark_drafted_mail(SEND_GMAIL, off)["body"].strip() == HTML_BODY
+
+
+@pytest.mark.parametrize("body", [
+    "hi\n{mark}\nbye", "<p>hi</p>\n{mark}\nbye", "hi<br>{mark}\nbye", "hi<br>{mark} \n bye",
+    "hi\n{mark}\r\nbye", "hi\r\n<b>{mark}</b>\r\nbye", "hi\n{bare}\nbye", "<p>x</p>\n{mark}\n<p>y</p>",
+])
+def test_an_html_copy_of_the_line_with_text_after_it_is_found_and_not_added_again(body):
+    body = body.format(mark=MAIL_DRAFT_MARK, bare=MAIL_DRAFT_MARK.rstrip("."))
+    assert mail_mark.has_mark(body, html=True)
+    marked = mark_drafted_mail(SEND_GMAIL, {"to": ADDRESS, "body": body, "body_format": "html"})["body"]
+    assert marked.count("Drafted with Harbor") == 1 and marked.rstrip().endswith(PARA)
+    assert "Drafted with Harbor" not in mail_mark.strip_mark(body, html=True)
+
+
+def test_html_marking_stays_fast_on_long_input():
+    import time
+    start = time.monotonic()
+    mark = "Drafted with Harbor, an AI assistant"
+    for body in ("<p>" + " " * 40000 + "Drafted with" + " <b>" * 5000, "<br>" * 20000 + "x", " " * 50000 + "x",
+                 mark + "<b>" * 20000 + "x", "\n" * 20000 + "x" + mark, "\n" * 20000 + "Hi" + "&nbsp;" * 20000,
+                 "<p>" + ("<i>" * 5000 + " ").join(mark.split()) + "x"):
+        mark_drafted_body(body, html=True)
+        mail_mark.has_mark(body, html=True)
+    assert time.monotonic() - start < 2
+
+
+def test_the_plain_text_path_of_the_five_tools_is_unchanged_by_body_format():
+    args = {"to": ADDRESS, "body": HTML_BODY, "body_format": "html"}
+    assert mark_drafted_mail("send_email", args)["body"] == HTML_BODY + LINE
+
+
+@pytest.fixture
+def helper_tools(monkeypatch):
+    """The helper's Gmail tools as the MCP manager registers them (its own caller), with a
+    sink in place of the server."""
+    from service import mcp
+    from service.router.model_led import BuiltinCompletion
+    from service.tools import registry
+    sent = []
+    monkeypatch.setattr(mcp.manager, "_registered", {SEND_GMAIL, DRAFT_GMAIL})
+    for name in (SEND_GMAIL, DRAFT_GMAIL):
+        async def run(_name=name, **kwargs):
+            sent.append((_name, kwargs))
+            return BuiltinCompletion("Sent.", tool_name=_name, completion_code=0)
+        run._harbor_completion, run._harbor_tool_name = mcp._COMPLETION_TOKEN, name
+        monkeypatch.setitem(registry.REGISTRY, name, registry.Tool(
+            name=name, description="Synthetic Gmail tool (via the 'google_workspace' MCP server)",
+            category="mcp_action", func=run,
+            parameters={"type": "object", "properties": {
+                k: {"type": "string"} for k in ("to", "subject", "body", "body_format")}}))
+    return sent
+
+
+def _ask_helper(chat, tool, prompt, **args):
+    from service.tools import registry
+    family = family_for(registry_specs({tool: registry.REGISTRY[tool]})[0])
+    chat.script = [[tool_call("get_tool_schemas", families=[family], tools=[tool])],
+                   [tool_call(tool, **args)], "Done."]
+    return chat.request(prompt, chat.sid)
+
+
+def test_the_ask_loop_marks_a_helper_send_and_the_card_shows_the_sent_text(chat, helper_tools):
+    _ask_helper(chat, SEND_GMAIL, f"email {ADDRESS} that the report is ready",
+                to=ADDRESS, subject="Report", body=BODY)
+    assert len(chat.cards.shown) == 1
+    card = chat.cards.shown[0]
+    assert card["args"]["body"] == BODY + LINE
+    assert helper_tools == [(SEND_GMAIL, {"to": ADDRESS, "subject": "Report", "body": BODY + LINE})]
+    assert card["args"] == helper_tools[0][1]
+    # The card shows the text that goes out, the line included (action_tools.confirm_preview).
+    assert card["preview"] == f"To: {ADDRESS}\nSubject: Report\n\n" + (BODY + LINE).strip()
+
+
+def test_the_ask_loop_marks_a_helper_html_draft_as_its_own_paragraph(chat, helper_tools):
+    _ask_helper(chat, DRAFT_GMAIL, f"draft an email to {ADDRESS} about the report",
+                to=ADDRESS, subject="Report", body=HTML_BODY, body_format="html")
+    assert helper_tools[0][1]["body"] == HTML_BODY + "\n" + PARA
+    assert chat.cards.shown[0]["args"]["body"] == helper_tools[0][1]["body"]
+    preview = chat.cards.shown[0]["preview"]
+    assert "<" not in preview and preview.count("Drafted with Harbor") == 1
+    assert "(Sent as formatted mail through Google.)" in preview
+
+
+def test_the_ask_loop_leaves_dictated_helper_mail_alone(chat, helper_tools):
+    _ask_helper(chat, SEND_GMAIL, f"email {ADDRESS}: the report is ready",
+                to=ADDRESS, subject="Report", body="The report is ready.")
+    assert [call[1]["body"] for call in helper_tools] == ["The report is ready."]
+
+
+def test_the_ask_loop_marks_the_same_short_helper_body_when_the_person_did_not_say_it(chat, helper_tools):
+    # The control for the test above: the loop does look at this body, it is the person's
+    # words there that keep the line off.
+    _ask_helper(chat, SEND_GMAIL, f"email {ADDRESS} about the report",
+                to=ADDRESS, subject="Report", body="The report is ready.")
+    assert [call[1]["body"] for call in helper_tools] == ["The report is ready." + LINE]
+
+
+def test_the_ask_loop_with_the_switch_off_sends_no_line_through_the_helper(chat, helper_tools):
+    _off()
+    # Off: a copy of the line the model echoed is taken out, and none is added.
+    _ask_helper(chat, SEND_GMAIL, f"email {ADDRESS} that the report is ready",
+                to=ADDRESS, subject="Report", body=BODY + LINE)
+    assert helper_tools[0][1]["body"] == BODY.rstrip()
+
+
 # --- the Brief composer -----------------------------------------------------------------
 
 def test_the_composer_draft_has_the_line_and_an_empty_draft_does_not(mail, monkeypatch):
