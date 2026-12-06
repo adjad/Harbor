@@ -81,9 +81,11 @@ struct SettingsView: View {
     private var onDeviceDetail: String {
         if !OnDeviceModel.isSupportedHere { return "Unavailable here" }
         switch model.onDevice.state {
-        case .installed: return "\(model.onDevice.activeKind?.shortName ?? "Model") ready"
         case .preparing, .downloading, .verifying: return "Downloading…"
-        default: return "Not installed"
+        default:
+            // A failed download or copy leaves the model already here in use.
+            guard model.onDevice.active != nil else { return "Not installed" }
+            return "\(model.onDevice.activeKind?.shortName ?? "Model") ready"
         }
     }
 }
