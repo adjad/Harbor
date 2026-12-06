@@ -197,6 +197,8 @@ OFF_CHILD = textwrap.dedent('''
     from service.safety import intent_guard
     from service.tools import get_tool
     chat, message, email = get_tool("send_chat"), get_tool("send_message"), get_tool("send_email")
+    later = get_tool("schedule_send")
+    to_later = {"to": "Sam", "text": "Hop on", "channel": "messages", "when": "18:00"}
     to_slack = {"app": "slack", "to": "Sam", "text": "I'm running late"}
     to_messages = {"to": "Sam", "text": "I'm running late"}
     asked = "whatsapp Sam I'm running late"
@@ -244,6 +246,8 @@ OFF_CHILD = textwrap.dedent('''
         (message, to_messages, "send a WhatsApp to Sam saying I'm running late"),
         (message, to_messages, "send Sam a WhatsApp message: running late"),
         (message, to_messages, "send Sam a whatsapp"),
+        (message, to_messages, "send a quick WhatsApp to Sam that I'm running late"),
+        (message, to_messages, "send Sam a short WhatsApp saying running late"),
         # whose WhatsApp it answers
         (message, to_messages, "reply to Sam's WhatsApp saying I'm on my way"),
         (message, to_messages, "respond to Sam's WhatsApp message saying I'm on my way"),
@@ -252,6 +256,8 @@ OFF_CHILD = textwrap.dedent('''
         # the WhatsApp group is who gets it
         (message, to_messages, "tell the family WhatsApp group I'm running late"),
         (message, to_messages, "message the family whatsapp group: running late"),
+        (message, to_messages, "send it to the WhatsApp group"),
+        (chat, to_slack, "post it to our WhatsApp group"),
         # in front of the request
         (message, to_messages, "on WhatsApp, tell Sam I'm running late"),
         (message, to_messages, "On whatsapp tell Sam I'm running late"),
@@ -262,16 +268,17 @@ OFF_CHILD = textwrap.dedent('''
         (message, to_messages, "text Sam on WhatsApp that I'm running late"),
         (message, to_messages, "text Sam via WhatsApp: running late"),
         # at the end of the request
-        (message, to_messages, "tell Sam I'm running late on WhatsApp"),
+        # "on WhatsApp" at the end only after at most three words with no clause of their own
+        (message, to_messages, "tell Sam hi on WhatsApp"),
+        (message, to_messages, "send Sam the address on WhatsApp"),
         (message, to_messages, "tell Sam I'm running late via WhatsApp"),
         (message, to_messages, "tell Sam I'm running late over whatsapp please"),
-        (message, to_messages, "text Sam I'm running late, on whatsapp"),
-        (message, to_messages, "text Sam I'm running late on WhatsApp"),
         (message, to_messages, "let Sam know I'm running late through WhatsApp"),
         (message, to_messages, "tell Sam I'm running late using WhatsApp"),
         (message, to_messages, "Tell Sam I'm running late via WhatsApp. Thanks!"),
         (email, {"to": "sam@example.test", "subject": "Late", "body": "I'm running late"},
-         "tell Sam I'm running late on WhatsApp"),
+         "tell Sam I'm running late via WhatsApp"),
+        (later, to_later, "at 6pm tell Sam I'm running late via WhatsApp"),
     )}
     # WhatsApp only mentioned in what the message says, or another app named too:
     # sent on the app the call names.
@@ -304,6 +311,46 @@ OFF_CHILD = textwrap.dedent('''
         (message, {"to": "Sam", "text": "See you"}, "text Sam I'll see you on WhatsApp"),
         (message, {"to": "Sam", "text": "Reach me there"}, "tell Sam he can reach me on WhatsApp"),
         (message, {"to": "Sam", "text": "Let's talk"}, "tell Sam we can talk on WhatsApp"),
+        # a trailing "on WhatsApp" after words with a clause of their own, or more than three words
+        (message, to_messages, "tell Sam to hop on WhatsApp"),
+        (message, to_messages, "text Sam to get on WhatsApp"),
+        (message, to_messages, "tell Sam to RSVP on WhatsApp"),
+        (message, to_messages, "tell Sam I can't get on WhatsApp"),
+        (message, to_messages, "tell Sam I'm late, I'll explain on WhatsApp"),
+        (message, to_messages, "text Sam I'll fill him in on WhatsApp"),
+        (message, to_messages, "text Sam the photos are up on WhatsApp"),
+        (message, to_messages, "tell Sam I'm available on WhatsApp"),
+        (message, to_messages, "tell Sam I'm online on WhatsApp"),
+        (message, to_messages, "tell Sam I'm reachable on WhatsApp"),
+        (message, to_messages, "tell Sam I uploaded the video on WhatsApp"),
+        (message, to_messages, "text Sam thanks for the invite on WhatsApp"),
+        (message, to_messages, "text Sam thanks for the photos on WhatsApp"),
+        (message, to_messages, "tell Sam I'm running late on WhatsApp"),
+        (message, to_messages, "text Sam I'm running late, on whatsapp"),
+        (message, to_messages, "text Sam I'm running late on WhatsApp"),
+        (email, {"to": "sam@example.test", "subject": "Late", "body": "I'm running late"},
+         "tell Sam I'm running late on WhatsApp"),
+        (later, to_later, "at 6pm text Sam to hop on WhatsApp"),
+        # "via WhatsApp" at the end of a clause that calls or sends there
+        (message, to_messages, "tell Sam I'll send the photos via WhatsApp"),
+        (message, to_messages, "tell Sam I'll send the photos via WhatsApp later"),
+        (message, to_messages, "tell Sam to call me via WhatsApp"),
+        # the person's own "text" with WhatsApp only at the end: unclear, so sent as asked
+        (message, to_messages, "text Sam the address on WhatsApp"),
+        (message, to_messages, "text Sam I'm running late via WhatsApp"),
+        # "to the WhatsApp group" inside the message, not who gets it
+        (message, to_messages, "tell Sam the group moved to WhatsApp"),
+        (message, to_messages, "send Sam the link to the WhatsApp group"),
+        (message, to_messages, "send Sam the invite to the WhatsApp group"),
+        (message, to_messages, "tell Sam to add me to the WhatsApp group"),
+        # WhatsApp declined
+        (message, to_messages, "text him instead, not on WhatsApp"),
+        (message, to_messages, "message Sam, not via WhatsApp"),
+        (message, to_messages, "send it by text instead of WhatsApp"),
+        (email, {"to": "dana@example.test", "subject": "Hi", "body": "Hi"}, "email Dana rather than using WhatsApp"),
+        (message, to_messages, "just text it, not via WhatsApp"),
+        (message, to_messages, "text Sam I'm running late, not over WhatsApp"),
+        (message, to_messages, "don't whatsapp him, text him"),
         # about the app, not on it
         (message, {"to": "Sam", "text": "Here is the link"}, "text Sam the WhatsApp group link"),
         (message, {"to": "Sam", "text": "Here is the invite"}, "send Sam the WhatsApp group invite"),
@@ -324,7 +371,9 @@ OFF_CHILD = textwrap.dedent('''
     # A bare go-ahead reads the request before it; one that names an app or a person does not.
     followups = {"whatsapp": "whatsapp Sam I'm running late",
                  "draft": "draft a WhatsApp to Sam saying I'm running late",
-                 "content": "tell mom I'll call her on WhatsApp tonight", "text": "text Sam I'm running late"}
+                 "content": "tell mom I'll call her on WhatsApp tonight", "text": "text Sam I'm running late",
+                 "explain": "tell Sam I'm late, I'll explain on WhatsApp", "instead": "ok, text him instead",
+                 "unrelated": "what's the weather tomorrow"}
     out["followups"] = {f"{prompt} <- {previous}": guard(tool, args, prompt, followups[previous])
                         for tool, args, prompt, previous in (
         (message, to_messages, "send it", "whatsapp"),
@@ -341,14 +390,32 @@ OFF_CHILD = textwrap.dedent('''
         (message, to_messages, "send it to Sam", "whatsapp"),
         (message, {"to": "Mom", "text": "I'll call you tonight"}, "send it", "content"),
         (message, to_messages, "send it", "text"),
+        # a short lead clause before the go-ahead
+        (message, to_messages, "looks good, send it", "whatsapp"),
+        (message, to_messages, "sounds good, send it", "whatsapp"),
+        (message, to_messages, "that's good, send", "whatsapp"),
+        (message, to_messages, "perfect, send that now", "whatsapp"),
+        (message, to_messages, "yes, send it to him", "whatsapp"),
+        (message, to_messages, "Looks good, send it.", "draft"),
+        # the message before did not ask for WhatsApp as the way to send, or this one names another way
+        (message, to_messages, "send it", "explain"),
+        (message, to_messages, "looks good, send it", "explain"),
+        (message, to_messages, "send it", "instead"),
+        (message, to_messages, "send it", "unrelated"),
+        (message, to_messages, "send it as a text, not on WhatsApp", "whatsapp"),
+        (message, to_messages, "yes, send it to Dana", "whatsapp"),
+        (message, to_messages, "ok text it, send it", "whatsapp"),
     )}
     # Every pattern stays linear on long hostile input.
     import time
     started = time.perf_counter()
     for hostile in ("tell Sam on " * 5000, "send " * 8000 + "whatsapp", "whatsapp, " * 5000,
                     "tell Sam I " * 4000 + "on whatsapp", "send to the " * 4000 + "whatsapp",
-                    "use whatsapp to " * 3000, "a " * 20000 + "on whatsapp", "ask Sam " * 5000 + "whatsapp"):
+                    "use whatsapp to " * 3000, "a " * 20000 + "on whatsapp", "ask Sam " * 5000 + "whatsapp",
+                    "not on " * 5000 + "whatsapp", "a quick " * 5000 + "whatsapp", "tell Sam to " * 4000 + "on whatsapp",
+                    "tell Sam I " * 4000 + "via whatsapp", "looks good, " * 3000 + "send it"):
         guard(message, to_messages, hostile)
+        guard(message, to_messages, "send it", hostile)
     out["hostile_seconds"] = time.perf_counter() - started
     out["gate"] = [model_only.chat_send_allowed(asked), model_only.chat_send_allowed("slack Sam I'm running late")]
     out["system_note"] = "WhatsApp isn't part of this build of Harbor." in loop.SYSTEM
@@ -433,13 +500,16 @@ def test_off_a_whatsapp_request_is_never_sent_another_way(off):
     for prompt, why in out["content"].items():
         assert why is None, (prompt, why)
     stopped = {"send it <- whatsapp", "ok send it <- whatsapp", "Send it. <- draft", "yes send that now <- draft",
-               "go ahead <- draft", "yes <- whatsapp", "please send it <- whatsapp"}
+               "go ahead <- draft", "yes <- whatsapp", "please send it <- whatsapp",
+               "looks good, send it <- whatsapp", "sounds good, send it <- whatsapp", "that's good, send <- whatsapp",
+               "perfect, send that now <- whatsapp", "yes, send it to him <- whatsapp",
+               "Looks good, send it. <- draft"}
     for turn, why in out["followups"].items():
         if turn in stopped:
             assert why and "WhatsApp isn't part of this build of Harbor." in why, turn
         else:
             assert why is None, (turn, why)
-    assert len(out["channel"]) + len(out["content"]) + len(out["followups"]) >= 70
+    assert len(out["channel"]) + len(out["content"]) + len(out["followups"]) >= 120
     # A few milliseconds when linear; a quadratic pattern would take minutes.
     assert out["hostile_seconds"] < 20
     # "whatsapp" alone no longer offers send_chat; "slack" still does.
