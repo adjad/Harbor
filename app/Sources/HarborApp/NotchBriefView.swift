@@ -198,10 +198,11 @@ struct NotchBriefView: View {
                                           dueSoon: plan.study?.dueSoon ?? [],
                                           mailMemory: mailMemory)
                     .equatable()
-                    // The Emails tab leaves the footer out, so the board has the room.
+                    // The Ready tab's footer is only what Harbor read; each card keeps
+                    // its own Ask about this. The Emails tab leaves the footer out, so
+                    // the board has the room.
                     BriefFootGate(actions: actions) {
-                        HStack(spacing: 12) {
-                            askChip(plan)
+                        HStack(spacing: 0) {
                             Spacer(minLength: 0)
                             workLine(proactive)
                         }
@@ -253,8 +254,8 @@ struct NotchBriefView: View {
     /// The tallest an opened row (to-dos, mail and texts) gets before it scrolls.
     static let proactiveCap: CGFloat = 300
 
-    /// What Harbor read to make the Brief, beside Ask about this, short ("Harbor
-    /// read 49 · skipped 3 · found 3"); the whole work line is its tooltip.
+    /// What Harbor read to make the Brief, short ("Harbor read 49 · skipped 3 ·
+    /// found 3"); the whole work line is its tooltip.
     @ViewBuilder private func workLine(_ proactive: ProactiveState) -> some View {
         if let foot = proactive.footLine {
             Text(foot).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)

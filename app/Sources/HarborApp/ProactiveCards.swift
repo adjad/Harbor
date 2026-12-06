@@ -112,7 +112,7 @@ final class ProactiveActions: ObservableObject {
     /// Whether the Emails tab is the one showing (set as the panel lays out; the pager reads it).
     var onEmailsTab = false
     /// The same, published once the Brief has laid out, for the Brief's footer
-    /// (Ask about this, what Harbor read), which the Emails tab leaves out.
+    /// (what Harbor read), which the Emails tab leaves out.
     @Published var emailsTabShown = false
     /// The one of the Brief's rows that is open: "todos" or "threads".
     @Published var openRow: String? = nil
