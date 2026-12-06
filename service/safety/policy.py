@@ -1154,6 +1154,9 @@ def _credential_roots() -> list[Path]:
         outside = outside_engine_dir(home)
         if outside is not None:
             roots.append(outside / "base" / "settings.json")
+            # What an older Harbor wrote outside after a move, kept instead of erased
+            # (service/vault.KEPT): it can hold that build's engine settings and key.
+            roots.append(outside / "kept-from-an-older-harbor")
     except Exception as exc:  # noqa: BLE001 - every root is kept, never lost to a raise
         failed = exc
     if failed is not None:
@@ -1166,6 +1169,8 @@ def _credential_roots() -> list[Path]:
                 "service/vault.py couldn't say where the engine's key and the vault's record are "
                 "(%s); their default places are guarded instead", type(failed).__name__)
     roots.append(vault_dir)
+    # The app's own folder outside the vault keeps it after the vault is turned off, too.
+    roots.append(vault_dir.parent / "engine" / "kept-from-an-older-harbor")
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
         roots += [moe / "engine" / "base" / "settings.json",
                   # An older layout's engine state on its way into the vault, its key included
@@ -1198,7 +1203,7 @@ _SHELL_SECRET = [
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b", r"\.engine-moving-in\b",
-    r"\.moved-in\.json\b", r"\.state-moved-in\b",
+    r"\.moved-in\.json\b", r"\.state-moved-in\b", r"\bkept-from-an-older-harbor\b",
     # The Linux secret stores _credential_roots lists.
     r"(?<![\w-])\.(?:mozilla|password-store)(?![\w-])", r"\.config/(?:google-chrome|chromium)(?![\w-])",
     r"\.local/share/keyrings(?![\w-])",

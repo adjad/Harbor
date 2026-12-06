@@ -1128,13 +1128,20 @@ def test_a_copy_that_differs_is_thrown_away(user_home, unlocked, monkeypatch):
     assert {rel: v for rel, v in contents(outside).items() if rel.split("/")[0] in vault.ENGINE_STATE} == state
 
 
-def test_an_engine_folder_already_in_the_vault_is_never_overwritten(user_home, unlocked):
+def kept_folders(outside):
+    return sorted((outside / vault.KEPT).iterdir()) if (outside / vault.KEPT).is_dir() else []
+
+
+def test_an_engine_folder_already_in_the_vault_is_never_overwritten(user_home, unlocked, caplog):
     """Nothing moves over it. After a move, an older Harbor that ran again wrote its whole
     engine folder outside once more. The mark the move left in ~/.moe/engine proves the state
-    there came from outside, and engine_dir never reads the folder outside again, so once no
-    engine may run from there, the whole older state outside is erased: its log and prompt
-    cache, and also its settings and API key, HOME, TMPDIR, pid file and records. Models,
-    and anything else in that folder, stay."""
+    there came from outside, and engine_dir never reads the folder outside again. Once no
+    engine may run from there, what ~/.moe/engine holds as it is goes, and so do the log, pid
+    file, TMPDIR and base/'s prompt cache and logs; settings that differ from the vault's (here
+    base/settings.json) are never erased: base/ is kept, moved into a private, dated folder
+    in KEPT that nothing reads, and the service's log says so as a warning. Models, and
+    anything else in that folder, stay."""
+    import logging
     outside, _ = written_outside_again(user_home)
     inside = unlocked / "engine"
     (inside / "base" / "settings.json").write_text("the vault's own")
@@ -1142,8 +1149,16 @@ def test_an_engine_folder_already_in_the_vault_is_never_overwritten(user_home, u
     outcome = vault.move_engine_state_in(user_home, engine_running=lambda folder: True)
     assert outcome.startswith("left where it is") and "may still run" in outcome
     assert engine_state(outside) == again, "nothing erased under an engine that may still run from there"
-    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
-    assert outcome == "erased from the folder outside: ~/.moe/engine was already in the vault"
+    with caplog.at_level(logging.WARNING, logger="service.vault"):
+        outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    [folder] = kept_folders(outside)
+    assert outcome == (f"kept what differs from ~/.moe/engine in the folder outside's {vault.KEPT}/{folder.name}: "
+                       "base; the rest was erased")
+    assert [r.levelno for r in caplog.records if outcome in r.getMessage()] == [logging.WARNING]
+    assert {rel: v[:2] for rel, v in contents(folder).items()} == {
+        "base/settings.json": ("file", '{"auth": {"api_key": "invented"}}')}, \
+        "the older build's settings and key are kept; its prompt cache and logs are not"
+    assert (outside / vault.KEPT).stat().st_mode & 0o777 == 0o700 and folder.stat().st_mode & 0o777 == 0o700
     assert (inside / "base" / "settings.json").read_text() == "the vault's own"
     for name in vault.ENGINE_STATE:
         assert not os.path.lexists(outside / name), name
@@ -1457,10 +1472,12 @@ def test_a_mark_in_an_emptied_engine_folder_never_costs_the_only_settings_outsid
         "left where it is: ~/.moe/engine/base/settings.json is missing there", "only a plain file counts"
     (inside / "base" / "settings.json").rmdir()
     (inside / "base" / "settings.json").write_text("the vault's own")
-    assert vault.move_engine_state_in(user_home, engine_running=never_running) == \
-        "erased from the folder outside: ~/.moe/engine was already in the vault"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith(
+        "kept what differs from ~/.moe/engine"), "the new key outside is never erased"
     for name in vault.ENGINE_STATE:
         assert not os.path.lexists(outside / name), name
+    [folder] = kept_folders(outside)
+    assert (folder / "base" / "settings.json").read_text() == '{"auth": {"api_key": "a new invented key"}}'
 
 
 def test_a_mark_never_lets_the_state_outside_go_while_a_link_in_the_vault_reaches_it(user_home, unlocked):
@@ -1571,10 +1588,12 @@ def test_a_linked_cache_outside_is_never_erased_through(user_home, unlocked, tmp
     elsewhere = tmp_path / "elsewhere-base"
     (outside / "base").rename(elsewhere)
     (outside / "base").symlink_to(elsewhere, target_is_directory=True)
-    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("erased")
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("kept")
     assert (elsewhere / "cache" / "kv-0001.bin").read_text() == "invented prompt cache"
     assert (elsewhere / "settings.json").exists(), "only the link itself goes, never what it points at"
     assert not os.path.lexists(outside / "base") and not (outside / "engine.log").exists()
+    [folder] = kept_folders(outside)
+    assert (folder / "base").is_symlink() and os.readlink(folder / "base") == str(elsewhere), "kept as a link"
 
 
 @pytest.mark.parametrize("name", ["base", "engine.log", "home", "base/cache", "base/logs"])
@@ -1627,3 +1646,79 @@ def test_a_key_error_and_the_interrupted_turn_on_note_are_never_hidden_or_replac
     assert "lastProblem(layout) != rollbackTurnedOnProblem { noteProblem(stayedOpenProblem, layout) }" in quit_lock
     docs = (ROOT / "docs/vault.md").read_text()
     assert "never leaves it open" not in docs
+
+
+# --------------------------------------------------------------------------
+# What an older Harbor wrote outside after a move: kept where it differs, never erased
+# --------------------------------------------------------------------------
+
+def test_what_an_older_harbor_changed_outside_after_a_move_is_kept_not_erased(user_home, unlocked, caplog):
+    """After a finished move an older Harbor ran again and wrote the engine's folder outside:
+    a new key in base/settings.json, new per-model settings in a record, a file in home/.
+    The mark proves it stale for the engine, but the person may have set those on that build,
+    so each entry that differs from ~/.moe/engine is moved aside into a new private, dated
+    folder in KEPT, by a rename, never copied or erased. What ~/.moe/engine holds as it is,
+    and the log, pid file, TMPDIR and base/'s prompt cache and logs, are erased as before.
+    Nothing reads the kept folder as the engine's state, and a later start has nothing to do."""
+    import logging
+    outside, _ = written_outside_again(user_home)
+    inside = unlocked / "engine"
+    (outside / "base" / "settings.json").write_text('{"auth": {"api_key": "an invented key set on the older build"}}')
+    (outside / "model_dirs.json").write_text('["/invented/models"]')
+    (outside / "home" / "written-by-the-older-build.txt").write_text("invented")
+    (outside / "tmp" / "scratch.txt").write_text("changed scratch")
+    vault_side = contents(inside)
+    with caplog.at_level(logging.WARNING, logger="service.vault"):
+        outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    [folder] = kept_folders(outside)
+    assert outcome == (f"kept what differs from ~/.moe/engine in the folder outside's {vault.KEPT}/{folder.name}: "
+                       "base, home, model_dirs.json; the rest was erased")
+    assert [r.levelno for r in caplog.records if outcome in r.getMessage()] == [logging.WARNING]
+    assert {rel: v[:2] for rel, v in contents(folder).items()} == {
+        "base/settings.json": ("file", '{"auth": {"api_key": "an invented key set on the older build"}}'),
+        "home/.config/state.json": ("file", "{}"),
+        "home/written-by-the-older-build.txt": ("file", "invented"),
+        "model_dirs.json": ("file", '["/invented/models"]')}
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{6}", folder.name)
+    for name in vault.ENGINE_STATE:
+        assert not os.path.lexists(outside / name), name
+    assert contents(inside) == vault_side, "nothing in the vault changes"
+    assert vault.engine_dir(inside, user_home) == inside
+    assert (outside / "models" / "Invented" / "tiny-model" / "model.safetensors").read_text() == "weights"
+    assert (outside / "notes-the-person-left.txt").read_text() == "not the engine's"
+    assert vault.move_engine_state_in(user_home, engine_running=never_running) is None, "nothing left to do"
+    # A second older run kept again goes into a folder of its own, never over the first.
+    old_layout(outside)
+    (outside / "base" / "settings.json").write_text('{"auth": {"api_key": "another invented key"}}')
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("kept")
+    first, second = sorted(kept_folders(outside), key=lambda f: f.name != folder.name)
+    assert first == folder and (first / "base" / "settings.json").read_text().count("older build") == 1
+    assert (second / "base" / "settings.json").read_text() == '{"auth": {"api_key": "another invented key"}}'
+
+
+def test_nothing_is_kept_through_a_kept_folder_that_isnt_harbors_own(user_home, unlocked, tmp_path):
+    """KEPT is used only as a real folder of this user: a link at its name is never followed,
+    so a differing entry then stays where it is, named, and is tried again at the next start."""
+    outside, _ = written_outside_again(user_home)
+    (outside / "base" / "settings.json").write_text('{"auth": {"api_key": "an invented key set on the older build"}}')
+    elsewhere = tmp_path / "elsewhere-kept"
+    elsewhere.mkdir()
+    (outside / vault.KEPT).symlink_to(elsewhere, target_is_directory=True)
+    outcome = vault.move_engine_state_in(user_home, engine_running=never_running)
+    assert outcome == ("~/.moe/engine was already in the vault; still to erase from the folder outside: base")
+    assert list(elsewhere.iterdir()) == []
+    assert (outside / "base" / "settings.json").read_text().count("older build") == 1
+    (outside / vault.KEPT).unlink()
+    assert vault.move_engine_state_in(user_home, engine_running=never_running).startswith("kept")
+    assert not (outside / "base").exists()
+
+
+def test_what_is_kept_is_a_credential_root(user_home, monkeypatch):
+    from service.safety import policy
+    outside = outside_engine(user_home)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
+    assert outside / vault.KEPT in policy._credential_roots(), "with the vault off too"
+    write_state(user_home, engine=str(outside))
+    assert outside / vault.KEPT in policy._credential_roots()
+    assert policy.shell_secret_hit({"cmd": f"cat '{outside}/{vault.KEPT}/2026-01-01-000000/base/settings.json'"})
+
