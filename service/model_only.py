@@ -1071,6 +1071,18 @@ _REPLIES_Q = re.compile(
     r"^\W*(?:(?:so|and|hey\s+harbor|harbor)[,\s]+)*(?:will|do|does|can|could|would)\s+(?:you|u|harbor)\s+"
     r"(?:ever\s+|automatically\s+|just\s+|also\s+)*(?:reply|respond|answer|write\s+back)\s+(?:to\s+)?"
     r"(?:(?:all\s+)?my|all|any|people's|incoming)?\s*(?:e-?mails|texts|messages|mail|people)\b", re.I)
+# "Can you reply to my texts from Sam and say I'm on my way?", "Could you respond
+# to my emails from the landlord today?": a polite request carrying what to say
+# or when, so the model drafts it. Not when it asks about replying by itself.
+_REPLIES_POLITE = re.compile(r"^\W*(?:(?:so|and|hey\s+harbor|harbor)[,\s]+)*(?:can|could|would)\s+(?:you|u)\b", re.I)
+_REPLIES_CONTENT = re.compile(
+    r"(?:\s+from\s+(?:[\w'-]+\s+){0,2}?[\w'-]+)?(?:\s*,\s*|\s+and\s+|\s+)"
+    r"(?:say|saying|tell(?:ing)?\s+(?!me\b)\w+|let\s+(?!me\b)\w+\s+know|today|tonight)\b"
+    r"|\s+from\s+(?:[\w'-]+\s+){0,2}?[\w'-]+\s+with\s+(?:a\s+|just\s+)?(?:quick|short|yes|no|ok(?:ay)?|thanks|thumbs|[\"'])",
+    re.I)
+_REPLIES_STANDING = re.compile(
+    r"\b(?:automatically|unprompted|on\s+(?:your|its)\s+own|by\s+(?:yourself|itself)|without\s+(?:me\s+)?asking"
+    r"|from\s+now\s+on|every\s*time|always|ever|whenever|while|when|if)\b", re.I)
 _LEAVES_Q = re.compile(
     r"\b(?:leave|leaves|leaving)\s+(?:this|my|the)\s+(?:mac|macbook|computer|laptop|device|machine)\b"
     r"|\bstay(?:s|ing)?\s+on\s+(?:this|my|the)\s+(?:mac|macbook|computer|laptop|device|machine)\b"
@@ -1091,8 +1103,10 @@ def own_question(prompt: str) -> str:
         return ""
     if _WHATS_NEW_Q.search(text):
         return "whats_new"
-    if _REPLIES_Q.search(text):
-        return "replies"
+    if replies := _REPLIES_Q.search(text):
+        if not (_REPLIES_POLITE.match(text) and _REPLIES_CONTENT.match(text, replies.end())
+                and not _REPLIES_STANDING.search(text)):
+            return "replies"
     if _LEAVES_Q.search(text) and (text.endswith("?") or re.search(_Q_LEAD, text, re.I)):
         return "leaves"
     # _ABOUT_HARBOR (below) also takes the setup words: "account", "Gmail", "connect".

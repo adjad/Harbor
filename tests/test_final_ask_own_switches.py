@@ -228,9 +228,51 @@ def test_questions_about_harbor_acting_are_answered_by_its_own_report(synthetic,
 @pytest.mark.parametrize("prompt", [
     "Can you reply to Dana's email for me?", "What's new in my inbox?", "Reply to my emails",
     "What can you do?", "Remind me to leave the Mac at home", "What's on my calendar tomorrow?",
+    # A polite request carrying what to say or when is for the model to draft.
+    "Can you reply to my texts from Sam and say I'm on my way?",
+    "Could you respond to my emails from the landlord today?",
+    "Can you answer my messages from Dana with a quick yes",
+    "can u reply to my texts from mom, tell her I'll call later",
+    "Hey Harbor, can you reply to my texts from Alex and say yes",
+    "Can you reply to my texts and say I'm on my way?", "Can you reply to my messages tonight?",
+    "Could you reply to my texts and let them know I'm sick?",
+    "Would you answer my texts from Jo saying I'm in a meeting?",
+    "Can you reply to my texts from Sam with 'running late'?",
+    "So can you respond to my texts from Lee and tell him yes",
 ])
 def test_requests_and_other_questions_are_not_taken(prompt):
     assert mo.own_question(prompt) == ""
+
+
+def test_a_polite_reply_request_reaches_the_model(synthetic):
+    client, _, answer = ask(["Which Sam do you mean?"], "Can you reply to my texts from Sam and say I'm on my way?")
+    assert len(client.requests) == 1 and answer != harbor_about.own_answer("replies")
+
+
+# Questions about replying by itself keep Harbor's own report, even when they
+# name a sender, a time or a way of replying.
+@pytest.mark.parametrize("prompt", [
+    "Will you reply to my texts automatically?", "Do you reply to my emails?", "Can you reply to my emails?",
+    "Can you respond to my messages?", "Would you ever reply to my emails without asking?",
+    "Does Harbor answer my emails on its own?", "Will you reply to my emails while I'm on vacation?",
+    "Will you respond to people for me?", "Can you reply to all my emails for me?",
+    "Do you answer incoming messages when I'm busy?", "Will you write back to people on my behalf?",
+    "Can you reply to my emails when I'm away?", "Could you reply to any emails automatically?",
+    "Can you reply to my emails from my boss automatically?", "Can you reply to my texts from Mom while I'm driving?",
+    "Can you reply to my texts from Mom while I'm driving and say I'm busy?",
+    "Do you reply to my texts from Sam?", "Does Harbor answer my emails from the landlord?",
+    "Will you reply to my emails from people I don't know?", "Can you reply to my emails from now on?",
+    "Can you reply to my emails from now on and say I'm away?", "Can you reply to my emails from unknown senders?",
+    "Can you reply to my texts from Sam without asking me?",
+    "Could you reply to my texts from Dana every time she writes?",
+    "Can you reply to my emails and let me review first?", "Can you reply to my emails from Gmail?",
+    "Can you reply to my emails now that I've connected Gmail?", "Can you reply to my emails with a template?",
+    "Can you reply to my emails, and tell me what you sent?",
+    "Do you reply to my emails and say you're an assistant?",
+    "Can you reply to my emails from clients with my signature?",
+])
+def test_questions_about_replying_by_itself_keep_the_report(prompt):
+    assert mo.own_question(prompt) == "replies"
 
 
 # What the person's own account, service or device does by itself is not a
