@@ -17,7 +17,9 @@ enum NotchGoogleAccounts {
 /// tools, and onboarding signs in through it too. A fixture's NotchGoogleModel
 /// (`preset.google`) is copied into one that never contacts the service.
 struct NotchSettingsGoogle: View {
-    @ObservedObject var model: OverlayModel
+    /// Held, not observed: nothing here reads the notch model's changing state, so a
+    /// streamed token or a sync tick no longer redraws this section.
+    let model: OverlayModel
     @ObservedObject var settings: SettingsLoader
     /// Off only in the render fixtures, which never contact the service.
     let refreshes: Bool
