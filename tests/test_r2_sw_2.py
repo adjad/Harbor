@@ -61,7 +61,7 @@ def test_the_consent_key_does_not_depend_on_the_chip_the_loader_guesses_back():
     assert '"openai|' in legacy and '"custom|' in legacy
     # The loader still reads the chip back from the saved provider and URL, as the key now allows.
     refresh = _body(_read("SettingsLoader.swift"), "func refreshCloud() async")
-    assert 'cloudBaseURL == "https://api.openai.com"' in refresh and 'cloudPreset = "custom"' in refresh
+    assert 'baseURL == "https://api.openai.com"' in refresh and 'preset = "custom"' in refresh
     # Both callers hand it the chip and URL they have, so neither needs another key.
     assert "CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: baseURL)" in _read("AppDelegate.swift")
     assert "CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: settings.cloudBaseURL)" in \
