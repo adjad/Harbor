@@ -231,6 +231,11 @@ class GmailSource(unittest.TestCase):
         self.assertEqual(G.extract_body(sjis), "会議の資料")
         unknown = part("text/plain", "plain café".encode(), "text/plain; charset=x-made-up")
         self.assertEqual(G.extract_body(unknown), "plain café")
+        # Codecs Python knows but that refuse to decode text ("undefined", "idna"
+        # with errors="replace") read as UTF-8 too, rather than raising.
+        for charset in ("undefined", "idna", "UNDEFINED"):
+            refused = part("text/plain", "plain café".encode(), f"text/plain; charset={charset}")
+            self.assertEqual(G.extract_body(refused), "plain café", charset)
         alternative = {"mimeType": "multipart/alternative", "parts": [
             part("text/plain", b"  \r\n "), part("text/html", b"<p>Your synthetic receipt</p>")]}
         self.assertEqual(G.extract_body(alternative), "Your synthetic receipt")
@@ -3206,6 +3211,26 @@ class GoogleConnectAndErase(unittest.TestCase):
             self.assertEqual(set(G._raw[ME]), {"c"})
             G.erase_account_data(ME)
             self.assertNotIn(ME, G._raw, "erase drops the cached bodies")
+
+    def test_one_body_in_a_charset_that_cannot_decode_does_not_stop_the_raw_sync(self):
+        def odd(mid):
+            message = msg(mid, "Form notice")
+            message["payload"]["headers"].append(
+                {"name": "Content-Type", "value": "text/plain; charset=undefined"})
+            return message
+
+        async def fake_get(http, path, params=()):
+            if path == "messages":
+                return {"messages": [{"id": i} for i in ("a", "odd", "c")]}
+            mid = path.split("/")[-1]
+            return odd(mid) if mid == "odd" else msg(mid)
+        cached = []
+        with patch.object(G, "_get", fake_get), patch.object(G, "_still_connected", lambda: True), \
+             patch.object(E, "cache_external_emails", lambda **kw: cached.append(kw["raw"])):
+            asyncio.run(G._sync_raw(None, ME))
+        self.assertEqual(set(G._raw[ME]), {"a", "odd", "c"})
+        self.assertEqual(len(cached[-1].split("\x02")), 3)
+        self.assertIn("raw", G._last[ME])
 
     def test_raw_sync_stores_nothing_for_an_account_disconnected_meanwhile(self):
         async def fake_get(http, path, params=()):

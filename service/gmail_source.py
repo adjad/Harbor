@@ -1232,14 +1232,15 @@ def _charset(part: dict) -> str:
 
 def _b64(data: str, charset: str = "") -> str:
     """A body part's text. Gmail sends the part's bytes in its own charset (Latin-1,
-    windows-1252, Shift-JIS...), so decode with that; UTF-8 when none or unknown."""
+    windows-1252, Shift-JIS...), so decode with that; UTF-8 when none or unknown, or
+    when the named codec refuses to decode ("undefined", "idna" raise UnicodeError)."""
     try:
         raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
     except Exception:  # noqa: BLE001
         return ""
     try:
         return raw.decode(charset or "utf-8", "replace")
-    except LookupError:
+    except (LookupError, ValueError):
         return raw.decode("utf-8", "replace")
 
 
