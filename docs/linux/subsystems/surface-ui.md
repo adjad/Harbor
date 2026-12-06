@@ -18,10 +18,6 @@ The Swift app is a thin native shell around the loopback Python service. `AppDel
   Brief, Models, Privacy, Advanced; Voice, Power and Google were merged into them, and Advanced is
   six groups that start closed) (`QuickSettingsView.swift`, `QuickSettingsText.swift`); there is no
   Settings window.
-- **Skins.** `Theme.swift` computes the accent, selected fill, raised card and orb colours from a
-  chosen skin (Classic, Daybreak, Tide, Dusk) and an optional animated water decal across the panel
-  (`SkinDecal.swift`), chosen in Settings > General > Look. The decal is off by default and stops
-  under Reduce Motion. The surface stays black under every skin.
 - **Three styles, one used on Linux.** `DisplayGeometry.swift` picks `.notch`, `.menuBar` or
   `.floating` per display. Only a built-in display with no camera housing gets `.menuBar`; every
   external monitor gets the drawn `.floating` capsule. Only one display hosts Harbor: the built-in
@@ -85,8 +81,6 @@ missing on a particular desktop (edge push on stock GNOME, the status icon with 
 | GNOME extension | Not applicable | Optional; placement, edge sensor, panel button with count, key for GNOME before 48 | works with a limit |
 | Tabs, pages, in-card keys | Ask, Brief, Day, wildcards; Command+1 to 5 | Same model; Ctrl replaces Command | works |
 | Settings in the card (5 sections: General, Brief, Models, Privacy, Advanced) | SwiftUI rows over service endpoints | Same sections and endpoints, Advanced as six closed groups, and the map from old saved section names; rows tied to Mac features replaced | works with a limit |
-| Skins (Classic, Daybreak, Tide, Dusk) | Colours computed in `Theme.swift` from the chosen skin | Four GTK CSS colour sets; the provider is reloaded when the skin changes | works |
-| Water decal across the panel | Animated SwiftUI view, off by default | Not in v1; the Decal row is hidden | later |
 | Brief email cards and the Emails board (Act now, This week, Whenever); Day's "emails and texts wait in the Brief" line | SwiftUI views over service data | GTK views over the same data; Send goes through the Linux mail provider and is hidden where none is connected | works |
 | Rolling answers and Ask scroll position | `RollingMarkdown` reveals a checked reply over at most 2 s, off under Reduce Motion; Ask scrolls to the start of the newest reply (to the question when it is 280 characters or fewer) | Same rules on a `GLib` timeout over the laid-out text; follows the portal `reduced-motion` value | works |
 | Harbor window fitted to the display | `HarborWindow.swift` fits the window to the visible area and pulls a saved frame back on screen | Same rule from the monitor's work area | works |
@@ -593,9 +587,7 @@ launcher, and COSMIC's daemon is unchecked; every action is also in the card. A 
 ### Theme, icons, settings store, accessibility
 
 - **Tokens.** `Theme.swift` colours, text roles and motion constants are exported as JSON by macOS CI
-  and applied with a `Gtk.CssProvider`. The colours that depend on the skin (accent, selected fill,
-  raised card, orb core, decal inks) are exported once per skin (Classic, Daybreak, Tide, Dusk), and
-  the provider is reloaded when the skin changes. The card stays black under every skin. Text size scales through the Pango font
+  and applied with a `Gtk.CssProvider`. Text size scales through the Pango font
   scale on the card's provider.
 - **Portal Settings.** Read `org.freedesktop.portal.Settings` `ReadOne` and watch `SettingChanged`
   for `org.freedesktop.appearance`: `color-scheme` (0 none, 1 dark, 2 light), `contrast` (0 or 1),
@@ -603,7 +595,7 @@ launcher, and COSMIC's daemon is unchecked; every action is also in the card. A 
   set. Older portals lack `contrast` and `reduced-motion`; fall back to GTK settings, then dark.
 - **Fonts.** The system UI font, with Inter bundled as the fallback.
 - **Icons.** About 60 SF Symbols map to Adwaita symbolic names plus custom SVGs in a `GResource`, with
-  one lookup table. The Daybreak orb is drawn from the vector mark, coloured from the skin's orb core.
+  one lookup table. The Daybreak orb is drawn from the vector mark.
 - **Accessibility.** GTK 4 widgets expose AT-SPI roles. Set labels with
   `Gtk.Accessible.update_property`, using the existing `MenuBarStatus` strings.
 - **Settings store.** The Mac keeps about 54 `harbor.*` keys in `UserDefaults` (for example
@@ -614,8 +606,7 @@ launcher, and COSMIC's daemon is unchecked; every action is also in the card. A 
   Harbor can reach" (DESIGN section 6); Vault in Advanced > Privacy and data (security file); voices
   (voice file); Models and the Advanced > Models and memory group (service side, different engine).
   Brief > Text me goes through the phone link (see [messages-contacts-phone.md](messages-contacts-phone.md))
-  and is shown as unavailable, with the reason, when no phone is paired. General > Look (Skin,
-  Decal) is ported as CSS colour sets; the Decal row is hidden in v1.
+  and is shown as unavailable, with the reason, when no phone is paired.
 - **In-card keys.** `Gtk.ShortcutController`: Ctrl+1 to 5 tabs, Ctrl+N new chat, Ctrl+O Harbor window,
   Ctrl+P pin, Ctrl+comma Settings, Escape closes. They apply only while Harbor has focus.
 - **Markdown.** Rendered to GTK widgets and Pango markup by a port of `MarkdownView.swift`, no web

@@ -401,7 +401,6 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_notch_settings_complete.py",
     "tests/test_notch_ui_hit_targets_and_states.py",
     "tests/test_script_runner_html_policy.py",
-    "tests/test_skins.py",
     "tests/test_sync_persist_and_proactive_races.py",
     "tests/test_window_planner_memory_ui.py",
     "tests/test_final_weather_place.py",
