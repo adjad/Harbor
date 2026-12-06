@@ -867,8 +867,13 @@ final class SettingsLoader: ObservableObject {
         let requestedBase = CloudCredentialStore.normalizedBaseURL(cloudBaseURL)
         let requestedPrefix = cloudAPIPrefix
         let requestedModel = cloudModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestedContext = cloudContextWindow
         let requestedRoles = Array(cloudRoles).sorted()
+        // Only "everything" runs on the cloud model's own window (up to 1,048,576). The
+        // service refuses more than 262,144 for single roles, and an all-cloud window read
+        // before a disconnect can still be in the field.
+        let requestedContext = requestedRoles.contains("everything")
+            ? cloudContextWindow : min(cloudContextWindow, 262_144)
+        cloudContextWindow = requestedContext
         let requestedSuperModel = superModelEnabled
         let requestedKey = cloudAPIKey
         let requestedPreset = selectedPreset
