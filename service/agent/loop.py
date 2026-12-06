@@ -1668,10 +1668,27 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
         if at < boundary:
             boundary -= 1
 
-    def reduce_older_results(keep_chars: int | None) -> None:
+    # The results of the newest step's calls, when the model has not answered
+    # since: one step can ask several sources at once, and none of those has
+    # been read yet. Walked back from the end, past host nudges, to that call.
+    # Keyed by identity; the values keep each message alive so no id is reused.
+    unread: dict[int, dict] = {}
+    for m in reversed(msgs[request + 1:]):
+        if m.get("role") == "tool":
+            unread[id(m)] = m
+        elif m.get("role") == "assistant":
+            if not m.get("tool_calls"):
+                unread.clear()
+            break
+        elif m.get("role") != "user":
+            unread.clear()
+            break
+
+    def reduce_older_results(keep_chars: int | None, *, current: bool = False) -> None:
         """Shorten (keep_chars) or clear (None) this turn's older tool results,
-        oldest first, while over budget. The newest result is never touched:
-        droppable() protects the last two messages."""
+        oldest first, while over budget: the ones the model already read, or
+        (current) the unread ones of the newest step. The newest result is never
+        touched: droppable() protects the last two messages."""
         nonlocal overhead
         for k in range(protected_prefix_count, len(msgs)):
             if not over():
@@ -1679,7 +1696,7 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
             m = msgs[k]
             content = m.get("content")
             if (m.get("role") != "tool" or not droppable(k) or not isinstance(content, str)
-                    or content.startswith(_CLEARED_RESULT_HEAD)):
+                    or content.startswith(_CLEARED_RESULT_HEAD) or (id(m) in unread) != current):
                 continue
             if keep_chars is None:
                 head, mark, tail = content.partition(_TRIMMED_RESULT_MARK)
@@ -1696,6 +1713,8 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
                 continue
             overhead += _msg_tokens(reduced) - _msg_tokens(m)
             msgs[k] = reduced
+            if current:
+                unread[id(reduced)] = reduced
 
     # 1a0. Shorten this turn's OLDER tool results first. The model already read
     # each one in the step that followed it, so its head is usually what still
@@ -1777,7 +1796,14 @@ def _fit_window(msgs: list[dict], schemas: list[dict], max_tokens: int,
             continue
         pop(i)
 
-    # 1e. Only now the conversation floor: the digest's remaining lines, then
+    # 1e. Only then the newest step's own results that the model has not read
+    # yet (several calls in one step), shortened and then cleared, oldest first.
+    # Still before the floor: its notes say what not to resend, which a call
+    # can fetch again but nothing else in the window carries.
+    reduce_older_results(_OLDER_RESULT_CHARS, current=True)
+    reduce_older_results(None, current=True)
+
+    # 1f. Only now the conversation floor: the digest's remaining lines, then
     # the digest and the kept notes themselves, oldest first.
     trim_digest(1)
     i = 1
