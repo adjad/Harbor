@@ -1398,6 +1398,39 @@ async def test_a_failed_interaction_request_never_shows_its_token(method, path, 
         f"https://discord.com/api/v10{path}".replace(ITOKEN, "[token]")
 
 
+@pytest.mark.parametrize("name", ["httpx", "httpcore", "httpcore.connection", "httpcore.http11",
+                                  "httpcore.http2", "httpcore.proxy", "httpx.future_child"])
+def test_a_token_path_is_scrubbed_from_any_httpx_or_httpcore_logger(name, caplog):
+    """httpcore logs from child loggers, which a filter on the parent logger
+    never sees: the record itself is rewritten, whichever logger made it."""
+    from service.platforms import discord_rest
+    discord_rest.install_log_redaction()      # a second call adds no second wrapper
+    url = f"https://discord.com/api/v10/webhooks/{APP_ID}/{ITOKEN}/messages/@original"
+    log = logging.getLogger(name)
+    with caplog.at_level(logging.DEBUG, logger=name):
+        log.debug("send_request_headers.started request=<Request [b'POST']> url=" + url)
+        log.debug("HTTP Request: %s %s", "POST", url)
+        log.debug("HTTP Request: %s %s", "POST", httpx.URL(url))
+        log.debug("target %(url)s", {"url": url})
+    mine = [r for r in caplog.records if r.name == name]
+    assert len(mine) == 4
+    for record in mine:
+        assert _token_free(record.getMessage(), repr(record.msg), repr(record.args))
+        assert "[token]" in record.getMessage()
+    assert _token_free(caplog.text)
+
+
+def test_log_redaction_leaves_other_loggers_alone_and_installs_once(caplog):
+    from service.platforms import discord_rest
+    first = logging.getLogRecordFactory()
+    discord_rest.install_log_redaction()
+    assert logging.getLogRecordFactory() is first
+    text = f"/webhooks/{APP_ID}/not-a-secret-here/messages"
+    with caplog.at_level(logging.DEBUG, logger="harbor.unrelated"):
+        logging.getLogger("harbor.unrelated").debug(text)
+    assert [r.getMessage() for r in caplog.records if r.name == "harbor.unrelated"] == [text]
+
+
 async def test_a_failing_slash_command_keeps_its_token_out_of_logs_and_state(
         adapter, fake, delegate_calls, caplog):
     from service.delegate import DelegateReply

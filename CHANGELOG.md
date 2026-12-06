@@ -12,6 +12,7 @@ All notable changes to Harbor are documented here.
 - **Privacy policy, terms and third-party notices**: [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), plus a NOTICE file, [SUPPORT.md](SUPPORT.md) and a code of conduct. Records of where Harbor stands under the EU AI Act and export rules are in [docs/ai-act.md](docs/ai-act.md) and [docs/export-compliance.md](docs/export-compliance.md).
 
 ### Fixed
+- **Chat apps, log redaction**: a Discord interaction token in a URL is now rewritten to `[token]` in every log line from the two HTTP libraries Harbor uses, including the ones written by their child loggers, which the earlier filter never saw. Nothing was leaking: those lines carried no URL. The chat tools' descriptions again say a chat is one "the user picked" and that a read returns the "exact text".
 - When you unpick a WhatsApp, Slack or Discord chat, or disconnect and erase its app, Harbor now also forgets the quote, the sender and the app it kept for each date it added from that chat. The event stays on your calendar and its Undo still works.
 - **Google sign-in is not read-only.** Since 0.1.9 it includes read and write access to Google Tasks, so Harbor can add and complete your tasks. The README still called it read-only; it now says so.
 - Harbor now asks before reading a key, token or private file even when the path is written with the /System/Volumes/Data prefix.

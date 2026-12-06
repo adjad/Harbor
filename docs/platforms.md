@@ -887,9 +887,16 @@ this page lists the copies that stay elsewhere).
   logged, returned or chained into an error. Message text is never logged.
   - An interaction's token sits in the callback and follow-up URL paths
     (`/interactions/{id}/{token}/…`, `/webhooks/{app}/{token}/…`).
-    `discord_rest.redact_path` is the one place a path is shown: a filter on
-    the `httpx` and `httpcore` loggers rewrites it to `[token]`, and rate-limit
-    bucket keys use a hash of it.
+    `discord_rest.redact_path` is the one place a path is shown, and
+    rate-limit bucket keys use a hash of the token.
+  - Log lines: `discord_rest.install_log_redaction` wraps Python's log record
+    factory and rewrites the path to `[token]` in every record made by `httpx`,
+    `httpcore` or any child of either (`httpcore.connection`,
+    `httpcore.http11`, …). It works on the record, not on one logger, because a
+    filter on a parent logger never sees a child logger's records. Today only
+    `httpx`'s own "HTTP Request" line carries a URL; `httpcore`'s lines carry
+    the method. Limits: it covers those two libraries only, and code that
+    later sets its own record factory must chain to the existing one.
   - A failed request raises a fixed-text `DiscordError` built outside the
     `except` block, so not even `__context__` refers to httpx's request (its
     URL and Authorization header). Slack's client (`slack_api`) does the same.

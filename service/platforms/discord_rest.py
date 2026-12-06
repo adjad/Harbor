@@ -53,28 +53,49 @@ def _token_tag(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-class _RedactTokenPaths(logging.Filter):
-    """On httpx's and httpcore's loggers: their "HTTP Request: POST <url>"
-    lines would otherwise carry an interaction token whenever those loggers
-    are turned up (a debug session, a future logging setup)."""
+def _redact_record(record: logging.LogRecord) -> None:
+    if isinstance(record.msg, str):
+        record.msg = redact_path(record.msg)
+    if isinstance(record.args, tuple):
+        record.args = tuple(redact_path(a) if isinstance(a, (str, httpx.URL)) else a
+                            for a in record.args)
+    elif isinstance(record.args, dict):
+        record.args = {k: redact_path(a) if isinstance(a, (str, httpx.URL)) else a
+                       for k, a in record.args.items()}
 
-    def filter(self, record: logging.LogRecord) -> bool:
+
+def _http_logger(name: str) -> bool:
+    return name in ("httpx", "httpcore") or name.startswith(("httpx.", "httpcore."))
+
+
+def install_log_redaction() -> None:
+    """Rewrite token paths in every record httpx or httpcore logs.
+
+    httpx's "HTTP Request: POST <url>" line would otherwise carry an
+    interaction token whenever its logger is turned up (a debug session, a
+    future logging setup). httpcore logs from child loggers
+    (httpcore.connection, httpcore.http11, ...), and a filter on a parent
+    logger never sees a child's records, so this wraps the record factory:
+    it covers both libraries and any logger they add later. Safe to call
+    again; a factory set afterwards by other code must chain to this one."""
+    current = logging.getLogRecordFactory()
+    if getattr(current, "_harbor_redacts_token_paths", False):
+        return
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = current(*args, **kwargs)
         try:
-            if isinstance(record.msg, str):
-                record.msg = redact_path(record.msg)
-            if isinstance(record.args, tuple):
-                record.args = tuple(redact_path(a) if isinstance(a, (str, httpx.URL)) else a
-                                    for a in record.args)
-        except Exception:  # noqa: BLE001 - a filter never drops a record
+            if _http_logger(record.name):
+                _redact_record(record)
+        except Exception:  # noqa: BLE001 - never lose a record over redaction
             pass
-        return True
+        return record
+
+    factory._harbor_redacts_token_paths = True  # type: ignore[attr-defined]
+    logging.setLogRecordFactory(factory)
 
 
-_REDACTOR = _RedactTokenPaths()
-for _name in ("httpx", "httpcore"):
-    _logger = logging.getLogger(_name)
-    if not any(isinstance(f, _RedactTokenPaths) for f in _logger.filters):
-        _logger.addFilter(_REDACTOR)
+install_log_redaction()
 
 
 class DiscordError(Exception):
