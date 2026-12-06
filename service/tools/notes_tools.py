@@ -369,6 +369,13 @@ _IMPORTANCE_MARK = re.compile(r"\b(?:important|urgent|urgently|priority|asap|dea
 # topic ("to do list", "find my list").
 _BROWSE_HINTS = frozenset("note notes recent recently latest newest".split())
 _VERBS = frozenset("show find search".split())
+# A to-do list asked for by name: "to-do", "todo(s)" or "to do list". A spaced "to do"
+# alone is left to the words ("what do I need to do").
+_TODO_QUERY = re.compile(r"\bto(?:[-\u2010\u2011]?dos?\b|\s+dos?\s+lists?\b)", re.I)
+# A note that is one: a title, folder or line that is just "To-Do", "To Do" or "Todo"
+# (a list after it or not), or "to do list" anywhere.
+_TODO_NOTE = re.compile(r"^\W*to[-\u2010\u2011\s]?dos?(?:\s+lists?)?\W*$|\bto[-\u2010\u2011\s]?dos?\s+lists?\b",
+                        re.I | re.M)
 
 
 def _words(text: str) -> list[str]:
@@ -727,14 +734,24 @@ async def search_notes_impl(query: str | None = None, count: int | None = None,
                  "or deadline are listed first, then the most recent.)\n\n")
     if topic and strict:
         terms = significant_terms(query) or _fallback_terms(query)
+        # "to do list", "my to-do list", "todo list": the words are request words, "list"
+        # or "todo", which miss a note titled "To Do" ("list" misses "To-Do" too). With no
+        # other topic word, a to-do note matches as well as whatever the words match.
+        todo = (bool(_TODO_QUERY.search(query))
+                and all(stem_keys(t) & {"todo", "list"} for t in significant_terms(query)))
+
+        def is_todo(*texts: str) -> bool:
+            return todo and (all_terms_match(["todo"], *texts) or any(_TODO_NOTE.search(t) for t in texts))
         if terms:
-            matched = [r for r in rows if all_terms_match(terms, r["title"], r["folder"], r["body"])]
-            shown = " and ".join(repr(t) for t in terms)
+            matched = [r for r in rows if all_terms_match(terms, r["title"], r["folder"], r["body"])
+                       or is_todo(r["title"], r["folder"], r["body"])]
+            shown = " and ".join(repr(t) for t in terms) + (" or a to-do note" if todo else "")
             # a note whose title carries every term is the better answer
-            matched.sort(key=lambda r: (not all_terms_match(terms, r["title"]),
+            matched.sort(key=lambda r: (not (all_terms_match(terms, r["title"]) or is_todo(r["title"])),
                                         importance and not _marked_important(r)))
         else:
-            matched = [r for r in rows if _matches(query, r["title"], r["folder"], r["body"])]
+            matched = [r for r in rows if _matches(query, r["title"], r["folder"], r["body"])
+                       or is_todo(r["title"], r["folder"], r["body"])]
             shown = repr(query.strip())
         if not matched:
             return _strict_miss(shown, receipt, total, f" in {label}" if label else "", len(rows))
