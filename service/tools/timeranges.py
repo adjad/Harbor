@@ -632,6 +632,11 @@ def _resolve_day_clock(m: re.Match, now: datetime) -> datetime:
         # A night's 12 and its small hours (1 to 4) come after the midnight that ends it.
         if late and not ampm and (hour == 12 or 1 <= h <= 4):
             dt += timedelta(days=1)
+        # So do 12am to 4:59am: "friday night at 1am" is Saturday's 1 AM. Only
+        # "tonight" said in those small hours keeps a time still ahead: at 00:30,
+        # "tonight at 1am" is half an hour away.
+        elif late and ampm == "am" and h <= 4 and (day not in ("today", "tonight") or dt <= now):
+            dt += timedelta(days=1)
     elif timeword:
         dt = base.replace(hour=_TIME_WORD_HOURS[timeword], minute=0)
         if late and timeword == "midnight":
