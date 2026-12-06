@@ -926,12 +926,13 @@ final class OverlayModel: ObservableObject {
     }
 
     /// A spoken question arrives like a typed one. Into an empty box it is sent
-    /// at once, as Siri does; next to words already typed it is added for the
-    /// person to finish and send.
+    /// at once, as Siri does; next to words already typed, or a file still being
+    /// read, it is added for the person to finish and send.
     func askByVoice(_ text: String) {
         let typed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // Voice asks, never researches: anywhere but Ask the words wait in the box.
-        guard typed.isEmpty, tab == .ask else {
+        // So they do while a file is read: sending now would cancel the read.
+        guard typed.isEmpty, tab == .ask, attachmentReadTask == nil else {
             input = typed.isEmpty ? text : typed + " " + text
             return
         }
@@ -2616,10 +2617,12 @@ final class OverlayModel: ObservableObject {
 
     /// Try again on an error reply that ran nothing: the question that led to it
     /// goes back in the box and is sent again. Whatever is already in the box
-    /// is the person's: it is never replaced or sent along with the old question.
+    /// (text, an attachment, a file still being read) is the person's: it is
+    /// never replaced, cancelled or sent along with the old question.
     func tryAgain(_ turn: Turn) {
         guard offersTryAgain(turn) else { return }
-        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment else {
+        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment,
+              attachmentReadTask == nil else {
             showTransientNotice("Send or clear what's in the box first, then try again.")
             return
         }

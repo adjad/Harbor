@@ -216,11 +216,24 @@ def test_try_again_is_not_offered_for_a_question_that_had_an_attachment():
 def test_try_again_keeps_what_is_in_the_box():
     model = swift("OverlayModel.swift")
     again = region(model, "func tryAgain(_ turn: Turn) {", "\n    }\n")
-    guard = again.index(
-        "guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !hasAttachment else {")
+    # Typed text, an attachment, or a file still being read (which has no
+    # attachment yet, and which submit() would cancel) is the person's.
+    found = re.search(r"guard input\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty, !hasAttachment,"
+                      r"\s+attachmentReadTask == nil else \{", again)
+    assert found
     # Checked before the failed exchange is removed or the box is written.
-    assert guard < again.index("turns.removeSubrange(") < again.index("input = question") < again.index("submit()")
+    assert found.start() < again.index("turns.removeSubrange(") < again.index("input = question") < again.index("submit()")
     assert again.count("input = ") == 1
+
+
+def test_a_spoken_question_waits_while_a_file_is_still_being_read():
+    model = swift("OverlayModel.swift")
+    voice = region(model, "func askByVoice(_ text: String) {", "\n    }\n")
+    # Sent at once only into an empty Ask box with no read under way; otherwise
+    # the words wait in the box, and the read goes on.
+    guard = voice.index("guard typed.isEmpty, tab == .ask, attachmentReadTask == nil else {")
+    waits = voice.index('input = typed.isEmpty ? text : typed + " " + text')
+    assert guard < waits < voice.index("submit()")
 
 
 # --- A failed second attachment leaves the first one's chip alone ------------

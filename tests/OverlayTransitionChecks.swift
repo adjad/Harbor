@@ -972,6 +972,26 @@ struct OverlayTransitionChecks {
         check(model.transientNotice == "Send or clear what's in the box first, then try again.", "And says why nothing was sent")
         model.input = ""
         model.transientNotice = nil
+
+        // A file still being read has no attachment yet; Try again and a spoken
+        // question both leave it reading, and neither sends without it.
+        error = failed()
+        model.turns = [OverlayModel.Turn(role: "user", text: "What's the weather?"), error]
+        let reading = model.loadAttachment(name: "minutes.pdf") {
+            try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+            return nil
+        }
+        check(!model.hasAttachment, "A file being read is not attached yet")
+        model.tryAgain(error)
+        check(model.turns.count == 2 && model.turns[1].id == error.id && model.input.isEmpty && !reading.isCancelled,
+              "Try again leaves a file still being read, and the failed exchange, alone")
+        check(model.transientNotice == "Send or clear what's in the box first, then try again.", "And says why nothing was sent")
+        model.transientNotice = nil
+        model.askByVoice("what does it say about the budget")
+        check(model.input == "what does it say about the budget" && model.turns.count == 2 && !reading.isCancelled,
+              "A spoken question waits in the box while the file is read")
+        model.cancelAttachmentRead()
+        model.input = ""
         print("PASS: Try again never resends an attachment's marker as text or replaces a typed draft")
     }
 
