@@ -125,6 +125,12 @@ def spreadsheet_ops(path: str, headers: list[str], rows: list[list] | None = Non
         cell.font = openpyxl.styles.Font(bold=True)
     for row in (rows or []):
         ws.append(list(row))
+    # A cell is data, never a formula: text Harbor read (an email subject) that starts
+    # with "=" is kept as written, not turned into a live link or a broken formula.
+    for line in ws.iter_rows():
+        for cell in line:
+            if cell.data_type == "f":
+                cell.data_type = "s"
     # Column widths sized to content, capped — an unbounded width from one
     # long cell would otherwise make the sheet awkward to open.
     for col in ws.columns:
