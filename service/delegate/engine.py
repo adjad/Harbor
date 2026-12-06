@@ -183,6 +183,14 @@ def day_phrase(day: date, today: date) -> str:
     return "on " + day.strftime("%A, %b %-d")
 
 
+def ask_day_phrase(day: date, today: date) -> str:
+    """"today", "tomorrow", "on Dec 14": a day the asker can say back in the booking form
+    (parse.acting takes one day and no comma)."""
+    if day in (today, today + timedelta(days=1)):
+        return day_phrase(day, today)
+    return "on " + day.strftime("%b %-d")
+
+
 def day_name(day: date, today: date) -> str:
     """"Today", "Tomorrow", "Thursday, Dec 10": a sentence's subject."""
     if day == today:
@@ -802,8 +810,8 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
                 return _slot_problem(problem, ctx, minutes, start), "refused", ""
             when = datetime.fromtimestamp(start, ctx.zone)
             return _say(ctx, "meeting_propose", day=day_phrase(when.date(), ctx.today),
-                        time=clock(start, ctx.zone), zone=zone_abbr(start, ctx.zone),
-                        minutes=minutes_phrase(minutes)), "answered", ""
+                        ask_day=ask_day_phrase(when.date(), ctx.today), time=clock(start, ctx.zone),
+                        zone=zone_abbr(start, ctx.zone), minutes=minutes_phrase(minutes)), "answered", ""
         async with _book_lock():
             state = await asyncio.to_thread(store.load_state)
             if _meeting_cap(state, key, ctx):
@@ -918,13 +926,42 @@ def _release(hold_id: str) -> None:
             s["holds"].pop(hold_id, None)
 
 
+def _same_try(row, start: float, minutes: int) -> bool:
+    return isinstance(row, dict) and type(row.get("start_ts")) in (int, float) \
+        and row["start_ts"] == float(start) and row.get("minutes") == int(minutes)
+
+
+def _attempt(key: str, start: float, minutes: int, now: float) -> str:
+    """The calendar identity of this person's booking of this slot. A try whose outcome was
+    lost may still have made the event, so every later try of the same booking (booked or
+    approved again, or asked for again) keeps its identity: the outbox hands back what that
+    write did, or writes again only after a verified failure, never a second event. Kept on
+    the person until a booking of the slot is recorded (_book) or the slot has passed, so a
+    slot booked again after a cancel is a new write."""
+    with store.edit() as s:
+        person = s["people"].get(key)
+        if not isinstance(person, dict):
+            return store.new_id()
+        tries = person.get("tries")
+        tries = [t for t in (tries if isinstance(tries, list) else []) if isinstance(t, dict)
+                 and type(t.get("start_ts")) in (int, float) and t["start_ts"] > now
+                 and isinstance(t.get("attempt"), str)]
+        attempt = next((t["attempt"] for t in tries if _same_try(t, start, minutes)), None)
+        if attempt is None:
+            attempt = store.new_id()
+            tries.append({"start_ts": float(start), "minutes": int(minutes), "attempt": attempt})
+        person["tries"] = tries
+        return attempt
+
+
 async def _book(key: str, platform: str, asker_id: str, start: float, minutes: int, ctx: Ctx, still_ok,
                 *, hold_id: str = "") -> bool:
     """The calendar call (never under the lock). The hold is released either way."""
     title = actions.event_title(platform, asker_id)
     try:
+        attempt = await asyncio.to_thread(_attempt, key, start, minutes, ctx.now)
         result = await actions.create_event(key=key, title=title, start_ts=start, minutes=minutes,
-                                            zone=ctx.zone_id, still_ok=still_ok, attempt=store.new_id())
+                                            zone=ctx.zone_id, still_ok=still_ok, attempt=attempt)
     except Exception:  # noqa: BLE001
         result = None
     source_id = result.get("source_id") if isinstance(result, dict) else None
@@ -938,6 +975,9 @@ async def _book(key: str, platform: str, asker_id: str, start: float, minutes: i
                                             "start_ts": float(start), "minutes": int(minutes),
                                             "created_at": ctx.now}
             s["holds"].pop(hold_id, None)
+            person = s["people"].get(key)
+            if isinstance(person, dict) and isinstance(person.get("tries"), list):
+                person["tries"] = [t for t in person["tries"] if not _same_try(t, start, minutes)]
     await asyncio.to_thread(save)
     return True
 
@@ -1032,7 +1072,9 @@ async def _confirm(request, key: str, scope: str, ctx: Ctx):
         actions.notify_owner(f"moved:{booking['id']}:{int(start)}", f"Moved without asking you: "
                              f"the meeting {who} booked is now {values['day']} at {values['time']}.")
         return _say(ctx, "move_done", **values), "answered", kind
-    return _say(ctx, "cancel_failed"), "failed", kind
+    actions.notify_owner(f"movefail:{booking['id']}:{int(start)}", f"Harbor couldn't move the meeting "
+                         f"{old_words['day']} at {old_words['time']} for {who}.")
+    return _say(ctx, "move_failed"), "failed", kind
 
 
 # --- the owner's answers (from Settings) -------------------------------------------------------
@@ -1225,12 +1267,25 @@ def _allowed_later(state: dict, cfg: dict, platform: str, key, kind, now: float)
     return _status(state, key, now) in ("approved", "once", "once_used")
 
 
+def _deliverable(state: dict, cfg: dict, platform: str, row: dict, now: float) -> bool:
+    """A queued reply may still go out. The owner's answer to a meeting or move request also
+    reaches a "once" asker whose day has ended (the request stays answerable, decide_request);
+    every other reply needs the person allowed now (_allowed_later)."""
+    key, kind = row.get("key"), row.get("kind")
+    if str(row.get("follow_up") or "").startswith("meet:"):
+        if not _switches_on(cfg, platform, key, kind):
+            return False
+        person = state["people"].get(key)
+        return isinstance(person, dict) and person.get("status") in ("approved", "once")
+    return _allowed_later(state, cfg, platform, key, kind, now)
+
+
 def purge_disabled(state: dict, cfg: dict, now: float) -> None:
     """After a settings change: drop queued replies, "tell me when free" requests and
     meeting or move requests that are no longer allowed (the feature, an app or a question
     type turned off)."""
     state["outbox"] = [o for o in state["outbox"] if isinstance(o, dict)
-                       and _allowed_later(state, cfg, o.get("platform"), o.get("key"), o.get("kind"), now)]
+                       and _deliverable(state, cfg, o.get("platform"), o, now)]
     state["watches"] = {k: w for k, w in state["watches"].items() if isinstance(w, dict)
                         and _allowed_later(state, cfg, w.get("platform"), k, K.NOTIFY_FREE, now)}
     state["confirms"] = {k: c for k, c in state["confirms"].items() if isinstance(c, dict)
@@ -1252,7 +1307,7 @@ def _drain_sync(platform: str) -> list[Delivery]:
             if not isinstance(row, dict) or row.get("platform") != platform:
                 keep.append(row)
                 continue
-            if _allowed_later(state, cfg, platform, row.get("key"), row.get("kind"), now):
+            if _deliverable(state, cfg, platform, row, now):
                 out.append(Delivery(platform, row.get("workspace_id", ""), row.get("channel_id", ""),
                                     row["asker_id"], row.get("thread_id", ""), row["text"], row.get("follow_up", "")))
         state["outbox"] = keep

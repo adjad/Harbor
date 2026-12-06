@@ -404,7 +404,9 @@ def recall_excerpts(sid: str, query, before_idx: int, *,
             (sid, chosen[0][1]))]
     lines: list[str] = []
     used = len(EXCERPT_HEADER) + 1
-    for _, key, hit in chosen:
+    # Newest first while they fit, so a line that does not is an older one and
+    # never the later correction; shown oldest first.
+    for _, key, hit in reversed(chosen):
         parts = []
         for t in exchanges[key]:
             if t["role"] == "user":
@@ -415,7 +417,7 @@ def recall_excerpts(sid: str, query, before_idx: int, *,
         line = f"- ({ago} exchange{'s' if ago != 1 else ''} ago) " + " | ".join(parts)
         if used + len(line) + 1 > max_chars:
             continue
-        lines.append(line)
+        lines.insert(0, line)
         used += len(line) + 1
     return lines
 
@@ -582,13 +584,36 @@ _LIVE_TAIL = 8
 _PRESSURE_HIGH = 0.8
 _PRESSURE_LOW = 0.5
 
-_NOTHING_NEW = re.compile(r"^\(?\s*(?:nothing(?: new)?(?: worth keeping)?|none|n/?a)\s*\)?\.?$", re.I)
-_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+_NOTHING_NEW = re.compile(
+    r"^\(?\s*(?:nothing(?: new)?(?: worth keeping)?(?: to add)?|no new notes?|none(?: yet)?|n/?a)\s*\)?\.?$",
+    re.I)
+# A numbered marker needs a space after it: "1. item" is a list, "3.5% rate" and
+# "9.30 call" are notes that start with a number.
+_BULLET = re.compile(r"^\s*(?:[-*•]\s*|\d+[.)](?:\s+|$))")
 # Names and numbers a user line carries: digit-bearing tokens of two or more
 # characters (4817, UA 1192's 1192, 3-9-1-4, 5521#) and capitalised words after
 # a lower-case word (a name mid-sentence, not the first word).
 _KEY_DIGITS = re.compile(r"[A-Za-z]*\d[\w#,.:/'-]*")
 _KEY_NAME = re.compile(r"(?<=[a-z0-9,;:] )[A-Z][a-z]{2,}")
+# A section name followed by its note on the same line, the way the fold prompt
+# lists them: "Key details: Gate code 5521#", "- **Closed threads:** Book the
+# dentist". A line that is only the heading is _heading's.
+_INLINE_HEADING = re.compile(
+    r"^[^\S\n]*(?:[-*•][^\S\n]*)?[*_#\s]*(" + "|".join(re.escape(n) for n in SECTIONS + ("Closed threads",))
+    + r")[*_\s]*:(?:[*_]+(?=\s))?\s*(\S.*)$", re.I)
+_EMPHASIZED = re.compile(r"^(\*\*|__|\*|_)(.+?)\1$")
+
+
+def _inline_heading(line: str) -> tuple[str, str] | None:
+    """(section, note) for a line that opens a section and carries its note."""
+    found = _INLINE_HEADING.match(line)
+    if not found:
+        return None
+    name = found.group(1).casefold()
+    section = next(n for n in SECTIONS + (_CLOSED,) if n.casefold() == name)
+    rest = found.group(2).strip()
+    wrapped = _EMPHASIZED.match(rest)
+    return section, (wrapped.group(2).strip() if wrapped else rest)
 
 
 def _heading(line: str) -> str | None:
@@ -640,18 +665,25 @@ def parse_checkpoint(text: str, *, default: str = CONDENSED) -> dict[str, list[s
         if heading is not None:
             current, headed = heading, True
             continue
-        if (not headed or current == CONDENSED) and len(line.strip()) > _NOTE_MAX_CHARS:
+        free_text = not headed or current == CONDENSED
+        # An inline heading files only its own note; the lines after it stay
+        # under the section they were already in (a stored checkpoint, or a
+        # legacy summary, has plain lines after one).
+        section = current
+        if inline := _inline_heading(line):
+            section, line = inline
+        if free_text and len(line.strip()) > _NOTE_MAX_CHARS:
             # A paragraph from an earlier free-form summary (or the prior
             # summary an earlier fallback kept under its condensed-notes
             # label): one note per clause run, so no fact is cut off its end.
             for sentence in _SENTENCE.split(_BULLET.sub("", line.strip(), count=1)):
                 for piece in _pieces(sentence, _NOTE_MAX_CHARS):
                     if note := _note(piece):
-                        sections[current].append(note)
+                        sections[section].append(note)
             continue
         note = _note(line)
         if note:
-            sections[current].append(note)
+            sections[section].append(note)
     return sections
 
 
@@ -664,9 +696,20 @@ def render_checkpoint(sections: dict[str, list[str]]) -> str:
     return "\n".join(parts)
 
 
-def _same(a: str, b: str) -> bool:
+def _likeness(a: str, b: str) -> float:
     x, y = set(_norm_note(a).split()), set(_norm_note(b).split())
-    return bool(x and y) and (x == y or len(x & y) / len(x | y) >= 0.6)
+    return len(x & y) / len(x | y) if x and y else 0.0
+
+
+def _keep_closed(merged: dict[str, list[str]], prior: dict[str, list[str]]) -> None:
+    """A checkpoint stored by an earlier Harbor can hold notes read as Closed
+    threads; keep them as Done or decided so the next fold does not drop them."""
+    seen = {_norm_note(n) for notes in merged.values() for n in notes}
+    for note in prior.get(_CLOSED) or []:
+        key = _norm_note(note)
+        if key and key not in seen:
+            merged[_DEFAULT_SECTION].append(note)
+            seen.add(key)
 
 
 def merge_notes(prior: dict[str, list[str]], delta: str) -> dict[str, list[str]]:
@@ -674,9 +717,18 @@ def merge_notes(prior: dict[str, list[str]], delta: str) -> dict[str, list[str]]
     sections (never a repeat of a kept note), closed threads taken out of Open
     threads. Nothing already kept is rewritten."""
     merged = {name: list(prior.get(name) or []) for name in _ALL_SECTIONS}
+    _keep_closed(merged, prior)
     new = parse_checkpoint(delta, default=_DEFAULT_SECTION)
     for closed in new[_CLOSED]:
-        merged["Open threads"] = [n for n in merged["Open threads"] if not _same(n, closed)]
+        # The thread it copies word for word, else the one it is most like:
+        # closing "Book the vet for next week" leaves "Book the dentist for
+        # next week" open.
+        threads = merged["Open threads"]
+        gone = [n for n in threads if _norm_note(n) == _norm_note(closed)]
+        if not gone and threads:
+            best = max(threads, key=lambda n: _likeness(n, closed))
+            gone = [best] if _likeness(best, closed) >= 0.6 else []
+        merged["Open threads"] = [n for n in threads if n not in gone]
     seen = {_norm_note(n) for notes in merged.values() for n in notes}
     for name in _ALL_SECTIONS:
         for note in new[name]:
@@ -912,6 +964,7 @@ async def maybe_summarize(client: OMLXClient, sid: str, model: str, prepare=None
         if count < _MAX_FOLD_FAILURES:
             return
         merged = {name: list(prior.get(name) or []) for name in _ALL_SECTIONS}
+        _keep_closed(merged, prior)
         merged[CONDENSED] += [_clip(n, _NOTE_MAX_CHARS) for n in notes]
         store.set_summary(sid, cap_checkpoint(merged), end_idx)
         if sid not in _fallback_logged:

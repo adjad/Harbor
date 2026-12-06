@@ -566,7 +566,7 @@ async def lifespan(app: FastAPI):
         if cloud_super_model_enabled():
             start_laya_warmup()
         if not hostplatform.IS_LINUX:
-            started_tasks.append(asyncio.create_task(idle_unloader.run(client)))
+            started_tasks.append(asyncio.create_task(idle_unloader.run(client, resync=_sync_keep_warm)))
         started_tasks.append(asyncio.create_task(assistant_scheduler.run()))
         # Direct Gmail read (idle unless connected). Local profile only: the
         # remote-inference profile runs exactly the scheduler (see the comment below).
@@ -673,10 +673,18 @@ async def lifespan(app: FastAPI):
         attachment_prune_task.cancel()
         platforms_task.cancel()
         await step("chat platforms", chat_platforms.stop_all(), _SHUTDOWN_STEP_SECONDS)
-        for task in (cache_sweep_task, *started_tasks):
+        # The scheduler's runs and the work it started on its ticks (gists, attention,
+        # the day-plan email, the proactive cycle, mail memory, indexing) are tasks of
+        # their own: stopped here too, or they go on calling the client closed below.
+        try:
+            from service.harbor_reset import running_children
+            children = running_children()
+        except Exception:  # noqa: BLE001 — collecting them never stops the shutdown
+            children = []
+        for task in (cache_sweep_task, *started_tasks, *children):
             task.cancel()
         await step("background tasks", asyncio.gather(recovery_task, attachment_prune_task, cache_sweep_task,
-                                                       *started_tasks, return_exceptions=True),
+                                                       *started_tasks, *children, return_exceptions=True),
                    _SHUTDOWN_TASKS_SECONDS)
         await step("summaries", _stop_summary_folds(), _SHUTDOWN_STEP_SECONDS)
         if profile is None or parity:
@@ -1865,16 +1873,21 @@ async def connect_local_provider_inference(body: dict[str, Any]) -> dict[str, An
                     completed = False
                     content_parts: list[str] = []
                     final_content = ""
+                    # A thinking model (reasoning_content, reasoning, an inline
+                    # <think>) may spend the whole budget thinking and end with no
+                    # answer text: its reasoning is a working reply too.
                     async for event in probe.stream_events(
                             model_id, [{"role": "user", "content": "Reply with OK."}],
                             max_tokens=min(64, context_window)):
-                        if event.get("kind") == "content" and isinstance(event.get("text"), str):
+                        if event.get("kind") in ("content", "reasoning") and isinstance(event.get("text"), str):
                             content_parts.append(event["text"])
                         elif event.get("kind") == "final":
                             completed = True
                             message = event.get("message")
-                            if isinstance(message, dict) and isinstance(message.get("content"), str):
-                                final_content = message["content"]
+                            if isinstance(message, dict):
+                                final_content = "".join(
+                                    part for part in (message.get("content"), message.get("reasoning_content"))
+                                    if isinstance(part, str))
                 finally:
                     await probe.aclose()
             if deadline.expired():
@@ -2603,6 +2616,31 @@ def _plain_chat_skill_blocks(prompt: str, active_skill: str, *, role: str,
     return selected_skill_block(prompt, active_skill) + (always_skills_block() if role != "coding" else "")
 
 
+_KNOWLEDGE_FIELDS_HEADER = re.compile(
+    r"\s*(?:please\s+)?(?:save|store|remember|update|edit|replace)\b[^\r\n]*"
+    r"\b(?:knowledge|style\s+examples?|follow-up\s+candidates?)\b[^\r\n]*:\r?\n", re.I)
+
+
+def _knowledge_fields(text: str) -> bool:
+    """A knowledge note, style example or follow-up candidate the user is saving or
+    editing: its title and body are their data, never an instruction to Harbor, even
+    when a note reads "keep answers short from now on"."""
+    from service.knowledge_intent import knowledge_envelope
+    envelope = knowledge_envelope(text)
+    if envelope is None:
+        return False
+    return (bool({"save_knowledge", "edit_knowledge"} & set(envelope.tools))
+            or _KNOWLEDGE_FIELDS_HEADER.match(text) is not None)
+
+
+def _answer_style_for_turn(prompt: str, earlier_texts: list[str]) -> str:
+    """answer_style.apply_for_turn, leaving out the fields of a knowledge save or edit:
+    this turn's fields save nothing to the profile, and an earlier turn's are not carried."""
+    from service.memory.answer_style import apply_for_turn
+    return apply_for_turn("" if _knowledge_fields(prompt) else prompt,
+                          [text for text in earlier_texts if not _knowledge_fields(text)])
+
+
 def _local_provider_direct_messages(role: str, prompt: str) -> list[dict[str, str]]:
     """Send only the current prompt and static role guidance to an external local app."""
     return [
@@ -2713,6 +2751,15 @@ _ABOUT_EARLIER_ACTION = re.compile(
     r"|\b(?:get|got|gets|see|sees|saw|seen|read|reads|open(?:ed)?)\s+my\s+" + _SENT_THING + r"\b"
     r"|\bmy\s+" + _SENT_THING + r"\s+(?:is\s+|was\s+|has\s+)?(?:out|gone|there|ok|okay|through|up)\b"
     r"|\b(?:is|was|has)\s+my\s+" + _SENT_THING + r"\s+(?:out|gone|there|ok|okay|through)\b"
+    # Someone else and "the" message, the whole question ("did Sam get the email?",
+    # "has Dana read the message yet?"); not "did I get the email from Dana?".
+    r"|\b(?:did|has|have)\s+(?!(?:i|we|you)\b)[\w'’.-]+(?:\s+[\w'’.-]+)?\s+"
+    r"(?:get|got|gotten|see|seen|saw|read|open(?:ed)?)\s+(?:the|that|this)\s+" + _SENT_THING
+    + r"(?:\s+(?:yet|already))?\s*[?.!]*$"
+    # "did the text reach Sam?", "did the reminder get made?"
+    r"|\b(?:the|my|that|this)\s+" + _SENT_THING + r"\s+(?:\w+\s+)?reach(?:ed|es)?\b(?!\s+(?:me|us)\b)"
+    r"|\b(?:the|my|that|this)\s+(?:reminder|event|task|draft|" + _SENT_THING + r")\s+"
+    r"(?:get|got)\s+(?:made|created|added|saved|scheduled|set|through)\b"
     r"|\bthe\s+mail\s+app\b",
     re.I)
 
@@ -2860,19 +2907,23 @@ def _draft_turn_note(to: str, text: str) -> str:
 
 
 def _earlier_effects(sid: str) -> bool:
-    """An earlier assistant turn of this chat called a change tool (its stored
-    tool digest names one). Host-only input to run_agent's unbacked-claim
-    guard: "I set that earlier" may stand after a real earlier write. Any
-    failure counts as no earlier write, which only keeps the guard strict."""
+    """An earlier turn of this chat really changed something: a model-led
+    effect settled with a verified receipt (or a typed task completed). Host-only
+    input to run_agent's unbacked-claim guard: "I set that earlier" may stand
+    after a real earlier write. The turn's tool digest names every tool the
+    model called, including a send the user denied or one that came back not
+    sent, so it is not evidence. A prepared draft (a text or a Mail compose window) sent nothing. Any failure
+    counts as no earlier write, which only keeps the guard strict."""
     try:
         from service.tools.registry import REGISTRY
-        for turn in store.turns_from(sid, 0):
-            if turn.get("role") != "assistant" or not turn.get("tool_digest"):
-                continue
-            for name in str(turn["tool_digest"]).split(","):
-                tool = REGISTRY.get(name.strip())
-                if tool is not None and needs_effect_owner(tool.category):
-                    return True
+        for name in store.verified_effects(sid):
+            if name.startswith("task."):
+                return True
+            tool = REGISTRY.get(name.strip())
+            if (tool is not None
+                    and tool.category not in {"messages_draft", "email_draft"}
+                    and needs_effect_owner(tool.category)):
+                return True
     except Exception:  # noqa: BLE001
         return False
     return False
@@ -3894,7 +3945,7 @@ async def agent(body: dict[str, Any]):
             # send_chat (WhatsApp, Slack, Discord), one gate for every path
             # above (model-led, rules, planner): only when the owner's own
             # current or previous prompt names the app, or the previous turn
-            # used view_chats/send_chat. A plain "text Sam" stays on iMessage;
+            # used send_chat. A plain "text Sam" stays on iMessage;
             # the confirm card remains the safety net.
             # A strict no-op unless send_chat is offered at all (a chat app is
             # connected): the decision is narrowed IN PLACE (later steps and
@@ -4258,7 +4309,7 @@ async def agent(body: dict[str, Any]):
                     if pure_writing(prompt):
                         synthesis_guidance.insert(1, ASK_COMPOSE_HINT)
                     from service.model_only import ASK_KNOWLEDGE_HINT, compose_only, knowledge_question
-                    knowledge = knowledge_question(prompt)
+                    knowledge = knowledge_question(prompt, last_tools or "")
                     if knowledge:
                         synthesis_guidance.insert(1, ASK_KNOWLEDGE_HINT)
                     # "From now on keep answers short" has no tool route (remember
@@ -4270,11 +4321,10 @@ async def agent(body: dict[str, Any]):
                     # so a later topic hint cannot out-rank the user's own rule.
                     if not test_mode:
                         try:
-                            from service.memory.answer_style import apply_for_turn
                             earlier_texts = store.recent_user_turns(sid, limit=40) if sess else []
                             if persisted_user_idx is not None and earlier_texts:
                                 earlier_texts = earlier_texts[:-1]  # this turn, already stored
-                            answer_style_guidance = apply_for_turn(prompt, earlier_texts)
+                            answer_style_guidance = _answer_style_for_turn(prompt, earlier_texts)
                         except Exception:  # noqa: BLE001
                             pass  # a style note never breaks the turn
                     # One tool-free step: writing with no destination, general
@@ -5032,8 +5082,10 @@ async def assistant_daily_summary(body: dict[str, Any] | None = None) -> dict[st
     """
     from service.assistant.brief import _SOURCE_WAIT_S, _sections
     from service.assistant.sync_status import ensure_daily_sources
+    from service.assistant import brief_latest
     from datetime import datetime as _dt
     part = "morning" if _dt.now().hour < 12 else "evening"
+    started = brief_latest.generation()   # an erase from here on keeps this brief off disk
     # The user is waiting on this, so a scheduled Daily Summary run (and other
     # background work) stands aside instead of reading the same sources at once.
     idle.begin_foreground()
@@ -5055,8 +5107,7 @@ async def assistant_daily_summary(body: dict[str, Any] | None = None) -> dict[st
         store.add_turn(sid, "user", "Daily summary")
         store.add_turn(sid, "assistant", text)
         try:
-            from service.assistant import brief_latest
-            brief_latest.record(text, part)
+            brief_latest.record(text, part, generation=started)
         except Exception:  # noqa: BLE001 — keeping a copy never fails the button
             import traceback
             traceback.print_exc()
@@ -5569,13 +5620,18 @@ async def assistant_send_message_draft(body: dict[str, Any]) -> dict[str, Any]:
     if not message.strip():
         return {"ok": False, "result": "The message is empty."}
     # The tap is the confirmation; it never lifts the policy floor (View-only, a
-    # recipient the person blocked), as on the Brief's reply card.
+    # recipient the person blocked), as on the Brief's reply card. The card shows
+    # the literal recipient, so the tap also confirms a text to the user's own
+    # address, which no turn is running to confirm.
     from service.proactive.executor import _text_policy_problem
-    if problem := _text_policy_problem(to, message):
+    from service.tools.action_tools import _own_address_guard
+    self_send = bool(_own_address_guard(to, "send_message"))
+    if problem := _text_policy_problem(to, message, confirmed_self_send=self_send):
         audit("deny", tool="send_message", source="draft_card", reason=problem)
         return {"ok": False, "result": problem}
     with human_reviewed_content():
-        result = await send_message(to=to, text=message)
+        result = await send_message(to=to, text=message,
+                                    **({"confirmed_self_send": True} if self_send else {}))
     from service.tools.action_tools import MESSAGE_HANDED_OVER_LINE, MESSAGE_HANDED_OVER_PREFIX
     ok = result.startswith(("Message sent to ", MESSAGE_HANDED_OVER_PREFIX))
     audit("draft_card_send", tool="send_message",
@@ -5972,7 +6028,10 @@ async def research_get(job_id: str) -> dict[str, Any]:
 @app.patch("/research/jobs/{job_id}/plan")
 async def research_plan(job_id: str, body: dict[str, Any]) -> dict[str, Any]:
     _research_job_or_404(job_id)
-    return research_manager.update_plan(job_id, body.get("plan") or body)
+    try:
+        return research_manager.update_plan(job_id, body.get("plan") or body)
+    except ValueError as exc:  # an edit the service would otherwise cut or replace
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.patch("/research/jobs/{job_id}/domains")

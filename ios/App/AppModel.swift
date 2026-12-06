@@ -200,6 +200,7 @@ final class AppModel {
         activeAnswer = (conversation.id, answer.id)
         openApprovals = []
         let conversationID = conversation.id
+        let client = gatewayClient
         let stream = engineImpl.run(prompt: prompt, history: history, remoteSessionId: conversation.remoteSessionId)
         turn = Task { [weak self] in
             do {
@@ -208,7 +209,10 @@ final class AppModel {
                 }
             } catch {
                 self?.update(conversationID, answer.id) { $0.failure = error.localizedDescription }
-                if error as? GatewayError == .unauthorized { self?.macStatus = .problem(error.localizedDescription) }
+                // Only about the pairing this turn used, not one made or removed since.
+                if error as? GatewayError == .unauthorized, self?.gatewayClient === client {
+                    self?.macStatus = .problem(error.localizedDescription)
+                }
             }
             self?.finishTurn(conversationID, answer.id)
         }
@@ -388,12 +392,15 @@ final class AppModel {
     var gateway: GatewayClient? { gatewayClient }
 
     func refreshMac() async {
-        guard let gatewayClient else { macStatus = .notPaired; return }
+        guard let client = gatewayClient else { macStatus = .notPaired; return }
         macStatus = .checking
         do {
-            let hello = try await gatewayClient.hello()
+            let hello = try await client.hello()
+            // Unpaired or paired again while this check ran: its answer is about a pairing that's gone.
+            guard gatewayClient === client else { return }
             macStatus = hello.backend.reachable ? .connected(hello.macName) : .backendDown(hello.macName)
         } catch {
+            guard gatewayClient === client else { return }
             macStatus = .problem(error.localizedDescription)
         }
     }

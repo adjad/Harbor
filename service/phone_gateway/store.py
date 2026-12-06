@@ -20,15 +20,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from service.paths import moe_dir
+
 
 class StoreError(Exception):
     """A state-directory problem the CLI should report plainly."""
 
 
 def state_dir(create: bool = True) -> Path:
-    base = os.environ.get("MOE_DIR")
-    root = Path(base).expanduser() if base else Path.home() / ".moe"
-    path = root / "phone_gateway"
+    # Beside the link key (service/gateway_link.py) and under the folder the tool
+    # sandbox and safety policy guard: HARBOR_HOME, else ~/.moe.
+    path = moe_dir() / "phone_gateway"
     if create:
         ensure_private_dir(path)
     return path

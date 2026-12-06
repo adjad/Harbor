@@ -1290,6 +1290,66 @@ def test_a_message_checked_just_before_its_chat_is_unpicked_is_not_kept(monkeypa
     assert not path.exists() or "gate code" not in path.read_text()
 
 
+def test_a_chat_unpicked_while_a_sync_is_read_is_not_kept(monkeypatch):
+    # A native sync reads its records on a worker thread before it takes the
+    # store's lock; an unpick landing in that window must not put the chat back.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100", "C200"])
+    real = ChatMessage.from_dict
+    unpicked = []
+
+    def unpick_mid_read(raw):
+        if not unpicked:
+            unpicked.append(None)
+            unpicked[0] = selection.set_selected("slack", ["C100"])   # erases C200
+        return real(raw)
+    monkeypatch.setattr(ChatMessage, "from_dict", staticmethod(unpick_mid_read))
+    kept = store.replace("slack", [msg(channel="C100", mid="a").to_dict(),
+                                   msg(channel="C200", mid="b", text="the gate code changed").to_dict()])
+    assert unpicked[0]["removed"] == ["C200"]
+    assert kept == 1 and [m.message_id for m in store.messages("slack")] == ["a"]
+    assert "gate code" not in (store.ROOT / "slack" / "messages.json").read_text()
+
+
+def test_a_disconnect_while_a_sync_is_read_leaves_nothing_behind(monkeypatch):
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    monkeypatch.setattr(credentials, "delete", lambda account: True)
+    real = ChatMessage.from_dict
+    replies = []
+
+    def disconnect_mid_read(raw):
+        if not replies:
+            replies.append(None)
+            replies[0] = client().post("/platforms/slack/disconnect", json={}).status_code
+        return real(raw)
+    monkeypatch.setattr(ChatMessage, "from_dict", staticmethod(disconnect_mid_read))
+    store.replace("slack", [msg(mid="a", text="the gate code changed").to_dict()])
+    assert replies == [200] and store.messages("slack") == []
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
+@pytest.mark.parametrize("step", ["store.erase", "selection.clear"])
+def test_a_sync_landing_between_the_steps_of_a_disconnect_keeps_nothing(monkeypatch, step):
+    # Disconnect & erase forgets the selection and erases the store on a worker
+    # thread; a native sync can take the store's lock right after either step.
+    connect_fake(monkeypatch)
+    selection.set_selected("slack", ["C100"])
+    monkeypatch.setattr(credentials, "delete", lambda account: True)
+    module, name = (store, "erase") if step == "store.erase" else (selection, "clear")
+    real = getattr(module, name)
+
+    def then_a_sync(platform):
+        real(platform)
+        store.replace(platform, [msg(mid="a", text="the gate code changed").to_dict()])
+    monkeypatch.setattr(module, name, then_a_sync)
+    assert client().post("/platforms/slack/disconnect", json={}).status_code == 200
+    assert store.messages("slack") == []
+    path = store.ROOT / "slack" / "messages.json"
+    assert not path.exists() or "gate code" not in path.read_text()
+
+
 def test_a_reset_waits_for_a_save_that_already_started(monkeypatch):
     """A save running on its timer thread must be over when the reset returns, or
     it writes into a folder the test has already cleaned up."""
@@ -1335,7 +1395,7 @@ def test_registered_names_reach_cloud_masking_and_go_with_the_platform(monkeypat
 
 
 # send_chat is offered only when the owner's own current or previous prompt
-# names the app, or the previous turn used view_chats/send_chat. The previous
+# names the app, or the previous turn used send_chat. The previous
 # answer's text never counts.
 
 def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
@@ -1369,7 +1429,12 @@ def test_chat_tool_descriptions_keep_the_routing_words_and_retrieval_text():
     ("whatsapp Sam I'm late", "", "", False),
     ("post in the team discord that the game is at eight", "", "", False),
     ("Tell him I'm on my way", "What did Sam say on Slack?", "", False),
-    ("Tell him I'm on my way", "What did Sam say?", "view_chats", False),
+    ("Tell him I'm on my way", "What did Sam say on Slack?", "view_chats", False),
+    # A read that named no app searched every picked chat (view_chats with no
+    # app): it does not make the next "text Jo" a chat-app send.
+    ("Tell him I'm on my way", "What did Sam say?", "view_chats", True),
+    ("Text Jo I'm running late", "what did Jo say about the launch?", "view_chats", True),
+    ("Text Jo I'm running late", "what did Jo say about the launch?", "view_emails, view_chats", True),
     ("Tell him again", "Thanks", "lookup_contact, send_chat", False),
     ("Text Sam I'm running late", "What's on today?", "get_upcoming, summarize_messages", True),
     ("Tell him I'm on my way", "What did Sam say?", "summarize_messages", True),

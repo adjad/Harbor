@@ -128,6 +128,52 @@ def test_calculate() -> None:
     check("wrong argument count is a plain error, not a crash",
           calculate("sqrt(1, 2)").startswith("(error"))
 
+    print("\n  a negative number to a fractional power is never a complex number")
+    # Python's power gives the complex principal root: "the cube root of -27" came
+    # back as '(1.5000000000000004+2.598076211353316j)'. An odd root has one real
+    # answer; any other fractional power of a negative number is refused.
+    for expr, want in [("(-8)**(1/3)", "-2"), ("(-27)^(1/3)", "-3"), ("pow(-8, 1/3)", "-2"),
+                       ("(-32)**(1/5)", "-2"), ("(-8)**(-1/3)", "-0.5"), ("(-1)**(1/3)", "-1"),
+                       ("(-8)**(1/3)+1", "-1"),
+                       # unchanged
+                       ("8**(1/3)", "2"), ("-8**(1/3)", "-2"), ("(-2)**3", "-8"), ("(-8)**2", "64"),
+                       ("2**-1", "0.5"), ("(-2)**-1", "-0.5"), ("(-8.0)**3", "-512"),
+                       ("pow(-2, 3)", "-8"), ("0**0.5", "0"), ("(-0.0)**0.5", "0"),
+                       ("abs((-8)**(1/3))", "2"), ("27**(1/3)", "3"),
+                       ("sqrt(-4)", "(error: math domain error.)")]:
+        got = calculate(expr)
+        check(f"{expr!r} = {want}", got == want, f"got {got!r}")
+    for expr in ["(-8)**0.5", "(-8)**(2/3)", "pow(-4, 0.5)", "(-1)**0.5"]:
+        got = calculate(expr)
+        check(f"{expr!r} has no real result",
+              got.startswith("(error") and "no real result" in got and "j" not in got, f"got {got!r}")
+
+    print("\n  a % between two numbers is modulo; one written onto its number is a percentage")
+    # Every "N % M" was rewritten to "(N/100) M" and refused as unreadable, and
+    # "17 % -5" came back as 0.17 - 5.
+    for expr, want in [("17 % 5", "2"), ("10%3", "1"), ("2026 % 4", "2"), ("10 %3", "1"),
+                       ("17  %  5", "2"), ("17 mod 5", "2"), ("17 modulo 5", "2"),
+                       ("100 - 17 % 5", "98"), ("10 + 3 % 2", "11"), ("17 % -5", "-3"),
+                       ("2.5 % 1", "0.5"), ("(17 % 5) * 2", "4"), ("17 % 5, 10 % 3", "2, 1"),
+                       ("1,200 % 7", "3"),
+                       # unchanged
+                       ("20% of 250", "50"), ("50%", "0.5"), ("64.50 + 20%", "77.4"),
+                       ("50% - 5", "-4.5"), ("50% -5", "-4.5"), ("50%-5", "-4.5"),
+                       ("50 % - 5", "-4.5"), ("50 %", "0.5"), ("20%*3", "0.6"), ("50 % * 2", "1"),
+                       ("15 percent of 80", "12"), ("(17+3) % 5", "0"), ("(120+35) + 20%", "186"),
+                       ("100 - 15%", "85"), ("20% of 100, 30% of 200", "20, 60"), ("100 + 20 %", "120"),
+                       ("50% * 3", "1.5"), ("3 * 20%", "0.6"), ("20% + 5", "5.2"), ("12.5%", "0.125"),
+                       ("(50%)", "0.5"), ("sqrt(16) % 3", "1"), ("pi % 1", "0.1415926536"),
+                       ("20 % of 250", "50"), ("17 % +5", "5.17")]:
+        got = calculate(expr)
+        check(f"{expr!r} = {want}", got == want, f"got {got!r}")
+    for expr, why in [("10 % 0", "division by zero"), ("20% 250", "couldn't read"),
+                      ("20%(250)", "isn't available"), ("7 % (2)", "isn't available"),
+                      ("100 + 20% * 3", "percentage of"), ("50%.5", "couldn't read"),
+                      ("mod(17, 5)", "mod isn't available")]:
+        got = calculate(expr)
+        check(f"{expr!r} is refused ({why})", got.startswith("(error") and why in got, f"got {got!r}")
+
 
 def test_conversions() -> None:
     print("\nunit conversion")
@@ -142,6 +188,38 @@ def test_conversions() -> None:
           convert_units(1, "kg", "miles").startswith("(error"))
     check("unknown units are refused",
           convert_units(3, "flurbs", "kg").startswith("(error"))
+
+
+def test_window_zoom() -> None:
+    print("\nzoom fills the screen instead of entering full screen")
+    # "zoom (maximize)" clicked `button 2` of the window: the green button, which on
+    # most windows enters full screen in a new Space. It now sets the window to the
+    # visible frame of its screen, as tiling does with half of it. No script runs.
+    import subprocess
+    from service.tools import window_tools
+    ran: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    real = window_tools.subprocess.run
+    window_tools.subprocess.run = fake_run
+    try:
+        said = window_tools.window_control("zoom")
+        zoom = ran[-1][-1]
+        window_tools.window_control("left")
+        left = ran[-1][-1]
+        named = window_tools.window_control("zoom", "Safari")
+    finally:
+        window_tools.subprocess.run = real
+    check("zoom clicks no positional button", "button" not in zoom, zoom)
+    check("zoom uses the screen's visible frame", "visibleFrame" in zoom and "NSScreen" in zoom, zoom)
+    check("zoom fills the visible frame",
+          "set position of win to {vx, vy}" in zoom and "set size of win to {vw, vh}" in zoom, zoom)
+    check("zoom says what it did", said == "Zoomed the front window.", said)
+    check("a named app's window is zoomed", named == "Zoomed the Safari window."
+          and 'front window of process "Safari"' in ran[-1][-1], named)
+    check("tiling still takes half", "set size of win to {vw / 2, vh}" in left, left)
 
 
 def test_world_time() -> None:
@@ -160,6 +238,37 @@ def test_world_time() -> None:
     check("an asked-for city is not swapped for the zone city",
           "Boston" in world_time("Boston") and "New York" not in world_time("Boston"))
     check("comparison names both places", "Sydney" in out, out)
+    # The tool is advertised for "the time difference with India" and "Monday in
+    # California": countries, states, zone abbreviations and "City, Country" forms
+    # used to come back as "I don't know a place called ...".
+    from service.tools.reference_tools import _resolve_zone
+    for asked, zone, shown in [
+            ("India", "Asia/Kolkata", "India"), ("California", "America/Los_Angeles", "California"),
+            ("UK", "Europe/London", "UK"), ("the UK", "Europe/London", "UK"),
+            ("England", "Europe/London", "England"), ("France", "Europe/Paris", "France"),
+            ("PST", "America/Los_Angeles", "Pacific Time"), ("EDT", "America/New_York", "Eastern Time"),
+            ("New York City", "America/New_York", "New York City"), ("Tokyo time", "Asia/Tokyo", "Tokyo"),
+            ("Paris, France", "Europe/Paris", "Paris"), ("London, UK", "Europe/London", "London"),
+            ("Mumbai, India", "Asia/Kolkata", "Mumbai"), ("Tokyo, Japan", "Asia/Tokyo", "Tokyo")]:
+        got = _resolve_zone(asked)
+        out = world_time(asked)
+        check(f"{asked!r} is {zone}", got is not None and str(got) == zone, str(got))
+        check(f"{asked!r} is shown as {shown!r}", out.startswith(f"In {shown} it's"), out)
+    out = world_time("Tokyo", "India")
+    check("a difference with India is answered", "Tokyo is 3 h 30 min ahead of India" in out, out)
+    # A region that disagrees with the city, or that is unknown, is not guessed.
+    for asked in ("Paris, Texas", "London, Ontario", "Seattle, Washington", "Narnia, Earth"):
+        check(f"{asked!r} is not guessed", world_time(asked).startswith("(error"), world_time(asked))
+    # Unchanged: what resolved before resolves the same; an IANA name keeps its spelling.
+    for asked, zone in [("EST", "EST"), ("MST", "MST"), ("Japan", "Japan"), ("Pacific", "Canada/Pacific"),
+                        ("NYC", "America/New_York"), ("Boston", "America/New_York"),
+                        ("Washington", "America/New_York"), ("Mexico City", "America/Mexico_City"),
+                        ("Europe/London", "Europe/London"), ("gmt", "UTC"), ("Arizona", "US/Arizona")]:
+        check(f"{asked!r} still resolves to {zone}", str(_resolve_zone(asked)) == zone, str(_resolve_zone(asked)))
+    check("'EST' is shown as EST", world_time("EST").startswith("In EST it's"), world_time("EST"))
+    check("'Boston' is still shown as Boston", world_time("Boston").startswith("In Boston it's"))
+    for unknown in ("IST", "Panama City", "Kansas City", "Texas", "Georgia", "Australia"):
+        check(f"{unknown!r} is still refused", world_time(unknown).startswith("(error"), world_time(unknown))
 
 
 async def test_routes_reach_the_new_tools() -> None:
@@ -263,6 +372,7 @@ def main() -> int:
     test_duration_parsing()
     test_calculate()
     test_conversions()
+    test_window_zoom()
     test_world_time()
     asyncio.run(test_routes_reach_the_new_tools())
     print(f"\n{PASS} passed, {FAIL} failed")

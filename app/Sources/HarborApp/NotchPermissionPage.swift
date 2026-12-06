@@ -346,7 +346,9 @@ final class NotchPermissionPageModel: ObservableObject {
     func startOver(_ item: Item) {
         guard Permissions.staleGrant(item) != nil else { return }
         rowChoice = .chosen(item)
-        startOverFailed = Permissions.startOver(item) ? nil : item
+        let reset = Permissions.startOver(item)
+        if reset { FirstRunPermissions.forgetGranted(item) }
+        startOverFailed = reset ? nil : item
         Task { [access] in await access.refresh() }
     }
 

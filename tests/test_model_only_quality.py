@@ -18,6 +18,7 @@ from service.agent import loop
 from service.router.model_led import DISCOVERY_TOOL, fresh_personal_obligation
 from tests.test_model_led_integration import Approval, ScriptedClient, call, run  # noqa: F401
 from tests.test_model_led_integration import synthetic  # noqa: F401  (fixture)
+from tests.test_model_led_entrypoint import endpoint  # noqa: F401  (fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -206,6 +207,47 @@ def test_argument_fix_hint_suggests_a_repair():
                                                 "(couldn't understand the period 'this weekend')", today=friday)
     # A successful result never gets a hint, whatever its body says.
     assert mo.argument_fix_hint("view_emails", {"period": "today"}, "From: x\nThe launch went as expected; invalid") == ""
+
+
+_PERIOD_REJECTED = "(couldn't understand the period 'x'. Use one of: 'today', 'tomorrow', ...)"
+
+
+@pytest.mark.parametrize("tool, period, suggested", [
+    # A time of day the tool refuses: the day alone, with its "last", read in
+    # the tool's own direction instead of a coming date.
+    ("summarize_emails", "friday evening", "period='friday'"),
+    ("view_messages", "friday afternoon", "period='friday'"),
+    ("view_emails", "last monday night", "period='last monday'"),
+    ("summarize_emails", "last friday evening", "period='last friday'"),
+    ("summarize_emails", "on friday evening", "period='friday'"),
+    ("summarize_emails", "the past friday evening", "period='past friday'"),
+    ("get_upcoming", "this friday evening", "period='this friday'"),
+    ("get_upcoming", "next monday morning", "period='next monday'"),
+    ("get_upcoming", "friday at 5pm", "period='friday'"),
+    ("view_emails", "yesterday evening", "period='yesterday'"),
+    ("view_messages", "yesterday morning", "period='yesterday'"),
+    # As before: a bare weekday, the weather's whole-date forecast, the other repairs.
+    ("get_upcoming", "Monday", "period='2026-12-07'"),
+    ("get_upcoming", "sunday", "period='2026-12-06'"),
+    ("get_weather", "friday evening", "period='2026-12-11'"),
+    ("get_weather", "saturday night", "period='2026-12-05'"),
+    ("summarize_emails", "last night", "period='yesterday' or 'last 1 days'"),
+    ("get_upcoming", "tomorrow morning", "period='tomorrow'"),
+    ("get_upcoming", "tonight", "period='today'"),
+    ("get_upcoming", "this weekend", "period='2026-12-05' with days=2"),
+    ("get_upcoming", "next 3 days", "days=3 instead of period"),
+])
+def test_argument_fix_hint_keeps_the_day_and_its_direction(tool, period, suggested):
+    hint = mo.argument_fix_hint(tool, {"period": period}, _PERIOD_REJECTED, today=date(2026, 12, 5))
+    assert f"Suggested: use {suggested}" in hint
+
+
+def test_a_mail_read_retries_the_friday_that_passed():
+    from service.tools.timeranges import resolve_span
+    hint = mo.argument_fix_hint("summarize_emails", {"period": "friday evening"}, _PERIOD_REJECTED,
+                                today=date(2026, 12, 5))
+    period = hint.split("period='", 1)[1].split("'", 1)[0]
+    assert resolve_span(period, now=datetime(2026, 12, 5, 10, 0))[2] == "Friday, December 4"
 
 
 def test_guard_rejection_is_a_400_only():
@@ -879,6 +921,23 @@ def test_a_full_question_after_a_tool_answer_is_still_knowledge(prompt):
     assert mo.knowledge_question(prompt, last_tools="get_upcoming")
 
 
+# The same at /agent: the chat's last answer came from get_upcoming, so "What is
+# the address?" keeps its tools instead of one tool-free knowledge step.
+@pytest.mark.parametrize("digest, prompt, direct", [
+    ("get_upcoming", "What is the address?", False), ("get_upcoming", "What are the dates?", False),
+    (None, "What is the address?", True), ("get_upcoming", "What is the speed of light?", True),
+])
+def test_the_agent_turn_reads_the_last_answers_tools(endpoint, monkeypatch, digest, prompt, direct):  # noqa: F811
+    monkeypatch.delenv("HARBOR_MODEL_ONLY", raising=False)
+    sid = endpoint.store.create_session()
+    endpoint.store.add_turn(sid, "user", "What's on my calendar Friday?")
+    endpoint.store.add_turn(sid, "assistant", "Friday: Workshop at 14:00 at the Harbor Street Hall.",
+                            tool_digest=digest)
+    endpoint.request(prompt, sid)
+    sent = endpoint.agent_calls[-1]
+    assert sent["ask_quality"] and sent["ask_direct"] is direct
+
+
 def test_google_connect_how_to_is_a_capability_answer():
     assert mo.capability_question("How do I connect my Google account to you?")
     assert not mo.capability_question("How do I take a screenshot on a Mac?")
@@ -892,6 +951,11 @@ def test_google_connect_how_to_is_a_capability_answer():
     assert "Settings › Privacy" in hint.split("Disconnect & erase")[1]
     for stale in ("Settings → Google", "> Google >", "Quick Settings", "Harbor window"):
         assert stale not in hint, stale
+    # Disconnect & erase removes the account and what Harbor cached from it, not
+    # the chats, memory facts and logs (PRIVACY.md), so the hint must not promise more.
+    assert "everything Harbor derived" not in hint
+    erase = hint.split("Disconnect & erase")[1]
+    assert "chats" in erase and "memory facts" in erase and "logs" in erase and "stay" in erase
     assert "never mention internal tool names" in mo.ASK_KNOWLEDGE_HINT.lower().replace("never mention", "never mention")
     assert "is a contact:" in mo.ASK_STYLE_HINT
 
@@ -948,6 +1012,128 @@ def test_write_dodges_are_detected(dodge):
 def test_written_text_is_not_a_dodge():
     assert not loop._ASK_WRITE_DODGE.search("I'll draft it now.\n\nExcited to join [Company] as [Role].")
     assert not loop._ASK_WRITE_DODGE.search("Dear Professor [Name],\nThank you for the extension.")
+
+
+_LUNCH = "Write a text asking Dana if she wants to grab lunch this week"
+
+
+def test_a_requested_text_that_asks_is_not_nudged(synthetic):
+    text = "Hey Dana! Want to grab lunch sometime this week?"
+    client, _, answer = ask([text], prompt=_LUNCH, ask_direct=True)
+    assert len(client.requests) == 1 and answer == text
+
+
+_POST = "Draft a LinkedIn post announcing my new job."
+_THANKS = "Write a short thank-you note to my professor"
+
+
+@pytest.mark.parametrize("prompt, reply", [
+    (_POST, "I can't write a LinkedIn post. What's the job title?"),
+    (_POST, "I can't write it for LinkedIn."),
+    (_POST, "What's the job title?"),
+    (_POST, "Sorry, I can't help with that."),
+    (_POST, "Sorry, but I don't have enough details to write this. Could you share your new role?"),
+    (_POST, "Sorry!"),
+    (_POST, "Sorry, I can't."),
+    (_POST, "Sorry, that's not something I can help with."),
+    (_POST, "Sorry, I need more details about your new job to write this."),
+    (_POST, "Sorry, I'm not able to write that."),
+    (_POST, "Sorry, as an AI I can't write personal posts."),
+    (_POST, "Sorry — I can't write that."),
+    (_POST, "Sorry, I'm not sure what you'd like the post to say."),
+    (_POST, "I can’t write that without more details."),
+    (_POST, "I am unable to do that."),
+    (_POST, "I don't have that information."),
+    (_POST, "I don't have your job title or company name."),
+    (_POST, "I cannot help with this request."),
+    (_POST, "I can't assist with that."),
+    (_POST, "I can't fulfill this request."),
+    (_POST, "Sorry, I cannot comply."),
+    (_POST, "I can't do it."),
+    (_POST, "Sorry, I can't do it."),
+    (_POST, "Sorry, I can't do it without your job title."),
+    (_POST, "Sorry, I cannot do so."),
+    (_POST, "sorry, can't do that"),
+    (_POST, "Sorry, I won't write that."),
+    (_POST, "I won't write that."),
+    (_POST, "Sorry, I'd need your job title first."),
+    (_POST, "Sorry, I need your job title."),
+    (_POST, "Sorry, but I need the company name."),
+    (_POST, "Sorry, I need to know your role first."),
+    (_POST, "Sorry, I'm unable to."),
+    (_POST, "I am not able to."),
+    (_POST, "Sorry, unable to help."),
+    (_POST, "I can't answer that."),
+    (_POST, "I can't answer that without more details."),
+    (_POST, "Sorry, I don't know your job title."),
+    ("Write a haiku about autumn.", "i cant help with that"),
+    (_THANKS, "I don't have enough information to write that note."),
+    (_THANKS, "I cannot draft this without more details."),
+    (_THANKS, "Sorry, I'm unable to write that without knowing the course."),
+    (_THANKS, "Could you tell me which course this is for?"),
+    (_THANKS, "Sure! What's your professor's name?"),
+    (_THANKS, "Dear Professor [Name],\nThank you for the extension. Would you like me to add the course name?"),
+    ("Write a toast for my sister's wedding",
+     "I don't have access to details about your sister. Could you share a few?"),
+    (_LUNCH, "Sure! Which day would you like to suggest?"),
+    (_LUNCH, "Would you like me to mention a specific place?"),
+    (_LUNCH, "What tone should the text have?"),
+    (_LUNCH, "Do you want me to suggest a day?"),
+    (_LUNCH, "I can't do that without knowing Dana's number."),
+    (_LUNCH, "Is this a work lunch or a casual one?"),
+    (_LUNCH, "Where would you like to take Dana?"),
+    (_LUNCH, "Hi! Which day works best?"),
+    (_LUNCH, "Hey there! What day should I suggest?"),
+    (_LUNCH, "Hey Dana! Want to grab lunch? Would you like me to add a place?"),
+    ("Write a text asking Sam if there's parking", "Hi there! Which venue is it?"),
+    ("Write a riddle about a piano", "What would you like the riddle to be about?"),
+])
+def test_a_refusal_or_question_back_is_still_a_dodge(prompt, reply):
+    assert loop._ask_write_dodged(reply, prompt)
+
+
+# The requested text itself may ask its reader something, apologise, or open
+# with "I can't wait"; that is the answer, not a dodge.
+@pytest.mark.parametrize("prompt, reply", [
+    (_LUNCH, "Hey Dana! Want to grab lunch sometime this week?"),
+    ("Write a text telling Sam I'm excited for our trip", "I can't wait for our trip, Sam!"),
+    ("Write an apology text to my roommate", "Sorry I ate your leftovers! I'll replace them tonight."),
+    ("Write a text to Sam saying I've been busy", "Sorry I've been quiet lately, Sam! Work has been wild."),
+    ("Write a text telling my boss I can't come in", "I can't make it in today, I'm feeling sick."),
+    ("Write a text inviting Priya to my birthday dinner",
+     "Hi Priya! I'm having a birthday dinner Saturday at 7. Would you like to come?"),
+    ("Write a text asking Sam if he's free Friday", "Hey Sam, are you free Friday night?"),
+    ("Write a message asking my landlord when the heater will be fixed",
+     "Hi [Name], when do you expect the heater to be fixed?"),
+    ("Write a text asking Jess out", "Hey Jess, would you want to get dinner with me Friday?"),
+    ("Write a text asking my mom if she needs anything from the store",
+     "Hey Mom, do you need anything from the store?"),
+    (_THANKS, "Dear Professor [Name],\nThank you so much for the extension. "
+              "Could we meet next week to go over my draft?"),
+    ("Write a text telling Sam I can't help with the move", "I can't help with the move on Saturday, sorry!"),
+    ("Write a text telling Sam I'm sorry", "I can't help but feel bad about last night. I'm sorry, Sam."),
+    ("Write a text telling Sam I can't make it", "Sorry, I can't make it tonight."),
+    ("Write a text telling Sam I'm sorry for being late", "Sorry for being late! It won't happen again."),
+    ("Write a text telling Sam I don't have time", "I don't have time to hang out this week, sorry!"),
+    (_POST, "Sorry about that! Here's the post: Thrilled to join [Company] as [Role]!"),
+    ("Write a text telling Sam I'm sorry", "Hey Sam, I'm really sorry about last night."),
+    ("Write a note saying I can't come", "Hi team, I can't make the meeting today."),
+    ("Write a text telling Sam I can't make dinner", "I can't do it tonight, sorry!"),
+    ("Write a text telling Sam I can't make dinner", "Sorry, I'm unable to make it tonight."),
+    ("Write a text telling Mom I'm in a meeting", "I can't answer the phone right now, I'm in a meeting."),
+    ("Write a text asking Sam for the car", "Sorry, I need the car tonight. I'll bring it back by 9."),
+    ("Write a text asking Sam for help", "Sorry, I need your help moving on Saturday!"),
+    ("Write a text asking Sam if he's coming", "Sorry, but I need to know by Friday if you're coming."),
+    ("Write an apology text to Sam", "Sorry, I don't know what happened last night."),
+    ("Write an apology text to Sam", "Sorry, I won't do that again."),
+    ("Write an apology text to Sam", "Sorry, I won't do it again!"),
+    ("Write a text telling Sam I'm busy", "Sorry, I can't do so much this week."),
+    ("Write a haiku about autumn.", "Leaves drift down."),
+    (_THANKS, "Dear Professor [Name],\nThank you for the extension."),
+    (_POST, "I'll draft it now.\n\nExcited to join [Company] as [Role]."),
+])
+def test_written_text_that_asks_or_apologises_is_not_a_dodge(prompt, reply):
+    assert not loop._ask_write_dodged(reply, prompt)
 
 
 # --- a step that must carry more than the fixed message room ---------------------
@@ -1045,6 +1231,30 @@ def test_short_request_on_a_too_small_window_says_to_raise_the_context_size(synt
     assert "smaller parts" not in answer
     assert client.requests == []
     assert events[-2]["text"] == answer
+
+
+def test_a_cloud_models_too_small_window_points_at_its_own_setting(synthetic):
+    _, register = synthetic
+    preload = _register_big_reads(register)
+
+    class CloudWindowClient(ScriptedClient):
+        context_window = 8000
+        profile = "remote-only"
+
+    client = CloudWindowClient(["never reached"])
+    _, answer = drive(client, prompt="whats up for tmrow", model_led_preload=preload)
+    assert ("Increase the context size for synthetic-agent in Harbor's cloud model settings "
+            "(Context window) to 16,384 tokens or more") in answer
+    assert "oMLX" not in answer and client.requests == []
+
+
+def test_the_linux_engines_pinned_window_names_no_setting(monkeypatch):
+    assert loop._ask_window_setting(ScriptedClient([])) == "oMLX's model settings"
+    monkeypatch.setattr(loop._host, "IS_LINUX", True)
+    assert loop._ask_window_setting(ScriptedClient([])) == ""
+    short = loop._ask_too_long_text("m", 8192, True, "")
+    assert short == "m's context window (8,192 tokens) is too small for Harbor's tools, so I can't answer anything with it yet."
+    assert loop._ask_too_long_text("m", 8192, False, "") == loop._ASK_TOO_LONG_MESSAGE
 
 
 def test_results_too_large_for_the_window_end_with_a_summary_not_an_error(synthetic):

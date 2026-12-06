@@ -16,7 +16,7 @@ from service.research.orchestrator import (ResearchManager, _annotate_empty_sect
                                            _compact_query, _fallback_plan, _normalize_plan,
                                            _PLAN_SYSTEM, _REPORT_SYSTEM, _select_research_model,
                                            _evidence_matches_question, _source_relevance,
-                                           _with_subject_anchor)
+                                           _subject_anchor, _with_subject_anchor)
 from service.research.store import ResearchStore
 from service.research.web import (_BingParser, _DDGParser, _ReadableHTML, _bing_target,
                                   _ddg_target, _wikipedia_title_from_url, Page, SearchHit,
@@ -164,6 +164,56 @@ class WebParsingTests(unittest.TestCase):
         href = "//duckduckgo.com/l/?uddg=" + web_module.quote(real, safe="") + "&rut=abc"
         self.assertEqual(_ddg_target(href), real)
         self.assertEqual(_ddg_target("https://example.org/plain"), "https://example.org/plain")
+
+    def test_a_plain_query_key_is_not_read_as_an_html_entity(self):
+        # html.unescape also decodes a legacy entity name with no ';' inside a
+        # longer word, so &section= became §ion= and &current= became ¤t=.
+        # In an href a browser reads those as text; full references still decode.
+        cases = {
+            "https://news.example.com/list?page=2&section=world":
+                "https://news.example.com/list?page=2&section=world",
+            "https://api.example.com/v1/forecast?latitude=1&longitude=2&current=temperature_2m":
+                "https://api.example.com/v1/forecast?latitude=1&longitude=2&current=temperature_2m",
+            "https://shop.example.com/p?a=1&currency=usd": "https://shop.example.com/p?a=1&currency=usd",
+            "https://example.com/p?a=1&region=eu&timestamp=3":
+                "https://example.com/p?a=1&region=eu&timestamp=3",
+            "https://example.com/p?a=1&notes=1&param=3": "https://example.com/p?a=1&notes=1&param=3",
+            "https://example.com/p?a=1&copy=2": "https://example.com/p?a=1&copy=2",
+            "https://example.com/p?a=1&degrees=4&center=5": "https://example.com/p?a=1&degrees=4&center=5",
+            "https://example.com/p?a=1&lt=5&gt=2": "https://example.com/p?a=1&lt=5&gt=2",
+            "https://example.com/p?a=1&sect=3&reg=4": "https://example.com/p?a=1&sect=3&reg=4",
+            "https://example.com/p?a=1&ampb=2": "https://example.com/p?a=1&ampb=2",
+            "https://example.com/p?a=1&notx;b": "https://example.com/p?a=1&notx;b",
+            # Unchanged from before: escaped separators and full references decode.
+            "https://example.com/p?a=1&amp;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&AMP;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&#38;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&#x26;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&#X26;b=2": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&amp;section=world": "https://example.com/p?a=1&section=world",
+            "https://example.com/p?a=1&amp;amp;b=2": "https://example.com/p?a=1&amp;b=2",
+            "  https://example.com/p?a=1&amp;b=2  ": "https://example.com/p?a=1&b=2",
+            "https://example.com/p?a=1&amp": "https://example.com/p?a=1&",
+            "https://example.com/p?q=&quot;x&quot;": 'https://example.com/p?q="x"',
+            "https://example.com/caf&eacute;": "https://example.com/café",
+            "https://example.com/p?a=1&para;b": "https://example.com/p?a=1¶b",
+            "https://example.com/p?a=1&not&b=2": "https://example.com/p?a=1¬&b=2",
+            "https://example.com/p?a=1&copy-2": "https://example.com/p?a=1©-2",
+            "https://example.com/p?a=1&foo;b": "https://example.com/p?a=1&foo;b",
+            "https://example.com/p?q=%22quoted%22&x=1": "https://example.com/p?q=%22quoted%22&x=1",
+            "https://example.com/p?a=1&b=2&c=3": "https://example.com/p?a=1&b=2&c=3",
+            "https://example.com/p?a=b&c": "https://example.com/p?a=b&c",
+            "https://example.com/p?x=&": "https://example.com/p?x=&",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(canonicalize_url(raw), expected)
+                self.assertEqual(web_module._request_url(raw, canonicalize_url(raw)), expected)
+        self.assertEqual(_ddg_target("https://news.example.com/list?page=2&amp;section=world"),
+                         "https://news.example.com/list?page=2&section=world")
+        hit = web_module._search_hit("World news", "https://news.example.com/list?page=2&section=world",
+                                     "", "world news")
+        self.assertEqual(hit.url, "https://news.example.com/list?page=2&section=world")
 
 
 def _feed_as_before_rc3(data: bytes) -> tuple[str, str]:
@@ -585,6 +635,63 @@ class ResearchPipelineTests(unittest.IsolatedAsyncioTestCase):
     def _dup_rows(self, jid: str) -> dict[str, dict]:
         return {row["source_id"]: row for row in self.store.sources(jid)}
 
+    async def test_a_found_source_on_a_domain_left_out_mid_run_is_not_read(self):
+        for n, edit in enumerate(({"blocked": ["www.pins.example"]}, {"allowed": ["example.com"]})):
+            with self.subTest(edit=edit):
+                jid, _ = self._dup_job()
+                left_out = self.store.add_source(jid, url=f"https://pins.example/board/{n}",
+                    canonical_url=canonicalize_url(f"https://pins.example/board/{n}"),
+                    title=self._TITLE, snippet="Vaccine powder storage.", query=self._QUERY,
+                    domain="pins.example", score=5)
+                kept = self._dup_source(jid, f"http://example.com/vaccine-powder-{n}")
+                plan = self.manager.update_domains(jid, **edit)["plan"]
+                fetched: list[str] = []
+
+                async def fake_fetch(url: str):
+                    fetched.append(url)
+                    return Page(url=url, canonical_url=url, title=self._TITLE, text=self._BODY,
+                                content_type="text/html", published_at="2026-08-25")
+
+                with patch("service.research.orchestrator.fetch_page", fake_fetch):
+                    await self.manager._fetch(jid, 5, plan)
+                self.assertEqual(fetched, [f"http://example.com/vaccine-powder-{n}"])
+                rows = self._dup_rows(jid)
+                self.assertEqual(rows[left_out]["status"], "rejected")
+                self.assertEqual(rows[kept]["status"], "read")
+                skipped = self.store.event_payloads(jid, "source_skipped")
+                self.assertEqual([row["source_id"] for row in skipped], [left_out])
+
+    async def test_a_quote_given_for_two_subquestions_is_one_evidence_event(self):
+        # The store keeps one row per source and quote; a second event for the
+        # same row made the live evidence count run ahead of the saved rows.
+        quote = "Widget throughput in winter was forty percent lower than the seasonal average."
+        plan = {"objective": "Measure widget output", "depth": "quick",
+                "subquestions": [
+                    {"id": "Q1", "question": "How much does widget throughput vary by season?"},
+                    {"id": "Q2", "question": "What throughput did the factory report for winter?"}]}
+        jid = self.store.create_job("Measure widget output", plan, state="running")["id"]
+        sid = self.store.add_source(jid, url="https://factory.example/report",
+            canonical_url="https://factory.example/report", title="Widget factory report",
+            domain="factory.example", score=1.0)
+        self.store.update_source(jid, sid, status="read", body=(
+            "The factory publishes a yearly report on widget output. " + quote +
+            " Summer output stayed close to the long-run average for the plant."))
+
+        async def call_json(client, system, user, *, max_tokens, job_id=None):
+            return [{"subquestion_id": qid, "claim": quote, "quote": quote,
+                     "stance": "supports", "confidence": 0.9} for qid in ("Q1", "Q2", "Q1")]
+
+        async def checkpoint(job_id):
+            return True
+
+        with patch.object(self.manager, "_call_json", call_json), \
+             patch.object(self.manager, "_checkpoint", checkpoint), \
+             patch("service.inference.remote_policy.cloud_everything_active", lambda: False):
+            await self.manager._extract(None, jid, plan)
+        self.assertEqual(len(self.store.evidence(jid)), 1)
+        self.assertEqual(len(self.store.event_payloads(jid, "evidence")), 1)
+        self.assertEqual(self.store.event_payloads(jid, "source_rejected"), [])
+
     async def test_two_hits_converging_on_one_canonical_url_keep_one_source(self):
         jid, plan = self._dup_job()
         final = "https://www.example.com/vaccine-powder"
@@ -827,6 +934,71 @@ class SourceQualityTests(unittest.TestCase):
             objective="To characterize the current wild status of Giant Squid.",
             query="Giant Squid abundance in the wild")
         self.assertGreater(score, 0)
+
+    def test_a_leading_question_word_or_article_is_not_part_of_the_named_subject(self):
+        # "Does Ozempic" and "Is Rust" were taken as the named subject, so no
+        # title matched and every source was dropped as off-topic.
+        cases = {
+            "Does Ozempic cause long-term thyroid problems in adults?": "",
+            "Is Rust faster than Go for web servers?": "",
+            "How Does Ozempic affect appetite?": "",
+            "The Great Barrier Reef bleaching events since 2016": "Great Barrier Reef",
+            "Is The Great Barrier Reef recovering?": "Great Barrier Reef",
+            "What Apple Watch features detect falls?": "Apple Watch",
+            "Why Did Silicon Valley Bank fail?": "Silicon Valley Bank",
+            "Which Toyota Corolla model year is most reliable?": "Toyota Corolla",
+            "Has Lake Mead recovered from the drought?": "Lake Mead",
+            "Should Small Businesses use Stripe?": "Small Businesses",
+            "Was Mount Everest measured again in 2020?": "Mount Everest",
+            "Would Daylight Saving Time abolition save energy?": "Daylight Saving Time",
+            "The New York Times paywall history": "New York Times",
+            "When Harry Met Sally reception by critics": "Harry Met Sally",
+            # Unchanged: a name that starts with such a word keeps it.
+            "The Beatles influence on modern pop production": "The Beatles",
+            "The Who and their live sound": "The Who",
+            "An Post parcel delivery times": "An Post",
+            "Will Smith career after 2022": "Will Smith",
+            "Can Tho flooding and land subsidence": "Can Tho",
+            "Do Kwon extradition case timeline": "Do Kwon",
+            # Unchanged: other objectives.
+            "To characterize the current wild status of Giant Squid.": "Giant Squid",
+            "Determine whether Ozempic causes thyroid problems": "",
+            "Assess the status of the giant squid (Architeuthis dux) in the wild.": "Architeuthis dux",
+            "Is Rust better supported than Go in Visual Studio Code?": "",
+            "The Great Barrier Reef versus Great Barrier Reef Marine Park rules": "",
+            "Compare Visual Studio Code and Sublime Text for Python": "Sublime Text",
+            "History of New York City subway funding": "New York City",
+            "Giant Squid sightings in New Zealand": "",
+            "Did Hurricane Katrina change New Orleans levee design?": "",
+            "Review Harbor Freight tool quality": "",
+            "In New Zealand, how are kiwi populations tracked?": "In New Zealand",
+        }
+        for objective, anchor in cases.items():
+            with self.subTest(objective=objective):
+                self.assertEqual(_subject_anchor(objective), anchor)
+
+        on_topic = (
+            ("Does Ozempic cause long-term thyroid problems in adults?",
+             "Ozempic and thyroid cancer risk: what the long-term data show",
+             "Ozempic thyroid problems long-term adults"),
+            ("Is Rust faster than Go for web servers?",
+             "Rust vs Go web server benchmarks: which is faster",
+             "Rust Go web server speed benchmarks"),
+            ("The Great Barrier Reef bleaching events since 2016",
+             "Great Barrier Reef bleaching events: a timeline since 2016",
+             "Great Barrier Reef bleaching events timeline"),
+        )
+        for objective, title, query in on_topic:
+            with self.subTest(title=title):
+                score, _ = _source_relevance(title=title, snippet="", objective=objective, query=query)
+                self.assertGreater(score, 0)
+                self.assertTrue(_with_subject_anchor(query, objective).startswith(query.split()[0]))
+        # The guard still holds for a title that never names the subject.
+        score, _ = _source_relevance(
+            title="List of coral species", snippet="Great Barrier Reef bleaching events since 2016.",
+            objective="The Great Barrier Reef bleaching events since 2016",
+            query="Great Barrier Reef bleaching events timeline")
+        self.assertEqual(score, 0)
 
     def test_query_generation_cannot_replace_a_named_subject(self):
         self.assertEqual(
@@ -1117,6 +1289,72 @@ class DomainEditTests(unittest.IsolatedAsyncioTestCase):
         finally:
             tmp.cleanup()
 
+    # What a person types in a domain field, and the host it is kept as.
+    TYPED_DOMAINS = {
+        "www.nature.com": "nature.com",
+        "WWW.Nature.com": "nature.com",
+        "https://nature.com": "nature.com",
+        "https://www.nature.com/articles": "nature.com",
+        "http://nature.com:8080": "nature.com",
+        "nature.com/": "nature.com",
+        "nature.com/path?q=1": "nature.com",
+        "nature.com:443": "nature.com",
+        "nature.com.": "nature.com",
+        " nature.com ": "nature.com",
+        "user@nature.com": "nature.com",
+        "*.gov": "gov",
+        ".gov": "gov",
+        # Unchanged from before.
+        "nature.com": "nature.com",
+        "Nature.COM": "nature.com",
+        "news.nature.com": "news.nature.com",
+        "gov": "gov",
+        "ac.uk": "ac.uk",
+        "www2.example.com": "www2.example.com",
+        "wwwexample.com": "wwwexample.com",
+        "nature": "nature",
+    }
+
+    def test_a_typed_domain_is_kept_as_its_host(self):
+        typed = list(self.TYPED_DOMAINS)
+        expected = list(dict.fromkeys(self.TYPED_DOMAINS.values()))
+        raw = {"subquestions": ["First real question here?", "Second real question here?"],
+               "allowed_domains": typed + ["", "https://", "www."],
+               "blocked_domains": ["www.pinterest.com", "https://pinterest.com/pin/1"]}
+        plan = _normalize_plan(raw, "topic", "standard")
+        self.assertEqual(plan["allowed_domains"], expected)
+        self.assertEqual(plan["blocked_domains"], ["pinterest.com"])
+        for entry, host in self.TYPED_DOMAINS.items():
+            with self.subTest(entry=entry):
+                self.assertTrue(ResearchManager._domain_allowed(host, {"allowed_domains": [entry]}))
+                self.assertFalse(ResearchManager._domain_allowed(host, {"blocked_domains": [entry]}))
+                self.assertTrue(ResearchManager._domain_allowed(
+                    "elsewhere.example", {"blocked_domains": [entry]}))
+
+    async def test_an_edited_domain_with_www_or_a_scheme_still_matches(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            store = ResearchStore(Path(tmp.name) / "research.db")
+            manager = ResearchManager(store)
+            created = await manager.create(_FakeResearchClient(), "Some topic", depth="quick")
+            updated = manager.update_domains(created["id"],
+                allowed=["www.nih.gov", "https://www.NIH.gov/x", "NIH.gov:443", "nature.com"],
+                blocked=["www.pinterest.com", ""])
+            self.assertEqual(updated["plan"]["allowed_domains"], ["nih.gov", "nature.com"])
+            self.assertEqual(updated["plan"]["blocked_domains"], ["pinterest.com"])
+            plan = updated["plan"]
+            self.assertTrue(manager._domain_allowed("nih.gov", plan))
+            self.assertTrue(manager._domain_allowed("pubmed.ncbi.nih.gov", plan))
+            self.assertFalse(manager._domain_allowed("example.org", plan))
+            store.close()
+        finally:
+            tmp.cleanup()
+        # A plan saved before entries were cleaned up still matches.
+        saved = {"allowed_domains": ["www.nature.com"], "blocked_domains": ["https://www.pinterest.com/"]}
+        self.assertTrue(ResearchManager._domain_allowed("nature.com", saved))
+        self.assertFalse(ResearchManager._domain_allowed("pinterest.com",
+                                                         {"blocked_domains": ["www.pinterest.com"]}))
+
 
 class WaybackFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_403_falls_back_to_an_available_snapshot(self):
@@ -1263,6 +1501,82 @@ class PlanFallbackLeniencyTests(unittest.TestCase):
     def test_totally_unusable_plan_still_falls_back_safely(self):
         plan = _normalize_plan({"subquestions": "not even a list"}, "topic", "quick")
         self.assertEqual(plan["subquestions"], _fallback_plan("topic", "quick")["subquestions"])
+
+    def test_an_over_long_question_is_shortened_not_dropped(self):
+        long_question = "How do tide pool snails survive " + "the long dry hours at low tide " * 15 + "?"
+        self.assertGreater(len(long_question), 400)
+        raw = {"subquestions": [{"id": "Q1", "question": long_question},
+                                {"id": "Q2", "question": "Which snails live highest on the rocks?"}]}
+        plan = _normalize_plan(raw, "Tide pools", "standard")
+        questions = [q["question"] for q in plan["subquestions"]]
+        self.assertEqual(questions, [" ".join(long_question.split())[:400],
+                                     "Which snails live highest on the rocks?"])
+
+    def test_spaces_beyond_400_characters_do_not_drop_a_question(self):
+        spaced = "Which   tide pool animals   " * 15 + "are most common?"
+        self.assertGreater(len(spaced), 400)
+        self.assertLessEqual(len(" ".join(spaced.split())), 400)
+        raw = {"subquestions": [spaced, "Where do sea stars hide at low tide?"]}
+        plan = _normalize_plan(raw, "Tide pools", "standard")
+        self.assertEqual([q["question"] for q in plan["subquestions"]],
+                         [" ".join(spaced.split()), "Where do sea stars hide at low tide?"])
+
+
+class PlanEditTests(unittest.TestCase):
+    """The person's own edits are never silently cut to six or swapped for the
+    template questions: an edit the service can't keep is refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ResearchStore(Path(self.tmp.name) / "research.db")
+        self.manager = ResearchManager(self.store)
+        self.plan = _normalize_plan({"subquestions": ["Where do hermit crabs find shells?",
+                                                      "What do anemones eat?"]},
+                                    "Tide pools", "deep")
+        self.job = self.store.create_job("Tide pools", self.plan, state="awaiting_approval")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def edit(self, questions):
+        return {"title": "Tide pools", "objective": "Tide pools", "depth": "deep",
+                "subquestions": [{"id": f"Q{i}", "question": q} for i, q in enumerate(questions, 1)],
+                "allowed_domains": [], "blocked_domains": []}
+
+    def test_six_edited_questions_are_kept_as_written(self):
+        questions = [f"Which tide pool animal number {i} is most common?" for i in range(1, 7)]
+        detail = self.manager.update_plan(self.job["id"], self.edit(questions))
+        self.assertEqual([q["question"] for q in detail["plan"]["subquestions"]], questions)
+
+    def test_a_seventh_question_is_refused_not_dropped(self):
+        questions = [f"Which tide pool animal number {i} is most common?" for i in range(1, 8)]
+        with self.assertRaises(ValueError):
+            self.manager.update_plan(self.job["id"], self.edit(questions))
+        self.assertEqual(self.store.get_job(self.job["id"])["plan"], self.plan)
+
+    def test_an_edit_left_with_one_question_is_refused_not_replaced(self):
+        for questions in (["What do anemones eat?", "   "], ["What do anemones eat?", 42]):
+            with self.subTest(questions=questions):
+                with self.assertRaises(ValueError):
+                    self.manager.update_plan(self.job["id"], self.edit(questions))
+                self.assertEqual(self.store.get_job(self.job["id"])["plan"], self.plan)
+
+    def test_an_over_long_edited_question_is_kept_shortened(self):
+        long_question = "Why do tide pool snails cluster " + "in the shade of the rocks " * 20 + "?"
+        detail = self.manager.update_plan(self.job["id"], self.edit([long_question, "What do anemones eat?"]))
+        self.assertEqual([q["question"] for q in detail["plan"]["subquestions"]],
+                         [" ".join(long_question.split())[:400], "What do anemones eat?"])
+
+    def test_the_endpoint_answers_a_refused_edit_with_422(self):
+        from fastapi import HTTPException
+        from service import main
+        questions = [f"Which tide pool animal number {i} is most common?" for i in range(1, 8)]
+        with patch.object(main, "research_manager", self.manager):
+            with self.assertRaises(HTTPException) as refused:
+                asyncio.run(main.research_plan(self.job["id"], {"plan": self.edit(questions)}))
+        self.assertEqual(refused.exception.status_code, 422)
+        self.assertEqual(self.store.get_job(self.job["id"])["plan"], self.plan)
 
 
 class ReportRenderingTests(unittest.TestCase):

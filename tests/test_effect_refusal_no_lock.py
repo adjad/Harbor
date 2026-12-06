@@ -188,6 +188,54 @@ def test_several_matching_contacts_ask_which_and_the_answer_goes_through_in_the_
     assert chat.store.unresolved_action(chat.sid) is None
 
 
+def _contacts_holding(monkeypatch, *people):
+    """A Contacts that runs the add script's own lookups over these cards:
+    `whose name is` and `whose name contains`, both ignoring case as
+    AppleScript does. Returns the names each write went to."""
+    import re
+    written = []
+
+    def osa(script):
+        hits = None
+        for line in script.splitlines():
+            m = re.search(r'set hits to \(every person whose name (is|contains) "(.*)"\)', line)
+            if m and (hits is None or (not hits and "if (count of hits) is 0" in line)):
+                want = m.group(2).casefold()
+                hits = [p for p in people if (p.casefold() == want if m.group(1) == "is"
+                                              else want in p.casefold())]
+        if not hits:
+            return subprocess.CompletedProcess([], 0, stdout="NONE\n", stderr="")
+        if len(hits) > 1:
+            return subprocess.CompletedProcess([], 0, stdout="MANY:" + "".join(f"{p}\n" for p in hits), stderr="")
+        written.append(hits[0])
+        return subprocess.CompletedProcess([], 0, stdout=f"OK:{hits[0]}\n", stderr="")
+    monkeypatch.setattr(contacts_tools, "_osa", osa)
+    return written
+
+
+def test_a_contact_whose_name_is_inside_another_s_can_still_be_updated(monkeypatch):
+    # "Sam Lee" sits inside "Sam Leeds": answering the "which one?" with the
+    # exact name used to ask the same question again, and nothing was ever added.
+    written = _contacts_holding(monkeypatch, "Sam Lee", "Sam Leeds", "Dan", "Jordan Wu", "Dana Cole")
+    assert contacts_tools.manage_contacts("add_phone", "Sam Lee", "555-0142") == "Added phone to Sam Lee."
+    assert contacts_tools.manage_contacts("add_email", "dan", "dan.fixture@example.com") == "Added email to Dan."
+    assert written == ["Sam Lee", "Dan"]
+    # A part of a name still asks which one, and still matches one card by itself.
+    for part in ("Sam", "Sam Le"):
+        asked = contacts_tools.manage_contacts("add_phone", part, "555-0142")
+        assert registry.not_done_receipt(REAL_TOOLS["manage_contacts"], asked)
+        assert "Sam Lee\n" in str(asked) and "Sam Leeds" in str(asked)
+    assert contacts_tools.manage_contacts("add_phone", "Leeds", "555-0142") == "Added phone to Sam Leeds."
+    assert written == ["Sam Lee", "Dan", "Sam Leeds"]
+
+
+def test_two_cards_with_the_same_exact_name_still_ask_which_one(monkeypatch):
+    written = _contacts_holding(monkeypatch, "Sam Lee", "Sam Lee", "Sam Leeds")
+    asked = contacts_tools.manage_contacts("add_phone", "Sam Lee", "555-0142")
+    assert registry.not_done_receipt(REAL_TOOLS["manage_contacts"], asked) and written == []
+    assert "Sam Leeds" not in str(asked)
+
+
 def test_a_contact_change_that_contacts_did_not_confirm_still_locks_the_chat(chat, monkeypatch):
     scripts = _contacts_say(monkeypatch, (1, "", "synthetic Contacts failure"))
     call = {"action": "add_phone", "name": "Dan Smith", "value": "555-0142"}

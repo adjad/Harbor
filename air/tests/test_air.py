@@ -116,6 +116,81 @@ def test_dedupe_and_cursor() -> None:
           str(store.get_cursor("email")))
 
 
+def _capped_reader_pass(air_periodic, world: list[float], cap: int, tag: str) -> dict:
+    """One pass of a reader shaped like the Swift ones: newest first, at most
+    `cap` rows, from max(scan_from, 7-day floor) up to scan_to when one is
+    given, reporting where the cap cut it short."""
+    cur = asyncio.run(air_periodic.get_cursors())["messages"]
+    cutoff = max(cur["scan_from"], time.time() - 7 * 86400)
+    scan_to = cur.get("scan_to")
+    window = sorted((t for t in world if t >= cutoff and (scan_to is None or t <= scan_to)),
+                    reverse=True)
+    taken = window[:cap]
+    diag: dict = {"available": True, "count": len(taken), "scanned_from": cutoff}
+    if scan_to is not None:
+        diag["scanned_to"] = scan_to
+    if len(window) > cap:
+        diag["truncated"] = True
+        diag["cut_at"] = taken[-1]
+    text = "".join(f"{t} | {tag} | Ann: note {int(t)}\n" for t in taken)
+    air_periodic._ingest("messages", readers.parse_message_lines, text,
+                         {"lines": text, "diagnostics": diag})
+    return cur
+
+
+def _stored(tag: str) -> int:
+    return sum(1 for r in store.pending_items("messages", 100000) if f"[{tag}]" in r["payload"])
+
+
+def test_capped_push_is_read_to_the_end() -> None:
+    print("\nreader cursor: a push the reader's cap cut short is read to the end")
+    import air_periodic
+
+    now = time.time()
+    start = max(store.get_cursor("messages"), now - 4 * 86400)
+    store.set_cursor("messages", start)
+    # A long weekend: 520 rows since the cursor, more than one capped pass holds.
+    step = (now - 60 - start) / 520
+    world = [start + step * (i + 1) for i in range(520)]
+    seen = [_capped_reader_pass(air_periodic, world, 400, "Cap") for _ in range(4)]
+    check("every row past the cursor is stored", _stored("Cap") == 520, str(_stored("Cap")))
+    check("the second pass reads below the cut, not the newest rows again",
+          seen[1].get("scan_to") is not None and seen[1]["scan_to"] < max(world), str(seen[1]))
+    check("the cursor ends on the newest row", store.get_cursor("messages") == max(world))
+    check("once read to the end, passes scan from the overlap again",
+          "scan_to" not in seen[-1] and seen[-1]["scan_from"] == max(world) - 24 * 3600,
+          str(seen[-1]))
+
+    # A busy day where the cap only drops rows below the cursor, which an
+    # earlier pass already read: no extra paging.
+    more = [max(world) + 1 + i for i in range(5)]
+    _capped_reader_pass(air_periodic, world + more, 50, "Cap")
+    after = asyncio.run(air_periodic.get_cursors())["messages"]
+    check("a cut inside already-read overlap starts no paging", "scan_to" not in after, str(after))
+    check("the new rows are stored", _stored("Cap") == 525, str(_stored("Cap")))
+
+    # The cut goes back to the reader as scan_to, so a wild one is dropped.
+    air_periodic._ingest("messages", readers.parse_message_lines, "", {"diagnostics": {
+        "available": True, "truncated": True, "cut_at": 1e300, "scanned_from": 0}})
+    after = asyncio.run(air_periodic.get_cursors())["messages"]
+    check("a cut time outside 2001-2100 starts no paging", "scan_to" not in after, str(after))
+
+    for name in ("MailReader.swift", "MessagesReader.swift"):
+        src = _swift_source(name)
+        check(f"{name} reads below scan_to and reports where its cap cut it",
+              '?["scan_to"] as? Double' in src and 'diagnostics["scanned_to"]' in src
+              and 'diagnostics["cut_at"]' in src, name)
+    mail = _swift_source("MailReader.swift")
+    check("the mail walk passes over messages above scan_to without counting them",
+          "if not (scanToSecs > 0 and epochSecs > scanToSecs) then" in mail
+          and "set lim to" not in mail)
+    check("the messages read stops at scan_to",
+          'upperBound = "AND m.date <= ' in _swift_source("MessagesReader.swift"))
+    # The run tests below expect an empty messages queue.
+    store.mark_summarized([int(r["id"]) for r in store.pending_items("messages", 100000)
+                           if "[Cap]" in r["payload"]])
+
+
 def test_todo_parsing() -> None:
     print("\nmodel response parsing")
     tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -192,6 +267,56 @@ TODO:    | 2026-01-01T00:00:00
         check(f"real title {body!r} kept",
               [t for t, _ in got] == [title], str(got))
 
+    # Markdown around a TODO header (a list marker, bold, italic or code
+    # marks) still makes the to-do, and leaves no raw TODO text in the summary.
+    marked = [
+        "**TODO:** Pay invoice 4021 | none", "- TODO: Pay invoice 4021 | none",
+        "1. TODO: Pay invoice 4021 | none", "**TODO**: Pay invoice 4021 | none",
+        "**TODO: Pay invoice 4021 | none**", "* TODO: Pay invoice 4021 | none",
+        "2) TODO: Pay invoice 4021 | none", "- **TODO:** Pay invoice 4021 | none",
+        "*TODO:* Pay invoice 4021 | none", "`TODO:` Pay invoice 4021 | none",
+        "+ todo: Pay invoice 4021 | none", "__TODO:__ Pay invoice 4021 | none",
+    ]
+    for line in marked:
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"marked-up TODO {line!r} parsed",
+              got == ("Quiet day.", [("Pay invoice 4021", None)]), str(got))
+    for line in ("**TODO:** none", "**TODO:**"):
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"empty marked-up TODO {line!r} makes nothing", got == ("Quiet day.", []), str(got))
+    # Lines the plain rules already handled keep their result.
+    for line, title in {"TODO: Pay invoice 4021 | none": "Pay invoice 4021",
+                        "  TODO : Pay invoice 4021 | none": "Pay invoice 4021",
+                        "todo: Pay invoice 4021": "Pay invoice 4021",
+                        "Todo: **Pay rent** | none": "Pay rent"}.items():
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"plain TODO {line!r} unchanged",
+              got[0] == "Quiet day." and [t for t, _ in got[1]] == [title], str(got))
+    prose = [
+        "Sarah's TODO: send slides", "TODO list is long", "TODOS: Pay rent",
+        "- Pay invoice 4021 | none", "1. Pay rent", "**Note:** Pay rent", "- To do: Pay rent",
+        "## TODO: Pay rent", "12345. TODO: Pay rent", "-TODO: Pay rent", "> TODO: Pay rent",
+        "- [ ] TODO: Pay rent", "- TODO:",
+    ]
+    for line in prose:
+        got = jobs.parse_response(f"SUMMARY:\nQuiet day.\n{line}")
+        check(f"prose {line!r} stays prose", got == (f"Quiet day.\n{line}", []), str(got))
+    # A marked-up SUMMARY header gives clean prose; marks inside the prose stay.
+    headers = {
+        "**SUMMARY:** Busy day.": "Busy day.", "**SUMMARY: Busy day.**": "Busy day.",
+        "*Summary:* Busy day.": "Busy day.", "__Summary__: Busy day.": "Busy day.",
+        "SUMMARY: Busy day.": "Busy day.", "- Summary: Busy day.": "- Summary: Busy day.",
+        "Summary of the week: busy": "Summary of the week: busy",
+        "1. SUMMARY: Busy day.": "1. SUMMARY: Busy day.",
+        "SUMMARY: Paid `rent`": "Paid `rent`", "SUMMARY: **Rent** paid": "**Rent** paid",
+    }
+    for line, want in headers.items():
+        got = jobs.parse_response(f"{line}\nTODO: Call Sam | none")
+        check(f"summary header {line!r}", got == (want, [("Call Sam", None)]), str(got))
+    got = jobs.parse_response("**SUMMARY:** Busy day.\n\n**TODO:** Pay invoice 4021 | none\n")
+    check("bold headers give a clean summary and the to-do",
+          got == ("Busy day.", [("Pay invoice 4021", None)]), str(got))
+
 
 def test_reminder_dedupe() -> None:
     print("\nreminder dedupe ledger")
@@ -215,6 +340,43 @@ def test_reminder_dedupe() -> None:
     check("ack removes from pending", len(store.pending_reminders()) == 1)
     check("acked reminder still blocks a duplicate",
           not store.enqueue_reminder("Pay invoice #4021", due))
+
+    # An undated to-do has no due day to bucket by. The same ask within a couple
+    # of days is one reminder; a weekly ask is a new reminder every week.
+    check("undated to-do queued", store.enqueue_reminder("Call the dentist", None))
+    check("undated repeat the same day suppressed",
+          not store.enqueue_reminder("  call the DENTIST ", None))
+    store.ack_reminders([r["id"] for r in store.pending_reminders()
+                         if r["title"] == "Call the dentist"])
+    real_time = time.time
+    try:
+        time.time = lambda: real_time() + 2 * 86400
+        check("undated repeat two days on still suppressed",
+              not store.enqueue_reminder("Call the dentist", None))
+        time.time = lambda: real_time() + 100 * 86400
+        check("undated repeat months later queued again",
+              store.enqueue_reminder("Call the dentist", None))
+        check("and suppressed again the same day",
+              not store.enqueue_reminder("Call the Dentist", None))
+    finally:
+        time.time = real_time
+    store.ack_reminders([r["id"] for r in store.pending_reminders()
+                         if r["title"] == "Call the dentist"])
+
+    # A weekly ask arrives a little early or late from week to week; the next
+    # week's must still be queued, not taken for a repeat of this week's.
+    check("weekly undated to-do queued",
+          store.enqueue_reminder("Submit timesheet", None))
+    try:
+        time.time = lambda: real_time() + 7 * 86400 - 3 * 3600
+        check("next week's ask, three hours early, queued",
+              store.enqueue_reminder("Submit timesheet", None))
+    finally:
+        time.time = real_time
+    store.ack_reminders([r["id"] for r in store.pending_reminders()
+                         if r["title"] == "Submit timesheet"])
+    check("a dated to-do with the same words keeps its own ledger",
+          store.enqueue_reminder("Call the dentist", due))
 
 
 def test_scheduler_slots() -> None:
@@ -362,6 +524,66 @@ def test_stale_rollover_forced() -> None:
         jobs.model.complete = real
 
 
+def test_backlog_drains_in_batches() -> None:
+    print("\nrun: a backlog past one call's cap drains in several calls")
+    cfg = dict(config.DEFAULTS)          # 60 items a call
+    calls: list[str] = []
+
+    async def fake(_cfg, _s, user):
+        calls.append(user)
+        return "SUMMARY:\nA busy group chat.\n"
+
+    real = jobs.model.complete
+    jobs.model.complete = fake
+    try:
+        now = time.time()
+        store.add_items("messages", [
+            {"ts": now - 7200 + i, "dedupe_key": f"backlog-{i}", "payload": f"[Group] Bo: line {i}"}
+            for i in range(150)
+        ])
+        res = asyncio.run(jobs.run_source(cfg, "messages"))
+        left = store.pending_items("messages", 1000)
+        check("150 pending items all summarized in one run",
+              res["status"] == "summarized" and res["items"] == 150 and not left,
+              f"{res} left={len(left)}")
+        check("in calls of at most 60 items, oldest first",
+              [u.count("Bo: line ") for u in calls] == [60, 60, 30]
+              and "Bo: line 0\n" in calls[0] and "Bo: line 149" in calls[2], str(len(calls)))
+
+        calls.clear()
+        store.add_items("messages", [
+            {"ts": now - 3600 + i, "dedupe_key": f"backlog2-{i}", "payload": f"[Group] Bo: line {i}"}
+            for i in range(250)
+        ])
+        res = asyncio.run(jobs.run_source(cfg, "messages"))
+        left = store.pending_items("messages", 1000)
+        check("a run makes at most three calls a source; the rest waits for the next",
+              len(calls) == 3 and res["items"] == 180 and len(left) == 70,
+              f"{len(calls)} {res} left={len(left)}")
+        store.mark_summarized([int(r["id"]) for r in left])
+
+        async def flaky(_cfg, _s, user):
+            calls.append(user)
+            if len(calls) > 1:
+                raise model.ModelError("connection refused")
+            return "SUMMARY:\nA busy group chat.\n"
+
+        calls.clear()
+        jobs.model.complete = flaky
+        store.add_items("messages", [
+            {"ts": now - 1800 + i, "dedupe_key": f"backlog3-{i}", "payload": f"[Group] Bo: line {i}"}
+            for i in range(90)
+        ])
+        res = asyncio.run(jobs.run_source(cfg, "messages"))
+        left = store.pending_items("messages", 1000)
+        check("a later call's failure is reported and its items wait",
+              res["status"] == "model_error" and res["items"] == 60 and len(left) == 30,
+              f"{res} left={len(left)}")
+        store.mark_summarized([int(r["id"]) for r in left])
+    finally:
+        jobs.model.complete = real
+
+
 def test_bind_hosts() -> None:
     real = config.tailscale_ipv4
     try:
@@ -425,6 +647,23 @@ def test_mail_reader_scans_each_account() -> None:
           and src.find("every account") < fallback, f"{fallback} {unified}")
 
 
+def test_mail_reader_posts_unix_time() -> None:
+    print("\nmail reader posts Unix time, not the script's wall clock")
+    src = _swift_source("MailReader.swift")
+    # AppleScript dates carry no zone: the script's numbers are local wall-clock
+    # seconds. Posted as they are, every time is off by the zone's offset, and
+    # a trip to another zone gives each re-read message a new dedupe key.
+    check("the script's cutoff and scan_to are written on its wall clock",
+          "MailReader.wallClockSeconds(unix: cutoff)" in src
+          and "MailReader.wallClockSeconds(unix: $0)" in src)
+    check("every row is moved to Unix time before it is posted",
+          ".map { MailReader.unixRow($0) }" in src and '"headers": headers' in src)
+    check("the cut is moved to Unix time too",
+          "wallCut.map { MailReader.unixSeconds(wallClock: $0) }" in src)
+    check("each time uses its own date's offset, not today's",
+          src.count("secondsFromGMT(for: Date(timeIntervalSince1970:") == 3)
+
+
 def test_messages_reader_decodes_safely() -> None:
     print("\nmessages reader reads typedstream bodies without an insecure unarchiver")
     src = _swift_source("MessagesReader.swift")
@@ -462,15 +701,18 @@ def main() -> int:
     test_email_parsing()
     test_message_parsing()
     test_dedupe_and_cursor()
+    test_capped_push_is_read_to_the_end()
     test_todo_parsing()
     test_reminder_dedupe()
     test_scheduler_slots()
     test_run_rollover_and_summarize()
     test_model_error_keeps_items()
     test_stale_rollover_forced()
+    test_backlog_drains_in_batches()
     test_bind_hosts()
     test_key_and_errors_stay_private()
     test_mail_reader_scans_each_account()
+    test_mail_reader_posts_unix_time()
     test_messages_reader_decodes_safely()
     test_reminder_delivery_is_idempotent()
     print(f"\n{PASS} passed, {FAIL} failed")

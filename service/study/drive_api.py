@@ -165,7 +165,7 @@ async def drive_add(request: Request):
     return {"source": summary, "state": await api._state()}
 
 
-TOO_BIG_DECK = "The file is over 14 MB, too large to read as slides."
+TOO_BIG_DECK = deck.TOO_BIG
 TOO_SLOW_DECK = "Reading the slides took too long. Try again in a moment."
 
 

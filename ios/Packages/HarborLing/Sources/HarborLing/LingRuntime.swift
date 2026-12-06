@@ -80,6 +80,8 @@ public actor LingRuntime {
     private var stopTokenIds: Set<Int> = []
     private var topK: Int = 20
     private var loadTask: Task<Void, Error>?
+    /// Bumped by `unload()`, so a load still running then drops its weights instead of keeping them.
+    private var loadGeneration = 0
 
     public init(modelDirectory: URL) {
         self.modelDirectory = modelDirectory
@@ -108,6 +110,7 @@ public actor LingRuntime {
 
     private func loadOnce() async throws {
         if isLoaded { return }
+        let generation = loadGeneration
         let dir = modelDirectory
         let missing = Self.requiredFiles(in: dir).filter {
             !FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
@@ -147,6 +150,8 @@ public actor LingRuntime {
             topK = k
         }
 
+        // An unload() that came while the weights or tokenizer loaded wins: these weights go, not stay.
+        guard generation == loadGeneration else { throw CancellationError() }
         self.model = model
         self.tokenizer = tokenizer
         self.chatTemplate = template
@@ -154,7 +159,11 @@ public actor LingRuntime {
         Memory.clearCache()
     }
 
-    public func unload() {
+    /// Waits for a load still running (one a stopped turn began) to give its weights up, so
+    /// they are gone when this returns rather than kept once that load ends.
+    public func unload() async {
+        loadGeneration += 1
+        if let loadTask { _ = try? await loadTask.value }
         model = nil
         tokenizer = nil
         chatTemplate = nil

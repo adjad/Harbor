@@ -65,6 +65,20 @@ class _BadExpression(ValueError):
     pass
 
 
+def _real_pow(base, exp):
+    """base ** exp, never a complex number. Python gives a negative base to a
+    fractional power its complex principal root: "(-27)^(1/3)" came back as
+    '(1.5000000000000004+2.598076211353316j)'. An odd root (exp = 1/3, -1/5, ...)
+    has one real answer, the one people mean; any other such power is refused."""
+    value = pow(base, exp)
+    if not isinstance(value, complex):
+        return value
+    n = 1 / exp
+    if math.isfinite(n) and abs(n - round(n)) < 1e-9 and round(n) % 2 == 1:
+        return -pow(-base, exp)
+    raise _BadExpression("a negative number to that power has no real result")
+
+
 def _bounded_pow(*args):
     """pow() with the same operand bounds as `**`; the raw builtin is one
     uninterruptible C call, so pow(7, 10**9) would stall the whole service."""
@@ -72,7 +86,7 @@ def _bounded_pow(*args):
         base, exp = args
         if abs(base) > _MAX_POW_BASE or abs(exp) > _MAX_POW_EXP:
             raise _BadExpression("that power is too large to compute")
-        return pow(base, exp)
+        return _real_pow(base, exp)
     if len(args) == 3:
         base, exp, mod = args
         if not all(isinstance(v, int) for v in args):
@@ -106,6 +120,7 @@ def _eval(node: ast.AST) -> float:
         if isinstance(node.op, ast.Pow):
             if abs(left) > _MAX_POW_BASE or abs(right) > _MAX_POW_EXP:
                 raise _BadExpression("that power is too large to compute")
+            return _real_pow(left, right)
         if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
             raise _BadExpression("division by zero")
         return op(left, right)
@@ -189,7 +204,11 @@ def _tidy(value: float) -> str:
 # request, and not valid Python until it is rewritten.
 _PCT_OF_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)", re.I)
-_PCT_BARE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# A % between two numbers, spaced on both sides or on neither ("17 % 5",
+# "10%3", "17 % -5"), is modulo. One written onto its number ("20%", "50% - 5")
+# is a percentage.
+_PCT_SIGN = r"(?:%(?!\d)|\s+%(?!\s*-?\d))"
+_PCT_BARE_RE = re.compile(r"(\d+(?:\.\d+)?)" + _PCT_SIGN)
 # "64.50 + 20%" is a total with a tip: 64.50 * 1.2, as on any calculator,
 # not 64.50 + 0.2. Only a lone number or bracketed group counts as the base;
 # a percentage added to anything longer is refused rather than guessed.
@@ -199,7 +218,7 @@ _PCT_ADD_RE = re.compile(
     r"|\([^()]*\))" + _PCT_OP + r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)"
     r"(?=\s*(?:$|[,)]))", re.I)
 _PCT_ADD_UNCLEAR_RE = re.compile(
-    r"(?<=[\d)])" + _PCT_OP + r"(?:\d+(?:\.\d+)?|\.\d+)\s*(?:%|percent\b)", re.I)
+    r"(?<=[\d)])" + _PCT_OP + r"(?:\d+(?:\.\d+)?|\.\d+)(?:" + _PCT_SIGN + r"|\s*percent\b)", re.I)
 
 # People say "15 times 32" as often as "15*32", and the model relays it
 # verbatim. Rewritten BEFORE parsing rather than taught to the parser, so the
@@ -209,10 +228,10 @@ _PCT_ADD_UNCLEAR_RE = re.compile(
 # longest-first so "divided" can't match on its own and strand the "by".
 _WORD_OPS = {
     "divided by": "/", "multiplied by": "*", "times": "*", "plus": "+",
-    "minus": "-", "over": "/", "x": "*",
+    "minus": "-", "over": "/", "modulo": "%", "mod": "%", "x": "*",
 }
 _WORD_OPS_RE = re.compile(
-    r"\b(?:divided\s+by|multiplied\s+by|times|plus|minus|over|x)\b", re.I)
+    r"\b(?:divided\s+by|multiplied\s+by|times|plus|minus|over|(?:modulo|mod)(?!\s*\()|x)\b", re.I)
 
 
 @register(

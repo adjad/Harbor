@@ -699,6 +699,69 @@ def test_service_main_refuses_before_any_other_import(user_home):
     assert "encrypted vault is locked" in result.stderr
 
 
+# The vault's folder holds its record and its image. A shell command that rewrites or removes
+# vault.json can mark a locked vault as off or point the engine elsewhere, so one that names
+# the folder asks first under Full access, as a file tool does, and the shell's write guard
+# closes the folder.
+VAULT_SHELL_ASKS = [
+    "ls ~/Library/Application\\ Support/Harbor/Vault", "du -sh ~/Library/Application\\ Support/Harbor/Vault",
+    "printf '{}' > ~/Library/Application\\ Support/Harbor/Vault/vault.json",
+    "rm ~/Library/Application\\ Support/Harbor/Vault/vault.json",
+    "sed -i '' s/active/off/ \"$HOME/Library/Application Support/Harbor/Vault/vault.json\"",
+    "mv ~/Library/Application\\ Support/Harbor/Vault ~/old-vault",
+    "cp /tmp/forged.json \"/Users/fixture-user/Library/Application Support/Harbor/Vault/vault.json\"",
+    "cd \"$HOME/Library/Application Support/Harbor/Vault\" && rm vault.json",
+    "tee ~/Library/Application\\ Support/Harbor/Vault/vault.json < /tmp/x",
+    "echo x > ~/library/application\\ support/harbor/vault/vault.json",
+    "cat ~/Library/Application\\ Support/Harbor/Vault/vault.json",
+    "grep state ~/Library/Application\\ Support/Harbor/Vault/vault.json",
+    "cp -R /tmp/fake.sparsebundle ~/Library/Application\\ Support/Harbor/Vault/Harbor.sparsebundle",
+]
+# Near-misses, all allowed before under Full access, and still allowed: other folders called
+# Harbor or Vault, and files called vault.json.
+VAULT_NEAR_MISSES = [
+    "printf x > ~/Library/Application\\ Support/Example/state.json", "cat ~/Projects/notes/vault.json",
+    "echo '{}' > ~/Documents/vault.json", "echo x > ~/Documents/Harbor/notes.txt", "ls ~/Documents/HarborVault",
+    "cp a.txt ~/Projects/Harbor/Vaults/a.txt", "cat ~/Library/Application\\ Support/Harbor/settings.json",
+    "grep -r Vault ~/Documents/notes.md", "echo 'Harbor / Vault'",
+    "git log -- app/Sources/HarborApp/HarborVault.swift", "cat docs/vault.md",
+    "echo x > ~/Documents/MyHarbor/Vault/x.txt", "echo x > ~/Documents/Harbor-Vault/x.txt",
+    "vault kv get secret/fixture", "cp x ~/Documents/vault.json.bak", "echo x > ~/Desktop/Harbor/Vaulted.txt",
+    "cat ~/Documents/OldVault/vault.jsonl",
+]
+
+
+@pytest.fixture
+def full_access(monkeypatch):
+    from service.safety import policy
+    monkeypatch.setattr(policy, "_FULL_ACCESS", True)
+    monkeypatch.setattr(policy, "_READ_ONLY", False)
+    return policy
+
+
+@pytest.mark.parametrize("cmd", VAULT_SHELL_ASKS)
+def test_a_shell_command_on_the_vault_record_asks_first(full_access, cmd):
+    assert full_access.shell_secret_hit({"cmd": cmd}) is not None, cmd
+    assert full_access.decide("shell", {"cmd": cmd}, tool="run_shell").tier.name == "CONFIRM", cmd
+
+
+@pytest.mark.parametrize("cmd", VAULT_NEAR_MISSES)
+def test_a_shell_command_near_the_vault_keeps_its_result(full_access, cmd):
+    assert full_access.shell_secret_hit({"cmd": cmd}) is None, cmd
+    assert full_access.decide("shell", {"cmd": cmd}, tool="run_shell").tier.name == "ALLOW", cmd
+
+
+def test_the_shell_write_guard_closes_the_vault_folder(user_home, monkeypatch):
+    from service.safety import shell_sandbox
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
+    assert vault.support_dir(user_home) in shell_sandbox.protected_roots()
+    lines = shell_sandbox.build_profile().splitlines()
+    folder = vault.support_dir(user_home)
+    for what in ("file-write*", "file-mount"):
+        assert f'(deny {what} (subpath "{folder}"))' in lines
+        assert f'(deny {what} (literal "{folder.parent}"))' in lines
+
+
 # --------------------------------------------------------------------------
 # A vault an older Harbor turned on: the engine's state moves into it
 # --------------------------------------------------------------------------

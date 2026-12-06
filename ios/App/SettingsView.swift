@@ -81,9 +81,11 @@ struct SettingsView: View {
     private var onDeviceDetail: String {
         if !OnDeviceModel.isSupportedHere { return "Unavailable here" }
         switch model.onDevice.state {
-        case .installed: return "\(model.onDevice.activeKind?.shortName ?? "Model") ready"
-        case .downloading, .verifying: return "Downloading…"
-        default: return "Not installed"
+        case .preparing, .downloading, .verifying: return "Downloading…"
+        default:
+            // A failed download or copy leaves the model already here in use.
+            guard model.onDevice.active != nil else { return "Not installed" }
+            return "\(model.onDevice.activeKind?.shortName ?? "Model") ready"
         }
     }
 }
@@ -274,6 +276,9 @@ struct OnDeviceSettingsView: View {
                     }
                 }
                 switch onDevice.state {
+                case .preparing:
+                    HStack { Text("Getting ready…"); Spacer(); ProgressView() }
+                    Button("Cancel", role: .destructive) { onDevice.cancelDownload() }
                 case .downloading(let file, let received, let total):
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Downloading \(file)")
@@ -331,8 +336,8 @@ struct OnDeviceSettingsView: View {
                 Text(!anyFits
                      ? "This iPhone has too little memory to run a model on the device."
                      : model.gateway == nil
-                     ? "Pair your Mac first. It sends the model over Tailscale, checked file by file."
-                     : "Copies the model your Mac offers (\(recommended.displayName) if it has it) over Tailscale. Every file is checked against your Mac's copy before it's used.")
+                     ? "Pair your Mac first. It sends the model over Tailscale on Wi-Fi, checked file by file."
+                     : "Copies the model your Mac offers (\(recommended.displayName) if it has it) over Tailscale on Wi-Fi. Every file is checked against your Mac's copy before it's used.")
             }
         }
         .navigationTitle("iPhone")

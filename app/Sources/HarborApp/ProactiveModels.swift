@@ -383,7 +383,8 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         var slot: Slot? = nil
         /// "unknown" while the service holds the card locked (store.locked): a send of
         /// it, or of another reply in its conversation within the hour, wasn't
-        /// confirmed. The lock outlives a relaunch, and the service refuses a second send.
+        /// confirmed. "not_delivered" once Messages marked a text from it Not Delivered.
+        /// The lock outlives a relaunch, and the service refuses a second send.
         var locked = ""
         struct Slot: Decodable, Equatable { var start: Double; var end: Double }
         private enum Keys: String, CodingKey { case method, button, draft, recipient, slot, locked }
@@ -430,10 +431,15 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         /// A reply the service holds locked: it may already have gone out, so the
         /// card offers no Send and says where to check, as after a send this
         /// session couldn't confirm.
-        var isUnconfirmed: Bool { sendsDraft && locked == "unknown" }
+        var isUnconfirmed: Bool { sendsDraft && (locked == "unknown" || locked == "not_delivered") }
 
-        /// What such a card says (ProactiveOutcome.unconfirmedLine); nil for any other.
-        var lockedLine: String? { isUnconfirmed ? ProactiveOutcome.unconfirmedLine(method: method) : nil }
+        /// What such a card says (ProactiveOutcome.unconfirmedLine, or the Not
+        /// Delivered line for a text Messages marked so); nil for any other.
+        var lockedLine: String? {
+            guard isUnconfirmed else { return nil }
+            return locked == "not_delivered" ? ProactiveOutcome.notDeliveredLine
+                : ProactiveOutcome.unconfirmedLine(method: method)
+        }
 
         /// How long the app waits for the service to answer a fire. A reply is
         /// two round trips to Mail, each allowed 45 seconds, so it gets the
@@ -557,6 +563,9 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
     /// someone writing again keeps the id and changes this (BriefTodoMark). Empty
     /// for a rule-made to-do and from an older service.
     var ask = ""
+    /// The service added it to Day for the ask it is about now (cycle.snapshot's
+    /// added_to_day): kept across a relaunch, unlike the Brief's own marks.
+    var addedToDay = false
     /// Set for a row the Brief took from Day (DayTimeline.briefTasks), which the
     /// engine never sent: a planner task its check completes (TodayModel.edit),
     /// or a Needs you reminder its Mark done completes. Never decoded.
@@ -565,6 +574,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
 
     private enum Keys: String, CodingKey {
         case id, title, source, account, who, quote, due_ts, due_label, kind, done, card_id, fingerprint, ref, can_complete, ask
+        case added_to_day
     }
 
     init(id: String, title: String, source: String, account: String = "", who: String = "", quote: String = "",
@@ -591,6 +601,7 @@ struct ProactiveTodo: Decodable, Equatable, Identifiable {
         ref = c.lenientString(.ref) ?? ""
         canComplete = c.lenient(.can_complete, Bool.self) ?? false
         ask = c.lenientString(.ask) ?? ""
+        addedToDay = c.lenient(.added_to_day, Bool.self) ?? false
     }
 
     /// Its trailing × (NeedsYouActionsModel): Clear for every to-do, Mark done
@@ -665,6 +676,34 @@ struct BriefTodoMark: Equatable {
     }
 }
 
+/// A card fired from the Brief, kept on it after the service drops it. A fired
+/// card leaves the service's store at once and the next read of the plan no
+/// longer lists it, while the card still asks its one question (ActForConsent)
+/// or says its calendar hold failed. Kept, it stays in its place until let go.
+struct BriefKeptCard: Equatable {
+    var card: ProactiveCard
+    /// The ids listed before it when it was fired.
+    var before: [String]
+
+    init(card: ProactiveCard, listed: [String]) {
+        self.card = card
+        before = Array(listed.prefix(while: { $0 != card.id }))
+    }
+
+    /// The plan's cards with each kept card the plan no longer lists, and that
+    /// belongs to the chosen account, back after the last card listed before it
+    /// (else first).
+    static func merged(_ cards: [ProactiveCard], kept: [BriefKeptCard], belongs: (ProactiveCard) -> Bool) -> [ProactiveCard] {
+        var out = cards
+        let ordered = kept.sorted { ($0.before.count, $0.card.id) < ($1.before.count, $1.card.id) }
+        for held in ordered where belongs(held.card) && !out.contains(where: { $0.id == held.card.id }) {
+            let at = out.lastIndex(where: { held.before.contains($0.id) }).map { $0 + 1 } ?? 0
+            out.insert(held.card, at: at)
+        }
+        return out
+    }
+}
+
 /// One mail thread or text conversation, summarized.
 struct ProactiveThread: Decodable, Equatable, Identifiable {
     var id = ""
@@ -681,9 +720,12 @@ struct ProactiveThread: Decodable, Equatable, Identifiable {
     var replyRef: [String: String] = [:]
     /// What Clear sends back (cycle.item_fingerprint); empty from an older service.
     var fingerprint = ""
+    /// When a deadline the email names is due (the service's "deadline" attention);
+    /// nil for none and from an older service.
+    var deadlineTs: Double? = nil
 
     private enum Keys: String, CodingKey {
-        case id, source, account, who, title, summary, needs_reply, received_ts, reply_ref, fingerprint
+        case id, source, account, who, title, summary, needs_reply, received_ts, reply_ref, fingerprint, deadline_ts
     }
 
     init(id: String, source: String, account: String = "", who: String = "", title: String = "", summary: String = "",
@@ -704,6 +746,7 @@ struct ProactiveThread: Decodable, Equatable, Identifiable {
         receivedTs = c.lenient(.received_ts, Double.self).flatMap { $0.isFinite ? $0 : nil }
         replyRef = c.lenientRef(.reply_ref)
         fingerprint = c.lenientString(.fingerprint) ?? ""
+        deadlineTs = c.lenient(.deadline_ts, Double.self).flatMap { $0.isFinite ? $0 : nil }
     }
 
     /// Who it is from as a row shows it (BriefPlate.who); `who` stays as sent.
@@ -804,11 +847,16 @@ struct ProactiveOutcome: Equatable {
         if reply, status == "confirm" {
             return .confirm(message.isEmpty ? "The recipients changed. Check them, then tap Send to confirm." : message)
         }
-        if reply, status == "unknown" || status == "locked" {
-            return .unconfirmed(message.isEmpty ? Self.unconfirmedLine(method: method) : message)
+        if reply, status == "unknown" || status == "locked" || status == "not_delivered" {
+            let fallback = status == "not_delivered" ? Self.notDeliveredLine : Self.unconfirmedLine(method: method)
+            return .unconfirmed(message.isEmpty ? fallback : message)
         }
         return .retry(message.isEmpty ? "That didn't go through. Try again." : message)
     }
+
+    /// What a text card says once Messages shows the send as Not Delivered
+    /// (the service never sends the same one again from the card).
+    static let notDeliveredLine = "Messages shows it as Not Delivered. Check Messages before trying again."
 
     /// What a reply card says when nothing answered whether it was sent.
     static func unconfirmedLine(method: String) -> String {
@@ -1057,14 +1105,21 @@ extension BriefReady {
     static func todoPageID(_ id: String) -> String { "todo:" + id }
 
     /// The emails and texts Day's Still to fit used to list: the open to-dos
-    /// made from mail or texts, each once, none a card already shows.
+    /// made from mail or texts, each once, none a card already shows. One per
+    /// title, except that different emails or conversations (each its own ref)
+    /// with one title are all kept, so a later deadline is never hidden.
     static func messageTodos(_ todos: [ProactiveTodo], cardIDs: Set<String>,
                              isOpen: (ProactiveTodo) -> Bool) -> [ProactiveTodo] {
-        var seen = Set<String>()
+        var refsByTitle: [String: Set<String>] = [:]
         return todos.filter { todo in
             guard DayTimeline.isMessageSource(todo.source), isOpen(todo),
                   !(todo.cardID.map(cardIDs.contains) ?? false) else { return false }
-            return seen.insert(DayTimeline.todoKey(todo.title)).inserted
+            let key = DayTimeline.todoKey(todo.title)
+            if let refs = refsByTitle[key] {
+                guard !todo.ref.isEmpty, !refs.contains(""), !refs.contains(todo.ref) else { return false }
+            }
+            refsByTitle[key, default: []].insert(todo.ref)
+            return true
         }
     }
 
@@ -1236,10 +1291,28 @@ extension BriefReady {
     static func column(card: ProactiveCard) -> EmailColumn { .actNow }
 
     /// A reply is Act now; something to read is This week while it is fresh, else Whenever.
+    /// One that names a deadline goes by it as a to-do does, unless being fresh is sooner.
     static func column(_ thread: ProactiveThread, now: Double) -> EmailColumn {
         if thread.needsReply { return .actNow }
-        guard let at = thread.receivedTs, now - at < freshReadWindow else { return .whenever }
-        return .thisWeek
+        let read: EmailColumn
+        if let at = thread.receivedTs, now - at < freshReadWindow { read = .thisWeek } else { read = .whenever }
+        guard let due = thread.deadlineTs else { return read }
+        if due - now < actNowWindow { return .actNow }
+        return due - now < thisWeekWindow ? .thisWeek : read
+    }
+
+    /// The same, with the email's own dated to-dos counted too (emailTodos leaves them off
+    /// the board, as the same email): the soonest column of them all.
+    static func column(_ thread: ProactiveThread, todos: [ProactiveTodo], now: Double) -> EmailColumn {
+        let item = thread.id.hasPrefix("thread:") ? String(thread.id.dropFirst("thread:".count)) : thread.id
+        let order = EmailColumn.allCases
+        var best = column(thread, now: now)
+        for todo in todos where isEmail(todo.source) && !todo.done && todo.dueTs != nil
+            && !todo.ref.isEmpty && todo.ref == item {
+            let own = column(todo, now: now)
+            if (order.firstIndex(of: own) ?? 0) < (order.firstIndex(of: best) ?? 0) { best = own }
+        }
+        return best
     }
 
     /// A to-do goes by its due date: overdue or within two days, Act now; within a week,

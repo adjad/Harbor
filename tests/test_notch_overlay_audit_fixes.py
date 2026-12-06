@@ -309,3 +309,81 @@ def test_a_reply_on_an_email_card_holds_the_panel_while_its_card_shows():
         < carded.index('"Reply on an email card holds the panel while drafting"') \
         < carded.index("replies.showingPage(nil)") \
         < carded.index('"An email card that left view closes its reply and holds nothing"')
+
+
+def test_closing_a_reply_whose_send_is_unconfirmed_keeps_it():
+    """A send that ended with no confirmation (Mail may have sent it) went to
+    phase .unknown with no Send, but Cancel or Close reply forgot it: Reply
+    then drafted again with a live Send, and a second email could go out.
+    Close now keeps it as it keeps a send still out; it gives way only when
+    the thread leaves the Brief or gets a newer message."""
+    cards = swift("ProactiveCards.swift")
+    close = body(cards, "func closeReply(_ id: String) {")
+    assert "kept.phase != .sending, kept.phase != .unknown" in close
+    made = body(cards, "func replyModel(for thread: ProactiveThread, transport: BriefReplyModel.Transport? = nil) -> BriefReplyModel {")
+    assert "replyKeys[thread.id] = BriefReplied.key(id: thread.id, receivedTs: thread.receivedTs)" in made
+    prune = body(cards, "func pruneReplies(keeping listed: Set<String>, answered: Set<String>? = nil) {")
+    assert "kept.phase != .sending" in prune
+    assert "kept.phase == .unknown" in prune
+    # The native check closes an unconfirmed reply and finds it again, with no Send.
+    delegate = swift("AppDelegate.swift")
+    check = body(delegate, "static func checkBriefReplyHoldsAndSurvives() async {")
+    unknown = check[check.index("// A send Mail didn't confirm"):]
+    assert unknown.index('apply(send: ["ok": false, "status": "unknown"])') \
+        < unknown.index("replies.closeReply(thread.id)") \
+        < unknown.index('"A reply whose send is unconfirmed is kept, with no live Send"')
+
+
+def test_a_cancelled_read_that_attaches_nothing_clears_its_reading_chip():
+    """Look, the picker or a command cancels a read in flight through
+    cancelAttachmentRead(); the "Reading clip…" chip it left was never cleared
+    when nothing was attached after it."""
+    model = swift("OverlayModel.swift")
+    cancel = body(model, "func cancelAttachmentRead() {")
+    assert 'attachedLabel == "Reading clip…"' in cancel and 'attachedLabel == "Reading document…"' in cancel
+    # Only when a read was in flight and nothing is attached, so another
+    # attachment's label and an idle chip are left alone.
+    assert "attachmentReadTask != nil" in cancel and "!hasAttachment" in cancel
+    assert cancel.index("attachmentReadTask != nil") < cancel.index("attachmentReadTask?.cancel()")
+    assert 'attachedLabel = ""' in cancel and "attachedImageName = nil" in cancel
+    # A new read cancels the old one first, then writes its own label.
+    clip = body(model, "func loadAttachment(url: URL, source: MediaAttachment.Source = .file) {")
+    assert clip.index("cancelAttachmentRead()") < clip.index('attachedLabel = "Reading clip…"')
+    doc = body(model, "private func loadDocument(url: URL) {")
+    assert doc.index("cancelAttachmentRead()") < doc.index('attachedLabel = "Reading document…"')
+
+
+def test_ask_about_keeps_a_question_already_typed_in_ask():
+    """Ask Harbor about this (Brief, Day, the move panel) assigned the box outright,
+    so a half-typed question was lost. It now goes after the draft, as a nudge's
+    prefill does, and both forms share one helper."""
+    model = swift("OverlayModel.swift")
+    plain = body(model, "func askAbout(_ text: String) {")
+    ref = body(model, "func askAbout(_ title: String, reference: String) {")
+    assert "input = text" not in plain and "input = quoted" not in ref
+    assert "prefillInput(text)" in plain and "prefillInput(quoted)" in ref
+    helper = body(model, "private func prefillInput(_ text: String) {")
+    assert "input.trimmingCharacters(in: .whitespacesAndNewlines)" in helper
+    # A box still holding an earlier prefill, untouched, has that prefill swapped
+    # for the new one, so a stale item's context is not sent and what was typed
+    # before the first prefill stays. tests/OverlayTransitionChecks.swift runs it.
+    assert "private var lastPrefill: String?" in model
+    assert 'private var prefillBase = ""' in model
+    assert "if input != lastPrefill {" in helper
+    assert 'input = prefillBase.isEmpty ? text : prefillBase + "\\n\\n" + text' in helper
+    assert "lastPrefill = input" in helper
+    # Both open Ask and resize the panel for the text now in the box.
+    for part in (plain, ref):
+        assert part.index("tab = .ask") < part.index("onResize()")
+
+
+def test_a_reply_opened_on_ready_pins_its_page_so_a_refresh_cannot_hide_it():
+    """With no page chosen (heroID nil) Ready shows the first page, and an email
+    was only there while it was first. A new card ahead of it moved the composer
+    out of view while `replying` still held the panel open. Reply now pins the
+    email's own page, off the Emails tab (which keeps its own place)."""
+    cards = swift("ProactiveCards.swift")
+    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {")
+    pin = "if !actions.onEmailsTab { actions.heroID = BriefReady.emailPageID(thread.id) }"
+    assert pin in card
+    assert card.index(pin) < card.index("actions.openReply(thread.id)")

@@ -332,7 +332,9 @@ final class MailMemoryReader {
         guard let path = MailMemoryReader.envelopeIndexPath(mailRoot) else {
             return ["ok": false, "error": "no_mail_index"]
         }
-        if emlxBuiltAt == nil { _ = rebuildEmlx() }
+        // Every listing, not only the first: mail that arrived or moved since the last build
+        // would read as not on disk. `rebuildEmlx` builds at most once per `rebuildInterval`.
+        _ = rebuildEmlx()
         let base = MailMemoryReader.versionDirectory(mailRoot)
         let map = emlx
         do {
@@ -454,9 +456,24 @@ final class MailMemoryReader {
         return sentMailboxNames.contains(folded)
     }
 
+    /// What servers call Trash, Junk and Drafts, with case and accents folded away: English,
+    /// then the languages of `sentMailboxNames` (Gmail and Exchange name these folders in the
+    /// account's language too: "[Gmail]/Corbeille", "Gelöschte Elemente", "Bozze").
+    static let hiddenMailboxNames: Set<String> = [
+        "trash", "deleted messages", "deleted items", "bin", "junk", "junk e-mail", "junk email", "spam", "drafts",
+        "papierkorb", "geloschte elemente", "geloschte objekte", "entwurfe", "junk-e-mail", "spamverdacht",
+        "corbeille", "elements supprimes", "brouillons", "courrier indesirable",
+        "papelera", "elementos eliminados", "borradores", "correo no deseado",
+        "lixeira", "lixo", "itens excluidos", "rascunhos", "lixo eletronico",
+        "cestino", "posta eliminata", "bozze", "posta indesiderata",
+        "prullenbak", "verwijderde items", "concepten", "ongewenste e-mail",
+        "papperskorgen", "borttagna objekt", "utkast", "skrappost", "papirkurv", "slettede elementer", "kladder",
+    ]
+
     /// True for a mailbox nothing is read from: Trash, Deleted Messages/Items, Bin, Junk
-    /// (Junk E-mail/Email), Spam or Drafts, by the last path component only. A name that
-    /// merely contains one ("Spam filters", "Trashed ideas") is not hidden.
+    /// (Junk E-mail/Email), Spam or Drafts, in any language of `hiddenMailboxNames` and
+    /// whatever its case or accents, by the last path component only. A name that merely
+    /// contains one ("Spam filters", "Trashed ideas") is not hidden.
     static func isHiddenMailbox(url: String) -> Bool {
         let decoded = url.removingPercentEncoding ?? url
         guard let scheme = decoded.range(of: "://") else { return false }
@@ -464,8 +481,8 @@ final class MailMemoryReader {
         guard let slash = rest.firstIndex(of: "/") else { return false }
         let name = rest[rest.index(after: slash)...].split(separator: "/", omittingEmptySubsequences: true).last
         guard let name else { return false }
-        return ["trash", "deleted messages", "deleted items", "bin", "junk", "junk e-mail", "junk email",
-                "spam", "drafts"].contains(name.lowercased())
+        let folded = String(name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        return hiddenMailboxNames.contains(folded)
     }
 
     /// The saved file for one attachment:
@@ -592,9 +609,10 @@ final class MailMemoryReader {
         if since > 0 { clauses.append("m.date_received > ?"); binds.append(.double(since)) }
         if until > 0 { clauses.append("m.date_received < ?"); binds.append(.double(until)) }
         if !rfcIDs.isEmpty {
-            // Without the header table nothing can match an RFC Message-ID.
+            // Without the header table nothing can match an RFC Message-ID. The service sends
+            // ids casefolded (bridge.norm_rfc) and Mail keeps the header as written, so case is ignored.
             guard global else { return ([], false) }
-            clauses.append("g.message_id_header IN (" + rfcIDs.map { _ in "?" }.joined(separator: ",") + ")")
+            clauses.append("g.message_id_header COLLATE NOCASE IN (" + rfcIDs.map { _ in "?" }.joined(separator: ",") + ")")
             for id in rfcIDs { binds.append(.text(id)) }
         }
         if let only {

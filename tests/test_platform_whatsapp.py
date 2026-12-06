@@ -202,6 +202,44 @@ def test_send_refuses_when_the_app_said_whatsapp_or_accessibility_is_missing(mon
     assert called == []
 
 
+def test_send_refuses_when_whatsapps_store_could_not_be_read(monkeypatch):
+    """A store Harbor can't read (a layout it doesn't recognise, say) means the sent
+    row could never be looked for: refused before anything leaves Harbor, as without
+    Full Disk Access, never pressed and reported "handed over"."""
+    turn_on_and_pick(ROBIN)
+    called = []
+
+    async def request(*a, **k):
+        called.append(a)
+        return {"ok": True, "status": "succeeded", "delivery": "handed_over"}
+    monkeypatch.setattr("service.assistant.outbox.request", request)
+    store._reset_for_tests()   # Harbor restarted, and no read since has worked
+    client().post("/platforms/whatsapp/sync", json={"diagnostics": {
+        "available": False, "reason_kind": "unreadable",
+        "reason": "WhatsApp's store has a layout Harbor doesn't recognise (no ZWAMESSAGE.ZTEXT)."}})
+    refused = asyncio.run(adapter().send(ROBIN, "On my way"))
+    assert refused.status == "not_sent" and refused.dispatch_started is False
+    assert "Nothing was sent" in refused.error and called == []
+    # Read again: the send goes to the app.
+    client().post("/platforms/whatsapp/sync", json={"records": [], "channels": CHANNELS})
+    assert asyncio.run(adapter().send(ROBIN, "On my way")).status == "handed_over" and len(called) == 1
+
+
+def test_source_check_the_app_opens_nothing_when_whatsapps_store_cant_be_read():
+    """Source check only (greps WhatsAppSender.swift; the order is also checked by the
+    Swift regression). The adapter's refusal above goes by the last read; the app reads
+    the store's newest row itself before it opens WhatsApp, and an unreadable store
+    refuses there, so Return is never pressed for a send no row could ever confirm."""
+    sender = (ROOT / "app/Sources/HarborApp/WhatsAppSender.swift").read_text()
+    run = sender[sender.index("private static func run("):sender.index("// MARK: Accessibility")]
+    guard = "guard let baseline = WhatsAppStore.newestMessageKey(path: storePath) else {"
+    opened = run.index("NSWorkspace.shared.open(")
+    assert guard in run and run.index(guard) < opened
+    assert "return refuse(actionId, .storeUnreadable)" in run[run.index(guard):opened]
+    assert 'case storeUnreadable = "store_unreadable"' in sender
+    assert "guard let pressKey" not in run
+
+
 # --- results ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("answer,status,dispatched", [

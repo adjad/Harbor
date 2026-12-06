@@ -332,6 +332,13 @@ enum HarborResetChecks {
         let study = source("app/Sources/HarborApp/StudyCredentialStore.swift")
         check(study.contains("_ = SecItemDelete(query(provider: SecretReplacement.spare(for: provider)) as CFDictionary)"),
               "removing a Study key also drops its spare account")
+        let removeKey = study.components(separatedBy: "static func remove(provider: String) {")[1]
+            .components(separatedBy: "\n    }\n")[0]
+        check(study.contains("static let legacyService = \"com.wisp.study\"")
+              && removeKey.contains("for account in [provider, SecretReplacement.spare(for: provider)] {")
+              && removeKey.contains("kSecAttrService as String: legacyService")
+              && removeKey.range(of: "legacyService")!.lowerBound > removeKey.range(of: "#else")!.lowerBound,
+              "Remove key also deletes the key and its spare under the pre-rename service, which the service would copy forward")
 
         let model = source("app/Sources/HarborApp/OverlayModel.swift")
         check(model.contains("case .resetharbor: openResetCard()"), "/resetharbor opens the card, nothing more")

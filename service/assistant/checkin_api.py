@@ -154,6 +154,9 @@ async def cancel_event(body: CancelEvent, request: Request):
         _refuse(403, "not_allowed", "Cancel this from Harbor's Day tab.")
     if (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower() != "application/json":
         _refuse(415, "not_allowed", "Content-Type must be application/json.")
+    from service.safety import read_only
+    if read_only():
+        _refuse(403, "not_allowed", "View-only mode: Calendar can't be changed. Nothing was cancelled.")
     row = assistant_store.calendar_occurrence(body.source_id, body.expected_start_ts)
     if row is None:
         _refuse(404, "not_found", "That event is no longer in your synced Calendar; nothing was cancelled.")

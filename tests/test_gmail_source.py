@@ -231,6 +231,11 @@ class GmailSource(unittest.TestCase):
         self.assertEqual(G.extract_body(sjis), "会議の資料")
         unknown = part("text/plain", "plain café".encode(), "text/plain; charset=x-made-up")
         self.assertEqual(G.extract_body(unknown), "plain café")
+        # Codecs Python knows but that refuse to decode text ("undefined", "idna"
+        # with errors="replace") read as UTF-8 too, rather than raising.
+        for charset in ("undefined", "idna", "UNDEFINED"):
+            refused = part("text/plain", "plain café".encode(), f"text/plain; charset={charset}")
+            self.assertEqual(G.extract_body(refused), "plain café", charset)
         alternative = {"mimeType": "multipart/alternative", "parts": [
             part("text/plain", b"  \r\n "), part("text/html", b"<p>Your synthetic receipt</p>")]}
         self.assertEqual(G.extract_body(alternative), "Your synthetic receipt")
@@ -460,6 +465,53 @@ class GmailSource(unittest.TestCase):
         self.assertEqual(headers["error"], "")
         self.assertTrue(headers["fresh"])
         self.assertIn("timed out", E.email_source_details(part="raw")[0]["error"])
+
+    def test_slow_folder_and_junk_extras_do_not_mark_just_published_headers_timed_out(self):
+        async def ids(http, limit, **kwargs):
+            await asyncio.sleep(0.02)
+            return ["m1"]
+
+        async def meta(http, wanted):
+            G._meta[(ME, "m1")] = G.parse_metadata(msg("m1", "Just fetched"))
+            return []
+
+        async def slow_folders(http, account):
+            await asyncio.sleep(10)
+
+        async def background():
+            # The minute loop's part, cut short by its own timeout during the extras.
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(G._sync_account(ME, ("headers",)), 0.2)
+
+        with patch.object(G, "_list_ids", ids), patch.object(G, "_ensure_meta", meta), \
+             patch.object(G, "_sync_folders", slow_folders), patch.object(G, "_still_connected", lambda: True):
+            # Ask's bounded refresh.
+            asyncio.run(G.refresh_if_stale(timeout=0.2))
+            headers = E.email_source_details(part="headers")[0]
+            self.assertEqual(headers["error"], "")
+            self.assertTrue(headers["fresh"])
+            self.assertIn("Just fetched", E._headers)
+            self.assertNotIn(ME, G._errors)
+            # An earlier failure is over once headers arrive, as when the pass finishes.
+            G._errors[ME] = "Google could not be reached; try again when online"
+            asyncio.run(background())
+            self.assertNotIn(ME, G._errors)
+            self.assertEqual(E.email_source_details(part="headers")[0]["error"], "")
+
+            # Ask waits on the lock of a background sync that publishes and then runs
+            # over in its extras: Ask's own timeout fires at the lock, after the publish.
+            async def waits_on_the_lock():
+                G._last[ME]["headers"] = 0
+                syncing = asyncio.ensure_future(G._sync_account(ME, ("headers",)))
+                await asyncio.sleep(0)
+                self.assertTrue(G._locks[(ME, "headers")].locked(), "the background sync holds the lock")
+                await G.refresh_if_stale(timeout=0.2)
+                syncing.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await syncing
+            asyncio.run(waits_on_the_lock())
+            self.assertEqual(E.email_source_details(part="headers")[0]["error"], "")
+            self.assertNotIn(ME, G._errors)
 
     def test_fresh_empty_provider_is_distinct_from_stale_empty(self):
         self.publish(headers="")
@@ -3206,6 +3258,58 @@ class GoogleConnectAndErase(unittest.TestCase):
             self.assertEqual(set(G._raw[ME]), {"c"})
             G.erase_account_data(ME)
             self.assertNotIn(ME, G._raw, "erase drops the cached bodies")
+
+    def test_one_body_in_a_charset_that_cannot_decode_does_not_stop_the_raw_sync(self):
+        def odd(mid):
+            message = msg(mid, "Form notice")
+            message["payload"]["headers"].append(
+                {"name": "Content-Type", "value": "text/plain; charset=undefined"})
+            return message
+
+        async def fake_get(http, path, params=()):
+            if path == "messages":
+                return {"messages": [{"id": i} for i in ("a", "odd", "c")]}
+            mid = path.split("/")[-1]
+            return odd(mid) if mid == "odd" else msg(mid)
+        cached = []
+        with patch.object(G, "_get", fake_get), patch.object(G, "_still_connected", lambda: True), \
+             patch.object(E, "cache_external_emails", lambda **kw: cached.append(kw["raw"])):
+            asyncio.run(G._sync_raw(None, ME))
+        self.assertEqual(set(G._raw[ME]), {"a", "odd", "c"})
+        self.assertEqual(len(cached[-1].split("\x02")), 3)
+        self.assertIn("raw", G._last[ME])
+
+    def test_a_raw_sync_cut_short_by_its_timeout_keeps_the_bodies_it_fetched(self):
+        ids = [f"m{n}" for n in range(8)]
+        stalled, fetched, cached = {"m5", "m6", "m7"}, [], []
+
+        async def fake_get(http, path, params=()):
+            if path == "messages":
+                return {"messages": [{"id": i} for i in ids]}
+            mid = path.split("/")[-1]
+            if mid in stalled:
+                await asyncio.sleep(10)
+            fetched.append(mid)
+            return msg(mid)
+
+        async def cut_short():
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(G._sync_raw(None, ME), 0.3)
+
+        with patch.object(G, "_get", fake_get), patch.object(G, "_still_connected", lambda: True), \
+             patch.object(G, "_cloud", lambda: False), \
+             patch.object(E, "cache_external_emails", lambda **kw: cached.append(kw["raw"])):
+            asyncio.run(cut_short())
+            self.assertEqual(sorted(fetched), ["m0", "m1", "m2", "m3", "m4"])
+            self.assertEqual(cached, [], "nothing is published from a pass cut short")
+            self.assertNotIn("raw", G._last.get(ME, {}))
+            stalled.clear()
+            fetched.clear()
+            asyncio.run(G._sync_raw(None, ME))
+        self.assertEqual(sorted(fetched), ["m5", "m6", "m7"], "the next pass fetches only the rest")
+        self.assertEqual(set(G._raw[ME]), set(ids))
+        self.assertEqual(len(cached[-1].split("\x02")), 8)
+        self.assertIn("raw", G._last[ME])
 
     def test_raw_sync_stores_nothing_for_an_account_disconnected_meanwhile(self):
         async def fake_get(http, path, params=()):

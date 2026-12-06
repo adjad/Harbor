@@ -342,10 +342,13 @@ _TEXT_ME_KINDS = (("reminders", "your reminders when they're due"),
                   ("deadlines", "exams and assignments 3 hours before"),
                   ("events", "meetings and events before they start"),
                   ("urgent", "urgent mail and texts"))
-_AUTO_ADD = ("Because you let me act for you, I may add a time-sensitive event or deadline from {source} "
-             "to your Calendar or Reminders on my own, add a reminder to reply when someone you email "
-             "asked you something by email over a day ago, in a Google account you linked, and hold a free hour on my own Day plan (never on your calendar) "
-             "for work due soon, then tell you, with Undo. {email}")
+_AUTO_ADD = "Because you let me act for you, I may {does}, then tell you, with Undo."
+# Reply reminders and held hours, each a kind of its own (acting.KIND_KEYS): as said in the
+# sentence above, and as a fragment of a combined one.
+_AUTO_REPLY = ("add a reminder to reply when someone you email asked you something by email over a day ago, "
+               "in a Google account you linked", "a reminder to reply to an email in a Google account you linked")
+_AUTO_HOLD = ("hold a free hour on my own Day plan (never on your calendar) for work due soon",
+              "a held hour on my own Day plan")
 _ROUTINE = {
     "held": ("For your first few days I only suggest reminders from your routine. After that I may "
              "add a reminder or a Tentative hold in Harbor's own schedule on my own and tell you, with Undo."),
@@ -374,8 +377,9 @@ def _auto_add_more() -> tuple[bool, bool]:
 
 
 def _auto_add_chats() -> bool:
-    """Whether the yes names "add_chats" (acting.ACTIONS): autoadd adds from a message
-    written to the owner in a picked WhatsApp, Slack or Discord chat. Unreadable: no."""
+    """Whether the yes names "add_chats" (acting.ACTIONS): autoadd adds from a picked
+    WhatsApp or Slack DM, or a picked Slack chat's message that @mentions the owner.
+    Unreadable: no."""
     try:
         from service.proactive import acting
         return acting.enabled("add_chats")
@@ -383,27 +387,52 @@ def _auto_add_chats() -> bool:
         return False
 
 
-def _auto_add_lines() -> tuple[str, str]:
-    """(full sentence, fragment) for proactive auto-add, by what the yes names."""
-    texts, email = _auto_add_more()
-    if not texts:
-        source, short = "an iMessage with a saved contact", "an iMessage"
-    elif not email:
-        source = "an iMessage, a text (SMS or RCS) or a group chat message from a saved contact"
-        short = "an iMessage, a text or a group chat"
-    else:
-        source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
-                  "an email from someone you know that Google verified")
-        short = "an iMessage, a text, a group chat or a verified email"
-    if _auto_add_chats():
-        source += ", or a message written to you in a WhatsApp, Slack or Discord chat you picked"
-        short += " or a picked chat"
-    tail = ("For any other date in an email I show a card and wait for your tap." if email else
-            "For a date in an email I show a card and wait for your tap.")
-    return (_AUTO_ADD.format(source=source, email=tail),
-            f"a time-sensitive event or deadline from {short} to your "
-            "Calendar or Reminders, a reminder to reply to an email in a Google account you linked, and a held hour on my "
-            "own Day plan (you let me act for you)")
+def _auto_also() -> tuple[bool, bool]:
+    """(reply reminders, held hours): whether the yes names "follow_up" and "hold"
+    (acting.ACTIONS). Each is a kind of its own (acting.KIND_KEYS), checked by
+    followups.py and autohold.py: a yes to adding alone names neither.
+    Unreadable: say they may."""
+    try:
+        from service.proactive import acting
+        return acting.enabled("follow_up"), acting.enabled("hold")
+    except Exception:  # noqa: BLE001
+        return True, True
+
+
+def _auto_add_lines(add: bool = True, reply: bool = True, hold: bool = True) -> tuple[str, str]:
+    """(full sentence, fragment) for what "Let Harbor act for me" does on its own,
+    naming only the kinds the yes covers (`add`, `reply`, `hold`), and what it adds
+    from by what the yes names."""
+    does: list[tuple[str, str]] = []
+    tail = ""
+    if add:
+        texts, email = _auto_add_more()
+        if not texts:
+            source, short = "an iMessage with a saved contact", "an iMessage"
+        elif not email:
+            source = "an iMessage, a text (SMS or RCS) or a group chat message from a saved contact"
+            short = "an iMessage, a text or a group chat"
+        else:
+            source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
+                      "an email from someone you know that Google verified")
+            short = "an iMessage, a text, a group chat or a verified email"
+        if _auto_add_chats():
+            source += (", or a WhatsApp or Slack direct message, or a Slack message that @mentions you, "
+                       "in a chat you picked")
+            short += " or a picked chat"
+        does.append((f"add a time-sensitive event or deadline from {source} to your Calendar or Reminders on my own",
+                     f"a time-sensitive event or deadline from {short} to your Calendar or Reminders"))
+        tail = (" For any other date in an email I show a card and wait for your tap." if email else
+                " For a date in an email I show a card and wait for your tap.")
+    if reply:
+        does.append(_AUTO_REPLY)
+    if hold:
+        does.append(_AUTO_HOLD)
+
+    def listed(parts: list[str]) -> str:
+        return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + ", and " + parts[-1]
+    return (_AUTO_ADD.format(does=listed([full for full, _ in does])) + tail,
+            listed([short for _, short in does]) + " (you let me act for you)")
 
 
 def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
@@ -415,8 +444,10 @@ def _automatic_adds() -> tuple[str, list[tuple[str, str, bool]]]:
     _write_mode, so a refusal there means they don't write."""
     mode = _write_mode()
     adds: list[tuple[str, str, bool]] = []
-    if _auto_add_on():
-        adds.append((*_auto_add_lines(), False))
+    add = _auto_add_on()
+    reply, hold = _auto_also()
+    if add or reply or hold:
+        adds.append((*_auto_add_lines(add, reply, hold), False))
     routine = _routine_state()
     if mode == "unknown" and routine != "off":
         routine = "unknown"
@@ -629,7 +660,9 @@ def overview() -> str:
     out += ["", "**Try asking**"] + [f"- \"{prompt}\"" for prompt in _try_its(sources, tools)]
     out += ["",
             "**Where things are**",
-            "- Press ⌥ Space to ask me from anywhere, or ⌥⇧Space to ask out loud.",
+            "- Press ⌥ Space to ask me from anywhere, or ⌥⇧Space to ask out loud. If you picked "
+            "another Ask shortcut in Settings › General, use it (with ⇧ added for voice; a "
+            "shortcut that already uses ⇧ has no voice key).",
             "- Type / in Ask to see shortcuts, like /today and /report.",
             "- Brief and Day are the tabs next to Ask: a summary of what's new, and your plan for today.",
             "- Getting to know you (type /about) tells me your name and what matters to you, "
@@ -667,9 +700,11 @@ def identity() -> str:
                  "to a server.")
     out = [intro,
            "",
-           "Open me any time with **⌥Space** or by moving the pointer to the notch. Ask me anything "
-           "(press **⌥⇧Space** to ask out loud), check **Brief** for your day at a glance, or **Day** "
-           "for today's timeline."]
+           "Open me any time with **⌥Space** (or the shortcut you picked in **Settings › General**) "
+           "or by moving the pointer to the notch. Ask me anything "
+           "(press **⌥⇧Space** to ask out loud, unless you picked another Ask shortcut: voice is it "
+           "plus ⇧, and a shortcut that already uses ⇧ has none), check **Brief** for your day "
+           "at a glance, or **Day** for today's timeline."]
     if name:
         out += ["", f"And you're {name}: you told me in Getting to know you. Type **/about** to change it."]
     else:
@@ -884,6 +919,12 @@ _VOICE_LOCAL = ("Your voice is turned into text by my model on this Mac; I keep 
                 "leaves your Mac. It needs a model that can hear, like Gemma 4 E4B.")
 _VOICE_CLOUD = ("Your recording is sent to {host} to be turned into text, and Harbor keeps no recording. "
                 "It needs a cloud model that can hear, like Gemini 3.8 Flash.")
+# Where Mail suggestions read mail (service/mail_memory/runner.py): this Mac, or the cloud
+# model under cloud "Everything", which reads further back (CLOUD_WINDOW_DAYS).
+_MAIL_LOCAL = "from the last 90 days, on this Mac"
+_MAIL_CLOUD = "from the last {days} days, sending each email's text to the cloud model at {host}"
+_MAIL_UNSURE = "from recent months (I couldn't check just now whether that is on this Mac or with a cloud model)"
+_MAIL_PAUSED = "paused while a cloud model answers for me, so I read none of your mail for them now. Otherwise, "
 
 
 # How-to entries: (keywords that pick it, the step). A specific question
@@ -891,9 +932,12 @@ _VOICE_CLOUD = ("Your recording is sent to {host} to be turned into text, and Ha
 # gets the whole guide.
 _HOWTO = (
     (r"open|start|launch|find|summon|shortcut|hotkey|notch",
-     "**Open Harbor**: press **⌥Space** from any app, or move the pointer to the notch."),
+     "**Open Harbor**: press **⌥Space** from any app, or move the pointer to the notch. Another "
+     "app already uses ⌥Space? Pick a different Ask shortcut in **Settings › General**."),
     (r"voice|speak|talk|dictat|microphone|\bmic\b|siri|out loud|aloud|hands.free|say it",
-     "**Ask by voice**: press **⌥⇧Space** from any app, or click the mic in Ask (or in Brief and "
+     "**Ask by voice**: press **⌥⇧Space** from any app (if you changed the Ask shortcut in "
+     "**Settings › General**, it's that one with ⇧ added; a shortcut that already uses ⇧ has none), "
+     "or click the mic in Ask (or in Brief and "
      "Day to ask about your day). Harbor sends your question when you pause and reads the answer "
      "aloud; choose when in Settings (the gear) → **Read answers aloud**. " + _VOICE_LOCAL),
     (r"ask|talk|chat|use|question|type",
@@ -907,7 +951,7 @@ _HOWTO = (
      "window's Memory → About you."),
     (r"mail suggestion|suggestions? from (?:my )?(?:mail|email)|found in your mail|old(?:er)? (?:mail|email)|mail memory",
      "**Mail suggestions**: when nobody is asking me anything, I read your Sent mail and Mail's "
-     "Primary, Transactions and Updates from the last 90 days, on this Mac, and find dates you "
+     "Primary, Transactions and Updates " + _MAIL_LOCAL + ", and find dates you "
      "might forget. The Brief shows only the important ones (yours to keep, from a person, about "
      "money, an account or an appointment) due within 30 days: **Add** puts one in Reminders. "
      "I never read spam, trash or archive. Promotions (Mail's, and Gmail's Promotions and Social tabs) "
@@ -975,10 +1019,31 @@ def _voice_step(step: str) -> str:
     return step.replace(_VOICE_LOCAL, cloud)
 
 
+def _mail_step(step: str) -> str:
+    """The Mail suggestions step as the walk stands now, by the walk's own checks
+    (runner._stand_down, runner.window_days): a remote-only profile with
+    remote_parity (cloud "Everything" answering) reads on the cloud model, one
+    without it stands the walk down. Pending Everything and an optional cloud
+    model leave it on this Mac."""
+    try:
+        from service.inference.remote_policy import remote_only_profile, remote_parity
+        profile = remote_only_profile()
+        if profile is None:
+            return step
+        if not remote_parity():
+            return step.replace("**Mail suggestions**: ", "**Mail suggestions**: " + _MAIL_PAUSED, 1)
+        from service.mail_memory.runner import CLOUD_WINDOW_DAYS
+        cloud = _MAIL_CLOUD.format(days=CLOUD_WINDOW_DAYS, host=_host(getattr(profile, "base_url", "")))
+    except Exception:  # noqa: BLE001 - never say "on this Mac" unchecked
+        cloud = _MAIL_UNSURE
+    return step.replace(_MAIL_LOCAL, cloud)
+
+
 def _howto_steps(guide: bool) -> list[tuple[str, str]]:
     """The how-to entries this build can follow: without Google sign-in or a
     connected account, the Google steps change (or drop out of the guide)."""
-    howto = [(keys, _voice_step(step) if _VOICE_LOCAL in step else step) for keys, step in _HOWTO]
+    howto = [(keys, _voice_step(step) if _VOICE_LOCAL in step else
+              _mail_step(step) if _MAIL_LOCAL in step else step) for keys, step in _HOWTO]
     if _google_connected() or _google_sign_in():
         return howto
     steps = []

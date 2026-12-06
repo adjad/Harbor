@@ -27,7 +27,8 @@ OPENROUTER_ENDPOINT = {**GEMINI_ENDPOINT, "provider": "openrouter",
 
 @pytest.fixture
 def store(monkeypatch):
-    cfg = {"inference": {
+    cfg = {"roles": {"general": "local-test-model", "research": "local-test-model"},
+           "default_role": "general", "inference": {
         "endpoints": {"cloud": copy.deepcopy(GEMINI_ENDPOINT)},
         "bindings": {"research": {"endpoint": "cloud", "model_id": "gemini-3.8-flash",
                                   "context_window": 32000}},
@@ -124,6 +125,65 @@ def test_disconnecting_while_on_leaves_no_super_model_to_restore(store):
     config.disable_cloud_provider()                          # the key is disconnected
     post(False)                                              # a later off from the API
     assert cfg["inference"]["super_model"]["enabled"] is False
+
+
+# The app accepts a window above 262,144 only in an "everything" reply (its settings check).
+SINGLE_ROLE_WINDOW_LIMIT = 262144
+
+
+def _disconnect():
+    return asyncio.run(main.disconnect_cloud_inference())
+
+
+def test_disconnecting_while_on_answers_within_the_single_role_window(store):
+    cfg, _reads, _probes = store
+    post(True)
+    assert config.cloud_provider_settings()["context_window"] > SINGLE_ROLE_WINDOW_LIMIT
+    reply = _disconnect()
+    assert reply["enabled"] is False and reply["everything"] is False
+    assert reply["roles"] == []
+    assert 512 <= reply["context_window"] <= SINGLE_ROLE_WINDOW_LIMIT
+    assert config.cloud_provider_settings()["context_window"] <= SINGLE_ROLE_WINDOW_LIMIT
+
+
+def test_disconnecting_while_on_returns_the_cloud_roles_to_local_models(store):
+    cfg, _reads, _probes = store
+    post(True)
+    _disconnect()
+    bindings = cfg["inference"]["bindings"]
+    assert not [role for role, b in bindings.items() if b.get("endpoint") == "cloud"]
+    assert bindings["research"]["endpoint"] == "local"
+    assert bindings["research"]["model_id"] == "local-test-model"
+
+
+def test_disconnecting_while_on_gives_back_the_earlier_super_model_switched_off(store):
+    cfg, _reads, _probes = store
+    post(True)
+    _disconnect()
+    assert cfg["inference"]["super_model"] == {"enabled": False, "model_id": "gemini-3.8-flash",
+                                               "context_window": 32000}
+    assert config.cloud_provider_settings()["context_window"] == 32000
+
+
+def test_disconnecting_an_everything_connection_made_from_connect_lowers_its_window(store):
+    # Connect with "everything" (the Intel path) saves the cloud model's own window and keeps
+    # no earlier Super Model setting; a disconnect must still leave one the app accepts.
+    cfg, _reads, _probes = store
+    config.set_cloud_everything(copy.deepcopy(GEMINI_ENDPOINT), "gemini-3.8-flash", 1_000_000)
+    assert config.cloud_provider_settings()["roles"] == ["everything"]
+    reply = _disconnect()
+    assert reply["roles"] == [] and reply["context_window"] <= SINGLE_ROLE_WINDOW_LIMIT
+    assert cfg["inference"]["super_model"]["context_window"] <= SINGLE_ROLE_WINDOW_LIMIT
+    assert cfg["inference"]["super_model"]["enabled"] is False
+
+
+def test_a_window_an_earlier_disconnect_left_too_large_is_reported_within_the_limit(store):
+    cfg, _reads, _probes = store
+    cfg["inference"]["endpoints"]["cloud"]["enabled"] = False
+    cfg["inference"]["super_model"] = {"enabled": False, "model_id": "gemini-3.8-flash",
+                                       "context_window": 1_000_000}
+    cfg["remote_parity"] = False
+    assert config.cloud_provider_settings()["context_window"] == SINGLE_ROLE_WINDOW_LIMIT
 
 
 @pytest.mark.parametrize("endpoint", [None, OPENROUTER_ENDPOINT,

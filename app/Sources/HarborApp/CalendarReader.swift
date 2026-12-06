@@ -531,9 +531,12 @@ final class CalendarReader {
         }
     }
 
+    /// The title is the one readSnapshot synced (a blank one reads "(untitled)"),
+    /// so a Cancel or Move's expected title, which the service took from that
+    /// row, matches the event it came from.
     private static func facts(_ ev: EKEvent) -> CalendarEventFacts {
         CalendarEventFacts(
-            title: ev.title ?? "(untitled)",
+            title: RemindersWriter.syncedTitle(ev.title),
             start: ev.startDate?.timeIntervalSince1970 ?? .nan,
             end: ev.endDate?.timeIntervalSince1970 ?? .nan,
             isAllDay: ev.isAllDay,

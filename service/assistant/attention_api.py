@@ -65,8 +65,15 @@ def status():
     recent = ledger.recent(100, SHOWN_STATES)
     paired_sources = {r['source_id'].removeprefix('preview:') for r in recent
                       if r['source_id'].startswith('preview:')}
+    # One row per message. A preview stands in for the reminder path's own preview of the same
+    # text, but once that path has decided it (added, capped, unknown, undone...) its row is the
+    # record, with its Undo, and an Add for the same message is not offered beside it.
+    decided = {r['source_id'] for r in recent if r['state'] != 'shadow'
+               and not r['source_id'].startswith(('preview:', 'capture:'))}
     recent = [r for r in recent if not r['source_id'].startswith('capture:')
-              and r['source_id'] not in paired_sources][:20]
+              and not (r['state'] == 'shadow' and r['source_id'] in paired_sources)
+              and not (r['state'] == 'shadow' and r['source_id'].startswith('preview:')
+                       and r['source_id'].removeprefix('preview:') in decided)][:20]
     quiet = user_hours.quiet_hours()
     return {
         "settings": {**asdict(settings), "quiet_start": quiet.start_minute // 60, "quiet_end": quiet.end_minute // 60},

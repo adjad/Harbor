@@ -33,10 +33,32 @@ enum CloudConsent {
         + "Harbor asks it to use only providers that don't keep or train on it; your OpenRouter privacy "
         + "settings can narrow that further."
 
-    /// Who the provider is, for the yes: the preset and the host it is pointed at. The
-    /// endpoint can be edited under a preset, so a yes for one host never covers another.
+    /// Who the provider is, for the yes: the kind of provider and the host it is pointed at.
+    /// The endpoint can be edited under a preset, so a yes for one host never covers another.
+    /// The service saves the kind and the URL, not the chip the person picked, and
+    /// SettingsLoader.refreshCloud guesses the chip again from them, so the key can't use the
+    /// chip: the OpenAI and OpenAI-compatible chips are one kind here.
     static func providerKey(preset: String, baseURL: String) -> String {
-        preset + "|" + (host(baseURL) ?? baseURL.lowercased())
+        let hostName = host(baseURL)
+        return providerKind(preset: preset, host: hostName) + "|" + (hostName ?? baseURL.lowercased())
+    }
+
+    /// What the service tells apart, as refreshCloud reads it back: OpenRouter, the Gemini
+    /// API (or Google's own host, which an earlier build saved as OpenAI-compatible) and
+    /// any other OpenAI-compatible endpoint.
+    private static func providerKind(preset: String, host: String?) -> String {
+        if preset == "openrouter" { return "openrouter" }
+        if preset == "gemini" || host == "generativelanguage.googleapis.com" { return "gemini" }
+        return "openai-compatible"
+    }
+
+    /// The keys a yes for the same host was recorded under when the key held the chip. Only
+    /// the OpenAI and custom chips are now one kind; OpenRouter and Gemini keep their keys.
+    private static func legacyKeys(_ provider: String) -> [String] {
+        guard let bar = provider.firstIndex(of: "|") else { return [] }
+        let hostName = String(provider[provider.index(after: bar)...])
+        guard provider.hasPrefix("openai-compatible|") || provider.hasPrefix("gemini|") else { return [] }
+        return ["openai|" + hostName, "custom|" + hostName]
     }
 
     /// The provider's name, as the person picked it: the preset's label while the
@@ -51,7 +73,8 @@ enum CloudConsent {
     }
 
     static func given(_ kind: String, provider: String, in defaults: UserDefaults = .standard) -> Bool {
-        (defaults.stringArray(forKey: defaultsKey) ?? []).contains(entry(kind, provider))
+        let saved = defaults.stringArray(forKey: defaultsKey) ?? []
+        return ([provider] + legacyKeys(provider)).contains { saved.contains(entry(kind, $0)) }
     }
 
     static func record(_ kinds: [String], provider: String, in defaults: UserDefaults = .standard) {

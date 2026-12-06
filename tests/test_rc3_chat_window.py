@@ -118,6 +118,19 @@ def test_what_is_typed_survives_a_rebuilt_composer():
     assert ".id(textSize)" in views and ".id(conversation.id)" in views
 
 
+def test_a_dropped_message_never_replaces_what_was_typed_meanwhile():
+    # The box stays editable during a reply, so the store reads it before it puts
+    # a dropped message back; with words in it, the message stays in the chat.
+    handle = _body(_read("Chat/ChatStore.swift"), "private func handle(_ event: ChatEvent")
+    dropped = handle[handle.index("case .droppedEmpty:"):]
+    blank = "if conversation.composerDraft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {"
+    assert dropped.index(blank) < dropped.index("conversation.restoredInput = ")
+    kept = dropped[dropped.index("} else {", dropped.index(blank)):]
+    assert kept.index("kept = true") < kept.index("conversation.messages[i] = message")
+    assert "restoredInput" not in kept[:kept.index("conversation.messages[i] = message")]
+    assert "Your message stays in the chat above, and what you typed is still in the box." in dropped
+
+
 def test_the_card_says_what_always_allow_covers_whenever_it_is_offered():
     card = _body(_read("Chat/ChatViews.swift"), "struct ChatApprovalCard: View")
     # A rule with no folder or site covers every action of the tool, and the card says so.

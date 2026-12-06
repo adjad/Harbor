@@ -23,6 +23,10 @@ enum StudyCredentialError: LocalizedError {
 /// trusts Harbor and `/usr/bin/security` so the backend's read is prompt-free.
 enum StudyCredentialStore {
     static let service = "com.harbor.study"
+    /// The service a key was saved under before Harbor was renamed. The backend copies
+    /// a key it finds there forward on its next use (keychain_legacy), so removing a
+    /// key removes that one too.
+    static let legacyService = "com.wisp.study"
     static let providers: Set<String> = ["openrouter", "gemini"]
     static let maxBytes = 4096
 
@@ -54,6 +58,12 @@ enum StudyCredentialStore {
         #else
         _ = SecItemDelete(query(provider: provider) as CFDictionary)
         _ = SecItemDelete(query(provider: SecretReplacement.spare(for: provider)) as CFDictionary)
+        for account in [provider, SecretReplacement.spare(for: provider)] {
+            let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                       kSecAttrService as String: legacyService,
+                                       kSecAttrAccount as String: account]
+            _ = SecItemDelete(item as CFDictionary)
+        }
         #endif
     }
 

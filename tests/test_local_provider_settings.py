@@ -229,6 +229,88 @@ def test_connect_accepts_nonempty_final_after_whitespace_chunk(monkeypatch) -> N
     assert len(saved) == 1
 
 
+# A thinking model (LM Studio's reasoning_content, Ollama's reasoning, an inline
+# <think>) can spend the whole short budget thinking and end on "length" with no
+# answer text: that is still a working streaming reply.
+@pytest.mark.parametrize("events", [
+    [{"kind": "reasoning", "text": "The user wants me to reply with OK, so"},
+     {"kind": "final", "message": {"role": "assistant", "content": "",
+                                   "reasoning_content": "The user wants me to reply with OK, so",
+                                   "_truncated": True}}],
+    [{"kind": "final", "message": {"role": "assistant", "content": "",
+                                   "reasoning_content": "Okay, a short reply is wanted."}}],
+    [{"kind": "reasoning", "text": "Short reply."}, {"kind": "content", "text": "OK"},
+     {"kind": "final", "message": {"role": "assistant", "content": "OK", "reasoning_content": "Short reply."}}],
+])
+def test_connect_accepts_a_reply_that_is_all_reasoning(monkeypatch, events) -> None:
+    import service.main as main
+
+    saved = []
+
+    class FakeClient:
+        def __init__(self, *, target, timeout):
+            pass
+
+        async def models(self):
+            return ["Ling"]
+
+        async def stream_events(self, model, messages, **kwargs):
+            for event in events:
+                yield event
+
+        async def aclose(self):
+            pass
+
+    async def saved_settings():
+        return {"enabled": True}
+
+    monkeypatch.setattr(main, "OMLXClient", FakeClient)
+    monkeypatch.setattr(main, "set_local_provider", lambda *args, **kwargs: saved.append(args))
+    monkeypatch.setattr(main, "get_local_provider_inference", saved_settings)
+    result = asyncio.run(main.connect_local_provider_inference({
+        "base_url": "http://127.0.0.1:8767", "api_prefix": "/v1",
+        "model_id": "Ling", "context_window": 8192, "roles": ["reasoning"],
+    }))
+    assert result["enabled"] is True
+    assert len(saved) == 1
+
+
+@pytest.mark.parametrize("events", [
+    # Only blank reasoning, or reasoning and no end to the stream: nothing works yet.
+    [{"kind": "reasoning", "text": "  "},
+     {"kind": "final", "message": {"role": "assistant", "content": "", "reasoning_content": "  "}}],
+    [{"kind": "reasoning", "text": "The user wants"}],
+])
+def test_connect_still_rejects_blank_or_unfinished_reasoning(monkeypatch, events) -> None:
+    import service.main as main
+
+    saved = []
+
+    class FakeClient:
+        def __init__(self, *, target, timeout):
+            pass
+
+        async def models(self):
+            return ["Ling"]
+
+        async def stream_events(self, model, messages, **kwargs):
+            for event in events:
+                yield event
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(main, "OMLXClient", FakeClient)
+    monkeypatch.setattr(main, "set_local_provider", lambda *args, **kwargs: saved.append(args))
+    with pytest.raises(main.HTTPException) as error:
+        asyncio.run(main.connect_local_provider_inference({
+            "base_url": "http://127.0.0.1:8767", "api_prefix": "/v1",
+            "model_id": "Ling", "context_window": 8192, "roles": ["reasoning"],
+        }))
+    assert error.value.status_code == 400
+    assert saved == []
+
+
 @pytest.mark.parametrize("newer_action", ["disconnect", "reasoning", "cloud"])
 def test_pending_local_connect_cannot_overwrite_newer_routing_choice(
         monkeypatch, newer_action: str) -> None:

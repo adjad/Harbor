@@ -147,15 +147,37 @@ _QUARTER_HOUR_RE = re.compile(
     r"(?<![\w.])(?:(\d+|an?)\s+)?quarters?\s+(?:of\s+)?(?:an?\s+)?(?:hours?|hrs?)\b")
 _HALF_UNIT_RE = re.compile(rf"\b(?:an?\s+)?half\s+(?:of\s+)?(?:an?\s+)?({_UNIT_WORD})\b")
 _A_UNIT_RE = re.compile(rf"\ban?\s+(?={_UNIT_WORD}\b)")
+_ANY_UNIT = r"(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])"
+# "1/2 hour", "1 1/2 hours", "1 and 1/2 hours", "1 & 1/2 hours", "1-1/2 hours",
+# "3/4 of an hour". Halves and quarters only; any other fraction is left for
+# _UNREAD_AMOUNT_RE to refuse.
+_FRACTION_RE = re.compile(
+    rf"(?<![\w./])(?:(\d+)(?:\s+and\s+|\s*&\s*|-|\s+))?(\d)\s*/\s*([24])\s*(?:of\s+)?(?:an?\s+)?(?={_ANY_UNIT})")
+# A number just before a fraction that was read alone ("1 - 1/2", "1.5 1/2",
+# "1 and a 1/2"): reading only the fraction would drop it, so the fraction is
+# left as written.
+_LOOSE_WHOLE_RE = re.compile(r"\d\s*(?:(?:and|&)\s+(?:an?\s+)?|[-+&]\s*)?$")
 # Words the rewrite above does not turn into a number. Left in, the digit
 # pattern would read only the part it understands ("a hundred and twenty
-# minutes" as 20), so these are refused and Harbor asks instead of guessing.
+# minutes" as 20, "1/3 hour" as 3 hours, "1 hour 30" or "1 hour and 1/2" as
+# one hour), so these are refused and Harbor asks instead of guessing.
 _UNREAD_AMOUNT_RE = re.compile(
-    r"\b(?:hundred|thousand)\b|\band\s+(?:an?|\d+)\s+(?:half|quarters?)\b")
+    r"\b(?:hundred|thousand)\b|\band\s+(?:an?|\d+)\s+(?:half|quarters?)\b"
+    # "1/3 of an hour" reaches here as "1/3 of 1 hour"; a date ("12/25 1 hour") does not match.
+    rf"|(?<![\d/])\d\s*/\s*\d+\s*(?:of\s+)?(?:(?:an?|1)\s+)?{_ANY_UNIT}"
+    rf"|(?:\band|&|\d\s*{_ANY_UNIT})\s*,?\s*\d+\s*/\s*\d"
+    rf"|\d\s*{_ANY_UNIT}\s*,?\s*(?:and\s+)?\d+(?:\.\d+)?\s*$")
 
 
 def _amount(raw: str) -> float:
     return 1.0 if raw in {"a", "an"} else float(raw)
+
+
+def _fraction(m: re.Match) -> str:
+    whole, num, den = m.group(1), int(m.group(2)), int(m.group(3))
+    if num >= den or (whole is None and _LOOSE_WHOLE_RE.search(m.string, 0, m.start())):
+        return m.group(0)
+    return f"{int(whole or 0) + num / den:g} "
 
 
 def _spelled_to_digits(text: str) -> str:
@@ -167,6 +189,8 @@ def _spelled_to_digits(text: str) -> str:
     text = _SPELLED_RE.sub(
         lambda m: str(_TENS[m.group(1)] + _ONES.get(m.group(2) or "", 0)) if m.group(1)
         else str(_SMALL[m.group(3)]), text)
+    # After the spelled numbers, so "two and 1/2 hours" joins its whole part.
+    text = _FRACTION_RE.sub(_fraction, text)
     text = _N_AND_A_HALF_RE.sub(lambda m: f"{_amount(m.group(1)) + 0.5:g} {m.group(2)}", text)
     text = _UNIT_AND_A_HALF_RE.sub(lambda m: f"{_amount(m.group(1)) + 0.5:g} {m.group(2)}", text)
     text = _HOUR_AND_A_QUARTER_RE.sub(lambda m: f"{_amount(m.group(1)):g} hours 15 minutes", text)
@@ -238,17 +262,23 @@ def _reset_started() -> bool:
     return bool(getattr(state, "sealed", False))
 
 
-def _next_daily(deadline: float, now: float) -> float:
+def _next_daily(deadline: float, now: float, hm: object = None) -> float:
     """The next moment after `now` when the clock reads what it read at `deadline`.
 
     Built from local wall-clock time, not deadline + 86400, so a 7:00 alarm is
-    still a 7:00 alarm the morning after the clocks change.
+    still a 7:00 alarm the morning after the clocks change. `hm` is the [hour,
+    minute] the alarm was set for: a 2:30 alarm rings at 3:30 on the night 2:30
+    does not exist, and read back from that deadline it would stay at 3:30.
     """
     import datetime as _dt
 
     at = _dt.datetime.fromtimestamp(deadline)
+    hour, minute = at.hour, at.minute
+    if (isinstance(hm, list) and len(hm) == 2 and all(type(v) is int for v in hm)
+            and 0 <= hm[0] <= 23 and 0 <= hm[1] <= 59):
+        hour, minute = hm
     nxt = _dt.datetime.fromtimestamp(now).replace(
-        hour=at.hour, minute=at.minute, second=0, microsecond=0)
+        hour=hour, minute=minute, second=0, microsecond=0)
     while nxt.timestamp() <= now:
         nxt += _dt.timedelta(days=1)
     return nxt.timestamp()
@@ -280,7 +310,7 @@ async def _fire(tid: str) -> None:
     if kind == "alarm" and entry.get("repeat"):
         # A daily alarm goes straight back in for tomorrow. Cancelling pops the
         # entry, so a cancelled one cannot come back through here.
-        _TIMERS[tid] = {**entry, "deadline": _next_daily(deadline, now)}
+        _TIMERS[tid] = {**entry, "deadline": _next_daily(deadline, now, entry.get("hm"))}
         _save()
         _arm(tid)
     else:
@@ -353,7 +383,7 @@ def rearm_all() -> None:
                 del _TIMERS[tid]
                 changed = True
                 continue
-            entry["deadline"] = _next_daily(deadline, now)
+            entry["deadline"] = _next_daily(deadline, now, entry.get("hm"))
             changed = True
         _arm(tid)
     if changed:
@@ -477,7 +507,7 @@ def _set_alarm(time: str, label: str = "", repeat_daily: bool = False) -> str:  
     tid = uuid.uuid4().hex[:8]
     _TIMERS[tid] = {"kind": "alarm", "label": label.strip(),
                     "deadline": when.timestamp(), "created": _clock.time(),
-                    "repeat": bool(repeat_daily)}
+                    "repeat": bool(repeat_daily), "hm": [hour, minute]}
     _save()
     _arm(tid)
     when_txt = when.strftime("%-I:%M %p on %A")
@@ -563,6 +593,14 @@ async def manage_timers(action: str = "list", label: str = "") -> str:
                 if t == key or (e.get("label") or "").lower() == key]
         if not hits:
             hits = [t for t, e in _TIMERS.items() if key in (e.get("label") or "").lower()]
+        # "the pasta timer" for a timer labelled "pasta": the article and the kind
+        # word are how it was said. What is left names the label or a whole word of it.
+        name = re.sub(r"^(?:(?:the|my|a|an|that|this)\s+)+|\s+(?:timer|alarm)$", "", key)
+        if not hits and name and name != key and name not in ("timer", "alarm"):
+            hits = [t for t, e in _TIMERS.items() if (e.get("label") or "").lower() == name]
+            if not hits:
+                hits = [t for t, e in _TIMERS.items()
+                        if re.search(rf"\b{re.escape(name)}\b", (e.get("label") or "").lower())]
         if not hits:
             return f"No timer matching {label!r}. Use action='list' to see what's running."
         if len(hits) > 1:

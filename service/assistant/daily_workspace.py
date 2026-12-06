@@ -1170,14 +1170,20 @@ def collect_evidence(store, state, day, timezone, *, now):
     try:
         from service import google_tasks_source
         google = google_tasks_source.day_records(lo, hi, now)
+        expired = google_tasks_source.expired_accounts()
     except Exception:
-        google = []
+        google, expired = [], []
     if google:
         info = result["reminders"]
         info["records"] = list(info.get("records") or []) + google
         info["inspected"] = int(info.get("inspected") or 0) + len(google)
         info["detail"] = (str(info.get("detail") or "") + f" Google Tasks: {len(google)} open task(s), "
                           "cached from Google; dates only.").strip()
+    if expired:
+        # Its copy can't be read again until a reconnect: withheld, and said.
+        info = result["reminders"]
+        info["detail"] = (str(info.get("detail") or "") + f" Google Tasks: the Google sign-in expired for "
+                          f"{len(expired)} account(s); their tasks are withheld until a reconnect.").strip()
     try:
         from service.tools import email_tools as mail
         from service.tools.email_tools import raw_email_snapshot, digest_category, critical_account_mail
@@ -1213,7 +1219,10 @@ def collect_evidence(store, state, day, timezone, *, now):
             named = bool(row.get("account_id")) and bool(row.get("message_id"))
             if origin == "header" or not named:
                 # Only a header was read: no body, so nothing is quoted but the subject.
-                return dict(id=header_record_id(row, subject), title=subject, quote=subject,
+                # An email Mail's newest bodies no longer hold is the same email: it
+                # keeps the id its body copy had, so a Clear or a Remove still holds.
+                return dict(id=email_record_id(row) if named else header_record_id(row, subject),
+                    title=subject, quote=subject,
                     reference="email-header-cache:" + key("item", _header_identity(row, subject)),
                     review_reason="Header-only review suggestion; read the original email. Body, ownership, reply status and deadlines are unverified.",
                     **_sender_fields(row), **answered(row))

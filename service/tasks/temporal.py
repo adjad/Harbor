@@ -42,6 +42,35 @@ _UNSUPPORTED_DAY = re.compile(
     r"|\bthe\s+\d{1,2}(?:st|nd|rd|th)(?=\s*(?:$|[,.;!?]|(?:at|of|by|to|for|and|in)\b))",
     re.I,
 )
+# A day this resolver does not compute, said with the alert's clock or part of
+# day: "on 12/24 at 9am", "at 10am next week", "in two weeks at 9", "on
+# thanksgiving at noon". With no day it does compute, the clock alone would be
+# read as the next one, today or tomorrow. After "for", "about", "of" or "by"
+# the phrase is the title's: "plan for next week at 9am". A numeric date needs
+# "on" before its clock: "take 1/2 at 9am" is half of something.
+_NUMERIC_DATE = r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}/\d{1,2}/\d{1,2}"
+_OTHER_DAY = (
+    rf"on\s+(?:{_NUMERIC_DATE})"
+    r"|next\s+(?:week(?:end)?|month|year)"
+    r"|in\s+(?:(?:[2-9]|[1-9]\d+|two|three|four|five|six|seven|eight|nine|ten|"
+    r"a\s+few|a\s+couple\s+of)\s+days|(?:\d+|a|an|one|two|three|four|five|six|seven|"
+    r"eight|nine|ten|a\s+few|a\s+couple\s+of)\s+(?:weeks?|months?|years?))"
+    r"|(?:at\s+)?the\s+end\s+of\s+(?:the|this|next)\s+(?:month|year)"
+    r"|on\s+the\s+first(?:\s+of\s+(?:the|next)\s+month)?"
+    r"|on\s+(?:christmas(?:\s+(?:eve|day))?|thanksgiving(?:\s+day)?|"
+    r"new\s+year'?s(?:\s+(?:day|eve))?|easter(?:\s+sunday)?|halloween)"
+)
+_ALERT_CLOCK = (r"(?:at\s+(?:\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|noon|midnight)"
+                r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|noon|midnight)")
+_OTHER_DAY_SAID = (
+    rf"(?<!\bfor\s)(?<!\babout\s)(?<!\bof\s)(?<!\bby\s)\b(?:{_OTHER_DAY}),?\s+"
+    rf"(?:{_ALERT_CLOCK}|(?:in\s+the\s+)?(?:morning|afternoon|evening|night))(?![\w:])"
+    rf"|\b{_ALERT_CLOCK}\s+(?:{_OTHER_DAY}|{_NUMERIC_DATE})(?![\w/])")
+_OTHER_DAY_AT_CLOCK = re.compile(_OTHER_DAY_SAID, re.I)
+# The same, ending the request: the alert time of "remind me to call Mom on
+# 12/24 at 9am", whose title words are not passed on as time words.
+_OTHER_DAY_AT_END = re.compile(
+    rf"(?:{_OTHER_DAY_SAID})(?:,?\s+(?:please|thanks|thank\s+you))?\s*[.!?]*\s*$", re.I)
 # Every clock a sentence can state. One the resolver did not use means it
 # would otherwise pick a default hour while the user named a different one.
 _CLOCK_TOKEN = re.compile(
@@ -87,12 +116,14 @@ def unambiguous_local_time(value: datetime) -> bool:
 
 
 def resolve_named_time(text: str, *, now: datetime | None = None,
-                       clock_check: bool = True) -> tuple[datetime | None, str]:
+                       clock_check: bool = True, request: str = "") -> tuple[datetime | None, str]:
     """Resolve a user time and report which daypart default was applied.
 
     A default hour is refused when the text names a clock the day phrase did
     not take. clock_check=False is for a caller that knows every such clock
-    came from quoted title words, which are not alert evidence.
+    came from quoted title words, which are not alert evidence. request is
+    the whole request when text holds only its time words: a night said
+    there still decides which midnight a named date's is.
     """
     now = now or datetime.now()
     value = re.sub(r"\b(?:tommorow|tommorrow|tmrw|tmrow)\b", "tomorrow",
@@ -142,14 +173,21 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
             except ValueError:
                 return None, ""
         if match := re.match(rf",?\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d{{2}}))?"
-                             rf"(?![\d:])(?!\s*[ap]\.?m\b)", value[dated.end():], re.I):
-            # "nov 15 at 5" reads the hour as it would on any named day.
+                             rf"(?![\d:])(?!\s*[ap]\.?m\b)"
+                             rf"(?:\s+(?:in\s+the\s+|at\s+)?(?P<word>{timeword})\b)?",
+                             value[dated.end():], re.I):
+            # "nov 15 at 5" reads the hour as it would on any named day, and a
+            # part of day said after it picks the half: "dec 15 at 10 at night".
             from service.tools.timeranges import _bare_hour_on_a_day
             hour, minute = int(match.group("hour")), int(match.group("minute") or 0)
             if hour > 23 or minute > 59:
                 return None, ""
-            chosen = day.replace(hour=hour if hour > 12 else _bare_hour_on_a_day(hour, "", None),
-                                 minute=minute)
+            word = match.group("word")
+            hour_of_day = hour if hour > 12 else _bare_hour_on_a_day(hour, "", word)
+            chosen = day.replace(hour=hour_of_day, minute=minute)
+            # A night's 12 and its small hours (1 to 4) come after the midnight that ends it.
+            if word == "night" and hour <= 12 and (hour == 12 or 1 <= hour_of_day <= 4):
+                chosen += timedelta(days=1)
             return (chosen, "") if unambiguous_local_time(chosen) else (None, "")
         if match := re.search(rf"\b(?:{clock})\b", value[dated.end():], re.I):
             clock_phrase = match.group()
@@ -168,14 +206,23 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
         except BadWhen:
             return None, ""
         chosen = resolved.replace(second=0, microsecond=0, tzinfo=now.tzinfo)
+        # Midnight on a date still ahead is the start of that date, as "friday
+        # at midnight" is: "dec 4 at midnight" and "dec 4 at 12am" are 00:00 on
+        # Dec 4. A night said anywhere ("friday night dec 4 at midnight",
+        # "new year's eve") keeps the midnight that ends it.
+        if (chosen == day + timedelta(days=1) and day > now
+                and not re.search(r"\b(?:night|tonight|evening|eve)\b", f"{value} {request}", re.I)):
+            chosen = day
         return (chosen, "") if unambiguous_local_time(chosen) else (None, "")
 
+    # "next friday" said on a Friday is a week out; a bare "friday" is today.
+    following = rf"(?:(?P<next>next)\s+(?=(?:{_WEEKDAY_NAMES})\b))?"
     phrases: list[tuple[str, str, tuple[int, int]]] = []
     if match := re.search(
-            rf"\b(?P<day>{day})\b(?:\s+(?P<word>{timeword}))?"
+            rf"\b{following}(?P<day>{day})\b(?:\s+(?P<word>{timeword}))?"
             rf"(?:\s+at\s+(?P<clock>{clock})|\s+at\s+(?P<bare>{bare})"
             rf"|\s+(?P<direct>{ampm})|\s+(?P<named>noon|midnight))?\b", value, re.I):
-        phrase = match.group("day")
+        phrase = ("next " if match.group("next") else "") + match.group("day")
         defaulted = ""
         if match.group("word"):
             phrase += " " + match.group("word")
@@ -193,9 +240,13 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
             defaulted = "tonight"
         phrases.append((phrase, defaulted, match.span()))
     if match := re.search(rf"(?:\bat\s+(?P<bare>{bare})|\b(?P<clock>{clock}))"
-                          rf"\s+(?:on\s+)?(?P<day>{day})\b", value, re.I):
+                          rf"\s+(?:on\s+)?{following}(?P<day>{day})\b", value, re.I):
         said = match.group("clock") or match.group("bare")
-        phrases.insert(0, (f"{match.group('day')} at {said}", "", match.span()))
+        day_said = ("next " if match.group("next") else "") + match.group("day")
+        phrases.insert(0, (f"{day_said} at {said}", "", match.span()))
+    if not phrases and (_OTHER_DAY_AT_CLOCK.search(value)
+                        or _OTHER_DAY_AT_END.search(" ".join(request.split()))):
+        return None, ""
     if not phrases and (match := re.search(rf"\b(?:at|by|this|next|later)?\s*(?P<word>{timeword})\b",
                                            value, re.I)):
         if clock_check and _unused_clock(value, [match.span()]):

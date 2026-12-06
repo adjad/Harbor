@@ -148,6 +148,16 @@ def test_proposal_maps_to_real_tool_arguments():
         "title": "Spring Concert", "when_iso": "2099-11-14", "kind": "reminder", "all_day": True})
 
 
+@pytest.mark.parametrize("start,end,minutes", [
+    ("22:00", "01:00", 180), ("22:00", "02:00", 240), ("18:00", "06:00", 720),
+    ("20:00", "07:00", 660), ("20:00", "09:00", 60), ("18:00", "06:01", 60), ("22:00", "22:00", 60), ("18:30", "21:00", 150), ("09:00", "09:30", 30),
+    ("23:30", "00:15", 45), ("12:00", "00:00", 720), ("12:00", "23:59", 719), ("18:00", None, 60)])
+def test_a_stated_end_past_midnight_gives_the_real_duration(start, end, minutes):
+    proposal = {"kind": "event", "title": "Party", "date": "2099-11-14", "start_time": start,
+                "end_time": end, "location": None}
+    assert V.proposal_call(proposal)[1]["duration_min"] == minutes
+
+
 # ---------------------------------------------------------------- validation
 
 def test_media_validation():
@@ -280,6 +290,28 @@ def test_a_bad_audio_track_falls_back_to_frames(checkpoint):
                                           client=client, model=MODEL))
         assert result.answer == "A slide." + V.SOUND_DROPPED
         assert "Transcript" not in client.calls[0]["messages"][1]["content"][-1]["text"]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("the cloud model ran out of room before the transcript"),
+                                      OSError("audio tower failed to load"), ValueError("bad reply")])
+def test_a_transcription_that_fails_falls_back_to_frames(checkpoint, failure):
+    # The sound is optional: any failure of the transcript still answers from the frames.
+    client = StubClient(checkpoint(), reply="A slide.")
+    audio = base64.b64encode(wav(1.0)).decode()
+    with patch("service.voice._transcribe", AsyncMock(side_effect=failure)):
+        result = run(V.answer_request("?", video={"frames": [url()], "seconds": 5, "audio": audio},
+                                      client=client, model=MODEL))
+    assert result.answer == "A slide." + V.SOUND_DROPPED
+    assert "Transcript" not in client.calls[0]["messages"][1]["content"][-1]["text"]
+
+
+def test_a_cancelled_transcription_is_still_cancelled(checkpoint):
+    client = StubClient(checkpoint(), reply="A slide.")
+    audio = base64.b64encode(wav(1.0)).decode()
+    with patch("service.voice._transcribe", AsyncMock(side_effect=asyncio.CancelledError())):
+        with pytest.raises(asyncio.CancelledError):
+            run(V.answer_request("?", video={"frames": [url()], "seconds": 5, "audio": audio},
+                                 client=client, model=MODEL))
 
 
 # ------------------------------------------------------------ token estimator

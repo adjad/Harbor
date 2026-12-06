@@ -13,7 +13,7 @@ import asyncio
 import hashlib
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime, time as dtime
 from zoneinfo import ZoneInfo
 
 from service import quiet_hold
@@ -470,10 +470,25 @@ def capture_candidates(now: float, tz: str, settings):
     for c in values:
         saved = get_ledger().get('preview:' + c.source_id)
         if (saved and saved['state'] == 'shadow' and saved['detail'].get('source_fingerprint') == c.source_fingerprint
-                and saved.get('due_ts') and float(saved['due_ts']) > now + 30):
+                and saved.get('due_ts') and (float(saved['due_ts']) > now + 30
+                                             or _soon(float(saved['due_ts']), c, settings))):
             c = replace(c, due_ts=float(saved['due_ts']), when=saved['detail'].get('when', c.when))
         pinned_values.append(c)
     return pinned_values
+
+
+def _soon(saved_due: float, c, settings) -> bool:
+    """Whether the reviewed reminder time and the current one both only say "as soon as
+    possible": the plan's own time (the default hour of a date, or the lead before a timed
+    event) had already passed, so the reminder was put a moment after the clock. That moment
+    moves with every read; the preview keeps the one it showed (and the write is never filed
+    in the past, `_capture_reminder`). A reminder at the plan's own time is never kept past it."""
+    if c.start_ts is not None:
+        own = c.start_ts - settings.lead_minutes * 60
+    else:
+        own = datetime.combine(date.fromisoformat(c.day), dtime(settings.default_hour, 0),
+                               ZoneInfo(c.timezone)).timestamp()
+    return saved_due > own + 1 and c.due_ts > own + 1
 
 
 async def _capture_calendar(candidate, *, automatic: bool, approval=None) -> dict:
@@ -499,12 +514,14 @@ async def _capture_reminder(candidate, *, automatic: bool) -> dict:
     if problem := before_dispatch():
         _audit('deny', tool='add_reminder', source='attention_capture', reason=problem)
         return {'ok': False, 'status': 'blocked', 'error': problem}
+    # A reviewed "as soon as possible" time can be a few minutes old by the tap (`_soon`).
+    due_ts = max(candidate.due_ts, time.time() + 30)
     result = await request('create_reminder', {'title': candidate.title,
-        'due_ts': candidate.due_ts, 'commitment_kind': 'reminder'}, before_dispatch=before_dispatch)
+        'due_ts': due_ts, 'commitment_kind': 'reminder'}, before_dispatch=before_dispatch)
     _audit('allow', tool='add_reminder', source='attention_capture',
            status='succeeded' if result.get('ok') is True else result.get('status', 'unknown'),
            args={'capture_key': candidate.capture_key, 'title_sha256': hashlib.sha256(candidate.title.encode()).hexdigest()[:16],
-                 'due_ts': candidate.due_ts})
+                 'due_ts': due_ts})
     if result.get('ok') is True:
         try:
             await hub.publish({'type': 'changed'})

@@ -159,8 +159,8 @@ struct NotchIdeateView: View {
     private func begin() {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        ideate.start(prompt: text, kind: kind)
-        prompt = ""
+        // Kept when Ideate didn't take it (over its limit, say), so nothing pasted is lost.
+        if ideate.start(prompt: text, kind: kind) { prompt = "" }
     }
 
     private var recent: some View {
@@ -326,8 +326,7 @@ struct NotchIdeateView: View {
             .onSubmit {
                 let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
-                ideate.send(text)
-                followUp = ""
+                if ideate.send(text) { followUp = "" }
             }
             .accessibilityLabel("Reply to Ideate in \(kind.title) mode")
     }

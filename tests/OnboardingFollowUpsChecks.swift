@@ -93,6 +93,15 @@ struct OnboardingFollowUpsChecks {
                               at: woke.addingTimeInterval(SleepPause.shownFor)) == nil,
               "Half an hour on, the row alone tells it")
         check(!SleepPause.pausedLine.contains("Resume"), "Nothing to press after a sleep: it needs no Resume")
+        // Which failed downloads the sleep line may blame the sleep for.
+        check(SleepPause.failedTransfer(model: "a", paused: false, wake: wake) == .stopped,
+              "A download running at sleep that then failed: the sleep line applies")
+        check(SleepPause.failedTransfer(model: "a", paused: true, wake: wake) == .other,
+              "A Stop by the person is not the sleep's doing")
+        check(SleepPause.failedTransfer(model: "z", paused: false, wake: wake) == .other,
+              "A download that started after the wake (not running at sleep) never gets the sleep line")
+        check(SleepPause.failedTransfer(model: "a", paused: false, wake: nil) == .other,
+              "No wake, nothing to blame")
 
         // One later offer of Getting to know you after a skip in the window.
         let skipped = Date(timeIntervalSince1970: 2_000_000)

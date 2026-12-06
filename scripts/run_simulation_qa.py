@@ -368,6 +368,12 @@ PROFILE_TESTS = {
 # is classified here; this prevents an innocently named live test from entering
 # an offline release gate without review.
 ADDITIONAL_FULL_TESTS = {
+    # The second bug sweep's own modules: source-text checks on the Swift app, the root
+    # conftest's environment scrub (a child Python, no network), and the Brief cycle over fakes.
+    "tests/test_proactive_cycle.py",
+    "tests/test_r2_conftestpy_1.py",
+    "tests/test_r2_sw_1.py",
+    "tests/test_r2_sw_2.py",
     # The audit's regression tests: pure Python over scratch stores, fakes and source text; the
     # reader-sandbox module starts real sandboxed children on synthetic files and skips where
     # a sandbox cannot be nested.

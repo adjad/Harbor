@@ -214,6 +214,111 @@ def test_action_words_in_real_authored_content_keep_the_outer_task(prompt, inten
     assert task is not None and task.intent == intent
 
 
+# A negation that opens the words the user dictates is what the message says:
+# "Tell Sam I don't text while driving" forbade the very text it asked for.
+DICTATED_NEGATIONS = [
+    "Reply to Dana's email: don't send the contract yet, I'm still reviewing it",
+    "Reply to Sam and say please don't email the client until Monday",
+    "Tell Sam I don't text while driving",
+    "Let Sam know I never text during work",
+    "Tell Sam that I don't email on weekends",
+    "Let Mom know we never text at dinner",
+    "Tell my mom I don't text while driving",
+    "Reply to Dana saying don't forward the slides",
+    "Can you tell Sam I don't reply to work emails on weekends?",
+    "Tell Sam: don't email the client until Monday",
+    "Tell everyone I never text during meetings",
+    "Answer Dana's email: we don't forward invoices to vendors",
+    "Write back to Dana: don't respond to the vendor yet",
+    "Tell Sam I don’t text while driving",
+    "Tell him I never message after 9",
+    "please tell Sam I don't text while driving",
+    "Tell Sam don't email the client",
+    "Reply to Dana: don't send the contract until I review it",
+    "Tell Sam I never send a text while driving",
+    "Let Sam know we don't reply immediately on weekends",
+    "Tell Sam I never text without my glasses",
+    "Let Sam know: don't forward any invoices to the vendor",
+    "Tell Sam you don't email your boss after six",
+]
+_SENDS = {'send_message', 'send_email', 'reply_to_email'}
+# A hold on the message itself, a later clause or a plain prohibition still
+# forbids the send, and a body that never forbade anything still does not.
+SEND_HOLDS = [
+    ("Don't text Sam", _SENDS),
+    ("Never email Dana again", _SENDS),
+    ("Reply to Dana but don't send it", _SENDS),
+    ("Reply to Dana saying yes, but don't send it yet", _SENDS),
+    ("Tell Sam I'll be late, but don't send it yet", _SENDS),
+    ("Tell Sam I'll be late but don't text him yet", _SENDS),
+    ("Reply to Dana: don't send it yet", _SENDS),
+    ("Reply to Dana: don't send.", _SENDS),
+    ("Reply to Dana: don't actually send the contract", _SENDS),
+    ("Tell Sam I'm running late, just draft it", _SENDS),
+    ("Tell me how to never text while driving", _SENDS),
+    ("Tell Sam I'm late. Don't send it until 5.", _SENDS),
+    ("Reply to Sam and say thanks, don't send the reply until I check", _SENDS),
+    ("Draft a reply to Dana, don't send it", _SENDS),
+    ("Tell Sam I'm late but don't actually send it", _SENDS),
+    ("Tell Sam I don't text while driving. Don't send it yet.", _SENDS),
+    ("Reply to Dana: don't send the contract yet. Save it as a draft.", _SENDS),
+    ("Let Sam know don't send anything yet", _SENDS),
+    ("Tell Sam don't text her", _SENDS),
+    ("Tell Sam don't text her yet", _SENDS),
+    ("Tell Sam I don't text while driving, don't email Dana", _SENDS),
+    ("Tell Sam I'm late, don't text Dana", _SENDS),
+    ("Let Sam know I never text during work but don't send it yet", _SENDS),
+    ("Tell Sam I don't text while driving for my review", _SENDS),
+    ("Tell Sam we don't text while driving, let me review it first", _SENDS),
+    ("Reply to Dana: don't send right away", _SENDS),
+    ("Reply to Dana: don't send immediately", _SENDS),
+    ("Reply to Dana: don't send automatically", _SENDS),
+    ("Reply to Dana: do not send without my ok", _SENDS),
+    ("Reply to Dana: don't send my answer yet", _SENDS),
+    ("Reply to Dana: don't send a response yet", _SENDS),
+    ("Reply to Dana: don't send an answer yet", _SENDS),
+    ("Reply to Dana: don't send the answer", _SENDS),
+    ("Reply to Dana: don't send just yet", _SENDS),
+    ("Reply to Dana: please don't send for now", _SENDS),
+    ("Let Sam know: don't send right away", _SENDS),
+    # The holds an earlier version of this rule let through.
+    ("Reply to Dana: don't send out the reply yet", _SENDS),
+    ("Reply to Dana: don't send off the reply", _SENDS),
+    ("Reply to Dana: don't send our reply yet", _SENDS),
+    ("Reply to Dana: don't send Dana the reply yet", _SENDS),
+    ("Reply to Dana: don't send so fast", _SENDS),
+    ("Reply to Dana: don't send at once", _SENDS),
+    ("Reply to Dana: don't send prematurely", _SENDS),
+    ("Reply to Dana: don't send too soon", _SENDS),
+    ("Reply to Dana: don't send the final reply yet", _SENDS),
+    ("Reply to Dana: don't send the full draft", _SENDS),
+    ("Reply to Dana: don't send your reply yet", _SENDS),
+    ("Reply to Dana: don't send any reply yet", _SENDS),
+    ("Reply to Dana: don't send the email until I check it", _SENDS),
+    ("Reply to Dana: don't send that one", _SENDS),
+    ("Reply to Dana: never send invoices on Fridays", _SENDS),
+    ("Reply to Dana: we don't send out the reply yet", _SENDS),
+    ("Reply to Dana: we don't send our reply until Monday", _SENDS),
+    ("Tell Sam I never text.", _SENDS),
+    ("Let me know when Dana replies, don't reply yet", {'reply_to_email'}),
+    ("Don't reply to Dana, tell Sam I'm late", {'reply_to_email'}),
+    ("Tell Sam I'm late and don't reply to Dana", {'reply_to_email'}),
+    ("Text Sam: I never email on weekends", set()),
+    ("Text Sam that I don't text while driving", set()),
+    ("Reply to Dana and say I'll be late", set()),
+    ("Tell Sam I'll be there at 5", set()),
+    ("Tell Sam I don't add sugar to coffee", set()),
+]
+
+
+@pytest.mark.parametrize('prompt,expected', [(p, set()) for p in DICTATED_NEGATIONS] + SEND_HOLDS)
+def test_negation_inside_dictated_words_does_not_forbid_the_send(prompt, expected):
+    from service.router.router import routing_guard_contract
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract(prompt, model_led=model_led)
+        assert _SENDS & forbidden == expected, model_led
+
+
 @pytest.mark.parametrize('prompt', EXPLANATIONS[:2])
 def test_http_explanation_does_not_prepare_or_persist_reminder_deletion(
         knowledge_entrypoint, monkeypatch, prompt):

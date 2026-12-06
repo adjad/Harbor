@@ -270,6 +270,64 @@ def test_one_course_grades_table():
     assert {a["id"] for a in again.assignments} == {a["id"] for a in page.assignments}
 
 
+# --- a score cell that is not a number ----------------------------------------------------
+
+def _grade_rows(text):
+    page = cp.parse_page("https://canvas.example.edu/courses/12345/grades", "Grades for Jordan Example: Statistics",
+                         text, now=NOW, timezone=TZ)
+    return sorted((a["title"], a["due_ts"], a["points"], a["score"], a["status"]) for a in page.assignments)
+
+
+GRADES_HEAD = "Name\nDue\nSubmitted\nStatus\nScore\nOut of\n"
+GRADES_NEXT = "Lab 2\nLabs\nNov 9 by 11:59pm\n8\n/ 10\nTotal: 90% (A-)\n"
+LAB2 = ("Lab 2", at(2026, 11, 9, 23, 59), 10.0, 8.0, "graded")
+WORD_GRADES = ["EX", "ex", "Ex", "A-", "A", "B+", "C", "D-", "F", "E", "Incomplete", "incomplete"]
+
+
+@pytest.mark.parametrize("cell", WORD_GRADES)
+def test_course_grades_an_excused_letter_or_incomplete_score_is_the_rows_grade(cell):
+    due = at(2026, 11, 7, 23, 59)
+    after_due = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n{cell}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(after_due) == [("Homework 3", due, 10.0, None, "graded"), LAB2]
+    no_group = f"{GRADES_HEAD}Homework 3\n{cell}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(no_group) == [("Homework 3", None, 10.0, None, "graded"), LAB2]
+    after_score = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n9\n/ 10\n{cell}\n{GRADES_NEXT}"
+    assert _grade_rows(after_score) == [("Homework 3", due, 10.0, 9.0, "graded"), LAB2]
+
+
+# Cells and next-row titles that were read right before this change, and still.
+@pytest.mark.parametrize("cell, homework", [
+    ("Excused", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "graded")),
+    ("excused", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "graded")),
+    ("Complete", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "submitted")),
+    ("-", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "upcoming")),
+    ("9", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, 9.0, "graded")),
+    ("missing", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "missing")),
+    ("late", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "late")),
+    ("graded", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "graded")),
+])
+def test_course_grades_other_score_cells_read_as_before(cell, homework):
+    text = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n{cell}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(text) == [homework, LAB2]
+
+
+@pytest.mark.parametrize("title", ["Extra credit", "Exam 1", "EX 2", "A+ work", "A1", "AB", "a", "G"])
+def test_course_grades_a_short_next_title_still_starts_a_row(title):
+    text = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n{title}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(text) == sorted([("Homework 3", at(2026, 11, 7, 23, 59), None, None, "upcoming"),
+                                        (title, None, 10.0, None, "upcoming"), LAB2])
+
+
+def test_course_grades_word_scores_make_no_rows_of_their_own():
+    text = (f"{GRADES_HEAD}Homework 3\nNov 7 by 11:59pm\nEX\n/ 10\nEssay 1\nNov 8 by 11:59pm\nA-\n/ 100\n"
+            "Lab 2\nNov 9 by 11:59pm\nIncomplete\n/ 5\nLab 5: Lists\nNov 14 by 11:59pm\nmissing\n-\n/ 20\n"
+            "Total: 87.5% (B+)\n")
+    rows = {r[0]: r for r in _grade_rows(text)}
+    assert set(rows) == {"Homework 3", "Essay 1", "Lab 2", "Lab 5: Lists"}
+    assert [rows[t][2:] for t in ("Homework 3", "Essay 1", "Lab 2", "Lab 5: Lists")] == [
+        (10.0, None, "graded"), (100.0, None, "graded"), (5.0, None, "graded"), (20.0, None, "missing")]
+
+
 ASSIGNMENTS = """Account Dashboard Courses Calendar Inbox History Help
 Search for Assignment
 Show By Date
@@ -349,6 +407,136 @@ CS 101
     assert dash.kind == "dashboard"
     assert [a["title"] for a in dash.assignments] == ["Lab 6: Dictionaries"]
     assert dash.assignments[0]["points"] == 20.0
+
+
+# --- a title that names a day is a title, not the item before it's due date ---------------
+
+def _rows(page):
+    return sorted((a["title"], a["due_ts"], a["points"]) for a in page.assignments)
+
+
+# Titles with a day in them, and titles without one (which were always read right).
+DATED_TITLES = ["Warm-up Nov 16", "Quiz Nov 6", "Quiz on Nov 16", "Reading for Nov 16",
+                "Week of Nov 16 reflection", "Lab 7 (Nov 16)", "Exit ticket - Nov 16", "Homework due Nov 16",
+                "HW 4: Mon Nov 16", "Saturn Nov 16", "Field trip form Nov 16", "Notes from Nov 16 lecture"]
+PLAIN_TITLES = ["Warm-up 16", "Chapter 11 review", "Lab 4: Loops", "Mayday drill"]
+
+# A status or lock word before the date still makes a date line, not a title.
+STATUS_DATE_LINES = [
+    ("Late Nov 12", at(2026, 11, 12, 23, 59)),
+    ("Overdue Nov 12", at(2026, 11, 12, 23, 59)),
+    ("Missing Nov 12", at(2026, 11, 12, 23, 59)),
+    ("Excused Nov 12", at(2026, 11, 12, 23, 59)),
+    ("Completed Nov 12", at(2026, 11, 12, 23, 59)),
+    ("Past due Nov 12", at(2026, 11, 12, 23, 59)),
+    ("Locked until Nov 18", at(2026, 11, 18, 23, 59)),
+    ("Unlocked Nov 12 at 9am", at(2026, 11, 12, 9, 0)),
+    ("Late - Submitted Nov 6", at(2026, 11, 6, 23, 59)),
+]
+
+
+@pytest.mark.parametrize("title", DATED_TITLES + PLAIN_TITLES)
+def test_assignments_list_a_title_with_a_day_is_its_own_item(title):
+    text = ("Upcoming Assignments\nAssignment\nHomework 3\nDue Nov 14 at 11:59pm\n-/10 pts\nAssignment\n"
+            f"{title}\nDue Nov 16 at 8am\n-/2 pts\n")
+    page = cp.parse_page("https://canvas.example.edu/courses/12345/assignments", "Assignments: Statistics",
+                         text, now=NOW, timezone=TZ)
+    assert _rows(page) == sorted([("Homework 3", at(2026, 11, 14, 23, 59), 10.0),
+                                  (title, at(2026, 11, 16, 8, 0), 2.0)])
+
+
+# Date lines read as the open item's due date before this change, and still.
+@pytest.mark.parametrize("line, due", [
+    ("Nov 21 at 11:59pm", at(2026, 11, 21, 23, 59)),
+    ("Mon Nov 16, 2026 11:59pm", at(2026, 11, 16, 23, 59)),
+    ("Monday, Nov 16 at 9am", at(2026, 11, 16, 9, 0)),
+    ("November 16", at(2026, 11, 16, 23, 59)),
+    ("Nov 16", at(2026, 11, 16, 23, 59)),
+    ("Due: Nov 21 at 11:59pm", at(2026, 11, 21, 23, 59)),
+    ("Due Date: Nov 21", at(2026, 11, 21, 23, 59)),
+    ("Due by Nov 21 at 11:59pm", at(2026, 11, 21, 23, 59)),
+    ("20 pts • Due Nov 21 at 11:59pm", at(2026, 11, 21, 23, 59)),
+    ("Nov 21 by 11:59pm", at(2026, 11, 21, 23, 59)),
+    ("Sept 3 at 9am", at(2026, 9, 3, 9, 0)),
+    ("Dec 2 at 12pm", at(2026, 12, 2, 12, 0)),
+    ("Tue, Nov 17 at 11:59pm", at(2026, 11, 17, 23, 59)),
+    ("Thurs. Nov 19 at 10am", at(2026, 11, 19, 10, 0)),
+    ("Nov 21 at 11:59pm | 20 pts", at(2026, 11, 21, 23, 59)),
+    ("Nov 21, 2026 at 11:59pm", at(2026, 11, 21, 23, 59)),
+] + STATUS_DATE_LINES)
+def test_assignments_list_date_lines_still_set_the_due_date(line, due):
+    text = f"Upcoming Assignments\nAssignment\nHomework 3\n{line}\n-/10 pts\n"
+    page = cp.parse_page("https://canvas.example.edu/courses/12345/assignments", "Assignments: Statistics",
+                         text, now=NOW, timezone=TZ)
+    assert _rows(page) == [("Homework 3", due, 10.0)]
+
+
+@pytest.mark.parametrize("title", DATED_TITLES + PLAIN_TITLES)
+def test_course_grades_a_title_with_a_day_is_its_own_row(title):
+    text = ("Name\nDue\nSubmitted\nStatus\nScore\nOut of\nLab 4: Loops\nLabs\nNov 7 by 11:59pm\n"
+            f"Nov 6 at 10:12pm\n18\n/ 20\n{title}\nQuizzes\nNov 16 by 11:59pm\n5\n/ 10\nTotal: 90% (A-)\n")
+    page = cp.parse_page("https://canvas.example.edu/courses/12345/grades",
+                         "Grades for Jordan Example: Statistics", text, now=NOW, timezone=TZ)
+    assert _rows(page) == sorted([("Lab 4: Loops", at(2026, 11, 7, 23, 59), 20.0),
+                                  (title, at(2026, 11, 16, 23, 59), 10.0)])
+    assert sorted((a["due_ts"], a["score"]) for a in page.assignments) == [(at(2026, 11, 7, 23, 59), 18.0),
+                                                                           (at(2026, 11, 16, 23, 59), 5.0)]
+
+
+@pytest.mark.parametrize("line, due", [
+    ("Nov 7 by 11:59pm", at(2026, 11, 7, 23, 59)),
+    ("Due Nov 7 by 11:59pm", at(2026, 11, 7, 23, 59)),
+    ("Mon Nov 7, 2026 11:59pm", at(2026, 11, 7, 23, 59)),
+    ("November 7", at(2026, 11, 7, 23, 59)),
+    ("Due: Nov 7", at(2026, 11, 7, 23, 59)),
+    ("Submitted Nov 6 at 10:12pm", at(2026, 11, 6, 22, 12)),
+] + STATUS_DATE_LINES)
+def test_course_grades_date_cells_still_read(line, due):
+    text = (f"Name\nDue\nSubmitted\nStatus\nScore\nOut of\nLab 4: Loops\nLabs\n{line}\nNov 6 at 10:12pm\n18\n"
+            "/ 20\nTotal: 90% (A-)\n")
+    page = cp.parse_page("https://canvas.example.edu/courses/12345/grades",
+                         "Grades for Jordan Example: Statistics", text, now=NOW, timezone=TZ)
+    assert _rows(page) == [("Lab 4: Loops", due, 20.0)]
+
+
+@pytest.mark.parametrize("title", DATED_TITLES + PLAIN_TITLES)
+def test_coming_up_a_title_with_a_day_is_its_own_item(title):
+    text = f"Home\nComing Up\nView Calendar\nHomework 3\nNov 14 at 11:59pm\n{title}\n2 points • Nov 16 at 8am\n"
+    page = cp.parse_page("https://canvas.example.edu/courses/777", "Course Home: Data Structures", text,
+                         now=NOW, timezone=TZ)
+    assert _rows(page) == sorted([("Homework 3", at(2026, 11, 14, 23, 59), None),
+                                  (title, at(2026, 11, 16, 8, 0), 2.0)])
+
+
+@pytest.mark.parametrize("title", DATED_TITLES + PLAIN_TITLES)
+def test_dashboard_to_do_a_title_with_a_day_is_its_own_item(title):
+    text = (f"Dashboard\nTo Do\nTurn in Homework 3\nCS 101\n10 points • Nov 14 at 11:59pm\nTurn in {title}\n"
+            "CS 101\n2 points • Nov 16 at 8am\n")
+    page = cp.parse_page("https://canvas.example.edu/", "Dashboard", text, now=NOW, timezone=TZ)
+    assert _rows(page) == sorted([("Homework 3", at(2026, 11, 14, 23, 59), 10.0),
+                                  (title, at(2026, 11, 16, 8, 0), 2.0)])
+
+
+@pytest.mark.parametrize("line, due, points", [
+    ("Nov 21 at 11:59pm", at(2026, 11, 21, 23, 59), None),
+    ("5 points • Nov 21 at 9am", at(2026, 11, 21, 9, 0), 5.0),
+    ("Due Nov 21 at 11:59pm", at(2026, 11, 21, 23, 59), None),
+    ("Mon, Nov 16 at 9am", at(2026, 11, 16, 9, 0), None),
+    ("November 21", at(2026, 11, 21, 23, 59), None),
+] + [(line, due, None) for line, due in STATUS_DATE_LINES])
+def test_coming_up_due_lines_still_read(line, due, points):
+    text = f"Home\nComing Up\nView Calendar\nLab 6: Dictionaries\n{line}\n"
+    page = cp.parse_page("https://canvas.example.edu/courses/777", "Course Home: Data Structures", text,
+                         now=NOW, timezone=TZ)
+    assert _rows(page) == [("Lab 6: Dictionaries", due, points)]
+
+
+def test_coming_up_an_availability_line_is_still_never_a_title():
+    text = "Home\nComing Up\nQuiz 3\nNot available until Nov 18 at 12am\nNov 19 at 10am\n"
+    page = cp.parse_page("https://canvas.example.edu/courses/777", "Course Home: Data Structures", text,
+                         now=NOW, timezone=TZ)
+    assert {a["title"] for a in page.assignments} == {"Quiz 3"}
+    assert at(2026, 11, 19, 10, 0) in {a["due_ts"] for a in page.assignments}
 
 
 def test_unrecognised_and_non_school_pages():

@@ -981,3 +981,46 @@ def test_day_calendar_sync_follows_its_long_lived_store():
     apply = _body(writer, "nonisolated static func apply(")
     held = apply[apply.index("guard DayCalendarSync.storeIsWhole("):apply.index("let from = ")]
     assert "waitedForLoad: true" in held and "waitedForLoad" not in apply.replace(held, "")
+
+
+def test_a_stalled_download_flag_does_not_outlive_its_wait():
+    """The 30 s 'can't find its files' flag belongs to one wait. A later wait for the
+    same model (after Download again) gets its own 30 s, and an old timer cannot
+    mark a newer wait stuck."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    drive = _body(setup, "private func drive(_ state: FirstRunBrain)")
+    # Cleared whenever the brain is anywhere but waiting for the engine.
+    assert "stuckDownload = nil" in drive
+    assert drive.index("stuckDownload = nil") < drive.index("guard FirstRunSetup.drivesModel(setupDone: setupDone)")
+    waiting = drive[drive.index("case .waitingForEngine(let model, _):"):]
+    assert "waitingSince" in waiting and "stuckDownload = model" in waiting
+    assert waiting.index("timeIntervalSince(since)") < waiting.index("stuckDownload = model")
+    # A new download starts a new wait.
+    start = _body(setup, "private func startDownload(_ model: String)")
+    assert "stuckDownload = nil" in start
+
+
+def test_start_over_forgets_a_grant_noted_earlier_in_the_launch():
+    """A yes noted this launch stands in for a lagging status. After Start over
+    (tccutil reset) the answer is really gone, so the note must go too, or the row
+    reads Allowed with no button while nothing can be read."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    forget = _body(setup, "static func forgetGranted(_ item: Item)")
+    assert "grantedThisLaunch.remove(.event)" in forget and "grantedThisLaunch.remove(.reminder)" in forget
+    page = _sources()["NotchPermissionPage.swift"]
+    start_over = _body(page, "func startOver(_ item: Item)")
+    assert "FirstRunPermissions.forgetGranted(item)" in start_over
+    assert start_over.index("Permissions.startOver(item)") < start_over.index("FirstRunPermissions.forgetGranted(item)")
+
+
+def test_fix_it_text_names_the_control_settings_really_has():
+    """Settings › Privacy has a 'Mac permissions' row with Review, not a button
+    called Permissions…, so no sentence shown to a person may send them there."""
+    sources = _sources()
+    privacy = sources["NotchSettings/NotchSettingsPrivacy.swift"]
+    assert 'NotchSettingsRow("Mac permissions"' in privacy and 'pill("Review")' in privacy
+    for name in ("FirstRunSetupView.swift", "Permissions.swift", "RemindersWriter.swift"):
+        shown = [line for line in sources[name].splitlines()
+                 if "Permissions…" in line and not line.lstrip().startswith("//")]
+        assert shown == [], (name, shown)
+        assert "Review next to Mac permissions" in sources[name]

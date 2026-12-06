@@ -48,9 +48,10 @@ the user untick it, and older tokens predate it, so the scopes Google actually
 granted are recorded per account and Calendar is fetched only when granted;
 mail never depends on it.
 
-Disconnecting an account also erases everything Harbor derived from it: its
-mail caches, its Google Calendar events, the mail overviews written from the
-combined inbox, and its proactive cards/to-dos (`erase_account_data`).
+Disconnecting an account also erases what Harbor cached from it: its mail
+caches, its Google Calendar events, the mail overviews written from the
+combined inbox, and its proactive cards/to-dos (`erase_account_data`). Chats
+that quoted it, memory facts learned from it and the logs are kept.
 
 Each account's refresh token lives in the login Keychain
 (service/config/google_tokens.py); ~/.moe/gmail.json (0600) holds the rest and
@@ -1232,14 +1233,15 @@ def _charset(part: dict) -> str:
 
 def _b64(data: str, charset: str = "") -> str:
     """A body part's text. Gmail sends the part's bytes in its own charset (Latin-1,
-    windows-1252, Shift-JIS...), so decode with that; UTF-8 when none or unknown."""
+    windows-1252, Shift-JIS...), so decode with that; UTF-8 when none or unknown, or
+    when the named codec refuses to decode ("undefined", "idna" raise UnicodeError)."""
     try:
         raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
     except Exception:  # noqa: BLE001
         return ""
     try:
         return raw.decode(charset or "utf-8", "replace")
-    except LookupError:
+    except (LookupError, ValueError):
         return raw.decode("utf-8", "replace")
 
 
@@ -1758,21 +1760,24 @@ async def _sync_raw(http, account: str) -> None:
         await _sync_raw_pass(http, account, ids, known, missing, unread)
         return
     gate = asyncio.Semaphore(FETCH_CONCURRENCY)
+    fetched: dict[str, str] = {}
 
-    async def one(message_id: str) -> dict | None:
+    async def one(message_id: str) -> None:
         async with gate:
             try:
-                return await _get(http, f"messages/{message_id}", [("format", "full")])
+                message = await _get(http, f"messages/{message_id}", [("format", "full")])
             except GmailMessageGone:
-                return None
+                return
+        if _still_connected():
+            # Kept in `_raw` the moment it lands, as the cloud pass does: a pass its
+            # timeout cuts short keeps what it fetched, and the next fetches the rest.
+            record = raw_record(message, account)
+            fetched[message_id] = _raw.setdefault(account, {})[message_id] = record
+            _remember_auth(account, message_id, parse_metadata(message))
 
-    messages = await asyncio.gather(*(one(i) for i in missing))
+    await asyncio.gather(*(one(i) for i in missing))
     if not _still_connected():
         return
-    fetched = {i: raw_record(m, account) for i, m in zip(missing, messages) if m is not None}
-    for i, m in zip(missing, messages):
-        if m is not None:
-            _remember_auth(account, i, parse_metadata(m))
     # A message deleted since the listing has no record: leave it out.
     records = {i: fetched[i] if i in fetched else _with_read_state(known[i], i in unread)
                for i in ids if i in fetched or i in known}
@@ -1894,6 +1899,7 @@ async def _sync_account(account: str, parts: tuple[str, ...]) -> bool:
             return False
         token = _context.set((account, dict(cfg), _epochs.get(account, 0)))
         part = parts[0]
+        started = time.time()
         try:
             async with httpx.AsyncClient(timeout=10) as http:
                 for part in parts:
@@ -1905,7 +1911,12 @@ async def _sync_account(account: str, parts: tuple[str, ...]) -> bool:
                 _errors.pop(account, None)
             return True
         except asyncio.CancelledError:
-            if _still_connected():
+            if _still_connected() and _last.get(account, {}).get(part, 0) >= started:
+                # Published before the cut (headers, then their Folders/Junk extras
+                # ran over): the part is fresh, so nothing timed out for it.
+                if part == "headers":
+                    _errors.pop(account, None)
+            elif _still_connected():
                 reason = "Google refresh timed out; showing the last available cache"
                 if part == "headers":
                     _errors[account] = reason
@@ -1957,7 +1968,10 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
         try:
             await asyncio.wait_for(_sync_account(account, (part,)), timeout)
         except asyncio.TimeoutError:
-            E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
+            # A part published meanwhile (by this refresh before its extras ran over,
+            # or by a background sync it waited on) is fresh, not timed out.
+            if not 0 <= time.time() - _last.get(account, {}).get(part, 0) <= max_age:
+                E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
 
     await asyncio.gather(*(refresh(account) for account in accounts))
 

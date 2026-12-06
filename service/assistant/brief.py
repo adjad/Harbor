@@ -1984,7 +1984,9 @@ def _keeping_in_mind(now: float) -> str:
             first_hour = datetime.fromtimestamp(float(timed[0]["when_ts"])).hour
         overdue = [item for item in reminders if float(item["when_ts"]) < now - 300]
         mail = _mail_split(now)
-        mail_people = mail["people"] if mail["state"] == "ready" else []
+        # Older mail shown because nothing came in the last 24 hours is not today's.
+        fallback = str(mail.get("label") or "").startswith("recent fallback")
+        mail_people = mail["people"] if mail["state"] == "ready" and not fallback else []
         from service.tools.imessage_tools import messages_sync_state
         convos = _conversations(now) if messages_sync_state() == "ready" else []
         return P.keeping_in_mind(
@@ -2232,9 +2234,8 @@ def _assemble_full(body: str, messages_section: str) -> str:
     return "\n\n".join(["\n\n".join(parts), _CLOSING_LINE])
 
 
-async def _generate_brief(part_of_day: str) -> dict[str, str]:
-    """Render the user-facing brief from grounded, already-synced sections."""
-    now = time.time()
+def _render_sections(now: float) -> dict[str, str]:
+    """The synchronous render: store reads and text assembly, no awaiting."""
     # One chat-app read for the whole render: the card and the section below
     # both get this list from _chat_conversations while it is set.
     token = _RENDER_CHATS.set(_read_chat_conversations(now))
@@ -2244,6 +2245,16 @@ async def _generate_brief(part_of_day: str) -> dict[str, str]:
                 "FULL": _render_brief(now, _messages_section(now))}
     finally:
         _RENDER_CHATS.reset(token)
+
+
+async def _generate_brief(part_of_day: str) -> dict[str, str]:
+    """Render the user-facing brief from grounded, already-synced sections.
+
+    The render reads sqlite stores and chat caches, so it runs on a worker
+    thread: on the loop it stalled the Ask stream and hub for the whole build.
+    to_thread runs it in a copy of this context, so _RENDER_CHATS stays scoped
+    to this one render."""
+    return await asyncio.to_thread(_render_sections, time.time())
 
 
 # One wait for the app's Calendar/Reminders/Mail/Messages reads, in one place.
@@ -2307,7 +2318,8 @@ async def _sections(part_of_day: str, snapshot: dict | None = None) -> dict[str,
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     try:
-        return {"FULL": _plain_brief(time.time()), "READY": "1"}
+        return {"FULL": await asyncio.to_thread(_plain_brief, time.time()),
+                "READY": "1"}
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return {"FULL": ("I couldn't pull your calendar, mail, and messages "
@@ -2364,16 +2376,20 @@ async def run_scheduled_brief(part_of_day: str, day: str | None = None,
     key = f"daily_brief:{day}:{part_of_day}" + (f":{revision}" if revision else "")
     if assistant_store.event_by_key(key):
         return True
+    from service.assistant import brief_latest
+    started = brief_latest.generation()
     sections = await _sections(part_of_day)
     if not sections.get("READY") or not sections.get("FULL", "").strip():
         return False
+    if brief_latest.generation() != started:
+        return False   # an account was erased while this read its mail: compose again
     if abort is not None and abort():
         return None
     from service.assistant.hub import hub
     from service import diagnostics
     try:
-        from service.assistant import brief_latest
-        brief_latest.record(sections["FULL"], part_of_day, trace_id=diagnostics.current_id(), day=day)
+        brief_latest.record(sections["FULL"], part_of_day, trace_id=diagnostics.current_id(), day=day,
+                            generation=started)
     except Exception:  # noqa: BLE001 — keeping a copy never stops the brief
         traceback.print_exc()
     event = {

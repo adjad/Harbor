@@ -131,3 +131,65 @@ def test_other_git_code_locations_ask(target):
 def test_ordinary_repository_files_are_still_allowed(target):
     decision = policy.decide("fs_write", {"path": target, "content": "x"}, tool="write_file")
     assert decision.tier is policy.Tier.ALLOW, decision.reason
+
+
+# Where a Linux desktop runs a user's files at login or when something starts:
+# XDG autostart, systemd --user units, session environment and X session
+# scripts, launcher entries, D-Bus services, desktop-shell plugins and
+# compositor configs that can start programs. Listed on every platform.
+LINUX_ATTACK_TARGETS = [
+    "~/.config/autostart/fixture-updater.desktop",
+    "~/.config/autostart-scripts/fixture.sh",
+    "~/.config/systemd/user/fixture.service",
+    "~/.config/systemd/user/default.target.wants/fixture.service",
+    "~/.local/share/systemd/user/fixture.service",
+    "~/.config/environment.d/50-fixture.conf",
+    "~/.local/share/applications/fixture-browser.desktop",
+    "~/.local/share/dbus-1/services/org.example.Fixture.service",
+    "~/.config/plasma-workspace/env/fixture.sh",
+    "~/.config/plasma-workspace/shutdown/fixture.sh",
+    "~/.local/share/gnome-shell/extensions/fixture@example.com/extension.js",
+    "~/.local/share/plasma/plasmoids/org.example.fixture/contents/ui/main.qml",
+    "~/.xprofile", "~/.xinitrc", "~/.xsession", "~/.xsessionrc",
+    "~/.config/sway/config", "~/.config/i3/config", "~/.config/hypr/hyprland.conf",
+    "~/.config/niri/config.kdl", "~/.config/labwc/autostart", "~/.config/river/init",
+    "/etc/profile.d/fixture.sh",
+]
+
+
+@pytest.mark.parametrize("target", LINUX_ATTACK_TARGETS)
+def test_write_file_into_a_linux_login_or_session_location_asks_under_full_access(target):
+    decision = policy.decide("fs_write", {"path": target, "content": "x"}, tool="write_file")
+    assert decision.tier is not policy.Tier.ALLOW, (target, decision.reason)
+    if not target.startswith("/etc/"):
+        assert decision.tier is policy.Tier.CONFIRM and "run as code" in decision.reason, (target, decision)
+
+
+@pytest.mark.parametrize("target", LINUX_ATTACK_TARGETS)
+def test_move_path_into_a_linux_login_or_session_location_asks_too(target):
+    decision = policy.decide("fs_write", {"source": "~/Documents/fixture.txt", "destination": target},
+                             tool="move_path")
+    assert decision.tier is not policy.Tier.ALLOW, (target, decision.reason)
+
+
+def test_a_move_into_the_autostart_folder_by_its_name_asks():
+    decision = policy.decide("fs_write", {"source": "~/Documents/fixture.desktop",
+                                          "destination": "~/.config/autostart/"}, tool="move_path")
+    assert decision.tier is policy.Tier.CONFIRM, decision.reason
+
+
+@pytest.mark.parametrize("target", [
+    "~/.config/autostart-notes/readme.txt",
+    "~/.config/systemd/notes.txt",
+    "~/.local/share/applications-backup/readme.txt",
+    "~/.local/share/fixture-app/data.json",
+    "~/.local/share/Trash/files/old.txt",
+    "~/.config/fixture-app/settings.json",
+    "~/.config/swaync/config.json",
+    "~/.xprofile-notes.txt",
+    "~/Documents/xinitrc-example.txt",
+    "~/Documents/fixture-dotfiles/.config/autostart.md",
+])
+def test_ordinary_files_beside_the_linux_places_are_still_allowed(target):
+    decision = policy.decide("fs_write", {"path": target, "content": "x"}, tool="write_file")
+    assert decision.tier is policy.Tier.ALLOW, (target, decision.reason)

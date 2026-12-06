@@ -231,7 +231,7 @@ You can also run the offline suite (no model, no permissions needed) to confirm
 nothing broke in transit:
 
 ```bash
-python3 tests/test_air.py     # expect 53 passed, 0 failed
+python3 tests/test_air.py     # expect 194 passed, 0 failed (run it as a script: pytest cannot fail it)
 ```
 
 ---
@@ -267,6 +267,11 @@ Read this before "cleaning up" anything.
   servers deliver mail with a backdated `date received`; pure early termination
   would skip those forever. Duplicates are free (UNIQUE constraint); a hole
   isn't.
+- **A capped read is paged, not dropped.** Each reader reads newest first and
+  stops at a row cap (Mail 400 per account, Messages 2000). When the cap cuts
+  a pass short above the old cursor, the push says where (`cut_at`) and
+  `/cursors` sends the reader below that point (`scan_to`) until a pass gets
+  to the bottom. Newer mail waits those few passes; nothing is skipped.
 - **The Mail reader walks each account's own INBOX, not `messages of inbox`.**
   Mail's unified inbox is each account's inbox laid end to end, not merged by
   date, so an early-exit walk of it stops inside the first account and never
@@ -274,7 +279,9 @@ Read this before "cleaning up" anything.
   account's inbox can be read.
 - **Reminder dedupe buckets the due date to the DAY** and normalizes the title.
   The same email seen in two overlapping windows otherwise yields the "same"
-  to-do minutes apart. The user must never get a reminder twice.
+  to-do minutes apart. The user must never get a reminder twice. An undated
+  to-do has no day, so it blocks the same words for three days, not forever:
+  long enough for a re-scanned email, short enough for a weekly ask.
 - **Reminders are polled from a durable queue, not pushed over SSE** (the Pro
   uses SSE). If the app is down or unauthorized the queue just doesn't drain —
   nothing is lost, and it drains once the grant arrives.
@@ -288,6 +295,11 @@ Read this before "cleaning up" anything.
 - **Field parsing splits on a regex, not `" | "`.** An empty account field
   really does emit two spaces between pipes, which a fixed-string split
   mis-assigns.
+- **The Mail script counts local wall-clock seconds, not Unix time.**
+  AppleScript dates carry no time zone. `MailReader` writes the script's
+  bounds on that clock and moves every time it prints back to Unix time before
+  posting; without that, a trip to another time zone gives every re-read
+  message a new dedupe key and it is summarized again.
 
 ## 8. Do not
 

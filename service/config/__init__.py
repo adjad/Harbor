@@ -126,15 +126,17 @@ from service.publication_authority import mutating as _publication_mutation, rev
 
 
 def _stranded_roles(config: dict, overlay: dict) -> dict:
-    """Code-default roles name base Gemma, which 0.5.0 no longer offers. With no roles of
-    the person's own (a fresh or lost overlay) on a built-in-engine Mac where base is
-    missing but Harbor's tuned Gemma is on disk, the roles that name base move to it, so
-    the Mac isn't pointed at a model it doesn't have. On an 8 GB Mac that holds only
-    Gemma 4 E2B, they move to E2B the same way. The tuned Gemma wins when both are there,
-    unless this Mac's memory can't hold it and E2B fits.
+    """Code-default roles name base Gemma, which 0.5.0 no longer offers. On a built-in-engine
+    Mac where base is missing but Harbor's tuned Gemma is on disk, the roles that still
+    come from the code defaults and name base move to it, so the Mac isn't pointed at a
+    model it doesn't have. A role of the person's own (saved in the overlay, even one that
+    names base) is never moved; picking one role in Settings leaves the others resolving
+    here. On an 8 GB Mac that holds only Gemma 4 E2B, they move to E2B the same way. The
+    tuned Gemma wins when both are there, unless this Mac's memory can't hold it and E2B fits.
+    Base on disk is kept, unless this Mac's memory can't hold it and the one chosen fits.
     Nothing is written."""
-    if "roles" in overlay:
-        return config
+    own = overlay.get("roles")
+    own = own if isinstance(own, dict) else {}
     try:
         from service.engine import mode
         if not mode.is_bundled():
@@ -145,7 +147,8 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         tuned = (catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_PRERELEASE.id,
                  catalog.GEMMA_E2B_MTP.id)
         roles = config.get("roles") or {}
-        if base not in roles.values():
+        stranded = {r for r, m in roles.items() if m == base and r not in own}
+        if not stranded:
             return config
         from service.engine.downloads import check_failed
         found = catalogue_models_on_disk(mode.engine_model_dirs(), wanted=(base, *tuned))
@@ -157,11 +160,15 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         if ram > 0:   # unreadable memory keeps the order above; a model that fits this Mac goes first
             tuned = tuple(sorted(tuned, key=lambda m: not catalog.fits_memory(catalog.by_id(m), ram)))
         use = next((m for m in tuned if m in found), None)
-        if base in found or use is None:
+        if use is None:
+            return config
+        # Base on disk stays, unless this Mac's memory can't hold it and `use` fits (setup's pick).
+        if base in found and (ram <= 0 or catalog.fits_memory(catalog.GEMMA_E4B_MTP, ram)
+                              or not catalog.fits_memory(catalog.by_id(use), ram)):
             return config
     except Exception:  # noqa: BLE001 — an unreadable folder is no reason to change roles
         return config
-    return {**config, "roles": {r: (use if m == base else m) for r, m in roles.items()}}
+    return {**config, "roles": {r: (use if r in stranded else m) for r, m in roles.items()}}
 
 
 @lru_cache
@@ -972,6 +979,9 @@ def set_role(role: str, model: str) -> None:
 
 
 CLOUD_ASSIGNABLE_ROLES = ("reasoning", "coding", "research")
+# The largest window Connect accepts for single cloud roles (main._cloud_window_limit) and
+# the app's settings check allows in any reply but an "everything" one.
+CLOUD_ROLE_WINDOW_LIMIT = 262144
 
 
 LOCAL_PROVIDER_ROLES = ("reasoning", "agent", "coding")
@@ -1121,6 +1131,13 @@ def cloud_provider_settings() -> dict:
     credential_ref = str(endpoint_cfg.get("credential_ref", "keychain:cloud"))
     credential_name = (credential_ref.removeprefix("keychain:")
                        if credential_ref.startswith("keychain:") else "cloud")
+    window = int((first.get("context_window") if everything else None)
+                 or super_cfg.get("context_window")
+                 or first.get("context_window", 16384))
+    if not everything:
+        # Only "everything" runs on the cloud model's own larger window; one an earlier
+        # disconnect left behind must not make every reply invalid.
+        window = min(window, CLOUD_ROLE_WINDOW_LIMIT)
     return {
         "enabled": bool(endpoint_cfg) and endpoint_cfg.get("enabled", True) is True,
         "provider": provider_name,
@@ -1130,9 +1147,7 @@ def cloud_provider_settings() -> dict:
         "api_prefix": str(endpoint_cfg.get("api_prefix", "/api/v1")),
         "model_id": str((first.get("model_id") if everything else None)
                          or super_cfg.get("model_id") or first.get("model_id", "")),
-        "context_window": int((first.get("context_window") if everything else None)
-                              or super_cfg.get("context_window")
-                              or first.get("context_window", 16384)),
+        "context_window": window,
         "credential_name": credential_name,
         "roles": roles,
         "super_model_enabled": bool(super_cfg.get("enabled", False)),
@@ -1342,15 +1357,8 @@ def disable_gemini_everything() -> None:
 def disable_cloud_provider() -> None:
     from service.config.provider_credentials import forget_reused_keys
     forget_reused_keys()                      # a removed connection's key is not sent again
-    if cloud_everything_enabled():
-        # Back to local models at the next backend restart. The Gemini switch (if it
-        # turned this on) is off with it, and keeps no Super Model setting to restore.
-        _save_overlay({"remote_parity": False, "inference": {
-            "remote_only": {"enabled": False}, "endpoints": {"cloud": {"enabled": False}},
-            "super_model": {"enabled": False}},
-            "gemini_everything": {"switch": False, "prior_super_model": {}}})
-        return
-    current = models_config().get("inference", {}).get("bindings", {})
+    cfg = models_config()
+    current = cfg.get("inference", {}).get("bindings", {})
     bindings = {}
     for role in CLOUD_ASSIGNABLE_ROLES:
         if isinstance(current.get(role), dict) and current[role].get("endpoint") == "cloud":
@@ -1359,6 +1367,25 @@ def disable_cloud_provider() -> None:
                 "profile": "", "context_window": None,
                 "qualified_capabilities": [], "dimensions": 0,
             }
+    if cloud_everything_enabled():
+        # Back to local models at the next backend restart, cloud roles included. The
+        # Gemini switch (if it turned this on) is off with it and keeps nothing to restore:
+        # the Super Model setting it replaced comes back now, switched off. No window is
+        # left above what single cloud roles accept (the everything window is up to 1M).
+        saved = cfg.get("gemini_everything")
+        prior = (saved.get("prior_super_model")
+                 if isinstance(saved, dict) and saved.get("switch") is True else None)
+        super_model = {**(prior if isinstance(prior, dict) else {}), "enabled": False}
+        current_super = cfg.get("inference", {}).get("super_model")
+        window = super_model.get("context_window",
+                                 current_super.get("context_window") if isinstance(current_super, dict) else None)
+        if type(window) is int and window > CLOUD_ROLE_WINDOW_LIMIT:
+            super_model["context_window"] = CLOUD_ROLE_WINDOW_LIMIT
+        _save_overlay({"remote_parity": False, "inference": {
+            "remote_only": {"enabled": False}, "endpoints": {"cloud": {"enabled": False}},
+            "bindings": bindings, "super_model": super_model},
+            "gemini_everything": {"switch": False, "prior_super_model": {}}})
+        return
     _save_overlay({"inference": {"endpoints": {"cloud": {"enabled": False}},
                                   "bindings": bindings,
                                   "super_model": {"enabled": False}}})

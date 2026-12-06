@@ -53,9 +53,10 @@ _APPOINTMENT = re.compile(r"\b(?:appointment|repair|meeting|reservation|event)\b
 _TIME_WORD = r"morning|afternoon|evening|night"
 _WEEKDAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 _SAID_DAY = re.compile(rf"\b(?:today|tomorrow|tonight|{_WEEKDAY})\b")
-# A clock stated right before "on <date>": "at 3pm on", "at 3 on", "3pm on".
+# A clock stated right before "on <date>": "at 3pm on", "at 3 on", "3pm on",
+# "at midnight on".
 _CLOCK_ON = re.compile(
-    r"(?:\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|\b\d{1,2}(?::\d{2})?\s*(?:am|pm))"
+    r"(?:\bat\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midnight)|\b\d{1,2}(?::\d{2})?\s*(?:am|pm))"
     r"\s+on\s+$")
 _NAMED_ALERT = re.compile(
     rf"\b(?:today|tomorrow|tonight|{_WEEKDAY})"
@@ -99,15 +100,18 @@ _CLOCK_PHRASE = (
     r"(?:\s*(?:[ap]\.?m\.?|o['’]?clock))?"
     r"(?:\s*(?:or|/|-)\s*\d{1,2})?|noon|midnight)")
 _ALERT_DAY = rf"(?:today|tomorrow|tonight|{_WEEKDAY})"
+# The "next" of "next friday" stays with its day: said on a Friday, it is a
+# week out, where a bare "friday" is today.
+_NEXT_DAY = rf"(?:next\s+(?=(?:{_WEEKDAY})\b))?"
 # Detect attempted clock clauses independently of the supported parser. Keep
 # malformed clocks, but not following subject prose. Courtesy words do not
 # participate in identifying or validating the clock span.
 _ATTEMPTED_ALERT = re.compile(
-    rf"(?<![\w:])(?:(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_ALERT_DAY}\b|"
+    rf"(?<![\w:])(?:(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_NEXT_DAY}{_ALERT_DAY}\b|"
     rf"at\s+{_CLOCK_PHRASE}(?![\w:]))", re.I)
 _TRAILING_ALERT = re.compile(
-    rf"(?<![\w:])(?P<time>(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_ALERT_DAY}|"
-    rf"(?:on\s+)?{_ALERT_DAY}(?:\s+(?:{_TIME_WORD}))?(?:\s+at\s+{_CLOCK_PHRASE})?|"
+    rf"(?<![\w:])(?P<time>(?:(?:at|for)\s+)?{_CLOCK_PHRASE}\s+{_NEXT_DAY}{_ALERT_DAY}|"
+    rf"(?:on\s+)?{_NEXT_DAY}{_ALERT_DAY}(?:\s+(?:{_TIME_WORD}))?(?:\s+at\s+{_CLOCK_PHRASE})?|"
     rf"at\s+{_CLOCK_PHRASE})\s*[.!?]*$", re.I)
 
 
@@ -159,7 +163,7 @@ def reminder_command_parts(text: str) -> tuple[str, str] | None:
                     from service.tasks.temporal import resolve_named_time
                     schedule = suffix['schedule']
                     now = datetime.now()
-                    resolved = resolve_named_time(schedule, now=now)[0]
+                    resolved = resolve_named_time(schedule, now=now, request=text)[0]
                     day = resolve_named_time(suffix['date'], now=now)[0]
                     if resolved is not None and day is not None and resolved.date() == day.date():
                         # Parts are semantic operands, not source offsets.
@@ -188,7 +192,7 @@ def reminder_temporal_text(text: str) -> str:
     for attempt in attempts:
         # A count in the subject stays content when the following date has
         # its own explicit clock: 'reserve a table for six tomorrow at 9am'.
-        count = re.fullmatch(rf"for\s+{_HOUR_WORD}\s+(?P<day>{_ALERT_DAY})",
+        count = re.fullmatch(rf"for\s+{_HOUR_WORD}\s+(?P<day>{_NEXT_DAY}{_ALERT_DAY})",
                              attempt.group(), re.I)
         if count and re.match(r"\s+at\s+", subject[attempt.end():], re.I):
             spans.append((attempt.start() + count.start("day"), attempt.end()))
@@ -319,7 +323,7 @@ def has_alert_time(text: str) -> bool:
 
 def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetime | None:
     """Resolve common user time phrases to Harbor's standardized local time."""
-    text = reminder_temporal_text(text)
+    request, text = text, reminder_temporal_text(text)
     if has_unsupported_alert_clock(text):
         return None
     now = now or datetime.now()
@@ -339,38 +343,60 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
     from service.tasks.temporal import _ISO_DATE, _NAMED_DATE, resolve_named_time
     date_match = _ISO_DATE.search(lowered) or _NAMED_DATE.search(lowered)
     if (date_match and not _SAID_DAY.search(lowered)
-            and (re.match(r",?\s+at\s+\d", lowered[date_match.end():])
+            and (re.match(r",?\s+at\s+(?:\d|noon\b|midnight\b)", lowered[date_match.end():])
                  or _CLOCK_ON.search(lowered[:date_match.start()]))):
-        dated, defaulted = resolve_named_time(lowered, now=now)
+        dated, defaulted = resolve_named_time(lowered, now=now, request=request)
         if dated is not None and not defaulted:
             return dated.replace(second=0, microsecond=0)
 
     candidates: list[str] = []
     day_part = None  # where a part-of-day word said with a day sits
     if m := re.search(
-            rf"\b(?P<day>today|tomorrow|tonight|{_WEEKDAY})\b"
+            rf"\b(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|tonight|{_WEEKDAY})\b"
             rf"(?:\s+(?:in\s+the\s+)?(?P<word>{_TIME_WORD}))?"
             r"(?:\s+(?:at\s+)?(?P<named>noon|midnight)\b"
-            r"|\s+at\s+(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?",
+            r"|\s+at\s+(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
+            # "tomorrow 7pm": without "at" only an am/pm clock is a time.
+            r"|\s+(?P<meridiem>\d{1,2}(?::\d{2})?\s*(?:am|pm))\b)?",
             lowered, re.I):
-        phrase = m.group("day")
+        phrase = m.group("next") + m.group("day")
         if word := m.group("word"):
             day_part = m.span("word")
             phrase += " " + word
         # "tomorrow noon" and "tomorrow at noon" are the same time.
         if named := m.group("named"):
             phrase += (" at " if word else " ") + named
-        elif m.group("clock"):
-            phrase += " at " + m.group("clock")
+        elif said := m.group("clock") or m.group("meridiem"):
+            phrase += " at " + said
         candidates.append(phrase)
-    if m := re.search(
-            r"\b(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+"
-            rf"(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I):
-        candidates.insert(0, f"{m.group('day')} at {m.group('clock')}")
-    if m := re.search(
-            rf"\b(?P<word>noon|midnight)\s+(?P<day>today|tomorrow|{_WEEKDAY})\b",
-            lowered, re.I):
-        candidates.insert(0, f"{m.group('day')} {m.group('word')}")
+
+    def other_day(m: re.Match) -> bool:
+        # "at 10pm on friday" is that day's time, unless another day was said
+        # first ("on friday ... the 10pm on friday party") or a date is said
+        # ("on friday the 11th", "on friday dec 11").
+        return bool(m.group("on") and (_SAID_DAY.search(lowered[:m.start()]) or date_match
+                                       or re.match(r",?\s+(?:the\s+)?\d", lowered[m.end():])))
+
+    if (m := re.search(
+            r"\b(?P<clock>\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+(?P<on>on\s+)?"
+            rf"(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b", lowered, re.I)
+            ) and not other_day(m):
+        candidates.insert(0, f"{m.group('next')}{m.group('day')} at {m.group('clock')}")
+    # "at 10 tonight" is "tonight at 10". An am clock is left out: "tonight
+    # at 1am" would resolve to this morning. It is the alert only when no
+    # other day is said and no day or clock comes before it: in "tomorrow at
+    # 9am to review the show at 10 tonight" that tonight is the title's.
+    if (m := re.search(
+            r"(?:\bat\s+(?P<bare>\d{1,2}(?::\d{2})?)|\b(?P<pm>\d{1,2}(?::\d{2})?\s*pm))"
+            r"\s+tonight\b", lowered, re.I)) and not (
+            re.search(rf"\b(?:today|tomorrow|{_WEEKDAY})\b", lowered)
+            or re.search(r"\btonight\b|\bat\s+\d", lowered[:m.start()])
+            or _CLOCK.search(lowered[:m.start()])):
+        candidates.insert(0, f"tonight at {m.group('bare') or m.group('pm')}")
+    if (m := re.search(
+            rf"\b(?P<word>noon|midnight)\s+(?P<on>on\s+)?(?P<next>{_NEXT_DAY})(?P<day>today|tomorrow|{_WEEKDAY})\b",
+            lowered, re.I)) and not other_day(m):
+        candidates.insert(0, f"{m.group('next')}{m.group('day')} {m.group('word')}")
     if clock:
         candidates.append(clock.group(0))
 
@@ -381,9 +407,9 @@ def resolve_alert_datetime(text: str, *, now: datetime | None = None) -> datetim
                        r"(?:\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?", lowered, re.I)
             ) and m.span(2) != day_part:
         modifier, word, said = m.group(1), m.group(2), m.group(3)
-        # "at 8pm this evening": the clock comes before the word.
+        # "at 8pm this evening", "at 10 at night": the clock comes before the word.
         if not said and not _SAID_DAY.search(lowered) and (before := re.search(
-                r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:in\s+the\s+)?$",
+                r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:in\s+the\s+|at\s+)?$",
                 lowered[:m.start()])):
             said = before.group(1)
         day = now.replace(hour=STANDARD_PART_OF_DAY_HOURS[word], minute=0,

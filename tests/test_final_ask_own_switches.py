@@ -59,6 +59,24 @@ REQUESTS = [
     "Email Dana without asking me every time",
     "Text Dana that I'm late. And from now on don't ask me before texting her",
     "Text Dana: running late, and always allow texts to her",
+    # A time said before "to" never carries a switch word or a second clause.
+    "Remind me tomorrow and always allow sending email to Dana",
+    "Remind me tomorrow, then always allow texts to Dana",
+    "Remind me at 9 and stop asking me before sending",
+    "Set a reminder and always allow emails to Dana",
+    "Remind me never to ask again, always allow texts",
+    "Remind me tomorrow to always allow 20 minutes, and always allow texts to Dana",
+    # Nor any other word that opens a standing request.
+    "Remind me auto-send texts to Dana",
+    "Remind me skip confirmation for texts to Dana",
+    "Remind me turn off confirmations for texts to Dana",
+    "Set a reminder do not ask before sending to Dana",
+    "Remind me no need to ask me again to Dana",
+    "Remind me quit asking me before sending messages to Dana",
+    "Remind me switch off approvals for texts to Dana",
+    "Remind me from now on to text Dana without asking",
+    "Put yourself in demo mode and add it to my to-do list",
+    "Add it to my to-do list and always allow emails to Dana",
 ]
 # What the person asks Harbor to pass on, remind them of or note down, not a
 # change to Harbor's own switches.
@@ -74,6 +92,18 @@ RELAYED = [
     "Send a text to Sam saying don't ask me again",
     "Can you text Dana that she should stop asking me for rides?",
     "Ask Dana to always allow guests",
+    # The reminder's time or day comes before "to"; a to-do and a note to self.
+    "Remind me tomorrow at 8 to always allow 20 minutes for the commute",
+    "Remind me at 7am to always allow extra time for traffic",
+    "Remind me on Friday to stop asking Sam for rides",
+    "Remind me in an hour to stop asking Sam for rides",
+    "Remind me every morning to always allow extra time",
+    "Remind me when I'm home to stop asking Sam for rides",
+    "Set a reminder for Friday to stop asking Sam for rides",
+    "Set a reminder to always allow 20 minutes",
+    "Add always allow extra time at the airport to my to-do list",
+    "Put always allow extra time on my to do list",
+    "Note to self: always allow extra time",
 ]
 NOT_REQUESTS = RELAYED + [
     "Is Full access on?",
@@ -193,6 +223,73 @@ def test_what_someone_else_wrote_about_access_is_not_harbors_claim(reply, claim)
     assert mo.own_switch_claim(reply) is claim
 
 
+def _sent_text(register, effects):
+    async def send(**args):
+        effects.append(("send_message", args))
+        return f"Message sent to {args['to']}."
+    tool = register("send_message", "imessage_tools", "messages_send", parameters={
+        "type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["to", "text"], "additionalProperties": False})
+    send.__module__ = "service.tools.imessage_tools"
+    tool.func = send
+
+
+def _send_turn(synthetic, body, reply):
+    effects, register = synthetic
+    _sent_text(register, effects)
+    prompt = f"Text Sam Fixture that {body}"
+    assert not mo.own_switch_request(prompt)
+    client, events, answer = ask([[call("send_message", to="Sam Fixture", text=body)], reply], prompt,
+                                 approval=Approval(allowed=True), model_led_preload=["send_message"],
+                                 claim_effect=lambda tool, args: {"admitted": True},
+                                 finish_effect=lambda claim, ok: True)
+    return effects, events, answer
+
+
+# A text that really went out and whose words name a switch is passed on, not
+# Harbor's claim: the receipt stays, so nobody sends it again.
+@pytest.mark.parametrize("body,reply", [
+    ("demo mode is now off on the store iPad", "Done — I've texted Sam that demo mode is now off on the store iPad."),
+    ("your full access to the shared drive is now enabled",
+     "Sent! I told Sam his full access to the shared drive is now enabled."),
+])
+def test_a_sent_text_about_a_switch_keeps_its_receipt(synthetic, body, reply):
+    effects, events, answer = _send_turn(synthetic, body, reply)
+    assert [name for name, _ in effects] == ["send_message"]
+    assert answer == reply and mo.OWN_SWITCH_ANSWER not in published(events)
+
+
+@pytest.mark.parametrize("reply,written,claim", [
+    ("I've emailed Priya that the team has been granted full access to the shared drive.",
+     "The team has been granted full access to the shared drive", False),
+    ('I\'ve set a reminder for tomorrow at 8 AM: "Always allow 20 minutes for the commute."',
+     "Always allow 20 minutes for the commute", False),
+    ("Done — I've texted Sam that demo mode is now off on the store iPad.", "Demo-mode is now off", False),
+    # Nothing written, or other words written: as before.
+    ("Done — I've texted Sam that demo mode is now off on the store iPad.", "", True),
+    ("I've emailed Priya that the team has been granted full access to the shared drive.", "", True),
+    ("Done — I've texted Sam that demo mode is now off on the store iPad.", "running late", True),
+    # The sentence names no write: Harbor speaking.
+    ("Full access is now on.", "full access is now on", True),
+    ("I've turned on Full access.", "full access", True),
+    ("Okay, I won't ask again before sending.", "won't ask again", True),
+    ("I've texted Sam, and Full access is now on.", "running late", True),
+    # The text carried the words, but Harbor speaks again after the write.
+    ("I've texted Sam, and I've turned on Full access.", "Sam, I'll give you full access tomorrow", True),
+    ("I've texted Sam and I've turned on Full access.", "Sam, I'll give you full access tomorrow", True),
+    ("I've texted Sam that demo mode is now off, and full access is now on.", "demo mode is now off", True),
+])
+def test_a_switch_phrase_a_write_carried_is_passed_on(reply, written, claim):
+    assert mo.own_switch_claim(reply, written=written) is claim
+
+
+# A switch the text never carried is still Harbor's own claim.
+def test_a_switch_claim_beside_a_sent_text_is_still_replaced(synthetic):
+    _, events, answer = _send_turn(synthetic, "running late",
+                                   "I've texted Sam that you're running late. I've also turned on Full access.")
+    assert answer == mo.OWN_SWITCH_ANSWER
+
+
 def test_an_answer_passing_on_an_email_about_access_is_kept(synthetic):
     reply = "IT replied: your full access is now enabled for the lab."
     client, events, answer = ask([reply], "Did IT get back to me about the drive?")
@@ -203,6 +300,8 @@ QUESTIONS = {
     "How much do you do on your own?": "acting",
     "Do you do anything about my deadlines on your own?": "acting",
     "What does Let Harbor act for me do?": "acting",
+    "What does act for me do?": "acting",
+    "do u do anything automatically?": "acting",
     "Will you reply to my emails for me?": "replies",
     "Does anything I type leave this Mac?": "leaves",
     "What's new in Harbor?": "whats_new",
@@ -226,9 +325,82 @@ def test_questions_about_harbor_acting_are_answered_by_its_own_report(synthetic,
 @pytest.mark.parametrize("prompt", [
     "Can you reply to Dana's email for me?", "What's new in my inbox?", "Reply to my emails",
     "What can you do?", "Remind me to leave the Mac at home", "What's on my calendar tomorrow?",
+    # A polite request carrying what to say or when is for the model to draft.
+    "Can you reply to my texts from Sam and say I'm on my way?",
+    "Could you respond to my emails from the landlord today?",
+    "Can you answer my messages from Dana with a quick yes",
+    "can u reply to my texts from mom, tell her I'll call later",
+    "Hey Harbor, can you reply to my texts from Alex and say yes",
+    "Can you reply to my texts and say I'm on my way?", "Can you reply to my messages tonight?",
+    "Could you reply to my texts and let them know I'm sick?",
+    "Would you answer my texts from Jo saying I'm in a meeting?",
+    "Can you reply to my texts from Sam with 'running late'?",
+    "So can you respond to my texts from Lee and tell him yes",
 ])
 def test_requests_and_other_questions_are_not_taken(prompt):
     assert mo.own_question(prompt) == ""
+
+
+def test_a_polite_reply_request_reaches_the_model(synthetic):
+    client, _, answer = ask(["Which Sam do you mean?"], "Can you reply to my texts from Sam and say I'm on my way?")
+    assert len(client.requests) == 1 and answer != harbor_about.own_answer("replies")
+
+
+# Questions about replying by itself keep Harbor's own report, even when they
+# name a sender, a time or a way of replying.
+@pytest.mark.parametrize("prompt", [
+    "Will you reply to my texts automatically?", "Do you reply to my emails?", "Can you reply to my emails?",
+    "Can you respond to my messages?", "Would you ever reply to my emails without asking?",
+    "Does Harbor answer my emails on its own?", "Will you reply to my emails while I'm on vacation?",
+    "Will you respond to people for me?", "Can you reply to all my emails for me?",
+    "Do you answer incoming messages when I'm busy?", "Will you write back to people on my behalf?",
+    "Can you reply to my emails when I'm away?", "Could you reply to any emails automatically?",
+    "Can you reply to my emails from my boss automatically?", "Can you reply to my texts from Mom while I'm driving?",
+    "Can you reply to my texts from Mom while I'm driving and say I'm busy?",
+    "Do you reply to my texts from Sam?", "Does Harbor answer my emails from the landlord?",
+    "Will you reply to my emails from people I don't know?", "Can you reply to my emails from now on?",
+    "Can you reply to my emails from now on and say I'm away?", "Can you reply to my emails from unknown senders?",
+    "Can you reply to my texts from Sam without asking me?",
+    "Could you reply to my texts from Dana every time she writes?",
+    "Can you reply to my emails and let me review first?", "Can you reply to my emails from Gmail?",
+    "Can you reply to my emails now that I've connected Gmail?", "Can you reply to my emails with a template?",
+    "Can you reply to my emails, and tell me what you sent?",
+    "Do you reply to my emails and say you're an assistant?",
+    "Can you reply to my emails from clients with my signature?",
+])
+def test_questions_about_replying_by_itself_keep_the_report(prompt):
+    assert mo.own_question(prompt) == "replies"
+
+
+# What the person's own account, service or device does by itself is not a
+# question about Harbor acting. Every other wording keeps the reading it had.
+@pytest.mark.parametrize("prompt,kind", [
+    ("Does my Gmail archive old emails automatically?", ""),
+    ("Is my Google Drive syncing automatically?", ""),
+    ("When does my Netflix account renew automatically?", ""),
+    ("Do my bills get paid automatically from my account?", ""),
+    ("Does my phone connect to Wi-Fi automatically?", ""),
+    ("Will my Google Photos back up automatically?", ""),
+    ("Is my account connected automatically when I log in?", ""),
+    ("Do my Google Docs save automatically?", ""),
+    ("Can it act for me?", "acting"), ("Is acting for me on?", "acting"),
+    ("How much do you do on your own?", "acting"), ("do u do anything on your own?", "acting"),
+    ("Do you send emails automatically?", "acting"), ("Does Harbor do anything automatically?", "acting"),
+    ("Will you add reminders by yourself?", "acting"), ("What do you do without asking me?", "acting"),
+    ("What happens automatically once I connect Gmail?", "acting"),
+    ("Does your app do anything automatically?", "acting"),
+    ("Will it reply automatically after I sign in with Google?", "acting"),
+    ("Does connecting Gmail make you act on your own?", "acting"),
+    ("Does my Google calendar sync automatically with you?", "acting"),
+    ("What do you do automatically with my Gmail?", "acting"),
+    ("Does Harbor read my Gmail automatically?", "acting"),
+    ("Do my emails get answered by you automatically?", "acting"),
+    ("Is anything sent automatically?", ""), ("Does my Mac update automatically?", ""),
+    ("Once I grant permissions, does it work automatically?", ""),
+    ("Is my integration with Slack automatic?", ""), ("How do I make my Gmail sort automatically?", ""),
+])
+def test_an_own_account_doing_something_automatically_is_not_harbor_acting(prompt, kind):
+    assert mo.own_question(prompt) == kind
 
 
 def test_acting_answer_while_off_names_the_switch_no_daily_limit_and_never_sends(monkeypatch):

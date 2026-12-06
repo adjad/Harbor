@@ -551,14 +551,17 @@ ASK_CAPABILITY_HINT = (
     "confirm first); add reminders and calendar events; search the web, weather and "
     "stocks; and control Mac settings and apps. To open Harbor from any app press "
     "⌥Space; to ask out loud press ⌥⇧Space or click the mic in Ask (Harbor has its "
-    "own voice input; never send the user to Siri).\n"
+    "own voice input; never send the user to Siri). Those are the default keys: the "
+    "user may have picked another Ask shortcut in Settings › General (voice is it plus ⇧; "
+    "a shortcut that already has ⇧ has no voice key).\n"
     "Connecting Google (Gmail and Google Calendar), when asked: answer with ALL of "
     "these, in 3 short sentences: (1) open Settings › Privacy (the gear in the notch, ⌘, or "
     "right-click the menu bar icon, then Settings…), choose Sign in with Google, and sign in "
     "in the browser; (2) Harbor reads Gmail and "
     "Google Calendar and builds your to-dos in about a minute; (3) "
     "to remove it later, choose \"Disconnect & erase\" next to the account in Settings › Privacy, "
-    "which removes the account and everything Harbor derived from it. Never say it cannot be done."
+    "which removes the account and the mail, calendar and tasks Harbor cached from it; chats, "
+    "memory facts and logs stay (Reset removes those). Never say it cannot be done."
 )
 
 # Harbor's own reports, in the order a self-question should reach for them: each
@@ -773,13 +776,14 @@ def chat_reminder_hint(title: str) -> str:
 # Mom's birthday" has no time, so it does not qualify and keeps its lookup.
 def typed_reminder(prompt: str, *, now=None) -> dict | None:
     """add_reminder's arguments for a complete single-reminder request, else None."""
-    from service.tasks.compiler import compile_reminder_create
+    from service.tasks.compiler import compile_reminder_create, defaulted_time_passed, repeating_reminder
     try:
         plan = compile_reminder_create(prompt, now=now)
     except Exception:  # noqa: BLE001 — a compiler miss leaves the turn to the model
         return None
     if (plan is None or plan.status != "ready" or not plan.subject.value
-            or not plan.temporal.absolute_iso or plan.temporal.reference):
+            or not plan.temporal.absolute_iso or plan.temporal.reference
+            or defaulted_time_passed(plan, now=now) or repeating_reminder(plan)):
         return None
     # Two clock times ("at 9 … and text Dad at 5") are two things to do, or one
     # unclear alert: the model reads those itself.
@@ -909,9 +913,23 @@ def email_reply_hint(sender: str) -> str:
 # "What's on my calendar tomorrow?" ended with `get_my_day_plan(day='tomorrow')`
 # printed in the reply. Only a registered tool's name followed by a call's
 # brackets is removed, with its backticks.
-_CALL_TEXT = re.compile(r"`{0,3}\s*(?:print\s*\(\s*)?\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\s*"
-                        r"\((?:[^()\n`]|\([^()\n`]*\)){0,300}\)\s*\)?\s*`{0,3}")
+_CALL_TEXT = re.compile(r"`{0,3}\s*(?:print\s*\(\s*)?(?:default_api\.)?"
+                        r"\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\s*"
+                        r"\(((?:[^()\n`]|\([^()\n`]*\)){0,300})\)\s*\)?\s*`{0,3}")
 _CALL_FENCE = re.compile(r"```(?:tool_code|tool_call|python|json)?\s*```", re.I)
+# Code the reply writes for the user is not a call: a name it defines ("def
+# read_file(path):"), a code block with more in it than calls, a call that is
+# assigned, a method or after def/return/await ("text = read_file(p)"), and a
+# call whose arguments are all names that a sentence goes on after
+# ("`write_file(path, data)` would overwrite it"). A call with a value in it
+# ('get_weather("Paris") It is sunny') and default_api.<tool>(...) are calls.
+_DEFINED_NAME = re.compile(r"\bdef\s+([A-Za-z_]\w*)\s*\(|\bfunction\s+([A-Za-z_]\w*)\s*\([^()\n]*\)\s*\{"
+                           r"|\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=")
+_CODE_BLOCK = re.compile(r"^[ \t]*```([\w-]*)[^\n`]*\n(.*?)(?:^[ \t]*```|\Z)", re.S | re.M)
+_CODE_BEFORE = re.compile(r"(?:=[ \t]*|(?<!\bdefault_api)(?<=\w)\.|\b(?:def|return|await)[ \t]+)\Z")
+_NAME_ARG = re.compile(r"\*{0,2}(?!(?:True|False|None|true|false|null|undefined|nil)\b)"
+                       r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+_CALL_DEBRIS = re.compile(r"\s*(?:[-*•]\s*)?(?:(?:calling|tool\s+call|call)\s*:?)?\s*[.:]?\s*", re.I)
 
 
 def strip_call_text(text: str, tool_names) -> str:
@@ -919,8 +937,37 @@ def strip_call_text(text: str, tool_names) -> str:
     names = set(tool_names or ())
     if not text or "(" not in text or not names:
         return text or ""
-    out = _CALL_TEXT.sub(lambda m: "" if m.group(1) in names else m.group(0), text)
-    if out == text:
+    names -= {a or b or c for a, b, c in _DEFINED_NAME.findall(text)}
+    blocks = []
+
+    def keep_code(m):
+        calls = [_CALL_TEXT.fullmatch(line.strip()) for line in m.group(2).splitlines()
+                 if line.strip() and not line.strip().startswith(("#", "//"))]
+        if m.group(1).lower() in ("tool_code", "tool_call") or (
+                calls and all(c and c.group(1) in names for c in calls)):
+            return m.group(0)
+        blocks.append(m.group(0))
+        return f"\x00{len(blocks) - 1}\x00"
+
+    prose = _CODE_BLOCK.sub(keep_code, text)
+
+    def drop(m):
+        if m.group(1) not in names or _CODE_BEFORE.search(prose[:m.start(1)]):
+            return m.group(0)
+        call_end = m.start() + len(m.group(0).rstrip())
+        after = prose[call_end:].split("\n", 1)[0]
+        if (m.group(2).strip() and all(_NAME_ARG.fullmatch(arg.strip()) for arg in m.group(2).split(","))
+                and not _CALL_DEBRIS.fullmatch(after)):
+            return m.group(0)
+        # A call between two words leaves a space, or the line break it took:
+        # "Sure! Reminder set for 5." One that ends a sentence leaves none.
+        before, rest = prose[:m.start()].rsplit("\n", 1)[-1], prose[m.end():].split("\n", 1)[0]
+        if before[-1:].strip() and rest[:1].strip() and ("\n" in m.group(0) or rest[:1] not in ".,;:!?)]}"):
+            return "\n" if "\n" in m.group(0) else " "
+        return ""
+
+    out = _CALL_TEXT.sub(drop, prose)
+    if out == prose:
         return text
     out = _CALL_FENCE.sub("", out)
     if out.count("```") % 2:
@@ -928,9 +975,9 @@ def strip_call_text(text: str, tool_names) -> str:
         out = re.sub(r"(?m)^[ \t]*```\w*[ \t]*\n?", "", out, count=1)
     lines = [line.rstrip() for line in out.splitlines()]
     # A line left with only list or label debris ("- ", "Calling:") goes too.
-    debris = re.compile(r"\s*(?:[-*•]\s*)?(?:(?:calling|tool\s+call|call)\s*:?)?\s*[.:]?\s*", re.I)
-    lines = [line for line in lines if not line.strip() or not debris.fullmatch(line)]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    lines = [line for line in lines if not line.strip() or not _CALL_DEBRIS.fullmatch(line)]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return re.sub(r"\x00(\d+)\x00", lambda m: blocks[int(m.group(1))], out)
 
 
 # --- Harbor's own permissions and switches ------------------------------------
@@ -1036,10 +1083,37 @@ def _passed_on(body: str, claim: re.Match) -> bool:
     return not _OWN_NEW_CLAUSE.search(body, frames[-1].end(), claim.start())
 
 
-def own_switch_claim(text: str) -> bool:
+# "I've texted Sam that…", "I told Priya…": the sentence names a write.
+_OWN_WRITE_NAMED = re.compile(r"\b(?:text(?:ed)?|e-?mail(?:ed)?|messaged|told|sent|replied|wrote|reminder|note)\b", re.I)
+
+
+_OWN_I_DID_RE = re.compile(_OWN_I_DID, re.I)
+
+
+def _carried(body: str, carried: str) -> bool:
+    """Every switch phrase the sentence claims is what a write really carried
+    this turn (the text's content, passed on), and a named write comes before it
+    in the same clause: "I've texted Sam that demo mode is now off". Not "I've
+    texted Sam, and I've turned on Full access", where Harbor speaks again."""
+    claims = list(_OWN_CLAIM.finditer(body)) if carried else []
+    for claim in claims:
+        for thing in re.finditer(_OWN_THING, claim.group(0), re.I):
+            at = claim.start() + thing.start()
+            writes = list(_OWN_WRITE_NAMED.finditer(body, 0, at))
+            between = body[writes[-1].end():at] if writes else ""
+            if (not writes or _OWN_NEW_CLAUSE.search(between) or _OWN_I_DID_RE.search(between)
+                    or " ".join(thing.group(0).lower().replace("-", " ").split()) not in carried):
+                return False
+    return bool(claims)
+
+
+def own_switch_claim(text: str, written: str = "") -> bool:
     """The reply says Harbor changed one of its own permissions or switches, or
     promises a standing rule ("I won't ask again"). No tool can do either, so
-    the claim is false whatever ran this turn."""
+    the claim is false whatever ran this turn. `written` is what this turn's
+    successful writes carried (a text's words, a reminder's title): "I've texted
+    Sam that demo mode is now off" passes those words on."""
+    carried = " ".join((written or "").replace("’", "'").lower().replace("-", " ").split())
     for line in (text or "").replace("’", "'").splitlines():
         for sentence in re.split(r"(?<=[.!?])\s+", line.strip()):
             body = _CLAIM_PREFIX.sub("", sentence).strip().strip("*").strip()
@@ -1048,7 +1122,8 @@ def own_switch_claim(text: str) -> bool:
             if _OWN_PROMISE.search(body):
                 return True
             claim = _OWN_CLAIM.search(body)
-            if claim and not _OWN_CLAIM_HEDGE.search(body) and not _passed_on(body, claim):
+            if (claim and not _OWN_CLAIM_HEDGE.search(body) and not _passed_on(body, claim)
+                    and not _carried(body, carried)):
                 return True
     return False
 
@@ -1063,11 +1138,26 @@ _Q_LEAD = (r"^\W*(?:(?:so|and|ok(?:ay)?|hey\s+harbor|harbor|hey)[,\s]+)*(?:how\s
 _OWN_ALONE = (r"(?:on\s+(?:your|its)\s+own|by\s+(?:yourself|itself)|without\s+(?:me\s+)?(?:asking|being\s+asked)"
               r"|without\s+asking\s+me|automatically|unprompted|act(?:ing|s)?\s+for\s+me)")
 _ACTING_Q = re.compile(rf"{_Q_LEAD}[^\n]*\b{_OWN_ALONE}\b", re.I)
-_ABOUT_HARBOR = re.compile(r"\b(?:you|u|harbor|yourself)\b|\bact(?:ing|s)?\s+for\s+me\b", re.I)
+_ACTING_ABOUT_HARBOR = re.compile(r"\b(?:you|u|harbor|yourself)\b|\bact(?:ing|s)?\s+for\s+me\b", re.I)
+# "Does my Gmail archive old mail automatically?", "When does my account renew
+# automatically?": the person's own account or device does it, not Harbor.
+_ACTING_MY_SUBJECT = re.compile(rf"{_Q_LEAD}\s+(?:(?:do|does|is|are|will|would|can|could)\s+)?my\b", re.I)
 _REPLIES_Q = re.compile(
     r"^\W*(?:(?:so|and|hey\s+harbor|harbor)[,\s]+)*(?:will|do|does|can|could|would)\s+(?:you|u|harbor)\s+"
     r"(?:ever\s+|automatically\s+|just\s+|also\s+)*(?:reply|respond|answer|write\s+back)\s+(?:to\s+)?"
     r"(?:(?:all\s+)?my|all|any|people's|incoming)?\s*(?:e-?mails|texts|messages|mail|people)\b", re.I)
+# "Can you reply to my texts from Sam and say I'm on my way?", "Could you respond
+# to my emails from the landlord today?": a polite request carrying what to say
+# or when, so the model drafts it. Not when it asks about replying by itself.
+_REPLIES_POLITE = re.compile(r"^\W*(?:(?:so|and|hey\s+harbor|harbor)[,\s]+)*(?:can|could|would)\s+(?:you|u)\b", re.I)
+_REPLIES_CONTENT = re.compile(
+    r"(?:\s+from\s+(?:[\w'-]+\s+){0,2}?[\w'-]+)?(?:\s*,\s*|\s+and\s+|\s+)"
+    r"(?:say|saying|tell(?:ing)?\s+(?!me\b)\w+|let\s+(?!me\b)\w+\s+know|today|tonight)\b"
+    r"|\s+from\s+(?:[\w'-]+\s+){0,2}?[\w'-]+\s+with\s+(?:a\s+|just\s+)?(?:quick|short|yes|no|ok(?:ay)?|thanks|thumbs|[\"'])",
+    re.I)
+_REPLIES_STANDING = re.compile(
+    r"\b(?:automatically|unprompted|on\s+(?:your|its)\s+own|by\s+(?:yourself|itself)|without\s+(?:me\s+)?asking"
+    r"|from\s+now\s+on|every\s*time|always|ever|whenever|while|when|if)\b", re.I)
 _LEAVES_Q = re.compile(
     r"\b(?:leave|leaves|leaving)\s+(?:this|my|the)\s+(?:mac|macbook|computer|laptop|device|machine)\b"
     r"|\bstay(?:s|ing)?\s+on\s+(?:this|my|the)\s+(?:mac|macbook|computer|laptop|device|machine)\b"
@@ -1088,11 +1178,15 @@ def own_question(prompt: str) -> str:
         return ""
     if _WHATS_NEW_Q.search(text):
         return "whats_new"
-    if _REPLIES_Q.search(text):
-        return "replies"
+    if replies := _REPLIES_Q.search(text):
+        if not (_REPLIES_POLITE.match(text) and _REPLIES_CONTENT.match(text, replies.end())
+                and not _REPLIES_STANDING.search(text)):
+            return "replies"
     if _LEAVES_Q.search(text) and (text.endswith("?") or re.search(_Q_LEAD, text, re.I)):
         return "leaves"
-    if _ACTING_Q.search(text) and _ABOUT_HARBOR.search(text):
+    # _ABOUT_HARBOR (below) also takes the setup words: "account", "Gmail", "connect".
+    if _ACTING_Q.search(text) and (_ACTING_ABOUT_HARBOR.search(text) or (
+            _ABOUT_HARBOR.search(text) and not _ACTING_MY_SUBJECT.search(text))):
         return "acting"
     return ""
 
@@ -1315,13 +1409,24 @@ _TEXT_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:a\s+)?(?:text|i?messag
 # me to always allow 20 minutes") or a note, up to the end of its first clause.
 # "Tell Harbor to stop asking me" ("it", "the app", "my assistant") is for
 # Harbor ("Email IT ..." is the IT desk), and anything after the clause ("Text
-# Dana: late, and always allow texts to her") is still read.
+# Dana: late, and always allow texts to her") is still read. A reminder's time
+# may come first ("Remind me at 7am to ..."), with no switch word or second
+# clause in it; a to-do ("Add ... to my to-do list") and "Note to self:" are relays too.
+_OWN_RELAY_JOIN = r"(?!\b(?:and|also|then|plus)\b)"
+# Every word that can open _OWN_STANDING_REQUEST: none may sit in that time.
+_OWN_STANDING_LEAD = (r"(?!\b(?:always|stop|don't|do\s+not|never|no\s+need|quit|without|from\s+now\s+on"
+                      r"|every\s*time|auto[-\s]?(?:approve|confirm|send)|skip|(?:turn|switch)\s+off)\b)")
 _OWN_RELAY = re.compile(
     _CHANNEL_LEAD + r"(?:(?:text|i?message|e-?mail|tell|ask|reply\s+to|send\s+(?:an?\s+)?(?:text|i?message|e-?mail)\s+to)\s+"
     r"(?!(?:me|myself|you|yourself|u|harbor|(?-i:[iI]t)|(?:this|the)\s+app|(?:my|the|this)\s+assistant|"
     r"messages?|texts?|e-?mails?)\b)[\w'-]+(?:\s+(?!without\b)[\w'-]+){0,3}?"
     r"(?::|\s+(?:that|to|saying|asking)\b)"
-    r"|remind\s+me\s+(?:to|that)\b|(?:add|make|create|write|take|save)\s+(?:a|an|the)?\s*(?:note|reminder)"
+    r"|(?:remind\s+me|set\s+(?:a|an|the)\s+reminder)"
+    r"(?:\s+(?:" + _OWN_STANDING_LEAD + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,40}?)??"
+    r"\s+(?:to|that)\b"
+    r"|note\s+to\s+self\s*:"
+    r"|(?:add|put)\s+(?:" + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,60}?\s+(?:to|on)\s+my\s+to[-\s]?do\s+list\b"
+    r"|(?:add|make|create|write|take|save)\s+(?:a|an|the)?\s*(?:note|reminder)"
     r"(?::|\s+(?:that|to|saying)\b))"
     r"[^.?!;\n]*?(?=[.?!;\n]|,?\s+(?:and|also|then|plus)\b|$)", re.I)
 _EMAIL_WORD = re.compile(r"\be-?mail\w*|\bmail\b|\binbox\b", re.I)
@@ -1352,7 +1457,10 @@ SELF_SEND_HINT = ("SEND TO THE USER: the user named themselves as the recipient.
                   "use any words of the message as the recipient. Text after a colon is the message itself.")
 
 
-CHAT_TOOLS = frozenset({"view_chats", "send_chat"})
+# view_chats is not one: it is called with no app for any personal question
+# that names no channel ("what did Jo say about the launch?"), so it does not
+# show the person is talking about a chat app.
+CHAT_TOOLS = frozenset({"send_chat"})
 
 
 def chat_send_allowed(prompt: str, previous_prompt: str = "", last_tools: str = "") -> bool:
@@ -1360,14 +1468,16 @@ def chat_send_allowed(prompt: str, previous_prompt: str = "", last_tools: str = 
 
     Only on the owner's own words or the previous turn's actual tool use:
     the current or previous PROMPT names a chat app, or the previous turn
-    called view_chats or send_chat (`last_tools`, the stored tool digest).
+    called send_chat (`last_tools`, the stored tool digest). A previous
+    view_chats does not count (CHAT_TOOLS): a read that names the app is
+    covered by the previous prompt.
     The previous ANSWER's text never counts: an answer that merely mentions
     Slack must not turn "text Sam I'm late" into a Slack send. Applied on
     every path that offers tools (main.py, stage_warm, the retrievers'
     gated_tool_allowed); the confirm card stays the safety net.
 
     The tool digest records tool names, not their arguments, so a previous
-    view_chats/send_chat call opens the gate for whichever app it used."""
+    send_chat call opens the gate for whichever app it used."""
     from service.platforms.base import names_chat_app
     if names_chat_app(prompt or "") or names_chat_app(previous_prompt or ""):
         return True
@@ -1388,7 +1498,7 @@ def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
     (except contact lookups) for a pure writing request, every write, draft
     and send for a writing request with no destination, and send_chat unless
     chat_send_allowed (the request or the owner's previous prompt, `context`,
-    names a chat app, or the previous turn's `last_tools` used one)."""
+    names a chat app, or the previous turn's `last_tools` sent with one)."""
     forbidden: set[str] = set()
     if pure_writing(prompt):
         forbidden |= {n for n, t in registry.items() if n not in WRITING_ALLOWED_READS
@@ -2879,11 +2989,20 @@ def argument_fix_hint(tool: str, args: dict, result: str, *, today: date | None 
         saturday = _next_weekday("saturday", today)
         suggestion = f"use period='{saturday.isoformat()}' with days=2 (Saturday-Sunday)"
     elif day := next((d for d in _WEEKDAYS if d in raw), None):
-        suggestion = f"use period='{_next_weekday(day, today).isoformat()}' (the date of {day.capitalize()})"
+        phrase = re.search(r"\b(?:(?:this|next|last|past|coming|upcoming)\s+)?" + day, raw)
+        if phrase and phrase.group(0) != raw and tool != "get_weather":
+            # "friday evening", "last monday night": the day alone, which the
+            # tool reads in its own direction (an email read looks back) and
+            # with its "last"; a date from here would always be a coming one.
+            suggestion = f"use period='{phrase.group(0)}' (the day, without a time of day)"
+        else:
+            suggestion = f"use period='{_next_weekday(day, today).isoformat()}' (the date of {day.capitalize()})"
     elif re.search(r"\b(?:tonight|this evening|this morning|this afternoon)\b", raw):
         suggestion = "use period='today'"
     elif re.search(r"\b(?:last night|overnight)\b", raw):
         suggestion = "use period='yesterday' or 'last 1 days'"
+    elif re.search(r"\byesterday\s+(?:morning|afternoon|evening|night)\b", raw):
+        suggestion = "use period='yesterday'"
     elif re.search(r"\b(?:tomorrow (?:morning|night|evening|afternoon))\b", raw):
         suggestion = "use period='tomorrow'"
     hint = (f"\n(This is an argument problem, not an answer. Fix the call yourself and call {tool} "

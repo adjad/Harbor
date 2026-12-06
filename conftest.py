@@ -23,6 +23,11 @@ _ISOLATED_ROOT = Path(_PYTEST_STATE.name).resolve()
 
 # Never inherit an opt-in that could activate live tests, host credentials, or
 # installed templates. Tests that need one set it explicitly with monkeypatch.
+# Two documented switches are kept, because stripping them makes them dead: the
+# first only turns a skipped ML-DSA test into a failure, the second runs the
+# read-only Mail scripts and itself needs Mail open and the person's consent.
+_KEPT_SWITCHES = ("HARBOR_REQUIRE_PQ", "HARBOR_RUN_MAIL_SCRIPTS")
+_KEPT_ENV = {k: os.environ[k] for k in _KEPT_SWITCHES if k in os.environ}
 for _key in tuple(os.environ):
     if _key.startswith("HARBOR_"):
         os.environ.pop(_key, None)
@@ -37,6 +42,7 @@ os.environ.update({
     "HARBOR_PERF_CLASS": "m5_pro",
     "PYTHONDONTWRITEBYTECODE": "1",
 })
+os.environ.update(_KEPT_ENV)
 
 # service/local_http.py refuses any request whose Host is not this Mac's
 # loopback address. In-process test clients use made-up names instead, so the

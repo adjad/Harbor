@@ -8,8 +8,9 @@ can read: a name built at run time (a shell variable, an interpreter, find's own
 `access_mode.json` with no card at all.
 
 So the command runs under macOS's `sandbox-exec` with three rules:
-- no writing inside Harbor's data folder, the Keychains folder, or the Harbor app itself (its
-  bundle holds the code and the packaged policy this service runs at its next start);
+- no writing inside Harbor's data folder, the Keychains folder, the encrypted vault's folder
+  (its record and image), or the Harbor app itself (its bundle holds the code and the
+  packaged policy this service runs at its next start);
 - no mounting a volume over those folders or a parent of them;
 - no connecting to Harbor's own local service.
 The kernel refuses the write whatever the path was spelled like, including through a symlink,
@@ -104,10 +105,19 @@ def app_bundle() -> Path | None:
 
 def protected_roots() -> list[Path]:
     """The folders no shell command may change: Harbor's data folder (where HARBOR_HOME points,
-    and the standard one), the login Keychains, and the packaged app."""
+    and the standard one), the login Keychains, the vault's folder (its record and image), and
+    the packaged app."""
     from service.paths import MOE_DIR
     home = Path.home()
-    roots = [Path(MOE_DIR), home / ".moe", home / "Library" / "Keychains"]
+    # Should service/vault.py fail to say where the vault's folder is, the app's own place
+    # stands in, never a raise: the document readers build their sandbox from these roots.
+    vault_dir = home / "Library" / "Application Support" / "Harbor" / "Vault"
+    try:
+        from service.vault import support_dir
+        vault_dir = support_dir(home)
+    except Exception:  # noqa: BLE001 - the folder stays protected, never lost to a raise
+        pass
+    roots = [Path(MOE_DIR), home / ".moe", home / "Library" / "Keychains", vault_dir]
     if (bundle := app_bundle()) is not None:
         roots.append(bundle)
     return list(dict.fromkeys(roots))

@@ -1083,7 +1083,9 @@ def attach(workspace: dict, now: float | None = None) -> None:
     if (coverage.get("email") or {}).get("ready"):
         try:
             rows = recent_mail(now)
-            workspace["mail_overview"] = overview("inbox", mail_fallback(rows), now)
+            # Keyed like its job (`_jobs`), so a gist of other mail gives way once its
+            # rewrite is overdue, as the summary's does.
+            workspace["mail_overview"] = overview("inbox", mail_fallback(rows), now, key=_key(mail_lines(rows)))
             slines = summary_lines(rows)
             workspace["mail_summary"] = (overview("summary", mail_prose(rows), now, key=_key(slines),
                                                   reject=echoes_input) if slines
@@ -1094,7 +1096,13 @@ def attach(workspace: dict, now: float | None = None) -> None:
         try:
             counted: dict = {}
             conversations = recent_texts(now, counted=counted)
-            texts = overview("texts", texts_fallback(conversations, counted.get("more", 0)), now)
+            # Keyed like its job too. Under cloud-everything that job keys whole threads,
+            # which this request does not read (attach_threads): no key, as before.
+            try:
+                key = None if _cloud() else _key(texts_lines(conversations))
+            except Exception:  # noqa: BLE001 — without a key the row still shows, as before
+                key = None
+            texts = overview("texts", texts_fallback(conversations, counted.get("more", 0)), now, key=key)
             # Optional: how many conversations the row's list left out ("+N more").
             if counted.get("more"):
                 texts["more"] = counted["more"]

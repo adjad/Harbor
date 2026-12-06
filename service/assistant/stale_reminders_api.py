@@ -81,6 +81,10 @@ async def keep(body: Answer, request: Request):
 @router.post("/delete")
 async def delete(body: Answer, request: Request):
     _native_only(request)
+    from service.safety import read_only
+    if read_only():
+        # 409 so the Day row shows these words (StaleReminders.swift reads a 409's detail).
+        raise HTTPException(409, "View-only mode: Reminders can't be changed. Nothing was deleted.")
     store = _store()
     if store.undated_view()["freshness"] != "current":
         raise HTTPException(409, "Reminders hasn't synced recently; nothing was deleted.")

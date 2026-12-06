@@ -253,6 +253,29 @@ def test_the_notes_and_undated_reminder_caps_are_counted(monkeypatch):
     assert counts["me"]["cut"] == {"reminders": 5}
 
 
+def test_a_note_todo_keeps_its_id_when_lines_above_it_change(monkeypatch):
+    # A done mark is kept by a to-do's id. Deleting or adding a line above must not hand
+    # one to-do's id (and its done mark) to whatever line slides into its place.
+    from service.tools import notes_tools
+
+    def todos(*notes):
+        records = [{"reference": ref, "title": "Todo", "body": body} for ref, body in notes]
+        snapshot = SimpleNamespace(origin="live", records=records)
+        monkeypatch.setattr(notes_tools, "raw_notes_snapshot", lambda *a, **k: snapshot)
+        return [(i["title"], i["id"]) for i in sources.note_items(own="me")]
+
+    before = dict(todos(("note-1", "- [ ] Buy milk\n- [ ] Call the plumber")))
+    assert len(set(before.values())) == 2
+    deleted = todos(("note-1", "- [ ] Call the plumber"))
+    assert deleted == [("Call the plumber", before["Call the plumber"])]
+    inserted = todos(("note-1", "Groceries\n- [ ] Pay the water bill\n- [ ] Buy milk\n- [ ] Call the plumber"))
+    assert inserted[1:] == [("Buy milk", before["Buy milk"]), ("Call the plumber", before["Call the plumber"])]
+    assert inserted[0][1] not in before.values()
+    # The same words twice in one note, or in two notes, are still separate to-dos.
+    twice = todos(("note-1", "- [ ] Water plants\nTODO: water plants"), ("note-2", "- [ ] Water plants"))
+    assert len({ident for _t, ident in twice}) == 3
+
+
 # --- 6. texts from unknown senders --------------------------------------------------------------
 
 KEPT_TEXTS = [

@@ -34,6 +34,13 @@ extension QueuedPrompt {
     static func endsWithHistoryMarker(_ text: String) -> Bool {
         historyMarkers.contains { text.hasSuffix(" " + $0) }
     }
+
+    /// The question such a line stands for: the line without its marker, or the
+    /// line itself when it has none ("What's this? [screen]" is "What's this?").
+    static func withoutHistoryMarker(_ text: String) -> String {
+        guard let marker = historyMarkers.first(where: { text.hasSuffix(" " + $0) }) else { return text }
+        return String(text.dropLast(marker.count + 1))
+    }
 }
 
 /// The `/agent` `video` field: 1-8 frame data URLs, the length, optional WAV (base64).

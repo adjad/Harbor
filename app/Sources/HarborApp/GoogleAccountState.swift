@@ -192,8 +192,15 @@ enum GoogleErase {
         line += "."
         let missing = ["mail": "mail", "calendar": "calendar events", "mail_overviews": "mail summary",
                        "proactive": "to-dos"].filter { !erased($0.key) }.map(\.value).sorted()
-        if r["ok"] as? Bool != true && !missing.isEmpty {
-            line += " Not confirmed erased: " + missing.joined(separator: ", ") + "."
+        // Other parts count only when the backend reported them and they did not erase.
+        let alsoReported = ["google_tasks": "Google Tasks copy", "workspace": "Google tools access",
+                            "attachment_text": "attachment text", "waiting_notices": "waiting notices",
+                            "daily_summary": "saved daily summary"]
+            .filter { parts[$0.key] != nil && !erased($0.key) }.map(\.value).sorted()
+        let notErased = (missing + alsoReported).sorted()
+        if r["ok"] as? Bool != true {
+            line += notErased.isEmpty ? " Some local data may remain."
+                                      : " Not confirmed erased: " + notErased.joined(separator: ", ") + "."
         }
         return line
     }

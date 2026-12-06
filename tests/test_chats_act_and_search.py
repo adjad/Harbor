@@ -164,6 +164,33 @@ def test_without_an_app_nothing_matching_says_so_for_the_apps_searched():
     assert out == "No WhatsApp or Slack messages matching 'invoice' were found in the chats you picked."
 
 
+def test_an_app_that_could_not_be_read_is_never_named_as_searched():
+    # "No WhatsApp or Slack messages ... were found" right after "Can't read WhatsApp"
+    # told the model nothing in WhatsApp mentioned it.
+    connect([slack("See you soon")], [whatsapp("ok")])
+    store.mark_unavailable("whatsapp", "Full Disk Access is off", "full_disk_access")
+    out = view(query="invoice")
+    assert out == ("(Can't read WhatsApp: Full Disk Access is off.)\n\n"
+                   "No Slack messages matching 'invoice' were found in the chats you picked.")
+
+
+def test_when_no_app_could_be_read_only_the_reasons_are_given():
+    connect([slack("See you soon")], [whatsapp("ok")])
+    store.mark_unavailable("whatsapp", "Full Disk Access is off", "full_disk_access")
+    store.mark_unavailable("slack", "the token was revoked", "auth")
+    out = view(query="invoice")
+    assert out == ("(Can't read WhatsApp: Full Disk Access is off.)\n"
+                   "(Can't read Slack: the token was revoked.)")
+
+
+@pytest.mark.parametrize("args", [{"period": "blorp"}, {"day": "blorp"}])
+def test_a_period_or_day_it_cant_read_is_said_once_and_nothing_is_called_searched(args):
+    connect([slack("See you soon")], [whatsapp("ok")])
+    out = view(query="invoice", **args)
+    one = view(app="slack", query="invoice", **args)
+    assert out == one and "blorp" in out and "were found" not in out
+
+
 # -- what auto-add may read --------------------------------------------------------------------
 
 def test_chat_items_hold_only_lines_written_to_the_owner_from_picked_chats():
@@ -325,7 +352,9 @@ def test_discord_channels_and_whatsapp_groups_are_never_read_for_acting():
     assert found == set()
 
 
-def test_slack_dms_whatsapp_dms_id_mentions_and_replies_in_the_owners_thread_are_read():
+def test_slack_dms_whatsapp_dms_and_id_mentions_are_read_but_not_a_reply_in_the_owners_thread():
+    # The add_chats yes names a direct message and a message that @mentions the owner. A reply in a
+    # thread the owner started, from anyone in the channel, names neither: it is shown, never acted on.
     root = f"{NOW - 900:.6f}"
     thread = f"https://example-team.slack.com/archives/C100/p1?thread_ts={root}&cid=C100"
     records = [
@@ -335,10 +364,40 @@ def test_slack_dms_whatsapp_dms_id_mentions_and_replies_in_the_owners_thread_are
         slack("Draft is up", channel="C100", sender="Robin Vale", direction="out", ago=900),
         slack(f"Review session {WHEN}?", channel="C100", sender="Ari Moss", ago=500, url=thread),
         slack(f"Team lunch {WHEN}", channel="C100", sender="Ari Moss", ago=400),
+        slack(f"<owner> and the review {WHEN}?", channel="C100", sender="Lee Fox", ago=300, url=thread,
+              mentions_owner=True),
     ]
     records[3] = ChatMessage(**{**records[3].to_dict(), "message_id": f"C100:{root}"})
     found = chat_attention.addressed(records)
-    assert found == {records[0].message_id, records[1].message_id, records[2].message_id, records[4].message_id}
+    assert found == {records[0].message_id, records[1].message_id, records[2].message_id, records[6].message_id}
+
+
+def test_an_unmentioned_reply_in_the_owners_thread_adds_nothing(tmp_path):
+    root = f"{NOW - 900:.6f}"
+    thread = f"https://example-team.slack.com/archives/C100/p1?thread_ts={root}&cid=C100"
+    own = slack("Who is running the planning session?", channel="C100", sender="Robin Vale",
+                direction="out", ago=900)
+    own = ChatMessage(**{**own.to_dict(), "message_id": f"C100:{root}"})
+    connect([own, slack(f"The planning session is {WHEN}, see you there", channel="C100",
+                        sender="Ari Moss", ago=500, url=thread)], None)
+    out, writers, _ = step(tmp_path, sources.chat_items(NOW))
+    assert writers.calls == [] and out["added"] == []
+    # Still shown in Needs you and the Brief, which only show.
+    assert [i.sender for i in chat_attention.items(NOW)] == ["Ari Moss"]
+
+
+def test_the_chats_yes_names_only_what_auto_add_reads():
+    # acting.ACTIONS is what a yes is given to: it names DMs on Slack and WhatsApp and a Slack
+    # message that @mentions the owner, and nothing addressed() never reads.
+    words = acting.ACTIONS["add_chats"]
+    assert "WhatsApp or Slack direct message" in words
+    assert "Slack group or channel message" in words and "@mentions you" in words
+    assert "Discord" not in words and "Discord" not in acting.SHORT["add_chats"]
+    from service import harbor_about
+    from unittest import mock
+    with mock.patch.object(harbor_about, "_auto_add_chats", return_value=True):
+        full, _short = harbor_about._auto_add_lines()
+    assert "Discord" not in full and "@mentions you" in full
 
 
 # -- Ask: the same masking and own-source handling as Messages ---------------------------------
@@ -354,6 +413,144 @@ def test_a_view_chats_result_is_masked_for_a_cloud_model_like_a_text(monkeypatch
     masked = masker.mask(out)
     assert "Jo Park" not in masked and "555 010 0199" not in masked
     assert masker.unmask(masked) == out
+
+
+_MESSAGES_READS = {"view_messages", "summarize_messages"}
+_MAIL_READS = {"view_emails", "summarize_emails"}
+_CHANNEL_LESS = _MESSAGES_READS | _MAIL_READS | {"view_chats"}
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("What did Jo say?", _CHANNEL_LESS),
+    ("What did my boss say?", _CHANNEL_LESS),
+    ("What did Jo write?", _CHANNEL_LESS),
+    ("What did Jo send me?", _CHANNEL_LESS),
+    ("What did my mom say yesterday?", _CHANNEL_LESS),
+    ("what has my wife sent", _CHANNEL_LESS),
+    ("What did I send yesterday?", _CHANNEL_LESS),
+    # A named channel keeps only its own reads, as before.
+    ("What did Jo text me?", _MESSAGES_READS),
+    ("What did my mom text me?", _MESSAGES_READS),
+    ("Did my boss message me?", _MESSAGES_READS),
+    ("What messages did I send yesterday?", _MESSAGES_READS),
+    ("What did Jo email me?", _MAIL_READS),
+    ("Did Jo email me back?", _MAIL_READS),
+    ("What emails did I send yesterday?", _MAIL_READS),
+])
+def test_a_history_question_that_names_no_channel_also_reads_the_picked_chats(prompt, expected):
+    # Ask tells the model to check view_chats when the owner names no channel, but the
+    # history guard kept only the Messages and Mail reads, so "What did Jo say?" could
+    # never read the Slack DM Jo wrote in.
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    connect([slack("The launch moved to Thursday")], None)
+    registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert set(REGISTRY) - forbidden == expected and not bindings, model_led
+
+
+def test_with_no_chat_app_connected_a_history_question_keeps_messages_and_mail_only():
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract("What did Jo say?", model_led=model_led)
+        assert set(REGISTRY) - forbidden == _MESSAGES_READS | _MAIL_READS, model_led
+
+
+@pytest.mark.parametrize("prompt", [
+    "What did Jo say yesterday?", "What did Jo say this morning?", "what did jo park say today",
+])
+def test_a_dated_question_about_someone_in_a_picked_chat_reads_chats_not_the_web(prompt):
+    # A time word made "What did Jo say yesterday?" look like news, and only a saved
+    # contact proved otherwise, so a Slack coworker's words went to a web search.
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    connect([slack("The launch moved to Thursday")], [whatsapp("ok")])
+    registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert set(REGISTRY) - forbidden == _CHANNEL_LESS and not bindings, model_led
+
+
+@pytest.mark.parametrize("prompt,connected", [
+    ("What did Jo say yesterday?", False),            # no chat app: an unknown name stays public
+    ("What did Pat say yesterday?", True),            # Pat Ray's chat was found but never picked
+    ("What did Trump say yesterday?", True),
+    ("What did the senator say yesterday?", True),
+])
+def test_a_name_in_no_picked_chat_keeps_the_web_reading(prompt, connected):
+    from service.router.router import routing_guard_contract
+    from service.tools.registry import REGISTRY
+    if connected:
+        connect([slack("The launch moved to Thursday")], [whatsapp("ok")])
+        registry.sync_tool_availability()
+    for model_led in (False, True):
+        forbidden, bindings = routing_guard_contract(prompt, model_led=model_led)
+        assert set(REGISTRY) - forbidden == {"web_search"}, model_led
+        assert bindings == {"web_search": {"query": prompt}}
+
+
+CHAT_APP_DENIALS = [
+    "What did Sam say about the trip? Don't check my WhatsApp.",
+    "Summarize what the team said today without checking Discord",
+    "Don't check my Slack, what did my boss say?",
+    "Never read my Discord",
+    "Avoid checking my slack and whatsapp",
+    "What did Pat say about dinner, without reading my WhatsApp",
+    "Don't check Slack.",
+    "Tell Sam I'll be late and don't check Slack",
+]
+
+
+@pytest.mark.parametrize("prompt", CHAT_APP_DENIALS)
+def test_a_chat_app_the_owner_excludes_is_not_read_and_messages_stay_open(prompt):
+    # "Don't check my WhatsApp" was dropped as a policy clause yet forbade nothing, so
+    # view_chats still read the app the owner had just excluded. It closes view_chats and
+    # the aggregate and opaque reads around it, and leaves iMessage reads open.
+    from service.router.router import _private_read_policy, routing_guard_contract
+    assert "view_chats" in _private_read_policy(prompt)[1]
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract(prompt, model_led=model_led)
+        assert {"view_chats", "daily_brief", "get_recent_activity", "collect_task_evidence",
+                "run_shell", "run_applescript", "http_request", "use_skill"} <= forbidden, model_led
+        assert not {"view_messages", "summarize_messages"} & forbidden, model_led
+
+
+@pytest.mark.parametrize("prompt", [
+    "What needs my attention today? Don't check my Slack.",
+    "What should I do tomorrow? Don't read my WhatsApp.",
+    'What should I do tomorrow? My email says "project-alpha". Search the web for events. '
+    "Do not read Discord.",
+])
+def test_a_priority_read_leaves_out_chats_the_owner_excluded(monkeypatch, prompt):
+    # collect_task_evidence reads the picked chat apps with Messages and has no flag of its
+    # own for them, so excluding a chat app also leaves Messages out of that one read.
+    from unittest.mock import AsyncMock
+    from service.router import router
+    monkeypatch.setattr(router, "_semantic_core", AsyncMock(return_value=[]))
+    decision = asyncio.run(router.route(prompt))
+    args = decision.tool_argument_bindings["collect_task_evidence"]
+    assert args["include_messages"] is False and args["include_email"] is True
+    assert ("collect_task_evidence", args) in decision.direct_calls
+
+
+@pytest.mark.parametrize("prompt,chats,messages", [
+    ("What did Sam say? Don't check my messages.", True, True),
+    ("What did Sam say? Don't read my messages or WhatsApp", True, True),
+    ("What did my boss say? Don't check my email.", False, False),
+    ("What did Jo say on Slack?", False, False),
+    ("Text Sam: don't check Slack during the meeting", False, False),
+    ("Send Sam a WhatsApp saying don't check Discord", False, False),
+    ("Remind me to check Slack at 5", False, False),
+    ("I never check Slack on weekends, what did Jo say?", False, False),
+])
+def test_other_source_rules_and_dictated_words_keep_their_chat_result(prompt, chats, messages):
+    from service.router.router import routing_guard_contract
+    for model_led in (False, True):
+        forbidden, _ = routing_guard_contract(prompt, model_led=model_led)
+        assert ("view_chats" in forbidden, "view_messages" in forbidden) == (chats, messages), model_led
 
 
 def test_view_chats_is_an_own_source_read_only_while_a_chat_app_is_connected():

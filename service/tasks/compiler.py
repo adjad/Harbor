@@ -101,7 +101,7 @@ _REFERENCE = re.compile(
     r"(?:date|event|appointment|meeting|reservation|move[ -]?in))"
     r"(?=\s+to\b|[,.?!]|$)", re.I)
 _TRAILING_TIME = re.compile(
-    r"\s+(?:(?:by|at|on|for)\s+)?(?:(?:this|next)\s+)?"
+    r"\s+(?:(?:by|at|on|for)\s+|in\s+the\s+(?=(?:morning|afternoon|evening|night)\b))?(?:(?:this|next)\s+)?"
     r"(?:today|tomorrow|tonight|morning|afternoon|evening|night|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
     r"(?:\s+(?:morning|afternoon|evening|night))?"
@@ -994,7 +994,7 @@ def compile_reminder_create(text: str, *, now: datetime | None = None,
                                temporal_text, now=now,
                                # A clock only inside the quoted title is not a
                                # stated alert time; keep the day's default.
-                               clock_check=has_clock_token(unquoted_request)))
+                               clock_check=has_clock_token(unquoted_request), request=text))
     temporal_source = "explicit" if (resolved or reference) else ""
     plan = TaskPlan(
         original_request=text,
@@ -1017,3 +1017,34 @@ def compile_reminder_create(text: str, *, now: datetime | None = None,
     )
     plan.recompute_status()
     return plan
+
+
+# "every night at 10pm" left "take my pills every", and "daily at 9am" left
+# "water plants daily": a repeat the reminder tool cannot set, its words left
+# at the end of the title. "the daily report", "check every window" and "a
+# dollar each at 5pm" are titles: a bare "every"/"each" at the end counts only
+# when the request said it before a part of day or a weekday.
+_REPEAT_END = re.compile(
+    r"\b(?:every|each)\s+(?:other\s+)?(?:day|week|month|year|weekday|hour)$"
+    r"|(?<!\bthe\s)(?<!\bmy\s)(?<![\w-])(?:daily|nightly|weekly|monthly)$", re.I)
+_REPEAT_LEFT = re.compile(r"\b(?:every|each)$", re.I)
+_REPEAT_SAID = re.compile(
+    r"\b(?:every|each)\s+(?:morning|afternoon|evening|night|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
+
+
+def repeating_reminder(plan: TaskPlan) -> bool:
+    """The request asks for a repeat, and the one-off reminder's title would keep its words."""
+    title = str(plan.subject.value or "").strip() if plan.subject else ""
+    return bool(_REPEAT_END.search(title)
+                or (_REPEAT_LEFT.search(title) and _REPEAT_SAID.search(plan.original_request or "")))
+
+
+def defaulted_time_passed(plan: TaskPlan, *, now: datetime | None = None) -> bool:
+    """The plan's time is a part-of-day default the request never said ("today"
+    is 9am, "tonight" 8pm) and it is already behind now. Binding it files a
+    reminder the tool refuses as past; a caller leaves the time to be asked."""
+    temporal = plan.temporal
+    if not (temporal and temporal.defaulted_part_of_day and temporal.absolute_iso):
+        return False
+    return datetime.fromisoformat(temporal.absolute_iso).timestamp() <= (now or datetime.now()).timestamp()

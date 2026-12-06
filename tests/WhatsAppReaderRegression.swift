@@ -329,6 +329,12 @@ enum WhatsAppReaderRegression {
               && at("let pressKey = ") < press && at("let pressedAt = Date()") < press
               && press < at("WhatsAppStore.awaitSent("),
               "every check comes before the one Return, and the row is looked for after it")
+        // A store that can't be read opens nothing: no row could ever confirm the send.
+        check(at("guard let baseline = WhatsAppStore.newestMessageKey(path: storePath) else {")
+              < at("NSWorkspace.shared.open(") && !run.contains("guard let pressKey"),
+              "an unreadable store is refused before WhatsApp is opened")
+        check(WhatsAppSender.Check.storeUnreadable.rawValue == "store_unreadable"
+              && WhatsAppSender.Check.storeUnreadable.reason.hasSuffix("nothing was sent."), "the store check's code")
         check(deadline.untilPressBy(start.addingTimeInterval(100)) == 0
               && deadline.untilEnd(start.addingTimeInterval(100)) == 0, "no wait is negative")
     }

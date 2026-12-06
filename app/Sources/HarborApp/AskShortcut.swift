@@ -106,6 +106,11 @@ struct AskShortcut: Equatable, Hashable {
         0x0A: "\u{00A7}", 0x5D: "\u{00A5}", 0x5E: "_",
     ]
 
+    /// Keys that edit or move through text in every app: ↩, ⇥, ⌫, ⌦, Home, End, Page Up and Down
+    /// and the arrows. Like the character keys, ⌥ or ⌃ alone must not take them system-wide.
+    static let editingKeyCodes: Set<UInt32> = [0x24, 0x30, 0x33, 0x75, 0x73, 0x77, 0x74, 0x79,
+                                               0x7B, 0x7C, 0x7D, 0x7E]
+
     /// The keys a shortcut may end on: the character keys above, and keys whose
     /// names are the same on every layout (Space, ↩, ⇥, ⌫, arrows, F1–F20…).
     static let keyNames: [UInt32: String] = {
@@ -145,8 +150,8 @@ struct AskShortcut: Equatable, Hashable {
         case unsupportedKey
         /// One of Harbor's other keys.
         case harborUses(String)
-        /// Only ⌥ or only ⌃ (⇧ aside) with a key that types: system-wide it would
-        /// take å from typing, or ⌃A from text fields, in every app.
+        /// Only ⌥ or only ⌃ (⇧ aside) with a key that types or edits (a character key, ⌫, an
+        /// arrow, ⇥…): system-wide it would take å from typing, ⌥⌫ or ⌃A from text fields.
         case typesText
 
         var note: String {
@@ -173,7 +178,9 @@ struct AskShortcut: Equatable, Hashable {
         guard keyNames[keyCode] != nil else { return .failure(.unsupportedKey) }
         if let use = harborUse(of: shortcut) { return .failure(.harborUses(use)) }
         let held = shortcut.modifiers & (command | option | control)
-        if characterKeyNames[keyCode] != nil, held == option || held == control { return .failure(.typesText) }
+        if characterKeyNames[keyCode] != nil || editingKeyCodes.contains(keyCode), held == option || held == control {
+            return .failure(.typesText)
+        }
         return .success(shortcut)
     }
 

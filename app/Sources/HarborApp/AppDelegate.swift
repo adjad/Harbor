@@ -538,6 +538,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installEditMenu()    // enables ⌘C/⌘V/⌘X/⌘A in the text field
         // The Ask shortcut (⌥Space unless changed in Settings › General) summons
         // the overlay; the same key with ⇧ asks by voice.
+        // The shortcut was read when the delegate was built, before a fresh start or a
+        // committed Reset cleared the defaults: read it again.
+        askShortcut = AskShortcut.stored()
         registerAskKeys(askShortcut)
         AskShortcutCenter.shared.apply = { [weak self] shortcut in
             self?.changeAskShortcut(to: shortcut) ?? .unavailable
@@ -789,8 +792,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setupModel.show(in: "first-run")
         // "Harbor is ready" is promised only for when the person isn't looking at
-        // this window (FirstRunSetup.notifiesReady).
-        if setupModel.status?.canAnswer != true { notifyWhenReady() }
+        // this window (FirstRunSetup.notifiesReady), and only during setup: opened
+        // later (Permissions…, Change Setup…) nothing has read the status yet.
+        if FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }), setupModel.status?.canAnswer != true { notifyWhenReady() }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
     }
@@ -856,15 +860,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finishFirstRun(asking prompt: String? = nil) {
         firstRunFinishing = true
         let ready = setupModel.status?.canAnswer == true
+        // Read before the window closes: its close is what marks setup done.
+        let setupUnfinished = FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) })
         // Finishing setup answers everything the first Brief waits on; without
         // the model yet, the readiness watch asks for it when the model arrives.
         // (Done in Permissions… opened later is not setup, and owes nothing.)
-        if FirstRunSetup.isUnfinished({ UserDefaults.standard.bool(forKey: $0) }) { oweFirstBrief() }
+        if setupUnfinished { oweFirstBrief() }
         settleFirstBrief(canAnswer: ready)
         firstRunWindow?.close()
         // Not ready yet: the quiet cue (a line on Ask) carries the download in the
-        // notch, and a notification says when Harbor can answer.
-        if !ready {
+        // notch, and a notification says when Harbor can answer. Not after setup:
+        // `ready` is only unknown there, and nothing is downloading.
+        if !ready, setupUnfinished {
             if model.setupCard == .hidden || model.setupCard == .ready { model.setupCard = .later }
             notifyWhenReady()
         }
@@ -912,8 +919,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard ending == .closedEarly else { return }
         // An early close opens nothing by itself: the notch keeps its quiet setup
         // cue, the Dock or Continue setup brings the window back at this step, and
-        // "Harbor is ready" follows once the model has arrived.
-        if !canAnswer {
+        // "Harbor is ready" follows once the model has arrived. Permissions… closed
+        // after setup is none of that.
+        if !canAnswer, FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }) {
             if model.setupCard == .hidden || model.setupCard == .ready { model.setupCard = .later }
             notifyWhenReady()
         }
@@ -2733,6 +2741,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, self.model.serviceReachable,
                       !self.cloudConsentChecked, self.cloudConsentNotice == nil else { return }
                 if self.settingsLoader.cloudSaving { continue }
+                // Read meanwhile (opening Settings, Refresh models, a save): another read would
+                // reset what is typed there, so use the state it left and still ask about it.
+                if wait > 0, !self.settingsLoader.cloudStateUnknown { known = true; break }
                 await self.settingsLoader.refreshCloud()
                 if !self.settingsLoader.cloudStateUnknown { known = true; break }
             }
@@ -3781,6 +3792,20 @@ extension AppDelegate {
         replies.pruneReplies(keeping: ["t-other"])
         precondition(replies.replying == nil && replies.replyModels.isEmpty && !model.holdsOpen,
                      "A reply to a thread that left the Brief is dropped and holds nothing")
+        // A send Mail didn't confirm may have gone out: Cancel keeps it, so
+        // Reply shows that outcome again instead of a new draft with a live Send.
+        let unconfirmed = replies.replyModel(for: thread, transport: transport)
+        replies.replying = thread.id
+        unconfirmed.apply(send: ["ok": false, "status": "unknown"])
+        replies.closeReply(thread.id)
+        precondition(replies.replying == nil && !model.holdsOpen, "Cancel closes an unconfirmed reply's composer")
+        precondition(replies.replyModel(for: thread, transport: transport) === unconfirmed
+                     && unconfirmed.phase == .unknown && !unconfirmed.sendEnabled,
+                     "A reply whose send is unconfirmed is kept, with no live Send")
+        replies.pruneReplies(keeping: [thread.id], answered: [BriefReplied.key(id: thread.id, receivedTs: nil)])
+        precondition(replies.replyModels[thread.id] === unconfirmed, "The same message still listed keeps it")
+        replies.pruneReplies(keeping: [thread.id], answered: [BriefReplied.key(id: thread.id, receivedTs: 2)])
+        precondition(replies.replyModels.isEmpty, "A newer message in the thread can be answered with a new reply")
         // Reply on an email's own card (Ready's large card, the Emails board):
         // no row is opened, and the reply still holds the panel.
         replies.expanded = []

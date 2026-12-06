@@ -56,6 +56,12 @@ struct IdeateRoutingChecks {
             ("brainstorm features for my todo app", .brainstorm),
             ("brainstorm a name for my to-do list app", .brainstorm),
             ("brainstorm a logo with post-its and markers", .brainstorm),
+            // A verb that is a noun or a participle here, not a request.
+            ("brainstorm ways to cut costs and save money", .brainstorm),
+            ("brainstorm ideas for a play, set in victorian london", .brainstorm),
+            ("brainstorm ideas for a cafe and book shop", .brainstorm),
+            ("brainstorm ideas for a picnic and order of games", .brainstorm),
+            ("brainstorm a story; set during a storm", .brainstorm),
         ]
         for (text, expected) in route {
             check(kind(text) == expected, "routes as \(expected): \(text)")
@@ -91,6 +97,10 @@ struct IdeateRoutingChecks {
             "brainstorm a playlist and save it",
             "brainstorm party themes and share them with the group",
             "brainstorm a recipe and order the ingredients",
+            "brainstorm gift ideas and book a table",
+            "brainstorm gift ideas and book dinner for friday",
+            "brainstorm a picnic menu and order pizza",
+            "brainstorm a toast, set the table",
             "brainstorm a dinner plan and also set a timer",
             "brainstorm a plan for my day tomorrow",
             "come up with ideas for my weekend this saturday",
@@ -105,6 +115,77 @@ struct IdeateRoutingChecks {
         for text in stay {
             check(IdeateRoute.classify(text) == .ask, "stays in Ask: \(text)")
         }
+
+        // With an Ask conversation under way, a follow-up that points back at it stays in Ask:
+        // Ideate can't see that conversation. With none, the same words route as before.
+        let pointsBack = [
+            "brainstorm replies to that",
+            "give me ideas for how to answer her",
+            "brainstorm names for it",
+            "brainstorm a reply to him",
+            "sketch out a plan for that",
+            "brainstorm ways to improve it",
+            "give me some ideas for this",
+            "brainstorm more like those",
+            "brainstorm ideas based on the above",
+            "brainstorm more names like what you suggested",
+            "help me refine this idea",
+            "poke holes in this idea",
+            "brainstorm names for this one",
+            "brainstorm replies to that, keep them short",
+            "brainstorm ways to respond to them?",
+            "come up with ideas for that",
+            "brainstorm a comeback to this.",
+            "brainstorm alternatives to your answer",
+            "give me a few ideas for that",
+            "brainstorm ideas based on that",
+            "brainstorm a title for it",
+            "brainstorm what to say to her",
+        ]
+        for text in pointsBack {
+            check(IdeateRoute.classify(text, askHasContext: true) == .ask, "in a conversation, stays in Ask: \(text)")
+            check(kind(text) != nil, "with no conversation, still routes: \(text)")
+        }
+        // A prompt that names its own thing routes in a conversation too.
+        let standsAlone = [
+            "brainstorm names for a shop that sells plants",
+            "brainstorm ideas for this weekend",
+            "brainstorm ideas for her birthday",
+            "brainstorm ways to make it fun for kids",
+            "brainstorm picnic games, frisbee and things like that",
+            "brainstorm picnic games like frisbee or something like that",
+            "brainstorm a new dessert and ways to make kids love it",
+            "brainstorm a name for my cafe and a logo for it",
+            "help me refine this idea: a lending library for tools",
+            "brainstorm names like this: bean there, brew haven",
+            "brainstorm ideas for the above-ground pool party",
+            "brainstorm what it's like to live on mars",
+            "brainstorm a story about a dog and its owner",
+            "brainstorm ideas for a podcast, something like this",
+            "brainstorm 5 taglines about it and more",
+            "brainstorm a cake design with a dinosaur on it",
+            "brainstorm sandwiches with cheese in them",
+            "brainstorm a gift for a teacher to thank her",
+            "brainstorm a song for my mom's birthday to sing to her",
+            "brainstorm a lullaby for a baby to sing to him",
+            "brainstorm questions to ask a new hire to get to know him",
+            "brainstorm ways to tell a friend I miss her",
+            "brainstorm a slogan for a bakery to put on it",
+            "brainstorm a nickname for my boyfriend to call him",
+            "brainstorm names for this cafe to make it pop",
+            "brainstorm a playlist to cheer her up",
+        ]
+        for text in standsAlone {
+            check(kind(text) != nil && IdeateRoute.classify(text, askHasContext: true) == IdeateRoute.classify(text),
+                  "names its own thing, routes in a conversation too: \(text)")
+        }
+        for (text, _) in route {
+            check(IdeateRoute.classify(text, askHasContext: true) == IdeateRoute.classify(text),
+                  "a conversation doesn't change a self-contained ask: \(text)")
+        }
+        check(kind("/ideate brainstorm replies to that") != nil
+              && IdeateRoute.classify("/ideate brainstorm replies to that", askHasContext: true) != .ask,
+              "/ideate still forces it in a conversation")
 
         // Ideate off: nothing routes.
         check(IdeateRoute.classify("brainstorm names for a plant shop", ideateEnabled: false) == .ask, "off means Ask")
@@ -130,6 +211,16 @@ struct IdeateRoutingChecks {
             check(line.hasPrefix("Sent to Ideate") && !line.contains("build"), "a hand-off line for \(k)")
         }
         check(IdeateRoute.handoffLine(.ask).isEmpty, "no line for Ask")
+
+        // Ideate's length limit, counted as the service counts (Unicode scalars, Python's len).
+        check(IdeateRoute.promptLimit == 8000, "the service's PROMPT_CHARS")
+        check(IdeateRoute.fits(String(repeating: "a", count: 8000)), "8,000 characters fit")
+        check(!IdeateRoute.fits(String(repeating: "a", count: 8001)), "8,001 characters don't")
+        check(IdeateRoute.fits(String(repeating: "e\u{301}", count: 4000)), "4,000 accented letters are 8,000 scalars")
+        check(!IdeateRoute.fits(String(repeating: "e\u{301}", count: 4001)),
+              "4,001 accented letters are 8,002 scalars, as the service counts them")
+        check(IdeateRoute.fits("brainstorm names for a plant shop"), "an ordinary prompt fits")
+        check(!IdeateRoute.tooLongLine.isEmpty && IdeateRoute.tooLongLine.contains("8,000"), "the line says the limit")
 
         print("\(count) ideate routing checks passed.")
     }

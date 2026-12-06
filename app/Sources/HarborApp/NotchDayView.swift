@@ -906,6 +906,7 @@ struct NotchDayView: View {
                     ProgressView().controlSize(.small)
                 } else {
                     NotchChrome.small("Done") { Task { await proactive.completePlanTask(taskID, key: row.id, today: today) } }
+                        .disabled(today.busy)
                         .help("Check it off")
                         .accessibilityLabel("Check off \(row.title)")
                 }
@@ -1697,7 +1698,8 @@ struct NotchDayView: View {
                         NotchChrome.small("Done") {
                             Task { if await needActions.perform(.markDone, on: row) { await today.refresh(afterMutation: true) } }
                         }
-                        .help("Check it off in Reminders")
+                        .help(need(for: item).map { DayReminderCancel.doneHelp(reason: $0.reason, backend: $0.backend) }
+                              ?? "Check it off in Reminders")
                         .accessibilityLabel("Check off \(item.title)")
                     }
                 }
@@ -1773,7 +1775,8 @@ struct NotchDayView: View {
                     if todo.source == "reminders" { Button("Open Reminders") { NotchChrome.open(.reminders) } }
                     if todo.source == "mail" { Button("Open Mail") { NotchChrome.open(.mail) } }
                     if todo.source == "messages" { Button("Open Messages") { NotchChrome.open(.messages) } }
-                } else if let need = need(for: item), need.source == "reminders" {
+                } else if let need = need(for: item), need.source == "reminders",
+                          DayReminderCancel.opensRemindersApp(reason: need.reason, backend: need.backend) {
                     Button("Open Reminders") { NotchChrome.open(.reminders) }
                 }
             case .usual:

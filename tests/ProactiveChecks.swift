@@ -510,6 +510,21 @@ struct ProactiveChecks {
         check(pagesFound.map { $0.id } == ["m1", "m2"],
               "only emails and texts become pages, once each, and none a card already shows")
         check(BriefReady.messageTodos([pageMail], cardIDs: [], isOpen: { _ in false }).isEmpty, "a done or cleared one is no page")
+        // Two emails with one title (a timesheet asked for two weeks running) are two pages, so the
+        // later deadline is never hidden behind the first; one email is still one page.
+        var timesheetOne = ProactiveTodo(id: "m5", title: "Submit your timesheet", source: "mail", dueTs: 100, dueLabel: "Mon")
+        timesheetOne.ref = "mail-week-1"
+        var timesheetTwo = ProactiveTodo(id: "m6", title: "Submit your timesheet", source: "mail", dueTs: 200, dueLabel: "Fri")
+        timesheetTwo.ref = "mail-week-2"
+        var timesheetAgain = ProactiveTodo(id: "m7", title: "Submit your timesheet!", source: "mail")
+        timesheetAgain.ref = "mail-week-1"
+        check(BriefReady.messageTodos([timesheetOne, timesheetTwo, timesheetAgain], cardIDs: [], isOpen: { _ in true })
+                .map { $0.id } == ["m5", "m6"], "two emails with one title are two pages; the same email is one")
+        let timesheetNoRef = ProactiveTodo(id: "m8", title: "Submit your timesheet", source: "mail")
+        check(BriefReady.messageTodos([timesheetNoRef, timesheetOne, timesheetTwo], cardIDs: [], isOpen: { _ in true })
+                .map { $0.id } == ["m8"], "a to-do with no ref still stands for every one of its title")
+        check(BriefReady.messageTodos([timesheetOne, timesheetNoRef, timesheetTwo], cardIDs: [], isOpen: { _ in true })
+                .map { $0.id } == ["m5", "m6"], "one with no ref after one with a ref is still the same one")
         check(BriefReady.todoTag(pageMail, now: 200) == "OVERDUE" && BriefReady.todoTag(pageMail, now: 50) == "DUE"
                 && BriefReady.todoTag(pageText, now: 50) == "TO DO", "a page's tag says whether it is due")
         check(BriefReady.todoMeta(pageMail) == "MAIL · FRI" && BriefReady.todoFrom(pageMail) == "From Dana Okafor"
@@ -552,6 +567,39 @@ struct ProactiveChecks {
         check(BriefTodoMark.held(addedMarks, listed: [askReworded]) == ["todo:k", "todo:unlisted"], "the same ask stays added")
         check(BriefTodoMark.held(addedMarks, listed: [askAgain]) == ["todo:unlisted"], "a new ask in the same conversation isn't added yet")
         check(BriefTodoMark.held(addedMarks, listed: []) == ["todo:k", "todo:unlisted"], "with no plan to compare, every mark stands")
+        // The service's own record of Add to Day (added_to_day, for the ask it was made
+        // on) outlives a relaunch: with no local mark, it is the plan's word.
+        let addedTodos = decode("""
+        {"state":"ready","todos":[{"id":"todo:k","title":"Talk tomorrow","source":"messages","ask":"ask:messages:k@100","added_to_day":true},
+         {"id":"todo:r","title":"Water the plants","source":"reminders"}]}
+        """)?.todos ?? []
+        check(addedTodos.map(\.addedToDay) == [true, false], "added to Day decodes; a to-do without it isn't added")
+        check(addedTodos.first.map { BriefTodoMark.state(nil, of: $0, plan: $0.addedToDay) } == true,
+              "after a relaunch, with no local mark, a to-do the service added shows added")
+
+        // The service drops a fired card at once, so the next read of the plan can come
+        // before its question is answered or its warning read: the Brief keeps the card,
+        // in its place, until it lets it go (BriefKeptCard).
+        let cardBefore = ProactiveCard(id: "c-a", title: "Reply to Dana")
+        let cardFired = ProactiveCard(id: "c-b", title: "Set the reminder?")
+        let cardAfter = ProactiveCard(id: "c-c", title: "Book the room", account: "work@example.com")
+        let keptFired = BriefKeptCard(card: cardFired, listed: ["c-a", "c-b", "c-c"])
+        let everyCard: (ProactiveCard) -> Bool = { _ in true }
+        check(keptFired.before == ["c-a"], "a kept card remembers what was listed before it")
+        check(BriefKeptCard.merged([cardBefore, cardAfter], kept: [keptFired], belongs: everyCard).map(\.id) == ["c-a", "c-b", "c-c"],
+              "after the plan drops a fired card, it is still shown, in its place")
+        check(BriefKeptCard.merged([cardBefore, cardFired, cardAfter], kept: [keptFired], belongs: everyCard).map(\.id)
+                == ["c-a", "c-b", "c-c"], "a kept card the plan still lists is shown once")
+        check(BriefKeptCard.merged([cardAfter], kept: [BriefKeptCard(card: cardBefore, listed: ["c-a", "c-c"])],
+                                   belongs: everyCard).map(\.id) == ["c-a", "c-c"], "a kept card that was first stays first")
+        check(BriefKeptCard.merged([cardBefore], kept: [BriefKeptCard(card: cardAfter, listed: ["c-a", "c-b", "c-c"]), keptFired],
+                                   belongs: everyCard).map(\.id) == ["c-a", "c-b", "c-c"], "two kept cards keep their order")
+        let workChip = ProactiveState(accounts: ["me", "work@example.com"])
+        check(BriefKeptCard.merged([cardAfter], kept: [keptFired],
+                                   belongs: { workChip.belongs($0.account, to: "work@example.com") }).map(\.id) == ["c-c"],
+              "a kept card from another account than the chosen chip isn't shown")
+        check(BriefKeptCard.merged([cardBefore, cardAfter], kept: [], belongs: everyCard).map(\.id) == ["c-a", "c-c"],
+              "once let go, a fired card the plan dropped is gone")
 
         // READY FOR YOU's Emails tab.
         let tabMail = ProactiveThread(id: "e1", source: "mail", who: "Dana Okafor", title: "Lab report",
@@ -643,6 +691,35 @@ struct ProactiveChecks {
         check(BriefReady.column(dueIn(4 * day), now: boardNow) == .thisWeek, "due in four days is This week")
         check(BriefReady.column(dueIn(nil), now: boardNow) == .thisWeek, "a to-do with no date is This week")
         check(BriefReady.column(dueIn(10 * day), now: boardNow) == .whenever, "due in ten days is Whenever")
+        // An email that names a deadline goes by it, as a to-do does, or by being fresh if that is sooner.
+        let deadlineState = decode(#"{"state":"ready","threads":[{"id":"thread:mail:d1","source":"mail","title":"Form","needs_reply":false,"received_ts":1799740800,"attention":"deadline","deadline_ts":1800086400},{"id":"thread:mail:d2","source":"mail","title":"Form","deadline_ts":"soon"}]}"#)
+        check(deadlineState?.threads.map(\.deadlineTs) == [1_800_086_400, nil], "a thread's deadline decodes; a bad one is none")
+        func deadline(_ seconds: Double, read ago: Double) -> ProactiveThread {
+            var thread = ProactiveThread(id: "thread:mail:d1", source: "mail", title: "Form", receivedTs: boardNow - ago)
+            thread.deadlineTs = boardNow + seconds
+            return thread
+        }
+        check(BriefReady.column(deadline(day, read: 3 * day), now: boardNow) == .actNow,
+              "read three days ago, due tomorrow: Act now")
+        check(BriefReady.column(deadline(4 * day, read: 3 * day), now: boardNow) == .thisWeek,
+              "read three days ago, due in four days: This week")
+        check(BriefReady.column(deadline(day, read: 3_600), now: boardNow) == .actNow, "fresh and due tomorrow: Act now")
+        check(BriefReady.column(deadline(10 * day, read: 3_600), now: boardNow) == .thisWeek,
+              "fresh, due in ten days: still This week, as a fresh read")
+        check(BriefReady.column(deadline(10 * day, read: 3 * day), now: boardNow) == .whenever,
+              "read long ago, due in ten days: Whenever")
+        // Its own to-do, which the board leaves off as the same email, counts by its due date too.
+        var formTodo = dueIn(day)
+        formTodo.ref = "mail:d1"
+        let quietRead = ProactiveThread(id: "thread:mail:d1", source: "mail", title: "Form", receivedTs: boardNow - 3 * day)
+        check(BriefReady.emailTodos([formTodo], besides: [quietRead], cards: []).isEmpty, "control: the board hides that to-do")
+        check(BriefReady.column(quietRead, todos: [formTodo], now: boardNow) == .actNow,
+              "an email whose own to-do is due tomorrow is Act now")
+        var otherTodo = formTodo
+        otherTodo.ref = "mail:d9"
+        check(BriefReady.column(quietRead, todos: [otherTodo, dueIn(nil)], now: boardNow) == .whenever,
+              "another email's to-do, or an undated one, leaves it where it was")
+        check(BriefReady.column(tabMail, todos: [formTodo], now: boardNow) == .actNow, "a reply stays Act now")
         // Its reply mark: drafted (one tap from sending), Harbor can draft, or none.
         let canAnswer = ProactiveThread(id: "e6", source: "mail", who: "Dana", title: "Lab", needsReply: true,
                                         replyRef: ["message_id": "<m1@x>"])
@@ -673,6 +750,20 @@ struct ProactiveChecks {
         check(lockedMarks == [.none, .drafted, .none], "a locked reply is not marked drafted: \(lockedMarks)")
         check(ProactiveCard.Action(method: "text_reply", draft: "ok", locked: "unknown").lockedLine
                 == ProactiveOutcome.unconfirmedLine(method: "text_reply"), "a locked text says to check Messages")
+        // A text Messages marked Not Delivered is locked by the service too: no Send after a
+        // relaunch, and the first answer in the session is not a plain "try again".
+        let notDelivered = decode("""
+        {"state":"ready","cards":[{"id":"c-nd","title":"Reply to Jo","action":{"method":"text_reply","draft":"ok","locked":"not_delivered"}}]}
+        """)?.cards ?? []
+        check(notDelivered.first?.action?.isUnconfirmed == true
+                && notDelivered.first?.action?.lockedLine == ProactiveOutcome.notDeliveredLine
+                && BriefReady.replyState(card: notDelivered[0]) == .none,
+              "a text marked Not Delivered offers no Send and says so")
+        check(ProactiveCard.Action(method: "reminder", locked: "not_delivered").lockedLine == nil,
+              "only a reply is held for Not Delivered")
+        let undelivered = ProactiveOutcome.parse(Data(#"{"ok":false,"status":"not_delivered","error":"Messages shows it as Not Delivered. Check Messages before trying again."}"#.utf8))
+        check(undelivered.refusal(method: "text_reply") == .unconfirmed("Messages shows it as Not Delivered. Check Messages before trying again."),
+              "a Not Delivered send offers no second Send")
         print("Proactive checks: \(count) passed")
     }
 }

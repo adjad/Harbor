@@ -25,7 +25,7 @@ from service.proactive import announce, guard
 TOKENS = (160, 1400)
 # Bump whenever RULES or validate() change what a stored result means: older
 # checkpoints are then read again instead of served.
-VERSION = "11"
+VERSION = "13"
 
 RULES = (
     "You read ONE email thread or text conversation for the user's daily brief. "
@@ -215,11 +215,15 @@ def validate(reply: str | None, item: dict, *, allowed: set[str] | None = None) 
         result["junk"] = False
         if not _DEADLINE.search(text):
             result["fyi"] = True
-    if (item["source"] == "mail" and item.get("person", True) and not result["sensitive"]
-            and announce.announcement(item)):
-        # Mail to a crowd that asks the user nothing: something to read, never to answer.
-        result["asks_of_me"] = ""
-        if not result["junk"]:
+    if item["source"] == "mail" and item.get("person", True) and not result["sensitive"]:
+        if announce.announcement(item):
+            # Mail to a crowd that asks the user nothing: something to read, never to answer.
+            result["asks_of_me"] = ""
+            if not result["junk"]:
+                result["fyi"] = True
+        elif not result["asks_of_me"] and not result["junk"] and announce.announcement(item, deadlines=False):
+            # A date stated to the whole list that the model read as asking nothing of the user
+            # ("the next newsletter is due Friday", "the baby is due March 5"): still only to read.
             result["fyi"] = True
     return result
 

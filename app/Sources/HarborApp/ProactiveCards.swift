@@ -71,6 +71,8 @@ final class ProactiveActions: ObservableObject {
     /// Cards whose tapped action Harbor could do on its own, with the one short question shown on
     /// them (ActForConsent). The card stays, done, until the question is answered.
     @Published var consentAsk: [String: ActForConsent.Kind] = [:]
+    /// Fired cards the Brief keeps after the plan drops them (BriefKeptCard), by card id.
+    @Published private(set) var kept: [String: BriefKeptCard] = [:]
     @Published var dismissing: Set<String> = []
     @Published var cardErrors: [String: String] = [:]
     @Published var todoBusy: Set<String> = []
@@ -120,6 +122,9 @@ final class ProactiveActions: ObservableObject {
     /// view, so the notch tucking away or a tab change keeps the typed text and
     /// the result of a send. Not published: each composer observes its own.
     private(set) var replyModels: [String: BriefReplyModel] = [:]
+    /// The message each kept reply answers (BriefReplied.key), so a reply
+    /// whose send is unconfirmed gives way once its thread has a newer one.
+    private var replyKeys: [String: String] = [:]
 
     /// Threads answered from the Brief with a send the service verified, keyed
     /// on the thread and the message answered (BriefReplied.key): the row
@@ -146,15 +151,20 @@ final class ProactiveActions: ObservableObject {
                                    transport: transport ?? BriefReplyModel.defaultTransport,
                                    onSent: { [weak self] in self?.markReplied(thread) })
         replyModels[thread.id] = made
+        replyKeys[thread.id] = BriefReplied.key(id: thread.id, receivedTs: thread.receivedTs)
         return made
     }
 
     /// Cancel, Done or Close reply. The reply is forgotten unless its send is
-    /// still out: that one is kept, so opening Reply again shows what happened
-    /// to it instead of a new draft with a live Send.
+    /// still out or ended unconfirmed (Mail may have sent it): that one is
+    /// kept, so opening Reply again shows what happened to it instead of a
+    /// new draft with a live Send.
     func closeReply(_ id: String) {
         if replying == id { replying = nil }
-        if let kept = replyModels[id], kept.phase != .sending { replyModels[id] = nil }
+        if let kept = replyModels[id], kept.phase != .sending, kept.phase != .unknown {
+            replyModels[id] = nil
+            replyKeys[id] = nil
+        }
     }
 
     /// Reply on an email's own card (Ready's large card, the Emails board): no
@@ -187,11 +197,16 @@ final class ProactiveActions: ObservableObject {
     /// be reached never keeps the panel open. A send still out is kept.
     /// `answered` is the listed threads' BriefReplied keys: a reply to an
     /// older message of a thread still listed is forgotten too. Without it,
-    /// only threads that left the list are.
+    /// only threads that left the list are. An unconfirmed send is kept
+    /// while its thread is listed, until the thread has a newer message.
     func pruneReplies(keeping listed: Set<String>, answered: Set<String>? = nil) {
         if let id = replying, !listed.contains(id) { replying = nil }
-        for (id, kept) in replyModels where !listed.contains(id) && kept.phase != .sending {
+        for (id, kept) in replyModels where kept.phase != .sending {
+            let superseded = kept.phase == .unknown
+                && answered.map { keys in replyKeys[id].map { !keys.contains($0) } ?? false } == true
+            guard !listed.contains(id) || superseded else { continue }
             replyModels[id] = nil
+            replyKeys[id] = nil
         }
         repliedThreads = BriefReplied.kept(repliedThreads, listed: listed, answered: answered)
     }
@@ -208,7 +223,7 @@ final class ProactiveActions: ObservableObject {
 
     func isDone(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(todoDone[todo.id], of: todo, plan: todo.done) }
 
-    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: false) }
+    func isAddedToDay(_ todo: ProactiveTodo) -> Bool { BriefTodoMark.state(addedMarks[todo.id], of: todo, plan: todo.addedToDay) }
 
     /// A POST through the Brief's own transport (so fixtures answer it), with
     /// room for a send that takes a while. A non-2xx reply is a failed outcome.
@@ -244,6 +259,12 @@ final class ProactiveActions: ObservableObject {
             return
         }
         fires[card.id] = .sending
+        // The service drops a fired card and says so at once, so the next read of
+        // the plan can lose it before this answer arrives: the card is kept, in its
+        // place, until the fire is over, or its question answered.
+        kept[card.id] = BriefKeptCard(card: card, listed: today.currentPlan?.workspace?.proactive?.cards.map(\.id) ?? [])
+        var keepShown = false
+        defer { if !keepShown { withAnimation(.easeOut(duration: 0.2)) { _ = kept.removeValue(forKey: card.id) } } }
         var body: [String: Any] = ["draft": draft(card)]
         if !action.recipient.isEmpty { body["recipient"] = action.recipient }
         // The service books the slot it stored on the card and rechecks it; the
@@ -281,14 +302,16 @@ final class ProactiveActions: ObservableObject {
             fires[card.id] = .done(outcome.doneLine(handedBack: handedBack))
             guard !handedBack else { return }
             // The reply went out but its calendar hold didn't: the card keeps saying so (no
-            // question, no quick hide) until the next read of the plan, which no longer has it.
+            // question, no quick hide) for long enough to read, then goes with the plan's next read.
             if outcome.eventFailed {
                 openDrafts.remove(card.id)
+                try? await Task.sleep(for: .seconds(8))
                 return
             }
             // An action Harbor could do by itself next time: ask once, on this card, before it goes.
             if let kind = await ActForConsent.kindToAsk(method: action.method, title: card.title) {
                 withAnimation(.easeOut(duration: 0.2)) { consentAsk[card.id] = kind }
+                keepShown = true
                 return
             }
             try? await Task.sleep(for: .milliseconds(1400))
@@ -319,6 +342,7 @@ final class ProactiveActions: ObservableObject {
         withAnimation(.easeOut(duration: 0.2)) { _ = consentAsk.removeValue(forKey: card.id) }
         try? await Task.sleep(for: .milliseconds(yes ? 900 : 200))
         withAnimation(.easeOut(duration: 0.2)) { _ = hidden.insert(card.id) }
+        kept.removeValue(forKey: card.id)
         openDrafts.remove(card.id)
         await today.refresh(afterMutation: true)
     }
@@ -349,9 +373,11 @@ final class ProactiveActions: ObservableObject {
     /// Check off a task the planner couldn't place, the way Day's own task list
     /// does (PATCH status done). Day's Still to fit and the Brief's to-dos both
     /// call this, so one check-off shows in both once the plan refreshes. `key`
-    /// is the row's id ("task:<id>").
+    /// is the row's id ("task:<id>"). While another Day change is saving, Day's
+    /// edit sends nothing: the tap does nothing rather than say it didn't save.
     func completePlanTask(_ taskID: String, key: String, today: TodayModel) async {
-        guard !todoBusy.contains(key), let task = today.currentPlan?.tasks.first(where: { $0.id == taskID }) else { return }
+        guard !todoBusy.contains(key), !today.busy,
+              let task = today.currentPlan?.tasks.first(where: { $0.id == taskID }) else { return }
         todoBusy.insert(key)
         defer { todoBusy.remove(key) }
         if await today.edit(task, values: ["status": "done"]) {
@@ -738,6 +764,9 @@ struct ProactiveBriefSection: View, Equatable {
         var emailTodos: [ProactiveTodo] = []
         /// The email to-dos Ready shows: every one whose email Ready does not already show.
         var readyEmailTodos: [ProactiveTodo] = []
+        /// Every open to-do, for the board: an email's own to-do (left off it, as the same
+        /// email) still moves that email to the column its due date puts it in.
+        var boardTodos: [ProactiveTodo] = []
         var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }
         /// The emails important enough for Ready too: the ones waiting on a reply.
         var importantEmails: [ProactiveThread] { emails.filter(\.needsReply) }
@@ -803,7 +832,8 @@ struct ProactiveBriefSection: View, Equatable {
                      study: studyCards.cards, found: foundItems,
                      due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails,
                      emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards),
-                     readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards))
+                     readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards),
+                     boardTodos: messages)
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -861,13 +891,14 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     /// The cards still to show: one the service confirmed fired or dismissed
-    /// has gone, and a grouped "Harbor did this" card goes once every one of its
-    /// rows has been undone.
+    /// has gone (a fired one kept while its question or warning shows), and a
+    /// grouped "Harbor did this" card goes once every one of its rows has been undone.
     private func liveCards(_ shown: ProactiveState) -> [ProactiveCard] {
-        shown.cards.filter { card in
-            !actions.hidden.contains(card.id)
-                && !(card.isGroup && card.notes.isEmpty && card.members.allSatisfy { actions.hidden.contains($0.id) })
-        }
+        BriefKeptCard.merged(shown.cards, kept: Array(actions.kept.values), belongs: { shown.belongs($0.account, to: chosen) })
+            .filter { card in
+                !actions.hidden.contains(card.id)
+                    && !(card.isGroup && card.notes.isEmpty && card.members.allSatisfy { actions.hidden.contains($0.id) })
+            }
     }
 
     /// The panel: the heading, the large card, one row per other ready
@@ -887,7 +918,7 @@ struct ProactiveBriefSection: View, Equatable {
                 Text(actions.analyzeError).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
             }
             if tab == .emails {
-                emailBoard(held.emailPages)
+                emailBoard(held.emailPages, todos: held.boardTodos)
             } else {
                 pageStack(pages, emails: false)
                 if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
@@ -933,14 +964,15 @@ struct ProactiveBriefSection: View, Equatable {
         var id: String { page.id }
     }
 
-    private func boardItems(_ pages: [ReadyPage]) -> [BoardItem] {
+    private func boardItems(_ pages: [ReadyPage], todos: [ProactiveTodo]) -> [BoardItem] {
         let now: Double = today.now.timeIntervalSince1970
         return pages.map { page in
             switch page {
             case .card(let card):
                 return BoardItem(page: page, column: BriefReady.column(card: card), reply: BriefReady.replyState(card: card))
             case .email(let thread):
-                return BoardItem(page: page, column: BriefReady.column(thread, now: now), reply: BriefReady.replyState(thread))
+                return BoardItem(page: page, column: BriefReady.column(thread, todos: todos, now: now),
+                                 reply: BriefReady.replyState(thread))
             case .todo(let todo):
                 return BoardItem(page: page, column: BriefReady.column(todo, now: now), reply: .none)
             }
@@ -949,8 +981,8 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// Every email at once in three columns (Act now, This week, Whenever), in place
     /// of paging through them. A tapped row opens its full card above the board.
-    @ViewBuilder private func emailBoard(_ pages: [ReadyPage]) -> some View {
-        let items: [BoardItem] = boardItems(pages)
+    @ViewBuilder private func emailBoard(_ pages: [ReadyPage], todos: [ProactiveTodo]) -> some View {
+        let items: [BoardItem] = boardItems(pages, todos: todos)
         let open: BoardItem? = items.first { $0.id == actions.emailHeroID }
         VStack(alignment: .leading, spacing: 16) {
             if let open { openEmail(open) }
@@ -1977,6 +2009,10 @@ struct ProactiveBriefSection: View, Equatable {
                 Spacer(minLength: 4)
             }
             .padding(.top, 3)
+            if let error = actions.todoErrors[todo.id] {
+                Text(error).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let failure = itemActions.failures[todo.briefRow.id] {
                 Text(failure).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2034,6 +2070,9 @@ struct ProactiveBriefSection: View, Equatable {
                 if thread.canReply {
                     todoPrimary(replying ? "Close reply" : "Reply") {
                         if replying { actions.closeReply(thread.id) } else {
+                            // Ready's first page is shown only by default (no page chosen);
+                            // pin this email so a card added ahead of it can't hide the composer.
+                            if !actions.onEmailsTab { actions.heroID = BriefReady.emailPageID(thread.id) }
                             actions.openReply(thread.id)
                             onReply?(thread)
                         }
