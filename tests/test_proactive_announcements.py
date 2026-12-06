@@ -152,6 +152,10 @@ DEADLINES_TO_A_CROWD = [
     "Hi all, the due date for the lab is Nov 3.",
     "Hi all, timesheets are due: Friday 5 PM.",
     "Hi all, HW4 isn't due Friday anymore; it's due Monday.",
+    "Hi all, lab writeups are due Thurs. at noon.",
+    "Hi all, the paper is due Tues 5 PM.",
+    "Hi all, quizzes are due Sundays at 9 PM.",
+    "Hi all, the poster is due Sept. 14.",
 ]
 
 # Near misses: each was an announcement before and still is (no deadline for the user in it).
@@ -185,6 +189,10 @@ NOT_A_DEADLINE_FOR_ME = [
     "Hi all, no new assignments will be due this week.",
     "Hi all, the shuttle is due at 7 PM tonight.",
     "Hi all, the essays were due on Friday, thanks for turning them in.",
+    # Words that only start like a day: not a day.
+    "Hi all, membership fees are due monthly.",
+    "Hi all, the hiking group is due at Sunset Point.",
+    "Hi all, thanks are due Friendly Farms for the pies.",
 ]
 
 
@@ -212,6 +220,32 @@ def test_triage_keeps_the_ask_of_a_deadline_sent_to_a_crowd():
     assert result is not None and result["asks_of_me"] == "Submit problem set 4 by Friday" and not result.get("fyi")
     assert not cycle.thread_only(result)               # it reaches the judge, and auto-add
     assert not cycle.needs_reply(item, result, NOW)    # still never waiting on a reply
+
+
+# A date told to the whole list that the model reads as asking nothing of the user stays
+# something to read, as it was before a stated deadline counted as the user's.
+@pytest.mark.parametrize("body,summary", [
+    ("Hi all, the next newsletter is due Friday.", "Prof Larkin says the next newsletter is due Friday."),
+    ("Hi all, the baby is due March 5!", "Prof Larkin says the baby is due March 5."),
+    ("Hi all, problem set 4 is due Friday at 11:59 PM.", "Prof Larkin says problem set 4 is due Friday."),
+])
+@pytest.mark.parametrize("fyi", ["true", "false"])
+def test_triage_keeps_a_crowd_date_with_no_ask_as_something_to_read(body, summary, fyi):
+    item = crowd_item(body)
+    assert announce.asks_me(item) and not announce.announcement(item), body
+    reply = ('{"title": "Course update", "summary": "' + summary + '", "junk": false, '
+             '"fyi": ' + fyi + ', "sensitive": false, "asks_of_me": ""}')
+    result = triage.validate(reply, item, allowed=set())
+    assert result is not None and result["asks_of_me"] == "" and result.get("fyi"), body
+    assert cycle.thread_only(result), body              # a thread to read, not for the judge
+
+
+def test_a_crowd_deadline_naming_the_user_is_left_to_the_judge():
+    item = crowd_item("Hi all, Rowan, your slides are due Friday.")
+    reply = ('{"title": "Slides", "summary": "Prof Larkin says the slides are due Friday.", "junk": false, '
+             '"fyi": true, "sensitive": false, "asks_of_me": ""}')
+    result = triage.validate(reply, item, allowed=set())
+    assert result is not None and not result.get("fyi")   # named: as before, not marked as only to read
 
 
 # A first name that is also an everyday word: only the name's own uses name the user.

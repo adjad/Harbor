@@ -58,9 +58,12 @@ _SALUTATION_NAME = re.compile(r"^\W*(?:hi|hello|hey|dear)\b[,\s]+(?P<name>[A-Za-
 # A deadline stated to everyone, which is the user's too: "problem set 4 is due Friday",
 # "HW4 due Fri Oct 30 11:59 PM", "final projects must be submitted by Friday", "the deadline
 # to register is Oct 30". Not "due to", "due back", "was due", nor a time with no day or clock.
+# Only real day and month names: "monthly", "Sunset" and "friendly" are not days.
 _WHEN = (r"(?:(?:on|by|at|before|no later than|this|next|the|end of)\s+){0,2}"
-         r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|today\b|tonight\b|tomorrow\b|tmrw\b|noon\b|midnight\b|eod\b|"
-         r"week\b|weekend\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d)")
+         r"(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b|"
+         r"(?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)\b|today\b|tonight\b|tomorrow\b|tmrw\b|noon\b|midnight\b|eod\b|"
+         r"week\b|weekend\b|(?:january|february|march|april|may|june|july|august|september|october|november|"
+         r"december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b\.?\s+\d|\d)")
 _DEADLINE_STATED = re.compile(
     r"(?:(?<!\bwas )(?<!\bwere )\bdue:?|\bbe\s+(?:submitted|turned in|handed in|uploaded)\b"
     r"[^.!?\n]{0,40}?\b(?:by|before|no later than)|\b(?:deadline|due date)\b[^.!?\n]{0,40}?(?:\bis\b|:))\s+" + _WHEN,
@@ -178,9 +181,10 @@ def to_crowd_unnamed(item: dict, names: list[str] | None = None) -> bool:
     return is_broadcast_mail(item) and not names_me(item, names)
 
 
-def asks_me(item: dict, names: list[str] | None = None) -> bool:
+def asks_me(item: dict, names: list[str] | None = None, deadlines: bool = True) -> bool:
     """The newest incoming words ask the user personally: by name (past the
-    salutation of a crowd), a direct question, or a task with a deadline."""
+    salutation of a crowd), a direct question, or a task with a deadline. With
+    deadlines=False a deadline stated to everyone does not count."""
     body = _newest_incoming(item)
     if names is None:
         from service.proactive import triage
@@ -189,9 +193,10 @@ def asks_me(item: dict, names: list[str] | None = None) -> bool:
         return True
     if _DIRECT_QUESTION.search(body):
         return True
-    return bool(_TASK_WITH_DEADLINE.search(body)) or _states_deadline(body)
+    return bool(_TASK_WITH_DEADLINE.search(body)) or (deadlines and _states_deadline(body))
 
 
-def announcement(item: dict, names: list[str] | None = None) -> bool:
-    """Mail to a crowd that asks nothing of the user: never a reply."""
-    return is_broadcast_mail(item) and not asks_me(item, names)
+def announcement(item: dict, names: list[str] | None = None, deadlines: bool = True) -> bool:
+    """Mail to a crowd that asks nothing of the user: never a reply. With
+    deadlines=False, also mail whose only ask is a deadline stated to everyone."""
+    return is_broadcast_mail(item) and not asks_me(item, names, deadlines)
