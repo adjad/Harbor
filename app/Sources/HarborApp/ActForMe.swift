@@ -129,6 +129,9 @@ final class ActForMeModel: ObservableObject {
     }
     @Published private(set) var pending = false
     @Published private(set) var problem: String?
+    /// A read has come back this launch, answered or not. The Brief's held room
+    /// (lastKnownOn) lasts only until then, so a failed read leaves no empty gap.
+    @Published private(set) var readAttempted = false
 
     private static let path = "assistant/proactive/act"
 
@@ -154,6 +157,7 @@ final class ActForMeModel: ObservableObject {
 
     func refresh() async {
         if case .ok(let json) = await MeetingClient.send("GET", Self.path) { apply(ActForMe(json)) }
+        if !readAttempted { readAttempted = true }
     }
 
     /// `onlyNew`: the yes on the card about new actions. It adds to a yes that is in force and

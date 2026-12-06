@@ -2168,6 +2168,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.resizeToFit()
         }
         model.requestExpand = { [weak self] in self?.expand() }
+        model.beforeBrief = { [weak self] in
+            guard let today = self?.todayModel else { return }
+            if BriefFollowsToday.pin(today) { Task { await today.refresh() } }
+        }
         model.permissionPage.comeBack = { [weak self] in self?.permissionPageComesBack() }
         model.requestCollapse = { [weak self] in
             // An explicit close (chevron, Esc) while Getting to know you is

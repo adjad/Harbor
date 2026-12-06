@@ -782,12 +782,8 @@ struct OverlayView: View {
     /// widening edges cut off at the old width until it caught up. The height
     /// follows in its own turn (followHeight), with the window ahead of it.
     private func selectTab(_ tab: NotchTab) {
-        // The Brief is always today. Moving the shared day back before the switch,
-        // not when the page shows, lets this refit and the Brief's first frame both
-        // see today's held plan: from Day on another date, the window used to fit
-        // narrow, then widen a turn later with the content cut off meanwhile.
-        // The page's own onNotchPageShown pin then has nothing left to do.
-        if tab == .brief, BriefFollowsToday.pin(todayModel) { Task { await todayModel.refresh() } }
+        // A switch to the Brief pins the day to today first (OverlayModel.tab's
+        // willSet), so this refit already sees the Brief's real width.
         model.tab = tab
         model.onResizeNow()
     }

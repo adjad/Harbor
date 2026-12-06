@@ -1242,7 +1242,7 @@ struct ProactiveBriefSection: View, Equatable {
         #if HARBOR_NOTCH_QA
         false
         #else
-        actingState == nil && ActForMeModel.lastKnownOn
+        actingState == nil && !acting.readAttempted && ActForMeModel.lastKnownOn
         #endif
     }
 

@@ -37,9 +37,6 @@ struct NotchBriefView: View {
     /// The tiles whose list is opened past its first few lines ("+N more · Show all").
     @State private var showAllIn: Set<BriefTile> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Whether this page is the notch page in front (NotchPageDeck); always
-    /// true outside the deck. The minute tick stops while it is kept hidden.
-    @Environment(\.notchPageShown) private var pageShown
 
     /// The QA driver's full render: the proactive section without its scroll cap.
     private let uncapped: Bool
@@ -119,11 +116,7 @@ struct NotchBriefView: View {
         // Refresh presentation at minute boundaries while visible, without a
         // request or another background refresh loop. The model supplies the
         // clock so fixture dates and the Brief's timezone stay consistent.
-        // Kept hidden behind another tab it does not tick (BriefMinutes): each
-        // tick rebuilt the whole hidden Brief once a minute. Coming back to the
-        // front draws it again at once, at the minute it is then.
-        TimelineView(BriefMinutes(start: BriefTimeContext(date: today.now, timezone: today.timezone).minuteStart,
-                                  paused: !pageShown)) { _ in
+        TimelineView(.periodic(from: BriefTimeContext(date: today.now, timezone: today.timezone).minuteStart, by: 60)) { _ in
             content
         }
         .environment(\.timeZone, today.timezone)
@@ -1092,22 +1085,5 @@ private struct BriefFootGate<Content: View>: View {
 
     var body: some View {
         if !actions.emailsTabShown { content() }
-    }
-}
-
-/// The Brief's minute tick: every minute from `start`, or, while its page is
-/// kept hidden (`paused`), the one entry it opens on and nothing after it.
-/// The periodic schedule, with the pause the built-in one lacks.
-private struct BriefMinutes: TimelineSchedule {
-    let start: Date
-    let paused: Bool
-
-    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
-        if paused {
-            var once: Date? = startDate
-            return AnyIterator { defer { once = nil }; return once }
-        }
-        var minutes = PeriodicTimelineSchedule(from: start, by: 60).entries(from: startDate, mode: mode).makeIterator()
-        return AnyIterator { minutes.next() }
     }
 }

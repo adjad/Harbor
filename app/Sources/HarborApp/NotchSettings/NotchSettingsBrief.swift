@@ -31,6 +31,10 @@ struct NotchSettingsBrief: View {
     /// so a save can start before the open-time read lands; that read is older
     /// than the save and is dropped when this moved while it was out.
     @State private var saveGeneration = 0
+    /// Whether this open has heard from the service. The kept hours are only shown
+    /// until then: a change made from them could send back values another surface
+    /// (About you, an Ask tool) has replaced since, so the controls wait for the read.
+    @State private var confirmedThisOpen: Bool
 
     @State private var calendarOn: Bool
     /// Seeded from the list read the last time the section opened (in memory
@@ -47,6 +51,7 @@ struct NotchSettingsBrief: View {
         self.refreshes = refreshes
         _picking = State(initialValue: preset.picking)
         _hours = State(initialValue: preset.hours ?? (refreshes ? settings.lastUserHours : nil))
+        _confirmedThisOpen = State(initialValue: !refreshes || preset.hours != nil)
         _calendarOn = State(initialValue: refreshes ? DayCalendarSyncSettings.isEnabled() : false)
         let kept = refreshes ? Self.keptCalendars : nil
         _calendarChoices = State(initialValue: kept?.choices ?? [])
@@ -62,10 +67,10 @@ struct NotchSettingsBrief: View {
             NotchSettingsChrome.card {
                 dailySummaryRow
                 NotchSettingsChrome.hairline
-                briefUpdatesRow
+                briefUpdatesRow.disabled(!confirmedThisOpen)
             }
             NotchSettingsChrome.groupTitle("Your hours")
-            NotchSettingsChrome.card { yourHoursRows }
+            NotchSettingsChrome.card { yourHoursRows.disabled(!confirmedThisOpen && hours != nil) }
             NotchSettingsChrome.groupTitle("Day")
             NotchSettingsChrome.card { calendarRows }
             NotchSettingsChrome.groupTitle("Text me")
@@ -87,9 +92,14 @@ struct NotchSettingsBrief: View {
             // read keeps what is shown, as Check does, and a save started or
             // finished meanwhile wins over it.
             let generation = saveGeneration
-            if let read = await HarborClient().userHours(),
-               generation == saveGeneration, !briefTimesSaving, !hoursSaving {
+            let read = await HarborClient().userHours()
+            guard generation == saveGeneration, !briefTimesSaving, !hoursSaving else { return }
+            if let read {
                 hours = read
+                confirmedThisOpen = true
+            } else if !confirmedThisOpen {
+                // Unconfirmed kept hours give way to Check, as before they were kept.
+                hours = nil
             }
         }
     }
@@ -269,6 +279,7 @@ struct NotchSettingsBrief: View {
             briefTimesSaving = false
             if let saved = reply.hours {
                 hours = saved
+                confirmedThisOpen = true
                 // Also kept here, not only by onChange(of: hours): the section
                 // may have closed before the save came back.
                 settings.rememberUserHours(saved)
@@ -475,6 +486,7 @@ struct NotchSettingsBrief: View {
             hoursSaving = false
             if let saved = reply.hours {
                 hours = saved
+                confirmedThisOpen = true
                 settings.rememberUserHours(saved)
                 hoursEdit = nil
             } else {
@@ -489,7 +501,10 @@ struct NotchSettingsBrief: View {
         Task {
             let read = await HarborClient().userHours()
             hoursChecking = false
-            if let read { hours = read }
+            if let read {
+                hours = read
+                confirmedThisOpen = true
+            }
         }
     }
 

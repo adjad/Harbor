@@ -193,7 +193,14 @@ final class OverlayModel: ObservableObject {
     /// and the reading. Nil for a whole-screen capture or any other attachment.
     @Published private(set) var attachedScreenLabel: String?
     // The panel's tab. App-scoped, so it survives collapse.
+    /// Set by AppDelegate: pins the shared day to today before the Brief shows.
+    var beforeBrief: (() -> Void)?
     @Published var tab: NotchTab = .ask {
+        // Before the switch lands, whatever made it (the strip, ⌘ digits, a
+        // notice, Day's Brief row, Refresh brief): the Brief moves the shared day
+        // back to today here, so the window's fit and the Brief's first frame both
+        // see today's plan instead of fitting narrow and widening a turn later.
+        willSet { if newValue == .brief, tab != .brief { beforeBrief?() } }
         didSet {
             guard tab != oldValue else { return }
             client.postBehaviorUsage(event: "tab_opened", detail: tab.title.lowercased())
