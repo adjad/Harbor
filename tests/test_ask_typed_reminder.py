@@ -96,6 +96,52 @@ def test_a_day_said_in_the_title_keeps_the_stated_alert(prompt, title, when):
     assert mo.typed_reminder(prompt, now=SAT) == {"title": title, "when_iso": when, "kind": "reminder"}
 
 
+SAT_NIGHT = datetime(2026, 12, 5, 21, 30)    # the same Saturday, after 8pm
+
+
+@pytest.mark.parametrize("prompt", [
+    # Only a day or part of day was said, and its default hour (today 9am,
+    # tonight 8pm, this afternoon 3pm) is already behind now: binding it filed
+    # a reminder the tool refuses as past. The model asks or picks instead.
+    "remind me to buy milk today",
+    "remind me today to pay rent",
+    "remind me to call Mom later today",
+    "remind me tonight to lock the door",
+    "remind me to take out the trash tonight",
+    "remind me to call Mom by tonight",
+    "remind me this afternoon to call Mom",
+    "remind me to water plants this afternoon",
+    "remind me this evening to call Mom",
+    "remind me to call Mom this morning",
+    "remind me to pay rent today evening",
+])
+def test_a_default_hour_that_has_passed_is_not_bound(prompt):
+    assert mo.typed_reminder(prompt, now=SAT_NIGHT) is None
+
+
+@pytest.mark.parametrize("prompt, now, title, when", [
+    # A default hour still ahead is bound as before.
+    ("remind me to buy milk today", datetime(2026, 12, 5, 6, 30), "buy milk", "2026-12-05T09:00"),
+    ("remind me tonight to lock the door", SAT, "lock the door", "2026-12-05T20:00"),
+    ("remind me to take out the trash tonight", SAT, "take out the trash", "2026-12-05T20:00"),
+    ("remind me this evening to call Mom", datetime(2026, 12, 5, 14, 30), "call Mom", "2026-12-05T18:00"),
+    ("remind me this afternoon to call Mom", SAT, "call Mom", "2026-12-05T15:00"),
+    ("remind me to call Mom this morning", datetime(2026, 12, 5, 6, 30), "call Mom", "2026-12-05T09:00"),
+    # Another day's default, and a stated clock, are unchanged after 8pm.
+    ("remind me to call Mom tomorrow", SAT_NIGHT, "call Mom", "2026-12-06T09:00"),
+    ("remind me to stretch tomorrow night", SAT_NIGHT, "stretch", "2026-12-06T20:00"),
+    ("remind me to call Mom friday", SAT_NIGHT, "call Mom", "2026-12-11T09:00"),
+    ("remind me to call Mom today at 11pm", SAT_NIGHT, "call Mom", "2026-12-05T23:00"),
+    ("remind me to call Mom tonight at 11pm", SAT_NIGHT, "call Mom", "2026-12-05T23:00"),
+    ("remind me to call Mom at 10pm", SAT_NIGHT, "call Mom", "2026-12-05T22:00"),
+    # A stated clock that has passed is still the user's own time: the tool
+    # says it has passed.
+    ("remind me to call Mom today at 9am", SAT, "call Mom", "2026-12-05T09:00"),
+])
+def test_a_default_hour_still_ahead_or_a_stated_clock_is_bound(prompt, now, title, when):
+    assert mo.typed_reminder(prompt, now=now) == {"title": title, "when_iso": when, "kind": "reminder"}
+
+
 def test_the_ask_turn_binds_the_reminder_and_offers_no_birthday_lookup(endpoint, monkeypatch):
     monkeypatch.delenv("HARBOR_MODEL_ONLY", raising=False)
     for name, module, category in (("add_reminder", "assistant_tools", "assistant_write"),

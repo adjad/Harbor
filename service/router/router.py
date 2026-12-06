@@ -7717,10 +7717,12 @@ def _complete_reminder_clause(clause: str) -> RouteDecision | None:
     Retrieval and substring rule matches cannot establish a separate action.
     The generic compound router remains available for other request types.
     """
-    from service.tasks.compiler import compile_reminder_create, compile_message_send, compile_email_send
+    from service.tasks.compiler import (compile_reminder_create, compile_message_send, compile_email_send,
+                                        defaulted_time_passed)
     from service.workflows.reads import _calendar_read_args
     if plan := compile_reminder_create(clause):
-        if plan.status != "ready":
+        # "tonight" said after 8pm has no default hour left to bind.
+        if plan.status != "ready" or defaulted_time_passed(plan):
             return None
         decision = _mk_scoped(["add_reminder"], "complete typed reminder clause",
                               force="add_reminder", light=False)

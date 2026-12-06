@@ -38,6 +38,19 @@ def route(text):
     return asyncio.run(R.route(text))
 
 
+def pin_compiler_clock(monkeypatch, moment):
+    """The router compiles a reminder clause on the real clock, and "tonight"
+    said after 8pm has no default hour left: such a clause is not complete."""
+    from service.tasks import compiler
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment if tz is None else moment.astimezone(tz)
+
+    monkeypatch.setattr(compiler, "datetime", Clock)
+
+
 # --- the shared definition ---------------------------------------------------------------
 
 PROHIBITIONS = ["Do not turn off Wi-Fi.", "don't turn off Wi-Fi", "Please do not email Sam.",
@@ -247,11 +260,30 @@ def test_calendar_and_device_actions_keep_both_tools_without_partial_dispatch(te
     "Turn off Wi-Fi; remind me to take my medicine tonight",
     "Remind me to take my medicine tonight, and turn off Wi-Fi",
 ])
-def test_compound_device_and_reminder_keeps_both_tools(text):
+def test_compound_device_and_reminder_keeps_both_tools(monkeypatch, text):
+    pin_compiler_clock(monkeypatch, datetime.now().replace(hour=10, minute=0, second=0, microsecond=0))
     assert compile_task(text, now=NOW) is None
     decision = route(text)
     assert decision.direct_calls == []
     assert {"toggle_setting", "add_reminder"} <= set(decision.tool_subset or ())
+
+
+@pytest.mark.parametrize("hour, when", [(10, "2026-10-01T20:00"), (19, "2026-10-01T20:00"), (21, None)])
+def test_a_tonight_clause_binds_only_a_default_hour_still_ahead(monkeypatch, hour, when):
+    pin_compiler_clock(monkeypatch, datetime(2026, 10, 1, hour, 3))
+    decision = R._complete_reminder_clause("Remind me to take my medicine tonight")
+    if when is None:
+        # 8pm has passed: binding it filed a reminder the tool refuses as past.
+        assert decision is None
+        decision = route("Turn off Wi-Fi and remind me to take my medicine tonight")
+        assert "add_reminder" not in (decision.tool_argument_bindings or {})
+        assert decision.direct_calls == []
+    else:
+        assert decision.tool_argument_bindings["add_reminder"] == {
+            "title": "take my medicine", "when_iso": when, "kind": "reminder"}
+    # A stated clock is the user's own: it is bound whatever the hour.
+    stated = R._complete_reminder_clause("Remind me to take my medicine tonight at 11pm")
+    assert stated.tool_argument_bindings["add_reminder"]["when_iso"] == "2026-10-01T23:00"
 
 
 @pytest.mark.parametrize("scope,days", [("the next 3 days", 3), ("next 7 days", 7),
@@ -390,6 +422,8 @@ def successful_reminder_endpoint(inert_endpoint, monkeypatch, tmp_path):
             return morning if tz is None else morning.astimezone(tz)
 
     monkeypatch.setattr(reply_engine, "datetime", MorningClock)
+    # The router compiles a compound's reminder clause on its own clock.
+    pin_compiler_clock(monkeypatch, morning)
 
     async def persist_reminder(**kwargs):
         calls.append(("add_reminder", kwargs))

@@ -1017,3 +1017,13 @@ def compile_reminder_create(text: str, *, now: datetime | None = None,
     )
     plan.recompute_status()
     return plan
+
+
+def defaulted_time_passed(plan: TaskPlan, *, now: datetime | None = None) -> bool:
+    """The plan's time is a part-of-day default the request never said ("today"
+    is 9am, "tonight" 8pm) and it is already behind now. Binding it files a
+    reminder the tool refuses as past; a caller leaves the time to be asked."""
+    temporal = plan.temporal
+    if not (temporal and temporal.defaulted_part_of_day and temporal.absolute_iso):
+        return False
+    return datetime.fromisoformat(temporal.absolute_iso).timestamp() <= (now or datetime.now()).timestamp()

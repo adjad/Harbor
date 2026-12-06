@@ -27,6 +27,22 @@ def decide(text):
     return asyncio.run(route(text))
 
 
+@pytest.fixture(autouse=True)
+def morning_compiler_clock(monkeypatch):
+    """"tonight" is read on the compiler's clock: after 8pm its default hour has
+    passed and the reminder clause asks for a time instead. Pin 10am today."""
+    from datetime import datetime
+    from service.tasks import compiler
+    morning = datetime.now().replace(hour=10, minute=0, second=0, microsecond=0)
+
+    class MorningClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return morning if tz is None else morning.astimezone(tz)
+
+    monkeypatch.setattr(compiler, "datetime", MorningClock)
+
+
 def blocked(decision):
     return "clarify before effects" in decision.reason
 
