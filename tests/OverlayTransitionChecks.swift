@@ -131,6 +131,35 @@ struct OverlayTransitionChecks {
         print("PASS: Always allow says what it covers, with or without a limit")
     }
 
+    /// A scheduled text is announced as gone only when Messages showed it sent or
+    /// delivered (service/assistant/scheduler.py forwards what it showed).
+    static func scheduledSendNoticeChecks() {
+        func notice(_ channel: String, ok: Bool = true, delivery: String = "",
+                    error: String = "") -> (title: String, body: String) {
+            OverlayModel.scheduledSendNotice(channel: channel, display: "Robin Vale", ok: ok,
+                                             delivery: delivery, error: error)
+        }
+        for delivery in ["delivered", "sent"] {
+            let shown = notice("message", delivery: delivery)
+            check(shown.title == "✅ Text sent" && shown.body == "Your scheduled text to Robin Vale went out.",
+                  "A text Messages showed as \(delivery) went out")
+        }
+        for delivery in ["unknown", "pending", ""] {
+            let shown = notice("message", delivery: delivery)
+            check(shown.title == "📨 Scheduled text handed to Messages"
+                  && shown.body.contains("delivery isn't confirmed") && !shown.body.contains("went out"),
+                  "A text Messages hasn't shown as sent is only handed over: \(delivery)")
+        }
+        let email = notice("email")
+        check(email.title == "✅ Email sent" && email.body == "Your scheduled email to Robin Vale went out.",
+              "A scheduled email that went out")
+        let failed = notice("message", ok: false, error: "View-only mode was on; nothing was sent")
+        check(failed.title == "⚠️ Scheduled text failed"
+              && failed.body == "Couldn't send to Robin Vale: View-only mode was on; nothing was sent",
+              "A failed one says what went wrong")
+        print("PASS: a scheduled text is announced as gone only when Messages showed it")
+    }
+
     /// A heartbeat is about 1.5 s from the agent loop and 8 s of silence from
     /// plain chat; the stall line and the working label count with the same two.
     @MainActor
@@ -1129,6 +1158,7 @@ struct OverlayTransitionChecks {
         notchShapeProfileChecks()
         approvalAnnouncementChecks()
         alwaysAllowLineChecks()
+        scheduledSendNoticeChecks()
         forgetResultChecks()
         await MainActor.run {
             heartbeatSecondsChecks()

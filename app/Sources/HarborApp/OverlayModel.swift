@@ -993,6 +993,24 @@ final class OverlayModel: ObservableObject {
             : "Always allow applies to \(tool) on \(scopeHint)"
     }
 
+    /// The notification for a scheduled send that just fired on its own. A text
+    /// went out only when Messages showed it sent or delivered; for any other
+    /// reading (unknown, still pending, none) it was handed to Messages and no
+    /// more is claimed, as Ask's send_message says for the same reading.
+    nonisolated static func scheduledSendNotice(channel: String, display: String, ok: Bool,
+                                                delivery: String, error: String) -> (title: String, body: String) {
+        let kind = channel == "email" ? "Email" : "Text"
+        guard ok else {
+            return (title: "⚠️ Scheduled \(kind.lowercased()) failed", body: "Couldn't send to \(display): \(error)")
+        }
+        if kind == "Email" || delivery == "delivered" || delivery == "sent" {
+            return (title: "✅ \(kind) sent", body: "Your scheduled \(kind.lowercased()) to \(display) went out.")
+        }
+        return (title: "📨 Scheduled text handed to Messages",
+                body: "Your scheduled text to \(display) was handed to Messages, but delivery isn't confirmed yet. "
+                    + "Check Messages before sending it again.")
+    }
+
     func submit() {
         var prompt = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if prompt.isEmpty, let defaultPrompt = attachmentDefaultPrompt { prompt = defaultPrompt }
@@ -3093,14 +3111,10 @@ final class OverlayModel: ObservableObject {
             // weren't necessarily watching, so this is a notification rather
             // than a transcript line — especially on failure, where silence
             // would leave them believing it went out.
-            let who = ev.str("display")
-            let kind = ev.str("channel") == "email" ? "Email" : "Text"
-            if ev.payload["ok"] as? Bool ?? false {
-                await post(title: "✅ \(kind) sent", body: "Your scheduled \(kind.lowercased()) to \(who) went out.")
-            } else {
-                await post(title: "⚠️ Scheduled \(kind.lowercased()) failed",
-                                   body: "Couldn't send to \(who): \(ev.str("error"))")
-            }
+            let notice = Self.scheduledSendNotice(channel: ev.str("channel"), display: ev.str("display"),
+                                                  ok: ev.payload["ok"] as? Bool ?? false,
+                                                  delivery: ev.str("delivery"), error: ev.str("error"))
+            await post(title: notice.title, body: notice.body)
         case "scheduled_send_missed":
             // Came due while Harbor wasn't running and is now too late to send
             // (see outbound_queue). Never delivered late and never dropped

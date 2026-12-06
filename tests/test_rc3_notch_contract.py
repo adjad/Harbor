@@ -381,3 +381,23 @@ def test_the_setup_window_reads_about_you_afresh_each_time_it_opens():
     assert "knowYou.load()" not in setup
     app = swift("AppDelegate.swift")
     assert "private lazy var onboardingKnowYou = KnowYouModel(client: client)" in app
+
+
+# --- A scheduled text is announced as gone only when Messages showed it ------
+
+
+def test_a_scheduled_send_result_reads_what_messages_showed():
+    # service/assistant/scheduler.py forwards Messages' reading as `delivery`;
+    # only "sent" or "delivered" means the text went out (as Ask's send_message says).
+    model = swift("OverlayModel.swift")
+    case = region(model, 'case "scheduled_send_result":', 'case "scheduled_send_missed":')
+    assert 'delivery: ev.str("delivery")' in case
+    assert "await post(title: notice.title, body: notice.body)" in case
+    assert 'post(title: "' not in case  # the wording is the helper's alone
+    notice = region(model, "nonisolated static func scheduledSendNotice(", "\n    }\n")
+    gone = notice.index('if kind == "Email" || delivery == "delivered" || delivery == "sent" {')
+    handed = notice.index('"📨 Scheduled text handed to Messages"')
+    assert notice.index("guard ok else {") < gone < notice.index("went out.") < handed
+    assert "was handed to Messages, but delivery isn't confirmed yet." in notice[handed:]
+    scheduler = (ROOT / "service" / "assistant" / "scheduler.py").read_text()
+    assert 'result["delivery"] = delivery' in scheduler
