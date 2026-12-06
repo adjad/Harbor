@@ -368,3 +368,15 @@ def test_ask_about_keeps_a_question_already_typed_in_ask():
     # Both open Ask and resize the panel for the text now in the box.
     for part in (plain, ref):
         assert part.index("tab = .ask") < part.index("onResize()")
+
+
+def test_a_reply_opened_on_ready_pins_its_page_so_a_refresh_cannot_hide_it():
+    """With no page chosen (heroID nil) Ready shows the first page, and an email
+    was only there while it was first. A new card ahead of it moved the composer
+    out of view while `replying` still held the panel open. Reply now pins the
+    email's own page, off the Emails tab (which keeps its own place)."""
+    cards = swift("ProactiveCards.swift")
+    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {")
+    pin = "if !actions.onEmailsTab { actions.heroID = BriefReady.emailPageID(thread.id) }"
+    assert pin in card
+    assert card.index(pin) < card.index("actions.openReply(thread.id)")

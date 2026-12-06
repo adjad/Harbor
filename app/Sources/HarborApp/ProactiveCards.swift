@@ -2037,6 +2037,9 @@ struct ProactiveBriefSection: View, Equatable {
                 if thread.canReply {
                     todoPrimary(replying ? "Close reply" : "Reply") {
                         if replying { actions.closeReply(thread.id) } else {
+                            // Ready's first page is shown only by default (no page chosen);
+                            // pin this email so a card added ahead of it can't hide the composer.
+                            if !actions.onEmailsTab { actions.heroID = BriefReady.emailPageID(thread.id) }
                             actions.openReply(thread.id)
                             onReply?(thread)
                         }
