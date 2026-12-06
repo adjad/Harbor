@@ -190,7 +190,7 @@ final class RemindersWriter {
 
         static func notAskedReason(_ source: Source) -> String {
             "Harbor hasn't been allowed to see your \(source.name) yet. Open Harbor's Settings, "
-                + "choose Permissions… under Privacy, and click Allow next to \(source.name)."
+                + "choose Review next to Mac permissions under Privacy, and click Allow next to \(source.name)."
         }
 
         /// The diagnostics object the backend reads (`record_sync`, sync_status).

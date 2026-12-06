@@ -2374,7 +2374,7 @@ struct FirstRunSetupView: View {
             permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
                           detail: "So the people in your mail and texts show by name, not number.")
             launchAtLoginRow
-            Text("Skipped one? Open Harbor's Settings and choose Permissions… under Privacy, any time. "
+            Text("Skipped one? Open Harbor's Settings and choose Review next to Mac permissions under Privacy, any time. "
                  + "Full Disk Access comes on the last page. The rest are asked when a task needs them: "
                  + "Messages when you first send a text, Notifications when Harbor first has an alert for you, "
                  + "the microphone when you first ask by voice, and Screen Recording or "

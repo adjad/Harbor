@@ -391,7 +391,7 @@ struct FirstRunSetupChecks {
         for source in [RemindersWriter.Access.Source.calendar, .reminders] {
             let unasked = RemindersWriter.Access.passive(status: .notDetermined, source: source)
             check(!unasked.needsRequest && !unasked.syncing && !unasked.authorized
-                  && unasked.reasonKind == source.reasonKind && unasked.reason?.contains("Permissions…") == true,
+                  && unasked.reasonKind == source.reasonKind && unasked.reason?.contains("Review next to Mac permissions") == true && unasked.reason?.contains("Permissions…") == false,
                   "\(source.name) undecided: says where to allow it, asks nothing")
             check(RemindersWriter.Access.passive(status: .authorized, source: source).authorized, "\(source.name) allowed reads")
             let denied = RemindersWriter.Access.passive(status: .deniedOrRestricted, source: source)
@@ -504,7 +504,7 @@ struct FirstRunSetupChecks {
         // Mail or Notes open with Automation never decided: point at Harbor's row, not "Open Mail".
         let closed = (kind: "full_disk_access", reason: "Harbor reads Mail while Mail is open. Open Mail, or …")
         let unasked = Permissions.unaskedAutomation(app: "Mail", appRunning: true, automationDecided: false, failure: closed)
-        check(unasked.kind == "mail_automation" && unasked.reason.contains("Permissions…")
+        check(unasked.kind == "mail_automation" && unasked.reason.contains("Review next to Mac permissions") && !unasked.reason.contains("Permissions…")
               && unasked.reason.contains("Mail & Notes") && !unasked.reason.contains("Open Mail"),
               "Open but never asked: the Permissions row")
         check(Permissions.unaskedAutomation(app: "Mail", appRunning: false, automationDecided: false, failure: closed) == closed

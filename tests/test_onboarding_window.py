@@ -1011,3 +1011,16 @@ def test_start_over_forgets_a_grant_noted_earlier_in_the_launch():
     start_over = _body(page, "func startOver(_ item: Item)")
     assert "FirstRunPermissions.forgetGranted(item)" in start_over
     assert start_over.index("Permissions.startOver(item)") < start_over.index("FirstRunPermissions.forgetGranted(item)")
+
+
+def test_fix_it_text_names_the_control_settings_really_has():
+    """Settings › Privacy has a 'Mac permissions' row with Review, not a button
+    called Permissions…, so no sentence shown to a person may send them there."""
+    sources = _sources()
+    privacy = sources["NotchSettings/NotchSettingsPrivacy.swift"]
+    assert 'NotchSettingsRow("Mac permissions"' in privacy and 'pill("Review")' in privacy
+    for name in ("FirstRunSetupView.swift", "Permissions.swift", "RemindersWriter.swift"):
+        shown = [line for line in sources[name].splitlines()
+                 if "Permissions…" in line and not line.lstrip().startswith("//")]
+        assert shown == [], (name, shown)
+        assert "Review next to Mac permissions" in sources[name]

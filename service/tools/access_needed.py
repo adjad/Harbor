@@ -24,7 +24,7 @@ FIXABLE = frozenset({"calendar_access", "reminders_access", "contacts_access", "
                      "no_accounts"})
 
 _PANE = "System Settings > Privacy & Security > "
-_IN_HARBOR = "Harbor's Settings > Privacy > Permissions…"
+_IN_HARBOR = "Harbor's Settings > Privacy > Mac permissions > Review"
 
 # The exact place that fixes each kind, in a sentence the model can pass on.
 _HOW = {
