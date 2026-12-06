@@ -349,3 +349,35 @@ def test_a_rule_with_no_limit_says_it_covers_every_action():
     # An empty hint is how the service says the rule is tool-wide.
     grants = (ROOT / "service" / "safety" / "grants.py").read_text()
     assert 'The narrowing key for a grant on this call, or "" for tool-wide.' in grants
+
+
+# --- About you in the setup window reads the profile afresh (KnowYouModel) ---
+
+
+def test_know_you_load_still_reads_only_once():
+    # reload() relies on load() honouring `loaded`; without the guard there is nothing to reset.
+    load = region(swift("KnowYouView.swift"), "func load() async {", "\n    }\n")
+    assert load.splitlines()[1].strip() == "guard !loaded else { return }"
+
+
+def test_know_you_reload_forgets_the_last_read_and_the_ended_flow_then_loads():
+    reload = region(swift("KnowYouView.swift"), "func reload() async {", "\n    }\n")
+    # Never while a save is under way, then forget the last read and the last Done.
+    assert [line.strip() for line in reload.splitlines()[1:]] == [
+        "guard !busy else { return }",
+        "loaded = false",
+        "ended = false",
+        "await load()",
+    ]
+
+
+def test_the_setup_window_reads_about_you_afresh_each_time_it_opens():
+    # The window's model lives as long as Harbor; a once-only load would leave a
+    # reopened window on old answers, and Continue would send them back.
+    setup = swift("FirstRunSetupView.swift")
+    appear = region(setup, ".onAppear {\n            drive(brain)", "\n        }\n")
+    assert "if !qaFixture { Task { await knowYou.reload() } }" in appear
+    assert "knowYou.onClose = {" in appear
+    assert "knowYou.load()" not in setup
+    app = swift("AppDelegate.swift")
+    assert "private lazy var onboardingKnowYou = KnowYouModel(client: client)" in app

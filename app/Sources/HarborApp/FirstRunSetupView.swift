@@ -1695,7 +1695,8 @@ struct FirstRunSetupView: View {
             // One read up front: the last step's prompts follow what is allowed.
             Task { await permissions.refresh() }
             if step == .permissions || step == .access { permissions.start() }
-            if !qaFixture { Task { await knowYou.load() } }
+            // The model outlives the window: each opening reads the profile afresh.
+            if !qaFixture { Task { await knowYou.reload() } }
             knowYou.onClose = { _ in
                 aboutYouDecided()
                 step = .customize
