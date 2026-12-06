@@ -294,6 +294,9 @@ def test_a_reminder_clause_binds_a_clean_title_and_no_repeat(monkeypatch):
     # "take my pills every" at 10pm was a one-off with the repeat word in its title.
     assert R._complete_reminder_clause("Remind me to take my pills every night at 10pm") is None
     assert R._complete_reminder_clause("Remind me to water the plants daily at 9am") is None
+    decision = R._complete_reminder_clause("Remind me to give the kids a dollar each at 5pm")
+    assert decision.tool_argument_bindings["add_reminder"] == {
+        "title": "give the kids a dollar each", "when_iso": "2026-10-01T17:00", "kind": "reminder"}
 
 
 @pytest.mark.parametrize("scope,days", [("the next 3 days", 3), ("next 7 days", 7),

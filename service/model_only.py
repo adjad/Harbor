@@ -774,14 +774,14 @@ def chat_reminder_hint(title: str) -> str:
 # Mom's birthday" has no time, so it does not qualify and keeps its lookup.
 def typed_reminder(prompt: str, *, now=None) -> dict | None:
     """add_reminder's arguments for a complete single-reminder request, else None."""
-    from service.tasks.compiler import compile_reminder_create, defaulted_time_passed, repeating_title
+    from service.tasks.compiler import compile_reminder_create, defaulted_time_passed, repeating_reminder
     try:
         plan = compile_reminder_create(prompt, now=now)
     except Exception:  # noqa: BLE001 — a compiler miss leaves the turn to the model
         return None
     if (plan is None or plan.status != "ready" or not plan.subject.value
             or not plan.temporal.absolute_iso or plan.temporal.reference
-            or defaulted_time_passed(plan, now=now) or repeating_title(plan.subject.value)):
+            or defaulted_time_passed(plan, now=now) or repeating_reminder(plan)):
         return None
     # Two clock times ("at 9 … and text Dad at 5") are two things to do, or one
     # unclear alert: the model reads those itself.

@@ -162,6 +162,10 @@ def test_a_default_hour_still_ahead_or_a_stated_clock_is_bound(prompt, now, titl
     ("remind me to submit the daily report at 5pm", "submit the daily report", "2026-12-05T17:00"),
     ("remind me to submit weekly timesheet at 5pm", "submit weekly timesheet", "2026-12-05T17:00"),
     ("remind me to read the Daily at 9am", "read the Daily", "2026-12-06T09:00"),
+    # A title that ends in "each" with no part of day or weekday after it.
+    ("remind me to give the kids a dollar each at 5pm", "give the kids a dollar each", "2026-12-05T17:00"),
+    ("remind me to give the kids a dollar each tomorrow", "give the kids a dollar each", "2026-12-06T09:00"),
+    ("remind me to pay everyone back each at noon", "pay everyone back each", "2026-12-05T12:00"),
 ])
 def test_a_part_of_day_said_with_in_the_leaves_a_clean_title(prompt, title, when):
     assert mo.typed_reminder(prompt, now=SAT) == {"title": title, "when_iso": when, "kind": "reminder"}
@@ -176,6 +180,8 @@ def test_a_part_of_day_said_with_in_the_leaves_a_clean_title(prompt, title, when
     "remind me to take my pills every day at 8am",
     "remind me to water plants daily at 9am",
     "remind me to take vitamins nightly at 9pm",
+    "remind me to take my pills every monday at 8am",
+    "remind me to read one chapter each night at 9pm",
 ])
 def test_a_repeating_reminder_is_left_to_the_model(prompt):
     assert mo.typed_reminder(prompt, now=SAT) is None

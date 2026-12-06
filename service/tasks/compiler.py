@@ -1021,15 +1021,23 @@ def compile_reminder_create(text: str, *, now: datetime | None = None,
 
 # "every night at 10pm" left "take my pills every", and "daily at 9am" left
 # "water plants daily": a repeat the reminder tool cannot set, its words left
-# at the end of the title. "the daily report" and "check every window" are titles.
-_REPEATING_TITLE = re.compile(
-    r"\b(?:every|each)(?:\s+(?:other\s+)?(?:day|week|month|year|weekday|hour))?$"
+# at the end of the title. "the daily report", "check every window" and "a
+# dollar each at 5pm" are titles: a bare "every"/"each" at the end counts only
+# when the request said it before a part of day or a weekday.
+_REPEAT_END = re.compile(
+    r"\b(?:every|each)\s+(?:other\s+)?(?:day|week|month|year|weekday|hour)$"
     r"|(?<!\bthe\s)(?<!\bmy\s)(?<![\w-])(?:daily|nightly|weekly|monthly)$", re.I)
+_REPEAT_LEFT = re.compile(r"\b(?:every|each)$", re.I)
+_REPEAT_SAID = re.compile(
+    r"\b(?:every|each)\s+(?:morning|afternoon|evening|night|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
 
 
-def repeating_title(title: str) -> bool:
-    """The title ends in repeat words a one-off reminder would keep."""
-    return bool(_REPEATING_TITLE.search(title.strip()))
+def repeating_reminder(plan: TaskPlan) -> bool:
+    """The request asks for a repeat, and the one-off reminder's title would keep its words."""
+    title = str(plan.subject.value or "").strip() if plan.subject else ""
+    return bool(_REPEAT_END.search(title)
+                or (_REPEAT_LEFT.search(title) and _REPEAT_SAID.search(plan.original_request or "")))
 
 
 def defaulted_time_passed(plan: TaskPlan, *, now: datetime | None = None) -> bool:
