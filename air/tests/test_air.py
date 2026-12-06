@@ -116,6 +116,81 @@ def test_dedupe_and_cursor() -> None:
           str(store.get_cursor("email")))
 
 
+def _capped_reader_pass(air_periodic, world: list[float], cap: int, tag: str) -> dict:
+    """One pass of a reader shaped like the Swift ones: newest first, at most
+    `cap` rows, from max(scan_from, 7-day floor) up to scan_to when one is
+    given, reporting where the cap cut it short."""
+    cur = asyncio.run(air_periodic.get_cursors())["messages"]
+    cutoff = max(cur["scan_from"], time.time() - 7 * 86400)
+    scan_to = cur.get("scan_to")
+    window = sorted((t for t in world if t >= cutoff and (scan_to is None or t <= scan_to)),
+                    reverse=True)
+    taken = window[:cap]
+    diag: dict = {"available": True, "count": len(taken), "scanned_from": cutoff}
+    if scan_to is not None:
+        diag["scanned_to"] = scan_to
+    if len(window) > cap:
+        diag["truncated"] = True
+        diag["cut_at"] = taken[-1]
+    text = "".join(f"{t} | {tag} | Ann: note {int(t)}\n" for t in taken)
+    air_periodic._ingest("messages", readers.parse_message_lines, text,
+                         {"lines": text, "diagnostics": diag})
+    return cur
+
+
+def _stored(tag: str) -> int:
+    return sum(1 for r in store.pending_items("messages", 100000) if f"[{tag}]" in r["payload"])
+
+
+def test_capped_push_is_read_to_the_end() -> None:
+    print("\nreader cursor: a push the reader's cap cut short is read to the end")
+    import air_periodic
+
+    now = time.time()
+    start = max(store.get_cursor("messages"), now - 4 * 86400)
+    store.set_cursor("messages", start)
+    # A long weekend: 520 rows since the cursor, more than one capped pass holds.
+    step = (now - 60 - start) / 520
+    world = [start + step * (i + 1) for i in range(520)]
+    seen = [_capped_reader_pass(air_periodic, world, 400, "Cap") for _ in range(4)]
+    check("every row past the cursor is stored", _stored("Cap") == 520, str(_stored("Cap")))
+    check("the second pass reads below the cut, not the newest rows again",
+          seen[1].get("scan_to") is not None and seen[1]["scan_to"] < max(world), str(seen[1]))
+    check("the cursor ends on the newest row", store.get_cursor("messages") == max(world))
+    check("once read to the end, passes scan from the overlap again",
+          "scan_to" not in seen[-1] and seen[-1]["scan_from"] == max(world) - 24 * 3600,
+          str(seen[-1]))
+
+    # A busy day where the cap only drops rows below the cursor, which an
+    # earlier pass already read: no extra paging.
+    more = [max(world) + 1 + i for i in range(5)]
+    _capped_reader_pass(air_periodic, world + more, 50, "Cap")
+    after = asyncio.run(air_periodic.get_cursors())["messages"]
+    check("a cut inside already-read overlap starts no paging", "scan_to" not in after, str(after))
+    check("the new rows are stored", _stored("Cap") == 525, str(_stored("Cap")))
+
+    # The cut goes back to the reader as scan_to, so a wild one is dropped.
+    air_periodic._ingest("messages", readers.parse_message_lines, "", {"diagnostics": {
+        "available": True, "truncated": True, "cut_at": 1e300, "scanned_from": 0}})
+    after = asyncio.run(air_periodic.get_cursors())["messages"]
+    check("a cut time outside 2001-2100 starts no paging", "scan_to" not in after, str(after))
+
+    for name in ("MailReader.swift", "MessagesReader.swift"):
+        src = _swift_source(name)
+        check(f"{name} reads below scan_to and reports where its cap cut it",
+              '?["scan_to"] as? Double' in src and 'diagnostics["scanned_to"]' in src
+              and 'diagnostics["cut_at"]' in src, name)
+    mail = _swift_source("MailReader.swift")
+    check("the mail walk passes over messages above scan_to without counting them",
+          "if not (scanToSecs > 0 and epochSecs > scanToSecs) then" in mail
+          and "set lim to" not in mail)
+    check("the messages read stops at scan_to",
+          'upperBound = "AND m.date <= ' in _swift_source("MessagesReader.swift"))
+    # The run tests below expect an empty messages queue.
+    store.mark_summarized([int(r["id"]) for r in store.pending_items("messages", 100000)
+                           if "[Cap]" in r["payload"]])
+
+
 def test_todo_parsing() -> None:
     print("\nmodel response parsing")
     tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -462,6 +537,7 @@ def main() -> int:
     test_email_parsing()
     test_message_parsing()
     test_dedupe_and_cursor()
+    test_capped_push_is_read_to_the_end()
     test_todo_parsing()
     test_reminder_dedupe()
     test_scheduler_slots()

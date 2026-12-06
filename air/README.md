@@ -231,7 +231,7 @@ You can also run the offline suite (no model, no permissions needed) to confirm
 nothing broke in transit:
 
 ```bash
-python3 tests/test_air.py     # expect 53 passed, 0 failed
+python3 tests/test_air.py     # expect 136 passed, 0 failed
 ```
 
 ---
@@ -267,6 +267,11 @@ Read this before "cleaning up" anything.
   servers deliver mail with a backdated `date received`; pure early termination
   would skip those forever. Duplicates are free (UNIQUE constraint); a hole
   isn't.
+- **A capped read is paged, not dropped.** Each reader reads newest first and
+  stops at a row cap (Mail 400 per account, Messages 2000). When the cap cuts
+  a pass short above the old cursor, the push says where (`cut_at`) and
+  `/cursors` sends the reader below that point (`scan_to`) until a pass gets
+  to the bottom. Newer mail waits those few passes; nothing is skipped.
 - **The Mail reader walks each account's own INBOX, not `messages of inbox`.**
   Mail's unified inbox is each account's inbox laid end to end, not merged by
   date, so an early-exit walk of it stops inside the first account and never

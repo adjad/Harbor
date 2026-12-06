@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS cursors (
     ts     REAL NOT NULL
 );
 
+-- The span a reader's row cap cut off, still owed: see set_backfill().
+CREATE TABLE IF NOT EXISTS backfill (
+    source TEXT PRIMARY KEY,
+    lo     REAL NOT NULL,
+    hi     REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS diagnostics (
     source  TEXT PRIMARY KEY,
     ts      REAL NOT NULL,
@@ -326,6 +333,32 @@ def set_cursor(source: str, ts: float) -> None:
             "ON CONFLICT(source) DO UPDATE SET ts = MAX(ts, excluded.ts)",
             (source, ts),
         )
+
+
+def get_backfill(source: str) -> tuple[float, float] | None:
+    with _db() as conn:
+        row = conn.execute("SELECT lo, hi FROM backfill WHERE source = ?", (source,)).fetchone()
+    return (float(row["lo"]), float(row["hi"])) if row else None
+
+
+def set_backfill(source: str, lo: float, hi: float) -> None:
+    """Remember the span [lo, hi] a capped read left unread.
+
+    The readers read newest first and stop at a row cap, so the cursor (the
+    newest row) can sit above rows nobody has read. Until a pass reads this
+    span to its bottom, the readers are sent back into it instead.
+    """
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO backfill(source, lo, hi) VALUES (?, ?, ?) "
+            "ON CONFLICT(source) DO UPDATE SET lo = excluded.lo, hi = excluded.hi",
+            (source, lo, hi),
+        )
+
+
+def clear_backfill(source: str) -> None:
+    with _db() as conn:
+        conn.execute("DELETE FROM backfill WHERE source = ?", (source,))
 
 
 def all_cursors() -> dict[str, float]:
