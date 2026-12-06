@@ -1040,7 +1040,9 @@ async def _confirm(request, key: str, scope: str, ctx: Ctx):
         actions.notify_owner(f"moved:{booking['id']}:{int(start)}", f"Moved without asking you: "
                              f"the meeting {who} booked is now {values['day']} at {values['time']}.")
         return _say(ctx, "move_done", **values), "answered", kind
-    return _say(ctx, "cancel_failed"), "failed", kind
+    actions.notify_owner(f"movefail:{booking['id']}:{int(start)}", f"Harbor couldn't move the meeting "
+                         f"{old_words['day']} at {old_words['time']} for {who}.")
+    return _say(ctx, "move_failed"), "failed", kind
 
 
 # --- the owner's answers (from Settings) -------------------------------------------------------

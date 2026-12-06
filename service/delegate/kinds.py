@@ -158,6 +158,7 @@ T = {
                   "the one you want to change (for example “cancel my meeting Friday at 2 PM”), then "
                   "book a new time.",
     "cancel_failed": "I couldn't cancel it. {name} has been told.",
+    "move_failed": "I couldn't move it. {name} has been told.",
     "move_asked": "I've asked {name} to move your meeting to {day} at {time} ({zone}). I'll let you know.",
     "move_done": "Moved: your meeting with {name} is now {day} at {time} ({zone}).",
     "meeting_how": "To book, say: book 30 minutes Thursday at 2pm. To cancel or move a meeting you "

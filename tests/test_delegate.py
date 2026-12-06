@@ -1537,6 +1537,27 @@ def test_na_cancel_and_move_wait_for_the_exact_confirm_word(world):
     assert say("yes move").startswith("Moved:") and world.moved[0][1] == at(11, 16)
 
 
+def test_a_failed_move_says_so_and_tells_the_owner(world, monkeypatch):
+    turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+
+    async def move_event(booking, start):
+        world.moved.append((booking, start))
+        return {"ok": False, "status": "failed"}
+    monkeypatch.setattr(actions, "move_event", move_event)
+    assert say("move my meeting to friday at 4pm").startswith("To move your meeting")
+    before = len(world.notices)
+    assert say("yes move") == "I couldn't move it. Sam has been told."
+    assert len(world.moved) == 1
+    (notice,) = world.notices[before:]
+    assert notice[0].startswith("movefail:") and notice[1].startswith(
+        "Harbor couldn't move the meeting tomorrow at 12:00 PM for Slack user U100")
+    data = store.load_state()
+    (booking,) = data["bookings"].values()
+    assert booking["start_ts"] == at(10, 12) and data["holds"] == {}
+
+
 def test_two_bookings_cancel_by_day_and_time(world):
     turn_on(kinds={K.REQUEST_MEETING: True, K.CANCEL_MEETING: True})
     approve(auto_accept=True)
