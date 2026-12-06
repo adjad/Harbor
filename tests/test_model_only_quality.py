@@ -1200,6 +1200,30 @@ def test_short_request_on_a_too_small_window_says_to_raise_the_context_size(synt
     assert events[-2]["text"] == answer
 
 
+def test_a_cloud_models_too_small_window_points_at_its_own_setting(synthetic):
+    _, register = synthetic
+    preload = _register_big_reads(register)
+
+    class CloudWindowClient(ScriptedClient):
+        context_window = 8000
+        profile = "remote-only"
+
+    client = CloudWindowClient(["never reached"])
+    _, answer = drive(client, prompt="whats up for tmrow", model_led_preload=preload)
+    assert ("Increase the context size for synthetic-agent in Harbor's cloud model settings "
+            "(Context window) to 16,384 tokens or more") in answer
+    assert "oMLX" not in answer and client.requests == []
+
+
+def test_the_linux_engines_pinned_window_names_no_setting(monkeypatch):
+    assert loop._ask_window_setting(ScriptedClient([])) == "oMLX's model settings"
+    monkeypatch.setattr(loop._host, "IS_LINUX", True)
+    assert loop._ask_window_setting(ScriptedClient([])) == ""
+    short = loop._ask_too_long_text("m", 8192, True, "")
+    assert short == "m's context window (8,192 tokens) is too small for Harbor's tools, so I can't answer anything with it yet."
+    assert loop._ask_too_long_text("m", 8192, False, "") == loop._ASK_TOO_LONG_MESSAGE
+
+
 def test_results_too_large_for_the_window_end_with_a_summary_not_an_error(synthetic):
     _, register = synthetic
     preload = _register_big_reads(register, result_chars=7000)

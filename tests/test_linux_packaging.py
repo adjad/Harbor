@@ -623,7 +623,9 @@ def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():
     for reply in (loop._ASK_GUARD_MESSAGE, loop._ASK_NOTHING_MESSAGE, loop._ASK_TOO_LONG_MESSAGE,
                   loop._EMPTY_MESSAGE, loop._TRUNCATED_MESSAGE, loop._STUCK_MESSAGE,
                   hostplatform.LINUX_ABOUT, loop._ask_too_long_text("m", 8192, True),
-                  loop._ask_too_long_text("m", 8192, False)):
+                  loop._ask_too_long_text("m", 8192, False),
+                  # What Linux says: its engine's window has no setting to raise.
+                  loop._ask_too_long_text("m", 8192, True, ""), loop._ask_too_long_text("m", 8192, False, "")):
         assert _shell_matches(phrase_list, reply), reply
         assert _shell_matches(phrase_list, "Sure.\n" + reply.upper() + "\n"), reply
     assert not _shell_matches(phrase_list, "The sky is blue because air scatters blue light more.")
