@@ -12,9 +12,10 @@ enum ReadAloudVoice {
     static let rateKey = "HarborReadAloudRate"
     static let rateRange: ClosedRange<Double> = 0.75...1.5
 
-    enum Gender: Equatable { case male, female, unspecified }
+    enum Gender: Equatable, Sendable { case male, female, unspecified }
 
-    struct Candidate: Equatable {
+    /// Sendable: warmForOpening reads the list off the main actor and hands it back.
+    struct Candidate: Equatable, Sendable {
         let id: String
         let name: String
         let language: String

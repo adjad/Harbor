@@ -124,14 +124,40 @@ struct ActForMe: Equatable {
 final class ActForMeModel: ObservableObject {
     static let shared = ActForMeModel()
 
-    @Published private(set) var state: ActForMe?
+    @Published private(set) var state: ActForMe? {
+        didSet { if let state, state.enabled != Self.lastKnownOn { Self.lastKnownOn = state.enabled } }
+    }
     @Published private(set) var pending = false
     @Published private(set) var problem: String?
+    /// A read has come back this launch, answered or not. The Brief's held room
+    /// (lastKnownOn) lasts only until then, so a failed read leaves no empty gap.
+    @Published private(set) var readAttempted = false
 
     private static let path = "assistant/proactive/act"
 
+    /// Whether the service last said "on", kept across launches (only this one
+    /// yes/no, nothing Harbor did). The Brief holds the acting box's room from it
+    /// until this launch's first read lands, so the box doesn't push the panel
+    /// taller a moment after it opens. Never shown as the state: unknown stays unknown.
+    static let lastKnownOnKey = "HarborActForMeLastOn"
+    static var lastKnownOn: Bool {
+        get { UserDefaults.standard.bool(forKey: lastKnownOnKey) }
+        set { UserDefaults.standard.set(newValue, forKey: lastKnownOnKey) }
+    }
+
+    /// What lays out the Brief's held room: an "on" with nothing in it, drawn
+    /// invisible, never shown or used as the state. (A bare `enabled` always parses.)
+    static let roomHolder = ActForMe(["enabled": true])!
+
+    /// Every read lands here: the same answer again publishes nothing, so a
+    /// refresh on each Brief open never redraws (or resizes) the Brief.
+    private func apply(_ next: ActForMe?) {
+        if next != state { state = next }
+    }
+
     func refresh() async {
-        if case .ok(let json) = await MeetingClient.send("GET", Self.path) { state = ActForMe(json) }
+        if case .ok(let json) = await MeetingClient.send("GET", Self.path) { apply(ActForMe(json)) }
+        if !readAttempted { readAttempted = true }
     }
 
     /// `onlyNew`: the yes on the card about new actions. It adds to a yes that is in force and
@@ -143,7 +169,7 @@ final class ActForMeModel: ObservableObject {
         Task {
             let body: [String: Any] = on && onlyNew ? ["enabled": true, "only_new": true] : ["enabled": on]
             switch await MeetingClient.send("PUT", Self.path, body: body) {
-            case .ok(let json): state = ActForMe(json)
+            case .ok(let json): apply(ActForMe(json))
             case .refused(let why):
                 problem = why
                 // The switch shows what is true, never what was asked for.
@@ -163,7 +189,7 @@ final class ActForMeModel: ObservableObject {
         defer { pending = false }
         switch await MeetingClient.send("PUT", Self.path + "/kind", body: ["kind": kind, "enabled": on]) {
         case .ok(let json):
-            state = ActForMe(json)
+            apply(ActForMe(json))
             return nil
         case .refused(let why):
             problem = why
@@ -179,7 +205,7 @@ final class ActForMeModel: ObservableObject {
         problem = nil
         Task {
             switch await MeetingClient.send("POST", Self.path + "/asked", body: [:]) {
-            case .ok(let json): state = ActForMe(json)
+            case .ok(let json): apply(ActForMe(json))
             case .refused(let why): problem = why
             }
             pending = false

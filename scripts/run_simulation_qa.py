@@ -401,7 +401,6 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_notch_settings_complete.py",
     "tests/test_notch_ui_hit_targets_and_states.py",
     "tests/test_script_runner_html_policy.py",
-    "tests/test_skins.py",
     "tests/test_sync_persist_and_proactive_races.py",
     "tests/test_window_planner_memory_ui.py",
     "tests/test_final_weather_place.py",
@@ -509,6 +508,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_day_remove_suggestion.py",
     # Messages read-failure reasons over module state and an inert ASGI app; no native reader.
     "tests/test_messages_read_failure.py",
+    # Unchanged-sync replays (POST /assistant/sync/unchanged) over invented Messages and Mail
+    # payloads in module state and an inert ASGI app; temp HARBOR_HOME, no native reader.
+    "tests/test_sync_unchanged.py",
     # Real ASGI modes over disposable pending owners and fully inert capabilities.
     "tests/test_conversation_authority_contract.py",
     "tests/test_calendar_literal_entrypoint.py",

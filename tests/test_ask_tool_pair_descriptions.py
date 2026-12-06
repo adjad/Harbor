@@ -80,7 +80,10 @@ def test_sharpened_descriptions_did_not_grow_the_schema_budget():
     # iMessage/SMS tool to use instead, and that a send is always confirmed
     # first; per-argument notes live in the argument descriptions: 42,733.
     # The limit keeps main's usual 42 characters of spare.
-    assert sum(len(t.description or "") for t in builtin) <= 42_775
+    # Later tools used most of that spare (42,768). The two chat descriptions
+    # then took back "the user picked" and "exact text" (+27), which say whose
+    # choice a chat is and that a read quotes rather than summarises: 42,795.
+    assert sum(len(t.description or "") for t in builtin) <= 42_802
 
 
 def test_retrieval_text_stays_pinned_so_rankings_do_not_move():
@@ -89,3 +92,10 @@ def test_retrieval_text_stays_pinned_so_rankings_do_not_move():
         tool = REGISTRY[name]
         assert tool.effective_retrieval_description == text
         assert tool.description != text      # the model-facing text did change
+
+
+def test_the_chat_tools_are_pinned_whole_not_by_a_phrase():
+    from service.tools.retrieval_pins import PINS
+    for name in ("view_chats", "send_chat"):
+        assert REGISTRY[name].effective_retrieval_description == PINS[name]
+        assert REGISTRY[name].retrieval_description == PINS[name]

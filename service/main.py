@@ -5153,6 +5153,7 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
         cache_emails, cache_history_headers, cache_raw_emails, persistence_off_loop,
         set_email_availability)
     # Memory updates apply at once; the multi-file disk write runs off the loop.
+    header_ticket = raw_ticket = None
     async with persistence_off_loop():
         if "account_addresses" in body:
             from service.tools.email_tools import cache_account_addresses
@@ -5169,13 +5170,18 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
             from service.tools.email_tools import cache_junk_headers
             cache_junk_headers(str(body.get("junk_headers") or ""))
         if "raw" in body:
-            cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"))
+            raw_ticket = cache_raw_emails(str(body.get("raw") or ""), coverage=body.get("raw_coverage"),
+                                          defer_lane_hash=True)
         # A separate, slower-cadence scan reaching back up to a year (headers only
         # — no body) — see MailReader.swift's historyScript. Independent field so
         # it can sync on its own timer without racing/clobbering "headers" (recent,
         # 5-min) or "raw" (recent, 15-min).
         if "history" in body:
             cache_history_headers(str(body.get("history") or ""))
+        # What POST /assistant/sync/unchanged may replay for the email_headers
+        # lane (the raw lane's ticket comes from cache_raw_emails). Hashed below.
+        from service.tools.email_tools import header_lane_ticket
+        header_ticket = header_lane_ticket(body)
         # The user's own account addresses — identity ground truth used by
         # identity.py (brief.py, the summarizer tools) to tell the user's own
         # outgoing mail apart from mail sent to them.
@@ -5193,6 +5199,20 @@ async def assistant_sync_emails(body: dict[str, Any]) -> dict[str, Any]:
                                    bool(diag.get("syncing", False)),
                                    str(diag.get("read_source") or ""),
                                    reason_kind=str(diag.get("reason_kind") or ""))
+    # The lane hashes (MBs of bodies) run off the event loop, AFTER the block:
+    # the caches and their disk write are complete exactly as before, a client
+    # that goes away mid-hash only loses the replay record (never the persist),
+    # and the record can never name content that is not yet on disk. Each
+    # attach re-checks that its lane still holds those very objects
+    # (email_tools.attach_header_lane / attach_raw_lane). A replay of a record
+    # takes no ticket, so it never re-hashes.
+    if header_ticket is not None or raw_ticket is not None:
+        from service.tools.email_tools import attach_header_lane, attach_raw_lane
+        from service.tools.sync_lanes import lane_hash_off_loop
+        if header_ticket is not None:
+            attach_header_lane(header_ticket, await lane_hash_off_loop(header_ticket[1].items()))
+        if raw_ticket is not None:
+            attach_raw_lane(raw_ticket, await lane_hash_off_loop((("raw", raw_ticket[1]),)))
     return {"ok": True}
 
 
@@ -5329,11 +5349,71 @@ async def assistant_sync_messages(body: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"ok": True, "applied": applied, **contacts_privacy_status()}
-    cache_messages(str(body.get("lines") or ""),
-                   available=bool(diag.get("available")),
-                   reason=str(diag.get("reason") or ""),
-                   kind=str(diag.get("reason_kind") or ""))
+    ticket = cache_messages(str(body.get("lines") or ""),
+                            available=bool(diag.get("available")),
+                            reason=str(diag.get("reason") or ""),
+                            kind=str(diag.get("reason_kind") or ""),
+                            defer_lane_hash=True)
+    # The lane hash (4-16 MB) runs off the event loop; the receipt is attached
+    # only if this very publication is still current (attach_messages_receipt).
+    if ticket is not None:
+        from service.tools.imessage_tools import attach_messages_receipt
+        from service.tools.sync_lanes import lane_hash_off_loop
+        attach_messages_receipt(ticket, await lane_hash_off_loop((("lines", ticket[0]),)))
     return {"ok": True}
+
+
+@app.post("/assistant/sync/unchanged")
+async def assistant_sync_unchanged(body: dict[str, Any]) -> dict[str, Any]:
+    """The Mac app read Messages or Mail again and got exactly what it last
+    posted: {"lane": "messages" | "email_headers" | "email_raw", "hash": sha256
+    hex (service/tools/sync_lanes.py), ...}. When this process received that
+    content through the full-post handler and computed that very hash itself,
+    the receipt is replayed exactly as if the app had posted the same content
+    again, and the answer is {"applied": true}; otherwise nothing changes and
+    the app sends the full post. A new path on purpose: an older service
+    answers 404 and the app falls back, and no old handler can misread it.
+
+    Per lane, the rest of the body is what the full post would have carried
+    beside the content:
+    - messages: "diagnostics" (a successful read: available true).
+    - email_headers: "diagnostics", and "account_addresses" when the app sends it.
+    - email_raw: "raw_coverage" (the scan's coverage object, applied as sent)."""
+    from service.tools.sync_lanes import HEX_RE, LANE_FIELDS
+    lane, content_hash = body.get("lane"), body.get("hash")
+    allowed = {"messages": {"diagnostics"}, "email_headers": {"diagnostics", "account_addresses"},
+               "email_raw": {"raw_coverage"}}
+    if (lane not in LANE_FIELDS or not isinstance(content_hash, str) or not HEX_RE.fullmatch(content_hash)
+            or not set(body) - {"lane", "hash"} <= allowed[lane]):
+        raise HTTPException(status_code=422, detail="lane, hash or fields are not valid")
+    if lane == "email_raw":
+        if not isinstance(body.get("raw_coverage"), dict):
+            raise HTTPException(status_code=422, detail="raw_coverage must be an object")
+    elif not isinstance(body.get("diagnostics"), dict):
+        raise HTTPException(status_code=422, detail="diagnostics must be an object")
+    if lane == "messages":
+        from service.tools.imessage_tools import replay_messages_receipt
+        if body["diagnostics"].get("available") is not True:
+            return {"ok": True, "applied": False}
+        return {"ok": True, "applied": replay_messages_receipt(content_hash)}
+    from service.tools import email_tools
+    if lane == "email_headers":
+        fields = email_tools.header_lane_fields(content_hash)
+        if fields is None:
+            return {"ok": True, "applied": False}
+        replay: dict[str, Any] = {**fields, "diagnostics": body["diagnostics"]}
+        if "account_addresses" in body:
+            replay["account_addresses"] = body["account_addresses"]
+    else:
+        raw = email_tools.raw_lane_value(content_hash)
+        if raw is None:
+            return {"ok": True, "applied": False}
+        replay = {"raw": raw, "raw_coverage": body["raw_coverage"]}
+    # The same handler, the same strings: every freshness stamp, generation,
+    # availability, publication and the off-loop persistence behave as after
+    # the full post.
+    await assistant_sync_emails(replay)
+    return {"ok": True, "applied": True}
 
 
 @app.delete("/assistant/commitments/{cid}")

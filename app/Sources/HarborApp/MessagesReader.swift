@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import CryptoKit
 import SQLite3
 
 // Reads recent iMessage/SMS history directly from ~/Library/Messages/chat.db
@@ -194,6 +195,8 @@ final class MessagesReader {
     /// Why the last `readRecentMessages` returned nil, from the error itself.
     private(set) var lastFailure: MessagesReadFailure?
     private let backendRetry = NativeBackendRetry()
+    /// What the service last confirmed it holds (POST /assistant/sync/unchanged).
+    private let syncAck = MessagesSyncAck()
 
     init(dbPath: String = (NSHomeDirectory() as NSString)
         .appendingPathComponent("Library/Messages/chat.db")) {
@@ -230,6 +233,16 @@ final class MessagesReader {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             defer { self?.inFlight = false }
             guard let self else { return }
+            // Taken BEFORE the read, so a write that lands during it shows next time.
+            let signature = MessagesStoreSignature.of(dbPath: self.dbPath)
+            // chat.db and its WAL look exactly as they did before the last read the
+            // service acknowledged (and the hourly full post isn't due): skip the
+            // read and ask the service to replay what it holds. Any answer but
+            // "applied" falls through to the full read and post below.
+            if let skip = self.syncAck.readSkip(signature: signature, now: Date()),
+               self.postUnchanged(hash: skip.hash, diagnostics: skip.diagnostics) {
+                return
+            }
             var read = self.readRecentMessages()
             if read == nil, self.lastFailure?.kind == .transient {
                 // Messages holds chat.db while it checkpoints or writes; one more
@@ -240,6 +253,7 @@ final class MessagesReader {
             guard let scan = read else {
                 let failure = self.lastFailure ?? MessagesReadFailure.classify(
                     systemErrno: 0, sqliteCode: SQLITE_ERROR, sqliteMessage: "")
+                self.syncAck.clear()
                 self.post(lines: "", diagnostics: failure.diagnostics)
                 return
             }
@@ -262,10 +276,20 @@ final class MessagesReader {
             // can never precede it or append a trusted record to that block.
             // `skipped` counts rows with nothing to show at all; `unreadable` the
             // messages sent as a placeholder line because their body couldn't be read.
-            self.post(lines: (structured + scan.lines).joined(separator: "\n"),
-                      diagnostics: ["available": true, "count": scan.lines.count,
-                                    "attempted": scan.attempted, "skipped": scan.skipped,
-                                    "unreadable": scan.unreadable])
+            let lines = (structured + scan.lines).joined(separator: "\n")
+            let diagnostics: [String: Any] = ["available": true, "count": scan.lines.count,
+                                              "attempted": scan.attempted, "skipped": scan.skipped,
+                                              "unreadable": scan.unreadable]
+            // Same lines as the last acknowledged full post: send the hash, not 4-16 MB.
+            let hash = lines.isEmpty ? nil : SyncLaneHash.hash([("lines", lines)])
+            if let hash, self.syncAck.postSkip(hash: hash, now: Date()),
+               self.postUnchanged(hash: hash, diagnostics: diagnostics) {
+                // This read, taken at `signature`, is what the service holds.
+                self.syncAck.confirmed(hash: hash, diagnostics: diagnostics, signature: signature)
+                return
+            }
+            self.post(lines: lines, diagnostics: diagnostics,
+                      ack: hash.map { (hash: $0, signature: signature) })
         }
     }
 
@@ -812,18 +836,208 @@ final class MessagesReader {
         return nil
     }
 
-    private func post(lines: String, diagnostics: [String: Any]) {
+    /// `ack`: a successful read's lane hash and the store signature taken before
+    /// it. Only an HTTP 200 for that post makes it the acknowledged content;
+    /// anything else (a failed read, an error, another status) clears it.
+    private func post(lines: String, diagnostics: [String: Any],
+                      ack: (hash: String, signature: MessagesStoreSignature?)? = nil) {
         let url = HarborClient.baseURL.appendingPathComponent("assistant/sync/messages")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["lines": lines,
                                                                     "diagnostics": diagnostics])
+        let posted = Date()
         // A backend that isn't listening yet gets a fresh read soon, not the
         // next 5-minute tick.
-        URLSession.shared.dataTask(with: req) { [weak self] _, _, error in
+        URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
+            // Includes an unreachable backend: its retry always reads and posts in full.
+            self?.syncAck.settleFullPost(ack: ack, diagnostics: diagnostics, at: posted,
+                                         response: response, error: error)
             self?.backendRetry.handle(error: error) { self?.sync() }
         }.resume()
+    }
+
+    /// POST /assistant/sync/unchanged for the messages lane and wait for the
+    /// answer (this runs on sync()'s utility queue, inside its inFlight window).
+    /// True only for HTTP 200 with "applied": true; an older service (404), a
+    /// different hash, an error or a timeout is false and the caller posts in full.
+    private func postUnchanged(hash: String, diagnostics: [String: Any]) -> Bool {
+        let url = HarborClient.baseURL.appendingPathComponent("assistant/sync/unchanged")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // The service is local: a slow answer is treated as no answer, and the full post follows.
+        req.timeoutInterval = 10
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "lane": "messages", "hash": hash, "diagnostics": diagnostics])
+        let done = DispatchSemaphore(value: 0)
+        let box = MessagesSyncAck.Answer()
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            box.set(MessagesSyncAck.unchangedApplied(data: data, response: response, error: error))
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 12)
+        // A timeout leaves the box false: cleared like any other refusal.
+        return syncAck.settleUnchanged(applied: box.value)
+    }
+}
+
+/// The lane hash POST /assistant/sync/unchanged compares, defined in
+/// service/tools/sync_lanes.py: sha256 over the UTF-8 bytes of, for each field
+/// of the lane in fixed order that the post carries, name + U+001F + value +
+/// U+001E; lowercase hex. Fields given as nil are left out. Vector (checked in
+/// tests/MessagesReaderRegression.swift and tests/test_sync_unchanged.py):
+/// [("lines", "V2 | 1 | U | chat:1 | Ann | Ann: hi \u{2615}")]
+/// -> d18070c797ed18b736d07292e417bf0eadfaa06e0b2e0c97dbabfdba51b35cf5
+/// MailReader keeps its own copy (MailReader.LaneAcks.hash) so the spliced Mail
+/// flow checks compile without this file.
+enum SyncLaneHash {
+    static func hash(_ fields: [(String, String?)]) -> String {
+        var hasher = SHA256()
+        for (name, value) in fields {
+            guard var text = value else { continue }
+            hasher.update(data: Data(name.utf8))
+            hasher.update(data: Data([0x1F]))
+            text.withUTF8 { hasher.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+            hasher.update(data: Data([0x1E]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// A cheap look at whether chat.db could have changed: size, modification and
+/// change times (nanoseconds) and inode of chat.db and chat.db-wal. Every SQLite
+/// commit writes the WAL or the database file, so an equal signature means the
+/// same rows. A missing WAL is its own value; nil (never equal) when chat.db
+/// itself can't be examined or the WAL fails for any reason but "not there".
+struct MessagesStoreSignature: Equatable {
+    struct File: Equatable {
+        let size: Int64
+        let modifiedNs: Int64
+        let changedNs: Int64
+        let inode: UInt64
+    }
+    let db: File
+    let wal: File?
+
+    static func of(dbPath: String) -> MessagesStoreSignature? {
+        guard case .found(let db) = file(dbPath) else { return nil }
+        switch file(dbPath + "-wal") {
+        case .found(let wal): return MessagesStoreSignature(db: db, wal: wal)
+        case .missing: return MessagesStoreSignature(db: db, wal: nil)
+        case .failed: return nil
+        }
+    }
+
+    private enum Stat { case found(File), missing, failed }
+
+    private static func file(_ path: String) -> Stat {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return errno == ENOENT ? .missing : .failed }
+        func ns(_ t: timespec) -> Int64 { Int64(t.tv_sec) * 1_000_000_000 + Int64(t.tv_nsec) }
+        return .found(File(size: Int64(info.st_size), modifiedNs: ns(info.st_mtimespec),
+                          changedNs: ns(info.st_ctimespec), inode: UInt64(info.st_ino)))
+    }
+}
+
+/// What the service last confirmed it holds for the messages lane, guarded by
+/// one lock (sync() works on a utility queue; post completions arrive on
+/// URLSession's). Only a full post answered with HTTP 200 sets it; a failed or
+/// unavailable read, a failed post or an unchanged body the service did not
+/// apply clears it. A skip is offered only within `fullPostInterval` of that
+/// full post, so the sliding one-year window and anything else a store
+/// signature can't see are refreshed at least hourly.
+final class MessagesSyncAck {
+    static let fullPostInterval: TimeInterval = 3600
+
+    private let lock = NSLock()
+    private var hash: String?
+    private var diagnostics: [String: Any] = [:]
+    private var signature: MessagesStoreSignature?
+    private var fullPostAt: Date?
+
+    final class Answer {
+        private let lock = NSLock()
+        private var applied = false
+        func set(_ value: Bool) { lock.lock(); applied = value; lock.unlock() }
+        var value: Bool { lock.lock(); defer { lock.unlock() }; return applied }
+    }
+
+    private func fresh(_ now: Date) -> Bool {
+        guard hash != nil, let at = fullPostAt else { return false }
+        let age = now.timeIntervalSince(at)
+        return age >= 0 && age < Self.fullPostInterval
+    }
+
+    /// The acknowledged hash and diagnostics, when `current` equals the
+    /// signature taken before the acknowledged read.
+    func readSkip(signature current: MessagesStoreSignature?, now: Date) -> (hash: String, diagnostics: [String: Any])? {
+        lock.lock(); defer { lock.unlock() }
+        guard fresh(now), let current, let signature, current == signature, let hash else { return nil }
+        return (hash, diagnostics)
+    }
+
+    func postSkip(hash candidate: String, now: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return fresh(now) && hash == candidate
+    }
+
+    func fullPostAcked(hash: String, diagnostics: [String: Any],
+                       signature: MessagesStoreSignature?, at: Date) {
+        lock.lock(); defer { lock.unlock() }
+        self.hash = hash
+        self.diagnostics = diagnostics
+        self.signature = signature
+        fullPostAt = at
+    }
+
+    /// An unchanged body was applied after a real read: that read's signature
+    /// now names the acknowledged content. The full-post time stays.
+    func confirmed(hash: String, diagnostics: [String: Any], signature: MessagesStoreSignature?) {
+        lock.lock(); defer { lock.unlock() }
+        guard self.hash == hash else { return }
+        self.diagnostics = diagnostics
+        self.signature = signature
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        hash = nil
+        diagnostics = [:]
+        signature = nil
+        fullPostAt = nil
+    }
+
+    // The URLSession completion decisions, apart from the transport so
+    // tests/MessagesReaderRegression.swift can drive them with chosen replies.
+
+    /// A full post finished: only HTTP 200 without a transport error makes `ack`
+    /// the acknowledged content; any other status, an error, or a post that
+    /// carried no ack (a failed or empty read) clears it.
+    func settleFullPost(ack: (hash: String, signature: MessagesStoreSignature?)?,
+                        diagnostics: [String: Any], at posted: Date,
+                        response: URLResponse?, error: Error?) {
+        if let ack, error == nil, (response as? HTTPURLResponse)?.statusCode == 200 {
+            fullPostAcked(hash: ack.hash, diagnostics: diagnostics, signature: ack.signature, at: posted)
+        } else {
+            clear()
+        }
+    }
+
+    /// Whether an unchanged reply says the service applied it: no transport
+    /// error, HTTP 200, and a JSON object with "applied": true.
+    static func unchangedApplied(data: Data?, response: URLResponse?, error: Error?) -> Bool {
+        guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+              let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return reply["applied"] as? Bool == true
+    }
+
+    /// An unchanged request ended: anything but applied clears the ack, so the
+    /// caller's full post follows and the next cycle reads in full.
+    func settleUnchanged(applied: Bool) -> Bool {
+        if !applied { clear() }
+        return applied
     }
 }
 
