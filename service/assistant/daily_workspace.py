@@ -1170,14 +1170,20 @@ def collect_evidence(store, state, day, timezone, *, now):
     try:
         from service import google_tasks_source
         google = google_tasks_source.day_records(lo, hi, now)
+        expired = google_tasks_source.expired_accounts()
     except Exception:
-        google = []
+        google, expired = [], []
     if google:
         info = result["reminders"]
         info["records"] = list(info.get("records") or []) + google
         info["inspected"] = int(info.get("inspected") or 0) + len(google)
         info["detail"] = (str(info.get("detail") or "") + f" Google Tasks: {len(google)} open task(s), "
                           "cached from Google; dates only.").strip()
+    if expired:
+        # Its copy can't be read again until a reconnect: withheld, and said.
+        info = result["reminders"]
+        info["detail"] = (str(info.get("detail") or "") + f" Google Tasks: the Google sign-in expired for "
+                          f"{len(expired)} account(s); their tasks are withheld until a reconnect.").strip()
     try:
         from service.tools import email_tools as mail
         from service.tools.email_tools import raw_email_snapshot, digest_category, critical_account_mail

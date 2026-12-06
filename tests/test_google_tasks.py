@@ -773,6 +773,35 @@ def test_google_unreachable_keeps_the_copy_says_so_and_does_not_hold_ask(world):
     assert world["fake"].calls[calls:] == [], "no Google call while the last one just failed"
 
 
+def test_an_expired_sign_in_withholds_its_frozen_copy_from_the_day_and_brief(world, monkeypatch, tmp_path):
+    from service.assistant import brief
+    from service.assistant import daily_workspace as dw
+    from service.tools import schedule_extras
+    _, store = _day_client(monkeypatch, tmp_path)
+    monkeypatch.setattr(brief, "assistant_store", store)
+    refresh(PAT, SAM)
+    now = time.time()
+    assert any(r["title"] == "Pay the plumber" for r in T.day_records(now - 86400, now + 86400, now))
+    # The sign-in expires: the copy is never read again until a reconnect.
+    world["accounts"][PAT]["auth_expired"] = int(now)
+    titles = {r["title"] for r in T.day_records(now - 86400, now + 86400, now)}
+    assert not titles & {"Return the library atlas", "Pay the plumber", "Water the fern"}
+    assert not [i for i in T.brief_items(now + 86400, now) if i["account"] == PAT]
+    day = TODAY.isoformat()
+    tz = schedule_extras._availability_timezone() or "UTC"
+    evidence = dw.collect_evidence(store, store.today_snapshot(day, tz), day, tz, now=now)
+    records = {r["title"] for r in evidence["reminders"]["records"]}
+    assert "Pay the plumber" not in records and "Water the fern" not in records
+    assert "sign-in expired" in evidence["reminders"]["detail"]
+    agenda = brief._agenda(now)
+    assert "Return the library atlas" not in [item["title"] for item in agenda["reminders"]]
+    # The other account is untouched.
+    assert T.expired_accounts() == [PAT]
+    assert "Book the tuner" in {r["title"] for r in T.day_records(now - 86400, now + 5 * 86400, now)}
+    assert [i["title"] for i in T.brief_items(now + 5 * 86400, now)] == ["Book the tuner"]
+    store._db.close()
+
+
 def test_get_upcoming_says_when_the_google_copy_is_old(world, monkeypatch, tmp_path):
     from unittest.mock import AsyncMock
     from service.tools import assistant_tools

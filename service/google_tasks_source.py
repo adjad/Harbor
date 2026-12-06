@@ -1002,11 +1002,26 @@ def search_section(query: str, scope: str, horizon_days: int | None = None, *,
     return "\n".join([head, *lines, *notes])
 
 
+def expired_accounts(accounts: dict[str, dict] | None = None) -> list[str]:
+    """Switched-on accounts whose Google sign-in expired. Their copy is never read
+    again until a reconnect, so the Day and the Brief withhold it (Ask still lists it,
+    with gap_notes saying it is old)."""
+    accounts = G.connected_accounts() if accounts is None else accounts
+    return [a for a in active_accounts(accounts) if accounts[a].get("auth_expired")]
+
+
+def _current_accounts() -> list[str]:
+    accounts = G.connected_accounts()
+    expired = set(expired_accounts(accounts))
+    return [a for a in active_accounts(accounts) if a not in expired]
+
+
 def day_records(lo: float, hi: float, now: float) -> list[dict]:
     """Day evidence records (daily_workspace.collect_evidence): tasks due before the
-    day ends, overdue less than STALE_OVERDUE_S, plus undated ones."""
+    day ends, overdue less than STALE_OVERDUE_S, plus undated ones. An account whose
+    sign-in expired is left out (expired_accounts)."""
     out = []
-    for r in rows():
+    for r in rows(_current_accounts()):
         due = r["when_ts"]
         if due is not None and (due >= hi or now - due >= STALE_OVERDUE_S):
             continue
@@ -1021,8 +1036,9 @@ def day_records(lo: float, hi: float, now: float) -> list[dict]:
 
 def brief_items(day_end: float, now: float) -> list[dict]:
     """Brief agenda items: dated tasks due by the end of today, overdue less than
-    STALE_OVERDUE_S, shaped like the agenda's reminder rows."""
-    return [{**r, "kind": "reminder"} for r in rows()
+    STALE_OVERDUE_S, shaped like the agenda's reminder rows. An account whose sign-in
+    expired is left out (expired_accounts)."""
+    return [{**r, "kind": "reminder"} for r in rows(_current_accounts())
             if r["when_ts"] is not None and r["when_ts"] < day_end and now - r["when_ts"] < STALE_OVERDUE_S]
 
 
