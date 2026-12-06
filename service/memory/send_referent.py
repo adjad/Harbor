@@ -71,10 +71,11 @@ _DEST_THEN_POINTER = re.compile(
 # What comes right before a pointer that asks for no send: it is turned down
 # ("don't send this to mom", "let's not ...", "never ...", "don't you dare ...",
 # "I don't want to ...", "you shouldn't ...", "no need to ...") or asked about
-# ("did you send that to Sam?", "didn't you ...", "should I send this to my
-# boss?", "do you think I should ...", "not sure if I should ..."). Not "why
-# don't you send this", "don't forget to send this", "never mind, send this",
-# "I want to send this" or "do you think you could send this".
+# ("did you send that to Sam?", "who'd you send that to?", "didn't you ...",
+# "should I send this to my boss?", "do you think I should ...", "not sure if
+# I should ..."). Not "why don't you send this", "don't forget to send this",
+# "never mind, send this", "I want to send this" or "do you think you could
+# send this".
 _NOT_ASKED = re.compile(
     r"(?:(?:(?<!\bwhy\s)\b(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not)|\bnever"
     r"|\b(?:let['’]?s|rather|better|maybe|probably)\s+not|\bnot\s+to|\bno\s+need\s+to"
@@ -82,7 +83,8 @@ _NOT_ASKED = re.compile(
     r"|\b(?:don['’]?t|do\s+not|didn['’]?t|did\s+not)\s+(?:(?:really|even|actually)\s+)?"
     r"(?:(?:want|need|have|mean)\s+(?:(?:you|u)\s+)?to|wanna))"
     r"\s+(?:(?:ever|even|actually|yet)\s+)?"
-    r"|\b(?:did(?:n['’]?t|\s+not)?\s+(?:you|u|we|i)|should(?:n['’]?t)?\s+i|(?:think|if|whether)\s+i\s+should)"
+    r"|\b(?:(?:did(?:n['’]?t|\s+not)?|(?:who|where|why|when|how|what)['’]d)\s+(?:you|u|we|i)"
+    r"|should(?:n['’]?t)?\s+i|(?:think|if|whether)\s+i\s+should)"
     r"\s+(?:(?:already|ever|actually|just|really|also|even|not)\s+)?)$", re.I)
 # The user says what to write, or adds to it: the model writes that message.
 _OWN_BODY = re.compile(

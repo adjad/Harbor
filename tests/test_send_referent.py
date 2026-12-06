@@ -759,6 +759,38 @@ def test_asking_whether_harbor_sent_it_starts_no_second_send():
     assert sr.referent(history, "Sam Park") is None
 
 
+# "who'd you send that to?" asks about a past send as "who did you ..." does;
+# every other "'d" before a send reads as before.
+CONTRACTED_QUESTIONS = [
+    ("who'd you send that to?", False), ("where'd you send that?", False),
+    ("why'd you forward that to mom?", False), ("who'd you text that to", False),
+    ("why'd you text mom that", False), ("how'd you send that to Sam?", False),
+    ("when'd you send this to Robin?", False), ("who'd u send this to", False),
+    ("So who'd you send that to?", False), ("why’d you send this to Sam?", False),
+    ("why'd you not send that to Sam?", False), ("who'd we send that to?", False),
+    ("what'd you send that to Sam for?", False), ("Who'd you email that to?", False),
+    ("where'd you forward this?", False),
+    ("can you send this to Sam?", True), ("could you forward that to mom?", True),
+    ("would you send this to my boss?", True), ("will you text Robin this?", True),
+    ("why don't you send this to mom?", True), ("I'd send this to Sam", True),
+    ("you'd better send this to Sam", True), ("how'd you like me to send this to Sam?", True),
+    ("where'd you want me to send this?", True), ("who did you send that to?", False),
+    ("did you send that to Sam?", False), ("I'd love it if you'd send this to mom", True),
+    ("why'd you ask? send this to Sam", True), ("how'd you do that? forward that to mom", True),
+    ("we'd forward that to mom", True), ("I'd forward this to Robin please", True),
+    ("Who'd like this? send this to Sam", True), ("send this to Sam. who'd you send the other one to?", True),
+    ("what'd you say? send this to Robin", True), ("why not send this to Sam?", True),
+    ("who should I send this to", False),
+]
+
+
+@pytest.mark.parametrize("prompt, sends", CONTRACTED_QUESTIONS)
+def test_a_contracted_question_about_a_past_send_is_not_a_send(prompt, sends):
+    assert sr.points_at_answer(prompt) is sends
+    history = [("what's tomorrow", PLAN), ("send this to Sam", "Done, I sent your text to Sam.")]
+    assert sr.referent(history, prompt) == (sr.for_text(PLAN) if sends else None)
+
+
 # A request, an "if you don't mind", a negation of something else, or a second
 # request after a turned-down one sends the answer as before.
 ASKED_TO_SEND_AS_BEFORE = [
