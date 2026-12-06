@@ -35,3 +35,32 @@ def test_a_later_launch_look_never_overwrites_settings_the_page_already_read():
     assert loop.index("cloudSaving") < loop.index(guard) < loop.index("await self.settingsLoader.refreshCloud()")
     # Nothing is counted as asked by that way out.
     assert "cloudConsentChecked = true" not in loop
+
+
+def test_the_consent_key_does_not_depend_on_the_chip_the_loader_guesses_back():
+    """The yes is stored under providerKey(preset:baseURL:), but the service saves only the
+    provider kind and base URL, so SettingsLoader.refreshCloud guesses the chip again: the
+    OpenAI-compatible chip at api.openai.com comes back as "openai", the OpenAI chip with an
+    edited host as "custom". A key made from the chip then changes at the next refresh and the
+    kinds the person agreed to are asked about as if never answered."""
+    consent = _read("NotchSettings/CloudConsent.swift")
+    key = _body(consent, "static func providerKey(preset: String, baseURL: String) -> String")
+    assert "preset +" not in key and "providerKind(" in key
+    kind = _body(consent, "private static func providerKind(")
+    # Only what the service tells apart: OpenRouter, the Gemini API (or Google's own host,
+    # as refreshCloud reads it) and any other OpenAI-compatible endpoint.
+    assert '"openrouter"' in kind and '"gemini"' in kind and '"openai-compatible"' in kind
+    assert '"openai"' not in kind.replace('"openai-compatible"', "") and '"custom"' not in kind
+    assert "generativelanguage.googleapis.com" in kind
+    # A yes recorded under a chip's key before this still counts for the same host.
+    given = _body(consent, "static func given(")
+    assert "legacyKeys(" in given
+    legacy = _body(consent, "private static func legacyKeys(")
+    assert '"openai|' in legacy and '"custom|' in legacy
+    # The loader still reads the chip back from the saved provider and URL, as the key now allows.
+    refresh = _body(_read("SettingsLoader.swift"), "func refreshCloud() async")
+    assert 'cloudBaseURL == "https://api.openai.com"' in refresh and 'cloudPreset = "custom"' in refresh
+    # Both callers hand it the chip and URL they have, so neither needs another key.
+    assert "CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: baseURL)" in _read("AppDelegate.swift")
+    assert "CloudConsent.providerKey(preset: settings.cloudPreset, baseURL: settings.cloudBaseURL)" in \
+        _read("NotchSettings/NotchSettingsModelConnections.swift")
