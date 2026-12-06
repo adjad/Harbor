@@ -1320,6 +1320,13 @@ _SHELL_STARTUP_FILES = (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
 
 _EDITOR_STARTUP = (".vimrc", ".gvimrc", ".exrc", ".vim", ".config/nvim", ".emacs", ".emacs.d",
                    ".nanorc", ".config/helix")
+_LINUX_SESSION_STARTUP = (".config/autostart", ".config/autostart-scripts", ".config/systemd/user",
+                          ".local/share/systemd/user", ".config/environment.d", ".local/share/applications",
+                          ".local/share/dbus-1/services", ".config/plasma-workspace/env",
+                          ".config/plasma-workspace/shutdown", ".local/share/gnome-shell/extensions",
+                          ".local/share/plasma", ".xprofile", ".xinitrc", ".xsession", ".xsessionrc",
+                          ".config/sway", ".config/i3", ".config/hypr", ".config/niri", ".config/labwc",
+                          ".config/river")
 # Python runs these at every interpreter start: .pth files (an `import` line in
 # one is executed) and sitecustomize / usercustomize, in any site-packages.
 _PYTHON_STARTUP = re.compile(r"/site-packages/(?:[^/]+\.pth|(?:site|user)customize\.py)$")
@@ -1341,6 +1348,12 @@ def _code_exec_roots() -> list[Path]:
               home / "Library" / "Services", home / "Library" / "Scripts" / "Folder Action Scripts",
               Path("/Library/Scripts/Folder Action Scripts")]
     roots += [home / name for name in _EDITOR_STARTUP]
+    # Linux: what a desktop session runs at login or when something starts. XDG
+    # autostart, systemd --user units, session environment (LD_PRELOAD) and X
+    # session scripts, launcher entries and D-Bus services (they name the program
+    # to run), desktop-shell plugins and compositor configs that start programs.
+    # Listed on every platform; a Mac that has none of them loses nothing.
+    roots += [home / name for name in _LINUX_SESSION_STARTUP] + [Path("/etc/profile.d")]
     try:
         roots += shell_sandbox.protected_roots()
     except Exception:  # noqa: BLE001 — the fixed list still applies
