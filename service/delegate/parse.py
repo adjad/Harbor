@@ -204,7 +204,8 @@ def find_clock(text: str) -> int | None:
     match = _CLOCK_24.search(text)
     if match:
         hour, minute = int(match.group(1)), int(match.group(2))
-        if hour <= 7 and hour != 0:         # "at 3:30" means the afternoon
+        # "at 3:30" means the afternoon; "07:30", written with the zero, is a 24-hour time.
+        if len(match.group(1)) == 1 and 1 <= hour <= 7:
             hour += 12
         return hour * 60 + minute
     match = _CLOCK_AT.search(text)

@@ -1498,6 +1498,34 @@ def test_a_time_said_with_lunch_is_that_time(text):
     assert parse.find_clock(text) == LUNCH_CLOCKS[text]
 
 
+# A time written with the zero ("07:30") is a 24-hour time; a bare "7:30" is still the afternoon.
+PADDED_CLOCKS = {
+    "book a 30 min call tomorrow at 07:30": 450, "is 07:00 tomorrow ok?": 420, "at 06:45": 405,
+    "at 01:15": 75, "05:00 friday": 300, "can we meet at 06:00 tomorrow": 360, "move my meeting to 07:45": 465,
+    "between 07:00 and 08:00": 420, "at 02:30 tomorrow": 150, "is Sam free at 03:00?": 180,
+    # As before.
+    "at 7:30": 1170, "at 3:30": 930, "at 1:15": 795, "07:30pm": 1170, "07:30 am": 450, "at 07:30 pm": 1170,
+    "19:30": 1170, "08:00": 480, "8:00": 480, "00:30": 30, "0:30": 30, "12:30": 750, "13:00": 780,
+    "at 07": 1140, "is Sam free at 09:15?": 555, "10:30": 630, "at 7:05": 1145, "is 7:00 ok": 1140,
+    "07.30": None, "at 2:30 tomorrow": 870, "book a call at 6:45": 1125, "17:45": 1065, "23:59": 1439,
+    "at 7": 1140, "7pm": 1140, "07pm": 1140, "at 0700": None, "7:30 tomorrow": 1170, "move my meeting to 7:45": 1185,
+}
+
+
+@pytest.mark.parametrize("text", PADDED_CLOCKS)
+def test_a_zero_padded_time_is_a_24_hour_time(text):
+    assert parse.find_clock(text) == PADDED_CLOCKS[text]
+
+
+def test_book_at_a_zero_padded_morning_time(world):
+    world.hours = Hours(7 * 60, 20 * 60, WEEKDAYS)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve(auto_accept=True)
+    assert say("book 30 minutes thursday at 07:30") == "Done: 30 minutes with Sam tomorrow at 7:30 AM (EST)."
+    (made,) = world.created
+    assert made["start_ts"] == at(10, 7, 30)
+
+
 def test_free_at_a_time_said_with_lunch(world):
     turn_on()
     approve()
