@@ -108,25 +108,65 @@ def test_list_mail_borrowing_a_notice_word_is_no_critical_alert(subject):
     assert not any(i.get("critical") for i in _bulk_mail(subject)), subject
 
 
-# These are recalled as an organization's notice (sources.recall_reason), and
-# urgent_notice._notice_class reads the class from the subject again without asking
-# email_tools.life_mail_promo, so each still goes out as a court, trip or home notice.
-# The marker comes off when _notice_class leaves out what life_mail_promo calls a promotion.
-_ANNOUNCED_THROUGH_RECALL = frozenset({
-    "Your Acme Music Premium payment is past due", "Your reservation has been changed: new hours",
-    "Episode 12: jury duty stories", "Episode 12: the summons that changed everything",
-    "Jury duty: what our readers said", "Your trip ideas changed? Plan again", "Your subscription is past due",
-    "YOUR ACME MUSIC PREMIUM PAYMENT IS PAST DUE", "Your Premium membership is past due",
-})
-
-
-@pytest.mark.parametrize("subject", [
-    pytest.param(subject, marks=pytest.mark.xfail(
-        strict=True, reason="urgent_notice._notice_class does not check email_tools.life_mail_promo"))
-    if subject in _ANNOUNCED_THROUGH_RECALL else subject
-    for subject in LIST_PROMOS])
+# Several are still recalled as an organization's notice (sources.recall_reason):
+# urgent_notice._notice_class reads the class from the subject again, and leaves out what
+# email_tools.life_mail_promo calls a promotion, so none goes out as a court, trip or home notice.
+@pytest.mark.parametrize("subject", LIST_PROMOS)
 def test_list_mail_borrowing_a_notice_word_is_not_announced(subject):
     assert all(U.qualifies(i, OK) is None for i in _bulk_mail(subject)), subject
+
+
+_TRIP = "Example Air reported a change to your trip — review"
+_COURT = "Example Air sent a court or official notice — review"
+_HOME = "Example Air sent a notice about your home, rent or a bill — review"
+_CHARGED = "Example Air asked about unusual activity on your account — review"
+
+
+@pytest.mark.parametrize("subject,line,words", [
+    # A real notice keeps its notification.
+    ("Your flight EX 100 has been cancelled", "We rebooked you on the next flight.", _TRIP),
+    ("Your train to Springfield has been delayed", "New departure 9:40.", _TRIP),
+    ("Your itinerary has changed", "See the new times.", _TRIP),
+    ("Gate change for flight EX 22", "Now boarding at B12.", _TRIP),
+    ("Your reservation has been changed", "Check-in is now Friday.", _TRIP),
+    ("Your reservation has been cancelled: points refunded", "Your points are back.", _TRIP),
+    ("Your Premium room reservation has been changed", "Check-in is now Friday.", _TRIP),
+    ("Your Premium Economy flight has been changed", "New seat 4A.", _TRIP),
+    ("Jury summons: respond by Friday", "Report on Monday.", _COURT),
+    ("Your jury duty service date", "Report on Monday.", _COURT),
+    ("Notice to appear: podcast episode 4", "Bring this notice.", _COURT),
+    ("Court date scheduled for case 2026-001", "Hearing at 9.", _COURT),
+    ("Subpoena for records", "Respond within 10 days.", _COURT),
+    ("Weekly update", "Your jury summons is attached.", _COURT),
+    ("Lease renewal for unit 4B", "Please sign by the 30th.", _HOME),
+    ("Rent is past due", "Please pay.", _HOME),
+    ("Your Rewards Visa payment is past due", "Please pay.", _HOME),
+    ("Final notice: disconnection scheduled", "Please pay.", _HOME),
+    ("Past due notice", "Please pay.", _HOME),
+    ("FINAL NOTICE", "Please pay.", _HOME),
+    ("Your premium payment is past due", "Please pay.", _HOME),
+    ("Monthly Premium Past Due", "Please pay.", _HOME),
+    ("Your home policy premium is past due", "Please pay.", _HOME),
+    ("Water service shut-off notice", "Service stops Friday.", _HOME),
+    ("Your account is past due", "Please pay.", _HOME),
+    ("Fraud alert: did you make this purchase?", "Reply YES or NO.", _CHARGED),
+    ("Your appointment is confirmed", "See you Tuesday.", None),
+    # A promotion, a podcast or a subscription that borrows a notice's words does not.
+    ("Final notice: deals end tonight", "Shop now.", None),
+    ("Final notice: free shipping ends at midnight", "Shop now.", None),
+    ("FINAL NOTICE: your reward points expire Sunday", "Shop now.", None),
+    ("Episode 12: jury duty stories", "Listen now.", None),
+    ("Episode 12: the summons that changed everything", "Listen now.", None),
+    ("Jury duty: what our readers said", "Read more.", None),
+    ("Podcast news", "Jury duty stories this week.", None),
+    ("Your trip ideas changed? Plan again", "Plan now.", None),
+    ("Your reservation has been changed: new hours", "See you soon.", None),
+    ("Your subscription is past due", "Update your card.", None),
+    ("Your Acme Music Premium payment is past due", "Update your card.", None),
+    ("Your Premium membership is past due", "Update your card.", None),
+])
+def test_a_recalled_notice_is_announced_unless_its_subject_borrows_the_notice_words(subject, line, words):
+    assert U.qualifies(notice(subject=subject, line=line), OK) == words, subject
 
 
 @pytest.mark.parametrize("subject", LIST_PROMOS)
