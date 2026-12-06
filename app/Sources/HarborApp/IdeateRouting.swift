@@ -21,6 +21,9 @@ import Foundation
 /// Overrides: "/ideate <idea>" always routes (when Ideate is available);
 /// "/ask <text>" or "ask: <text>" always stays in Ask.
 ///
+/// With an Ask conversation under way (`askHasContext`), a follow-up that points back at
+/// it ("brainstorm replies to that") stays in Ask: Ideate can't see that conversation.
+///
 /// Checked by tests/IdeateRoutingChecks.swift without the app.
 enum IdeateRoute {
     enum Decision: Equatable {
@@ -30,7 +33,7 @@ enum IdeateRoute {
 
     // MARK: Public API
 
-    static func classify(_ text: String, ideateEnabled: Bool = true) -> Decision {
+    static func classify(_ text: String, ideateEnabled: Bool = true, askHasContext: Bool = false) -> Decision {
         guard ideateEnabled else { return .ask }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .ask }
@@ -55,6 +58,8 @@ enum IdeateRoute {
         // A request to do something ("… and remind me friday") or about the person's own day or
         // lists ("sketch out my day tomorrow") is Ask's: Ideate can neither act nor read them.
         if asksForAction(core) || namesOwnPlans(tokens, kind: kind) { return .ask }
+        // "brainstorm replies to that" after an Ask answer means that answer.
+        if askHasContext && pointsBack(core) { return .ask }
         return .ideate(reason: "A \(kind.title.lowercased()) request", ideaName: name(for: core), kind: kind)
     }
 
@@ -195,6 +200,33 @@ enum IdeateRoute {
 
     private static func asksForAction(_ core: String) -> Bool {
         actionAfter.firstMatch(in: core, range: NSRange(core.startIndex..., in: core)) != nil
+    }
+
+    /// Words that name Ask's own answer: "what you suggested", "your answer", "the above".
+    private static let askAnswer = try! NSRegularExpression(
+        pattern: #"\b(?:you (?:said|suggested|mentioned|listed|wrote|gave)|your (?:answer|reply|suggestions)|the above)\b(?!-)"#)
+    /// A reference that ends the prompt or its first clause: "replies to that", "how to answer
+    /// her", "ideas based on that", "refine this idea", "names for this one".
+    private static let backReference = try! NSRegularExpression(
+        pattern: #"(?:\b(?:to|for|about|like|from|of|answer|improve|(?:based|build|expand|riff) on) (?:that|this|it|those|these|them|him|her)|\b(?:this|that|these|those) (?:idea|ideas|plan|one|ones|list|answer|reply|draft)) *(?:[,.;!?]|$)"#)
+    /// Before the reference, the prompt names a thing of its own the words can mean: another
+    /// clause, or "the", "my", "this" … ("a cake with a dinosaur on it" has two articles).
+    private static let ownThing = try! NSRegularExpression(
+        pattern: #"[,;]|\b(?:and|or|but|then|the|my|our|his|her|their|your|its|this|that|these|those)\b"#)
+    private static let article = try! NSRegularExpression(pattern: #"\b(?:a|an)\b"#)
+
+    /// Whether a creative ask points back at the Ask conversation rather than at something it
+    /// names itself. Narrow on purpose: "a gift for a teacher to thank her", "games, frisbee and
+    /// things like that" and "names like this: …" still route.
+    private static func pointsBack(_ core: String) -> Bool {
+        let all = NSRange(core.startIndex..., in: core)
+        if askAnswer.firstMatch(in: core, range: all) != nil { return true }
+        guard let match = backReference.firstMatch(in: core, range: all),
+              let at = Range(match.range, in: core) else { return false }
+        let before = String(core[..<at.lowerBound])
+        let span = NSRange(before.startIndex..., in: before)
+        return ownThing.firstMatch(in: before, range: span) == nil
+            && article.numberOfMatches(in: before, range: span) <= 1
     }
 
     private static let ownLists: Set<String> = ["to-do", "todo", "to-dos", "todos", "tasks"]

@@ -106,6 +106,77 @@ struct IdeateRoutingChecks {
             check(IdeateRoute.classify(text) == .ask, "stays in Ask: \(text)")
         }
 
+        // With an Ask conversation under way, a follow-up that points back at it stays in Ask:
+        // Ideate can't see that conversation. With none, the same words route as before.
+        let pointsBack = [
+            "brainstorm replies to that",
+            "give me ideas for how to answer her",
+            "brainstorm names for it",
+            "brainstorm a reply to him",
+            "sketch out a plan for that",
+            "brainstorm ways to improve it",
+            "give me some ideas for this",
+            "brainstorm more like those",
+            "brainstorm ideas based on the above",
+            "brainstorm more names like what you suggested",
+            "help me refine this idea",
+            "poke holes in this idea",
+            "brainstorm names for this one",
+            "brainstorm replies to that, keep them short",
+            "brainstorm ways to respond to them?",
+            "come up with ideas for that",
+            "brainstorm a comeback to this.",
+            "brainstorm alternatives to your answer",
+            "give me a few ideas for that",
+            "brainstorm ideas based on that",
+            "brainstorm a title for it",
+            "brainstorm what to say to her",
+        ]
+        for text in pointsBack {
+            check(IdeateRoute.classify(text, askHasContext: true) == .ask, "in a conversation, stays in Ask: \(text)")
+            check(kind(text) != nil, "with no conversation, still routes: \(text)")
+        }
+        // A prompt that names its own thing routes in a conversation too.
+        let standsAlone = [
+            "brainstorm names for a shop that sells plants",
+            "brainstorm ideas for this weekend",
+            "brainstorm ideas for her birthday",
+            "brainstorm ways to make it fun for kids",
+            "brainstorm picnic games, frisbee and things like that",
+            "brainstorm picnic games like frisbee or something like that",
+            "brainstorm a new dessert and ways to make kids love it",
+            "brainstorm a name for my cafe and a logo for it",
+            "help me refine this idea: a lending library for tools",
+            "brainstorm names like this: bean there, brew haven",
+            "brainstorm ideas for the above-ground pool party",
+            "brainstorm what it's like to live on mars",
+            "brainstorm a story about a dog and its owner",
+            "brainstorm ideas for a podcast, something like this",
+            "brainstorm 5 taglines about it and more",
+            "brainstorm a cake design with a dinosaur on it",
+            "brainstorm sandwiches with cheese in them",
+            "brainstorm a gift for a teacher to thank her",
+            "brainstorm a song for my mom's birthday to sing to her",
+            "brainstorm a lullaby for a baby to sing to him",
+            "brainstorm questions to ask a new hire to get to know him",
+            "brainstorm ways to tell a friend I miss her",
+            "brainstorm a slogan for a bakery to put on it",
+            "brainstorm a nickname for my boyfriend to call him",
+            "brainstorm names for this cafe to make it pop",
+            "brainstorm a playlist to cheer her up",
+        ]
+        for text in standsAlone {
+            check(kind(text) != nil && IdeateRoute.classify(text, askHasContext: true) == IdeateRoute.classify(text),
+                  "names its own thing, routes in a conversation too: \(text)")
+        }
+        for (text, _) in route {
+            check(IdeateRoute.classify(text, askHasContext: true) == IdeateRoute.classify(text),
+                  "a conversation doesn't change a self-contained ask: \(text)")
+        }
+        check(kind("/ideate brainstorm replies to that") != nil
+              && IdeateRoute.classify("/ideate brainstorm replies to that", askHasContext: true) != .ask,
+              "/ideate still forces it in a conversation")
+
         // Ideate off: nothing routes.
         check(IdeateRoute.classify("brainstorm names for a plant shop", ideateEnabled: false) == .ask, "off means Ask")
         check(IdeateRoute.classify("/ideate a garden party", ideateEnabled: false) == .ask, "off means Ask, even forced")

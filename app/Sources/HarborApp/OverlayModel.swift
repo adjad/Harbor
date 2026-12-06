@@ -1027,7 +1027,7 @@ final class OverlayModel: ObservableObject {
         let ideateOn = NotchTab.strip.contains(.ideate)
         if ideateOn, NotchCommand.isBareIdeate(prompt) { input = ""; tab = .ideate; return }
         if !researchMode, !hasAttachment {
-            let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)
+            let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn, askHasContext: !turns.isEmpty)
             let fits = IdeateRoute.fits(IdeateRoute.promptBody(prompt))
             if case .ideate = routing, !IdeateModel.shared.canStart || !fits {
                 // Ideate is answering another idea, can't answer here yet, or can't take

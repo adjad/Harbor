@@ -517,6 +517,23 @@ def test_a_prompt_over_the_limit_is_kept_and_answered_in_ask(routes):
     # Ask answers an over-long creative prompt itself instead of handing it over.
     overlay = _swift("OverlayModel.swift")
     submit = _swift_body(overlay, "    func submit() {")
-    handoff = submit[submit.index("let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn)"):]
+    handoff = submit[submit.index("let routing = IdeateRoute.classify(prompt, ideateEnabled: ideateOn"):]
     assert handoff.index("IdeateRoute.fits(IdeateRoute.promptBody(prompt))") \
         < handoff.index("IdeateModel.shared.start(prompt: IdeateRoute.promptBody(prompt), kind: kind,")
+
+
+def test_ask_routes_with_its_conversation_in_mind():
+    """A follow-up such as "brainstorm replies to that" pointed at Ask's last answer, but the
+    router saw only the prompt and sent it to Ideate, which can't see Ask's conversation.
+    Ask now tells the router whether a conversation is under way."""
+    routing = _swift("IdeateRouting.swift")
+    assert "static func classify(_ text: String, ideateEnabled: Bool = true, askHasContext: Bool = false) -> Decision {" in routing
+    classify = _swift_body(routing, "static func classify(_ text: String, ideateEnabled: Bool = true, askHasContext: Bool = false) -> Decision {")
+    # After the overrides ("/ideate x" still forces it) and before routing.
+    assert classify.index("switch override(trimmed)") < classify.index("if askHasContext && pointsBack(core) { return .ask }") \
+        < classify.index('return .ideate(reason: "A \\(kind.title.lowercased()) request"')
+    overlay = _swift("OverlayModel.swift")
+    assert "IdeateRoute.classify(prompt, ideateEnabled: ideateOn, askHasContext: !turns.isEmpty)" in overlay
+    from pathlib import Path
+    checks = (Path(__file__).resolve().parent / "IdeateRoutingChecks.swift").read_text()
+    assert 'IdeateRoute.classify(text, askHasContext: true) == .ask, "in a conversation, stays in Ask' in checks
