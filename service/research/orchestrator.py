@@ -1038,6 +1038,7 @@ class ResearchManager:
             "subquestion_id, claim, quote, stance, confidence. quote MUST be copied exactly from SOURCE "
             "and directly support the claim. Use only the listed subquestion IDs. Do not use prior knowledge. "
             "stance is supports, contradicts, or context. If nothing is useful return [].")
+        known_ids: set[str] | None = None
         for index, source in enumerate(sources, 1):
             if not await self._checkpoint(job_id): return
             source_qid = query_to_qid.get(source.get("query", ""), "")
@@ -1095,14 +1096,22 @@ class ResearchManager:
                     # Keep the exact passage as the synthesis proposition; the
                     # report writer may paraphrase it only if the critic agrees.
                     supported_claim = quote
+                    if known_ids is None:
+                        # add_evidence keeps one row per source and quote and
+                        # returns the saved row's id for a repeat; the app
+                        # counts one evidence per event.
+                        known_ids = {row["evidence_id"] for row in self.store.evidence(job_id)}
                     eid = self.store.add_evidence(job_id, source_id=source["source_id"],
                         subquestion_id=item.subquestion_id, claim=supported_claim, quote=quote,
                         start_offset=start, end_offset=start + len(quote),
                         stance=item.stance, confidence=item.confidence)
+                    added += 1
+                    if eid in known_ids:
+                        continue
+                    known_ids.add(eid)
                     self.store.event(job_id, "evidence", {"evidence_id": eid,
                         "source_id": source["source_id"], "subquestion_id": item.subquestion_id,
                         "claim": supported_claim})
-                    added += 1
             self.store.update_source(job_id, source["source_id"], status="extracted")
             if not added:
                 self.store.event(job_id, "source_rejected", {"source_id": source["source_id"],

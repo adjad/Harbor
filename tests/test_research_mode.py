@@ -661,6 +661,37 @@ class ResearchPipelineTests(unittest.IsolatedAsyncioTestCase):
                 skipped = self.store.event_payloads(jid, "source_skipped")
                 self.assertEqual([row["source_id"] for row in skipped], [left_out])
 
+    async def test_a_quote_given_for_two_subquestions_is_one_evidence_event(self):
+        # The store keeps one row per source and quote; a second event for the
+        # same row made the live evidence count run ahead of the saved rows.
+        quote = "Widget throughput in winter was forty percent lower than the seasonal average."
+        plan = {"objective": "Measure widget output", "depth": "quick",
+                "subquestions": [
+                    {"id": "Q1", "question": "How much does widget throughput vary by season?"},
+                    {"id": "Q2", "question": "What throughput did the factory report for winter?"}]}
+        jid = self.store.create_job("Measure widget output", plan, state="running")["id"]
+        sid = self.store.add_source(jid, url="https://factory.example/report",
+            canonical_url="https://factory.example/report", title="Widget factory report",
+            domain="factory.example", score=1.0)
+        self.store.update_source(jid, sid, status="read", body=(
+            "The factory publishes a yearly report on widget output. " + quote +
+            " Summer output stayed close to the long-run average for the plant."))
+
+        async def call_json(client, system, user, *, max_tokens, job_id=None):
+            return [{"subquestion_id": qid, "claim": quote, "quote": quote,
+                     "stance": "supports", "confidence": 0.9} for qid in ("Q1", "Q2", "Q1")]
+
+        async def checkpoint(job_id):
+            return True
+
+        with patch.object(self.manager, "_call_json", call_json), \
+             patch.object(self.manager, "_checkpoint", checkpoint), \
+             patch("service.inference.remote_policy.cloud_everything_active", lambda: False):
+            await self.manager._extract(None, jid, plan)
+        self.assertEqual(len(self.store.evidence(jid)), 1)
+        self.assertEqual(len(self.store.event_payloads(jid, "evidence")), 1)
+        self.assertEqual(self.store.event_payloads(jid, "source_rejected"), [])
+
     async def test_two_hits_converging_on_one_canonical_url_keep_one_source(self):
         jid, plan = self._dup_job()
         final = "https://www.example.com/vaccine-powder"
