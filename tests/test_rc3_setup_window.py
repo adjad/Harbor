@@ -270,3 +270,15 @@ def test_calendar_set_to_add_events_only_is_not_called_denied():
     assert "default: return .openSettings" in click
     assert "case .notAllowed: return .openSettings" in _body(
         page, "static func action(_ item: Item, _ state: State, waiting: Bool = false, contactsWait: Bool = false) -> Action?")
+
+
+def test_the_ask_shortcut_is_read_again_after_a_reset_clears_the_defaults():
+    """AppDelegate() reads the saved shortcut when it is built, before launch() clears every
+    harbor.* default (FreshStart, a committed Reset). The key registered and shown must be
+    read after those clears, or the first run holds the old custom key and says another."""
+    launch = _body(_read("AppDelegate.swift"), "private func launch() {")
+    clear = launch.index("HarborResetLaunch.run(")
+    again = launch.index("askShortcut = AskShortcut.stored()")
+    register = launch.index("registerAskKeys(askShortcut)")
+    assert clear < again < register
+    assert launch.index("FreshStart.run()") < again

@@ -518,6 +518,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installEditMenu()    // enables ⌘C/⌘V/⌘X/⌘A in the text field
         // The Ask shortcut (⌥Space unless changed in Settings › General) summons
         // the overlay; the same key with ⇧ asks by voice.
+        // The shortcut was read when the delegate was built, before a fresh start or a
+        // committed Reset cleared the defaults: read it again.
+        askShortcut = AskShortcut.stored()
         registerAskKeys(askShortcut)
         AskShortcutCenter.shared.apply = { [weak self] shortcut in
             self?.changeAskShortcut(to: shortcut) ?? .unavailable
