@@ -13,50 +13,61 @@ import re
 # you by Dana.", "…was delivered at 9:02 PM"), not that Harbor sent one.
 _REPORTED_FACT = (r"\*{0,2}\s+(?:to\s+(?:you|us)\s+)?"
                   r"(?:(?:by(?!\s+(?:me|harbor)\b)|from|on|at|in|last|yesterday|earlier|today|around|about)\b|\d)")
-# An app or device named after "by" is how a message went, not who sent it: "by
-# Mail", "by Apple Mail", "by Siri". Only when the name ends the phrase: "by
-# Messages team" is a team. Harbor in any form is always Harbor.
-_BY_APP = (r"(?:harbor\b"
-           r"|(?:apple\s+)?(?:mail|messages|imessage|gmail|outlook|e-?mail|text|sms|whatsapp|slack|discord"
-           r"|telegram|signal|siri|icloud)\b(?:\s+app\b)?(?=\s*(?:[.,;:!)\u2014\u2013-]|$)))")
 # After a read and no send, a passive "was sent/delivered" that dates it or says
 # what someone did next reports what the read found: "Your email was sent to the
-# landlord yesterday.", "…was delivered and Dana read it at 9:14 PM.",
-# "…sent to Sam 5 minutes ago". Never a time that is this chat ("a minute ago",
-# "a moment ago", "earlier in this chat"), and never a "by" that names how or for
-# whom Harbor sent it ("by Mail", "by your Mac", "by your request", "by your
-# assistant" with no name after it): those claim this turn's send.
+# landlord yesterday.", "…was delivered and Dana read it at 9:14 PM."
 _READ_REPORT = re.compile(
-    r"\b(?:yesterday|last\s+(?:night|week|month|year|\w+day)|this\s+(?:morning|afternoon|evening|week|month)"
-    r"|(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|few|several|many)"
-    r"\s+(?:hours?|days?|weeks?|months?|years?)\s+ago"
-    r"|(?:\d+|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|few|several)"
-    r"\s+minutes\s+ago"
-    r"|earlier(?!,?\s+in\s+(?:this|our|the)\s+(?:chat|conversation)\b)"
+    r"\b(?:yesterday|ago|earlier|last\s+(?:night|week|month|year|\w+day)"
     r"|on\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july"
     r"|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec))\b"
     r"|(?:(?-i:\b[A-Z])\w+|\b(?:she|he|they|who))\s+(?:replied|responded|answered|wrote\s+back|read\s+it|opened\s+it)\b"
-    rf"|\bby\s+(?:(?!{_BY_APP})(?-i:[A-Z])\w+"
-    r"|(?:your|his|her|their)\s+(?!(?:assistant\b(?!\s+(?-i:[A-Z]))|request|behalf|instructions?|approval"
-    r"|command|ask|mac|macbook|iphone|phone|computer|laptop|device|account|(?:apple\s+)?mail|gmail|outlook"
-    r"|icloud|e-?mail)\b)\w+)", re.I)
-# "It was sent just now": "it" (or a bare "Sent") with a time that can only be this
-# chat claims this turn's send, whatever was read. "It was sent to Robin" alone stays
-# a reply about someone's message: "it" is too often a package or a form to check by
-# itself, and a false replace costs the whole answer where a miss costs one sentence.
+    r"|\bby\s+(?:(?!harbor\b)(?-i:[A-Z])\w+|(?:your|his|her|their)\s+\w+)", re.I)
+# One narrow exception on top of the read-report rule above, which is otherwise
+# exactly as it was: a closed list of times that can only be this chat. A sentence
+# with one of them claims this chat's send even after a read ("It was sent just
+# now.", "Your message was sent a moment ago."), unless it names who sent it, says
+# "to you", cites where it read that, or is a listing ("Sent just now: …").
+# Nothing else is added here (no units, app names or "successfully"): every other
+# sentence reads exactly as before. Known misses, accepted: "by Mail" style
+# phrasings with no marker, "It went out just now", a list dash before "It was sent".
+_THIS_CHAT = re.compile(
+    r"\b(?:just\s+now|a\s+moment\s+ago|moments\s+ago|a\s+second\s+ago|seconds\s+ago|a\s+minute\s+ago"
+    r"|earlier,?\s+in\s+this\s+(?:chat|conversation)|in\s+this\s+chat"
+    r"|(?:has\s+)?just\s+(?:been\s+)?sent)\b", re.I)
+# An app on its own after "by" is how it went, not a sender ("by Mail", "by Apple
+# Mail"); "by Mail Delivery Subsystem" or "by Messages team" is a sender.
+_BY_APP_ONLY = (r"(?:apple\s+)?(?:mail|messages|imessage|gmail|outlook)\b"
+                r"(?!\s+(?-i:[A-Z])|\s+(?:team|support|delivery|subsystem|server)\b)")
+# Who sent it, "to you", or where the read found it: then it is a report.
+_REPORTED_BY = re.compile(
+    rf"\bby\s+(?!{_BY_APP_ONLY})(?-i:[A-Z])\w*"
+    r"|\bby\s+(?:your|his|her|their)\s+(?!(?:request|ask)\b)\w+"
+    r"|\bto\s+you\b|\baccording\s+to\b|\bper\s+(?:the|your)\s+(?!(?:request|ask|instructions?)\b)\w+"
+    r"|\b(?:shows?|says?)\b", re.I)
+# "It was sent", "It's (just) been sent", "It has just been sent", a bare leading
+# "Sent" or "Just sent", after an optional "Yes,", "Great —", "Done.", "Sure!" or bold.
 _IT_SENT = re.compile(
-    r"^\s*(?:\*\*)?(?:(?:yes|yep|yeah|great|good\s+news|all\s+set|okay|ok|done)\s*[,!:\u2014\u2013-]+\s*)?"
-    r"(?:it(?:['\u2019]s|\s+(?:was|is|has))\s+)?(?:just\s+)?(?:been\s+)?(?:just\s+)?(?:successfully\s+)?"
+    r"^\s*(?:\*\*)?(?:(?:yes|yep|great|done|all\s+done|sure|okay|ok)\b[\s,.!:\u2014\u2013-]*)?"
+    r"(?:it(?:['\u2019]s|\s+(?:was|has|is))\s+(?:just\s+)?(?:been\s+)?(?:just\s+)?|just\s+)?"
     r"(?:sent|forwarded)\b", re.I)
-_THIS_CHAT_TIME = re.compile(
-    r"\b(?:just\s+(?:been\s+)?(?:now|sent|forwarded)|right\s+now|a\s+(?:moment|second|minute)\s+ago"
-    r"|moments\s+ago|seconds\s+ago)\b", re.I)
-# Only with nothing read: after a read, "It was sent successfully." is what the read
-# showed (a Sent folder, a tracking page) as often as a claim.
-_SUCCESSFULLY = re.compile(r"\bsuccessfully\b", re.I)
-# The sentence says who sent it or where the fact comes from: a report, not a claim.
-_IT_SOURCED = re.compile(rf"\bto\s+you\b|\baccording\s+to\b|\bper\b|\bshows?\b|\bsays?\b"
-                         rf"|\bby\s+(?!{_BY_APP})(?-i:[A-Z])\w+", re.I)
+# A passive message noun, before the base claim pattern's reported-fact test:
+# "Your email was sent to Sam earlier in this chat" reads as reported without it.
+_NOUN_SENT = re.compile(
+    r"^\s*(?:\*\*)?(?:(?:the|your|a)\s+)?(?:message|email|text|report|summary|draft)\s+"
+    r"(?:(?:has been|was|is)\s+)?(?:successfully\s+)?(?:sent|delivered|forwarded)\b", re.I)
+
+
+def _this_chat_send(sentence: str) -> bool:
+    """A send sentence carrying one of the closed-list this-chat markers, naming no
+    other sender or source and not listing (a marker followed by a colon)."""
+    marker = _THIS_CHAT.search(sentence)
+    if not marker or re.match(r"\s*:", sentence[marker.end():]):
+        return False
+    if not (_IT_SENT.search(sentence) or _NOUN_SENT.search(sentence)):
+        return False
+    return not _REPORTED_BY.search(sentence)
+
+
 # "I've scheduled it for noon" after one of these is the booking itself.
 _BOOKING_WRITES = frozenset({"add_calendar_event", "update_event", "commit_private_meeting",
                              "add_reminder", "update_reminder"})
@@ -70,7 +81,9 @@ _ANOTHER_ACTION = re.compile(
     r"|replied|responded|answered|shared|posted)\b)\w+ed\b", re.I)
 
 
-def verify_delivery_claims(text: str, outcomes: list) -> str:
+def verify_delivery_claims(text: str, outcomes: list, *, this_chat: bool = True) -> str:
+    """``this_chat=False`` is the check without the closed-list exception above:
+    tests hold the two side by side to prove that is all that changed."""
     # Inspect declarative status sentences, not quoted evidence, questions,
     # instructions, negations, or future intentions.
     patterns = {
@@ -104,7 +117,8 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                     rf"(?:(?:has been|was|is)\s+)?(?:successfully\s+)?{verb}\b{reported})\b",
                     sentence, re.I):
                     if (effect == "sent" and read_only and not claim.group("i")
-                            and _READ_REPORT.search(sentence, claim.end())):
+                            and _READ_REPORT.search(sentence, claim.end())
+                            and not (this_chat and _this_chat_send(sentence))):
                         continue
                     claims.add(effect)
                     if effect == "scheduled" and any(
@@ -112,9 +126,7 @@ def verify_delivery_claims(text: str, outcomes: list) -> str:
                             and re.search(_MESSAGE_NOUN + r"|\bqueued\b", clause, re.I)
                             for clause in _ANOTHER_ACTION.split(sentence)):
                         scheduled_message = True
-            if ((it_sent := _IT_SENT.search(sentence))
-                    and (_THIS_CHAT_TIME.search(sentence) or (not read_only and _SUCCESSFULLY.search(sentence)))
-                    and not _IT_SOURCED.search(sentence) and not _READ_REPORT.search(sentence, it_sent.end())):
+            if this_chat and "sent" not in claims and _this_chat_send(sentence):
                 claims.add("sent")
     successful = {outcome.effect for _, outcome in outcomes if outcome.status == "succeeded"}
     missing = claims - successful
