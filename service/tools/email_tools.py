@@ -2208,12 +2208,25 @@ FOLDER_MAX_AGE = 3600.0
 # Never a folder: Inbox, Sent, Drafts, Trash, Junk and Spam (noise and phishing),
 # Archive and All Mail, Outbox, and other system mailboxes; the app and Gmail
 # leave them out already, and this holds whatever an older or odd source sends.
+# Case and accents folded away; a non-Gmail account names Trash, Junk, Drafts and
+# Sent in its own language ("Papierkorb", "Spamverdacht", "Corbeille", "Bozze").
+# MailDBReader.systemMailboxNames holds the same names.
 _SYSTEM_FOLDERS = frozenset({
     "inbox", "sent", "sent messages", "sent mail", "sent items", "drafts", "draft", "trash", "bin",
     "deleted", "deleted messages", "deleted items", "junk", "junk e-mail", "junk email", "spam",
     "bulk mail", "archive", "archives", "all mail", "outbox", "notes", "starred", "important",
     "chats", "recovered messages", "conversation history", "sync issues", "conflicts",
-    "local failures", "server failures", "scheduled", "snoozed", "[gmail]", "[google mail]"})
+    "local failures", "server failures", "scheduled", "snoozed",
+    "papierkorb", "geloscht", "geloschte elemente", "geloschte objekte", "corbeille", "elements supprimes",
+    "papelera", "elementos eliminados", "lixeira", "lixo", "itens excluidos", "cestino", "posta eliminata",
+    "prullenbak", "verwijderde items", "papperskorgen", "borttagna objekt", "papirkurv", "slettede elementer",
+    "junk-e-mail", "spamverdacht", "courrier indesirable", "correo no deseado", "lixo eletronico",
+    "posta indesiderata", "ongewenste e-mail", "skrappost",
+    "entwurfe", "brouillons", "borradores", "rascunhos", "bozze", "concepten", "utkast", "kladder",
+    "gesendet", "gesendete elemente", "gesendete objekte", "envoyes", "messages envoyes", "elements envoyes",
+    "enviados", "elementos enviados", "mensajes enviados", "itens enviados", "posta inviata", "inviati",
+    "verzonden", "verzonden items", "verzonden berichten", "skickat", "sendt",
+    "[gmail]", "[google mail]"})
 
 
 def cache_folder_headers(text: str) -> None:
@@ -2224,7 +2237,10 @@ def cache_folder_headers(text: str) -> None:
 
 
 def _system_folder(name: str) -> bool:
-    return any(part.strip().casefold() in _SYSTEM_FOLDERS for part in name.split("/"))
+    def fold(part: str) -> str:
+        text = unicodedata.normalize("NFKD", part.strip().casefold())
+        return "".join(c for c in text if not unicodedata.combining(c))
+    return any(fold(part) in _SYSTEM_FOLDERS for part in name.split("/"))
 
 
 def _folder_texts(part: str = "folders") -> list[str]:

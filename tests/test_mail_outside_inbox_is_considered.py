@@ -15,6 +15,7 @@ Every account, person and message here is invented.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from pathlib import Path
 
@@ -76,6 +77,49 @@ def test_a_system_mailbox_row_never_becomes_a_candidate(mail, folder):
     E.cache_folder_headers(folder_line(NOW - 3600, "Verify your account now", folder) + "\n")
     assert "Verify your account now" not in subjects(E.attention_mail_rows(None, now=NOW))
     assert "Verify your account now" not in subjects(sources.mail_rows(NOW, set()))
+
+
+# A non-Gmail IMAP or Exchange account names its system mailboxes in its own language.
+LOCALIZED_SYSTEM = ["Papierkorb", "Spamverdacht", "Entwürfe", "Gelöscht", "Gelöschte Elemente", "Junk-E-Mail",
+                    "Gesendet", "Corbeille", "Éléments supprimés", "Courrier indésirable", "Brouillons", "Envoyés",
+                    "Papelera", "Correo no deseado", "Borradores", "Enviados", "Cestino", "Posta indesiderata",
+                    "Bozze", "Posta inviata", "Lixeira", "Itens Excluídos", "Lixo Eletrônico", "Prullenbak",
+                    "Ongewenste e-mail", "Skräppost", "Papperskorgen", "INBOX/Papierkorb", "ENTWURFE", "Bozze/2025"]
+
+
+@pytest.mark.parametrize("folder", LOCALIZED_SYSTEM)
+def test_a_system_mailbox_in_another_language_never_becomes_a_candidate(mail, folder):
+    E.cache_folder_headers(folder_line(NOW - 3600, "Verify your account now", folder) + "\n")
+    assert "Verify your account now" not in subjects(E.attention_mail_rows(None, now=NOW))
+    assert "Verify your account now" not in subjects(sources.mail_rows(NOW, set()))
+
+
+# The person's own folders, accented or near a system name, stay folders (as before).
+PERSONAL = ["Finance", "School", "Reçus", "Factures", "Rechnungen", "Work/Receipts", "Corbeille Studio",
+            "Papierkorb alt", "Lixo antigo", "Kladde", "Concepts", "Spam filters", "Trashed ideas", "Sentiments",
+            "Projects/Corbeille Studio", "Rêves", "Élèves", "Café", "Équipe/Réunions", "Steuer", "Inbox Zero",
+            "Archiv", "Binder", "Draftsmen", "Bulk", "Importante"]
+
+
+@pytest.mark.parametrize("folder", PERSONAL)
+def test_a_personal_folder_near_a_system_name_stays_a_candidate(mail, folder):
+    assert not E._system_folder(folder)
+    E.cache_folder_headers(folder_line(NOW - 3600, "Your card payment is overdue", folder) + "\n")
+    rows = [r for r in E.attention_mail_rows(None, now=NOW) if r["subject"] == "Your card payment is overdue"]
+    assert rows and rows[0]["folder"] == folder
+
+
+def test_the_app_and_the_service_know_the_same_system_mailboxes():
+    reader = (ROOT / "app/Sources/HarborApp/MailDBReader.swift").read_text()
+    body = reader.split("static let systemMailboxNames: Set<String> = [", 1)[1].split("]", 1)[0]
+    swift = set(re.findall(r'"([^"]*)"', body))
+    assert swift == set(E._SYSTEM_FOLDERS) - {"[gmail]", "[google mail]"}
+    junk = reader.split("static func isJunkMailbox(url: String) -> Bool {", 1)[1].split("\n    }\n", 1)[0]
+    for name in ("junk-e-mail", "spamverdacht", "courrier indesirable", "correo no deseado",
+                 "posta indesiderata", "lixo eletronico", "ongewenste e-mail", "skrappost"):
+        assert f'"{name}"' in junk, name
+    for name in ("papierkorb", "corbeille", "entwurfe", "gesendet"):
+        assert f'"{name}"' not in junk, name
 
 
 def test_a_read_folder_row_is_not_a_candidate(mail):

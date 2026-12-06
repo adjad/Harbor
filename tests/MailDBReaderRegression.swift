@@ -366,6 +366,21 @@ enum MailDBReaderRegression {
                     "ews://A/Outbox", "imap://A/INBOX/Trash", "imap://A", "not a url"] {
             precondition(MailDBReader.personalFolderName(url: url) == nil, "A system mailbox is never a folder")
         }
+        // A non-Gmail account names Trash, Junk, Drafts and Sent in its own language.
+        for url in ["imap://A/Papierkorb", "imap://A/Spamverdacht", "imap://A/Entw%C3%BCrfe", "imap://A/Gel%C3%B6scht",
+                    "ews://A/Gel%C3%B6schte%20Elemente", "ews://A/Junk-E-Mail", "imap://A/Gesendet",
+                    "imap://A/Corbeille", "ews://A/%C3%89l%C3%A9ments%20supprim%C3%A9s",
+                    "ews://A/Courrier%20ind%C3%A9sirable", "imap://A/Brouillons", "imap://A/Papelera",
+                    "ews://A/Correo%20no%20deseado", "imap://A/Cestino", "imap://A/Bozze", "imap://A/Lixeira",
+                    "ews://A/Lixo%20Eletr%C3%B4nico", "imap://A/Prullenbak", "ews://A/Skr%C3%A4ppost",
+                    "imap://A/INBOX/Papierkorb", "imap://A/Bozze/2025"] {
+            precondition(MailDBReader.personalFolderName(url: url) == nil, "A system mailbox in another language is never a folder")
+        }
+        for (url, name) in [("imap://A/Corbeille%20Studio", "Corbeille Studio"), ("imap://A/Papierkorb%20alt", "Papierkorb alt"),
+                            ("imap://A/Kladde", "Kladde"), ("imap://A/Concepts", "Concepts"), ("imap://A/Archiv", "Archiv"),
+                            ("imap://A/%C3%89quipe/R%C3%A9unions", "Équipe/Réunions"), ("imap://A/Sentiments", "Sentiments")] {
+            precondition(MailDBReader.personalFolderName(url: url) == name, "A folder near a system name stays a folder")
+        }
         precondition(MailDBReader.personalFolderName(url: "imap://A/Finance") == "Finance"
                      && MailDBReader.personalFolderName(url: "imap://A/INBOX/School") == "School"
                      && MailDBReader.personalFolderName(url: "local://L/Re%C3%A7us") == "Reçus"
@@ -377,6 +392,13 @@ enum MailDBReaderRegression {
         }
         for url in ["imap://A/INBOX", "imap://A/Finance", "imap://A/Spam%20filters", "imap://A/Trash", "imap://A"] {
             precondition(!MailDBReader.isJunkMailbox(url: url), "Only Junk/Spam itself is Junk")
+        }
+        for url in ["imap://A/Spamverdacht", "ews://A/Junk-E-Mail", "ews://A/Courrier%20ind%C3%A9sirable",
+                    "ews://A/Correo%20no%20deseado", "imap://A/INBOX/Posta%20indesiderata", "ews://A/Skr%C3%A4ppost"] {
+            precondition(MailDBReader.isJunkMailbox(url: url), "Junk in another language is Junk")
+        }
+        for url in ["imap://A/Papierkorb", "imap://A/Corbeille", "imap://A/Entw%C3%BCrfe", "imap://A/Gesendet"] {
+            precondition(!MailDBReader.isJunkMailbox(url: url), "Trash, Drafts and Sent in another language are not Junk")
         }
         do {
             let folderPath = root.appendingPathComponent("Folder Envelope Index").path

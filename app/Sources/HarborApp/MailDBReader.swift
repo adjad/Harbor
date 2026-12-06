@@ -184,13 +184,24 @@ final class MailDBReader {
 
     /// What servers call the mailboxes that are not the person's own folders, with case
     /// and accents folded away: Inbox (read already), Sent, Drafts, Trash, Junk (noise and
-    /// phishing), Archive and All Mail, Outbox, and other system mailboxes.
+    /// phishing), Archive and All Mail, Outbox, and other system mailboxes. A non-Gmail
+    /// account names Trash, Junk, Drafts and Sent in its own language ("Papierkorb",
+    /// "Spamverdacht", "Corbeille", "Bozze"). The service's _SYSTEM_FOLDERS holds the same.
     static let systemMailboxNames: Set<String> = [
         "inbox", "sent", "sent messages", "sent mail", "sent items", "drafts", "draft",
         "trash", "bin", "deleted", "deleted messages", "deleted items", "junk", "junk e-mail",
         "junk email", "spam", "bulk mail", "archive", "archives", "all mail", "outbox",
         "notes", "starred", "important", "chats", "recovered messages", "conversation history",
         "sync issues", "conflicts", "local failures", "server failures", "scheduled", "snoozed",
+        "papierkorb", "geloscht", "geloschte elemente", "geloschte objekte", "corbeille", "elements supprimes",
+        "papelera", "elementos eliminados", "lixeira", "lixo", "itens excluidos", "cestino", "posta eliminata",
+        "prullenbak", "verwijderde items", "papperskorgen", "borttagna objekt", "papirkurv", "slettede elementer",
+        "junk-e-mail", "spamverdacht", "courrier indesirable", "correo no deseado", "lixo eletronico",
+        "posta indesiderata", "ongewenste e-mail", "skrappost",
+        "entwurfe", "brouillons", "borradores", "rascunhos", "bozze", "concepten", "utkast", "kladder",
+        "gesendet", "gesendete elemente", "gesendete objekte", "envoyes", "messages envoyes", "elements envoyes",
+        "enviados", "elementos enviados", "mensajes enviados", "itens enviados", "posta inviata", "inviati",
+        "verzonden", "verzonden items", "verzonden berichten", "skickat", "sendt",
     ]
 
     /// The display name of a mailbox that is one of the person's own folders ("Finance",
@@ -216,7 +227,8 @@ final class MailDBReader {
     }
 
     /// True for an account's Junk or Spam mailbox ("Junk", "Junk E-mail", "Spam",
-    /// "[Gmail]/Spam", "INBOX/Junk"), by the last path component only. Pure.
+    /// "[Gmail]/Spam", "INBOX/Junk", or in another language "Spamverdacht",
+    /// "Courrier indésirable"), by the last path component only. Pure.
     static func isJunkMailbox(url: String) -> Bool {
         guard let scheme = url.range(of: "://") else { return false }
         let rest = url[scheme.upperBound...]
@@ -226,7 +238,9 @@ final class MailDBReader {
         guard let last = parts.last else { return false }
         let folded = last.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespaces)
-        return ["junk", "junk e-mail", "junk email", "spam", "bulk mail"].contains(folded)
+        return ["junk", "junk e-mail", "junk email", "spam", "bulk mail",
+                "junk-e-mail", "spamverdacht", "courrier indesirable", "correo no deseado", "lixo eletronico",
+                "posta indesiderata", "ongewenste e-mail", "skrappost"].contains(folded)
     }
 
     /// Unread messages of the last `folderDays` days in each account's Junk/Spam mailbox,
