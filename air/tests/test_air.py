@@ -291,6 +291,30 @@ def test_reminder_dedupe() -> None:
     check("acked reminder still blocks a duplicate",
           not store.enqueue_reminder("Pay invoice #4021", due))
 
+    # An undated to-do has no due day to bucket by. The same ask within a week
+    # is one reminder; the same words months later are a new ask.
+    check("undated to-do queued", store.enqueue_reminder("Call the dentist", None))
+    check("undated repeat the same day suppressed",
+          not store.enqueue_reminder("  call the DENTIST ", None))
+    store.ack_reminders([r["id"] for r in store.pending_reminders()
+                         if r["title"] == "Call the dentist"])
+    real_time = time.time
+    try:
+        time.time = lambda: real_time() + 6 * 86400
+        check("undated repeat six days on still suppressed",
+              not store.enqueue_reminder("Call the dentist", None))
+        time.time = lambda: real_time() + 100 * 86400
+        check("undated repeat months later queued again",
+              store.enqueue_reminder("Call the dentist", None))
+        check("and suppressed again the same week",
+              not store.enqueue_reminder("Call the Dentist", None))
+    finally:
+        time.time = real_time
+    store.ack_reminders([r["id"] for r in store.pending_reminders()
+                         if r["title"] == "Call the dentist"])
+    check("a dated to-do with the same words keeps its own ledger",
+          store.enqueue_reminder("Call the dentist", due))
+
 
 def test_scheduler_slots() -> None:
     print("\nscheduler slot logic (sleep-aware)")

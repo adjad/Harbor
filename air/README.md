@@ -231,7 +231,7 @@ You can also run the offline suite (no model, no permissions needed) to confirm
 nothing broke in transit:
 
 ```bash
-python3 tests/test_air.py     # expect 136 passed, 0 failed
+python3 tests/test_air.py     # expect 142 passed, 0 failed
 ```
 
 ---
@@ -279,7 +279,8 @@ Read this before "cleaning up" anything.
   account's inbox can be read.
 - **Reminder dedupe buckets the due date to the DAY** and normalizes the title.
   The same email seen in two overlapping windows otherwise yields the "same"
-  to-do minutes apart. The user must never get a reminder twice.
+  to-do minutes apart. The user must never get a reminder twice. An undated
+  to-do has no day, so it blocks the same words for a week, not forever.
 - **Reminders are polled from a durable queue, not pushed over SSE** (the Pro
   uses SSE). If the app is down or unauthorized the queue just doesn't drain —
   nothing is lost, and it drains once the grant arrives.

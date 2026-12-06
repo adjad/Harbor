@@ -254,7 +254,16 @@ def prune_summaries(older_than_days: int = 14) -> int:
 # Reminders
 # --------------------------------------------------------------------------
 
-def reminder_hash(title: str, due_ts: float | None) -> str:
+# How long an undated to-do blocks the same words. It has no due day to bucket
+# by, and a permanent block would drop every later "Call the dentist" for good.
+UNDATED_DEDUPE_DAYS = 7
+
+
+def _norm_title(title: str) -> str:
+    return " ".join(title.lower().split())
+
+
+def reminder_hash(title: str, due_ts: float | None, created: float | None = None) -> str:
     """Dedupe key for a to-do.
 
     Bucketed to the DAY, not the exact second: the same email seen in two
@@ -262,21 +271,37 @@ def reminder_hash(title: str, due_ts: float | None) -> str:
     with due times a few minutes apart, and the user must never get the same
     reminder twice. Title is normalized for case and whitespace for the same
     reason — small models rephrase punctuation run to run.
+
+    An undated to-do is bucketed by the day it is queued (`created`), and
+    enqueue_reminder also matches it against the last UNDATED_DEDUPE_DAYS.
     """
-    norm = " ".join(title.lower().split())
-    day = "none" if due_ts is None else time.strftime("%Y-%m-%d", time.localtime(due_ts))
+    norm = _norm_title(title)
+    if due_ts is None:
+        when = time.time() if created is None else created
+        day = "none:" + time.strftime("%Y-%m-%d", time.localtime(when))
+    else:
+        day = time.strftime("%Y-%m-%d", time.localtime(due_ts))
     return hashlib.sha256(f"{norm}|{day}".encode()).hexdigest()[:32]
 
 
 def enqueue_reminder(title: str, due_ts: float | None, source: str = "") -> bool:
     """Queue a to-do for the reader app to create. False if it's a duplicate."""
-    h = reminder_hash(title, due_ts)
+    now = time.time()
+    h = reminder_hash(title, due_ts, now)
     with _db() as conn:
+        if due_ts is None:
+            norm = _norm_title(title)
+            recent = conn.execute(
+                "SELECT title FROM reminder_queue WHERE due_ts IS NULL AND created_at > ?",
+                (now - UNDATED_DEDUPE_DAYS * 86400,),
+            ).fetchall()
+            if any(_norm_title(r["title"]) == norm for r in recent):
+                return False
         before = conn.total_changes
         conn.execute(
             "INSERT OR IGNORE INTO reminder_queue(title, due_ts, dedupe_hash, created_at, source) "
             "VALUES (?, ?, ?, ?, ?)",
-            (title, due_ts, h, time.time(), source),
+            (title, due_ts, h, now, source),
         )
         return conn.total_changes > before
 
