@@ -122,6 +122,11 @@ enum TextMeFlow {
         waiting || (askedOn && !kindChange && !serviceEnabled)
     }
 
+    /// Whether the switch still waits after a read of the service: not once it shows Text me on.
+    static func waitingAfterRead(waiting: Bool, serviceEnabled: Bool) -> Bool {
+        waiting && !serviceEnabled
+    }
+
     /// The Save pill's title: it also turns Text me on when the switch is waiting.
     static func saveTitle(waitingForNumber: Bool) -> String {
         waitingForNumber ? "Save and turn on" : "Save"

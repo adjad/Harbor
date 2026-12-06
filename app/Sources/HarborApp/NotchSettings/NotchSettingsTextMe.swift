@@ -145,6 +145,9 @@ struct NotchSettingsTextMe: View {
         checking = false
         guard !saving else { return }
         state = confirmed
+        if let confirmed {
+            waitingForNumber = TextMeFlow.waitingAfterRead(waiting: waitingForNumber, serviceEnabled: confirmed.enabled)
+        }
         if let confirmed, handleDraft.isEmpty { handleDraft = confirmed.handle }
         let line = TextMeFlow.lineAfterCheck(message, readOK: confirmed != nil)
         if line != message {
@@ -202,7 +205,8 @@ struct NotchSettingsTextMe: View {
     private func confirm(_ confirmed: HarborClient.TextMeState, kinds: [String: Bool]?) {
         state = confirmed
         handleDraft = confirmed.handle
-        if confirmed.enabled { waitingForNumber = false }
+        // A confirmed reply never needs the wait: a waiting save sends on, an off-toggle ends it.
+        waitingForNumber = false
         if kinds == nil, confirmed.enabled {
             message = TextMeFlow.savedLine(handle: confirmed.handle)
             messageIsError = false
