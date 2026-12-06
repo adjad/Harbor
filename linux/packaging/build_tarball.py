@@ -52,7 +52,8 @@ LLAMA_VENDORED_LICENSES = {
 # archives (PYTHON_LICENSE_ARCHIVES) and pinned by SHA-256. The list follows PYTHON.json in those
 # archives: every licence file an extension module of the build names. The two architectures name
 # the same files with the same texts. Another Python version or build date in engine.lock.json
-# stops the build until the texts are taken from that release again.
+# stops the build until the texts are taken from that release again. check_python_licences.py
+# downloads those archives and the sources below and checks these records against them.
 PYTHON_LICENSE_SOURCE = LINUX / "packaging" / "python-licenses"
 PYTHON_LICENSE_ARCHIVES = {
     ("3.13.18", "20261201"): {
@@ -234,9 +235,30 @@ def llama_licence_url(tag: str, name: str) -> str:
     return f"https://github.com/ggml-org/llama.cpp/blob/{tag}/licenses/{name}"
 
 
-def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, str | None]:
-    """{file name: text} of llama.cpp's licenses/ at `tag`, each checked against its pinned blob id.
-    A pinned file that is not in `source` maps to None; one that is there but differs is refused."""
+def _read_regular(path: Path) -> bytes | None:
+    """The bytes of a regular file, read once; None for a link, anything else, or nothing there.
+    The file is opened without following a link and judged by what was opened."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        blocks = []
+        while True:
+            block = os.read(fd, fetch.CHUNK)
+            if not block:
+                return b"".join(blocks)
+            blocks.append(block)
+    finally:
+        os.close(fd)
+
+
+def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, bytes | None]:
+    """{file name: bytes} of llama.cpp's licenses/ at `tag`, each checked against its pinned blob id.
+    A pinned file that is not in `source` maps to None; one that is there but differs is refused.
+    The package gets the bytes returned here, not a second read of the file."""
     pinned = LLAMA_VENDORED_LICENSES.get(tag)
     if pinned is None:
         raise BuildError(f"linux/packaging/llama.cpp-licenses holds the licences of llama.cpp "
@@ -245,24 +267,25 @@ def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> di
     texts = {}
     for name, blob in sorted(pinned.items()):
         path = source / name
-        if not path.exists() and not path.is_symlink():
+        if not os.path.lexists(path):
             texts[name] = None
             continue
-        data = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        data = _read_regular(path)
         if data is None or _git_blob_id(data) != blob:
             raise BuildError(f"linux/packaging/llama.cpp-licenses/{name} is not llama.cpp "
                              f"{tag}'s licenses/{name} (git blob {blob}). Take it unchanged from "
                              f"{llama_licence_url(tag, name)}")
-        texts[name] = data.decode("utf-8", errors="replace")
+        texts[name] = data
     return texts
 
 
 def python_component_licences(python: tuple[str, str],
-                              source: Path = PYTHON_LICENSE_SOURCE) -> list[tuple[str, str, Path]]:
-    """(label, file name, path) of the licences of the libraries python-build-standalone builds
+                              source: Path = PYTHON_LICENSE_SOURCE) -> list[tuple[str, str, bytes]]:
+    """(label, file name, bytes) of the licences of the libraries python-build-standalone builds
     into the CPython that engine.lock.json pins (`python` is its version and release), from
-    linux/packaging/python-licenses, each checked against its pinned SHA-256. CPython's own
-    licence comes from the packaged interpreter instead."""
+    linux/packaging/python-licenses, each checked against its pinned SHA-256. The package gets
+    the bytes returned here, not a second read of the file. CPython's own licence comes from the
+    packaged interpreter instead."""
     pinned = PYTHON_COMPONENT_LICENSES.get(tuple(python))
     if pinned is None:
         held = ", ".join(f"Python {version} build {release}" for version, release in sorted(PYTHON_COMPONENT_LICENSES))
@@ -272,10 +295,10 @@ def python_component_licences(python: tuple[str, str],
                          "PYTHON_COMPONENT_LICENSES, PYTHON_LICENSE_ARCHIVES and PYTHON_SOURCES.")
     found = []
     for name, (label, sha256) in pinned.items():
-        path = source / name
-        if path.is_symlink() or not path.is_file() or fetch.sha256_file(path) != sha256:
+        data = _read_regular(source / name)
+        if data is None or hashlib.sha256(data).hexdigest() != sha256:
             raise BuildError(f"linux/packaging/python-licenses/{name} is missing or changed")
-        found.append((label, name, path))
+        found.append((label, name, data))
     return found
 
 
@@ -305,8 +328,8 @@ def python_source_notes(python: tuple[str, str], commit: str) -> list[str]:
 
 
 def third_party_notices(lock: Lock, engine_license: str, python_license: str,
-                        llama_licences: dict[str, str | None] | None = None,
-                        python_components: list[tuple[str, str, Path]] | None = None,
+                        llama_licences: dict[str, bytes | None] | None = None,
+                        python_components: list[tuple[str, str, bytes]] | None = None,
                         python_sources: list[str] | None = None) -> str:
     doc = lock.doc
     model = doc["model"]
@@ -327,7 +350,8 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         "```",
         "",
     ]
-    carried = {name: text for name, text in llama_licences.items() if text is not None}
+    carried = {name: text.decode("utf-8", errors="replace")
+               for name, text in llama_licences.items() if text is not None}
     absent = [name for name, text in llama_licences.items() if text is None]
     if carried:
         lines += [
@@ -392,6 +416,12 @@ def _write(path: Path, text: str, mode: int = 0o644) -> None:
     os.chmod(path, mode)
 
 
+def _write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.chmod(path, mode)
+
+
 def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
@@ -442,9 +472,11 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         raise BuildError(f"unsupported architecture {arch}")
     check_archive(python_archive, lock.python_asset(arch))
     check_archive(engine_archive, lock.engine_asset(arch))
-    # Before anything is unpacked: a Python whose licence set is not in the repository stops here.
+    # Before anything is unpacked: a Python or an engine whose licence set is not in the
+    # repository stops here. Each text is read once, and those bytes are what the package gets.
     python_pin = (lock.doc["python"]["version"], lock.doc["python"]["release"])
     python_components = python_component_licences(python_pin, python_licenses)
+    llama_licences = llama_vendored_licences(lock.doc["engine"]["tag"], llama_licenses)
     if not requirements.is_file():
         raise BuildError(f"missing {requirements}")
     out.mkdir(parents=True, exist_ok=True)
@@ -494,17 +526,16 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         if not python_license_path.is_file():
             raise BuildError("the Python archive has no lib/python3.13/LICENSE.txt")
         python_license = python_license_path.read_text(encoding="utf-8", errors="replace")
-        llama_licences = llama_vendored_licences(lock.doc["engine"]["tag"], llama_licenses)
         _copy(engine_license_path, doc / "llama.cpp" / "LICENSE")
-        for name, text in llama_licences.items():
-            if text is None:
+        for name, data in llama_licences.items():
+            if data is None:
                 print(f"warning: linux/packaging/llama.cpp-licenses/{name} is not in the repository; "
                       "the package's notices point to it upstream instead of carrying it",
                       file=sys.stderr)
                 continue
-            _copy(llama_licenses / name, doc / "llama.cpp" / name)
-        for _, name, path in python_components:
-            _copy(path, doc / "python-licenses" / name)
+            _write_bytes(doc / "llama.cpp" / name, data)
+        for _, name, data in python_components:
+            _write_bytes(doc / "python-licenses" / name, data)
         _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(
             lock, engine_license, python_license, llama_licences, python_components,
             python_source_notes(python_pin, commit)))

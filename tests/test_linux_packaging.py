@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux" / "packaging"))
 import build_tarball  # noqa: E402
+import check_python_licences as licence_check  # noqa: E402
 from harbor_shell import lock as shell_lock  # noqa: E402  (build_tarball put linux/ on the path)
 
 BUILD_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
@@ -205,7 +206,7 @@ def test_the_pinned_engine_has_its_licence_pins_and_every_vendored_file_is_here_
         shell_lock.validate(json.loads((ROOT / "linux" / "engine.lock.json").read_text())),
         "engine licence", "python licence", found, [])
     for name, text in found.items():
-        assert text.strip() in notices
+        assert text.decode().strip() in notices
         assert build_tarball.llama_licence_url(tag, name) not in notices
     assert "not carried in this package" not in notices
 
@@ -219,8 +220,9 @@ def test_the_pinned_python_has_its_licence_set_and_the_folder_holds_exactly_that
     pinned = build_tarball.PYTHON_COMPONENT_LICENSES[pin]
     assert [name for _, name, _ in found] == list(pinned) and len(pinned) == 17
     assert sorted(path.name for path in build_tarball.PYTHON_LICENSE_SOURCE.iterdir()) == sorted(pinned)
-    for label, name, path in found:
-        assert label and hashlib.sha256(path.read_bytes()).hexdigest() == pinned[name][1]
+    for label, name, data in found:
+        assert label and hashlib.sha256(data).hexdigest() == pinned[name][1]
+        assert data == (build_tarball.PYTHON_LICENSE_SOURCE / name).read_bytes()
     # The texts came from these archives of the same release, one per packaged architecture.
     archives = build_tarball.PYTHON_LICENSE_ARCHIVES[pin]
     assert set(archives) == set(python["assets"]) == {"x86_64", "aarch64"}
@@ -722,3 +724,346 @@ def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():
         assert _shell_matches(phrase_list, "Sure.\n" + reply.upper() + "\n"), reply
     assert not _shell_matches(phrase_list, "The sky is blue because air scatters blue light more.")
     assert not _shell_matches(phrase_list, "Paris")
+
+
+# -- the licence texts are read once ----------------------------------------------------------
+
+def test_the_package_gets_the_licence_bytes_that_were_checked(inputs, tmp_path):
+    """A licence file that changes on disk after its check does not reach the package: the
+    build keeps the bytes it checked."""
+    copied = tmp_path / "python-licenses"
+    shutil.copytree(build_tarball.PYTHON_LICENSE_SOURCE, copied)
+    zlib = (copied / "LICENSE.zlib.txt").read_bytes()
+
+    def swap_then_install(**kwargs):
+        (copied / "LICENSE.zlib.txt").write_bytes(b"swapped after the check\n")
+        (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(b"swapped after the check\n")
+        _fake_wheels(**kwargs)
+
+    tarball, _ = _build(inputs, tmp_path / "dist", python_licenses=copied, wheel_installer=swap_then_install)
+    top = "harbor-linux-9.8.7-x86_64/share/doc/harbor"
+    with tarfile.open(tarball) as tar:
+        assert tar.extractfile(f"{top}/python-licenses/LICENSE.zlib.txt").read() == zlib
+        assert tar.extractfile(f"{top}/llama.cpp/LICENSE-jsonhpp").read() == JSON_LICENSE
+        notices = tar.extractfile(f"{top}/THIRD-PARTY-NOTICES.md").read().decode()
+    assert JSON_LICENSE.decode().strip() in notices and "swapped after the check" not in notices
+
+
+def test_an_unrecorded_engine_stops_the_build_before_anything_is_unpacked(inputs, tmp_path, monkeypatch):
+    monkeypatch.delitem(build_tarball.LLAMA_VENDORED_LICENSES, "b12977")
+    monkeypatch.setattr(build_tarball, "unpack_single_root",
+                        lambda *args, **kwargs: pytest.fail("an archive was unpacked"))
+    with pytest.raises(build_tarball.BuildError, match="pins b12977"):
+        _build(inputs, tmp_path / "dist")
+
+
+def test_only_a_regular_file_is_read_as_a_licence(tmp_path):
+    (tmp_path / "text").write_bytes(b"invented licence\n")
+    (tmp_path / "link").symlink_to("text")
+    (tmp_path / "folder").mkdir()
+    os.mkfifo(tmp_path / "pipe")          # opening it for reading must not wait for a writer
+    assert build_tarball._read_regular(tmp_path / "text") == b"invented licence\n"
+    for name in ("link", "folder", "pipe", "nothing-here"):
+        assert build_tarball._read_regular(tmp_path / name) is None, name
+
+
+# -- check_python_licences.py: the records against the upstream files -------------------------
+
+LICENCE_PIN = ("3.13.18", "20261201")
+FULL_BASE = "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/"
+DB_SOURCE = b"invented Berkeley DB source archive\n"
+PYTHON_SOURCE = b"invented CPython source archive\n"
+DB_URL = "https://sources.example.test/db-9.9.9.tar.gz"
+PYTHON_URL = "https://sources.example.test/Python-9.9.9.tar.xz"
+BUILD_URL = "https://sources.example.test/build/tree/20261201"
+
+
+def _python_json(named: dict[str, list[str]]) -> bytes:
+    """A PYTHON.json whose modules name these licence files; `named` is {module: [file name]}."""
+    extensions = {module: [{"variant": "default", "license_paths": [f"licenses/{name}" for name in names]}]
+                  for module, names in named.items()}
+    extensions["_invented_plain"] = [{"variant": "default"}]
+    return json.dumps({"license_path": "licenses/LICENSE.cpython.txt",
+                       "build_info": {"core": {"links": []}, "extensions": extensions}}).encode()
+
+
+def _full_archive(path: Path, *, named: dict[str, list[str]] | None = None,
+                  texts: dict[str, bytes] | None = None) -> Path:
+    """A full archive as a plain tar (the tests read it without zstd): the repository's own
+    licence texts under python/licenses/, CPython's licence beside them, and a PYTHON.json."""
+    pinned = build_tarball.PYTHON_COMPONENT_LICENSES[LICENCE_PIN]
+    if texts is None:
+        texts = {name: (build_tarball.PYTHON_LICENSE_SOURCE / name).read_bytes() for name in pinned}
+    if named is None:
+        named = {f"_invented_{index}": [name] for index, name in enumerate(pinned)}
+    entries = [("python/PYTHON.json", _python_json(named))]
+    entries += [(f"python/licenses/{name}", data) for name, data in texts.items()]
+    entries += [("python/licenses/LICENSE.cpython.txt", b"invented CPython licence\n"),
+                ("python/install/bin/python3", b"invented interpreter\n")]
+    with tarfile.open(path, "w") as tar:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+class _Web:
+    """urlopen for the check: {address: bytes, or an exception to raise, or a list of those
+    used one per request}. Records every address asked for."""
+    def __init__(self, pages: dict):
+        self.pages, self.asked = pages, []
+
+    def __call__(self, request, timeout):
+        url = request.full_url
+        self.asked.append(url)
+        page = self.pages[url]
+        if isinstance(page, list):
+            page = page.pop(0) if len(page) > 1 else page[0]
+        if isinstance(page, Exception):
+            raise page
+        return io.BytesIO(page)
+
+
+def _plain_tar(path: Path):
+    return open(path, "rb")
+
+
+@pytest.fixture
+def licence_records(tmp_path, monkeypatch):
+    """The real licence set and lock, with invented full archives and source addresses."""
+    served = tmp_path / "served"
+    served.mkdir()
+    archives, pages = {}, {DB_URL: DB_SOURCE, PYTHON_URL: PYTHON_SOURCE, BUILD_URL: b"<html>invented</html>"}
+    for arch in ("x86_64", "aarch64"):
+        name = f"cpython-3.13.18+20261201-{arch}-unknown-linux-gnu-pgo+lto-full.tar.zst"
+        data = _full_archive(served / name).read_bytes()
+        archives[arch] = (name, hashlib.sha256(data).hexdigest())
+        pages[FULL_BASE + name.replace("+", "%2B")] = data
+    monkeypatch.setitem(build_tarball.PYTHON_LICENSE_ARCHIVES, LICENCE_PIN, archives)
+    monkeypatch.setitem(build_tarball.PYTHON_SOURCES, LICENCE_PIN, {
+        "berkeley_db": ("9.9.9", DB_URL, hashlib.sha256(DB_SOURCE).hexdigest()),
+        "cpython": ("9.9.9", PYTHON_URL, hashlib.sha256(PYTHON_SOURCE).hexdigest()),
+        "build": BUILD_URL})
+    lock = shell_lock.load(ROOT / "linux" / "engine.lock.json")
+    assert (lock.doc["python"]["version"], lock.doc["python"]["release"]) == LICENCE_PIN
+    return {"lock": lock, "web": _Web(pages), "archives": archives, "served": served,
+            "dir": tmp_path / "archives"}
+
+
+def _check(records, **overrides) -> tuple[list[str], list[str]]:
+    lines: list[str] = []
+    values = dict(urlopen=records["web"], opener=_plain_tar, sleep=lambda seconds: None, report=lines.append)
+    values.update(overrides)
+    return licence_check.check(records["lock"], records["dir"], **values), lines
+
+
+def test_the_licence_check_passes_when_every_record_holds(licence_records):
+    problems, lines = _check(licence_records)
+    assert problems == [], lines
+    assert sum(line.startswith("ok ") for line in lines) == 1 + 2 * 2 + 3 and not any("FAIL" in line for line in lines)
+    assert sorted(licence_records["web"].asked) == sorted(licence_records["web"].pages)
+    # CPython's own licence is in the archive and named by no module: reported, not a problem.
+    assert sum("named by no module: LICENSE.cpython.txt" in line for line in lines) == 2
+    # A second run finds both archives where the first left them and asks only for the sources.
+    licence_records["web"].asked.clear()
+    problems, lines = _check(licence_records)
+    assert problems == [] and sum("was already here" in line for line in lines) == 2
+    assert sorted(licence_records["web"].asked) == sorted([BUILD_URL, DB_URL, PYTHON_URL])
+    assert not list(licence_records["dir"].glob("*.partial"))
+
+
+def test_the_licence_check_names_an_archive_that_is_no_longer_the_recorded_one(licence_records):
+    name = licence_records["archives"]["aarch64"][0]
+    url = FULL_BASE + name.replace("+", "%2B")
+    licence_records["web"].pages[url] += b"\0" * 512
+    problems, lines = _check(licence_records)
+    assert len(problems) == 1 and url in problems[0] and "PYTHON_LICENSE_ARCHIVES records" in problems[0]
+    # Its contents are not read, the other archive and the sources still are.
+    assert sum("names exactly the 17 recorded licences" in line for line in lines) == 1
+    # What was saved is not taken for the recorded archive next time.
+    problems, _ = _check(licence_records)
+    assert len(problems) == 1 and url in problems[0]
+
+
+def test_the_licence_check_compares_what_an_archive_names_and_holds():
+    pinned = {"LICENSE.one.txt": ("One (_one)", hashlib.sha256(b"one\n").hexdigest()),
+              "LICENSE.two.txt": ("Two (_two)", hashlib.sha256(b"two\n").hexdigest())}
+    held = {name: sha256 for name, (_, sha256) in pinned.items()}
+    both = json.loads(_python_json({"_one": ["LICENSE.one.txt"], "_two": ["LICENSE.two.txt"],
+                                    "_also_two": ["LICENSE.two.txt"]}))
+    assert licence_check.named_licences(both) == {"LICENSE.one.txt": {"_one"},
+                                                  "LICENSE.two.txt": {"_two", "_also_two"}}
+    assert licence_check.archive_problems(both, held, pinned) == []
+    more = json.loads(_python_json({"_one": ["LICENSE.one.txt"], "_two": ["LICENSE.two.txt"],
+                                    "_three": ["LICENSE.three.txt"]}))
+    assert licence_check.archive_problems(more, held, pinned) == [
+        "LICENSE.three.txt is named by _three and is not in PYTHON_COMPONENT_LICENSES"]
+    fewer = json.loads(_python_json({"_one": ["LICENSE.one.txt"]}))
+    assert licence_check.archive_problems(fewer, held, pinned) == [
+        "LICENSE.two.txt is in PYTHON_COMPONENT_LICENSES and no module names it"]
+    changed = {**held, "LICENSE.one.txt": hashlib.sha256(b"another one\n").hexdigest()}
+    assert licence_check.archive_problems(both, changed, pinned) == [
+        f"python/licenses/LICENSE.one.txt has SHA-256 {changed['LICENSE.one.txt']}, "
+        f"recorded {held['LICENSE.one.txt']}"]
+    assert licence_check.archive_problems(both, {"LICENSE.one.txt": held["LICENSE.one.txt"]}, pinned) == [
+        "python/licenses/LICENSE.two.txt is not in the archive"]
+    # The interpreter core can name a licence too; a path outside licenses/ is not guessed at.
+    core = {"build_info": {"core": {"license_paths": ["licenses/LICENSE.one.txt"]},
+                           "extensions": {"_two": [{"license_paths": ["licenses/LICENSE.two.txt"]}]}}}
+    assert licence_check.named_licences(core) == {"LICENSE.one.txt": {"core"}, "LICENSE.two.txt": {"_two"}}
+    for odd in ({"build_info": {"extensions": {"_x": [{"license_paths": ["elsewhere/LICENSE.x.txt"]}]}}},
+                {"build_info": {"extensions": {"_x": [{"license_paths": ["licenses/"]}]}}},
+                {"build_info": {}}, {"build_info": {"extensions": {"_x": "not a list of variants"}}}, []):
+        with pytest.raises(licence_check.CheckError):
+            licence_check.named_licences(odd)
+
+
+def test_the_licence_check_reads_an_archive_whose_contents_differ(licence_records, monkeypatch):
+    """Through the whole check: an archive with the recorded SHA-256 that names another licence
+    and holds a changed text. Its SHA-256 is recorded here as it would be after a wrong update."""
+    pinned = build_tarball.PYTHON_COMPONENT_LICENSES[LICENCE_PIN]
+    texts = {name: (build_tarball.PYTHON_LICENSE_SOURCE / name).read_bytes() for name in pinned}
+    texts["LICENSE.zlib.txt"] += b"\n"
+    named = {f"_invented_{index}": [name] for index, name in enumerate(pinned)}
+    named["_zstd"] = ["LICENSE.zstd.txt"]
+    name = licence_records["archives"]["x86_64"][0]
+    data = _full_archive(licence_records["served"] / name, named=named, texts=texts).read_bytes()
+    licence_records["web"].pages[FULL_BASE + name.replace("+", "%2B")] = data
+    monkeypatch.setitem(build_tarball.PYTHON_LICENSE_ARCHIVES[LICENCE_PIN], "x86_64",
+                        (name, hashlib.sha256(data).hexdigest()))
+    problems, _ = _check(licence_records)
+    assert len(problems) == 2 and all(problem.startswith(name + ": ") for problem in problems)
+    assert "LICENSE.zstd.txt is named by _zstd and is not in PYTHON_COMPONENT_LICENSES" in problems[0]
+    assert "python/licenses/LICENSE.zlib.txt has SHA-256" in problems[1]
+    # Not a tar at all, with the recorded SHA-256: said so, and the check goes on.
+    licence_records["web"].pages[FULL_BASE + name.replace("+", "%2B")] = b"not an archive"
+    monkeypatch.setitem(build_tarball.PYTHON_LICENSE_ARCHIVES[LICENCE_PIN], "x86_64",
+                        (name, hashlib.sha256(b"not an archive").hexdigest()))
+    problems, lines = _check(licence_records)
+    assert len(problems) == 1 and problems[0].startswith(name + ": ")
+    assert sum("names exactly the 17 recorded licences" in line for line in lines) == 1
+
+
+def test_the_licence_check_names_a_source_address_that_fails_or_serves_another_file(licence_records):
+    import urllib.error
+    web = licence_records["web"]
+    gone = urllib.error.HTTPError(DB_URL, 404, "Not Found", None, None)
+    web.pages[DB_URL] = gone
+    web.pages[PYTHON_URL] = b"another file\n"
+    web.pages[BUILD_URL] = urllib.error.URLError("invented: no such host")
+    waits: list[float] = []
+    problems, _ = _check(licence_records, sleep=waits.append)
+    assert len(problems) == 3
+    by_key = {key: next(p for p in problems if marker in p) for key, marker in
+              (("db", "PYTHON_SOURCES['berkeley_db']"), ("python", PYTHON_URL), ("build", "PYTHON_SOURCES['build']"))}
+    assert f"{DB_URL}: HTTP 404" in by_key["db"] and "record another address" in by_key["db"]
+    assert "PYTHON_SOURCES records" in by_key["python"] and hashlib.sha256(b"another file\n").hexdigest() in by_key["python"]
+    assert "no such host" in by_key["build"]
+    # An address that fails is asked three times, with a wait between; a wrong file once.
+    assert web.asked.count(DB_URL) == web.asked.count(BUILD_URL) == 3 and web.asked.count(PYTHON_URL) == 1
+    assert waits == [5, 10, 5, 10]
+    # One failure, then the file: no problem.
+    web.pages[DB_URL] = [gone, DB_SOURCE]
+    web.pages[PYTHON_URL] = [OSError("invented: connection reset"), PYTHON_SOURCE]
+    web.pages[BUILD_URL] = b"<html>invented</html>"
+    problems, lines = _check(licence_records)
+    assert problems == [], lines
+
+
+def test_the_licence_check_asks_only_https_addresses_and_needs_every_record(licence_records, monkeypatch):
+    monkeypatch.setitem(build_tarball.PYTHON_SOURCES[LICENCE_PIN], "build", "http://sources.example.test/build")
+    problems, _ = _check(licence_records)
+    assert len(problems) == 1 and "not an HTTPS address" in problems[0]
+    assert "http://sources.example.test/build" not in licence_records["web"].asked
+    # A Python the records do not cover is one problem, and nothing is downloaded for it.
+    monkeypatch.delitem(build_tarball.PYTHON_SOURCES, LICENCE_PIN)
+    licence_records["web"].asked.clear()
+    problems, _ = _check(licence_records)
+    assert len(problems) == 1 and "PYTHON_SOURCES in build_tarball.py does not record" in problems[0]
+    assert licence_records["web"].asked == []
+
+
+def test_the_licence_check_wants_a_full_archive_for_every_packaged_architecture(licence_records, monkeypatch):
+    archives = dict(build_tarball.PYTHON_LICENSE_ARCHIVES[LICENCE_PIN])
+    del archives["aarch64"]
+    monkeypatch.setitem(build_tarball.PYTHON_LICENSE_ARCHIVES, LICENCE_PIN, archives)
+    problems, _ = _check(licence_records)
+    assert problems == ["PYTHON_LICENSE_ARCHIVES names no full archive for aarch64"]
+
+
+def test_the_licence_check_command_exits_1_and_lists_what_differs(licence_records, monkeypatch, capsys):
+    web = licence_records["web"]
+    monkeypatch.setattr(licence_check.fetch, "_default_urlopen", web)
+    monkeypatch.setattr(licence_check, "open_zstd", _plain_tar)
+    monkeypatch.setattr(licence_check.time, "sleep", lambda seconds: None)
+    assert licence_check.main(["--archive-dir", str(licence_records["dir"])]) == 0
+    assert "everything recorded still holds" in capsys.readouterr().out
+    web.pages[PYTHON_URL] = b"another file\n"
+    assert licence_check.main([]) == 1
+    captured = capsys.readouterr()
+    assert "FAIL  " + PYTHON_URL in captured.out and "1 problem(s)" in captured.err
+
+
+def _zstd_file(path: Path, data: bytes) -> bool:
+    """Write `data` zstd-compressed to `path`; False when this machine has no way to."""
+    try:
+        from compression import zstd
+    except ImportError:
+        tool = shutil.which("zstd")
+        if tool is None:
+            return False
+        subprocess.run([tool, "-q", "-o", str(path)], input=data, check=True)
+        return True
+    path.write_bytes(zstd.compress(data))
+    return True
+
+
+@pytest.mark.parametrize("reader", ["module", "command"])
+def test_a_zstd_archive_is_read_as_a_stream(reader, tmp_path, monkeypatch):
+    plain = _full_archive(tmp_path / "full.tar").read_bytes()
+    if not _zstd_file(tmp_path / "full.tar.zst", plain):
+        pytest.skip("no zstd on this machine")
+    if reader == "module":
+        pytest.importorskip("compression.zstd")
+    else:
+        if shutil.which("zstd") is None:
+            pytest.skip("no zstd command on this machine")
+        monkeypatch.setattr(licence_check, "_zstd_module", lambda: None)     # as on Python 3.13
+    with licence_check.open_zstd(tmp_path / "full.tar.zst") as stream:
+        python_json, licences = licence_check.read_full_archive(stream)
+    pinned = build_tarball.PYTHON_COMPONENT_LICENSES[LICENCE_PIN]
+    assert licence_check.archive_problems(python_json, licences, pinned) == []
+    (tmp_path / "broken.tar.zst").write_bytes((tmp_path / "full.tar.zst").read_bytes()[:200])
+    with pytest.raises(licence_check.CheckError):
+        with licence_check.open_zstd(tmp_path / "broken.tar.zst") as stream:
+            licence_check.read_full_archive(stream)
+
+
+def test_reading_a_zstd_archive_without_any_reader_says_what_is_needed(tmp_path, monkeypatch):
+    monkeypatch.setattr(licence_check, "_zstd_module", lambda: None)
+    monkeypatch.setattr(licence_check.shutil, "which", lambda name: None)
+    with pytest.raises(licence_check.CheckError, match="Python 3.14 or the zstd command"):
+        with licence_check.open_zstd(tmp_path / "full.tar.zst"):
+            pass
+
+
+def test_the_licence_workflow_runs_the_check_when_a_record_changes():
+    import yaml
+    document = yaml.safe_load((ROOT / ".github" / "workflows" / "linux-licence-sources.yml").read_text())
+    triggers = document.get("on", document.get(True))        # YAML reads a bare `on` as true
+    assert set(triggers) == {"pull_request", "schedule", "workflow_dispatch"}
+    paths = triggers["pull_request"]["paths"]
+    # Every file that holds a record or reads one, and nothing that is not in the repository.
+    for needed in ("linux/engine.lock.json", "linux/packaging/build_tarball.py",
+                   "linux/packaging/check_python_licences.py", "linux/packaging/python-licenses/**",
+                   ".github/workflows/linux-licence-sources.yml"):
+        assert needed in paths
+    for path in paths:
+        assert list(ROOT.glob(path)), f"{path} matches nothing in the repository"
+    assert document["permissions"] == {"contents": "read"}
+    steps = document["jobs"]["licence-sources"]["steps"]
+    runs = "\n".join(step.get("run", "") for step in steps)
+    assert "python3 -I -B linux/packaging/check_python_licences.py" in runs
+    assert 'test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"' in runs
+    assert not any("secrets." in json.dumps(step) for step in steps)
