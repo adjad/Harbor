@@ -631,6 +631,54 @@ def test_explicit_tool_saves_only_current_user_wording_and_binds_source(world, m
         current_source.reset(token)
 
 
+# remember's questions invited a reply it can never accept: "Should I remember it?"
+# answered "Yes", or "What exactly should I remember?" answered with the bare fact,
+# fails the explicit-request check again and the same question comes back. Each
+# question now says what does work, and none asks for a yes or a bare restatement.
+@pytest.mark.parametrize('prompt,fact', [
+    ('Yes', 'my locker code is 3914'),
+    ('Yes, please.', 'my locker code is 3914'),
+    ('My locker code is 3914, can you remember it?', 'My locker code is 3914'),
+    ('My locker code is 3914', 'My locker code is 3914'),
+    ('Hey Harbor, remember that my locker code is 3914.', 'my locker code is 3914'),
+    # The fact is not the request's own words.
+    ('Remember that my locker code is 3914.', 'my locker code is 3-9-1-4'),
+    # Read more than one way.
+    ('This is a hypothetical, remember that my locker code is 3914.', 'my locker code is 3914'),
+])
+def test_remember_questions_say_what_works_instead_of_asking_again(world, monkeypatch, prompt, fact):
+    import service.tools.memory_tools as tools
+    from service.memory.capture import current_source
+    from service.tools.registry import not_done_receipt, REGISTRY
+    facts, sessions, _ = world
+    monkeypatch.setattr(tools, 'store', facts)
+    token = current_source.set({'source_type': 'user_request', 'source_id': 'request-q',
+        'session_id': sessions.create_session(), 'quote': prompt, 'observed_at': 10})
+    try:
+        result = asyncio.run(tools.remember(fact))
+    finally:
+        current_source.reset(token)
+    assert facts.count() == 0
+    assert not_done_receipt(REGISTRY['remember'], result), result
+    assert 'start your message with "Remember"' in result.question, result.question
+    assert '?' not in result.question, result.question
+
+
+def test_a_refused_correction_says_how_to_change_the_memory(world, monkeypatch):
+    import service.tools.memory_tools as tools
+    from service.memory.capture import current_source
+    facts, sessions, _ = world
+    monkeypatch.setattr(tools, 'store', facts)
+    token = current_source.set({'source_type': 'user_request', 'source_id': 'request-c',
+        'session_id': sessions.create_session(), 'quote': 'Remember my locker code is 4021.', 'observed_at': 10})
+    try:
+        result = asyncio.run(tools.remember('my locker code is 4021', supersedes_id=7))
+    finally:
+        current_source.reset(token)
+    assert facts.count() == 0 and 'Nothing changed' in result
+    assert 'start your message with "Update"' in result.question and '?' not in result.question, result.question
+
+
 def test_api_history_filtered_source_and_empty_search(world, monkeypatch):
     import service.memory.api as api
     facts, sessions, _ = world
