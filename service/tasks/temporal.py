@@ -142,14 +142,21 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
             except ValueError:
                 return None, ""
         if match := re.match(rf",?\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d{{2}}))?"
-                             rf"(?![\d:])(?!\s*[ap]\.?m\b)", value[dated.end():], re.I):
-            # "nov 15 at 5" reads the hour as it would on any named day.
+                             rf"(?![\d:])(?!\s*[ap]\.?m\b)"
+                             rf"(?:\s+(?:in\s+the\s+|at\s+)?(?P<word>{timeword})\b)?",
+                             value[dated.end():], re.I):
+            # "nov 15 at 5" reads the hour as it would on any named day, and a
+            # part of day said after it picks the half: "dec 15 at 10 at night".
             from service.tools.timeranges import _bare_hour_on_a_day
             hour, minute = int(match.group("hour")), int(match.group("minute") or 0)
             if hour > 23 or minute > 59:
                 return None, ""
-            chosen = day.replace(hour=hour if hour > 12 else _bare_hour_on_a_day(hour, "", None),
-                                 minute=minute)
+            word = match.group("word")
+            hour_of_day = hour if hour > 12 else _bare_hour_on_a_day(hour, "", word)
+            chosen = day.replace(hour=hour_of_day, minute=minute)
+            # A night's 12 and its small hours (1 to 4) come after the midnight that ends it.
+            if word == "night" and hour <= 12 and (hour == 12 or 1 <= hour_of_day <= 4):
+                chosen += timedelta(days=1)
             return (chosen, "") if unambiguous_local_time(chosen) else (None, "")
         if match := re.search(rf"\b(?:{clock})\b", value[dated.end():], re.I):
             clock_phrase = match.group()

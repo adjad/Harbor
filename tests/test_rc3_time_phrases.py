@@ -243,6 +243,49 @@ def test_a_named_date_is_kept_on_the_rules_path(text, expected):
 
 
 @pytest.mark.parametrize("text, expected", [
+    # A part of day after a named date's clock picks the half of the day.
+    ("remind me on december 15 at 10 at night to lock the door", datetime(2026, 12, 15, 22, 0)),
+    ("remind me on december 15 at 8 in the evening to call the plumber", datetime(2026, 12, 15, 20, 0)),
+    ("dec 15 at 10 in the evening", datetime(2026, 12, 15, 22, 0)),
+    ("dec 15 at 10:30 at night", datetime(2026, 12, 15, 22, 30)),
+    ("dec 15, at 11 at night", datetime(2026, 12, 15, 23, 0)),
+    ("dec 15 at 7 in the morning", datetime(2026, 12, 15, 7, 0)),
+    ("remind me nov 15 at 5 in the morning", datetime(2026, 11, 15, 5, 0)),
+    ("dec 15 at 3 in the afternoon", datetime(2026, 12, 15, 15, 0)),
+    ("remind me on 2026-12-15 at 10 at night", datetime(2026, 12, 15, 22, 0)),
+    # A night's 12 and small hours come after the midnight that ends that day.
+    ("dec 15 at 12 at night", datetime(2026, 12, 16, 0, 0)),
+    ("dec 15 at 1 at night", datetime(2026, 12, 16, 1, 0)),
+    # Unchanged neighbours.
+    ("dec 15 at 5 at night", datetime(2026, 12, 15, 17, 0)),
+    ("dec 15 at 9 in the morning", datetime(2026, 12, 15, 9, 0)),
+    ("dec 15 at 22 at night", datetime(2026, 12, 15, 22, 0)),
+    ("dec 15 at 10pm at night", datetime(2026, 12, 15, 22, 0)),
+    ("dec 15 at 10", datetime(2026, 12, 15, 10, 0)),
+    ("dec 15 at 7", datetime(2026, 12, 15, 19, 0)),
+    ("dec 15 at 12", datetime(2026, 12, 15, 12, 0)),
+    ("dec 15 at 17:30", datetime(2026, 12, 15, 17, 30)),
+    ("dec 15 at 10pm", datetime(2026, 12, 15, 22, 0)),
+    ("dec 15 at 8 this evening", datetime(2026, 12, 15, 8, 0)),
+    ("dec 15 at 8 for the night shift", datetime(2026, 12, 15, 8, 0)),
+    ("remind me on dec 15 at 9 to plan the night out", datetime(2026, 12, 15, 9, 0)),
+    ("remind me on dec 3 at 5", datetime(2026, 12, 3, 17, 0)),
+])
+def test_a_part_of_day_after_a_named_dates_clock_is_kept(text, expected):
+    assert resolve_alert_datetime(text, now=NOW) == expected
+    assert resolve_named_time(text, now=NOW) == (expected, "")
+
+
+def test_the_route_binds_a_named_dates_clock_at_night():
+    import asyncio
+    from service.router.router import route
+    decision = asyncio.run(route("remind me on december 15 at 10 at night to lock the door",
+                                 test_mode=True))
+    assert decision.force_first_tool == "add_reminder"
+    assert decision.tool_argument_bindings["add_reminder"]["when_iso"].endswith("-12-15T22:00")
+
+
+@pytest.mark.parametrize("text, expected", [
     # A date inside the title is not the alert day: the said day wins.
     ("yes remind me friday at 3pm about the oct 30 form", datetime(2026, 11, 13, 15, 0)),
     ("yes remind me tomorrow at 9am about the nov 15 deadline", datetime(2026, 11, 11, 9, 0)),
