@@ -897,6 +897,65 @@ def test_a_chat_picked_after_hello_gets_its_history_now(tokens, slack_in_registr
     assert "live" in status.detail and fake.sessions_opened == 1
 
 
+@pytest.mark.parametrize("failure", [lambda: httpx.Response(503, text="Service Unavailable"),
+                                     lambda: httpx.ReadTimeout("slow")])
+def test_one_chat_failing_its_socket_backfill_leaves_slack_readable(tokens, failure):
+    # Socket Mode is live and storing messages. A timeout or a 5xx on one
+    # chat's history, in a backfill hours after the last one, must not skip
+    # the other chats or make all of Slack unreadable until the next hello.
+    fake, adapter, sessions, _ = socket_setup(tokens, [[{"type": "hello"}]])
+    fake.history = {"C0GEN": [msg("C0GEN", 600, "standup moved to 10")],
+                    "C0RND": [msg("C0RND", 500, "lunch?")]}
+    failing: set = set()
+
+    def history(params, kind, request):
+        if params["channel"] in failing:
+            return failure()
+        return fake.r_conversations_history(params, kind, request)
+    fake.routes["conversations.history"] = history
+
+    async def backfill_with(channels):
+        failing.clear()
+        failing.update(channels)
+        with store._lock:
+            store._store("slack").read_at -= 3 * 3600      # the last good read, hours ago
+        before = len(fake.called("conversations.history"))
+        adapter._request_backfill()
+        await until(lambda: len(fake.called("conversations.history")) > before
+                    and adapter._rt.backfill_task.done())
+        return {p["channel"] for p in fake.called("conversations.history")[before:]}
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "C0RND"])
+        await adapter.start_listener(store.add)
+        await until(lambda: store.sync_state("slack") == "ready" and len(store.messages("slack")) == 2)
+        fake.history["C0RND"].append(msg("C0RND", 100, "after the refresh"))
+        assert await backfill_with({"C0GEN"}) == {"C0GEN", "C0RND"}
+        assert "after the refresh" in {m.text for m in store.messages("slack")}
+        assert store.sync_state("slack") == "ready"
+        assert "Some recent history couldn't be fetched from Slack" in adapter.status().detail
+        await backfill_with(set())                  # a later one that works
+        assert "couldn't be fetched" not in adapter.status().detail
+        await backfill_with({"C0GEN", "C0RND"})     # nothing could be read
+        assert store.unavailable("slack") == ("Slack couldn't be reached", "network")
+        await adapter.stop_listener()
+    asyncio.run(run())
+
+
+def test_a_polled_read_that_cannot_reach_slack_still_says_so(tokens):
+    fake = FakeSlack()
+    fake.routes["conversations.history"] = httpx.Response(503, text="Service Unavailable")
+    adapter, _ = make(fake)
+
+    async def run():
+        await connect_and_discover(adapter, picked=["C0GEN", "C0RND"])
+        adapter._rt.mode = "polling"
+        return await adapter._read_picked(store.add)
+    assert asyncio.run(run()) is False
+    assert store.unavailable("slack") == ("Slack couldn't be reached", "network")
+    assert len(fake.called("conversations.history")) == 1               # the next poll retries
+
+
 def test_socket_failures_back_off_then_fall_back_to_polling(tokens):
     fake, adapter, sessions, slept = socket_setup(tokens, [])
     fake.history = {"C0GEN": [msg("C0GEN", 60, "polled in")]}

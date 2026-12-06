@@ -1023,6 +1023,10 @@ covered by Slack's [API Terms of Service](https://slack.com/terms-of-service/api
     or deleted, or a missing scope) is skipped and named in the status. The
     other chats are still read, and Slack becomes ready. A rate limit holds
     readiness back until a pass gets through.
+  - With Socket Mode up, a timeout or 5xx on one chat's history skips only
+    that chat. The others are still read, Slack stays ready, and the status
+    says some recent history couldn't be fetched. While polling, or when no
+    chat could be read at all, Slack is shown as unreachable.
   - Thread replies count as messages in their channel. Edits replace the
     stored text. Deletes that arrive over Socket Mode remove the message
     (`store.remove`). Polling can't see a delete, so a message deleted while

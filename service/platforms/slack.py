@@ -166,6 +166,7 @@ class _Runtime:
     history_calls: deque = field(default_factory=deque)
     truncated: int = 0                  # chats left out of the picker past MAX_CHANNELS
     unreadable: set = field(default_factory=set)     # picked chats Slack refused on the last read
+    missed_history: bool = False        # the last read couldn't reach Slack for some chats
 
 
 class SlackAdapter(PlatformAdapter):
@@ -329,6 +330,8 @@ class SlackAdapter(PlatformAdapter):
         if rt.unreadable and rt.unreadable & selection.selected(PLATFORM):
             parts.append("Slack won't let Harbor read some chats you picked, such as ones you "
                          "left or that were archived or deleted.")
+        if rt.missed_history:
+            parts.append("Some recent history couldn't be fetched from Slack.")
         if rt.missing:
             parts.append("Add these user scopes to your Slack app and reinstall it: "
                          + ", ".join(sorted(rt.missing)) + ".")
@@ -644,6 +647,7 @@ class SlackAdapter(PlatformAdapter):
         rt = self._rt
         ok = True
         unreadable = set()
+        missed = reached = False
         for channel_id in sorted(selection.selected(PLATFORM)):
             if rt.conn is None:
                 return False
@@ -651,15 +655,23 @@ class SlackAdapter(PlatformAdapter):
                 continue
             try:
                 await self._read_channel(channel_id, sink)
+                reached = True
             except _BudgetSpent:
                 return False   # quietly: the next cycle continues where this stopped
             except RateLimited as err:
                 await self._sleep(min(err.retry_after, MAX_BACKOFF_S))
                 return False
             except (NotDispatched, DispatchUnknown):
-                store.mark_unavailable(PLATFORM, "Slack couldn't be reached", "network")
-                return False
+                if rt.mode != "socket":
+                    store.mark_unavailable(PLATFORM, "Slack couldn't be reached", "network")
+                    return False
+                # Socket Mode is live and storing messages, and the next read
+                # is at the next hello: one chat's timeout or 5xx leaves only
+                # its own gap, never the other chats unread.
+                missed = True
+                ok = False
             except SlackError as err:
+                reached = True
                 if err.code == "missing_scope":
                     rt.missing.add(_HISTORY_SCOPE.get(self._kind(channel_id), "channels:history")
                                    if not err.needed else err.needed)
@@ -670,9 +682,13 @@ class SlackAdapter(PlatformAdapter):
                     unreadable.add(channel_id)
                 ok = False   # not_in_channel, channel_not_found...: skip that one
             await self._sleep(0.5)   # gentle on Slack and on the Mac
+        if missed and not reached:
+            store.mark_unavailable(PLATFORM, "Slack couldn't be reached", "network")
+            return False
         # A picked chat Slack refuses (left, deleted, a scope missing: named in
         # status) holds back none of the others: what could be read is current.
         rt.unreadable = unreadable
+        rt.missed_history = missed
         store.mark_ready(PLATFORM)
         return ok
 
