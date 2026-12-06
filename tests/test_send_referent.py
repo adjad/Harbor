@@ -5,6 +5,7 @@ recipient question, then "just Trishy" -> the card's text was "Thanks for the
 clarification! I'm sending this now." Values below are invented."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 
@@ -620,7 +621,16 @@ def test_the_chain_is_short_lived():
 def test_bindings_cover_every_send_and_draft_tool():
     b = sr.bindings("hello there")
     assert b["send_message"] == {"text": "hello there"} and b["send_email"] == {"body": "hello there"}
-    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email", "schedule_send"}
+    assert b["send_chat"] == {"text": "hello there"}
+    assert set(b) == {"send_message", "draft_message", "send_email", "draft_email", "schedule_send", "send_chat"}
+
+
+@pytest.mark.parametrize("prompt", ["send this to the family WhatsApp group", "share this with #team on Slack",
+                                    "send this to Sam on Slack"])
+def test_send_this_to_a_chat_app_binds_the_chat_send(prompt):
+    got = sr.referent([("what's tomorrow", PLAN)], prompt)
+    assert got == sr.for_text(PLAN)
+    assert sr.bindings(got)["send_chat"] == {"text": sr.for_text(PLAN)}
 
 
 def test_store_pairs_turns_oldest_first(tmp_path, monkeypatch):
@@ -829,6 +839,9 @@ def test_other_requests_with_a_second_clause_read_as_before(prompt, sends):
 from tests.test_send_recipient_preflight import REAL_TOOLS, chat  # noqa: E402,F401
 from tests.test_model_led_entrypoint import endpoint, tool_call  # noqa: E402,F401
 from service.router.model_led import family_for, registry_specs  # noqa: E402
+from service.tools import registry as _tool_registry  # noqa: E402
+
+SEND_CHAT = _tool_registry.REGISTRY["send_chat"]  # before the fixture swaps the registry out
 
 FILLER = "Thanks for the clarification! I'm sending this now."
 
@@ -852,6 +865,48 @@ def test_the_export_conversation_sends_the_plan(chat):  # noqa: F811
     request = chat.owned[-1].requests[0]
     assert any(m["role"] == "system" and "Harbor fills in that answer" in str(m["content"])
                for m in request["messages"])
+
+
+def test_send_this_to_a_chat_app_sends_the_plan(chat, monkeypatch):  # noqa: F811
+    sent = []
+
+    async def fake_send_chat(app, to, text, resolved_to=""):
+        sent.append({"app": app, "to": to, "text": text})
+        return f"Sent to {to} on WhatsApp."
+    # A chat app is connected: send_chat is offered, its send recorded here.
+    tool = dataclasses.replace(SEND_CHAT, func=fake_send_chat, unavailable_reason="")
+    monkeypatch.setitem(_tool_registry.REGISTRY, "send_chat", tool)
+    for role, text in (("user", "what is up for tomorrow"), ("assistant", PLAN)):
+        chat.store.add_turn(chat.sid, role, text)
+    family = family_for(registry_specs({"send_chat": tool})[0])
+    chat.script = [[tool_call("get_tool_schemas", families=[family], tools=["send_chat"])],
+                   [tool_call("send_chat", app="whatsapp", to="Family", text=FILLER)], "Sent."]
+    chat.request("send this to the family WhatsApp group", chat.sid)
+    assert sent == [{"app": "whatsapp", "to": "Family", "text": sr.for_text(PLAN)}]
+    assert len(chat.cards.shown) == 1 and FILLER not in str(chat.cards.shown[0])
+
+
+WHICH_GROUP = "Which WhatsApp group should get it, Cousins or Book Club?"
+
+
+@pytest.mark.parametrize("earlier, prompt, offered", [
+    ([], "send this to the family WhatsApp group", True),
+    # The app was named a turn back: the reply names only the group.
+    ([("send this to my WhatsApp group", WHICH_GROUP)], "Cousins", True),
+    ([], "send this to Sam", False),
+])
+def test_send_this_to_a_chat_app_binds_the_chat_send_too(endpoint, monkeypatch, earlier, prompt, offered):  # noqa: F811
+    monkeypatch.delenv("HARBOR_MODEL_ONLY", raising=False)
+    monkeypatch.setitem(_tool_registry.REGISTRY, "send_chat", dataclasses.replace(SEND_CHAT, unavailable_reason=""))
+    sid = endpoint.store.create_session()
+    for user, answer in [("what is up for tomorrow", PLAN), *earlier]:
+        endpoint.store.add_turn(sid, "user", user)
+        endpoint.store.add_turn(sid, "assistant", answer)
+    endpoint.request(prompt, sid)
+    call = endpoint.agent_calls[-1]
+    assert call["tool_argument_bindings"]["send_chat"] == {"text": sr.for_text(PLAN)}
+    assert ("send_chat" in call["model_led_stub_rank"]) is offered
+    assert {"send_message", "send_email"} <= set(call["model_led_stub_rank"])
 
 
 def test_a_text_the_user_dictates_is_sent_as_written(chat):  # noqa: F811

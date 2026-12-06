@@ -44,7 +44,7 @@ _MAX_SHORT_ANSWER_WORDS = 6
 
 SEND_TOOLS = {"send_message": ("text",), "draft_message": ("text",),
               "send_email": ("body",), "draft_email": ("body",),
-              "schedule_send": ("body", "text")}
+              "schedule_send": ("body", "text"), "send_chat": ("text",)}
 
 _VERB = r"(?:send|text|forward|fwd|share|message|msg|email|e-mail|mail|pass|shoot|drop|imessage)"
 _THING = (r"(?:this|that|these|those|the\s+above|all\s+(?:of\s+)?(?:this|that)|"
