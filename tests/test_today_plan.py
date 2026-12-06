@@ -190,6 +190,13 @@ def test_restart_and_source_replace_do_not_delete_local_tasks(store):
         second._db.close()
 
 
+def test_running_late_accepts_the_day_end_and_refuses_past_it():
+    end = day_bounds(DAY, ZONE)[1]
+    assert validate_preferences(DAY, ZONE, 540, 1080, end)["not_before"] == end
+    with pytest.raises(ValueError, match="within the selected day"):
+        validate_preferences(DAY, ZONE, 540, 1080, end + 900)
+
+
 def test_task_revision_conflict_across_connections(store):
     saved = store.today_save_task(dict(title="Study", day=DAY, duration_minutes=45))
     second = AssistantStore(store.path)

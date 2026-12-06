@@ -1307,6 +1307,12 @@ final class TodayModel: ObservableObject {
         return await mutate("/assistant/today/tasks/\(task.id)", method: "PATCH", body: body)
     }
 
+    /// When "running late" lets the planner start again: the delay from now,
+    /// held to the day's end, which the service accepts. Past it, no slot is left.
+    nonisolated static func runningLateTime(now: Date, delayMinutes: Int, dayEnd: Date) -> Double {
+        min(now.addingTimeInterval(Double(delayMinutes * 60)), dayEnd).timeIntervalSince1970
+    }
+
     func replan(start: Int, end: Int, delayMinutes: Int? = nil, planAllDay: Bool? = nil) async {
         guard let plan, plan.day == day else { return }
         var body: [String: Any] = ["day": day, "timezone": timezone.identifier,
@@ -1314,7 +1320,7 @@ final class TodayModel: ObservableObject {
         // A replan keeps the person's "Plan my day anyway" unless it changes it.
         if planAllDay ?? (plan.preferences.plan_all_day == true) { body["plan_all_day"] = true }
         if let delayMinutes {
-            body["not_before"] = Date().addingTimeInterval(Double(delayMinutes * 60)).timeIntervalSince1970
+            body["not_before"] = Self.runningLateTime(now: Date(), delayMinutes: delayMinutes, dayEnd: dayInterval.end)
         } else {
             body["not_before"] = NSNull() // explicit replan clears a prior delay
         }

@@ -417,6 +417,12 @@ struct TodayPlanChecks {
         await waitFor("A 503 is also retried quietly") { retryWakes.count == 1 && model.transientFailures == 2 }
         check(retryNaps.last == .seconds(2) && model.error.isEmpty, "Retries back off")
         check(TodayModel.retryDelay(after: 3) == .seconds(4) && TodayModel.retryDelay(after: 9) == .seconds(15))
+        let lateEnd = Date(timeIntervalSince1970: 1_800_000_000)
+        check(TodayModel.runningLateTime(now: lateEnd.addingTimeInterval(-3600), delayMinutes: 15, dayEnd: lateEnd)
+              == lateEnd.timeIntervalSince1970 - 2700
+              && TodayModel.runningLateTime(now: lateEnd.addingTimeInterval(-600), delayMinutes: 15, dayEnd: lateEnd)
+              == lateEnd.timeIntervalSince1970,
+              "Running late is held to the day's end, so the service never refuses it")
         model.transport = { req in
             (Data("{\"detail\":\"Refresh before editing\"}".utf8),
              HTTPURLResponse(url: req.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
