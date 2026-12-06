@@ -185,7 +185,8 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   That does not start again after you disconnect Google, because what Harbor learned from Google
   stays in its memory and can ride in later prompts. The first run of this version also empties
   the content of older lines, once, on a Mac with Google linked (or showing signs it was); on any
-  other Mac no older line is changed. While the pause is set, lines that another copy of Harbor
+  other Mac no older line is changed at that time, and if Google is linked later those lines are
+  blanked then, at the next start or when Settings is opened. While the pause is set, lines that another copy of Harbor
   without this rule (an older version sharing the same data folder) adds are blanked to count lines
   at the next start or when Settings is opened. None of this is in 0.1.10, which keeps Google
   results in the log. The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,

@@ -112,10 +112,12 @@ marked **counsel** need a lawyer's answer.
   linking, at every read of Google data and at a start-up and before-write check for signs that
   Google is or was linked; the pause is set whether the log is on or off, and while the log is off
   no log line is written). From then on each exchange leaves only a count line with its time,
-  ids, model, engine and tool names, from every conversation. Earlier lines are changed once, the
+  ids, model, engine and tool names, from every conversation. Earlier lines are changed the
   first time this version runs: with the pause set, every exchange becomes a count line and the
-  rest is deleted; without it no older line is changed. While the pause is set, lines another copy of Harbor
-  without this rule adds are blanked to count lines at the next start or when Settings is opened. Limits (a trigger that does not fire; a Mac
+  rest is deleted; without it no older line is changed at that time. While the pause is set, lines another copy
+  of Harbor without this rule adds are blanked to count lines at the next start or when Settings
+  is opened, and so are earlier lines when the pause is set later (by linking Google, for
+  example). Limits (a trigger that does not fire; a Mac
   that linked and fully erased Google before this version and left no sign; both pause files lost;
   rewritten files on disk) are stated in PRIVACY.md (Learn from my use, Limited Use), which the
   README, SECURITY.md and the verification kit follow.

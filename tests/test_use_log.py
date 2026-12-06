@@ -1536,6 +1536,20 @@ def test_lines_another_build_appends_while_latched_are_blanked_at_the_next_start
         assert _count_lines(p)[:len(kept[p])] == kept[p]           # this build's lines unchanged
 
 
+def test_lines_kept_before_a_later_link_are_blanked_at_the_next_start(log, monkeypatch):
+    # First run without Google keeps the older lines; linking later blanks them at the next check.
+    path, _ = _write_old(log, _plain_old_lines())
+    before = path.read_bytes()
+    use_log.prune_now()
+    assert path.read_bytes() == before and not _clean(before)
+    use_log.note_google_read()                                    # Google is linked or read later
+    _saved(log)
+    use_log.prune_now()                                           # the next start or Settings read
+    assert _clean(_raw(log))
+    rows = [json.loads(x) for x in path.read_text().split("\n") if x.strip()]
+    assert rows and {r["kind"] for r in rows} == {"google"}
+
+
 def test_a_start_with_no_changed_day_file_reads_none(log, monkeypatch):
     _latched_with_count_lines(log, monkeypatch)
     calls = _reads(monkeypatch)

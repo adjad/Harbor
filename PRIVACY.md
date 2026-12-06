@@ -146,7 +146,8 @@ This does **not start again** when you disconnect Google, or when you delete the
 switch the log off and on. What Harbor learned from Google, such as facts from your mail, stays in
 its memory and goes into later prompts, so a later line could hold it. The pause is kept in two
 small files that hold no content: `google.json` in the log's folder (the pause, the time it
-started, and a mark that older lines were handled), and `.google-linked-once` in Harbor's data
+started, a mark that older lines were handled, and each day file's name, time and size as last
+checked), and `.google-linked-once` in Harbor's data
 folder, outside the log's folder, which holds only the time. Either one is enough to keep the log
 paused, so deleting the log's folder, or restoring a backup, does not lift it by itself (the limits
 below say when it can be lost). Harbor leaves the log paused when it cannot read one of them. What
@@ -216,9 +217,9 @@ What Harbor treats as Google). The general explanation of the log is not shown w
   the log before any of them fires would be kept. An account linked by another app that shares
   Harbor's Gmail file is noticed at the next write.
 - A Mac where Google was linked and then fully erased before this version, and that has none of
-  the signs (no `gmail.json`, because no OAuth client of your own was saved; the helper's entry
-  in `mcp.json` disabled or never set up; no `~/.moe/google_workspace` or `~/.moe/google_tasks`
-  folder; no Google items stored; no trace in its older lines), is not paused. Its older lines and
+  the signs (no `gmail.json`, because no OAuth client of your own was saved; no server you added to
+  `mcp.json` that runs `workspace-mcp`; no `~/.moe/google_workspace` or `~/.moe/google_tasks`
+  folder, because the helper never started and Tasks never synced; no Google items stored; no trace in its older lines), is not paused. Its older lines and
   its later lines keep their content. Harbor does not read the Keychain for this.
 - If neither pause file can be saved (a full disk), or both are removed (by hand, or by restoring
   a backup made before Google was linked) and none of the signs is left, the pause is lost. Time
