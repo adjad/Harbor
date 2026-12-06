@@ -377,6 +377,8 @@ def locate(locator: str) -> str | None:
             row = conn.execute(
                 "SELECT digest FROM locators WHERE locator=?", (locator,)
             ).fetchone()
+        if row and locator.startswith("gmail:"):
+            _note_google_read()                  # text kept from a Gmail attachment
         return row[0] if row else None
     except (sqlite3.Error, OSError):
         return None
@@ -1222,7 +1224,19 @@ def search_checked(
         _search_state["failed"] = True
         return [], True
     _search_state["failed"] = False
+    if any(hit.source == "gmail" for hit in hits):
+        _note_google_read()                      # text kept from a Gmail attachment
     return hits, False
+
+
+def _note_google_read() -> None:
+    """"Learn from my use": mark the Ask conversation this Gmail-sourced text enters
+    (service/inference/use_log.py). Never raises."""
+    try:
+        from service.inference import use_log
+        use_log.note_google_read()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _num(value: object) -> float:

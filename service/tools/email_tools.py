@@ -933,6 +933,7 @@ def _history_records() -> list[dict]:
         _HISTORY_PARSE = (text, cached)
     # Copies: _unique_records marks rows it pairs, and that must not leak
     # into the next read.
+    _note_google_rows(cached)                 # a memo hit skips the parser's own check
     return [dict(row) for row in cached]
 
 
@@ -1493,7 +1494,8 @@ def raw_email_snapshot(*, expected_generation: int | None = None,
             diagnostics.update(eligible=not reasons, reason_codes=reasons)
         if reasons:
             return None
-        return snapshot
+    _note_google_rows(snapshot.rows)          # parsed earlier, off any conversation
+    return snapshot
 
 
 def raw_email_scan_status() -> dict:
@@ -1644,6 +1646,34 @@ def _purge_raw_if_expired(*, persist: bool = True) -> None:
             _persist_composed_sources(purge=False)
 
 
+def _note_google_rows(rows) -> None:
+    """"Learn from my use" (service/inference/use_log.py): when a row of a linked Google
+    account's mail is among `rows` read out of these caches, mark the Ask conversation
+    bound now. Gmail's rows name the linked address as their account (gmail_source.
+    raw_record, header_line) and header rows carry a bare Gmail id; Apple Mail's ids
+    have a "mail:"-style prefix (_source_kind).
+    Cheap with no conversation or one already marked; never raises."""
+    try:
+        if not rows:
+            return
+        import sys
+        use_log = sys.modules.get("service.inference.use_log")   # imported only when needed
+        if use_log is not None and not use_log.wants_google_note():
+            return
+        linked = {str(a).casefold() for a in _external_accounts}
+        for row in rows:
+            if isinstance(row, tuple):
+                fields, native = (row[1],), ""
+            else:
+                fields, native = (row.get("account"), row.get("account_id")), str(row.get("native_id") or "")
+            if (native and ":" not in native) or any(f and str(f).casefold() in linked for f in fields):
+                from service.inference import use_log
+                use_log.note_google_read()
+                return
+    except Exception:  # noqa: BLE001 - provenance never breaks a read
+        pass
+
+
 def _parse_raw() -> list[dict]:
     return _parse_raw_text(_raw_emails)
 
@@ -1704,6 +1734,7 @@ def _parse_raw_text(raw: str) -> list[dict]:
                     "to": to.strip(), "subject": subject.strip(),
                     "message_id": msg_id.strip(), "body": body.strip(),
                     "unread": unread, **({"cc": cc} if cc is not None else {})})
+    _note_google_rows(out)
     return out
 
 
@@ -1777,6 +1808,7 @@ def _parse_pipe_lines(text: str) -> list[tuple[float, str, str, str, bool | None
         except (ValueError, OverflowError, OSError):
             continue
         out.append((ts, parts[1], parts[2], parts[3], unread))
+    _note_google_rows(out)
     return out
 
 
@@ -1877,6 +1909,7 @@ def _parse_header_records(text: str, *, snapshot: str = "") -> list[dict]:
         seen.update(keys)
         if not duplicate:
             records.append(record)
+    _note_google_rows(records)
     return sorted(records, key=lambda row: row["ts"], reverse=True)
 
 

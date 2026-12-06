@@ -472,7 +472,24 @@ def stored_items(store=None, accounts: set[str] | None = None) -> list[dict]:
                       "invitee_count": r["invitee_count"],
                       "organizer_is_user": None if flag is None else bool(flag),
                       "calendar_writable": False, "confidence": 1.0})
+    if items:
+        try:     # "Learn from my use": these rows came from Google (service/inference/use_log.py)
+            from service.inference import use_log
+            use_log.note_google_read()
+        except Exception:  # noqa: BLE001 - provenance never breaks a read
+            pass
     return items
+
+
+def has_stored_rows(store=None) -> bool:
+    """Whether any Google Calendar row is stored. The calendar store holds them beside
+    Apple's with no source noted per read, so "Learn from my use" treats the calendar
+    tools' results as Google's while this is true (service/inference/use_log.py)."""
+    store = store or _store()
+    with store.transaction(write=False) as db:
+        row = db.execute("SELECT 1 FROM commitments WHERE source='calendar' AND substr(source_id,1,?)=? "
+                         "LIMIT 1", (len(PREFIX), PREFIX)).fetchone()
+    return row is not None
 
 
 def merge_native_items(items: list[dict], store=None) -> list[dict]:

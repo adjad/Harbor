@@ -36,10 +36,12 @@ async def get_use_log() -> dict:
 
 @router.post("/use_log", dependencies=[Depends(native_only)])
 async def set_use_log(body: LearnFromUse) -> dict:
-    use_log.set_enabled(body.enabled)
+    # Off the event loop: switching prunes and may run the one-time scrub, which
+    # rewrites day files under the log's file lock.
+    await asyncio.to_thread(use_log.set_enabled, body.enabled)
     return _state()
 
 
 @router.post("/use_log/delete", dependencies=[Depends(native_only)])
 async def delete_use_log() -> dict:
-    return {"deleted_bytes": use_log.delete_all(), **_state()}
+    return {"deleted_bytes": await asyncio.to_thread(use_log.delete_all), **_state()}

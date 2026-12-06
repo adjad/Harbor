@@ -381,6 +381,12 @@ def rows(accounts: list[str] | None = None) -> list[dict]:
             if isinstance(entry, dict) and _list_on(chosen, entry.get("list_id")):
                 out.append(_row(account, entry, titles, several))
     out.sort(key=lambda r: (r["when_ts"] is None, r["when_ts"] or 0, r["title"].casefold(), r["id"]))
+    if out:
+        try:     # "Learn from my use": these rows came from Google (service/inference/use_log.py)
+            from service.inference import use_log
+            use_log.note_google_read()
+        except Exception:  # noqa: BLE001 - provenance never breaks a read
+            pass
     return out
 
 

@@ -10,6 +10,9 @@ What is recorded
 - Only a managed local engine (bundled or managed oMLX) answering inside an Ask
   conversation. Never a cloud client, never a user's own loopback provider app,
   and never a background call with no conversation bound.
+- Never a model call made while a tool runs (a long email's digest, reading an
+  attachment or a picture, Study's model): service.tools.registry.run_tool runs
+  every tool inside inside_tool(), and start() records nothing there.
 - Only complete replies. A request that fails or is cancelled records nothing.
 
 Files (service.paths.MOE_DIR / "use-log", folder 0700, files 0600)
@@ -18,13 +21,15 @@ Files (service.paths.MOE_DIR / "use-log", folder 0700, files 0600)
   the oldest files go first. Checked at service start, when the setting is read or
   switched (on or off), and on write at most every PRUNE_EVERY_S, so old days go
   even while nothing new is recorded.
+- ``google.json``: the ids of conversations that read from Google, and two numbers
+  (below). No content.
 - Excluded from Time Machine once, when the folder is created (``tmutil
   addexclusion``, best effort). It is not under an iCloud-synced folder.
 
-Line format (v = 2; v = 1 lines are the same shape). Every string passes service.safety.redaction before it is
+Line format (v = 1). Every string passes service.safety.redaction before it is
 written; the engine key, headers and credentials are never read here.
 
-  exchange: {"v": 2, "kind": "exchange", "id": "<12 hex>", "ts": <epoch s>,
+  exchange: {"v": 1, "kind": "exchange", "id": "<12 hex>", "ts": <epoch s>,
              "conversation": "<session id>", "model": "<model id>",
              "endpoint": "local",
              "messages": [<request messages exactly as sent; inline images
@@ -33,51 +38,73 @@ written; the engine key, headers and credentials are never read here.
              "tools": ["<tool schema name>", ...],
              "reply": {"content": <str|null>, "tool_calls": [...]|null}}
 
-  followup: {"v": 2, "kind": "followup", "ref": "<exchange id>", "ts": <epoch s>,
+  followup: {"v": 1, "kind": "followup", "ref": "<exchange id>", "ts": <epoch s>,
              "conversation": "...",
              "tool_results": [{"tool_call_id": "...", "content": "...",
-                               "error": <bool>,
-                               "tool": "<name>"}],     # "tool" only on a Google result
-                                                       # present after tool calls
+                               "error": <bool>}],      # present after tool calls
              "user_message": "<the user's next message>"}  # present when one came
 
+  google:   {"v": 1, "kind": "google", "id": "<12 hex>", "ts": <epoch s>,
+             "conversation": "...", "model": "...", "endpoint": "local",
+             "calls": ["<name of a tool the reply called>", ...]}
+
 A followup is a second line that points at the exchange by id; lines are never
-rewritten (except once, by the Google scrub below). Tool results are read from the
-next request of the same conversation (it carries them); the next user message is
+rewritten (except once, by the scrub below). Tool results are read from the next
+request of the same conversation (it carries them); the next user message is
 noted by the Ask runner.
 
-Nothing read from Google is kept (v = 2; Google's Limited Use rules)
-- A Google result is the result of a tool whose data comes from Google's APIs:
-  every tool of the Google Workspace helper (workspace-mcp: Gmail, Drive, Docs,
-  Sheets, Slides, Calendar, Tasks, Chat, Contacts and any tool it adds later;
-  found by its registered prefix ``mcp_<server>_`` for any MCP server whose name,
-  command or arguments name Google, Gmail or workspace-mcp, then by name: any tool
-  whose name says google, gmail, gdrive, gcal or workspace, and any ``mcp_`` tool
-  ending in a known Workspace tool name), any result carrying a Google Tasks or
-  Google Calendar row id (``gtask:``, ``gcal:``), and, while a Google account is
-  linked to Harbor (gmail.json names one, or the mail reader holds one), every
-  result of a tool that reads the stores Harbor's Gmail, Google Calendar and
-  Google Tasks sources fill (_GOOGLE_FED: mail, calendar, reminders, the day and
-  brief, memory recall). Those results do not say which source a row came from, so
-  while an account is linked they are all treated as Google's, Apple Mail rows
-  included. With no Google account linked, Apple Mail, Calendar and Reminders
-  results are kept as before. A tool result whose tool cannot be named is treated
-  as Google's while an account is linked.
-- Such a result is written as GOOGLE_RESULT; the tool's name and call id stay.
-- From the first Google result on, the conversation is marked (google.json in the
-  log folder, ids only) and, for that request and every later one in it: the
-  model's answer and tool-call arguments, every other tool result, system message
-  and assistant message, and any user-role message that comes after the Google
-  result in the same request (Harbor's own notes to the model) are written as
-  GOOGLE_TURN. The person's own messages are kept, and so are the arguments of
-  calls made before anything was read from Google (a search query typed by the
-  person, for example). The next user message line (kind "user") is always kept.
-- Lines written before this rule (v = 1) are scrubbed once (scrub_google_once, run
-  by prune_now at service start and before the first write): results of the tools
-  named above are replaced, and the answers and later traffic of their
-  conversations, as for new lines. Old lines do not say which mail source a row
-  came from, so every mail, calendar, reminder and _GOOGLE_FED result in them is
-  replaced, whether or not an account is linked now.
+Nothing read from Google is kept (Google's Limited Use rules)
+- Provenance is noted where Google data is read, not guessed from tool names when
+  a line is written: note_google_read() marks the Ask conversation bound at that
+  moment (cloud_mask.current_conversation), whether the log is on or off and
+  whichever model answers (local, cloud or a remote node). The mark is kept in
+  memory at once and in google.json (created if needed). The read points:
+  Harbor's Gmail rows read back out of the mail caches (email_tools' parsers and
+  snapshots, only when a row of a linked Google account is among them), Gmail
+  searches, sent mail and attachments (gmail_source), Google Tasks rows
+  (google_tasks_source.rows), text kept from a Gmail attachment
+  (attachment_store), and Study pages imported from Google Drive (study.store).
+- After every tool, note_tool_result() adds what provenance cannot see: any tool of
+  the Google tools helper (workspace-mcp, found by its MCP server or by a known
+  Workspace tool name; only ``mcp_`` tools, never Harbor's own), a result holding
+  a Google Tasks or Calendar row id (``gtask:``, ``gcal:``), a result that quotes a
+  marked conversation's id (past-chat search), the calendar tools while Google
+  Calendar rows are stored (Google events sit in the same store as Apple ones,
+  without a per-read source), and the tools that serve what Harbor derived earlier
+  and stored without its source (the day plan, patterns, knowledge) while a Google
+  account is linked.
+- A marked conversation is never written again except one "google" line per
+  exchange: its time, ids, model and the names of the tools its reply called. No
+  request, answer, argument or result, and no followup line: later requests replay
+  earlier answers. The mark is in memory before the next request is sent, and the
+  writer checks it when it writes, so the turn that read Google is covered too.
+- A conversation whose chat began before this rule (google.json "since": when this
+  build first wrote google.json) is treated as marked: it may have read Google
+  before anything was noted.
+- Unmarked conversations are logged exactly as before, with one exception: while a
+  Google account is linked, the behavior engine's profile card in the system prompt
+  (learned from mail and calendar rows, Google's among them, stored without their
+  source) is replaced by PROFILE_KEPT_OUT.
+- Older lines (v = 1 from before this rule, v = 2 from its first version) are
+  scrubbed once (scrub_google_once, SCRUB_MARK; run by prune_now at service start,
+  on the settings read and switch, always off the event loop, and before the first
+  write). They carry no provenance, so it is decided by name: from the first line of
+  a conversation that called or read any mail, calendar, reminder, task, day,
+  brief, pattern, recall, past-chat, attachment, Study, knowledge or Google tool, or
+  held a ``gtask:``/``gcal:`` id, every exchange becomes a "google" line and every
+  followup goes. Lines that are not JSON objects are dropped. Blank lines stay.
+
+Limits
+- A read made outside the conversation's context (a bare thread, a background job)
+  marks nothing; what it produced is covered only when it reaches a conversation
+  through one of the points above.
+- The scrub cannot tell an old conversation that read Google while the log was off
+  or on a cloud model and was later continued locally; those earlier answers stay
+  in its older lines. It rewrites the day files in place (a new file, then
+  rename); the old blocks are not overwritten on the disk.
+- At most MAX_GOOGLE_CONVS marks are kept; the oldest go first.
+- What the behavior engine learned while a Google account was linked can stay in its
+  profile card after the account is disconnected; the card is kept again then.
 
 Recording never slows or breaks an Ask: a bounded queue (drops when full), one
 daemon writer thread, and every error swallowed. Turning the setting off stops
@@ -87,6 +114,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -96,13 +124,15 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 log = logging.getLogger(__name__)
 
-VERSION = 2
+VERSION = 1
 MAX_BYTES = 200 * 1024 * 1024
 MAX_AGE_DAYS = 90
 PRUNE_EVERY_S = 300.0
@@ -122,24 +152,23 @@ _epoch = 0                           # bumped by delete_all: older queued lines 
 _last: "OrderedDict[str, dict]" = OrderedDict()   # conversation -> its latest exchange
 _last_prune = 0.0
 _dir_ready: Path | None = None
-_google_convs: "list[str] | None" = None   # conversations that read Google; None = not loaded
-_scrub_done = False                         # the one-time scrub of v1 lines has run
-_linked_cache: tuple[float, bool] = (-1e9, False)
 
-# ---- Google data is never kept ----
+# ---- Google: state ----
 
-GOOGLE_RESULT = "[not kept: read from Google]"
-GOOGLE_TURN = "[not kept: this turn read from Google]"
-GOOGLE_FILE = "google.json"           # in log_dir(): conversation ids only, and the scrub mark
-SCRUB_MARK = 1
-MAX_GOOGLE_CONVS = 5000
-LINKED_TTL_S = 30.0
+GOOGLE_FILE = "google.json"           # in log_dir(): conversation ids, "since" and the scrub mark
+SCRUB_MARK = 2                        # 1 was the first version's name-based scrub
+MAX_GOOGLE_CONVS = 20_000
+_google_lock = threading.RLock()      # guards _google and google.json; never takes _lock
+_google: dict | None = None           # loaded state; None = not read yet
+_SINCE_DEFAULT = time.time()          # this process's start: "since" until one is saved
+_scrub_done = False
+_new_convs: "OrderedDict[str, None]" = OrderedDict()   # checked: began after "since"
+_in_tool: ContextVar[bool] = ContextVar("harbor_use_log_in_tool", default=False)
 
-# A tool whose name says it talks to Google.
-_GOOGLE_NAME = re.compile(r"google|gmail|gdrive|gcal|workspace", re.I)
 # Google Tasks and Google Calendar row ids (google_tasks_source, google_calendar_source.PREFIX).
 _GOOGLE_IDS = re.compile(r"\bgtask:|\bgcal:")
-# Second net for Workspace helper tools registered under another server name:
+# A Google tools helper tool registered under any server name.
+_GOOGLE_NAME = re.compile(r"google|gmail|gdrive|gcal|workspace", re.I)
 # workspace-mcp's tool names (google_workspace.TRUSTED_READ_ONLY plus its writers).
 _WORKSPACE_TOOLS = frozenset({
     "search_gmail_messages", "get_gmail_message_content", "get_gmail_messages_content_batch",
@@ -155,25 +184,28 @@ _WORKSPACE_TOOLS = frozenset({
     "list_tasks", "get_task", "list_task_lists", "create_task", "update_task", "delete_task",
     "list_contacts", "get_contact", "search_contacts", "start_google_auth",
 })
-# Harbor tools that read the stores the Gmail, Google Calendar and Google Tasks
-# sources fill (and what is derived from them). Google's only while an account is linked.
-_GOOGLE_FED = frozenset({
-    "view_emails", "summarize_emails", "email_triage", "triage_inbox", "scan_subscriptions",
-    "read_email_attachments", "save_email_attachment", "reply_to_email", "forward_email",
-    "draft_email", "send_email", "schedule_send", "list_scheduled_sends",
-    "get_upcoming", "get_past_events", "find_free_time", "plan_meeting", "add_calendar_event",
-    "update_event", "cancel_event", "commit_private_meeting",
-    "add_reminder", "update_reminder", "complete_reminder", "search_reminders",
-    "clear_reminders", "clear_past_reminders",
-    "daily_brief", "get_my_day_plan", "predict_my_day", "get_recent_activity",
-    "collect_task_evidence", "search_coverage", "describe_me", "my_patterns",
-    "correct_pattern", "recall", "search_conversations",
+# Harbor tools that read the calendar store, where Google Calendar rows sit beside
+# Apple's with no source noted per read: Google's while Google Calendar rows are stored.
+_CALENDAR_READERS = frozenset({
+    "get_upcoming", "get_past_events", "find_free_time", "plan_meeting",
+    "commit_private_meeting", "add_calendar_event", "update_event", "cancel_event",
+    "daily_brief", "get_my_day_plan", "collect_task_evidence",
 })
-# The same, for tools added later: a name about mail, the calendar, to-dos or the day.
-_GOOGLE_FED_NAME = re.compile(
-    r"mail|inbox|calendar|event|meeting|remind|task|agenda|upcoming|free_time|brief|"
-    r"day_plan|my_day|recent_activity|pattern|describe_me|recall|search_conversations|"
-    r"triage|subscription|attachment|schedul", re.I)
+# Harbor tools that serve what was derived earlier from mail, calendar and tasks and
+# stored without its source (the day plan, behavior patterns, personal knowledge):
+# Google's while a Google account is linked.
+_DERIVED_READERS = frozenset({
+    "get_my_day_plan", "predict_my_day", "my_patterns", "describe_me", "correct_pattern",
+    "read_knowledge",
+})
+# A conversation id quoted in a result (memory.store: 12 hex; some routes: 32 hex).
+_CONV_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{12}(?:[0-9a-f]{20})?(?![0-9a-f])")
+# The scrub's net for older lines, which carry no provenance.
+_SCRUB_NAME = re.compile(
+    r"google|gmail|gdrive|gcal|workspace|mail|inbox|calendar|event|meeting|remind|task|"
+    r"agenda|upcoming|free_time|brief|day_plan|my_day|recent_activity|pattern|describe_me|"
+    r"recall|conversation|triage|subscription|attachment|schedul|study|knowledge", re.I)
+_PLACEHOLDER = "[not kept:"           # the first version's markers, in v = 2 lines
 
 
 # ---- the switch ----
@@ -190,7 +222,8 @@ def enabled() -> bool:
 
 
 def set_enabled(on: bool) -> bool:
-    """Persist the switch and apply it to the running process at once."""
+    """Persist the switch and apply it to the running process at once. Prunes and may
+    scrub: call it off the event loop."""
     global _enabled
     from service.config import set_learn_from_use_enabled
     set_learn_from_use_enabled(on)
@@ -226,7 +259,7 @@ def usage() -> dict:
 def delete_all() -> int:
     """Delete every recorded file and forget pending lines; returns the bytes freed.
     google.json stays: it holds no content, only the ids of conversations that read
-    from Google, so their later turns still keep nothing from Google."""
+    from Google, so their later turns still keep nothing."""
     global _epoch
     freed = 0
     with _lock:
@@ -297,7 +330,8 @@ def _prune(now: float) -> None:
 
 def prune_now() -> None:
     """Apply the age and size caps now, whether or not the log is on (service start,
-    the setting read or switched). Never creates the folder; never raises."""
+    the setting read or switched), and run the one-time scrub. Blocking file work:
+    call it off the event loop. Never creates the folder; never raises."""
     try:
         with _lock:
             _prune(time.time())
@@ -306,26 +340,116 @@ def prune_now() -> None:
     scrub_google_once()
 
 
-# ---- Google: which results are Google's ----
+# ---- Google: which conversations read it ----
 
-def _google_linked() -> bool:
-    """A Google account is linked to Harbor's own Gmail source (gmail.json names one, or
-    the mail reader holds one). Cached for LINKED_TTL_S. Unreadable means linked."""
-    global _linked_cache
-    now = time.monotonic()
-    at, value = _linked_cache
-    if now - at < LINKED_TTL_S:
-        return value
+def _google_path() -> Path:
+    return log_dir() / GOOGLE_FILE
+
+
+def _read_google_file() -> dict:
     try:
-        email_tools = sys.modules.get("service.tools.email_tools")
-        linked = bool(email_tools is not None and getattr(email_tools, "_external_accounts", None))
-        if not linked:
-            from service import gmail_source
-            linked = bool(gmail_source._token_slots(gmail_source._read_file()))
-    except Exception:  # noqa: BLE001 - fail closed
-        linked = True
-    _linked_cache = (now, linked)
-    return linked
+        data = json.loads(_google_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _state() -> dict:
+    """The loaded google.json (call with _google_lock held)."""
+    global _google
+    if _google is None:
+        data = _read_google_file()
+        raw = data.get("conversations")
+        convs = [str(c) for c in raw if isinstance(c, str) and c] if isinstance(raw, list) else []
+        convs = list(dict.fromkeys(convs))[-MAX_GOOGLE_CONVS:]
+        since = data.get("since")
+        good = (isinstance(since, (int, float)) and not isinstance(since, bool)
+                and math.isfinite(since) and since > 0)
+        _google = {"order": convs, "set": set(convs),
+                   "since": float(since) if good else _SINCE_DEFAULT,
+                   "scrubbed": data.get("scrubbed")}
+    return _google
+
+
+def _save_google_state(*, create: bool = False, scrubbed: bool = False) -> None:
+    """Write google.json. Only a Google read or the writer (`create`) may create the
+    folder; a new folder holds no older lines, so it is marked scrubbed."""
+    with _google_lock:
+        st = _state()
+        if not log_dir().is_dir():
+            if not create:
+                return
+            _ensure_dir()
+            st["scrubbed"] = SCRUB_MARK
+        if scrubbed:
+            st["scrubbed"] = SCRUB_MARK
+        data = {"conversations": st["order"], "since": st["since"]}
+        if st.get("scrubbed") is not None:
+            data["scrubbed"] = st["scrubbed"]
+        from service.paths import private_write_bytes
+        private_write_bytes(_google_path(), json.dumps(data).encode())
+
+
+def is_marked(conv: Any) -> bool:
+    """Whether a conversation has read from Google."""
+    if not conv:
+        return False
+    with _google_lock:
+        return str(conv) in _state()["set"]
+
+
+def _mark(conv: Any, *, save: bool = True) -> None:
+    if not conv:
+        return
+    conv = str(conv)
+    with _google_lock:
+        st = _state()
+        if conv in st["set"]:
+            return
+        st["set"].add(conv)
+        st["order"].append(conv)
+        while len(st["order"]) > MAX_GOOGLE_CONVS:
+            st["set"].discard(st["order"].pop(0))
+        if save:
+            try:
+                _save_google_state(create=True)
+            except Exception as exc:  # noqa: BLE001 - still marked in memory for this run
+                log.debug("use log google mark not saved: %s", exc)
+
+
+def _current() -> str | None:
+    from service.safety import cloud_mask
+    return cloud_mask.current_conversation()
+
+
+def note_google_read(conversation: str | None = None) -> None:
+    """Data read from Google's APIs is entering the conversation bound now (or the one
+    given): mark it. Works with the log on or off and on any model route; cheap once
+    marked; thread-safe; never raises."""
+    try:
+        _mark(conversation or _current())
+    except Exception:  # noqa: BLE001 - provenance must never break a read
+        pass
+
+
+def wants_google_note() -> bool:
+    """A conversation is bound and not marked yet: worth checking rows for Google's."""
+    try:
+        conv = _current()
+        return bool(conv) and not is_marked(conv)
+    except Exception:  # noqa: BLE001 - can't tell: let the caller check
+        return True
+
+
+@contextmanager
+def inside_tool() -> Iterator[None]:
+    """Around a tool's execution: model calls made inside it are never recorded.
+    asyncio.to_thread and tasks copy the context; a bare thread has no conversation."""
+    token = _in_tool.set(True)
+    try:
+        yield
+    finally:
+        _in_tool.reset(token)
 
 
 def _google_mcp_prefixes() -> set[str]:
@@ -351,32 +475,98 @@ def _workspace_tools() -> frozenset[str]:
     return _WORKSPACE_TOOLS | frozenset(str(n).lower() for n in (extra or ()))
 
 
-def is_google_tool(name: Any, content: Any = None, *, linked: bool | None = None) -> bool:
-    """Whether a tool result (by its tool's name, and its text) holds data read from
-    Google's APIs. `linked` overrides the linked-account check (the scrub passes True).
-    A result whose tool has no name is Google's while an account is linked."""
+def is_google_helper_tool(name: Any) -> bool:
+    """A tool of the Google tools helper (workspace-mcp). Only MCP tools (``mcp_``):
+    Harbor's own tools never match."""
     name = str(name or "").strip().lower()
-    if isinstance(content, str):
-        text = content
-    elif content is None:
-        text = ""
-    else:
-        try:
-            text = json.dumps(content, default=str)
-        except Exception:  # noqa: BLE001
-            text = str(content)
-    if text and _GOOGLE_IDS.search(text):
+    if not name.startswith("mcp_"):
+        return False
+    if _GOOGLE_NAME.search(name[4:]) or any(name.startswith(p) for p in _google_mcp_prefixes()):
         return True
-    if name and _GOOGLE_NAME.search(name):
-        return True
-    if name.startswith("mcp_"):
-        if any(name.startswith(p) for p in _google_mcp_prefixes()):
+    return any(name.endswith("_" + tool) for tool in _workspace_tools())
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, default=str)
+    except Exception:  # noqa: BLE001
+        return str(value)
+
+
+def _google_linked() -> bool:
+    """A Google account is linked to Harbor now (gmail.json names one, or the mail
+    reader holds one). Read fresh every time. Unreadable means linked."""
+    try:
+        email_tools = sys.modules.get("service.tools.email_tools")
+        if email_tools is not None and getattr(email_tools, "_external_accounts", None):
             return True
-        if any(name.endswith("_" + tool) for tool in _workspace_tools()):
-            return True
-    is_linked = _google_linked() if linked is None else linked
-    if is_linked and (not name or name in _GOOGLE_FED or _GOOGLE_FED_NAME.search(name)):
+        from service import gmail_source
+        return bool(gmail_source.named_accounts())
+    except Exception:  # noqa: BLE001 - fail closed
         return True
+
+
+def _google_calendar_stored() -> bool:
+    try:
+        from service import google_calendar_source
+        return google_calendar_source.has_stored_rows()
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
+
+
+def _cites_marked(text: str) -> bool:
+    with _google_lock:
+        marked = _state()["set"]
+        if not marked:
+            return False
+        return any(m.group(0) in marked for m in _CONV_ID.finditer(text[:400_000]))
+
+
+def note_tool_result(name: Any, result: Any) -> None:
+    """After a tool ran in a conversation (registry.run_tool): mark the conversation
+    when the result is Google's by what provenance at the read point cannot see.
+    Never raises."""
+    try:
+        conv = _current()
+        if not conv or is_marked(conv):
+            return
+        name = str(name or "").strip()
+        text = _text(result)
+        if (is_google_helper_tool(name) or _GOOGLE_IDS.search(text) or _cites_marked(text)
+                or (name in _CALENDAR_READERS and _google_calendar_stored())
+                or (name in _DERIVED_READERS and _google_linked())):
+            _mark(conv)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("use log tool check skipped: %s", exc)
+
+
+def _session_created(conv: str) -> float | None:
+    """When the chat began (service.memory.store), None for an id it does not hold.
+    Raises when the store cannot be read (the caller fails closed)."""
+    from service.memory.store import store
+    row = store.get_session(conv)
+    value = row.get("created_at") if row else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _began_before_rule(conv: str) -> bool:
+    """Whether the chat began before this rule existed (it may have read Google
+    unnoted). Fails closed."""
+    if conv in _new_convs:
+        return False
+    try:
+        created = _session_created(conv)
+        with _google_lock:
+            since = _state()["since"]
+    except Exception:  # noqa: BLE001
+        return True
+    if created is not None and created < since:
+        return True
+    _new_convs[conv] = None
+    while len(_new_convs) > 1024:
+        _new_convs.popitem(last=False)
     return False
 
 
@@ -388,41 +578,11 @@ def _call_name(call: Any) -> str:
     return ""
 
 
-def _marked_calls(calls: Any) -> Any:
-    """Tool calls with their arguments replaced; ids and names stay."""
-    if not isinstance(calls, list):
-        return calls
-    out = []
-    for call in calls:
-        if isinstance(call, dict) and isinstance(call.get("function"), dict):
-            call = {**call, "function": {**call["function"], "arguments": GOOGLE_TURN}}
-        elif isinstance(call, dict) and "arguments" in call:
-            call = {**call, "arguments": GOOGLE_TURN}
-        out.append(call)
-    return out
-
-
-def _marked_message(m: dict) -> dict:
-    m = dict(m)
-    if m.get("content") not in (None, ""):
-        m["content"] = GOOGLE_TURN
-    if m.get("tool_calls"):
-        m["tool_calls"] = _marked_calls(m["tool_calls"])
-    for key in ("reasoning", "reasoning_content", "thinking"):
-        if m.get(key):
-            m[key] = GOOGLE_TURN
-    return m
-
-
-def _sanitize_exchange(record: dict, tainted: bool, *, linked: bool | None = None) -> tuple[dict, bool]:
-    """The exchange as it may be written, and whether its conversation has now read
-    from Google. `tainted`: an earlier request of the conversation already did."""
-    messages = record.get("messages")
-    if not isinstance(messages, list):
-        messages = []
+def _helper_result_in(messages: Any) -> bool:
+    """Second layer at write time: a request holding a Google helper tool's result or
+    a Google Tasks/Calendar row id in a tool result."""
     names: dict[Any, str] = {}
-    first = None                               # index of the first Google result
-    for i, m in enumerate(messages):
+    for m in messages if isinstance(messages, list) else []:
         if not isinstance(m, dict):
             continue
         for call in m.get("tool_calls") or []:
@@ -430,157 +590,145 @@ def _sanitize_exchange(record: dict, tainted: bool, *, linked: bool | None = Non
                 names[call.get("id")] = _call_name(call)
         if m.get("role") == "tool":
             name = m.get("name") or names.get(m.get("tool_call_id"), "")
-            if is_google_tool(name, m.get("content"), linked=linked):
-                first = i
-                break
-    if first is None and not tainted:
-        return record, False
-    clean_until = 0 if tainted else first     # messages before it are kept as they are
+            if is_google_helper_tool(name) or _GOOGLE_IDS.search(_text(m.get("content"))):
+                return True
+    return False
+
+
+def _google_conversation(conv: Any, item: dict) -> bool:
+    """Whether the writer must keep this exchange's content out (marking it if so)."""
+    if not conv:
+        return False
+    if is_marked(conv):
+        return True
+    if _began_before_rule(str(conv)) or _helper_result_in(item.get("messages")):
+        _mark(conv)
+        return True
+    return False
+
+
+PROFILE_KEPT_OUT = "[not kept: what Harbor learned from your activity may come from Google]"
+
+
+def _without_profile_card(item: dict) -> dict:
+    """The behavior engine's profile card (memory.prompt_blocks.profile_block) rides in
+    every Ask system prompt and is learned from mail and calendar rows, Google's among
+    them, stored without their source. While a Google account is linked it is not kept:
+    the card's text is replaced (all of the message after its header when the exact
+    card can't be found). Everything else of the line is as before."""
+    try:
+        from service.memory.prompt_blocks import PROFILE_HEADER
+    except Exception:  # noqa: BLE001 - no profile block in this build
+        return item
+    messages = item.get("messages")
+    if not isinstance(messages, list) or not any(
+            isinstance(m, dict) and isinstance(m.get("content"), str) and PROFILE_HEADER in m["content"]
+            for m in messages):
+        return item
+    if not _google_linked():
+        return item
+    card = ""
+    try:
+        runtime = sys.modules.get("service.assistant.behavior_runtime")
+        card = (runtime.profile_card() if runtime is not None else "").strip()
+    except Exception:  # noqa: BLE001
+        card = ""
     out = []
-    names = {}
-    for i, m in enumerate(messages):
-        if not isinstance(m, dict):
-            out.append(m)
-            continue
-        for call in m.get("tool_calls") or []:
-            if isinstance(call, dict):
-                names[call.get("id")] = _call_name(call)
-        role = m.get("role")
-        if role == "tool":
-            name = m.get("name") or names.get(m.get("tool_call_id"), "")
-            if is_google_tool(name, m.get("content"), linked=linked):
-                out.append({**m, "content": GOOGLE_RESULT})
-                continue
-        if i < clean_until:
-            out.append(m)
-        elif role == "user" and (first is None or i < first):
-            out.append(m)                      # the person's own words
-        else:
-            out.append(_marked_message(m))
-    reply = record.get("reply")
-    if isinstance(reply, dict):
-        reply = _marked_message(reply)
-    return {**record, "messages": out, "reply": reply}, True
+    for m in messages:
+        text = m.get("content") if isinstance(m, dict) else None
+        if isinstance(text, str) and PROFILE_HEADER in text:
+            if card and PROFILE_HEADER + card in text:
+                text = text.replace(PROFILE_HEADER + card, PROFILE_HEADER + PROFILE_KEPT_OUT)
+            else:
+                text = text[:text.index(PROFILE_HEADER)] + PROFILE_HEADER + PROFILE_KEPT_OUT
+            m = {**m, "content": text}
+        out.append(m)
+    return {**item, "messages": out}
 
 
-def _sanitize_results(results: list[dict], calls: Any, tainted: bool,
-                      *, linked: bool | None = None) -> tuple[list[dict], bool]:
-    """Followup tool results as they may be written, and whether any was Google's."""
-    names = {c.get("id"): _call_name(c) for c in (calls or []) if isinstance(c, dict)}
-    out, google = [], False
-    for r in results:
-        if not isinstance(r, dict):
-            out.append(r)
-            continue
-        name = names.get(r.get("tool_call_id")) or r.get("tool") or ""
-        if is_google_tool(name, r.get("content"), linked=linked):
-            out.append({"tool_call_id": r.get("tool_call_id"), "content": GOOGLE_RESULT,
-                        "error": False, "tool": name})
-            google = True
-        elif tainted:
-            out.append({**r, "content": GOOGLE_TURN})
-        else:
-            out.append(r)
-    return out, google
+def _marker(item: dict) -> dict:
+    """The one line a marked conversation's exchange leaves: no text of any kind."""
+    reply = item.get("reply") if isinstance(item.get("reply"), dict) else {}
+    offered = set(item.get("tools") or []) if isinstance(item.get("tools"), list) else set()
+    calls = [n for n in (_call_name(c) for c in (reply.get("tool_calls") or [])
+                         if isinstance(c, dict)) if n and n in offered]
+    return {"v": VERSION, "kind": "google", "id": item.get("id"), "ts": item.get("ts"),
+            "conversation": item.get("conversation"), "model": item.get("model"),
+            "endpoint": item.get("endpoint"), "calls": calls}
 
 
-# ---- Google: the conversations that read it, and the one-time scrub ----
+# ---- Google: the one-time scrub of older lines ----
 
-def _google_path() -> Path:
-    return log_dir() / GOOGLE_FILE
-
-
-def _google_state() -> dict:
-    try:
-        data = json.loads(_google_path().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+def _scrub_names(names: Any) -> bool:
+    return any(_SCRUB_NAME.search(n) or is_google_helper_tool(n) for n in names if n)
 
 
-def _load_google_convs() -> list[str]:
-    global _google_convs
-    if _google_convs is None:
-        convs = _google_state().get("conversations")
-        _google_convs = [str(c) for c in convs] if isinstance(convs, list) else []
-    return _google_convs
-
-
-def _save_google_state(scrubbed: bool | None = None) -> None:
-    """Never creates the log folder."""
-    if not log_dir().is_dir():
-        return
-    from service.paths import private_write_bytes
-    state = _google_state()
-    state["conversations"] = _load_google_convs()[-MAX_GOOGLE_CONVS:]
-    if scrubbed:
-        state["scrubbed"] = SCRUB_MARK
-    private_write_bytes(_google_path(), json.dumps(state).encode())
-
-
-def _is_google_conv(conv: Any) -> bool:
-    return bool(conv) and str(conv) in _load_google_convs()
-
-
-def _mark_google_conv(conv: Any, *, save: bool = True) -> None:
-    if not conv or _is_google_conv(conv):
-        return
-    convs = _load_google_convs()
-    convs.append(str(conv))
-    del convs[:-MAX_GOOGLE_CONVS]
-    if not save:
-        return
-    try:
-        _ensure_dir()                                    # the writer's call: may create it
-        _save_google_state()
-    except Exception as exc:  # noqa: BLE001 - still kept in memory for this run
-        log.debug("use log google state not saved: %s", exc)
+def _old_line_reads_google(rec: dict, exchange_calls: dict) -> bool:
+    if _PLACEHOLDER in _text(rec):
+        return True
+    if rec.get("kind") == "exchange":
+        reply = rec.get("reply") if isinstance(rec.get("reply"), dict) else {}
+        calls = [c for c in (reply.get("tool_calls") or []) if isinstance(c, dict)]
+        exchange_calls[rec.get("id")] = [_call_name(c) for c in calls]
+        names = [_call_name(c) for c in calls]
+        tool_text = []
+        for m in rec.get("messages") if isinstance(rec.get("messages"), list) else []:
+            if isinstance(m, dict):
+                names += [_call_name(c) for c in (m.get("tool_calls") or []) if isinstance(c, dict)]
+                if m.get("role") == "tool":
+                    names.append(str(m.get("name") or ""))
+                    tool_text.append(_text(m.get("content")))
+        return _scrub_names(names) or any(_GOOGLE_IDS.search(t) for t in tool_text)
+    if rec.get("kind") == "followup":
+        results = rec.get("tool_results") if isinstance(rec.get("tool_results"), list) else []
+        names = list(exchange_calls.get(rec.get("ref")) or []) if results else []
+        names += [str(r.get("tool") or "") for r in results if isinstance(r, dict)]
+        return _scrub_names(names) or any(_GOOGLE_IDS.search(_text(r)) for r in results)
+    return False
 
 
 def _scrub_file(path: Path, exchange_calls: dict) -> bool:
-    """Rewrite one day file's v1 lines; True when it changed."""
-    raw = path.read_bytes()
-    lines = raw.decode("utf-8", errors="replace").splitlines(keepends=True)
+    """Rewrite one day file's older lines; True when it changed. Splits on "\\n" only:
+    a raw U+2028 inside a string is part of its line."""
+    raw = path.read_bytes().decode("utf-8", errors="replace")
     out, changed = [], False
-    for line in lines:
+    for line in raw.split("\n"):
+        if not line.strip():
+            out.append(line)
+            continue
         try:
             rec = json.loads(line)
         except ValueError:
-            out.append(line)
-            continue
-        if not isinstance(rec, dict) or rec.get("v") != 1:
-            out.append(line)
+            rec = None
+        if not isinstance(rec, dict):
+            changed = True                         # not ours to keep: may hold old text
             continue
         conv = rec.get("conversation")
-        new = rec
-        if rec.get("kind") == "exchange":
-            reply = rec.get("reply") if isinstance(rec.get("reply"), dict) else {}
-            exchange_calls[rec.get("id")] = reply.get("tool_calls") or []
-            new, google = _sanitize_exchange(rec, _is_google_conv(conv), linked=True)
-            if google:
-                _mark_google_conv(conv, save=False)
-        elif rec.get("kind") == "followup" and isinstance(rec.get("tool_results"), list):
-            results, google = _sanitize_results(rec["tool_results"], exchange_calls.get(rec.get("ref")),
-                                                _is_google_conv(conv), linked=True)
-            new = {**rec, "tool_results": results}
-            if google:
-                _mark_google_conv(conv, save=False)
-        if new == rec:
+        if rec.get("kind") == "google":
+            _mark(conv, save=False)
             out.append(line)
-        else:
-            out.append(json.dumps(new, ensure_ascii=False, separators=(",", ":")) + "\n")
+            continue
+        if rec.get("v") not in (1, 2):
+            out.append(line)
+            continue
+        if is_marked(conv) or _old_line_reads_google(rec, exchange_calls):
+            _mark(conv, save=False)
             changed = True
+            if rec.get("kind") == "exchange":
+                out.append(json.dumps(_marker(rec), ensure_ascii=False, separators=(",", ":")))
+            continue
+        out.append(line)
     if changed:
         from service.paths import private_write_bytes
-        private_write_bytes(path, "".join(out).encode("utf-8"))
+        private_write_bytes(path, "\n".join(out).encode("utf-8"))
     return changed
 
 
 def scrub_google_once() -> None:
-    """Once per log folder: replace what lines written before the Google rule (v = 1)
-    kept from Google. Idempotent (a scrubbed line is left as it is), never creates
-    the folder, never raises. Run by prune_now (service start, off the event loop)
-    and before the first write."""
+    """Once per log folder (SCRUB_MARK): replace what older lines kept from Google.
+    Idempotent, never creates the folder, never raises. Blocking file work: run by
+    prune_now (service start, the settings read and switch, all off the event loop)
+    and by the writer thread before its first write."""
     global _scrub_done
     if _scrub_done:
         return
@@ -591,13 +739,13 @@ def scrub_google_once() -> None:
             if not log_dir().is_dir():
                 _scrub_done = True                # nothing was ever written
                 return
-            if _google_state().get("scrubbed") == SCRUB_MARK:
-                _scrub_done = True
-                return
-            exchange_calls: dict = {}
-            for path in _files():                 # oldest first: a conversation spans days
-                _scrub_file(path, exchange_calls)
-            _save_google_state(scrubbed=True)
+            with _google_lock:
+                done = _state().get("scrubbed") == SCRUB_MARK
+            if not done:
+                exchange_calls: dict = {}
+                for path in _files():             # oldest first: a conversation spans days
+                    _scrub_file(path, exchange_calls)
+            _save_google_state(scrubbed=True)     # also saves "since" and new marks
             _scrub_done = True
     except Exception as exc:  # noqa: BLE001 - retried at the next check
         log.debug("use log google scrub skipped: %s", exc)
@@ -671,6 +819,8 @@ class Pending:
 
 def start(client: Any, model: str, messages: Any, kwargs: dict) -> Pending | None:
     try:
+        if _in_tool.get():                  # a model call made by a tool: never recorded
+            return None
         if not recordable(client):
             return None
         from service.safety import cloud_mask
@@ -768,6 +918,8 @@ def _write_line(record: dict) -> None:
     with _lock:
         scrub_google_once()                              # before anything new is appended
         directory = _ensure_dir()
+        if not _google_path().exists():
+            _save_google_state(scrubbed=_scrub_done)     # keep "since" from the first write
         if now - _last_prune >= PRUNE_EVERY_S:
             _prune(now)
         if usage()["bytes"] + len(line.encode()) > MAX_BYTES:
@@ -779,27 +931,28 @@ def _write_line(record: dict) -> None:
 def _handle(item: dict) -> None:
     conv = item.get("conversation")
     if item["kind"] == "user":
+        if is_marked(conv):
+            _last.pop(conv, None)
+            return
         prev = _last.get(conv)
         if prev:
             _write_line({"v": VERSION, "kind": "followup", "ref": prev["id"], "ts": item["ts"],
                          "conversation": conv, "user_message": item["text"]})
         return
+    if _google_conversation(conv, item):
+        _last.pop(conv, None)
+        _write_line(_marker(item))
+        return
+    item = _without_profile_card(item)
     prev = _last.get(conv)
     if prev and prev.get("calls"):
         results = _tool_followup(prev, item.get("messages"))
         if results:
-            results, google = _sanitize_results(results, prev["calls"], _is_google_conv(conv))
-            if google:
-                _mark_google_conv(conv)
             _write_line({"v": VERSION, "kind": "followup", "ref": prev["id"], "ts": item["ts"],
                          "conversation": conv, "tool_results": results})
+    _write_line(item)
     reply = item.get("reply") or {}
-    calls = reply.get("tool_calls") or []               # names and ids, kept in memory only
-    record, google = _sanitize_exchange(item, _is_google_conv(conv))
-    if google:
-        _mark_google_conv(conv)
-    _write_line(record)
-    _last[conv] = {"id": item["id"], "calls": calls}
+    _last[conv] = {"id": item["id"], "calls": reply.get("tool_calls") or []}
     _last.move_to_end(conv)
     while len(_last) > MAX_CONVERSATIONS:
         _last.popitem(last=False)
