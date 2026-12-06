@@ -733,6 +733,23 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
     return out
 
 
+def _keep_answered(threads: list[dict], stored) -> list[dict]:
+    """This cycle's threads, with the answers handled.retire marked on the stored ones
+    (`handled`, after a verified send or a sweep) kept: the cycle read its items before
+    the reply went out, and the Sent cache can lag the send by minutes. A mark stands
+    until someone writes again (a later received_ts is a new ask)."""
+    marks = {t.get("id"): t.get("received_ts") for t in stored or [] if isinstance(t, dict) and t.get("handled")}
+    if not marks:
+        return threads
+    out = []
+    for thread in threads:
+        was, ts = marks.get(thread.get("id")), thread.get("received_ts")
+        if not thread.get("replied") and type(was) in (int, float) and type(ts) in (int, float) and ts <= was:
+            thread = {**thread, "replied": True, "needs_reply": False, "handled": True}
+        out.append(thread)
+    return out
+
+
 def _account_schedule(sched: dict, account: str, own: str) -> dict:
     keep = lambda row: (row.get("account") or own) == account  # noqa: E731
     return {"calendar": [r for r in sched.get("calendar", []) if keep(r)],
@@ -1074,7 +1091,12 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     cards_by_account = {a: [c for c in v if not stable.is_gone(c, gone, handled_now)]
                         for a, v in cards_by_account.items()}
     store.prune(now)
-    store.save_state(
+    # Under the store's lock, read and write as one step: a reply's bookkeeping (handled.retire) lands
+    # before or after them, never between. (The arguments keep their indentation: a test reads this call.)
+    with store._lock:
+        # A thread answered while this cycle ran (a verified send's bookkeeping) is not written back unanswered.
+        threads = _keep_answered(threads, store.state().get("threads"))
+        store.save_state(
         as_of=now, timezone=tz, accounts=accounts,
         cards=[c for a in accounts for c in cards_by_account.get(a, [])],
         todos=[t for a in accounts for t in todos_by_account.get(a, [])],

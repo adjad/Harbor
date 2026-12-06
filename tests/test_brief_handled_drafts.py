@@ -260,6 +260,76 @@ def test_a_mail_answer_is_dated_by_its_sent_row(tmp_path):
     assert handled.replied_todos(s, NOW)["t-mail"] == NOW - 4 * 86400
 
 
+# --- a reply sent while a cycle runs stays answered ------------------------------------------
+
+def _waiting_text(ago_s=3600):
+    from service.proactive import sources
+    return sources.text_items([(NOW - ago_s, "Sky", "Sky: Did you land? Is everything ok")], now=NOW,
+                              own="me@example.com")
+
+
+def _light_cycle(s, items, *, now=NOW, while_reading=None):
+    from service.proactive import cycle
+
+    def collect(n, z):
+        if while_reading is not None:
+            while_reading()               # the verified send lands while the cycle reads
+        return list(items)
+    cycle._status.update(state="idle", progress={"done": 0, "total": 0}, error="")
+    return asyncio.run(cycle.run_cycle(
+        now=now, tz="America/Los_Angeles", force=True, reply_fn=None, abort=lambda: False, collect=collect,
+        schedule_fn=lambda n, z: {"calendar": [], "reminders": []}, store=s, resolve=lambda i: None,
+        linked=set(), own="me@example.com", allowed=set(), freeze=lambda ref: None, light=True))
+
+
+def _thread(s, item_id):
+    return next(t for t in s.state()["threads"] if t["id"] == "thread:" + item_id)
+
+
+def test_a_reply_sent_while_a_cycle_runs_keeps_its_thread_answered(tmp_path):
+    s = ProactiveStore(tmp_path / "proactive-race")
+    [item] = _waiting_text()
+    assert _light_cycle(s, [item])["status"] == "done"
+    assert _thread(s, item["id"])["replied"] is False
+    # The next cycle read the conversation before the reply went out, then the send's bookkeeping ran.
+    sent = lambda: handled.retire(s, answered={item["id"]}, now=NOW + 30)     # noqa: E731
+    assert _light_cycle(s, [item], now=NOW + 60, while_reading=sent)["status"] == "done"
+    thread = _thread(s, item["id"])
+    assert thread["replied"] is True and thread["needs_reply"] is False, "the answered row must not come back"
+    # Until the Sent cache shows the reply, later cycles read it unanswered too: the mark stands.
+    _light_cycle(s, [item], now=NOW + 120)
+    assert _thread(s, item["id"])["replied"] is True
+    # Someone writing again is a new ask.
+    [newer] = _waiting_text(ago_s=10)
+    assert newer["id"] == item["id"] and newer["received_ts"] > item["received_ts"]
+    _light_cycle(s, [newer], now=NOW + 180)
+    assert _thread(s, item["id"])["replied"] is False
+
+
+def test_only_a_marked_thread_with_no_newer_message_is_kept_answered():
+    from service.proactive.cycle import _keep_answered
+    fresh = [{"id": "thread:a", "received_ts": 100.0, "replied": False, "needs_reply": True},
+             {"id": "thread:b", "received_ts": 300.0, "replied": False, "needs_reply": True},
+             {"id": "thread:c", "received_ts": None, "replied": False, "needs_reply": True},
+             {"id": "thread:d", "received_ts": 100.0, "replied": False, "needs_reply": True}]
+    stored = [{"id": "thread:a", "received_ts": 100.0, "handled": True},
+              {"id": "thread:b", "received_ts": 200.0, "handled": True},
+              {"id": "thread:c", "received_ts": 100.0, "handled": True},
+              {"id": "thread:d", "received_ts": 100.0, "replied": True}, "junk"]
+    out = {t["id"]: t for t in _keep_answered(fresh, stored)}
+    assert out["thread:a"]["replied"] is True and out["thread:a"]["needs_reply"] is False
+    assert [out[k]["replied"] for k in ("thread:b", "thread:c", "thread:d")] == [False, False, False]
+    assert _keep_answered(fresh, None) is fresh and fresh[0]["replied"] is False
+
+
+def test_a_cycle_without_a_reply_mark_saves_its_threads_as_read(tmp_path):
+    s = ProactiveStore(tmp_path / "proactive-race-control")
+    [item] = _waiting_text()
+    _light_cycle(s, [item])
+    _light_cycle(s, [item], now=NOW + 60)
+    assert _thread(s, item["id"])["replied"] is False and "handled" not in _thread(s, item["id"])
+
+
 # --- Auditor notes on 2162c848 --------------------------------------------------------------
 
 def test_send_bookkeeping_runs_off_the_event_loop_and_publishes_on_it(brief, monkeypatch):
