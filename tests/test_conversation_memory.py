@@ -1631,6 +1631,45 @@ def test_closing_a_thread_leaves_its_look_alikes_open(open_threads, closed, left
     assert merged['Open threads'] == left
 
 
+@pytest.mark.parametrize('line, note', [
+    # A leading decimal, date or time is part of the note, not a list marker.
+    ('3.5% interest rate agreed', '3.5% interest rate agreed'),
+    ('9.30 call with Dana', '9.30 call with Dana'),
+    ('12.03 flight to Lisbon', '12.03 flight to Lisbon'),
+    ('1.5 hours of travel', '1.5 hours of travel'),
+    ('- 3.5% interest rate agreed', '3.5% interest rate agreed'),
+    # Real list markers, bullets and plain notes read the same as before.
+    ('1. Call Dana', 'Call Dana'),
+    ('2) Pay the invoice', 'Pay the invoice'),
+    ('10. Renew the lease', 'Renew the lease'),
+    ('3.\tTabbed item', 'Tabbed item'),
+    ('2024) a year', 'a year'),
+    ('- Booked the dentist for Thursday', 'Booked the dentist for Thursday'),
+    ('* Star note', 'Star note'),
+    ('\u2022 Bullet note', 'Bullet note'),
+    ('-5 degrees at night', '5 degrees at night'),
+    ('Key details are in the doc', 'Key details are in the doc'),
+    ('Open threads remain', 'Open threads remain'),
+    ('- Done or decided to go ahead', 'Done or decided to go ahead'),
+])
+def test_a_leading_number_is_a_list_marker_only_when_a_space_follows(line, note):
+    from service.memory import context
+    assert context.parse_checkpoint(line, default='Key details') == {
+        **{name: [] for name in context._ALL_SECTIONS + (context._CLOSED,)}, 'Key details': [note]}
+    assert context.parse_checkpoint('Key details:\n' + line)['Key details'] == [note]
+
+
+def test_a_legacy_summary_keeps_the_numbers_that_open_its_sentences():
+    from service.memory import context
+    legacy = ('The user and Dana talked through the quarter. ' * 6
+              + '9.30 call with Dana on Friday. 3.5% interest rate agreed with the bank. '
+              + 'Filler sentence to run long. ' * 4)
+    assert len(legacy) > context._NOTE_MAX_CHARS
+    notes = ' '.join(context.parse_checkpoint(legacy)[context.CONDENSED])
+    assert '9.30 call with Dana on Friday.' in notes
+    assert '3.5% interest rate agreed with the bank.' in notes
+
+
 def test_a_fold_that_drops_a_users_number_carries_the_line_forward(summary_world):
     context, sessions, sid, fill, fold = summary_world
     sessions.add_turn(sid, 'user', 'My library card number is 22190045 and my sister is Priya.')

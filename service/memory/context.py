@@ -585,7 +585,9 @@ _PRESSURE_HIGH = 0.8
 _PRESSURE_LOW = 0.5
 
 _NOTHING_NEW = re.compile(r"^\(?\s*(?:nothing(?: new)?(?: worth keeping)?|none|n/?a)\s*\)?\.?$", re.I)
-_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+# A numbered marker needs a space after it: "1. item" is a list, "3.5% rate" and
+# "9.30 call" are notes that start with a number.
+_BULLET = re.compile(r"^\s*(?:[-*•]\s*|\d+[.)](?:\s+|$))")
 # Names and numbers a user line carries: digit-bearing tokens of two or more
 # characters (4817, UA 1192's 1192, 3-9-1-4, 5521#) and capitalised words after
 # a lower-case word (a name mid-sentence, not the first word).
