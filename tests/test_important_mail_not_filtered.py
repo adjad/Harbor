@@ -326,6 +326,9 @@ BULK_PROMO_SUBJECTS = [
     "Your reservation has been changed: new hours", "Episode 12: jury duty stories",
     "Episode 12: the summons that changed everything", "Jury duty: what our readers said",
     "Your trip ideas changed? Plan again", "Your subscription is past due",
+    # A subscription's Premium tier: a name before it or a plan word after it.
+    "YOUR ACME MUSIC PREMIUM PAYMENT IS PAST DUE", "Your Premium membership is past due",
+    "Acme+ Premium: payment past due",
 ]
 BULK_SENDERS = [
     {"sender": "Acme Outdoors <hello@acme-outdoors.example>", "sender_address": "hello@acme-outdoors.example",
@@ -380,6 +383,17 @@ def test_the_promo_words_are_read_only_on_list_mail():
     ("Your Premium membership payment is past due on your account", "housing_notice"),
     ("Rent is past due: rewards members get a grace period", "housing_notice"),
     ("Court date moved: new hours for the clerk's office", "legal_notice"),
+    # Premium is a subscription's tier only in a home or bill notice: a trip's Premium room or
+    # booking is the reader's own.
+    ("Your Premium room reservation has been changed", "travel_change"),
+    ("Your Premium hotel booking was cancelled", "travel_change"),
+    # An insurer's premium with no insurance or policy word: a bill, so it keeps its notice.
+    ("Your premium payment is past due", "housing_notice"), ("Your Premium Payment Is Past Due", "housing_notice"),
+    ("YOUR PREMIUM IS PAST DUE", "housing_notice"), ("Monthly Premium Past Due", "housing_notice"),
+    ("Final Notice: Your Premium Is Past Due", "housing_notice"),
+    ("Your Acme Insurance Premium is past due", "housing_notice"),
+    # A notice to appear is a court's own document, whatever else the subject names.
+    ("Notice to appear: podcast episode 4", "legal_notice"),
 ])
 def test_bulk_mail_real_notices_stay_critical(subject, kind):
     for sender in ({"sender": "Example Notices <alerts@email.examplenotices.example>",

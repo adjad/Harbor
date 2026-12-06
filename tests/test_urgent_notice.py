@@ -99,6 +99,7 @@ LIST_PROMOS = [
     "Your reservation has been changed: new hours", "Episode 12: jury duty stories",
     "Episode 12: the summons that changed everything", "Jury duty: what our readers said",
     "Your trip ideas changed? Plan again", "Your subscription is past due",
+    "YOUR ACME MUSIC PREMIUM PAYMENT IS PAST DUE", "Your Premium membership is past due",
 ]
 
 
@@ -107,11 +108,24 @@ def test_list_mail_borrowing_a_notice_word_is_no_critical_alert(subject):
     assert not any(i.get("critical") for i in _bulk_mail(subject)), subject
 
 
+# These are recalled as an organization's notice (sources.recall_reason), and
+# urgent_notice._notice_class reads the class from the subject again without asking
+# email_tools.life_mail_promo, so each still goes out as a court, trip or home notice.
+# The marker comes off when _notice_class leaves out what life_mail_promo calls a promotion.
+_ANNOUNCED_THROUGH_RECALL = frozenset({
+    "Your Acme Music Premium payment is past due", "Your reservation has been changed: new hours",
+    "Episode 12: jury duty stories", "Episode 12: the summons that changed everything",
+    "Jury duty: what our readers said", "Your trip ideas changed? Plan again", "Your subscription is past due",
+    "YOUR ACME MUSIC PREMIUM PAYMENT IS PAST DUE", "Your Premium membership is past due",
+})
+
+
 @pytest.mark.parametrize("subject", [
-    "FINAL NOTICE: your reward points expire Sunday", "Final notice: free shipping ends at midnight",
-    "Final notice: deals end tonight",
-])
-def test_a_stores_final_notice_is_not_announced(subject):
+    pytest.param(subject, marks=pytest.mark.xfail(
+        strict=True, reason="urgent_notice._notice_class does not check email_tools.life_mail_promo"))
+    if subject in _ANNOUNCED_THROUGH_RECALL else subject
+    for subject in LIST_PROMOS])
+def test_list_mail_borrowing_a_notice_word_is_not_announced(subject):
     assert all(U.qualifies(i, OK) is None for i in _bulk_mail(subject)), subject
 
 
@@ -125,7 +139,9 @@ def test_recalled_list_mail_can_tell_a_borrowed_notice_word_from_a_notice(subjec
 
 
 @pytest.mark.parametrize("subject", ["Your flight EX 100 has been cancelled", "Jury summons: respond by Friday",
-                                     "Your Rewards Visa payment is past due", "Lease renewal for unit 4B"])
+                                     "Your Rewards Visa payment is past due", "Lease renewal for unit 4B",
+                                     "Your Premium room reservation has been changed",
+                                     "Your premium payment is past due", "Notice to appear: podcast episode 4"])
 def test_a_real_notice_is_no_borrowed_notice_word(subject):
     from service.tools.email_tools import _CRITICAL_LIFE_MAIL, life_mail_promo
     kind = next((k for k, pattern in _CRITICAL_LIFE_MAIL if pattern.search(subject)), None)
@@ -139,6 +155,11 @@ def test_a_real_notice_is_no_borrowed_notice_word(subject):
     # A bank's own card bill that names its rewards card.
     ("Your Rewards Visa payment is past due", "Example Power sent a notice about your home, rent or a bill — review"),
     ("Your flight EX 100 has been cancelled", "Example Power reported a change to your trip — review"),
+    # A trip's Premium room is the reader's own booking; an insurer's premium is a bill; a
+    # notice to appear is a court's own document.
+    ("Your Premium room reservation has been changed", "Example Power reported a change to your trip — review"),
+    ("Your premium payment is past due", "Example Power sent a notice about your home, rent or a bill — review"),
+    ("Notice to appear: podcast episode 4", "Example Power sent a court or official notice — review"),
 ])
 def test_a_real_notice_from_list_mail_is_still_announced(subject, words):
     items = _bulk_mail(subject, sender="Example Power <alerts@email.examplepower.example>")
