@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.client
 import json
 import shutil
 import subprocess
@@ -69,15 +70,20 @@ def _open(url: str, urlopen: Callable):
 
 
 def _body_sha256(url: str, urlopen: Callable, sink=None) -> str:
-    """The SHA-256 of what `url` serves, written to `sink` as it arrives when one is given."""
+    """The SHA-256 of what `url` serves, written to `sink` as it arrives when one is given.
+    A body that ends before the length the server announced is a failed download, not a file."""
     digest, size = hashlib.sha256(), 0
     with _open(url, urlopen) as response:
+        announced = getattr(response, "headers", None)
+        announced = announced.get("Content-Length") if announced is not None else None
         while True:
             try:
                 block = response.read(fetch.CHUNK)
-            except OSError as error:
-                raise CheckError(f"{url}: {error}") from None
+            except (OSError, http.client.HTTPException) as error:
+                raise CheckError(f"{url}: {error!r}") from None
             if not block:
+                if announced is not None and announced.strip().isdigit() and int(announced) != size:
+                    raise CheckError(f"{url}: the download ended after {size} of {int(announced)} bytes")
                 return digest.hexdigest()
             size += len(block)
             if size > MAX_DOWNLOAD:
@@ -267,7 +273,7 @@ def check(lock: Lock, archive_dir: Path, *, urlopen: Callable | None = None,
     pinned = build_tarball.PYTHON_COMPONENT_LICENSES[pin]
 
     try:
-        build_tarball.python_component_licences(pin)
+        build_tarball.python_component_licences(pin, build_tarball.PYTHON_LICENSE_SOURCE)
         report(f"ok    linux/packaging/python-licenses holds the {len(pinned)} recorded texts")
     except build_tarball.BuildError as error:
         failed(str(error))

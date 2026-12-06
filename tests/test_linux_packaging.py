@@ -170,6 +170,13 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
     with pytest.raises(build_tarball.BuildError, match="pins b99999"):
         build_tarball.llama_vendored_licences("b99999", inputs["llama_licenses"])
+    # A link that leads nowhere is not the same as no file: it is refused, not named upstream.
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").symlink_to("nothing-here")
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is not llama.cpp"):
+        build_tarball.llama_vendored_licences("b12977", inputs["llama_licenses"])
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
+    (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
     pin = ("3.13.18", "20261201")
     with pytest.raises(build_tarball.BuildError, match="LICENSE.bdb.txt is missing or changed"):
         build_tarball.python_component_licences(pin, tmp_path / "empty")
@@ -873,6 +880,19 @@ def test_the_licence_check_passes_when_every_record_holds(licence_records):
     assert not list(licence_records["dir"].glob("*.partial"))
 
 
+def test_the_licence_check_names_a_changed_text_in_the_repository(licence_records, tmp_path, monkeypatch):
+    copied = tmp_path / "python-licenses"
+    shutil.copytree(build_tarball.PYTHON_LICENSE_SOURCE, copied)
+    with open(copied / "LICENSE.zlib.txt", "ab") as changed:
+        changed.write(b"\n")
+    monkeypatch.setattr(build_tarball, "PYTHON_LICENSE_SOURCE", copied)
+    problems, lines = _check(licence_records)
+    assert problems == ["linux/packaging/python-licenses/LICENSE.zlib.txt is missing or changed"]
+    assert "FAIL  " + problems[0] in lines and not any("recorded texts" in line for line in lines)
+    # The archives and the sources are still checked.
+    assert sum(line.startswith("ok ") for line in lines) == 2 * 2 + 3
+
+
 def test_the_licence_check_names_an_archive_that_is_no_longer_the_recorded_one(licence_records):
     name = licence_records["archives"]["aarch64"][0]
     url = FULL_BASE + name.replace("+", "%2B")
@@ -984,6 +1004,85 @@ def test_the_licence_check_asks_only_https_addresses_and_needs_every_record(lice
     assert licence_records["web"].asked == []
 
 
+class _Page(io.BytesIO):
+    """A response with a status and headers, as urllib gives."""
+    def __init__(self, data: bytes, status: int = 200, headers: dict | None = None, fails_with=None):
+        super().__init__(data)
+        self.status, self.headers, self.fails_with = status, headers or {}, fails_with
+
+    def read(self, size=-1):
+        block = super().read(size)
+        if not block and self.fails_with is not None:
+            raise self.fails_with
+        return block
+
+
+def test_a_download_that_did_not_arrive_whole_is_a_failure_and_leaves_nothing(tmp_path, monkeypatch):
+    import http.client
+    url = "https://sources.example.test/file.tar.gz"
+    quiet = lambda seconds: None    # noqa: E731
+
+    def serving(*pages):
+        left = list(pages)
+        return lambda request, timeout: left.pop(0) if len(left) > 1 else left[0]
+
+    whole = hashlib.sha256(b"invented file\n").hexdigest()
+    assert licence_check.served_sha256(url, serving(_Page(b"invented file\n", headers={"Content-Length": "14"})), quiet) == whole
+    # Another status, a body shorter than announced, a body that breaks off: each is a failed
+    # download, tried again, and never a file with another SHA-256.
+    for page in (lambda: _Page(b"invented file\n", status=206),
+                 lambda: _Page(b"invented", headers={"Content-Length": "14"}),
+                 lambda: _Page(b"invented", fails_with=http.client.IncompleteRead(b"", 6)),
+                 lambda: _Page(b"invented", fails_with=ConnectionResetError("invented"))):
+        with pytest.raises(licence_check.CheckError):
+            licence_check.served_sha256(url, lambda request, timeout: page(), quiet)
+        assert licence_check.served_sha256(url, serving(page(), _Page(b"invented file\n")), quiet) == whole
+        with pytest.raises(licence_check.CheckError):
+            licence_check.download(url, tmp_path / "saved" / "file.tar.gz", lambda request, timeout: page(), quiet)
+        assert not list((tmp_path / "saved").iterdir())
+    # A body past the limit is not read to its end.
+    monkeypatch.setattr(licence_check, "MAX_DOWNLOAD", 8)
+    with pytest.raises(licence_check.CheckError, match="more than 8 bytes"):
+        licence_check.served_sha256(url, lambda request, timeout: _Page(b"invented file\n"), quiet)
+
+
+def test_only_regular_members_and_files_are_read_for_the_licence_check(licence_records, tmp_path, monkeypatch):
+    def tar_of(*members) -> io.BytesIO:
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            for name, data, link in members:
+                info = tarfile.TarInfo(name)
+                if link:
+                    info.type, info.linkname = tarfile.SYMTYPE, link
+                    tar.addfile(info)
+                else:
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+        raw.seek(0)
+        return raw
+
+    plain = ("python/PYTHON.json", _python_json({"_one": ["LICENSE.one.txt"]}), None)
+    python_json, licences = licence_check.read_full_archive(tar_of(
+        plain, ("python/licenses/LICENSE.one.txt", b"one\n", None),
+        ("python/licenses/LICENSE.linked.txt", None, "LICENSE.one.txt"),
+        ("python/licenses/deeper/LICENSE.two.txt", b"two\n", None)))
+    assert licences == {"LICENSE.one.txt": hashlib.sha256(b"one\n").hexdigest()}
+    assert licence_check.named_licences(python_json) == {"LICENSE.one.txt": {"_one"}}
+    with pytest.raises(licence_check.CheckError, match="no python/PYTHON.json"):
+        licence_check.read_full_archive(tar_of(("python/PYTHON.json", None, "elsewhere.json")))
+    with monkeypatch.context() as patch:
+        patch.setattr(licence_check, "MAX_MEMBER", 8)
+        with pytest.raises(licence_check.CheckError, match="more than a licence or PYTHON.json takes"):
+            licence_check.read_full_archive(tar_of(plain))
+    # A link in the archive folder is not taken for an archive that is already there.
+    name = licence_records["archives"]["x86_64"][0]
+    licence_records["dir"].mkdir()
+    (licence_records["dir"] / name).symlink_to(licence_records["served"] / name)
+    problems, lines = _check(licence_records)
+    assert problems == [] and sum("was already here" in line for line in lines) == 0
+    assert FULL_BASE + name.replace("+", "%2B") in licence_records["web"].asked
+
+
 def test_the_licence_check_wants_a_full_archive_for_every_packaged_architecture(licence_records, monkeypatch):
     archives = dict(build_tarball.PYTHON_LICENSE_ARCHIVES[LICENCE_PIN])
     del archives["aarch64"]
@@ -1038,6 +1137,13 @@ def test_a_zstd_archive_is_read_as_a_stream(reader, tmp_path, monkeypatch):
     with pytest.raises(licence_check.CheckError):
         with licence_check.open_zstd(tmp_path / "broken.tar.zst") as stream:
             licence_check.read_full_archive(stream)
+    if reader == "command":
+        # The whole tar, then bytes zstd cannot read: the tar is read to its end, and the
+        # command's failure is still reported.
+        (tmp_path / "tail.tar.zst").write_bytes((tmp_path / "full.tar.zst").read_bytes() + b"not zstd" * 64)
+        with pytest.raises(licence_check.CheckError, match="zstd ended with exit code"):
+            with licence_check.open_zstd(tmp_path / "tail.tar.zst") as stream:
+                licence_check.read_full_archive(stream)
 
 
 def test_reading_a_zstd_archive_without_any_reader_says_what_is_needed(tmp_path, monkeypatch):
