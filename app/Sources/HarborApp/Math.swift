@@ -26,7 +26,11 @@ private let subMap: [Character: Character] = [
 
 // An exponent followed by ".digit" is a version range (^18.2.0, react@^5.0.1), not
 // x squared; the atomic group keeps ^18.2 from shrinking to ^1 to slip past that.
-private let caretRegex = try? NSRegularExpression(pattern: "\\^(?>\\{?([0-9ni+\\-]+)\\}?)(?!\\.\\d)")
+// A caret after "@" or "~" (react@^18) is a range too, and so is one with nothing
+// to raise (no letter, digit or closing bracket before it) followed by ".x" (^1.x).
+private let caretRegex = try? NSRegularExpression(
+    pattern: "(?<![@~])(?:(?<=[\\p{L}\\p{N})\\]}])|(?!\\^\\{?[0-9ni+\\-]+\\}?\\.[xX]\\b))"
+        + "\\^(?>\\{?([0-9ni+\\-]+)\\}?)(?!\\.\\d)")
 
 private func superscriptify(_ s: String) -> String {
     guard s.contains("^"), let re = caretRegex else { return s }

@@ -273,6 +273,19 @@ struct MarkdownChecks {
         for (text, shown) in exponents {
             check(body(text) == shown, "\(text) still reads \(shown): \(body(text))")
         }
+        // A caret after "@" or "~" is a range, and so is one with nothing to raise before ".x";
+        // an exponent before ".x" or closing emphasis still converts.
+        for version in ["npm install react@^18", "update to ^1.x of the plugin", "^0.x", "~^1", "^1.X",
+                        "pin lodash@^4 and react@^18", "^2.x.x", "react@^18, react-dom@^18.", "\"react\": \"^1.x\"",
+                        "@types/node@^20", "version=^1.x", "(^1.x)", "range: ^1.x", "^1.x-beta"] {
+            check(prettifyMath(version) == version, "a version range stays as written: \(prettifyMath(version))")
+        }
+        let raised = [("x^2.x", "x².x"), ("(a+b)^2.x", "(a+b)².x"), ("x^{2}.x", "x².x"), ("*so it is x^2.*", "*so it is x².*"),
+                      ("**x^2.**", "**x².**"), ("a@b^2", "a@b²"), ("x ~ y^2", "x ~ y²"), ("x^2.xyz", "x².xyz"),
+                      ("e^2.Xavier", "e².Xavier"), ("2^10 bytes", "2¹⁰ bytes"), ("x^n.", "xⁿ."), ("x^{2}.", "x².")]
+        for (text, shown) in raised {
+            check(prettifyMath(text) == shown, "\(text) still reads \(shown): \(prettifyMath(text))")
+        }
 
         // Code is never touched, in either form.
         same("Run `$x$` and `\\frac{a}{b}` and `x^2` here", "inline code")
