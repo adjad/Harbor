@@ -1164,7 +1164,8 @@ struct OverlayView: View {
             // A paired Mac's result answers no question here: it leads itself.
             target = node.id
         } else if let question = model.turns.last(where: { $0.role == "user" }),
-           question.text.count <= Self.questionLeadLimit {
+           question.text.count <= Self.questionLeadLimit,
+           !Self.nodeResultFollows(question, in: model.turns) {
             target = question.id
         } else if hasLive {
             target = "liveAnswer"
@@ -1179,6 +1180,14 @@ struct OverlayView: View {
             proxy.scrollTo(target, anchor: .top)
         }
         return true
+    }
+
+    /// A paired Mac's result landed after this question: it would sit between the
+    /// question and its answer and push the answer below the fold, so the answer
+    /// leads instead of the question.
+    private static func nodeResultFollows(_ question: OverlayModel.Turn, in turns: [OverlayModel.Turn]) -> Bool {
+        guard let at = turns.lastIndex(where: { $0.id == question.id }) else { return false }
+        return turns[(at + 1)...].contains { $0.nodeResultID != nil }
     }
 
     /// A question longer than this would push its answer below the fold, so the
