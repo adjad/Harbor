@@ -131,6 +131,20 @@ def test_standing_style_negatives(text):
     "You always give me short answers and I hate it. Fix that.",
     "I hate that you always give short answers. What's the weather?",
     "Ugh. I hate how you always give such brief replies.",
+    # the grumble in a sentence of its own
+    "You always give short answers. I hate it.",
+    "You always give short answers. I hate that.",
+    "You always give short answers. It's annoying.",
+    "You always give short answers. Honestly, I hate it.",
+    "You always give detailed answers. It annoys me.",
+    "Ugh. You always give such short answers.",
+    "You always give such short answers. Sigh.",
+    "You always give me short answers. Why?",
+    "You always give short answers. Stop that.",
+    "You always give direct answers. Stop that.",
+    "I hate it. You always give short answers.",
+    "You always give short answers, which I hate",
+    "You always give short answers, which is annoying",
 ])
 def test_a_description_of_how_harbor_answers_is_not_saved_or_carried(text):
     assert A.standing_style(text) == {}
@@ -244,6 +258,24 @@ def test_a_complaint_does_not_replace_an_earlier_instruction_in_the_chat():
      ["give fuller, more detailed answers"]),
     ("Be honest, you always give short answers. That's what I want.", {"detail": "short"}, ["keep answers short"]),
     ("You always give me short answers every time. Perfect.", {"detail": "short"}, ["keep answers short"]),
+    # a sentence beside the description that is not only a grumble
+    ("You always give short answers. I love it.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. It's great.", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers, which I love", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. I hate it when my boss rambles.", {"detail": "short"},
+     ["keep answers short"]),
+    ("You always give short answers. Why not keep it that way?", {"detail": "short"}, ["keep answers short"]),
+    ("You always give short answers. Stop giving me lists.", {"detail": "short"},
+     ["keep answers short", "no lists or bullet points"]),
+    ("Stop. You always give short answers from now on.", {"detail": "short"}, ["keep answers short"]),
+    # a grumble beside a real instruction leaves the instruction alone
+    ("From now on keep answers short. Ugh.", {"detail": "short"}, ["keep answers short"]),
+    ("I hate it. From now on keep it short.", {"detail": "short"}, ["keep answers short"]),
+    ("Ugh. From now on be direct.", {"tone": "direct"}, ["be direct"]),
+    ("You always give short answers. Stop that. Keep answers short from now on.", {"detail": "short"},
+     ["keep answers short"]),
+    ("You always give short answers. I hate it. Be more detailed from now on.", {"detail": "thorough"},
+     ["give fuller, more detailed answers"]),
 ])
 def test_requests_and_mixed_messages_near_a_description_keep_their_result(text, patch, carried):
     assert A.standing_style(text) == patch

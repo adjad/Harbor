@@ -268,19 +268,37 @@ _DESCRIBES_HARBOR = re.compile(
     r"(?:short|shorter|brief|briefer|concise|succinct|terse|detailed|thorough|in-?depth|longer|"
     rf"comprehensive|fuller|full|complete|direct|blunt) (?:{_ANSWER_NOUN}|ones)"
     r"(?: every (?:single )?time| all the time| lately)?"
-    r"(?P<grumble>,? (?:and |which )?(?:i (?:really |just )?(?:hate|dislike|can't stand|don't like|do not like) "
-    r"(?:it|that)|it(?:'s| is) (?:so |really )?(?:annoying|frustrating|irritating)"
+    r"(?P<grumble>,? (?:and |which )?(?:i (?:really |just )?(?:hate|dislike|can't stand|don't like|do not like)"
+    r"(?: it| that)?|(?:it(?:'s| is)|(?<=which )is) (?:so |really )?(?:annoying|frustrating|irritating)"
     r"|(?:it|that) (?:annoys|bugs|frustrates|irritates) me))?"
     r"[\s.!]*$")
+# A sentence that is nothing but a grumble ("I hate it.", "It's annoying.",
+# "Why?", "Stop that.", "Ugh."). Beside a description of Harbor's answers it
+# makes that description a complaint too.
+_COMPLAINT_CLAUSE = re.compile(
+    r"^(?:and |but |honestly,? |seriously,? )*"
+    r"(?:i (?:really |just )?(?:hate|dislike|don't like|do not like|can't stand|cannot stand)(?: it| that| this)?"
+    r"|(?:it|that|this)(?:'s| is) (?:so |really |very |super |pretty )?(?:annoying|frustrating|irritating)"
+    r"|(?:it|that|this) (?:really )?(?:annoys|bugs|frustrates|irritates) me"
+    r"|(?:so |really )?(?:annoying|frustrating|irritating)"
+    r"|(?:please )?stop(?: it| that| doing that| doing it)?"
+    r"|why|ugh+|sigh|come on|jeez|geez)"
+    r"[\s.!?]*$")
 
 
 def _describes_harbor(clause: str, alone: bool) -> bool:
     """A complaint about Harbor's answers never counts. A plain description
     ("You always give detailed answers.") counts only when it is the whole
-    message: "You always give short answers. Keep it that way." is left to the
-    usual rules."""
+    message or only a grumble stands beside it ("... I hate it."): "You always
+    give short answers. Keep it that way." is left to the usual rules."""
     match = _DESCRIBES_HARBOR.match(clause)
     return bool(match and (alone or match.group("complaint") or match.group("grumble")))
+
+
+def _description_left_out(clauses: list[str]) -> bool:
+    """`alone` for each clause of a message: it is one clause, or one of its
+    clauses is nothing but a grumble."""
+    return len(clauses) == 1 or any(_COMPLAINT_CLAUSE.match(_norm(c)) for c in clauses)
 
 
 def _addresses_harbor(clause: str, alone: bool = False) -> bool:
@@ -289,7 +307,8 @@ def _addresses_harbor(clause: str, alone: bool = False) -> bool:
     target (you, your answers, with me), or a wish about the answers, or a bare
     style fragment. A first- or third-person statement about someone else, a
     setting ("in meetings"), a condition, one topic, or a description of how
-    Harbor answers now is not. `alone`: the clause is the whole message."""
+    Harbor answers now is not. `alone`: the clause is the whole message, or
+    the rest of it holds only a grumble (see _description_left_out)."""
     if _NOT_FOR_HARBOR.search(clause) or _describes_harbor(clause, alone):
         return False
     core = _core(clause)
@@ -312,12 +331,13 @@ def standing_style(text: str) -> dict:
     patch: dict = {}
     blocked: set[str] = set()
     clauses = _clauses(text)
+    alone = _description_left_out(clauses)
     for raw in clauses:
         clause = _norm(raw)
         if not _STANDING.search(clause) or _PAST.search(clause) or _is_question(clause):
             continue
         hits = {field: _axis_hits(clause, table) for field, table in (("detail", _DETAIL), ("tone", _TONE))}
-        if not any(hits.values()) or not _addresses_harbor(clause, len(clauses) == 1):
+        if not any(hits.values()) or not _addresses_harbor(clause, alone):
             continue
         for field, found in hits.items():
             if len(found) == 1:
@@ -437,8 +457,9 @@ def session_style_instructions(user_texts: list[str]) -> list[str]:
         if not isinstance(text, str) or _excluded(_norm(text)):
             continue
         clauses = _clauses(text)
+        alone = _description_left_out(clauses)
         for raw in clauses:
-            item = _session_clause(raw, len(clauses) == 1)
+            item = _session_clause(raw, alone)
             if item:
                 found.append(item)
     picked: list[str] = []
