@@ -321,3 +321,64 @@ def test_nothing_rings_or_is_written_back_after_a_reset_begins(fired, monkeypatc
         assert task.exception() is None
     asyncio.run(go())
     assert fired == [] and not ta._STORE.exists()
+
+
+# --- a fraction is read whole, or refused ------------------------------------
+# "1/2 hour" was read as "2 hour" (the digits before the unit), so "set a pasta
+# timer for 1/2 hour" set two hours. "1 hour 30" dropped the 30 and set one hour.
+
+@pytest.mark.parametrize("text, seconds", [
+    ("1/2 hour", 1800), ("1/4 hour", 900), ("3/4 hour", 2700), ("1 1/2 hours", 5400),
+    ("1/2 an hour", 1800), ("1/2 of an hour", 1800), ("3/4 of an hour", 2700), ("1/2hr", 1800),
+    ("1/2 h", 1800), ("2 1/2 minutes", 150), ("1/2 minute", 30), ("1/2 hour pasta", 1800),
+    # The whole part joined by "and", "&" or a hyphen: "1 and 1/2 hours" read
+    # only the 1/2 and set half an hour.
+    ("1 and 1/2 hours", 5400), ("1-1/2 hours", 5400), ("two and 1/2 hours", 9000),
+    ("10 and 1/2 minutes", 630), ("1 and 3/4 hours", 6300), ("2-3/4 hours", 9900),
+    ("one 1/2 hours", 5400), ("1 & 1/2 hours", 5400), ("2&1/2 hours", 9000), ("1 &1/2 hours", 5400),
+    # Refused, so Harbor asks: a fraction it does not read, or a number after a unit.
+    ("1/0 hour", None), ("5/10 minutes", None), ("3/2 hours", None), ("1/3 hour", None),
+    ("1 hour 30", None), ("1h 30", None), ("1h30", None), ("2 hrs, 15", None), ("1 hour and 30", None),
+    # A fraction with no unit after it, or a number it cannot join to the fraction.
+    ("1 hour and 1/2", None), ("an hour and 1/2", None), ("1 hour 1/2", None), ("2 hrs, 1/2", None),
+    ("1 hour & 1/2", None), ("1 and 1/2", None), ("1 - 1/2 hours", None), ("1 + 1/2 hours", None),
+    ("1.5 1/2 hours", None), ("1 and a 1/2 hours", None), ("1 & a 1/2 hours", None),
+    ("1-1/3 hours", None), ("1 & 1/3 hours", None), ("1/3 of an hour", None), ("2/3 of an hour", None),
+    ("1/3 an hour", None), ("3/2 of an hour", None), ("1/3 of a minute", None),
+    # A one-digit a/b before "1 hour" may be "a/b of 1 hour": asked, not guessed.
+    ("1/2 1 hour", None), ("3/4 1 minute", None),
+    # Unchanged: a date before the length is no fraction.
+    ("12/25 5 minutes", 300), ("12/25 1 hour", 3600), ("12/25 1 minute", 60), ("12/25 an hour", 3600),
+    ("12/25 a minute", 60), ("12/25 10 minutes", 600), ("on 12/25 1 hour", 3600), ("12/25, 1 hour", 3600),
+    ("12/25 1h", 3600),
+    # Unchanged.
+    ("1/2", None), ("½ hour", None), ("10 minutes", 600), ("1h30m", 5400),
+    ("90s", 90), ("10", 600), ("2 hrs", 7200), ("1 hour 15 minutes", 4500), ("1h 30m", 5400),
+    ("1 hour, 30 minutes", 5400), ("1 hour 30 minutes", 5400), ("10 minutes 30 seconds", 630),
+    ("1 hr 5 min", 3900), ("half an hour", 1800), ("a half hour", 1800), ("an hour and a half", 5400),
+    ("one and a half hours", 5400), ("two and a half hours", 9000), ("quarter of an hour", 900),
+    ("three quarters of an hour", 2700), ("an hour and a quarter", 4500), ("a 20 minute timer", 1200),
+    ("10 minutes, one egg", 600), ("1.5 hours", 5400), ("25 min pomodoro", 1500),
+    ("5 minutes for the eggs", 300), ("0s", 0), ("-5 minutes", -300), ("1 and a half hours", 5400),
+    ("salt & pepper 5 minutes", 300), ("5 minutes & 30 seconds", 330), ("1 hour & 30 minutes", 5400),
+    ("1 hour and 30 minutes", 5400), ("an hour and 30 minutes", 5400), ("1 h & 15 m", 4500),
+    ("a hundred and twenty minutes", None), ("2 hours and three quarters", None), ("monday", None),
+])
+def test_a_fraction_of_an_hour_is_that_fraction(text, seconds):
+    assert ta._parse_duration(text) == seconds
+
+
+def test_a_half_hour_timer_says_thirty_minutes(fired):
+    async def go():
+        assert await _run("set_timer", duration="1/2 hour", label="pasta") == (
+            "Timer set for 30m (pasta). I'll notify you when it's up.")
+        tool = registry.REGISTRY["set_timer"]
+        for duration in ("1 hour 30", "1 hour and 1/2", "1 and a 1/2 hours"):
+            refused = await registry.run_tool(tool, {"duration": duration})
+            assert registry.not_done_receipt(tool, refused), (duration, refused)
+        assert len(ta._TIMERS) == 1
+        assert await _run("set_timer", duration="1 & 1/2 hours", label="bread") == (
+            "Timer set for 1h 30m (bread). I'll notify you when it's up.")
+        assert len(ta._TIMERS) == 2
+        await _run("manage_timers", action="cancel_all")
+    asyncio.run(go())
