@@ -1655,6 +1655,68 @@ def test_booking_a_slot_again_is_a_new_calendar_write(world, monkeypatch):
     assert booking["source_id"] == "native-2"
 
 
+def _lost_first_outcome(monkeypatch) -> dict:
+    """The real create_event, up to the calendar module, which keeps the outbox's rule: a
+    capture key it has seen hands back that write's recorded result. The first write makes
+    its event but its outcome is lost (the app's receipt comes after the wait ends); a new
+    capture key is a new event."""
+    from service.assistant import attention_calendar
+    events: dict[str, str] = {}             # capture key -> the event that write made
+
+    async def create_calendar(plan, *, approval, source_current):
+        assert source_current() is True and approval is not None
+        made = plan["capture_key"] in events
+        events.setdefault(plan["capture_key"], f"native-{len(events) + 1}")
+        if len(events) == 1 and not made:
+            return {"ok": False, "status": "unknown", "error": "Native result was not confirmed"}
+        return {"ok": True, "status": "succeeded", "source_id": events[plan["capture_key"]]}
+    monkeypatch.setattr(attention_calendar, "create_calendar", create_calendar)
+    monkeypatch.setattr(actions, "create_event", _REAL_CREATE_EVENT)
+    return events
+
+
+def test_booking_again_after_a_lost_outcome_adds_no_second_event(world, monkeypatch):
+    events = _lost_first_outcome(monkeypatch)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    key = approve(auto_accept=True)
+    assert say("book 30 minutes with Sam tomorrow at 12pm") == (
+        "I couldn't add that to Sam's calendar. Sam has been told.")
+    assert say("book 30 minutes with Sam tomorrow at 12pm").startswith("Done:")
+    assert list(events.values()) == ["native-1"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-1" and booking["start_ts"] == at(10, 12)
+    # The recorded booking settles the try: the slot booked again after a cancel is a new write.
+    assert store.load_state()["people"][key]["tries"] == []
+
+
+def test_approving_again_after_a_lost_outcome_adds_no_second_event(world, monkeypatch):
+    events = _lost_first_outcome(monkeypatch)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    request_id = ask("book 30 minutes with Sam tomorrow at 12pm").follow_up.split(":", 1)[1]
+    assert asyncio.run(engine.decide_request(request_id, "approve")) == {
+        "ok": False, "error": "Harbor couldn't add it to your calendar. Try again in a moment."}
+    assert asyncio.run(engine.decide_request(request_id, "approve")) == {"ok": True}
+    assert list(events.values()) == ["native-1"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-1"
+
+
+def test_a_lost_try_declined_and_asked_for_again_is_still_one_event(world, monkeypatch):
+    events = _lost_first_outcome(monkeypatch)
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    first = ask("book 30 minutes with Sam tomorrow at 12pm").follow_up.split(":", 1)[1]
+    assert asyncio.run(engine.decide_request(first, "approve"))["ok"] is False
+    assert asyncio.run(engine.decide_request(first, "decline")) == {"ok": True}
+    again = ask("book 30 minutes with Sam tomorrow at 12pm").follow_up.split(":", 1)[1]
+    assert again != first
+    assert asyncio.run(engine.decide_request(again, "approve")) == {"ok": True}
+    assert list(events.values()) == ["native-1"]
+    (booking,) = store.load_state()["bookings"].values()
+    assert booking["source_id"] == "native-1"
+
+
 HONEST = {
     "Does Sam have 30 minutes today?": "Sam is free today: 10:00 AM to 10:30 AM, 11:30 AM to 1:00 PM and 2:00 PM to 5:00 PM (EST).",
     "Can we meet tomorrow?": "Sam is free tomorrow: 12:00 PM to 5:00 PM (EST).",

@@ -926,13 +926,42 @@ def _release(hold_id: str) -> None:
             s["holds"].pop(hold_id, None)
 
 
+def _same_try(row, start: float, minutes: int) -> bool:
+    return isinstance(row, dict) and type(row.get("start_ts")) in (int, float) \
+        and row["start_ts"] == float(start) and row.get("minutes") == int(minutes)
+
+
+def _attempt(key: str, start: float, minutes: int, now: float) -> str:
+    """The calendar identity of this person's booking of this slot. A try whose outcome was
+    lost may still have made the event, so every later try of the same booking (booked or
+    approved again, or asked for again) keeps its identity: the outbox hands back what that
+    write did, or writes again only after a verified failure, never a second event. Kept on
+    the person until a booking of the slot is recorded (_book) or the slot has passed, so a
+    slot booked again after a cancel is a new write."""
+    with store.edit() as s:
+        person = s["people"].get(key)
+        if not isinstance(person, dict):
+            return store.new_id()
+        tries = person.get("tries")
+        tries = [t for t in (tries if isinstance(tries, list) else []) if isinstance(t, dict)
+                 and type(t.get("start_ts")) in (int, float) and t["start_ts"] > now
+                 and isinstance(t.get("attempt"), str)]
+        attempt = next((t["attempt"] for t in tries if _same_try(t, start, minutes)), None)
+        if attempt is None:
+            attempt = store.new_id()
+            tries.append({"start_ts": float(start), "minutes": int(minutes), "attempt": attempt})
+        person["tries"] = tries
+        return attempt
+
+
 async def _book(key: str, platform: str, asker_id: str, start: float, minutes: int, ctx: Ctx, still_ok,
                 *, hold_id: str = "") -> bool:
     """The calendar call (never under the lock). The hold is released either way."""
     title = actions.event_title(platform, asker_id)
     try:
+        attempt = await asyncio.to_thread(_attempt, key, start, minutes, ctx.now)
         result = await actions.create_event(key=key, title=title, start_ts=start, minutes=minutes,
-                                            zone=ctx.zone_id, still_ok=still_ok, attempt=store.new_id())
+                                            zone=ctx.zone_id, still_ok=still_ok, attempt=attempt)
     except Exception:  # noqa: BLE001
         result = None
     source_id = result.get("source_id") if isinstance(result, dict) else None
@@ -946,6 +975,9 @@ async def _book(key: str, platform: str, asker_id: str, start: float, minutes: i
                                             "start_ts": float(start), "minutes": int(minutes),
                                             "created_at": ctx.now}
             s["holds"].pop(hold_id, None)
+            person = s["people"].get(key)
+            if isinstance(person, dict) and isinstance(person.get("tries"), list):
+                person["tries"] = [t for t in person["tries"] if not _same_try(t, start, minutes)]
     await asyncio.to_thread(save)
     return True
 
