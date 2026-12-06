@@ -351,3 +351,20 @@ def test_a_cancelled_read_that_attaches_nothing_clears_its_reading_chip():
     assert clip.index("cancelAttachmentRead()") < clip.index('attachedLabel = "Reading clip…"')
     doc = body(model, "private func loadDocument(url: URL) {")
     assert doc.index("cancelAttachmentRead()") < doc.index('attachedLabel = "Reading document…"')
+
+
+def test_ask_about_keeps_a_question_already_typed_in_ask():
+    """Ask Harbor about this (Brief, Day, the move panel) assigned the box outright,
+    so a half-typed question was lost. It now goes after the draft, as a nudge's
+    prefill does, and both forms share one helper."""
+    model = swift("OverlayModel.swift")
+    plain = body(model, "func askAbout(_ text: String) {")
+    ref = body(model, "func askAbout(_ title: String, reference: String) {")
+    assert "input = text" not in plain and "input = quoted" not in ref
+    assert "prefillInput(text)" in plain and "prefillInput(quoted)" in ref
+    helper = body(model, "private func prefillInput(_ text: String) {")
+    assert "input.trimmingCharacters(in: .whitespacesAndNewlines)" in helper
+    assert 'input = draft.isEmpty ? text : input + "\\n\\n" + text' in helper
+    # Both open Ask and resize the panel for the text now in the box.
+    for part in (plain, ref):
+        assert part.index("tab = .ask") < part.index("onResize()")

@@ -1452,16 +1452,24 @@ final class OverlayModel: ObservableObject {
     /// Open Ask with a request already typed, for the person to finish and send
     /// (the check-in's Move and Cancel). Nothing is sent here.
     func askAbout(_ text: String) {
-        input = text
+        prefillInput(text)
         tab = .ask
         onResize()
+    }
+
+    /// The box is shared across tabs, so text already typed stays and the new
+    /// request goes after it, as a nudge's prefill does.
+    private func prefillInput(_ text: String) {
+        let draft = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        input = draft.isEmpty ? text : input + "\n\n" + text
     }
 
     /// Ask Harbor about something Today says needs you: Ask opens with it quoted.
     func askAbout(_ title: String, reference: String) {
         let quoted = "About “\(title)”" + (reference.isEmpty ? "" : " (\(reference))") + ": "
-        input = quoted
+        prefillInput(quoted)
         tab = .ask
+        onResize()
     }
 
     // Refreshes overlap (panel open, New chat, a finished turn); only the newest
