@@ -748,6 +748,9 @@ struct ProactiveBriefSection: View, Equatable {
         var emailTodos: [ProactiveTodo] = []
         /// The email to-dos Ready shows: every one whose email Ready does not already show.
         var readyEmailTodos: [ProactiveTodo] = []
+        /// Every open to-do, for the board: an email's own to-do (left off it, as the same
+        /// email) still moves that email to the column its due date puts it in.
+        var boardTodos: [ProactiveTodo] = []
         var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }
         /// The emails important enough for Ready too: the ones waiting on a reply.
         var importantEmails: [ProactiveThread] { emails.filter(\.needsReply) }
@@ -813,7 +816,8 @@ struct ProactiveBriefSection: View, Equatable {
                      study: studyCards.cards, found: foundItems,
                      due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails,
                      emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards),
-                     readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards))
+                     readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards),
+                     boardTodos: messages)
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -897,7 +901,7 @@ struct ProactiveBriefSection: View, Equatable {
                 Text(actions.analyzeError).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
             }
             if tab == .emails {
-                emailBoard(held.emailPages)
+                emailBoard(held.emailPages, todos: held.boardTodos)
             } else {
                 pageStack(pages, emails: false)
                 if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
@@ -943,14 +947,15 @@ struct ProactiveBriefSection: View, Equatable {
         var id: String { page.id }
     }
 
-    private func boardItems(_ pages: [ReadyPage]) -> [BoardItem] {
+    private func boardItems(_ pages: [ReadyPage], todos: [ProactiveTodo]) -> [BoardItem] {
         let now: Double = today.now.timeIntervalSince1970
         return pages.map { page in
             switch page {
             case .card(let card):
                 return BoardItem(page: page, column: BriefReady.column(card: card), reply: BriefReady.replyState(card: card))
             case .email(let thread):
-                return BoardItem(page: page, column: BriefReady.column(thread, now: now), reply: BriefReady.replyState(thread))
+                return BoardItem(page: page, column: BriefReady.column(thread, todos: todos, now: now),
+                                 reply: BriefReady.replyState(thread))
             case .todo(let todo):
                 return BoardItem(page: page, column: BriefReady.column(todo, now: now), reply: .none)
             }
@@ -959,8 +964,8 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// Every email at once in three columns (Act now, This week, Whenever), in place
     /// of paging through them. A tapped row opens its full card above the board.
-    @ViewBuilder private func emailBoard(_ pages: [ReadyPage]) -> some View {
-        let items: [BoardItem] = boardItems(pages)
+    @ViewBuilder private func emailBoard(_ pages: [ReadyPage], todos: [ProactiveTodo]) -> some View {
+        let items: [BoardItem] = boardItems(pages, todos: todos)
         let open: BoardItem? = items.first { $0.id == actions.emailHeroID }
         VStack(alignment: .leading, spacing: 16) {
             if let open { openEmail(open) }

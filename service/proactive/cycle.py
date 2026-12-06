@@ -604,6 +604,9 @@ def _served_thread(thread: dict, names: list[str]) -> dict:
 def _attended(thread: dict, now: float, tz: str) -> dict:
     kind, reason = attention(thread, now, tz)
     public = {k: v for k, v in thread.items() if k not in ("asked", "deadline")}
+    if kind == "deadline":
+        # The Emails board sorts the email by when it is due, as it does a to-do.
+        public["deadline_ts"] = thread["deadline"]["due_ts"]
     return {**public, "attention": kind, "attention_reason": reason}
 
 

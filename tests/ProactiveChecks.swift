@@ -643,6 +643,35 @@ struct ProactiveChecks {
         check(BriefReady.column(dueIn(4 * day), now: boardNow) == .thisWeek, "due in four days is This week")
         check(BriefReady.column(dueIn(nil), now: boardNow) == .thisWeek, "a to-do with no date is This week")
         check(BriefReady.column(dueIn(10 * day), now: boardNow) == .whenever, "due in ten days is Whenever")
+        // An email that names a deadline goes by it, as a to-do does, or by being fresh if that is sooner.
+        let deadlineState = decode(#"{"state":"ready","threads":[{"id":"thread:mail:d1","source":"mail","title":"Form","needs_reply":false,"received_ts":1799740800,"attention":"deadline","deadline_ts":1800086400},{"id":"thread:mail:d2","source":"mail","title":"Form","deadline_ts":"soon"}]}"#)
+        check(deadlineState?.threads.map(\.deadlineTs) == [1_800_086_400, nil], "a thread's deadline decodes; a bad one is none")
+        func deadline(_ seconds: Double, read ago: Double) -> ProactiveThread {
+            var thread = ProactiveThread(id: "thread:mail:d1", source: "mail", title: "Form", receivedTs: boardNow - ago)
+            thread.deadlineTs = boardNow + seconds
+            return thread
+        }
+        check(BriefReady.column(deadline(day, read: 3 * day), now: boardNow) == .actNow,
+              "read three days ago, due tomorrow: Act now")
+        check(BriefReady.column(deadline(4 * day, read: 3 * day), now: boardNow) == .thisWeek,
+              "read three days ago, due in four days: This week")
+        check(BriefReady.column(deadline(day, read: 3_600), now: boardNow) == .actNow, "fresh and due tomorrow: Act now")
+        check(BriefReady.column(deadline(10 * day, read: 3_600), now: boardNow) == .thisWeek,
+              "fresh, due in ten days: still This week, as a fresh read")
+        check(BriefReady.column(deadline(10 * day, read: 3 * day), now: boardNow) == .whenever,
+              "read long ago, due in ten days: Whenever")
+        // Its own to-do, which the board leaves off as the same email, counts by its due date too.
+        var formTodo = dueIn(day)
+        formTodo.ref = "mail:d1"
+        let quietRead = ProactiveThread(id: "thread:mail:d1", source: "mail", title: "Form", receivedTs: boardNow - 3 * day)
+        check(BriefReady.emailTodos([formTodo], besides: [quietRead], cards: []).isEmpty, "control: the board hides that to-do")
+        check(BriefReady.column(quietRead, todos: [formTodo], now: boardNow) == .actNow,
+              "an email whose own to-do is due tomorrow is Act now")
+        var otherTodo = formTodo
+        otherTodo.ref = "mail:d9"
+        check(BriefReady.column(quietRead, todos: [otherTodo, dueIn(nil)], now: boardNow) == .whenever,
+              "another email's to-do, or an undated one, leaves it where it was")
+        check(BriefReady.column(tabMail, todos: [formTodo], now: boardNow) == .actNow, "a reply stays Act now")
         // Its reply mark: drafted (one tap from sending), Harbor can draft, or none.
         let canAnswer = ProactiveThread(id: "e6", source: "mail", who: "Dana", title: "Lab", needsReply: true,
                                         replyRef: ["message_id": "<m1@x>"])

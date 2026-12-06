@@ -681,9 +681,12 @@ struct ProactiveThread: Decodable, Equatable, Identifiable {
     var replyRef: [String: String] = [:]
     /// What Clear sends back (cycle.item_fingerprint); empty from an older service.
     var fingerprint = ""
+    /// When a deadline the email names is due (the service's "deadline" attention);
+    /// nil for none and from an older service.
+    var deadlineTs: Double? = nil
 
     private enum Keys: String, CodingKey {
-        case id, source, account, who, title, summary, needs_reply, received_ts, reply_ref, fingerprint
+        case id, source, account, who, title, summary, needs_reply, received_ts, reply_ref, fingerprint, deadline_ts
     }
 
     init(id: String, source: String, account: String = "", who: String = "", title: String = "", summary: String = "",
@@ -704,6 +707,7 @@ struct ProactiveThread: Decodable, Equatable, Identifiable {
         receivedTs = c.lenient(.received_ts, Double.self).flatMap { $0.isFinite ? $0 : nil }
         replyRef = c.lenientRef(.reply_ref)
         fingerprint = c.lenientString(.fingerprint) ?? ""
+        deadlineTs = c.lenient(.deadline_ts, Double.self).flatMap { $0.isFinite ? $0 : nil }
     }
 
     /// Who it is from as a row shows it (BriefPlate.who); `who` stays as sent.
@@ -1236,10 +1240,28 @@ extension BriefReady {
     static func column(card: ProactiveCard) -> EmailColumn { .actNow }
 
     /// A reply is Act now; something to read is This week while it is fresh, else Whenever.
+    /// One that names a deadline goes by it as a to-do does, unless being fresh is sooner.
     static func column(_ thread: ProactiveThread, now: Double) -> EmailColumn {
         if thread.needsReply { return .actNow }
-        guard let at = thread.receivedTs, now - at < freshReadWindow else { return .whenever }
-        return .thisWeek
+        let read: EmailColumn
+        if let at = thread.receivedTs, now - at < freshReadWindow { read = .thisWeek } else { read = .whenever }
+        guard let due = thread.deadlineTs else { return read }
+        if due - now < actNowWindow { return .actNow }
+        return due - now < thisWeekWindow ? .thisWeek : read
+    }
+
+    /// The same, with the email's own dated to-dos counted too (emailTodos leaves them off
+    /// the board, as the same email): the soonest column of them all.
+    static func column(_ thread: ProactiveThread, todos: [ProactiveTodo], now: Double) -> EmailColumn {
+        let item = thread.id.hasPrefix("thread:") ? String(thread.id.dropFirst("thread:".count)) : thread.id
+        let order = EmailColumn.allCases
+        var best = column(thread, now: now)
+        for todo in todos where isEmail(todo.source) && !todo.done && todo.dueTs != nil
+            && !todo.ref.isEmpty && todo.ref == item {
+            let own = column(todo, now: now)
+            if (order.firstIndex(of: own) ?? 0) < (order.firstIndex(of: best) ?? 0) { best = own }
+        }
+        return best
     }
 
     /// A to-do goes by its due date: overdue or within two days, Act now; within a week,
