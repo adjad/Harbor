@@ -639,6 +639,27 @@ def test_meeting_request_waits_for_the_owner(world):
     assert booking["source_id"] == "native-1"
 
 
+@pytest.mark.parametrize("text, shown, phrase, day, minute, minutes", [
+    ("book 30 minutes monday", "on Monday, Dec 14 at 9:00 AM", "book 30 minutes on Dec 14 at 9:00 AM",
+     date(2026, 12, 14), 540, 30),
+    ("book 30 minutes on dec 21", "on Monday, Dec 21 at 9:00 AM", "book 30 minutes on Dec 21 at 9:00 AM",
+     date(2026, 12, 21), 540, 30),
+    ("book 1 hour friday", "on Friday, Dec 11 at 4:00 PM", "book 1 hour on Dec 11 at 4:00 PM",
+     date(2026, 12, 11), 960, 60),
+    ("book 30 minutes thursday", "tomorrow at 12:00 PM", "book 30 minutes tomorrow at 12:00 PM",
+     date(2026, 12, 10), 720, 30),
+])
+def test_a_proposed_phrase_said_back_asks_for_that_meeting(world, text, shown, phrase, day, minute, minutes):
+    turn_on(kinds={K.REQUEST_MEETING: True})
+    approve()
+    assert say(text) == f"Sam is free {shown} (EST). To ask for it, say “{phrase}”."
+    assert parse.classify(phrase, date(2026, 12, 9)) == parse.Parsed(
+        K.REQUEST_MEETING, day=day, minute=minute, minutes=minutes)
+    assert say(phrase) == f"I've asked Sam about {engine.minutes_phrase(minutes)} {shown} (EST). I'll let you know."
+    (request,) = store.load_state()["requests"].values()
+    assert request["start_ts"] == at(day.day, minute // 60) and request["minutes"] == minutes
+
+
 def test_meeting_request_declined_and_bounds(world):
     turn_on(kinds={K.REQUEST_MEETING: True})
     approve()

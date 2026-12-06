@@ -183,6 +183,14 @@ def day_phrase(day: date, today: date) -> str:
     return "on " + day.strftime("%A, %b %-d")
 
 
+def ask_day_phrase(day: date, today: date) -> str:
+    """"today", "tomorrow", "on Dec 14": a day the asker can say back in the booking form
+    (parse.acting takes one day and no comma)."""
+    if day in (today, today + timedelta(days=1)):
+        return day_phrase(day, today)
+    return "on " + day.strftime("%b %-d")
+
+
 def day_name(day: date, today: date) -> str:
     """"Today", "Tomorrow", "Thursday, Dec 10": a sentence's subject."""
     if day == today:
@@ -802,8 +810,8 @@ async def _act(request, key: str, scope: str, person: dict, parsed: parse.Parsed
                 return _slot_problem(problem, ctx, minutes, start), "refused", ""
             when = datetime.fromtimestamp(start, ctx.zone)
             return _say(ctx, "meeting_propose", day=day_phrase(when.date(), ctx.today),
-                        time=clock(start, ctx.zone), zone=zone_abbr(start, ctx.zone),
-                        minutes=minutes_phrase(minutes)), "answered", ""
+                        ask_day=ask_day_phrase(when.date(), ctx.today), time=clock(start, ctx.zone),
+                        zone=zone_abbr(start, ctx.zone), minutes=minutes_phrase(minutes)), "answered", ""
         async with _book_lock():
             state = await asyncio.to_thread(store.load_state)
             if _meeting_cap(state, key, ctx):
