@@ -130,6 +130,9 @@ _WHO_QUESTION = re.compile(
     r"|\bwho(?:['’]s|\s+is)\s+(?:it|this|that)\s+for\b"
     r"|\bwhich\s+(?:contact|person|recipient)\b"
     r"|\b(?:send|text|message|email|forward|share)\s+(?:it|this|that)\s+to\s+who(?:m)?\b", re.I)
+# Where a sentence of Harbor's reply ends; a title ("Dr. Lee") ends none.
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bSt\.)"
+                           r"(?<!\bJr\.)(?<!\bSr\.)(?<!\bMt\.)(?<!\bProf\.)\s+|\n")
 # Words a person's name can be, lower case or not.
 _RELATIONS = {"mom", "mum", "mother", "dad", "father", "mama", "papa", "sister", "brother", "sis",
               "bro", "wife", "husband", "partner", "grandma", "grandpa", "nana", "aunt", "uncle",
@@ -305,9 +308,16 @@ def _names_recipient(prompt: str, question: str) -> bool:
     if re.fullmatch(_CHANNEL, core, re.I):
         return bool(re.search(rf"\b{_CHANNEL}\b", asked, re.I))
     found = re.search(rf"(?<![\w]){re.escape(core)}(?![\w])", asked, re.I) if core else None
-    # "Should I add the Standup too?" -> "Standup" is about the message.
-    about_content = re.search(r"\b(?:add|include|keep|drop|leave|remove|mention|put|skip|cut)\b", asked, re.I)
-    if found and not (about_content and not _WHO_QUESTION.search(asked)):
+    # "Should I add the Standup too?" -> "Standup" is about the message. A
+    # sentence about it before the closing question ("I'll keep the bullet
+    # points as they are. Trishy or the family group?") leaves the names that
+    # question offers.
+    about_content = re.compile(r"\b(?:add|include|keep|drop|leave|remove|mention|put|skip|cut)\b", re.I)
+    if found and about_content.search(asked) and not _WHO_QUESTION.search(asked):
+        last = _SENTENCE_END.split(asked[:asked.rfind("?")])[-1]
+        found = None if about_content.search(last) else re.search(
+            rf"(?<![\w]){re.escape(core)}(?![\w])", last, re.I)
+    if found:
         words = re.findall(r"[\w'’.-]+", found.group())
         if (not any(w.lower() in _NOT_NAMES for w in words)
                 and all(w[0].isupper() or w[0].isdigit() or w.lower() in _GROUP_WORDS

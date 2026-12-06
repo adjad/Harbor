@@ -754,6 +754,61 @@ def test_an_either_or_about_the_content_is_not_a_recipient_question(question, an
     assert sr.referent([("what's tomorrow", PLAN), ("send this to Robin", question)], answer) is None
 
 
+# A sentence about the message before Harbor's closing question ("I'll keep the
+# bullet points as they are.") leaves a name that question offers a recipient.
+# A name only the content part holds, or a closing question about the content,
+# reads as before.
+CONTENT_BEFORE_THE_QUESTION = [
+    ("I'll keep the bullet points as they are. Should it go to Trishy or the family group?", "just Trishy", True),
+    ("Happy to! I can put it in a text. Trishy or the family group?", "just Trishy", True),
+    ("Sure, I'll leave the formatting simple. Trishy or the family group?", "Trishy", True),
+    ("I can include the dinner too if you want. Trishy or the family group?", "the family group", True),
+    ("Got it. I'll add it as one text. Should it go to Robin or the family group?", "Robin", True),
+    ("I'll keep the times as they are. Robin or Sam?", "Sam", True),
+    ("I will put it in one message. Robin Park or Robin Lee?", "Robin Lee", True),
+    ("Okay, I'll skip the markdown. Trishy or the family group?", "just Trishy please", True),
+    ("Should I add the Standup too? Robin or the family group?", "Robin", True),
+    ("Trishy or the family group? I'll keep the bullet points as they are.", "Trishy", True),
+    ("I'll keep the bullets.\nTrishy or the family group?", "Trishy", True),
+    ("**I'll keep the bullet points as they are.** Should it go to **Trishy** or the **family group**?",
+     "just Trishy", True),
+    ("I'll keep the bullets. Should it go to Dr. Lee or the family group?", "Dr. Lee", True),
+    ("I'll keep it short. Who should get it, Trishy or the group?", "Trishy", True),
+    ("Should I add Robin to the list too? Robin or Sam?", "Robin", True),
+    ("I'll keep the bullets. Sam or the family group?", "the family group", True),
+    ("Should I add the Standup too?", "standup", False),
+    ("I can add the Standup too. Should I?", "Standup", False),
+    ("Should I mention Dr. Patel?", "Patel", False),
+    ("Should I mention Dr. Patel?", "Dr. Patel", False),
+    ("Should I mention Dr. Patel or keep it vague?", "Dr. Patel", False),
+    ("Should I include the Zoom link?", "Zoom", False),
+    ("I'll put Robin's notes at the top. Want it to go to Sam?", "Robin", False),
+    ("Should I add the Standup too? Robin or the family group?", "Standup", False),
+    ("Trishy or the family group? Or should I keep it for later?", "Trishy", False),
+    ("Want me to add the 6pm dinner too, or keep it short?", "keep it short", False),
+    ("Should I include the dinner or leave it out?", "leave out dinner", False),
+    ("Should I keep the **Dinner** item or drop it?", "drop it", False),
+    ("I'll keep the Standup in. Should I drop the Dinner?", "Dinner", False),
+    ("I'll leave out the Dinner. Should I keep the Standup?", "Standup", False),
+    ("Should I mention Mr. Lee too? Or keep it short?", "Mr. Lee", False),
+    ("I'll keep it short. Should it go to Trishy, or should I add the Dinner?", "Trishy", False),
+    ("I'll keep the bullets as they are. Anything else?", "Trishy", False),
+    ("Trishy or the family group?", "just Trishy", True),
+    ("I'll add the Dinner too. Who should get it?", "Dinner", False),
+    ("I'll keep the bullets. Sam or the family group?", "Monday", False),
+    ("I'll leave out the Monday part. Sam or the family group?", "Monday", False),
+    ("I'll put it in a text. Should I send it now or later?", "now", False),
+    ("I can keep it as is. Text or email?", "text", True),
+    ("I'll keep it short. What's her number?", "+1 555 010 0123", True),
+]
+
+
+@pytest.mark.parametrize("question, answer, sends", CONTENT_BEFORE_THE_QUESTION)
+def test_a_sentence_about_the_message_before_the_question_keeps_its_names(question, answer, sends):
+    got = sr.referent([("what's tomorrow", PLAN), ("send this to trishe", question)], answer)
+    assert got == (sr.for_text(PLAN) if sends else None)
+
+
 @pytest.mark.parametrize("question, answer", [
     ("Should I send the Friday plan or just Monday?", "just Monday"),
     ("Monday or Tuesday?", "Monday"),
