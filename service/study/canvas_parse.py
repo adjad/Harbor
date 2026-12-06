@@ -240,6 +240,31 @@ def _parse_day(text: str, today: date) -> tuple[date, re.Match] | None:
     return (found, m) if found else None
 
 
+# The words a due, availability, status or submitted line may put before its date ("Due Nov 14",
+# "Not available until Nov 18", "Late - Submitted Nov 6", "Locked until Nov 18", "Mon, Nov 16"),
+# along with the status words in _STATUS_WORDS. Any other word before the date makes the line a
+# title that names a day ("Warm-up Nov 16", "Quiz on Nov 6").
+_DATE_LEAD_WORDS = {"due", "date", "deadline", "available", "availability", "not", "until", "from", "by", "on",
+                    "at", "after", "was", "past", "overdue", "submitted", "graded", "posted", "assigned", "open",
+                    "opens", "close", "closes", "closed", "ends", "starts", "lock", "locks", "locked", "unlock",
+                    "unlocks", "unlocked", "today", "tomorrow", "yesterday", "pt", "pts", "point", "points",
+                    "am", "pm",
+                    "mon", "monday", "tue", "tues", "tuesday", "wed", "weds", "wednesday", "thu", "thur",
+                    "thurs", "thursday", "fri", "friday", "sat", "saturday", "sun", "sunday"}
+
+
+def _date_led(line: str) -> bool:
+    """Whether a line is a date line: a date with nothing before it but label words, numbers and
+    punctuation, or a "5 points • Nov 18" style run that ends in a bullet before the date."""
+    m = _DATE.search(line or "")
+    if not m:
+        return False
+    if re.search(r"[•|·]\s*$", line[:m.start()]):
+        return True
+    return all(word.lower() in _DATE_LEAD_WORDS or word.lower() in _STATUS_WORDS
+               for word in re.findall(r"[A-Za-z]+", line[:m.start(1)]))
+
+
 def _at(day: date, hm: tuple[int, int] | None, zone: ZoneInfo) -> float:
     hour, minute = hm or (23, 59)
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone).timestamp()
@@ -637,7 +662,7 @@ def _parse_course_grades(lines: list[str], b: _Builder, course_id: str, title: s
             if re.fullmatch(r"\d{1,3}(?:\.\d+)?\s*%", line):
                 row["percent"] = True
                 continue
-            when = parse_due(line, now=b.now, timezone=b.timezone) if _DATE.search(line) else None
+            when = parse_due(line, now=b.now, timezone=b.timezone) if _date_led(line) else None
             if when is not None:
                 if "due" not in row:
                     row["due"] = when
@@ -721,7 +746,9 @@ def _parse_assignments(lines: list[str], b: _Builder, course_id: str, title: str
                 item["want_due"] = True
                 continue
             due = re.match(r"^due:?\s*(.+)$", line, re.I)
-            text = due.group(1) if due else (line if item.get("want_due") or len(line) <= 40 else "")
+            # A bare line is a due date only when it leads with its date: "Warm-up Nov 16" is the next title.
+            text = due.group(1) if due else (line if item.get("want_due") or (len(line) <= 40 and _date_led(line))
+                                             else "")
             when = parse_due(text, now=b.now, timezone=b.timezone) if text and _DATE.search(text) else None
             if when is not None:
                 item["due"], item["fields"], item["want_due"] = when, True, False
@@ -752,8 +779,8 @@ def _parse_todo(lines: list[str], b: _Builder, course_id: str | None, title: str
     cname = _course_name(title, lines, plain=home) if course_id else _course_from_title(title)
     default_cid = b.course(cname, canvas_id=course_id) if course_id else None
     for i, line in enumerate(lines):
-        if not _DATE.search(line):
-            continue
+        if not _date_led(line):
+            continue  # no date, or a title that names a day ("Warm-up Nov 16")
         due = parse_due(line, now=b.now, timezone=b.timezone)
         if due is None:
             continue
@@ -765,7 +792,7 @@ def _parse_todo(lines: list[str], b: _Builder, course_id: str | None, title: str
         back = [l for l in lines[max(0, i - 3):i]]
         candidates = []
         for prev in reversed(back):
-            if (_DATE.search(prev) or _is_nav(prev) or _TODO_HEADERS.match(prev)
+            if (_date_led(prev) or _is_nav(prev) or _TODO_HEADERS.match(prev)
                     or re.fullmatch(r"\d+(?:\.\d+)?\s*(?:pts?|points?)", prev, re.I)):
                 if candidates:
                     break
