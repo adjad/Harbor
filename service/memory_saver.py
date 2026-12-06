@@ -750,7 +750,9 @@ async def load_for_brief(client, *, asked: bool) -> str:
         if asked:
             note_intent()
         with hold():
-            await asyncio.wait_for(_load_shared(client, model), BRIEF_LOAD_TIMEOUT_S)
+            # Shielded: the load is shared with a window or the switch-off reload, so a
+            # Brief that gives up waiting must not cancel it under them.
+            await asyncio.wait_for(asyncio.shield(_load_shared(client, model)), BRIEF_LOAD_TIMEOUT_S)
             return "loaded" if model in set(await client.loaded_models()) else "failed"
     except Exception as exc:  # noqa: BLE001 — best effort: the Brief falls back to rules
         log.info("memory saver: Brief load failed: %s", type(exc).__name__)

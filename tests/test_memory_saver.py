@@ -1388,6 +1388,30 @@ def test_a_failed_brief_load_falls_back_quietly():
     assert not M.held()
 
 
+def test_a_brief_timeout_does_not_cancel_the_load_a_window_is_waiting_on(monkeypatch):
+    # The Brief gives up after BRIEF_LOAD_TIMEOUT_S, but the load it joined belongs to
+    # the batch window (or the switch-off reload) too: cancelling it would raise
+    # CancelledError in their tick and end the idle-unloader loop for the session.
+    monkeypatch.setattr(M, "BRIEF_LOAD_TIMEOUT_S", 0.05)
+
+    class Slow(FakeClient):
+        async def load(self, model):
+            self.calls.append(("load-start", model))
+            await asyncio.sleep(0.2)
+            self.loaded.add(model)
+            self.calls.append(("load-done", model))
+    c = Slow(loaded=False)
+
+    async def run():
+        window = asyncio.create_task(M._load_shared(c, MODEL))
+        await asyncio.sleep(0)               # the window's load is under way
+        brief = await M.load_for_brief(c, asked=True)
+        await window                          # must finish, not raise CancelledError
+        return brief
+    assert asyncio.run(run()) == "failed"
+    assert c.calls == [("load-start", MODEL), ("load-done", MODEL)]
+
+
 def test_a_resident_model_is_reported_as_resident_under_pressure(monkeypatch):
     # The log should say the model is there, not that pressure kept it from loading.
     monkeypatch.setattr(M, "pressure_level", lambda: M.WARN)
