@@ -270,6 +270,64 @@ def test_one_course_grades_table():
     assert {a["id"] for a in again.assignments} == {a["id"] for a in page.assignments}
 
 
+# --- a score cell that is not a number ----------------------------------------------------
+
+def _grade_rows(text):
+    page = cp.parse_page("https://canvas.example.edu/courses/12345/grades", "Grades for Jordan Example: Statistics",
+                         text, now=NOW, timezone=TZ)
+    return sorted((a["title"], a["due_ts"], a["points"], a["score"], a["status"]) for a in page.assignments)
+
+
+GRADES_HEAD = "Name\nDue\nSubmitted\nStatus\nScore\nOut of\n"
+GRADES_NEXT = "Lab 2\nLabs\nNov 9 by 11:59pm\n8\n/ 10\nTotal: 90% (A-)\n"
+LAB2 = ("Lab 2", at(2026, 11, 9, 23, 59), 10.0, 8.0, "graded")
+WORD_GRADES = ["EX", "ex", "Ex", "A-", "A", "B+", "C", "D-", "F", "E", "Incomplete", "incomplete"]
+
+
+@pytest.mark.parametrize("cell", WORD_GRADES)
+def test_course_grades_an_excused_letter_or_incomplete_score_is_the_rows_grade(cell):
+    due = at(2026, 11, 7, 23, 59)
+    after_due = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n{cell}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(after_due) == [("Homework 3", due, 10.0, None, "graded"), LAB2]
+    no_group = f"{GRADES_HEAD}Homework 3\n{cell}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(no_group) == [("Homework 3", None, 10.0, None, "graded"), LAB2]
+    after_score = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n9\n/ 10\n{cell}\n{GRADES_NEXT}"
+    assert _grade_rows(after_score) == [("Homework 3", due, 10.0, 9.0, "graded"), LAB2]
+
+
+# Cells and next-row titles that were read right before this change, and still.
+@pytest.mark.parametrize("cell, homework", [
+    ("Excused", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "graded")),
+    ("excused", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "graded")),
+    ("Complete", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "submitted")),
+    ("-", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "upcoming")),
+    ("9", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, 9.0, "graded")),
+    ("missing", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "missing")),
+    ("late", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "late")),
+    ("graded", ("Homework 3", at(2026, 11, 7, 23, 59), 10.0, None, "graded")),
+])
+def test_course_grades_other_score_cells_read_as_before(cell, homework):
+    text = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n{cell}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(text) == [homework, LAB2]
+
+
+@pytest.mark.parametrize("title", ["Extra credit", "Exam 1", "EX 2", "A+ work", "A1", "AB", "a", "G"])
+def test_course_grades_a_short_next_title_still_starts_a_row(title):
+    text = f"{GRADES_HEAD}Homework 3\nHomework\nNov 7 by 11:59pm\n{title}\n/ 10\n{GRADES_NEXT}"
+    assert _grade_rows(text) == sorted([("Homework 3", at(2026, 11, 7, 23, 59), None, None, "upcoming"),
+                                        (title, None, 10.0, None, "upcoming"), LAB2])
+
+
+def test_course_grades_word_scores_make_no_rows_of_their_own():
+    text = (f"{GRADES_HEAD}Homework 3\nNov 7 by 11:59pm\nEX\n/ 10\nEssay 1\nNov 8 by 11:59pm\nA-\n/ 100\n"
+            "Lab 2\nNov 9 by 11:59pm\nIncomplete\n/ 5\nLab 5: Lists\nNov 14 by 11:59pm\nmissing\n-\n/ 20\n"
+            "Total: 87.5% (B+)\n")
+    rows = {r[0]: r for r in _grade_rows(text)}
+    assert set(rows) == {"Homework 3", "Essay 1", "Lab 2", "Lab 5: Lists"}
+    assert [rows[t][2:] for t in ("Homework 3", "Essay 1", "Lab 2", "Lab 5: Lists")] == [
+        (10.0, None, "graded"), (100.0, None, "graded"), (5.0, None, "graded"), (20.0, None, "missing")]
+
+
 ASSIGNMENTS = """Account Dashboard Courses Calendar Inbox History Help
 Search for Assignment
 Show By Date

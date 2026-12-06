@@ -645,6 +645,11 @@ def _parse_course_grades(lines: list[str], b: _Builder, course_id: str, title: s
             if low in _STATUS_WORDS:
                 row["status"] = _STATUS_WORDS[low]
                 continue
+            if low in ("ex", "incomplete") or re.fullmatch(r"[A-F][+-]?", line):
+                # A grade that is not a number (excused, a letter, incomplete): the row is graded.
+                row["has_score"] = True
+                row.setdefault("status", "graded")
+                continue
             pair = _SCORE_PAIR.match(line)
             if pair:
                 row["score"], row["points"], row["has_score"] = _num(pair.group(1)), _num(pair.group(2)), True
