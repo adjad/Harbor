@@ -65,6 +65,20 @@ class _BadExpression(ValueError):
     pass
 
 
+def _real_pow(base, exp):
+    """base ** exp, never a complex number. Python gives a negative base to a
+    fractional power its complex principal root: "(-27)^(1/3)" came back as
+    '(1.5000000000000004+2.598076211353316j)'. An odd root (exp = 1/3, -1/5, ...)
+    has one real answer, the one people mean; any other such power is refused."""
+    value = pow(base, exp)
+    if not isinstance(value, complex):
+        return value
+    n = 1 / exp
+    if math.isfinite(n) and abs(n - round(n)) < 1e-9 and round(n) % 2 == 1:
+        return -pow(-base, exp)
+    raise _BadExpression("a negative number to that power has no real result")
+
+
 def _bounded_pow(*args):
     """pow() with the same operand bounds as `**`; the raw builtin is one
     uninterruptible C call, so pow(7, 10**9) would stall the whole service."""
@@ -72,7 +86,7 @@ def _bounded_pow(*args):
         base, exp = args
         if abs(base) > _MAX_POW_BASE or abs(exp) > _MAX_POW_EXP:
             raise _BadExpression("that power is too large to compute")
-        return pow(base, exp)
+        return _real_pow(base, exp)
     if len(args) == 3:
         base, exp, mod = args
         if not all(isinstance(v, int) for v in args):
@@ -106,6 +120,7 @@ def _eval(node: ast.AST) -> float:
         if isinstance(node.op, ast.Pow):
             if abs(left) > _MAX_POW_BASE or abs(right) > _MAX_POW_EXP:
                 raise _BadExpression("that power is too large to compute")
+            return _real_pow(left, right)
         if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
             raise _BadExpression("division by zero")
         return op(left, right)

@@ -128,6 +128,26 @@ def test_calculate() -> None:
     check("wrong argument count is a plain error, not a crash",
           calculate("sqrt(1, 2)").startswith("(error"))
 
+    print("\n  a negative number to a fractional power is never a complex number")
+    # Python's power gives the complex principal root: "the cube root of -27" came
+    # back as '(1.5000000000000004+2.598076211353316j)'. An odd root has one real
+    # answer; any other fractional power of a negative number is refused.
+    for expr, want in [("(-8)**(1/3)", "-2"), ("(-27)^(1/3)", "-3"), ("pow(-8, 1/3)", "-2"),
+                       ("(-32)**(1/5)", "-2"), ("(-8)**(-1/3)", "-0.5"), ("(-1)**(1/3)", "-1"),
+                       ("(-8)**(1/3)+1", "-1"),
+                       # unchanged
+                       ("8**(1/3)", "2"), ("-8**(1/3)", "-2"), ("(-2)**3", "-8"), ("(-8)**2", "64"),
+                       ("2**-1", "0.5"), ("(-2)**-1", "-0.5"), ("(-8.0)**3", "-512"),
+                       ("pow(-2, 3)", "-8"), ("0**0.5", "0"), ("(-0.0)**0.5", "0"),
+                       ("abs((-8)**(1/3))", "2"), ("27**(1/3)", "3"),
+                       ("sqrt(-4)", "(error: math domain error.)")]:
+        got = calculate(expr)
+        check(f"{expr!r} = {want}", got == want, f"got {got!r}")
+    for expr in ["(-8)**0.5", "(-8)**(2/3)", "pow(-4, 0.5)", "(-1)**0.5"]:
+        got = calculate(expr)
+        check(f"{expr!r} has no real result",
+              got.startswith("(error") and "no real result" in got and "j" not in got, f"got {got!r}")
+
 
 def test_conversions() -> None:
     print("\nunit conversion")
