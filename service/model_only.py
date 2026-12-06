@@ -956,9 +956,9 @@ def strip_call_text(text: str, tool_names) -> str:
                 and not _CALL_DEBRIS.fullmatch(after)):
             return m.group(0)
         # A call between two words leaves a space, or the line break it took:
-        # "Sure! Reminder set for 5."
+        # "Sure! Reminder set for 5." One that ends a sentence leaves none.
         before, rest = prose[:m.start()].rsplit("\n", 1)[-1], prose[m.end():].split("\n", 1)[0]
-        if before[-1:].strip() and rest[:1].strip():
+        if before[-1:].strip() and rest[:1].strip() and ("\n" in m.group(0) or rest[:1] not in ".,;:!?)]}"):
             return "\n" if "\n" in m.group(0) else " "
         return ""
 

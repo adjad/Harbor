@@ -253,6 +253,15 @@ def test_code_that_names_a_tool_is_kept(code):
     ('```tool_code\nprint(default_api.get_weather(city="Paris"))\n```\nIt will be sunny.', "It will be sunny."),
     ('```python\nprint(default_api.web_search(query="cats"))\n```', ""),
     ('print(default_api.get_weather(city="Paris"))', ""),
+    # A call that ends a sentence leaves no space before the punctuation.
+    ('Let me check get_weather(city="Paris").', "Let me check."),
+    ("Let me look that up web_search(query='cats')!", "Let me look that up!"),
+    ("Here you go get_upcoming(period='today'):", "Here you go:"),
+    ('Let me check get_weather(city="Paris"), then answer.', "Let me check, then answer."),
+    ('Is it sunny get_weather(city="Paris")?', "Is it sunny?"),
+    ('Let me check get_weather(city="Paris") (soon).', "Let me check (soon)."),
+    ('Okay get_weather(city="Paris") — sunny.', "Okay — sunny."),
+    ('Done get_weather(city="Paris") 5 minutes ago.', "Done 5 minutes ago."),
 ])
 def test_a_call_written_as_text_is_still_removed(leak, plain):
     assert mo.strip_call_text(leak, _CODE_NAMES) == plain
