@@ -142,6 +142,42 @@ def test_the_persons_own_roles_are_never_changed(engine):
     assert _resolved({"roles": {"fast": BASE}})["fast"] == BASE
 
 
+def test_a_role_of_the_persons_own_leaves_the_other_stranded_roles_moving(engine):
+    # Picking only a Coding model in Settings writes just that role; the roles it did not
+    # name still come from the code defaults and must not fall back to a missing base.
+    engine(TUNED)
+    roles = _resolved({"roles": {"coder": "Some-Coder", "fast": BASE}})
+    assert {r: roles[r] for r in ("agent", "general", "vision")} == dict.fromkeys(
+        ("agent", "general", "vision"), TUNED)
+    assert roles["coder"] == "Some-Coder" and roles["fast"] == BASE     # their own, untouched
+
+
+def test_a_role_of_the_persons_own_on_an_8gb_mac_with_only_e2b(engine, monkeypatch):
+    engine(catalog.GEMMA_E2B_MTP.id, owner="Jundot")
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Test chip", 8))
+    roles = _resolved({"roles": {"coder": "Some-Coder"}})
+    assert roles["agent"] == roles["fast"] == catalog.GEMMA_E2B_MTP.id
+    assert roles["coder"] == "Some-Coder"
+
+
+def test_picking_only_a_coding_model_keeps_every_other_role_on_the_installed_gemma(engine, tmp_path,
+                                                                                    monkeypatch):
+    monkeypatch.setattr(config, "USER_CONFIG", tmp_path / "cfg" / "config.yaml")
+    engine(TUNED)
+    config.models_config.cache_clear()
+    try:
+        assert config.models_config()["roles"]["agent"] == TUNED
+        config.set_roles({"coding": "Some-Coder-Model"})
+        roles = config.models_config()["roles"]
+        assert roles["coding"] == "Some-Coder-Model"
+        assert {r: roles[r] for r in ("fast", "router", "general", "agent", "reasoning")} == dict.fromkeys(
+            ("fast", "router", "general", "agent", "reasoning"), TUNED)
+        assert config.role_to_model("agent") == TUNED
+        assert config.role_to_model("coding") == "Some-Coder-Model"
+    finally:
+        config.models_config.cache_clear()
+
+
 def test_external_mode_never_looks(engine, monkeypatch):
     engine(TUNED)
     monkeypatch.setattr(mode, "is_bundled", lambda: False)

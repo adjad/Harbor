@@ -126,15 +126,16 @@ from service.publication_authority import mutating as _publication_mutation, rev
 
 
 def _stranded_roles(config: dict, overlay: dict) -> dict:
-    """Code-default roles name base Gemma, which 0.5.0 no longer offers. With no roles of
-    the person's own (a fresh or lost overlay) on a built-in-engine Mac where base is
-    missing but Harbor's tuned Gemma is on disk, the roles that name base move to it, so
-    the Mac isn't pointed at a model it doesn't have. On an 8 GB Mac that holds only
-    Gemma 4 E2B, they move to E2B the same way. The tuned Gemma wins when both are there,
-    unless this Mac's memory can't hold it and E2B fits.
+    """Code-default roles name base Gemma, which 0.5.0 no longer offers. On a built-in-engine
+    Mac where base is missing but Harbor's tuned Gemma is on disk, the roles that still
+    come from the code defaults and name base move to it, so the Mac isn't pointed at a
+    model it doesn't have. A role of the person's own (saved in the overlay, even one that
+    names base) is never moved; picking one role in Settings leaves the others resolving
+    here. On an 8 GB Mac that holds only Gemma 4 E2B, they move to E2B the same way. The
+    tuned Gemma wins when both are there, unless this Mac's memory can't hold it and E2B fits.
     Nothing is written."""
-    if "roles" in overlay:
-        return config
+    own = overlay.get("roles")
+    own = own if isinstance(own, dict) else {}
     try:
         from service.engine import mode
         if not mode.is_bundled():
@@ -145,7 +146,8 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
         tuned = (catalog.GEMMA_E4B_HARBOR.id, catalog.GEMMA_E4B_HARBOR_PRERELEASE.id,
                  catalog.GEMMA_E2B_MTP.id)
         roles = config.get("roles") or {}
-        if base not in roles.values():
+        stranded = {r for r, m in roles.items() if m == base and r not in own}
+        if not stranded:
             return config
         from service.engine.downloads import check_failed
         found = catalogue_models_on_disk([mode.engine_data_dir() / "models"], wanted=(base, *tuned))
@@ -161,7 +163,7 @@ def _stranded_roles(config: dict, overlay: dict) -> dict:
             return config
     except Exception:  # noqa: BLE001 — an unreadable folder is no reason to change roles
         return config
-    return {**config, "roles": {r: (use if m == base else m) for r, m in roles.items()}}
+    return {**config, "roles": {r: (use if r in stranded else m) for r, m in roles.items()}}
 
 
 @lru_cache
