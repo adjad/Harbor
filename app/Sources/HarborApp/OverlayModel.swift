@@ -1272,7 +1272,7 @@ final class OverlayModel: ObservableObject {
         var merged: [Turn] = []
         var next = 0
         for saved in history {
-            if let match = local[next...].firstIndex(where: { $0.role == saved.role && $0.text == saved.text }) {
+            if let match = local[next...].firstIndex(where: { sameTurn($0, saved) }) {
                 merged += local[next...match]
                 next = match + 1
             } else {
@@ -1289,10 +1289,47 @@ final class OverlayModel: ObservableObject {
         var overlap = min(history.count, local.count)
         while overlap > 0 {
             let tail = history.suffix(overlap), head = local.prefix(overlap)
-            if zip(tail, head).allSatisfy({ $0.role == $1.role && $0.text == $1.text }) { break }
+            if zip(tail, head).allSatisfy({ sameTurn($0, $1) }) { break }
             overlap -= 1
         }
         return Array(history.dropLast(overlap)) + local
+    }
+
+    /// The line the service saves for each attachment marker the transcript keeps.
+    private static let savedAttachmentLines: [String: String] = [
+        "[image]": "[image attached]", "[screen]": "[screen capture attached]",
+        "[clip]": "[video clip attached]", "[document]": "[document attached]",
+    ]
+
+    /// One turn, here and in the saved history. A question sent with an attachment
+    /// reads "What's this? [image]" here (QueuedPrompt.historyMarker) and
+    /// "What's this?\n[image attached]" saved (service/main.py), or the marker line
+    /// alone when nothing was typed: the same question with the same attachment.
+    static func sameTurn(_ a: Turn, _ b: Turn) -> Bool {
+        guard a.role == b.role else { return false }
+        if a.text == b.text { return true }
+        guard a.role == "user" else { return false }
+        return savedForm(a.text) == savedForm(b.text)
+    }
+
+    /// A user turn's text as the service saves it: "question\n[image attached]", or the
+    /// marker line alone. Text with no attachment marker is returned as it is.
+    private static func savedForm(_ text: String) -> String {
+        var question = text
+        var line: String?
+        if let marker = QueuedPrompt.historyMarkers.first(where: { text.hasSuffix(" " + $0) }) {
+            question = String(text.dropLast(marker.count + 1))
+            line = savedAttachmentLines[marker]
+        } else if let saved = AskRecall.serviceMarkers.first(where: { text.hasSuffix("\n" + $0) }) {
+            question = String(text.dropLast(saved.count + 1))
+            line = saved
+        } else if let saved = AskRecall.serviceMarkers.first(where: { text.trimmingCharacters(in: .whitespacesAndNewlines) == $0 }) {
+            question = ""
+            line = saved
+        }
+        guard let line else { return text }
+        let asked = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        return asked.isEmpty ? line : asked + "\n" + line
     }
 
     func run(_ command: NotchCommand) {

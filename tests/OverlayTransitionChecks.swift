@@ -1167,6 +1167,41 @@ struct OverlayTransitionChecks {
         let merged = OverlayModel.merging(history: history, into: local)
         check(merged.map(\.text) == ["window", "w", "mail?", "Two emails.", "oops"] && merged[3].toolCalls.count == 1,
               "Saved history merges around archived turns, keeping their detail and the local-only error")
+        // A question sent with an attachment reads "What's this? [image]" here and
+        // "What's this?\n[image attached]" saved: one question, kept in its local detail.
+        func user(_ text: String) -> OverlayModel.Turn { OverlayModel.Turn(role: "user", text: text) }
+        func said(_ text: String) -> OverlayModel.Turn { OverlayModel.Turn(role: "assistant", text: text) }
+        let attached: [(String, [OverlayModel.Turn], [OverlayModel.Turn], [String])] = [
+            ("an image", [user("What's this?\n[image attached]"), said("A cat.")], [user("What's this? [image]"), said("A cat.")],
+             ["What's this? [image]", "A cat."]),
+            ("a Look capture", [user("What's on this page?\n[screen capture attached]"), said("A pricing table.")],
+             [user("What's on this page? [screen]"), said("A pricing table.")], ["What's on this page? [screen]", "A pricing table."]),
+            ("a clip", [user("What happens?\n[video clip attached]"), said("A dog runs.")], [user("What happens? [clip]"), said("A dog runs.")],
+             ["What happens? [clip]", "A dog runs."]),
+            ("a document", [user("Summarize\n[document attached]"), said("It says hi.")], [user("Summarize [document]"), said("It says hi.")],
+             ["Summarize [document]", "It says hi."]),
+            ("an attachment alone", [user("[image attached]"), said("A cat.")], [user(" [image]"), said("A cat.")], [" [image]", "A cat."]),
+            ("two of them, then a plain one", [user("A?\n[image attached]"), said("a"), user("B?\n[image attached]"), said("b"),
+                                               user("Is it cute?"), said("Yes.")],
+             [user("A? [image]"), said("a"), user("B? [image]"), said("b"), user("Is it cute?"), said("Yes.")],
+             ["A? [image]", "a", "B? [image]", "b", "Is it cute?", "Yes."]),
+            // The same words asked plainly in the Chat window first stay their own question.
+            ("a plain one asked first", [user("Q?"), said("A0"), user("Q?\n[image attached]"), said("A1")],
+             [user("Q? [image]"), said("A1")], ["Q?", "A0", "Q? [image]", "A1"]),
+            // Another attachment, or none, is another question.
+            ("another attachment", [user("Q?\n[screen capture attached]"), said("A")], [user("Q? [image]"), said("A")],
+             ["Q?\n[screen capture attached]", "Q? [image]", "A"]),
+            ("none saved", [user("Q?"), said("A")], [user("Q? [image]"), said("A")], ["Q?", "Q? [image]", "A"]),
+            ("a marker typed as words", [user("look [image]"), said("ok")], [user("look [image]"), said("ok")], ["look [image]", "ok"]),
+            ("a reply that mentions one", [user("hi"), said("Here [image]")], [user("hi"), said("Here [image]")], ["hi", "Here [image]"]),
+        ]
+        for (name, savedTurns, keptTurns, shown) in attached {
+            let mergedTurns = OverlayModel.merging(history: savedTurns, into: keptTurns).map(\.text)
+            check(mergedTurns == shown, "Merging \(name): \(mergedTurns)")
+        }
+        let loading = OverlayModel.joining(history: [user("What's this?\n[image attached]"), said("A cat.")],
+                                           before: [user("What's this? [image]"), said("A cat.")])
+        check(loading.map(\.text) == ["What's this? [image]", "A cat."], "A question asked while the chat loaded is kept once")
         print("PASS: the debug export covers every chat since launch; reopened chats continue with full detail")
     }
     #endif
