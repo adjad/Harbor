@@ -1778,6 +1778,12 @@ MAX_NOTE_TODOS = 60
 # --- picked WhatsApp, Slack and Discord chats (auto-add only) ----------------------
 
 
+def chat_item_id(platform: str, channel_id: str) -> str:
+    """The item id of one picked chat: what auto-add's records hold instead of the chat's
+    own id, and what unpicking it scrubs them by (ProactiveStore.forget_chat_quotes)."""
+    return "chats:" + _digest(platform, channel_id)
+
+
 def chat_items(now: float | None = None, *, own: str | None = None,
                window: float = TEXT_WINDOW_S) -> list[dict]:
     """One item per picked chat with a line written to the owner in the window, for
@@ -1859,7 +1865,7 @@ def _chat_item(pid: str, app: str, channel_id: str, messages: list, to_owner: se
     last_in = incoming[-1]
     speaker = line_who[-1]
     who = (speaker or chat) if not group else (f"{speaker} in {chat}" if speaker else chat)
-    return dict(id="chats:" + _digest(pid, channel_id), source="chats", account=own, raw_account="",
+    return dict(id=chat_item_id(pid, channel_id), source="chats", account=own, raw_account="",
                 app=app, platform=pid, who=who, title=chat, text=text, lines=quotes, line_ts=line_ts,
                 line_who=line_who, pending=pending, received_ts=float(last_in.timestamp),
                 replied=newest.direction == "out", group=group, person=True, unread=last_in.unread,

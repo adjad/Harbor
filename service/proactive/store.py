@@ -482,6 +482,39 @@ class ProactiveStore:
             data.setdefault("erased_at", {})[account] = time.time()
             self._write("decisions.json")
 
+    def forget_chat_quotes(self, item_ids, *, app: str | None = None) -> int:
+        """A picked chat unpicked, or its app disconnected and erased: forget the chat's
+        words everywhere auto-add kept them. Its records (and, with `app`, every record from
+        that app) lose the quote, who wrote it and the app; what Undo and "never add it
+        twice" need stays (kind, title, times, the native identifier, fingerprints). Its
+        cards leave the Brief; a done card comes back at the next cycle, built from the
+        scrubbed record. Returns how many records were scrubbed."""
+        ids = {str(i) for i in item_ids or () if str(i).startswith("chats:")}
+        app = (app or "").strip().casefold()
+        def from_chat(item_id, record_app="") -> bool:
+            return str(item_id) in ids or bool(app and str(item_id).startswith("chats:")
+                                                and str(record_app or "").strip().casefold() == app)
+        with self._lock:
+            records = self.auto_added()
+            scrubbed = 0
+            for key, record in list(records.items()):
+                if isinstance(record, dict) and from_chat(record.get("item_id"), record.get("app")) \
+                        and any(k in record for k in _CHAT_WORDS):
+                    records[key] = {k: v for k, v in record.items() if k not in _CHAT_WORDS}
+                    ids.add(str(record.get("item_id")))
+                    scrubbed += 1
+            if scrubbed:
+                self._write("decisions.json")
+            def chat_card(card) -> bool:
+                return isinstance(card, dict) and any(r.removeprefix("autoadd:") in ids for r in _card_refs(card))
+            state = self.state()
+            cards = state.get("cards") or []
+            kept = [c for c in cards if not chat_card(c)]
+            if len(kept) != len(cards):
+                state["cards"] = kept
+                self._write("state.json")
+            return scrubbed
+
     def erased_accounts(self) -> set[str]:
         with self._lock:
             return {str(a).casefold() for a in (self._read("decisions.json").get("erased_at") or {})}
@@ -494,6 +527,7 @@ class ProactiveStore:
 THREAD_LOCK_S = 3600
 OWNER = "me"                             # sources.OWN: the owner's bucket
 _OWNER_ONLY = ("messages", "notes", "reminders")  # cycle._OWNER_ONLY
+_CHAT_WORDS = ("quote", "who", "app")    # what an auto-add record keeps of a picked chat's message
 
 
 def _card_refs(card: dict) -> list[str]:

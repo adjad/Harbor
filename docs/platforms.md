@@ -1174,9 +1174,17 @@ picked chat on Calendar or Reminders, the same way it does from a text.
   (`$HARBOR_HOME/proactive/decisions.json`, `auto_added`) for Undo and so it is never added twice: the
   event's title, the dated sentence as a quote of at most 160 characters, the
   sender and chat name ("Lee Fox in #design"), the app, and the times. It is kept
-  90 days (`autoadd.KEEP_S`), like a text's, and unpicking the chat does not
-  remove it; Disconnect & erase does not either. The item's other lines (at most
+  90 days (`autoadd.KEEP_S`), like a text's. The item's other lines (at most
   300 characters each) live only in memory for the cycle and are never written.
+- **Unpicking or erasing scrubs it.** Unpicking a chat (`selection.set_selected`)
+  removes the quote, the sender and chat name, and the app from that chat's records
+  (`ProactiveStore.forget_chat_quotes`, matched by `sources.chat_item_id`); Disconnect
+  & erase (`selection.clear`) does the same for every record from that app, including
+  chats the picker no longer lists. What Undo and "never add it twice" need stays:
+  the kind, the event's title (it is on your calendar anyway), the times, the
+  Calendar or Reminders identifier and the fingerprints. The chat's cards leave the
+  Brief; a "Harbor did this" card comes back at the next cycle as "From a chat
+  message", with its Undo. A scrub that fails is logged and never blocks unpicking.
 
 ## Tests
 
