@@ -115,6 +115,34 @@ def test_a_time_it_cannot_place_is_not_guessed(text):
     assert resolve_named_time(text, now=AFTERNOON) == (None, "")
 
 
+@pytest.mark.parametrize("text", [
+    # A day it does not compute, said with the clock, is not the next clock.
+    "next week at 10am",
+    "at 10am next week",
+    "at noon on thanksgiving",
+    "on christmas eve at 8pm",
+    "in two weeks at 9am",
+    "at 9am in 3 days",
+    "next month at 9am",
+    "on the first at 9am",
+    "next week in the morning",
+])
+def test_a_day_it_cannot_compute_is_not_read_as_the_next_clock(text):
+    assert resolve_named_time(text, now=AFTERNOON) == (None, "")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("at 9am", datetime(2026, 11, 11, 9, 0)),
+    ("tomorrow at 9am to plan next week", datetime(2026, 11, 11, 9, 0)),
+    ("at 9am to plan next week", datetime(2026, 11, 11, 9, 0)),
+    ("at 9am to plan for next week", datetime(2026, 11, 11, 9, 0)),
+    ("next week monday at 9am", datetime(2026, 11, 16, 9, 0)),
+    ("in the morning", datetime(2026, 11, 11, 9, 0)),
+])
+def test_a_supported_day_or_a_title_day_keeps_its_clock(text, expected):
+    assert resolve_named_time(text, now=AFTERNOON)[0] == expected
+
+
 @pytest.mark.parametrize("text, expected", [
     ("remind me tomorrow 7pm to call mom", "2026-11-11T19:00"),
     ("remind me to call mom tomorrow at 7:30", "2026-11-11T19:30"),

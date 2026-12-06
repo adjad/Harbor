@@ -42,6 +42,35 @@ _UNSUPPORTED_DAY = re.compile(
     r"|\bthe\s+\d{1,2}(?:st|nd|rd|th)(?=\s*(?:$|[,.;!?]|(?:at|of|by|to|for|and|in)\b))",
     re.I,
 )
+# A day this resolver does not compute, said with the alert's clock or part of
+# day: "on 12/24 at 9am", "at 10am next week", "in two weeks at 9", "on
+# thanksgiving at noon". With no day it does compute, the clock alone would be
+# read as the next one, today or tomorrow. After "for", "about", "of" or "by"
+# the phrase is the title's: "plan for next week at 9am". A numeric date needs
+# "on" before its clock: "take 1/2 at 9am" is half of something.
+_NUMERIC_DATE = r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}/\d{1,2}/\d{1,2}"
+_OTHER_DAY = (
+    rf"on\s+(?:{_NUMERIC_DATE})"
+    r"|next\s+(?:week(?:end)?|month|year)"
+    r"|in\s+(?:(?:[2-9]|[1-9]\d+|two|three|four|five|six|seven|eight|nine|ten|"
+    r"a\s+few|a\s+couple\s+of)\s+days|(?:\d+|a|an|one|two|three|four|five|six|seven|"
+    r"eight|nine|ten|a\s+few|a\s+couple\s+of)\s+(?:weeks?|months?|years?))"
+    r"|(?:at\s+)?the\s+end\s+of\s+(?:the|this|next)\s+(?:month|year)"
+    r"|on\s+the\s+first(?:\s+of\s+(?:the|next)\s+month)?"
+    r"|on\s+(?:christmas(?:\s+(?:eve|day))?|thanksgiving(?:\s+day)?|"
+    r"new\s+year'?s(?:\s+(?:day|eve))?|easter(?:\s+sunday)?|halloween)"
+)
+_ALERT_CLOCK = (r"(?:at\s+(?:\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|noon|midnight)"
+                r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|noon|midnight)")
+_OTHER_DAY_SAID = (
+    rf"(?<!\bfor\s)(?<!\babout\s)(?<!\bof\s)(?<!\bby\s)\b(?:{_OTHER_DAY}),?\s+"
+    rf"(?:{_ALERT_CLOCK}|(?:in\s+the\s+)?(?:morning|afternoon|evening|night))(?![\w:])"
+    rf"|\b{_ALERT_CLOCK}\s+(?:{_OTHER_DAY}|{_NUMERIC_DATE})(?![\w/])")
+_OTHER_DAY_AT_CLOCK = re.compile(_OTHER_DAY_SAID, re.I)
+# The same, ending the request: the alert time of "remind me to call Mom on
+# 12/24 at 9am", whose title words are not passed on as time words.
+_OTHER_DAY_AT_END = re.compile(
+    rf"(?:{_OTHER_DAY_SAID})(?:,?\s+(?:please|thanks|thank\s+you))?\s*[.!?]*\s*$", re.I)
 # Every clock a sentence can state. One the resolver did not use means it
 # would otherwise pick a default hour while the user named a different one.
 _CLOCK_TOKEN = re.compile(
@@ -215,6 +244,9 @@ def resolve_named_time(text: str, *, now: datetime | None = None,
         said = match.group("clock") or match.group("bare")
         day_said = ("next " if match.group("next") else "") + match.group("day")
         phrases.insert(0, (f"{day_said} at {said}", "", match.span()))
+    if not phrases and (_OTHER_DAY_AT_CLOCK.search(value)
+                        or _OTHER_DAY_AT_END.search(" ".join(request.split()))):
+        return None, ""
     if not phrases and (match := re.search(rf"\b(?:at|by|this|next|later)?\s*(?P<word>{timeword})\b",
                                            value, re.I)):
         if clock_check and _unused_clock(value, [match.span()]):
