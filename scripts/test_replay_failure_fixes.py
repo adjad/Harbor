@@ -47,6 +47,9 @@ KNOWN_BASELINE_FAILURES = frozenset(KNOWN_BASELINE_RESULTS)
 # A script runs only what its own ``__main__`` path calls, so a pytest-style
 # test added to one of these never runs: see _unreferenced_legacy_tests.
 LEGACY_SCRIPT_TESTS = frozenset({
+    # The Air node's suite counts its own checks (check() never raises), so
+    # only its "N passed, 0 failed" line and exit code grade it.
+    "air/tests/test_air.py",
     "tests/test_action_tools_sanitize.py",
     "tests/test_alias_reachability.py",
     "tests/test_approver_timeout.py",
@@ -121,6 +124,7 @@ def _tests() -> list[Path]:
     """Discover every repository test module in the pytest-configured roots."""
     return sorted({
         *(ROOT / "tests").rglob("test_*.py"),
+        *(ROOT / "air" / "tests").rglob("test_*.py"),
     })
 
 
