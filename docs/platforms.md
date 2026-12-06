@@ -809,6 +809,9 @@ this page lists the copies that stay elsewhere).
     backfill. It also runs when channels are picked while connected
     (`on_selection_changed`). One runs at a time; a request during a running
     one asks for one more pass after it.
+    - Each pass reads every picked channel, however many were picked (a
+      server's "All" picks them all at once). Channels picked while
+      connected are read first.
     - After a gap it reads forward 100 messages at a time, up to 5 pages. A
       longer gap also gets the newest 50, so what is missing then lies in
       the middle, never at the end.

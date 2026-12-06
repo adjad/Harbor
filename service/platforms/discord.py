@@ -50,7 +50,6 @@ MESSAGE_URL = "https://discord.com/channels/{guild}/{channel}/{message}"
 FLAG_MESSAGE_CONTENT = 1 << 18
 FLAG_MESSAGE_CONTENT_LIMITED = 1 << 19
 MAX_TEXT = 2000
-BACKFILL_CHANNELS = 25
 BACKFILL_MESSAGES = 50
 # After a gap, history is read forward 100 at a time, at most this many pages.
 BACKFILL_PAGES = 5
@@ -149,6 +148,7 @@ class DiscordAdapter(PlatformAdapter):
         self._flood = FloodGuard()
         self._backfill_running = False
         self._backfill_again = False
+        self._picked_now: set[str] = set()   # picked while connected: read first next pass
         self._sent: dict[str, None] = {}
         self.permission_note = ""     # from discovery: channels the bot can't read
         self.backfill_note = ""       # from backfill: picked channels it can't read
@@ -457,9 +457,10 @@ class DiscordAdapter(PlatformAdapter):
     # -- backfill --------------------------------------------------------------
     def on_selection_changed(self, added: list[str]) -> None:
         """Channels picked while connected: their history is fetched now, not
-        at the next new Gateway session."""
+        at the next new Gateway session, ahead of the channels already read."""
         if added and self._rest is not None and self._sink is not None \
                 and self._gateway_task is not None:
+            self._picked_now.update(str(c) for c in added)
             self._spawn(self.backfill())
 
     async def backfill(self) -> int:
@@ -487,7 +488,12 @@ class DiscordAdapter(PlatformAdapter):
         passed = 0
         problem = ""
         missed = False
-        for channel_id in sorted(selection.selected(PLATFORM))[:BACKFILL_CHANNELS]:
+        # Every picked channel, however many (a server's "All" picks them at
+        # once); the ones just picked first, so they show at once.
+        chosen = selection.selected(PLATFORM)
+        first = sorted(self._picked_now & chosen)
+        self._picked_now = set()
+        for channel_id in first + sorted(chosen.difference(first)):
             if not selection.is_selected(PLATFORM, channel_id):
                 continue
             channel = self._channel(channel_id)
