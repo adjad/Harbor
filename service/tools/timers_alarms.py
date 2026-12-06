@@ -587,6 +587,14 @@ async def manage_timers(action: str = "list", label: str = "") -> str:
                 if t == key or (e.get("label") or "").lower() == key]
         if not hits:
             hits = [t for t, e in _TIMERS.items() if key in (e.get("label") or "").lower()]
+        # "the pasta timer" for a timer labelled "pasta": the article and the kind
+        # word are how it was said. What is left names the label or a whole word of it.
+        name = re.sub(r"^(?:(?:the|my|a|an|that|this)\s+)+|\s+(?:timer|alarm)$", "", key)
+        if not hits and name and name != key and name not in ("timer", "alarm"):
+            hits = [t for t, e in _TIMERS.items() if (e.get("label") or "").lower() == name]
+            if not hits:
+                hits = [t for t, e in _TIMERS.items()
+                        if re.search(rf"\b{re.escape(name)}\b", (e.get("label") or "").lower())]
         if not hits:
             return f"No timer matching {label!r}. Use action='list' to see what's running."
         if len(hits) > 1:

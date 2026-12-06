@@ -116,6 +116,69 @@ def test_cancel_and_cancel_all_stop_a_running_timer(fired):
     asyncio.run(go())
 
 
+# "Cancel the pasta timer" passed label='pasta timer' or 'the pasta' for a timer labelled
+# 'pasta' and found nothing, so it kept running. The article before the name and the
+# timer/alarm after it are how it was said; what is left must still name the label, or a
+# whole word of it, and only one timer. A name that only shares letters with one is not it.
+@pytest.mark.parametrize("labels,key,cancelled", [
+    (["pasta"], "pasta timer", "pasta"),
+    (["pasta"], "the pasta", "pasta"),
+    (["pasta"], "the pasta timer", "pasta"),
+    (["pasta"], "my pasta timer", "pasta"),
+    (["pasta"], "that pasta timer", "pasta"),
+    (["pasta"], "pasta alarm", "pasta"),
+    (["Pasta"], "the pasta timer", "Pasta"),
+    (["tea"], "a tea timer", "tea"),
+    (["Up"], "the up alarm", "Up"),
+    (["pasta", "eggs"], "the eggs timer", "eggs"),
+    (["pasta", "pasta water"], "the pasta timer", "pasta"),
+    (["pasta timer"], "the pasta timer", "pasta timer"),
+    (["Sleep timer"], "the sleep timer", "Sleep timer"),
+    (["Sleep timer", "pasta"], "the sleep", "Sleep timer"),
+    (["pasta water", "pasta sauce"], "the pasta timer", "several"),
+    (["pasta", "pasta"], "the pasta timer", "several"),
+    # Unchanged.
+    (["pasta"], "pasta", "pasta"),
+    (["pasta"], "pas", "pasta"),
+    (["the pasta"], "the pasta", "the pasta"),
+    (["tea"], "steak timer", None),
+    (["tea"], "the steak", None),
+    (["eggplant"], "the egg timer", None),
+    (["egg"], "the eggs timer", None),
+    (["pasta"], "pasta sauce timer", None),
+    (["rice"], "the pasta timer", None),
+    (["pasta"], "the pasta timers", None),
+    (["laundry"], "the laundry one", None),
+    (["laundry"], "laundry timer please", None),
+    (["Sleep timer"], "the timer", None),
+    (["pasta", ""], "the timer", None),
+    (["", ""], "the timer", None),
+    (["pasta", "rice"], "timer", None),
+    (["pasta", "rice"], "the", None),
+    (["pasta"], "the alarm", None),
+    (["Up"], "the alarm", None),
+])
+def test_cancel_reads_the_name_inside_how_it_was_said(fired, labels, key, cancelled):
+    async def go():
+        for i, name in enumerate(labels):
+            ta._TIMERS[f"t{i}"] = {"kind": "timer", "label": name,
+                                   "deadline": time.time() + 600, "created": time.time()}
+        out = await _run("manage_timers", action="cancel", label=key)
+        left = sorted(e["label"] for e in ta._TIMERS.values())
+        if cancelled is None:
+            assert out.startswith("No timer matching"), out
+            assert left == sorted(labels)
+        elif cancelled == "several":
+            assert out.startswith("That matches several timers — which one?"), out
+            assert left == sorted(labels)
+        else:
+            assert out == f"Cancelled the timer '{cancelled}'.", out
+            rest = list(labels)
+            rest.remove(cancelled)
+            assert left == sorted(rest)
+    asyncio.run(go())
+
+
 def test_a_refused_timer_arms_nothing(fired):
     async def go():
         tool = registry.REGISTRY["set_timer"]
