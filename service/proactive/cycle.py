@@ -893,6 +893,7 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
     todos_by_account = {a: [t for t in previous.get("todos") or [] if t.get("account") == a] for a in accounts}
     summaries = dict(previous.get("summaries") or {})
     debug_by_account: dict = dict(previous.get("debug") or {})
+    drafted_by_rule = False
     _status["phase"] = "judging"
     for acct in () if light else accounts:
         mine = [s for s in actionable if (s["item"].get("account") or own) == acct]
@@ -969,9 +970,14 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
             if abort():
                 yielded = True
                 break
+            # The model left before a reply was drafted: the drafts already shown stay, the rest
+            # are templates, and this is no Brief the model wrote. The build stays due, and
+            # redoes this account (no judge key) to draft them.
+            model_ok, drafted_by_rule, key = False, True, ""
             state, cards = await prepare_mod.prepare(card_ranked, acct_sched, _offline, abort, now=now, tz=tz,
                                                      linked=linked, resolve_handle=resolve or resolve_handle,
-                                                     allowed=allowed, freeze=freeze)
+                                                     allowed=allowed, freeze=freeze, debug=waiting_debug,
+                                                     drafts=stable.reusable_drafts(shown))
         decided = store.decisions()
         dismissed = set(decided["dismissed"]) | set(decided["fired"])
         suppressed_now = store.suppressed_fingerprints()
@@ -1108,8 +1114,9 @@ async def _cycle(*, now, tz, account, force, patient, reply_fn, abort, collect, 
         # yielded to a turn before judging and drafting did not write the Brief either.
         **({"model_as_of": now} if model_ok and not yielded else {}),
         # A finished cycle that really used the model starts the gap before the next
-        # automatic one (brief_pace). One that only read the caches doesn't.
-        **({"build_at": now + (time.time() - started)} if answered and not yielded else {}),
+        # automatic one (brief_pace). One that only read the caches doesn't, nor one whose
+        # replies the model left undrafted.
+        **({"build_at": now + (time.time() - started)} if answered and not yielded and not drafted_by_rule else {}),
         # What handled.py needs to see the user answer a conversation themselves.
         seen={i["id"]: e for i in items if (i.get("account") or own) not in erased
               and (e := handled.seen_entry(i)) is not None},

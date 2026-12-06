@@ -186,6 +186,49 @@ def test_an_unchanged_brief_is_not_judged_or_drafted_again(store):
     assert [(c["id"], c["action"]["draft"]) for c in cards(store)] == shown
 
 
+class LeavesBeforeADraft(Counting):
+    """Answers until `gone`; then a reply's words come back as None, as when the model is
+    unloaded after the judge answered and before a card's reply is drafted."""
+    gone = False
+
+    async def __call__(self, system, material, abort, tokens):
+        if self.gone and "You write a short reply" in system:
+            self.calls["draft"] += 1
+            return None
+        return await super().__call__(system, material, abort, tokens)
+
+
+def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store):
+    model = LeavesBeforeADraft()
+    texts_to = lambda item: "+15551234567"  # noqa: E731
+    run(store, model, items_for(), resolve=texts_to)
+    first = store.state()
+
+    def drafts():
+        return {c["sources"][0]["who"]: (c["action"].get("draft_source"), c["action"]["draft"])
+                for c in cards(store)}
+    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", model.draft)}
+    # Ann writes; the judge answers, then the model is gone before her reply is drafted.
+    model.gone = True
+    with_ann = items_for(texts=mom_texts(extra_before=[(NOW - 900, "Ann", "Ann: can you call me tonight?")]))
+    result = run(store, model, with_ann, now=NOW + 60, resolve=texts_to)
+    shown = drafts()
+    assert shown["Mom"] == ("model", model.draft) and shown["Sam Lee"] == ("model", model.draft), \
+        "the model's drafts already shown were replaced by templates"
+    assert shown["Ann"][0] == "template"
+    # Not a Brief the model wrote: the build stays due.
+    state = store.state()
+    assert result["model"] is False and state["model"] is False
+    assert state["model_as_of"] == first["model_as_of"] and state["build_at"] == first["build_at"]
+    # The model is back two minutes on: Ann's reply is drafted, and only hers.
+    model.gone = False
+    written = model.calls["draft"]
+    result = run(store, model, with_ann, now=NOW + 180, resolve=texts_to)
+    assert result["model"] is True and model.calls["draft"] == written + 1
+    assert drafts() == {"Mom": ("model", model.draft), "Sam Lee": ("model", model.draft),
+                        "Ann": ("model", model.draft)}
+
+
 def test_new_mail_still_reaches_the_model(store):
     model = Counting()
     run(store, model, items_for(texts=[]))
