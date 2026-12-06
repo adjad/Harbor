@@ -16,7 +16,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux"))
 from harbor_shell import cli, paths  # noqa: E402
-from harbor_shell.client import EXIT_START_FAILED  # noqa: E402
+from harbor_shell.client import EXIT_CUT_OFF, EXIT_ERROR, EXIT_START_FAILED, TurnState  # noqa: E402
+from harbor_shell.launcher import LaunchError  # noqa: E402
 
 COMMAND = ROOT / "linux" / "bin" / "harbor"
 SYSTEM_PYTHON = "/usr/bin/python3"
@@ -110,6 +111,181 @@ def test_ensure_model_says_when_another_harbor_is_downloading(monkeypatch, tmp_p
     said = []
     assert cli.ensure_model(layout, {}, said.append) == tmp_path / "m.gguf"
     assert any(line.startswith("Another Harbor is already downloading the model. Waiting") for line in said)
+
+
+# -- a child that dies during `harbor chat` or `harbor ask` --------------------------------------
+
+class _FakeLauncher:
+    service_port, app_key = 1, "invented-key"
+
+    def __init__(self, stopped: list):
+        self.stopped = list(stopped)     # what exited() returns, call by call
+        self.waits = []
+        self.stops = 0
+
+    def exited(self, wait=0):
+        self.waits.append(wait)
+        return self.stopped.pop(0)
+
+    def stop(self):
+        self.stops += 1
+
+
+def _turn(**values) -> TurnState:
+    return TurnState(**values)
+
+
+def _talk(monkeypatch, launcher, turns, questions):
+    """Run the commands against canned turns; `questions` is what the user types."""
+    asked = []
+
+    class _Client:
+        def __init__(self, port, app_key):
+            pass
+
+        def ask(self, question, session_id=None, on_event=None):
+            asked.append(question)
+            return turns.pop(0)
+
+    typed = iter(questions)
+
+    def read(prompt=""):
+        try:
+            return next(typed)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr(cli, "_start", lambda layout: launcher)
+    monkeypatch.setattr(cli, "Client", _Client)
+    monkeypatch.setattr("builtins.input", read)
+    return asked
+
+
+def _dead(tmp_path, name: str, how: str) -> LaunchError:
+    log = tmp_path / f"{name}.log"
+    log.write_text("an earlier line\nthe last invented line\n")
+    return LaunchError(f"Harbor's {name} stopped ({how})", log)
+
+
+def test_chat_ends_and_says_which_child_died_when_the_stream_drops(monkeypatch, tmp_path, capsys):
+    """The service was killed mid-answer: the chat names it, shows its log, sends no
+    later question and stops the engine too, which would otherwise keep its memory."""
+    launcher = _FakeLauncher([_dead(tmp_path, "service", "killed by signal SIGKILL, possibly out of memory")])
+    turns = [_turn(answer="Half an ans", status="Connection to the service ended: reset")]
+    asked = _talk(monkeypatch, launcher, turns, ["first", "second", "third"])
+    assert cli.cmd_chat(object()) == EXIT_CUT_OFF
+    assert asked == ["first"]                       # the chat ended; nothing more was sent
+    assert launcher.waits == [1] and launcher.stops == 1
+    err = capsys.readouterr().err
+    assert "The answer was cut off" in err
+    assert ("Harbor's service stopped (killed by signal SIGKILL, possibly out of memory). "
+            "Start Harbor again.") in err
+    assert f"--- last lines of {tmp_path / 'service.log'} ---" in err
+    assert err.rstrip().endswith("the last invented line")
+
+
+def test_chat_ends_when_the_engine_died_behind_an_error_the_service_sent(monkeypatch, tmp_path, capsys):
+    launcher = _FakeLauncher([_dead(tmp_path, "engine", "exit code 1")])
+    turns = [_turn(error="The local AI engine isn't answering.", finished=True)]
+    asked = _talk(monkeypatch, launcher, turns, ["first", "second"])
+    assert cli.cmd_chat(object()) == EXIT_ERROR
+    assert asked == ["first"]
+    assert launcher.waits == [0.2] and launcher.stops == 1      # an error is not held up for a second
+    err = capsys.readouterr().err
+    assert err.index("Error: The local AI engine isn't answering.") < err.index("Harbor's engine stopped (exit code 1)")
+
+
+def test_chat_goes_on_after_an_error_while_both_children_run(monkeypatch, capsys):
+    launcher = _FakeLauncher([None])
+    turns = [_turn(error="Something went wrong.", finished=True),
+             _turn(answer="A second answer.", finished=True)]
+    asked = _talk(monkeypatch, launcher, turns, ["first", "second"])
+    assert cli.cmd_chat(object()) == 0
+    assert asked == ["first", "second"]
+    assert launcher.waits == [0.2]                  # looked once, after the error only
+    assert launcher.stops == 1
+    captured = capsys.readouterr()
+    assert "A second answer." in captured.out
+    assert "stopped" not in captured.err and "Start Harbor again" not in captured.err
+
+
+def test_a_good_chat_turn_never_looks_for_a_dead_child(monkeypatch):
+    launcher = _FakeLauncher([])                    # exited() would fail on an empty list
+    asked = _talk(monkeypatch, launcher, [_turn(answer="An answer.", finished=True)], ["first"])
+    assert cli.cmd_chat(object()) == 0
+    assert asked == ["first"] and launcher.waits == [] and launcher.stops == 1
+
+
+def test_ask_says_which_child_died_before_it_stops_them(monkeypatch, tmp_path, capsys):
+    order = []
+
+    class _Launcher(_FakeLauncher):
+        def exited(self, wait=0):
+            order.append("exited")
+            return super().exited(wait)
+
+        def stop(self):
+            order.append("stop")
+            super().stop()
+
+    launcher = _Launcher([_dead(tmp_path, "engine", "killed by signal SIGKILL, possibly out of memory")])
+    _talk(monkeypatch, launcher, [_turn(error="The local AI engine isn't answering.", finished=True)], [])
+    assert cli.cmd_ask(object(), "a question") == EXIT_ERROR
+    assert order == ["exited", "stop"]              # after stop() both children have exited
+    err = capsys.readouterr().err
+    assert "Harbor's engine stopped (killed by signal SIGKILL, possibly out of memory). Start Harbor again." in err
+    assert "the last invented line" in err
+
+
+def test_ask_prints_the_answer_and_looks_for_nothing_when_the_turn_was_good(monkeypatch, capsys):
+    launcher = _FakeLauncher([])
+    _talk(monkeypatch, launcher, [_turn(answer=" An answer. ", finished=True)], [])
+    assert cli.cmd_ask(object(), "a question") == 0
+    assert capsys.readouterr().out == "An answer.\n"
+    assert launcher.waits == [] and launcher.stops == 1
+
+
+# -- the umask ----------------------------------------------------------------------------------
+
+def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
+    """main() sets 077 for the launcher's own files; the mask it replaced goes to the
+    service, which saves files for the user."""
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(cli.paths, "layout", lambda: object())
+    monkeypatch.setattr(cli, "_started_umask", None)
+    masks = []
+    monkeypatch.setattr(os, "umask", lambda mask: masks.append(mask) or 0o002)
+    seen = {}
+
+    def settings(layout, environ, *, service_umask):
+        seen["service_umask"] = service_umask
+        return "settings"
+
+    class _Launcher:
+        service_port, app_key = 1, "invented-key"
+
+        def __init__(self, settings, say):
+            seen["settings"] = settings
+
+        def start(self):
+            raise LaunchError("stop here")
+
+    monkeypatch.setattr(cli, "ensure_model", lambda layout, environ, say: None)
+    monkeypatch.setattr(cli, "settings_from_layout", settings)
+    monkeypatch.setattr(cli, "Launcher", _Launcher)
+    assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
+    assert masks == [0o077]
+    assert seen == {"service_umask": 0o002, "settings": "settings"}
+    # A second main() in the same process reads back its own 077; the first mask stays.
+    monkeypatch.setattr(os, "umask", lambda mask: 0o077)
+    assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
+    assert seen["service_umask"] == 0o002
+    # Only the group's and others' bits are handed on: under a mask that takes the
+    # owner's write bit, the service could not write its own stores.
+    monkeypatch.setattr(cli, "_started_umask", None)
+    monkeypatch.setattr(os, "umask", lambda mask: 0o227)
+    assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
+    assert seen["service_umask"] == 0o027
 
 
 # -- bin/harbor ---------------------------------------------------------------------------------
