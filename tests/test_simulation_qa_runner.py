@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -742,10 +743,42 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 "tests/test_shell_sandbox.py", "tests/test_security_fix_skill_sandbox.py",
                 "tests/test_security_fix_skill_scopes.py", "tests/test_audit_document_child_sandbox.py",
                 # textutil, which the profile does not allow to run.
-                "tests/test_documents.py"}
+                "tests/test_documents.py",
+                # A loopback connection for the native-owner kernel checks.
+                "tests/test_attestation_reuse.py",
+                # Tools the profile does not allow to run: id and plutil, afconvert, lsof,
+                # mkdir/cp/chmod/cmp, and chmod +a.
+                "tests/test_mac_controls_skill.py",
+                "tests/test_attachment_child.py", "tests/test_attachment_seams.py",
+                "tests/test_runtime_proc_path.py",
+                "tests/test_cache_restore_recorded_install.py", "tests/test_rc3_cache_fixture_scripts.py",
+                "tests/test_runtime_attestation_t0.py"}
     assert gate.UNSANDBOXED_SOCKET_TESTS == expected
     assert selected == expected
     assert expected <= set(simqa.SAFE_FULL_TESTS)
+
+
+# Skip reasons that fire only because Simulation QA's sandbox refused something.
+_SANDBOX_REFUSED_SKIP = re.compile(
+    r"sandbox does not allow|refused by this sandbox|loopback sockets unavailable"
+    r"|lsof cannot run|afconvert cannot (?:be )?run")
+# Sandbox-skipped modules another pull request job runs for real, and this
+# module, which only names the reasons.
+_RUN_FOR_REAL_ELSEWHERE = {
+    # The Linux job runs the packaged scripts' shell tools on every pull request.
+    "tests/test_linux_packaging.py",
+    "tests/test_simulation_qa_runner.py",
+}
+
+
+def test_every_module_that_skips_in_the_sandbox_is_rerun_unsandboxed_on_pull_requests() -> None:
+    from scripts import test_replay_failure_fixes as gate
+    refused = {name for name in simqa.SAFE_FULL_TESTS
+               if name.endswith(".py") and (simqa.ROOT / name).is_file()
+               and _SANDBOX_REFUSED_SKIP.search((simqa.ROOT / name).read_text(encoding="utf-8"))}
+    assert "tests/test_attestation_reuse.py" in refused     # the scan itself still finds them
+    missing = sorted(refused - _RUN_FOR_REAL_ELSEWHERE - gate.UNSANDBOXED_SOCKET_TESTS)
+    assert missing == [], f"real branches only the push to main would run: {missing}"
 
 
 def test_parallel_start_hint_changes_only_scheduling(monkeypatch) -> None:

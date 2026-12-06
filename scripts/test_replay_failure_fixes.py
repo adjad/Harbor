@@ -251,6 +251,20 @@ UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_audit_document_child_sandbox.py",
     # textutil's RTF reading.
     "tests/test_documents.py",
+    # A loopback connection: the native-owner checks against the kernel's own pair.
+    "tests/test_attestation_reuse.py",
+    # id and plutil: whose console session is locked.
+    "tests/test_mac_controls_skill.py",
+    # afconvert: the real audio child.
+    "tests/test_attachment_child.py",
+    "tests/test_attachment_seams.py",
+    # lsof: the oracle the in-process executable lookup is compared with.
+    "tests/test_runtime_proc_path.py",
+    # mkdir, cp, chmod and cmp: the cache fixture install and restore scripts.
+    "tests/test_cache_restore_recorded_install.py",
+    "tests/test_rc3_cache_fixture_scripts.py",
+    # chmod +a: an extended ACL on a runtime tree.
+    "tests/test_runtime_attestation_t0.py",
 })
 
 
