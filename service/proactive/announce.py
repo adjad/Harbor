@@ -5,7 +5,8 @@ Thursday", a Canvas or Ed notification, a department newsletter from a person's
 address. Such mail can be something to read, but it is never waiting for an
 answer and never gets a drafted reply. The exception is mail that asks the user
 personally for something: their name, a direct question to "you", or a task with
-a deadline ("submit your form by Friday"). That is a to-do, not a reply.
+a deadline ("submit your form by Friday", "HW 4 is due Friday"). That is a to-do,
+not a reply.
 
 Pure rules, no model. Two parts:
   is_broadcast_mail(item): the mail went to a crowd (see the signs below);
@@ -54,6 +55,30 @@ _TASK_WITH_DEADLINE = re.compile(
     r"|\b(?:i|we) need (?:you|your)\b|\bplease (?:reply|respond|confirm|let me know|get back to me)\b"
     r"|\b(?:can|could|would|will) you (?:please )?\w+", re.I)
 _SALUTATION_NAME = re.compile(r"^\W*(?:hi|hello|hey|dear)\b[,\s]+(?P<name>[A-Za-z][\w'-]+)", re.I)
+# A deadline stated to everyone, which is the user's too: "problem set 4 is due Friday",
+# "HW4 due Fri Oct 30 11:59 PM", "final projects must be submitted by Friday", "the deadline
+# to register is Oct 30". Not "due to", "due back", "was due", nor a time with no day or clock.
+_WHEN = (r"(?:(?:on|by|at|before|no later than|this|next|the|end of)\s+){0,2}"
+         r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|today\b|tonight\b|tomorrow\b|tmrw\b|noon\b|midnight\b|eod\b|"
+         r"week\b|weekend\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d)")
+_DEADLINE_STATED = re.compile(
+    r"(?:(?<!\bwas )(?<!\bwere )\bdue:?|\bbe\s+(?:submitted|turned in|handed in|uploaded)\b"
+    r"[^.!?\n]{0,40}?\b(?:by|before|no later than)|\b(?:deadline|due date)\b[^.!?\n]{0,40}?(?:\bis\b|:))\s+" + _WHEN,
+    re.I)
+# Earlier in the same clause: nothing is due ("no homework due this week"), or an arrival
+# ("the bus is due at 8").
+_NOT_A_DEADLINE = re.compile(r"\b(?:no|not|nothing|never)\b(?!\s+forget)|n['’]t\b(?!\s+forget)|"
+                             r"\b(?:bus|shuttle|train|flight|speaker|guests?)\b", re.I)
+
+
+def _states_deadline(body: str) -> bool:
+    after = 0
+    for match in _DEADLINE_STATED.finditer(body):
+        clause = max([after] + [body.rfind(mark, 0, match.start()) + 1 for mark in ".!?\n"])
+        if not _NOT_A_DEADLINE.search(body[clause:match.start()]):
+            return True
+        after = match.end()
+    return False
 
 
 def _newest_incoming(item: dict) -> str:
@@ -127,7 +152,7 @@ def asks_me(item: dict, names: list[str] | None = None) -> bool:
         return True
     if _DIRECT_QUESTION.search(body):
         return True
-    return bool(_TASK_WITH_DEADLINE.search(body))
+    return bool(_TASK_WITH_DEADLINE.search(body)) or _states_deadline(body)
 
 
 def announcement(item: dict, names: list[str] | None = None) -> bool:

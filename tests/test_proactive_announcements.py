@@ -128,6 +128,92 @@ def test_task_with_deadline_is_not_an_announcement():
     assert announce.asks_me(item) and not announce.announcement(item)
 
 
+CROWD = "a@x.example, b@x.example, c@x.example, d@x.example, e@x.example, " + ME
+
+
+def crowd_item(body):
+    return items_for(row("Prof Larkin", "larkin@uni.example", "Course update", body, to=CROWD))[0]
+
+
+# A deadline stated to the whole class is the user's deadline too: a to-do, never a reply.
+DEADLINES_TO_A_CROWD = [
+    "Hi all, problem set 4 is due Friday at 11:59 PM.",
+    "Hi all, HW4 due Friday Oct 30 11:59 PM. Good luck!",
+    "Hi all, your essays are due Friday at noon.",
+    "Hi all, final projects must be submitted by Friday.",
+    "Hello everyone, lab reports are due by 5 PM on Monday.",
+    "Dear students, the reading response is due tomorrow before class.",
+    "Hi all, essays should be uploaded to Canvas by Oct 30.",
+    "Hi all, the deadline to register is Friday.",
+    "Hello everyone,\nDeadline: Nov 2 at 5 PM for the abstracts.",
+    "Hi all, project proposals are due this week.",
+    "Hi all, the form is due on the 15th.",
+    "Hi all, don't forget that problem set 5 is due Wednesday.",
+    "Hi all, the due date for the lab is Nov 3.",
+    "Hi all, timesheets are due: Friday 5 PM.",
+    "Hi all, HW4 isn't due Friday anymore; it's due Monday.",
+]
+
+# Near misses: each was an announcement before and still is (no deadline for the user in it).
+NOT_A_DEADLINE_FOR_ME = [
+    "Hi all, class will be canceled Thursday. Any questions?",
+    "Hi all, due to the storm, class is canceled Friday.",
+    "Hi all, there is no homework due this week.",
+    "Hi all, nothing is due over break. Enjoy!",
+    "Thanks to everyone who submitted by Friday!",
+    "Hi all, graded exams will be returned by Friday.",
+    "Hi all, grades will be posted by Monday.",
+    "Hi all, the new lab equipment is due to arrive Friday.",
+    "Hi all, the library books are due back Friday.",
+    "Hi all, the newsletter is due out Monday.",
+    "Hi all, the bus is due at 8 AM Saturday.",
+    "Hi all, our guest speaker is due at 3 PM.",
+    "Hello everyone, the review session moves to Hall 4. Questions? Come to office hours.",
+    "Hi all, the midterm is on Friday in Hall 4.",
+    "Dear students, the assignment deadline has been extended.",
+    "Hi all, the due date for HW4 has moved to Monday.",
+    "Hi all, the deadline was Friday; late work is not accepted.",
+    "Hi all, the deadline is approaching.",
+    "Hi all, our baby is due in March!",
+    "Hi all, rent is past due for some units.",
+    "Hi all, the office is closed Friday due to the holiday.",
+    "Hello everyone, HW4 is not due until Monday.",
+    "Hi all, HW 3 was due Friday; solutions are posted.",
+    "Hi all, reminder that the club dues are $20.",
+    "Hi all, please join us for the fall mixer on Friday at 5. Everyone is invited.",
+    "Hello everyone, Project 2 is now released. Good luck!",
+    "Hi all, no new assignments will be due this week.",
+    "Hi all, the shuttle is due at 7 PM tonight.",
+    "Hi all, the essays were due on Friday, thanks for turning them in.",
+]
+
+
+@pytest.mark.parametrize("body", DEADLINES_TO_A_CROWD)
+def test_a_deadline_stated_to_a_crowd_is_a_todo_not_a_reply(body):
+    item = crowd_item(body)
+    asks = {"asks_of_me": "Submit the work by its deadline", "summary": "x"}
+    assert announce.is_broadcast_mail(item) and announce.asks_me(item) and not announce.announcement(item), body
+    assert not cycle.needs_reply(item, asks, NOW), body
+    made = finalize(item, asks)
+    assert made is not None and made["kind"] == "task", body
+
+
+@pytest.mark.parametrize("body", NOT_A_DEADLINE_FOR_ME)
+def test_a_crowd_mail_without_a_deadline_for_the_user_stays_an_announcement(body):
+    item = crowd_item(body)
+    assert announce.is_broadcast_mail(item) and announce.announcement(item), body
+
+
+def test_triage_keeps_the_ask_of_a_deadline_sent_to_a_crowd():
+    item = crowd_item("Hi all, problem set 4 is due Friday at 11:59 PM.")
+    reply = ('{"title": "Problem set 4", "summary": "Prof Larkin says problem set 4 is due Friday.", "junk": false, '
+             '"fyi": true, "sensitive": false, "asks_of_me": "Submit problem set 4 by Friday"}')
+    result = triage.validate(reply, item, allowed=set())
+    assert result is not None and result["asks_of_me"] == "Submit problem set 4 by Friday" and not result.get("fyi")
+    assert not cycle.thread_only(result)               # it reaches the judge, and auto-add
+    assert not cycle.needs_reply(item, result, NOW)    # still never waiting on a reply
+
+
 def test_announcement_that_asks_the_user_is_a_todo_not_a_reply():
     item = items_for(row("Prof Larkin", "larkin@uni.example", "Announcement: sign-ups",
                          "Hello everyone,\nRowan, please confirm your section by Friday."))[0]
