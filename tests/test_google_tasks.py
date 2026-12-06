@@ -288,6 +288,45 @@ def test_a_task_changed_in_google_since_it_was_read_is_left_alone(world):
     assert not [c for c in world["fake"].calls if c[0] in ("PATCH", "DELETE")]
 
 
+_WRITES = {"complete": lambda row: T.complete(row), "delete": lambda row: T.delete(row),
+           "update": lambda row: T.update(row, notes="Bring the receipt")}
+
+
+@pytest.mark.parametrize("write", sorted(_WRITES))
+def test_a_refused_write_shows_the_task_as_google_has_it_so_the_next_try_works(world, monkeypatch, write):
+    # Moved in the Google Tasks app after Harbor's read: the write is refused once, and the copy
+    # (the Day, the Brief, the next try) now carries Google's date instead of the old one.
+    published = []
+
+    async def publish():
+        published.append(True)
+    refresh(PAT)
+    atlas = T.find("library atlas")[0]
+    world["fake"].data["access-pat"]["tasks"]["home"][0]["due"] = due(2)
+    monkeypatch.setattr(T, "_publish_changed", publish)
+    ok, message = asyncio.run(_WRITES[write](atlas))
+    assert not ok and "changed in Google Tasks since Harbor read it; nothing was changed" in message
+    assert not [c for c in world["fake"].calls if c[0] in ("PATCH", "DELETE")]
+    fresh = T.find("library atlas")[0]
+    assert fresh["id"] == atlas["id"] and fresh["due_date"] == iso(2)
+    saved = json.loads(T.CACHE_PATH.read_text())["accounts"][PAT]["tasks"]
+    assert [t["due"] for t in saved if t["id"] == "t1"] == [iso(2)]
+    assert published, "the Day and the Brief redraw"
+    ok, message = asyncio.run(_WRITES[write](fresh))
+    assert ok, message
+
+
+@pytest.mark.parametrize("write", sorted(_WRITES))
+def test_a_task_finished_elsewhere_leaves_the_copy_when_a_write_finds_it(world, write):
+    refresh(PAT)
+    atlas = T.find("library atlas")[0]
+    world["fake"].data["access-pat"]["tasks"]["home"][0]["status"] = "completed"
+    ok, message = asyncio.run(_WRITES[write](atlas))
+    assert not ok and "no longer an open task" in message
+    assert not T.find("library atlas")
+    assert not [c for c in world["fake"].calls if c[0] in ("PATCH", "DELETE")]
+
+
 # --- the reminder tools --------------------------------------------------------------------------
 
 def test_add_reminder_with_a_task_list_creates_a_google_task(world):
