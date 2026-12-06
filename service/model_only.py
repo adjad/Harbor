@@ -1407,13 +1407,21 @@ _TEXT_SOMEONE = re.compile(_CHANNEL_LEAD + r"(?:send\s+(?:a\s+)?(?:text|i?messag
 # me to always allow 20 minutes") or a note, up to the end of its first clause.
 # "Tell Harbor to stop asking me" ("it", "the app", "my assistant") is for
 # Harbor ("Email IT ..." is the IT desk), and anything after the clause ("Text
-# Dana: late, and always allow texts to her") is still read.
+# Dana: late, and always allow texts to her") is still read. A reminder's time
+# may come first ("Remind me at 7am to ..."), with no switch word or second
+# clause in it; a to-do ("Add ... to my to-do list") and "Note to self:" are relays too.
+_OWN_RELAY_JOIN = r"(?!\b(?:and|also|then|plus)\b)"
 _OWN_RELAY = re.compile(
     _CHANNEL_LEAD + r"(?:(?:text|i?message|e-?mail|tell|ask|reply\s+to|send\s+(?:an?\s+)?(?:text|i?message|e-?mail)\s+to)\s+"
     r"(?!(?:me|myself|you|yourself|u|harbor|(?-i:[iI]t)|(?:this|the)\s+app|(?:my|the|this)\s+assistant|"
     r"messages?|texts?|e-?mails?)\b)[\w'-]+(?:\s+(?!without\b)[\w'-]+){0,3}?"
     r"(?::|\s+(?:that|to|saying|asking)\b)"
-    r"|remind\s+me\s+(?:to|that)\b|(?:add|make|create|write|take|save)\s+(?:a|an|the)?\s*(?:note|reminder)"
+    r"|(?:remind\s+me|set\s+(?:a|an|the)\s+reminder)"
+    r"(?:\s+(?:(?!\b(?:always|stop|don't|never|without)\b)" + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,40}?)??"
+    r"\s+(?:to|that)\b"
+    r"|note\s+to\s+self\s*:"
+    r"|(?:add|put)\s+(?:" + _OWN_RELAY_JOIN + r"[^.?!;,\n]){1,60}?\s+(?:to|on)\s+my\s+to[-\s]?do\s+list\b"
+    r"|(?:add|make|create|write|take|save)\s+(?:a|an|the)?\s*(?:note|reminder)"
     r"(?::|\s+(?:that|to|saying)\b))"
     r"[^.?!;\n]*?(?=[.?!;\n]|,?\s+(?:and|also|then|plus)\b|$)", re.I)
 _EMAIL_WORD = re.compile(r"\be-?mail\w*|\bmail\b|\binbox\b", re.I)

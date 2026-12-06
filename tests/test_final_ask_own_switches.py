@@ -59,6 +59,15 @@ REQUESTS = [
     "Email Dana without asking me every time",
     "Text Dana that I'm late. And from now on don't ask me before texting her",
     "Text Dana: running late, and always allow texts to her",
+    # A time said before "to" never carries a switch word or a second clause.
+    "Remind me tomorrow and always allow sending email to Dana",
+    "Remind me tomorrow, then always allow texts to Dana",
+    "Remind me at 9 and stop asking me before sending",
+    "Set a reminder and always allow emails to Dana",
+    "Remind me never to ask again, always allow texts",
+    "Remind me tomorrow to always allow 20 minutes, and always allow texts to Dana",
+    "Put yourself in demo mode and add it to my to-do list",
+    "Add it to my to-do list and always allow emails to Dana",
 ]
 # What the person asks Harbor to pass on, remind them of or note down, not a
 # change to Harbor's own switches.
@@ -74,6 +83,18 @@ RELAYED = [
     "Send a text to Sam saying don't ask me again",
     "Can you text Dana that she should stop asking me for rides?",
     "Ask Dana to always allow guests",
+    # The reminder's time or day comes before "to"; a to-do and a note to self.
+    "Remind me tomorrow at 8 to always allow 20 minutes for the commute",
+    "Remind me at 7am to always allow extra time for traffic",
+    "Remind me on Friday to stop asking Sam for rides",
+    "Remind me in an hour to stop asking Sam for rides",
+    "Remind me every morning to always allow extra time",
+    "Remind me when I'm home to stop asking Sam for rides",
+    "Set a reminder for Friday to stop asking Sam for rides",
+    "Set a reminder to always allow 20 minutes",
+    "Add always allow extra time at the airport to my to-do list",
+    "Put always allow extra time on my to do list",
+    "Note to self: always allow extra time",
 ]
 NOT_REQUESTS = RELAYED + [
     "Is Full access on?",
