@@ -3172,6 +3172,17 @@ enum DayReminderCancel {
         (backend == "google_tasks" || reason.hasPrefix("Google Tasks.")) ? "Google Tasks" : "Reminders"
     }
 
+    /// The Done button's tip for a row: it checks the item off where it lives.
+    static func doneHelp(reason: String, backend: String?) -> String {
+        "Check it off in \(store(reason: reason, backend: backend))"
+    }
+
+    /// Whether the row's item lives in Apple's Reminders app, so "Open Reminders"
+    /// leads to it. A Google task does not.
+    static func opensRemindersApp(reason: String, backend: String?) -> Bool {
+        store(reason: reason, backend: backend) == "Reminders"
+    }
+
     /// Transport errors that prove the request never reached the service.
     static let notSent: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
                                               .notConnectedToInternet]
