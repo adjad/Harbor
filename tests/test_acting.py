@@ -16,6 +16,9 @@ NOW = 1_800_000_000.0
 # that says so lives with the helpers and applies here by being imported).
 from tests.test_proactive_auto_add import saved_contacts  # noqa: E402,F401
 
+# The picked-chat keys of this build: "add_chats" (Slack) always, WhatsApp's only in a build with it.
+CHATS = ("add_chats", *((acting.CHATS_WHATSAPP,) if acting.CHATS_WHATSAPP in acting.ACTIONS else ()))
+
 
 @pytest.fixture
 def setting(tmp_path, monkeypatch):
@@ -413,7 +416,7 @@ def test_a_yes_turns_on_only_that_kind(setting):
     assert acting.enabled("add") and acting.enabled("add_more") and acting.enabled("hold")
     assert not acting.enabled("follow_up")
     assert read(setting)["covers"].keys() == {"hold", "add", "add_more"}
-    assert acting.pending() == ["add_chats", "follow_up"]
+    assert acting.pending() == [*CHATS, "follow_up"]
     # Only later messages count, per action, and the safety rules are untouched.
     assert not acting.allows(NOW - 1, "add") and acting.allows(NOW + 11, "add")
     assert acting.still_ok("follow_up") is not None
@@ -865,26 +868,60 @@ def test_the_inline_yes_to_adding_never_covers_picked_chats(setting):
     _client().put("/assistant/proactive/act/kind", json={"kind": "add"})
     assert acting.enabled("add") and acting.enabled("add_more") and acting.kind_on("add")
     import time
-    assert not acting.enabled("add_chats") and not acting.allows(time.time() + 60, "add_chats")
-    assert "add_chats" in acting.pending()
+    for key in CHATS:
+        assert not acting.enabled(key) and not acting.allows(time.time() + 60, key)
+        assert key in acting.pending()
     acting.set_kind("add", now=NOW + 20)                     # asked again: still not chats
-    assert not acting.enabled("add_chats")
-    acting.set_enabled(True, now=NOW + 30, only_new=True)    # "Yes, these too", which lists it
-    assert acting.enabled("add_chats")
+    assert not any(acting.enabled(key) for key in CHATS)
+    acting.set_enabled(True, now=NOW + 30, only_new=True)    # "Yes, these too", which lists them
+    assert all(acting.enabled(key) for key in CHATS)
+
+
+def test_a_chats_yes_from_before_the_whatsapp_key_does_not_cover_whatsapp(setting):
+    """"add_chats" once also meant WhatsApp in a build with it. A yes saved then (every key of the
+    time, its words naming WhatsApp too) now covers Slack only: WhatsApp is asked about again."""
+    if acting.CHATS_WHATSAPP not in acting.ACTIONS:
+        pytest.skip("a build without WhatsApp")
+    then = {key: NOW for key in ("add", "add_more", "add_chats", "hold", "follow_up")}
+    _write(setting, enabled=True, enabled_at=NOW, asked=True, covers=then)
+    assert acting.enabled("add_chats") and acting.allows(NOW + 60, "add_chats")
+    assert not acting.enabled(acting.CHATS_WHATSAPP) and not acting.allows(NOW + 60, acting.CHATS_WHATSAPP)
+    assert acting.still_ok(acting.CHATS_WHATSAPP) == "You haven't said yes to this yet"
+    assert acting.pending() == [acting.CHATS_WHATSAPP] and acting.asked() is False
+    state = acting.state()
+    assert state["new"] == [acting.ACTIONS[acting.CHATS_WHATSAPP]]
+    assert state["new_short"] == [acting.SHORT[acting.CHATS_WHATSAPP]]
+    assert acting.ACTIONS["add_chats"] in state["agreed"]
+    acting.set_enabled(True, now=NOW + 500, only_new=True)              # "Yes, these too"
+    assert read(setting)["covers"] == {**then, acting.CHATS_WHATSAPP: NOW + 500}
+    assert acting.allows(NOW + 501, acting.CHATS_WHATSAPP) and not acting.allows(NOW + 400, acting.CHATS_WHATSAPP)
+    assert acting.pending() == []
+
+
+def test_each_chat_key_names_only_its_own_app():
+    assert "WhatsApp" not in acting.ACTIONS["add_chats"] and "WhatsApp" not in acting.SHORT["add_chats"]
+    assert "Slack direct message" in acting.ACTIONS["add_chats"]
+    assert acting.SHORT.keys() == acting.ACTIONS.keys()
+    assert all(acting.CHATS_WHATSAPP not in keys for keys in acting.KIND_KEYS.values())   # no inline yes grants it
+    if acting.CHATS_WHATSAPP in acting.ACTIONS:
+        words = acting.ACTIONS[acting.CHATS_WHATSAPP]
+        assert "WhatsApp direct message" in words and "Slack" not in words and "@mentions" not in words
+        assert "WhatsApp" in acting.SHORT[acting.CHATS_WHATSAPP] and "Slack" not in acting.SHORT[acting.CHATS_WHATSAPP]
+        assert list(acting.ACTIONS).index(acting.CHATS_WHATSAPP) == list(acting.ACTIONS).index("add_chats") + 1
 
 
 def test_an_action_added_after_the_yes_does_nothing_until_it_is_agreed_to(setting):
     _write(setting, enabled=True, enabled_at=NOW, asked=True, covers={"add": NOW, "hold": NOW})
     assert acting.enabled("add") and acting.enabled("hold") and not acting.enabled("follow_up")
     assert acting.allows(NOW + 60, "add") and not acting.allows(NOW + 60, "follow_up")
-    assert acting.pending() == ["add_more", "add_chats", "follow_up"] and acting.asked() is False
+    assert acting.pending() == ["add_more", *CHATS, "follow_up"] and acting.asked() is False
     assert not acting.enabled("add_more") and not acting.allows(NOW + 60, "add_more")   # an older yes for "add" is not "add_more"
-    assert acting.state()["new"] == [acting.ACTIONS[k] for k in ("add_more", "add_chats", "follow_up")]
+    assert acting.state()["new"] == [acting.ACTIONS[k] for k in ("add_more", *CHATS, "follow_up")]
     assert acting.state()["agreed"] == [acting.ACTIONS["add"], acting.ACTIONS["hold"]]
     # Yes to the new one: it counts from THIS yes; what was agreed keeps its own time.
     acting.set_enabled(True, now=NOW + 500)
-    assert read(setting)["covers"] == {"add": NOW, "hold": NOW, "add_more": NOW + 500, "add_chats": NOW + 500,
-                                       "follow_up": NOW + 500}
+    assert read(setting)["covers"] == {"add": NOW, "hold": NOW, "add_more": NOW + 500,
+                                       **{key: NOW + 500 for key in CHATS}, "follow_up": NOW + 500}
     assert read(setting)["enabled_at"] == NOW
     assert acting.allows(NOW + 100, "add") and not acting.allows(NOW + 100, "follow_up")
     assert acting.allows(NOW + 501, "follow_up") and acting.pending() == [] and acting.asked() is True
@@ -894,9 +931,9 @@ def test_putting_a_new_action_aside_keeps_it_off_and_is_not_asked_again(setting)
     _write(setting, enabled=True, enabled_at=NOW, asked=True, covers={"add": NOW, "hold": NOW})
     before = setting.read_text()
     acting.mark_asked()                                                    # "Not now" on the re-ask
-    assert read(notes(setting)) == {"asked": True, "aside": ["add_chats", "add_more", "follow_up"]} and setting.read_text() == before
+    assert read(notes(setting)) == {"asked": True, "aside": sorted([*CHATS, "add_more", "follow_up"])} and setting.read_text() == before
     assert acting.asked() is True and not acting.enabled("follow_up") and acting.enabled("add")
-    assert acting.state()["new"] == [acting.ACTIONS[k] for k in ("add_more", "add_chats", "follow_up")]   # still shown as not agreed
+    assert acting.state()["new"] == [acting.ACTIONS[k] for k in ("add_more", *CHATS, "follow_up")]   # still shown as not agreed
     acting.set_enabled(True, now=NOW + 900)                                # the switch, flipped on again later
     assert acting.enabled("follow_up") and acting.allows(NOW + 901, "follow_up")
 
@@ -920,7 +957,7 @@ def test_not_now_never_touches_the_gates_file_so_no_agreed_time_moves(setting, m
     assert (after.st_ino, after.st_ctime_ns, after.st_mtime_ns) == (info.st_ino, info.st_ctime_ns, info.st_mtime_ns)
     assert setting.read_text() == text
     assert {key: acting.enabled_at(key) for key in ("add", "hold")} == since
-    assert acting.asked() and acting.pending() == ["add_more", "add_chats", "follow_up"] and not acting.enabled("follow_up")
+    assert acting.asked() and acting.pending() == ["add_more", *CHATS, "follow_up"] and not acting.enabled("follow_up")
     acting.mark_asked()                                                    # and again: still nothing
     assert setting.stat().st_ctime_ns == info.st_ctime_ns
 
@@ -943,7 +980,8 @@ def test_a_yes_to_a_new_action_moves_the_agreed_ones_forward_to_that_write(setti
     _write(setting, enabled=True, enabled_at=old, asked=True, covers={"add": old, "hold": old})
     before = time.time()
     acting.set_enabled(True, now=before + 9000)                            # "Yes, these too"
-    assert read(setting)["covers"] == {"add": old, "hold": old, "add_more": before + 9000, "add_chats": before + 9000,
+    assert read(setting)["covers"] == {"add": old, "hold": old, "add_more": before + 9000,
+                                       **{key: before + 9000 for key in CHATS},
                                        "follow_up": before + 9000}   # what was said
     assert before - 2 <= acting.enabled_at("add") <= time.time() + 2       # what counts: this write
     assert not acting.allows(old + 60, "add") and acting.allows(time.time() + 5, "add")
@@ -1025,7 +1063,7 @@ def test_an_unknown_action_or_a_malformed_list_covers_nothing(setting):
         _write(setting, enabled=True, enabled_at=NOW, asked=True, covers=covers)
         assert not acting.enabled("add") and not acting.enabled("send_email") and not acting.allows(NOW + 1, "add")
     assert acting.ACTION_OF["calendar"] == acting.ACTION_OF["reminder"] == "add"
-    assert set(acting.ACTION_OF.values()) - {"draft"} == set(acting.ACTIONS) - {"add_more", "add_chats"}   # "add_more" and "add_chats" are consent keys only: its writes are recorded as calendar/reminder, undone under "add"
+    assert set(acting.ACTION_OF.values()) - {"draft"} == set(acting.ACTIONS) - {"add_more", *CHATS}   # "add_more" and the chat keys are consent keys only: their writes are recorded as calendar/reminder, undone under "add"
 
 
 def test_each_writer_names_its_own_action(setting, store, monkeypatch, tmp_path):

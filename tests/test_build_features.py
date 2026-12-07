@@ -215,6 +215,19 @@ OFF_CHILD = textwrap.dedent('''
         text += [tool.description, tool.retrieval_description or "", tool.unavailable_reason or "",
                  *(tool.aliases or [])]
     out["text"] = text
+    # A stored yes that names the WhatsApp chat key (given by a build that has it) is harmless here:
+    # the key is nowhere a person can see, and the other keys keep working.
+    said = 1_700_000_000.0
+    acting._path().write_text(json.dumps({"enabled": True, "enabled_at": said, "asked": True, "covers": {
+        key: said for key in ("add", "add_more", "add_chats", "add_chats_whatsapp", "hold", "follow_up")}}))
+    state = acting.state()
+    out["acting"] = {"keys": list(acting.ACTIONS), "short": list(acting.SHORT), "pending": acting.pending(),
+                     "enabled": [acting.enabled("add_chats"), acting.enabled("add_chats_whatsapp")],
+                     "state_text": json.dumps(state), "slack_words": acting.ACTIONS["add_chats"],
+                     "slack_short": acting.SHORT["add_chats"]}
+    from service import harbor_about
+    out["acting"]["about"] = [harbor_about.acting(), *harbor_about._auto_add_lines(reply=False, hold=False)]
+    out["acting"]["about_chats"] = list(harbor_about._auto_add_chats())
 
     c = TestClient(FastAPI())
     c.app.include_router(api.router)
@@ -509,6 +522,24 @@ def test_off_lists_and_offers_only_slack_and_discord(off):
                              "Harbor's notch › Settings › Apps.")
     for line in out["text"]:
         assert "whatsapp" not in line.casefold(), line
+
+
+def test_off_the_whatsapp_chat_key_exists_nowhere_a_person_can_see(off):
+    out, _ = off
+    mine = out["acting"]
+    assert "add_chats_whatsapp" not in mine["keys"] and "add_chats_whatsapp" not in mine["short"]
+    assert mine["pending"] == [] and mine["enabled"] == [True, False]
+    assert mine["about_chats"] == [True, False]
+    for line in [mine["state_text"], *mine["about"]]:
+        assert "whatsapp" not in line.casefold(), line
+    assert "Slack direct message" in mine["slack_words"] and "Slack chats" in mine["slack_short"]
+
+
+def test_the_slack_chat_wording_is_the_same_with_and_without_whatsapp(off):
+    from service.proactive import acting
+    out, _ = off
+    assert out["acting"]["slack_words"] == acting.ACTIONS["add_chats"]
+    assert out["acting"]["slack_short"] == acting.SHORT["add_chats"]
 
 
 def test_off_routes_refuse_whatsapp(off):

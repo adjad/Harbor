@@ -44,8 +44,8 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   that does not start again after disconnecting (not yet released: 0.1.10 keeps Google results in this log). The pause is kept in two small files with no
   content, one of them outside the log's folder. The first run of this version blanks the content
   of older lines once, on a Mac where Google is linked or shows signs of having been; on any other
-  Mac no older line is changed at that time, and if Google is linked later those lines are blanked
-  then, at the next start or when Settings is opened. While the pause is set, lines that another copy of Harbor without
+  Mac no older line is changed at that time, and if Google is linked or read later those lines
+  are blanked right away (or, if that fails, at the next start or when Settings is opened). While the pause is set, lines that another copy of Harbor without
   this rule (an older version sharing the same data folder) adds are blanked to count lines at
   the next start or when Settings is opened (`service/inference/use_log.py`; limits in
   [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing is trained on it or sent anywhere.

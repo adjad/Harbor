@@ -136,7 +136,9 @@ content.
 keeps what Harbor read from Google in this log.) From the moment a Google account is linked on
 your Mac, Harbor keeps only one short count line per exchange in this log, whichever Ask
 conversation it is. The line holds the time, a random id, the conversation's id, the model's name,
-the engine's name (always `local`) and the names of the tools the answer called. It holds no
+the engine's name (always `local`) and the names of the tools the answer called, each only in the
+shape Harbor itself gives it (an id is 12 or 32 letters and digits, a model's name is a short name
+with no spaces); anything else is left empty, so free text cannot ride in one of them. It holds no
 question, answer, instruction, tool input or result. This is so that nothing Harbor read from
 Google is written to the log, as Google's Limited Use rules require. The pause applies whether the
 log is on or off, but while the log is off no log line is written (the two small pause files can
@@ -189,8 +191,12 @@ file is touched. Then:
   line, and every other line is deleted, including lines Harbor cannot read as log lines. Your
   earlier requests and answers in the log are gone, not only those that touched Google. Each day's
   file is replaced whole.
-- **Without it, no older line is changed** at that time. If the pause is set later, the check
-  below blanks the earlier lines then.
+- **Without it, no older line is changed** at that time. If the pause is set later, the earlier
+  lines are blanked as soon as it is set: when Google is linked, when Harbor first reads Google
+  data, or when Harbor finds one of the signs above. The check below catches anything that missed.
+
+On a Mac already paused by an earlier build, count lines written before the shape rule above are
+rebuilt once with it, the first time this version runs.
 
 **After the first run, while the pause is set.** At each start of Harbor, and each time Settings
 reads or switches the log (never while a line is being written), Harbor looks again at the day
@@ -198,9 +204,9 @@ files that have changed since it last found them clean. A line that another copy
 without this rule (an older version sharing the same data folder, for example) added to a day
 file is blanked in the same way: an exchange becomes a count line and anything else is deleted. A
 file holding only count lines is left as it is. `google.json` records each clean file's time and
-size, no content. A file Harbor cannot read or rewrite is tried again at the next check. This is
-also what blanks the earlier lines when the pause is set after the first run, for example by
-linking Google later.
+size, no content. A file Harbor cannot read or rewrite is tried again at the next check. When the
+pause is set after the first run, for example by linking Google later, the same blanking runs at
+once; this check is what retries it if saving the pause or a file failed then.
 
 **Delete** clears the day files. It keeps the two small pause files, which hold no content.
 
@@ -231,7 +237,8 @@ What Harbor treats as Google). The general explanation of the log is not shown w
 - When the check for the signs itself fails, that one line is kept as a count line and the pause is
   not started.
 - Lines kept at the first run, or written since, while no Google account is linked stay as they
-  are until one is linked; the check above then blanks them at the next start or Settings read.
+  are until one is linked; they are blanked as soon as the pause is set, or at the next start or
+  Settings read if saving the pause or a file failed then.
   They hold no Google data, unless an earlier version linked and disconnected an account and left
   no sign Harbor can see.
 - Lines that another copy of Harbor without this rule adds while the pause is set stay in the day
@@ -248,17 +255,20 @@ adds no such line):
 
 > Drafted with Harbor, an AI assistant.
 
-It goes under mail Harbor sends, replies or drafts for you in Ask, under a note Harbor writes above
-a mail it forwards (never under the forwarded mail itself), under the reply Harbor drafts in the
-Brief's reply box, and under the "Reply drafted" cards Harbor prepares by itself. It is never added
-to words you dictated to Harbor in any of your messages in the conversation: a body whose words
+It goes under mail Harbor sends, replies or drafts for you in Ask, including mail it writes
+through the Google tools helper's Gmail tools (in a formatted mail, as its own paragraph), under a
+note Harbor writes above a mail it forwards (never under the forwarded mail itself), under the
+reply Harbor drafts in the Brief's reply box, under the "Reply drafted" cards Harbor prepares by
+itself, and under a workflow's report when Harbor sends, drafts or schedules it by email, to you
+or anyone else. It is never added
+to words you dictated to Harbor in any of your messages in the conversation (for a workflow's
+report, in the request that started it): a body whose words
 appear, in order and unbroken, in one message you typed, and that is either four words or longer, or
 shorter but the whole of what follows "saying", "say", "that", a colon or an opening quotation
 mark. Text the app fills in for you when you choose "Ask about this" on an email is not your words.
 The line is also never added to fixed template replies, to texts (iMessage or SMS) or chat
 messages, and never twice. It is not
-added either to the report mails of a workflow, to Harbor's daily plan mail to yourself, or to mail
-sent through the Google tools helper's own Gmail tools. A reply that quotes an earlier mail from
+added to Harbor's daily plan mail to yourself. A reply that quotes an earlier mail from
 Harbor can show that mail's line as well as its own.
 
 In the Brief's reply box and on a "Reply drafted" card you can delete the line before you send,

@@ -1325,7 +1325,8 @@ picked chat on Calendar or Reminders, the same way it does from a text.
     from `<@id>`, never from a name in the text, so a typed name or a lookalike
     display name counts for nothing). A reply in a thread the owner started or
     wrote in that doesn't mention them is shown in Needs you and the Brief but
-    never acted on: the `add_chats` yes names only DMs and @mentions;
+    never acted on: the Slack yes (`add_chats`) names only Slack DMs and
+    @mentions, and the WhatsApp yes (`add_chats_whatsapp`) only WhatsApp DMs;
   - never a Discord channel (Harbor reads Discord as a bot and does not know the
     owner's Discord id) and never a WhatsApp group (a mention there is the
     person's number, and Harbor doesn't know the owner's own);
@@ -1336,8 +1337,13 @@ picked chat on Calendar or Reminders, the same way it does from a text.
   plain "yes" after a date still counts as handled.
 - **Who wrote it.** The platform's own sender field (`line_who`), never a name
   in the text. A group plan is named for that sender ("Lee Fox in #design").
-- **Its own yes.** A chat plan needs the action `add_chats`
-  (`acting.ACTIONS`). A yes given before it existed does not cover it, and the
+- **Its own yes, one per app.** A Slack chat plan needs the action `add_chats`
+  and a WhatsApp one `add_chats_whatsapp` (`acting.ACTIONS`); any other app gets
+  none, so it is never added. `add_chats_whatsapp` exists only in a build with
+  WhatsApp. Until 2026-12-06 `add_chats` also meant WhatsApp in such a build, so a
+  yes given where its words named Slack alone would have reached WhatsApp later;
+  a yes to `add_chats` saved before the split no longer covers WhatsApp, and the
+  person is asked again. A yes given before a key existed does not cover it, and the
   one-kind yes after an add card ("add things like this on its own?",
   `acting.KIND_KEYS["add"]`) never grants it, because that question does not
   name chats. Only a yes whose words list it grants it: the Settings switch, or

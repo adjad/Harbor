@@ -236,7 +236,7 @@ confirmed. Anything else is listed as "Not confirmed erased".
   engine and the names of the tools it used), and that does not start again after Disconnect & erase.
   The first run of this version also blanks the content of lines already in the log, once, on a Mac
   where Google is linked or shows signs it was; on any other Mac no older line is changed at that time (linking Google later
-  blanks them at the next start or when Settings is opened). Its limits are in
+  blanks them right away, or at the next start or Settings read if that fails). Its limits are in
   [PRIVACY.md](../PRIVACY.md#learn-from-my-use). Turn it off or delete it in
   Settings ▸ Advanced ▸ Privacy and data.
 - **The action log** (`~/.moe/audit.jsonl`), which records the tool actions Harbor took, such as a Google Task

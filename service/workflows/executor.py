@@ -271,14 +271,25 @@ async def execute_workflow(plan, emit, approver, *, test_mode=False, store=None,
     # Action tools normalize literal escapes. Reach the same fixed point
     # before approval so repeated production normalization cannot alter what
     # was approved (including nested literal escape sequences).
-    from service.tools.action_tools import _degarble
-    while True:
-        canonical = _degarble(body).strip()
-        if canonical == body:
-            break
-        body = canonical
-    from service.tools.action_tools import normalize_outbound_text
-    body = normalize_outbound_text(body)
+    from service.tools.action_tools import _degarble, normalize_outbound_text
+
+    def settled(text: str) -> str:
+        while True:
+            canonical = _degarble(text).strip()
+            if canonical == text:
+                break
+            text = canonical
+        return normalize_outbound_text(text)
+    body = settled(body)
+    # A report by email carries "Drafted with Harbor, an AI assistant." (service/mail_mark.py),
+    # whoever gets it, the person included; Messages never do. Added to the settled text (a
+    # copy hidden in literal escapes is visible by then, so it is never added twice), then
+    # settled again, before the length limit and the preview: the approved text is the sent
+    # text. Not under the person's own words: the request is the only text of theirs this
+    # has, and a quoted answer or a receipt is never theirs, so it is the safe check.
+    if plan.channel == "email":
+        from service.mail_mark import mark_report_body
+        body = settled(mark_report_body(body, plan.original_request))
     if not (plan.artifact_text or sections):
         return finish("failed", "Nothing sent: no source content was available.")
     if len(body) > 18000:

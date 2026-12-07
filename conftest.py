@@ -137,9 +137,24 @@ def _stop_background_writers() -> None:
                 f"may still be writing under the test home {_ISOLATED_ROOT}")
 
 
+def _clean_up_after(stop, cleanup) -> None:
+    """stop(), then cleanup() whatever happened. When stop raised, the test home is still
+    removed as far as it can be and stop's error (which names the writer) is the one
+    reported: a "Directory not empty" from removing a tree that writer is still filling
+    would only hide it."""
+    try:
+        stop()
+    except BaseException:
+        try:
+            cleanup()
+        except Exception:  # noqa: BLE001 - the writer's error below says why
+            pass
+        raise
+    cleanup()
+
+
 def pytest_unconfigure(config: pytest.Config) -> None:
-    _stop_background_writers()
-    _PYTEST_STATE.cleanup()
+    _clean_up_after(_stop_background_writers, _PYTEST_STATE.cleanup)
 
 
 class _LinuxSkippedTest(pytest.Item):

@@ -49,8 +49,10 @@ IMPORTANT rules:
   green-bubble text (SMS or RCS) and a line in a group chat are the action
   "add_more" (acting.ACTIONS): a yes given before they were named does not cover
   them, and they stay cards to tap until the person says yes to them too.
-- A picked WhatsApp, Slack or Discord chat (source "chats", built only by
-  sources.chat_items) is the action "add_chats", its own yes. Its lines are only
+- A picked chat (source "chats", built only by sources.chat_items) has its own
+  yes per app: a Slack chat is the action "add_chats", a WhatsApp chat
+  "add_chats_whatsapp" (only in a build that has WhatsApp), and any other app none
+  at all, so it is never added (Discord gives it no lines anyway). Its lines are only
   those written to the owner in a chat the owner picked: a DM's, or a group line
   that @mentions them. The sender is the platform's own field, never Contacts:
   picking the chat is the owner's trust in it. Never a tap card (cycle._chat_candidates
@@ -98,6 +100,7 @@ MAX_ATTEMPTS = 2
 MAIL_ACTS = True
 # The action (acting.ACTIONS) a plan needs the person's yes to. See _action_of.
 ACTION, ACTION_MORE, ACTION_CHATS = "add", "add_more", "add_chats"
+ACTION_CHATS_WHATSAPP = "add_chats_whatsapp"     # acting.CHATS_WHATSAPP; absent from ACTIONS without WhatsApp
 # A body sentence counts as already said in an earlier message when at least this share
 # of its word 3-grams appear in that message (sources.quote_grams).
 QUOTED_SHARE = 0.5
@@ -516,9 +519,12 @@ def _action_of(item: dict, plan: dict) -> str:
     """Which yes a plan needs. "add" is exactly what the first yes named: a one-to-one
     iMessage. Everything added since (email, a green-bubble text, a group-chat line, or a
     text whose delivery is not known) is "add_more", so an older yes never reaches it. A
-    picked WhatsApp, Slack or Discord chat is "add_chats", its own yes."""
+    picked chat needs its own app's yes: Slack "add_chats", WhatsApp "add_chats_whatsapp".
+    Any other app (or none named) gets "", which no yes ever names, so it is never added."""
     if plan.get("source") == "chats":
-        return ACTION_CHATS
+        ref = item.get("ref") if isinstance(item.get("ref"), dict) else {}
+        app = ref.get("platform")             # sources.chat_items' own; _still_picked reads the same
+        return ACTION_CHATS if app == "slack" else ACTION_CHATS_WHATSAPP if app == "whatsapp" else ""
     if plan.get("source") == "messages" and not item.get("group") and _text_service(item) == "iMessage":
         return ACTION
     return ACTION_MORE
@@ -1464,7 +1470,7 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
             note(item, "unknown sender: tap to add")
             continue
         # Which yes it needs: a one-to-one iMessage is "add"; email, a green-bubble text and a
-        # group-chat line are "add_more", which an older yes did not name.
+        # group-chat line are "add_more", which an older yes did not name; a picked chat its app's.
         action = _action_of(item, plan)
         fresh = on and _allowed(allows, plan.get("line_ts"), action)
         if on and fresh and plan["source"] == "messages" and not _text_delivery_known(item, plan):
