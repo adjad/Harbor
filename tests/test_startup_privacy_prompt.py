@@ -238,14 +238,26 @@ def test_quitting_stops_a_running_engine_even_without_the_lock(engine_home):
     engine = runtime.manager()
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     engine._proc = child
-    engine._lock.acquire()            # a start stuck in prepare() holds it
+    # A start stuck in prepare() holds the lock on ANOTHER thread: the lock is re-entrant, so
+    # holding it on this one would let close() straight in and never reach the lock-free stop.
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with engine._lock:
+            held.set()
+            release.wait(20)
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(5)
     try:
+        assert not engine._lock.acquire(timeout=0.05), "the lock must really be out of reach"
         began = time.monotonic()
         engine.close(1.0, lock_wait=0.2)
         assert time.monotonic() - began < 3
         assert child.poll() is not None, "a running engine must still be stopped"
     finally:
-        engine._lock.release()
+        release.set()
+        holder.join(5)
         if child.poll() is None:
             child.kill()
         child.wait(5)
@@ -559,3 +571,19 @@ def test_the_bounded_step_hands_back_a_steps_own_error():
             await main._startup_step("an invented step", asyncio.to_thread(broken), lingering, 2)
         assert lingering == []
     asyncio.run(go())
+
+
+def test_the_other_settings_writer_still_runs_when_prepare_fails(engine_home, monkeypatch):
+    """The cache cap rides behind prepare() under its lock; a prepare that fails must not
+    leave it skipped for the whole launch."""
+    engine = runtime.manager()
+    ran = []
+
+    def fail() -> None:
+        raise OSError("invented: the settings folder could not be written")
+    monkeypatch.setattr(engine, "_prepare", fail)
+    with pytest.raises(OSError):
+        engine.prepare(lambda: ran.append("cap"))
+    assert ran == ["cap"]
+    assert engine._prepare_lock.acquire(timeout=1), "the lock is released after a failure"
+    engine._prepare_lock.release()

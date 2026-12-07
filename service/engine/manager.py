@@ -573,10 +573,14 @@ class EngineManager:
         another writer of settings.json (service/omlx_cache.ensure_cap at startup), so the
         two never read and rewrite the file over each other."""
         with self._prepare_lock:
-            self._find_folders()
-            self._prepare()
-            if then is not None:
-                then()
+            try:
+                self._find_folders()
+                self._prepare()
+            finally:
+                # Even when the settings could not be written: the other writer still gets
+                # its turn (the cache cap must not be skipped for a whole launch).
+                if then is not None:
+                    then()
 
     def _prepare(self) -> None:
         for directory in (self.layout.data_dir, self.layout.home, self.layout.base_path,
