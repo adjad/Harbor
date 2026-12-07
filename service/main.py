@@ -3370,6 +3370,14 @@ async def agent(body: dict[str, Any]):
             turn_loop.call_soon_threadsafe(lambda: turn_loop.create_task(
                 emit({"type": "status", "text": MODEL_FOLDERS_WAIT_STATUS})))
         FOLDER_WAIT_NOTICE.set(folder_wait_notice)
+        from service.engine.manager import FOLDER_WAIT_OVER
+
+        def folder_wait_over():
+            # The search ended after its line was shown: the engine start's usual words go
+            # back, or the line would stay through the rest of the start.
+            turn_loop.call_soon_threadsafe(lambda: turn_loop.create_task(
+                emit({"type": "status", "text": "Starting the AI engine…"})))
+        FOLDER_WAIT_OVER.set(folder_wait_over)
         from service.memory.capture import current_source
         import time as _memory_time
         current_source.set(None if test_mode else {"source_type": "user_request",

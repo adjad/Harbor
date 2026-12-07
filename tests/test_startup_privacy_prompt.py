@@ -668,6 +668,11 @@ def test_a_turn_waiting_on_the_folder_search_is_told_why(engine_home, monkeypatc
             loop.call_soon_threadsafe(lambda: loop.create_task(emit({"type": "status",
                                                                      "text": MODEL_FOLDERS_WAIT_STATUS})))
         engine_manager.FOLDER_WAIT_NOTICE.set(notice)
+
+        def over():
+            loop.call_soon_threadsafe(lambda: loop.create_task(emit({"type": "status",
+                                                                     "text": "Starting the AI engine…"})))
+        engine_manager.FOLDER_WAIT_OVER.set(over)
         starting = asyncio.ensure_future(asyncio.to_thread(engine.prepare))   # the engine start
         for _ in range(150):
             if events:
@@ -676,23 +681,31 @@ def test_a_turn_waiting_on_the_folder_search_is_told_why(engine_home, monkeypatc
         assert not starting.done(), "the start still waits: no timeout fails the turn"
         answer.set()
         await asyncio.wait_for(starting, 5)
+        for _ in range(150):
+            if len(events) > 1:
+                break
+            await asyncio.sleep(0.02)
     asyncio.run(turn())
     background.join(5)
-    assert events == [{"type": "status", "text": MODEL_FOLDERS_WAIT_STATUS}], "said once"
+    assert events == [{"type": "status", "text": MODEL_FOLDERS_WAIT_STATUS},
+                      {"type": "status", "text": "Starting the AI engine…"}], \
+        "said once, and taken back once the search ended"
     assert "macOS is asking" in MODEL_FOLDERS_WAIT_STATUS and "If" in MODEL_FOLDERS_WAIT_STATUS
     assert "still waiting for the model-folder search" in capsys.readouterr().out
 
 
 def test_a_quick_prepare_says_nothing(engine_home, monkeypatch, capsys):
     monkeypatch.setattr(runtime, "_extra_dirs", lambda layout: [])
-    monkeypatch.setattr(engine_manager, "FOLDER_WAIT_NOTICE_SECONDS", 0.2)
+    monkeypatch.setattr(engine_manager, "FOLDER_WAIT_NOTICE_SECONDS", 1.5)   # room on a slow runner
     told = []
-    token = engine_manager.FOLDER_WAIT_NOTICE.set(lambda: told.append(True))
+    token = engine_manager.FOLDER_WAIT_NOTICE.set(lambda: told.append("still looking"))
+    over = engine_manager.FOLDER_WAIT_OVER.set(lambda: told.append("over"))
     try:
         runtime.manager().prepare()
-        time.sleep(0.4)
+        time.sleep(1.8)
     finally:
         engine_manager.FOLDER_WAIT_NOTICE.reset(token)
+        engine_manager.FOLDER_WAIT_OVER.reset(over)
     assert told == [] and "still waiting" not in capsys.readouterr().out
 
 
@@ -700,6 +713,7 @@ def test_each_ask_turn_installs_the_folder_wait_line():
     source = (Path(__file__).resolve().parents[1] / "service/main.py").read_text(encoding="utf-8")
     body = source[source.index("    async def runner_body():"):][:4000]
     assert "FOLDER_WAIT_NOTICE.set(folder_wait_notice)" in body
+    assert "FOLDER_WAIT_OVER.set(folder_wait_over)" in body
     assert "MODEL_FOLDERS_WAIT_STATUS" in body
 
 
@@ -731,3 +745,20 @@ def test_the_router_alone_saves_again_at_a_second_startup(monkeypatch):
                 pass
     asyncio.run(asyncio.wait_for(twice(), 30))
     assert saved == [True, True]
+
+
+def test_harbors_own_folder_that_cannot_be_resolved_is_not_reported_as_one_of_yours(tmp_path, monkeypatch, capsys):
+    """An error resolving Harbor's own models folder is not a refusal of the person's folder."""
+    home = tmp_path / "invented-home"
+    theirs = home / engine_manager.USER_MODEL_DIRS[0]
+    theirs.mkdir(parents=True)
+    own = tmp_path / "own-models"
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == own:
+            raise PermissionError(1, "invented: Operation not permitted")
+        return real_resolve(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert engine_manager.user_model_dirs(home, own=own) == [theirs]
+    assert "did not let Harbor look" not in capsys.readouterr().out
