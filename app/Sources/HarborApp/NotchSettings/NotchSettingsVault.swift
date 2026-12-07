@@ -120,7 +120,8 @@ struct NotchSettingsVault: View {
         // The interrupted turn-on's note stays on screen while this view lives, though showing
         // the recovery key cleared it.
         let shownOnce = problem == HarborVault.rollbackTurnedOnProblem ? problem : nil
-        problem = HarborVault.problemToShow(.standard) ?? shownOnce
+        // An image with no record hides Turn On…: said, instead of leaving the row without it.
+        problem = HarborVault.problemToShow(.standard) ?? shownOnce ?? HarborVault.unrecordedImageNote()
     }
 
     private func turnOn() {

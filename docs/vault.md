@@ -31,8 +31,9 @@ everything under `~/.moe` except the engine's models.
   account. Any answer from there other than a key (a build without the entitlement is
   refused, for example) counts as "no key there" and is written to the system log, so it
   never hides the recovery prompt. A key found there is used, and a copy is saved in the
-  login keychain so a later build without the entitlement still finds it; the old item
-  is never removed.
+  login keychain so a later build without the entitlement still finds it. The old item
+  stays while the vault is on; turning the vault off deletes the key from both places (see
+  Turning it off, step 4).
 
   A new key is read back from the Keychain before anything is encrypted with it. If
   Harbor can't read it back, turning on stops and rolls back, and the new item is
@@ -174,11 +175,19 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
       volume's own folders (`HarborVault.volumeHousekeeping`: its marker,
       `.metadata_never_index`, `.Spotlight-V100`, `.fseventsd`, `.Trashes`, ...) are never
       opened or copied, so what is in the volume's `.Trashes` is deleted with the image.
+      The copy's folder is made first and its inode number recorded before anything is in
+      it, so an undo only ever erases that folder (below).
       Verify the copy against the mounted volume as turning on does (every folder, link and
       file, files by SHA-256, nothing else in the copy), and every folder's and file's
-      permission bits, so private files stay private. Then the vault must still be mounted
-      on `~/.moe` with the same marker it had at the start: a vault that closed meanwhile
-      leaves only its bare mount point, whose copy would be empty and still match.
+      permission bits, extended attributes and ACL, so private files stay private and
+      nothing `ditto` carries is lost. A link's own attributes are not compared (the links at
+      the volume's root are made anew). Extended attributes macOS adds, rewrites or keeps
+      from being copied on its own are left out of the comparison:
+      `com.apple.provenance`, `com.apple.quarantine`, `com.apple.lastuseddate#PS`,
+      `com.apple.macl` and `com.apple.rootless`; a `com.apple.FinderInfo` of all zeros counts
+      as none. Turning on doesn't compare attributes or ACLs. Then the vault must still be
+      mounted on `~/.moe` with the same marker it had at the start: a vault that closed
+      meanwhile leaves only its bare mount point, whose copy would be empty and still match.
    2. `copied-out`. Then remove from the copy what only means something with the vault
       on: `.engine-moving-in`, `engine/.moved-in.json` and `engine/.state-moved-in`. A mark
       left in a plain `~/.moe` would let a later vault erase what is outside as stale
@@ -186,27 +195,39 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
    3. `cleaned`. Then `models-moving`: the models in the folder outside move into the
       copy's `engine/models` by a rename; then `models-back`. Skipped with no models outside.
    4. Every file and folder of the copy is synced (`fsync`), then the drive's own cache
-      (`F_FULLFSYNC`). The vault's marker is checked once more, and the vault is closed
-      (never forced; something still using it stops here), then `detached`, with the inode
-      number of `~/.moe-vault-returning`.
+      (`F_FULLFSYNC`). `~/.moe-vault-returning` must still be the folder with the recorded
+      inode number, and the whole comparison of step 1 runs again against the mounted vault,
+      so that nothing written into the vault since the first one is lost with the image
+      (this reads every file a second time). The only differences allowed are Harbor's own:
+      the marks removed in step 2, and with models moved in step 3, the copy's
+      `engine/models` (and the `engine` folder that move made, if the vault had none), while
+      the vault's own `engine/models` must still hold nothing. Any other difference stops
+      the turn-off as a failure does (below), naming the path. The vault's marker is checked
+      once more, and the vault is closed (never forced; something still using it stops
+      here), then `detached`. A write that lands between this comparison and the close is
+      not seen.
    5. Only the folder with that inode number becomes `~/.moe`: the bare mount point is
       removed (only if it is empty apart from `.DS_Store`) and the copy renamed into place.
       The record then says `off`, written in one rename.
 4. From `off` the vault is off, and the service reads that record as off. The image and
-   the Keychain key (in the login keychain and the place an earlier build kept it) are
-   deleted, the folder outside removed if nothing is left in it, and then the record. What
-   can't be deleted yet is retried at every launch and said in Settings, never a reason a
-   launch fails; Turn On… is hidden until it is done, since a launch only turns the vault on
-   with no record and no image. A disk too full for even the `off` record: the image is
-   deleted first to make room (the copy in `~/.moe` was checked against it) and the record
+   the Keychain key (in the login keychain and the data-protection keychain, where an
+   earlier build kept it) are deleted, the folder outside removed if nothing is left in
+   it, and then the record. What can't be deleted yet is retried at every launch and said
+   in Settings, never a reason a launch fails; Turn On… is hidden until it is done, since
+   a launch only turns the vault on with no record and no image. An image with no record
+   at all (left by hand, say) is never deleted by Harbor, and Settings says why Turn On…
+   is missing. A disk too full for even the `off` record: the image is deleted first to make room (the copy in `~/.moe` was checked against it) and the record
    tried again; if that fails too, the record stays at `detached`, never removed, so the
    service waits (status 77) and every launch finishes from it, and Settings asks for free
    space. If the key can't be removed from either place, Harbor writes
    `~/Library/Application Support/Harbor/Vault/new-key-required`, so the next turn-on makes
    a new key instead of reusing it; that file goes only once that turn-on has recorded the
    vault on, so a turn-on that is rolled back (and may not remove its own new key either)
-   leaves it for the next. The old data-protection keychain place refusing a build without
-   the keychain entitlement counts as no key there. The engine's
+   leaves it for the next. The data-protection keychain refusing a build without the
+   keychain entitlement (-34018) counts as a key that may still be there, since an earlier
+   build with the entitlement may have kept it there and a later one would read it again:
+   that build writes `new-key-required` too, so every turn-off on such a build does. That
+   never fails or holds up the rest of the clean-up. The engine's
    state and models are in `~/.moe/engine`, where a Harbor without the vault keeps them
    (`service/vault.engine_dir` and `models_dir` give the default again). Turning it on
    later makes a new image.
@@ -214,27 +235,43 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
 A crash or failure part way: before `detached`, the vault is the copy that counts. The
 next launch (or the failure at once) moves the models back outside if they had begun to move
 (`models-moving` or `models-back`; before that, `engine/models` in the copy is the vault's
-own and goes with the copy), then
+own and goes with the copy, and so is an empty `engine/models` a cut right after
+`models-moving` left in the copy: it is erased with the copy, with no note), then
 erases the plain copy, then records the vault on again and opens it; in that order a disk
-too full for the record still loses no copy. Models that appeared outside meanwhile are
-never merged with or erased along with the copy: the ones in the copy are moved aside to
+too full for the record still loses no copy. Only the folder with the inode number
+recorded when the copy's folder was made is taken from or erased, then or at a later
+launch (the number stays in the record while that copy waits to be erased). Anything else
+at `~/.moe-vault-returning`, or any folder there when the record has no number (one an
+earlier build wrote, or a cut right after the folder was made), is left untouched unless
+it is empty, and Settings says so; the person deletes it once they have checked it. Models
+in a folder with no number are still moved back outside, by a rename, as before. Models
+that appeared outside meanwhile are never merged with or erased along with the copy: the ones in the copy are moved aside to
 `~/Library/Application Support/Harbor/models-kept-from-turning-off` (or `-2`, ...), and
 Settings says so. From `detached` on, the verified plain copy is put in place and the image
 and key go, but only the folder with the recorded inode number counts: if it has
 disappeared by then (deleted from outside Harbor), or something else stands at its name,
 the vault, untouched since it was copied, stays on, whatever is there is left alone, and
-Settings says so. Models that had moved into a copy that disappeared are gone with it and
+Settings says so. If the image was already deleted to make room for the `off` record, there
+is no vault to go back to: the record stays at `detached` (the service waits), nothing is
+changed, and Settings says that the checked copy is missing and to put it back at
+`~/.moe`. Models that had moved into a copy that disappeared are gone with it and
 are downloaded again. The tests cover a crash after each step; a cut after the mount point
 was removed and after the copy was renamed; the copy gone and another folder in its place;
-a vault closed between the checks and the copy; a record that can't be written during the
-undo; models in both places during the undo; an image that can't be deleted; and a key
-that can't be removed.
+a vault closed between the checks and the copy; a file added or changed in the vault
+between the two comparisons; an extended attribute or ACL lost in the copy; a cut right
+after the copy's folder was made and one leaving an empty `engine/models` in the copy; a
+folder at `~/.moe-vault-returning` that isn't the copy (and a record with no number); the
+copy missing after the image was deleted to make room; a record that can't be written
+during the undo; models in both places during the undo; an image that can't be deleted;
+and a key that can't be removed.
 
 What was left outside when the vault is turned off (an older Harbor's leftovers, what was
 kept from it) stays there; nothing reads it, it stays a credential root in the tool policy,
 and Reset Harbor deletes what was kept (see Limits). An older Harbor never erases
-`~/.moe-vault-returning`: a turn-off undone part way and then opened by an older build
-leaves that plain copy beside the vault until a Harbor with this change opens it.
+`~/.moe-vault-returning`: a turn-off undone part way whose copy couldn't be erased yet, and
+then opened by an older build, leaves that plain copy beside the vault. The older build
+marks the erase as done, so a Harbor with Turn Off doesn't erase it later either, and Turn Off…
+stays hidden until it is deleted by hand.
 
 Older builds: a Harbor without Turn Off that finds an `off` or `disabling` record can't read
 it, so its service refuses to start until a build with Turn Off has opened once and finished
