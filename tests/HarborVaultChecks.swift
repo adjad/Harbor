@@ -1510,7 +1510,17 @@ struct HarborVaultChecks {
             check(verifies(), "attributes: a ditto copy verifies")
             check(HarborVault.extendedAttributes(copied)?["org.example.invented"] == Data("invented tag".utf8)
                   && HarborVault.accessControlList(copied)?.contains("allow") == true, "attributes: ditto carried both")
-            _ = setAttribute(copied, "com.apple.quarantine", "0081;00000000;invented;")
+            // macOS may refuse some of these names to a process; whichever it accepts must not count,
+            // and at least one must really be on the copy, or the check would prove nothing.
+            let added: [(String, [UInt8])] = [("com.apple.lastuseddate#PS", [UInt8](repeating: 1, count: 16)),
+                                              ("com.apple.quarantine", Array("0081;00000000;invented;".utf8)),
+                                              ("com.apple.provenance", [UInt8](repeating: 1, count: 11))]
+            var reallySet = 0
+            for (name, value) in added {
+                _ = setxattr(copied, name, value, value.count, 0, XATTR_NOFOLLOW)
+                if getxattr(copied, name, nil, 0, 0, XATTR_NOFOLLOW) >= 0 { reallySet += 1 }
+            }
+            check(reallySet > 0, "attributes: an attribute macOS adds on its own is really on the copy")
             _ = setxattr(copied, "com.apple.FinderInfo", [UInt8](repeating: 0, count: 32), 32, 0, XATTR_NOFOLLOW)
             check(verifies(), "attributes: what macOS adds on its own doesn't count")
             _ = removexattr(copied, "org.example.invented", XATTR_NOFOLLOW)
@@ -1595,6 +1605,11 @@ struct HarborVaultChecks {
                 check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path),
                       "off unproven \(kind): the models are outside")
                 check(!HarborVault.turnOffAvailable(l), "off unproven \(kind): Turn Off isn't offered while it is there")
+                // Said from the disk, not the stored note: a later note (a quit that couldn't lock,
+                // say) replacing it never hides the copy.
+                HarborVault.noteProblem(HarborVault.stayedOpenProblem, l)
+                check(HarborVault.plainCopyLeftNote(l)?.contains(l.returning.path) == true,
+                      "off unproven \(kind): Settings names the copy whatever note is stored")
                 HarborVault.noteProblem(nil, l)
                 var state = HarborVault.readState(l)!
                 state.erase_pending = true
@@ -1605,6 +1620,10 @@ struct HarborVaultChecks {
                       && HarborVault.readState(l)?.erase_pending == nil
                       && HarborVault.lastProblem(l) == HarborVault.turnOffCopyLeftProblem,
                       "off unproven \(kind): an erase whose number doesn't match leaves it")
+                check(HarborVault.plainCopyLeftNote(l) != nil, "off unproven \(kind): still named in Settings")
+                try manager.removeItem(at: l.returning)
+                check(HarborVault.plainCopyLeftNote(l) == nil && HarborVault.turnOffAvailable(l),
+                      "off unproven \(kind): deleted by hand, the note goes and Turn Off is offered")
                 check(HarborVault.lockIfActive(l), "off unproven \(kind): locks")
             } catch {
                 check(false, "off unproven \(kind) threw \(error)")
@@ -1629,10 +1648,22 @@ struct HarborVaultChecks {
                 try HarborVault.prepareAtLaunch(l, keys: keys)
                 check(HarborVault.status(l) == .turningOff && HarborVault.readState(l)?.step == "detached",
                       "off no image \(kind): the record stays as it is")
-                check(HarborVault.lastProblem(l) == HarborVault.turnOffCopyMissingProblem, "off no image \(kind): said")
+                check(HarborVault.lastProblem(l) == HarborVault.turnOffCopyMissingProblem(l)
+                      && HarborVault.turnOffCopyMissingProblem(l).contains(l.stateFile.path), "off no image \(kind): said, with the way out")
+                check(manager.fileExists(atPath: l.freshKeyFile.path), "off no image \(kind): the old key is never reused")
                 check(kind == "gone" || manager.fileExists(atPath: l.returning.appendingPathComponent("assistant.db").path),
                       "off no image \(kind): the folder there is left untouched")
                 check(!HarborVault.turnOnAvailable(l) && !HarborVault.mountedOn(l.home), "off no image \(kind): nothing else")
+                // The way out the note gives: the data put back at ~/.moe, the record deleted by hand.
+                try manager.removeItem(at: l.home)
+                try manager.moveItem(at: kind == "gone" ? other : l.returning, to: l.home)
+                try manager.removeItem(at: l.stateFile)
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                check(HarborVault.status(l) == .off && !HarborVault.present(l.stateFile) && !HarborVault.mountedOn(l.home),
+                      "off no image \(kind): with the record removed, launch goes on with the vault off")
+                check(HarborVault.lastProblem(l) == nil, "off no image \(kind): the note goes with the record")
+                check((try? String(contentsOf: l.home.appendingPathComponent("assistant.db"), encoding: .utf8))?
+                        .hasPrefix(sentinel) == true && HarborVault.turnOnAvailable(l), "off no image \(kind): plain Harbor again")
             } catch {
                 check(false, "off no image \(kind) threw \(error)")
             }

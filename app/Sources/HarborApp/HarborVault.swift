@@ -253,7 +253,9 @@ enum HarborVault {
         enum Location {
             /// The file-based login keychain: where the key is saved.
             case login
-            /// The data-protection keychain, where an earlier build saved it: only read.
+            /// The data-protection keychain, where an earlier build saved it: read as a fallback, and
+            /// deleted from when the vault is turned off (a build without the keychain entitlement is
+            /// refused there, so it can't delete it; the next key is then made new).
             case dataProtection
         }
 
@@ -728,6 +730,11 @@ enum HarborVault {
         if readState(layout)?.state == "migrating" { try rollBack(layout, keys: keys) }
         if readState(layout)?.state == "disabling" { try resumeTurnOff(layout, keys: keys) }
         if readState(layout)?.state == "off" { cleanUpAfterTurnOff(layout, keys: keys) }
+        // The record a stuck turn-off left was removed by hand, as that note asks: the vault is
+        // off, so the note goes.
+        if !present(layout.stateFile), lastProblem(layout) == turnOffCopyMissingProblem(layout) {
+            noteProblem(nil, layout)
+        }
         if isRequested(layout) {
             try? FileManager.default.removeItem(at: layout.requestFile)
             if !FileManager.default.fileExists(atPath: layout.stateFile.path),
@@ -1139,10 +1146,15 @@ enum HarborVault {
     /// From "detached", with the image already deleted to make room for the "off" record, the
     /// checked copy is neither at ~/.moe nor at ~/.moe-vault-returning: nothing is recorded,
     /// since no vault is left to turn back on.
-    static let turnOffCopyMissingProblem = "Harbor was turning off its vault and had already deleted the vault "
-        + "image to make room on the disk, but the checked copy of your data is no longer at ~/.moe or "
-        + "~/.moe-vault-returning: it was moved or replaced from outside Harbor. Harbor changed nothing. Put that "
-        + "folder back at ~/.moe, and open Harbor again."
+    /// The way out, said plainly: Harbor can't prove the copy any more, so the person checks
+    /// ~/.moe and removes the record by hand, and the next launch is a plain, vault-off Harbor.
+    static func turnOffCopyMissingProblem(_ layout: Layout) -> String {
+        "Harbor was turning off its vault and had already deleted the vault image to make room on the disk, but "
+            + "the checked copy of your data is no longer at ~/.moe or ~/.moe-vault-returning: it was moved or "
+            + "replaced from outside Harbor, so Harbor changed nothing and its service can't start. Check that "
+            + "~/.moe holds your data (or put it back there), then delete \(layout.stateFile.path) and open Harbor "
+            + "again: it then starts with the vault off."
+    }
 
     /// What Settings shows after a turn-off cut short whose plain copy disappeared once the
     /// vault was closed: the vault, untouched since it was copied, simply stays on.
@@ -1222,6 +1234,17 @@ enum HarborVault {
         guard !present(layout.stateFile), present(layout.bundle) else { return nil }
         return "A vault image Harbor has no record of is at \(layout.bundle.path), so Harbor won't turn the vault "
             + "on over it. If it holds nothing you need, move it to the Trash, and Turn On… comes back."
+    }
+
+    /// A plain copy at ~/.moe-vault-returning beside a vault that is on, which Harbor won't
+    /// erase (it couldn't prove it made it): derived from the disk, not the stored note, so a
+    /// later quit's note never hides it. nil while the copy waits for Harbor's own erase.
+    static func plainCopyLeftNote(_ layout: Layout = .standard) -> String? {
+        guard let state = readState(layout), state.state == "active", state.erase_pending != true,
+              present(layout.returning) else { return nil }
+        return "An unencrypted copy of Harbor's data is at \(layout.returning.path), beside the vault. Harbor "
+            + "didn't erase it, because it couldn't prove it made that copy. Check it, and delete it yourself if "
+            + "you don't need it; Turn Off… comes back once it is gone."
     }
 
     /// Whether Settings offers Turn Off… now: the vault is on and open, with no plain copy
@@ -1520,7 +1543,11 @@ enum HarborVault {
                 // deleted to make room for the "off" record leaves no vault, so the record stays
                 // as it is (the service waits) and Settings says what is missing.
                 guard present(layout.bundle) else {
-                    noteProblem(turnOffCopyMissingProblem, layout)
+                    // The key may still be in the Keychain (no clean-up ran): once the record is
+                    // removed by hand, the next turn-on must never reuse it.
+                    try? ensureSupport(layout)
+                    try? Data().write(to: layout.freshKeyFile)
+                    noteProblem(turnOffCopyMissingProblem(layout), layout)
                     return
                 }
                 try turnBackOn(state, layout, erasing: false)

@@ -32,8 +32,10 @@ everything under `~/.moe` except the engine's models.
   refused, for example) counts as "no key there" and is written to the system log, so it
   never hides the recovery prompt. A key found there is used, and a copy is saved in the
   login keychain so a later build without the entitlement still finds it. The old item
-  stays while the vault is on; turning the vault off deletes the key from both places (see
-  Turning it off, step 4).
+  stays while the vault is on. Turning the vault off deletes the key from the login
+  keychain and, on a build with the keychain entitlement, from the data-protection keychain
+  too; a build without it is refused there and can't delete it, so it marks the next key
+  as new instead (see Turning it off, step 4).
 
   A new key is read back from the Keychain before anything is encrypted with it. If
   Harbor can't read it back, turning on stops and rolls back, and the new item is
@@ -243,7 +245,10 @@ recorded when the copy's folder was made is taken from or erased, then or at a l
 launch (the number stays in the record while that copy waits to be erased). Anything else
 at `~/.moe-vault-returning`, or any folder there when the record has no number (one an
 earlier build wrote, or a cut right after the folder was made), is left untouched unless
-it is empty, and Settings says so; the person deletes it once they have checked it. Models
+it is empty, and Settings says so; the person deletes it once they have checked it. That
+sentence is worked out from the disk each time Settings opens (the vault on, a folder at
+`~/.moe-vault-returning`, and no erase of Harbor's own pending), not from the stored note,
+so a later note never hides it; Turn Off… stays hidden until the folder is gone. Models
 in a folder with no number are still moved back outside, by a rename, as before. Models
 that appeared outside meanwhile are never merged with or erased along with the copy: the ones in the copy are moved aside to
 `~/Library/Application Support/Harbor/models-kept-from-turning-off` (or `-2`, ...), and
@@ -252,9 +257,14 @@ and key go, but only the folder with the recorded inode number counts: if it has
 disappeared by then (deleted from outside Harbor), or something else stands at its name,
 the vault, untouched since it was copied, stays on, whatever is there is left alone, and
 Settings says so. If the image was already deleted to make room for the `off` record, there
-is no vault to go back to: the record stays at `detached` (the service waits), nothing is
-changed, and Settings says that the checked copy is missing and to put it back at
-`~/.moe`. Models that had moved into a copy that disappeared are gone with it and
+is no vault to go back to: the record stays at `detached` (the service waits, status 77),
+nothing is changed, `new-key-required` is written (no clean-up removed the key), and
+Settings gives the way out: check that `~/.moe` holds the data (or put it back there),
+then delete `~/Library/Application Support/Harbor/Vault/vault.json` by hand and open Harbor
+again. With no record and no image, launch does nothing to `~/.moe`, the service reads the
+vault as off and starts, the note goes, and Turn On… is offered again (with a new key).
+Harbor can't do this itself: it can no longer prove that what is at `~/.moe` is the copy
+it checked. Models that had moved into a copy that disappeared are gone with it and
 are downloaded again. The tests cover a crash after each step; a cut after the mount point
 was removed and after the copy was renamed; the copy gone and another folder in its place;
 a vault closed between the checks and the copy; a file added or changed in the vault
