@@ -1975,20 +1975,29 @@ def test_turning_off_is_recorded_at_every_step_and_deletes_the_image_and_key_las
     """The app's side, checked by the native contract (scripts/test_vault_contract.sh) on real
     images: each step is recorded before the next, the plain copy is verified against the
     mounted volume (its own folders left out, unopened) and the very vault is proven still
-    mounted after that check and again right before it is closed, the copy is on the disk
+    mounted after that check and again right before it is closed, the copy's folder is recorded by
+    inode as soon as it is made and compared with the vault a second time before the close (with
+    extended attributes and ACLs, in verifyCopyOut), the copy is on the disk
     (fsync, then F_FULLFSYNC) before the vault closes, and the image and key go only once the
     plain copy is ~/.moe and the record says "off"."""
     swift = _swift("HarborVault.swift")
     off = _body(swift, "static func disable(", "private static func copyOut(")
-    order = ['try record("copying-out")', "try copyOut(layout)",
-             "leavingOutOfOriginal: volumeHousekeeping", "try verifySameModes(",
+    order = ['try record("copying-out")', "state.plain_copy_inode = folderInode(layout.returning)",
+             "try copyOut(layout)",
+             "try verifyCopyOut(layout, afterCleaning: false, modelsMoved: false)",
              "guard mountedVault(layout) == vault", 'try record("copied-out")',
              'try record("cleaned")', 'try record("models-moving")', 'try record("models-back")',
-             "try syncTree(layout.returning)", "guard detach(layout)", "state.plain_copy_inode = folderInode",
+             "try syncTree(layout.returning)",
+             "guard folderInode(layout.returning) == state.plain_copy_inode",
+             "try verifyCopyOut(layout, afterCleaning: true, modelsMoved: modelsBack)",
+             "guard detach(layout)",
              'try record("detached")', "try putPlainCopyInPlace(layout, state)",
              "guard recordOff(state, layout) else { return }", "cleanUpAfterTurnOff(layout, keys: keys)"]
     found = [off.index(step) for step in order]
     assert found == sorted(found), order
+    check = _body(swift, "static func verifyCopyOut(", "\n    }\n")
+    assert "leavingOutAtRoot: volumeHousekeeping" in check
+    assert "extendedAttributes(mine)" in check and "accessControlList(mine)" in check
     # S1: the vault is proven the same and mounted twice: after the check, and before the close.
     assert off.count("guard mountedVault(layout) == vault") == 2
     assert off.index("try syncTree(layout.returning)") < off.rindex("guard mountedVault(layout) == vault") \

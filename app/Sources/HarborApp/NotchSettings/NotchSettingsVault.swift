@@ -119,8 +119,18 @@ struct NotchSettingsVault: View {
         turnOnAvailable = HarborVault.turnOnAvailable()
         // The interrupted turn-on's note stays on screen while this view lives, though showing
         // the recovery key cleared it.
-        let shownOnce = problem == HarborVault.rollbackTurnedOnProblem ? problem : nil
-        problem = HarborVault.problemToShow(.standard) ?? shownOnce
+        let shownOnce = problem?.hasPrefix(HarborVault.rollbackTurnedOnProblem) == true
+            ? HarborVault.rollbackTurnedOnProblem : nil
+        let stored = HarborVault.problemToShow(.standard) ?? shownOnce
+        // A plain copy Harbor won't erase is said whenever it is there, whatever note is stored
+        // (the stored one saying the same is not repeated).
+        let leftCopy = HarborVault.plainCopyLeftNote()
+        var notes: [String] = []
+        if let stored, !(leftCopy != nil && stored == HarborVault.turnOffCopyLeftProblem) { notes.append(stored) }
+        if let leftCopy { notes.append(leftCopy) }
+        // An image with no record hides Turn On…: said, instead of leaving the row without it.
+        if notes.isEmpty, let image = HarborVault.unrecordedImageNote() { notes.append(image) }
+        problem = notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 
     private func turnOn() {

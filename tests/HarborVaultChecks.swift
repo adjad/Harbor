@@ -103,6 +103,17 @@ struct HarborVaultChecks {
         return status == 0
     }
 
+    /// Sets an invented extended attribute on a file, never following a link.
+    static func setAttribute(_ path: String, _ name: String, _ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        return setxattr(path, name, bytes, bytes.count, 0, XATTR_NOFOLLOW) == 0
+    }
+
+    /// Adds a harmless ACL entry (everyone may read) to a file, as `chmod +a` does.
+    static func addReadACL(_ path: String) -> Bool {
+        HarborVault.runTool("/bin/chmod", ["+a", "everyone allow read", path], nil).0 == 0
+    }
+
     static func bundleContains(_ layout: HarborVault.Layout, _ needle: String) -> Bool {
         treeContains(layout.bundle, needle)
     }
@@ -204,13 +215,14 @@ struct HarborVaultChecks {
             check([errSecItemNotFound, Store.missingEntitlement, errSecNotAvailable, errSecInteractionNotAllowed,
                    errSecAuthFailed].allSatisfy { Store.lookup($0, at: .dataProtection) == .absent },
                   "key: any answer from the old place is no key there")
-            // Removing: a build without the keychain entitlement is refused at the old place, where
-            // it can't have kept a key, so that is nothing to remove; anything else may leave a key.
+            // Removing: only "removed" or "not there" leave no key. A build without the keychain
+            // entitlement is refused at the old place, where an earlier build with it may have kept
+            // the key: that may leave it, so the turn-off marks the next key as new.
             check(Store.removed(errSecSuccess, at: .login) && Store.removed(errSecItemNotFound, at: .login)
                   && Store.removed(errSecSuccess, at: .dataProtection)
                   && Store.removed(errSecItemNotFound, at: .dataProtection), "key: removed or not there is removed")
-            check(Store.removed(Store.missingEntitlement, at: .dataProtection),
-                  "key: the old place refusing a build without the entitlement has nothing to remove")
+            check(!Store.removed(Store.missingEntitlement, at: .dataProtection),
+                  "key: the old place refusing a build without the entitlement may still hold the key")
             check(!Store.removed(Store.missingEntitlement, at: .login)
                   && [errSecAuthFailed, errSecInteractionNotAllowed, errSecNotAvailable]
                     .allSatisfy { !Store.removed($0, at: .login) && !Store.removed($0, at: .dataProtection) },
@@ -937,12 +949,21 @@ struct HarborVaultChecks {
             }
             check((try? manager.contentsOfDirectory(atPath: l.home.appendingPathComponent(".Spotlight-V100").path)) == nil,
                   "off: the volume's own folders can't be listed, as on a real Mac")
+            let tagged = l.home.appendingPathComponent("assistant.db").path
+            let listed = l.home.appendingPathComponent("config.yaml").path
+            check(setAttribute(tagged, "org.example.invented", "invented tag") && addReadACL(listed),
+                  "off: an extended attribute and an ACL in the vault")
+            let aclBefore = HarborVault.accessControlList(listed)
             check(HarborVault.lockAtQuit(l), "off: locks at quit")
             try HarborVault.requestTurnOff(l)
             check(HarborVault.isTurnOffRequested(l), "off: asked for")
             try HarborVault.prepareAtLaunch(l, keys: keys)
             isOff(l, keys, before, "off")
             check(HarborVault.lastProblem(l) == nil, "off: no problem noted")
+            check(HarborVault.extendedAttributes(tagged)?["org.example.invented"] == Data("invented tag".utf8),
+                  "off: the extended attribute came out with the file")
+            check(aclBefore?.contains("allow") == true && HarborVault.accessControlList(listed) == aclBefore,
+                  "off: the ACL came out with the file")
             check(!bundleContains(l, sentinel), "off: no image is left to hold anything")
             try HarborVault.prepareAtLaunch(l, keys: keys)
             check(try HarborVault.listTree(l.home) == before && HarborVault.status(l) == .off, "off: a later launch changes nothing")
@@ -1404,6 +1425,284 @@ struct HarborVaultChecks {
             check(false, "off empty models threw \(error)")
         }
 
+        // Cut right after "models-moving", before the copy's empty engine/models (the vault's own,
+        // copied) made way for the models: that empty folder goes with the copy, and nothing is
+        // said about models appearing outside.
+        do {
+            let (l, keys, _) = try turnedOn("off-empty-models-moving")
+            let key = keys.key
+            try manager.createDirectory(at: l.home.appendingPathComponent("engine/models"), withIntermediateDirectories: true)
+            HarborVault.crashAfterStep = "models-moving"
+            defer { HarborVault.crashAfterStep = nil }
+            do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            let copied = l.returning.appendingPathComponent("engine/models")
+            check(HarborVault.folderInode(copied) != nil && !HarborVault.holdsAnything(copied),
+                  "off empty models-moving: the copy's engine/models is the empty one")
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            check(HarborVault.status(l) == .active(unlocked: true) && (try? keys.load()) == key
+                  && !HarborVault.present(l.returning), "off empty models-moving: on again, the copy erased")
+            check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path),
+                  "off empty models-moving: the models outside never moved")
+            check(!HarborVault.present(l.engine.deletingLastPathComponent().appendingPathComponent("models-kept-from-turning-off")),
+                  "off empty models-moving: nothing kept aside")
+            check(HarborVault.lastProblem(l) == nil, "off empty models-moving: no note")
+            check(HarborVault.lockIfActive(l), "off empty models-moving: locks")
+        } catch {
+            check(false, "off empty models-moving threw \(error)")
+        }
+
+        // Something writes into the vault between the first comparison and the close: compared
+        // again right before the close, so the turn-off is undone and the new data stays in the
+        // vault, never lost with the image.
+        for change in ["added", "changed"] {
+            do {
+                let (l, keys, _) = try turnedOn("off-written-\(change)")
+                let key = keys.key
+                let step = change == "added" ? "cleaned" : "models-back"
+                let path = change == "added" ? "cache/late.txt" : "config.yaml"
+                let written = "model: invented, written late\n"
+                HarborVault.afterRecording = { recorded in
+                    guard recorded == step else { return }
+                    try? Data(written.utf8).write(to: l.home.appendingPathComponent(path))
+                }
+                defer { HarborVault.afterRecording = nil }
+                do { try HarborVault.disable(l, keys: keys); check(false, "off written \(change): refuses") }
+                catch let failure as HarborVault.Failure {
+                    check(failure == .unavailable(HarborVault.turnOffChangedReason(path)),
+                          "off written \(change): says why (\(failure))")
+                }
+                HarborVault.afterRecording = nil
+                stillOn(l, keys, key: key, "off written \(change)")
+                check((try? String(contentsOf: l.home.appendingPathComponent(path), encoding: .utf8)) == written,
+                      "off written \(change): what was written is in the vault")
+                check(HarborVault.lockIfActive(l), "off written \(change): locks")
+            } catch {
+                check(false, "off written \(change) threw \(error)")
+            }
+        }
+
+        // The comparison of a turn-off's copy, on two plain folders standing in for the vault and
+        // its copy: extended attributes and ACLs must arrive, the ones macOS adds on its own don't
+        // count, and the second comparison allows only Harbor's own changes.
+        do {
+            let root = scratch.appendingPathComponent("attributes")
+            let fake = HarborVault.Layout(home: root.appendingPathComponent("vault"),
+                                          support: root.appendingPathComponent("support"),
+                                          engine: root.appendingPathComponent("engine"))
+            try manager.createDirectory(at: fake.home.appendingPathComponent("docs"), withIntermediateDirectories: true)
+            try Data("invented doc".utf8).write(to: fake.home.appendingPathComponent("docs/a.txt"))
+            let original = fake.home.appendingPathComponent("docs/a.txt").path
+            let copied = fake.returning.appendingPathComponent("docs/a.txt").path
+            check(setAttribute(original, "org.example.invented", "invented tag") && addReadACL(original),
+                  "attributes: set on the original")
+            func copyAgain() throws {
+                if HarborVault.present(fake.returning) { try manager.removeItem(at: fake.returning) }
+                try manager.createDirectory(at: fake.returning, withIntermediateDirectories: false)
+                let status = HarborVault.runTool("/usr/bin/ditto", [fake.home.appendingPathComponent("docs").path,
+                                                                    fake.returning.appendingPathComponent("docs").path], nil).0
+                check(status == 0, "attributes: ditto copied")
+            }
+            func verifies(afterCleaning: Bool = false, modelsMoved: Bool = false) -> Bool {
+                (try? HarborVault.verifyCopyOut(fake, afterCleaning: afterCleaning, modelsMoved: modelsMoved)) != nil
+            }
+            try copyAgain()
+            check(verifies(), "attributes: a ditto copy verifies")
+            check(HarborVault.extendedAttributes(copied)?["org.example.invented"] == Data("invented tag".utf8)
+                  && HarborVault.accessControlList(copied)?.contains("allow") == true, "attributes: ditto carried both")
+            // macOS may refuse some of these names to a process; whichever it accepts must not count,
+            // and at least one must really be on the copy, or the check would prove nothing.
+            let added: [(String, [UInt8])] = [("com.apple.lastuseddate#PS", [UInt8](repeating: 1, count: 16)),
+                                              ("com.apple.quarantine", Array("0081;00000000;invented;".utf8)),
+                                              ("com.apple.provenance", [UInt8](repeating: 1, count: 11))]
+            var reallySet = 0
+            for (name, value) in added {
+                _ = setxattr(copied, name, value, value.count, 0, XATTR_NOFOLLOW)
+                if getxattr(copied, name, nil, 0, 0, XATTR_NOFOLLOW) >= 0 { reallySet += 1 }
+            }
+            check(reallySet > 0, "attributes: an attribute macOS adds on its own is really on the copy")
+            _ = setxattr(copied, "com.apple.FinderInfo", [UInt8](repeating: 0, count: 32), 32, 0, XATTR_NOFOLLOW)
+            check(verifies(), "attributes: what macOS adds on its own doesn't count")
+            _ = removexattr(copied, "org.example.invented", XATTR_NOFOLLOW)
+            do { try HarborVault.verifyCopyOut(fake, afterCleaning: false, modelsMoved: false)
+                 check(false, "attributes: a lost attribute fails") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .verifyFailed("docs/a.txt: its extended attributes differ (org.example.invented)"),
+                      "attributes: names the file, what differs and which attribute (\(failure))")
+            }
+            check(setAttribute(copied, "org.example.invented", "another tag") && !verifies(), "attributes: a changed one fails")
+            try copyAgain()
+            check(HarborVault.runTool("/bin/chmod", ["-N", copied], nil).0 == 0 && !verifies(), "attributes: a lost ACL fails")
+            do { try HarborVault.verifyCopyOut(fake, afterCleaning: false, modelsMoved: false)
+                 check(false, "attributes: a lost ACL throws") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .verifyFailed("docs/a.txt: its access control list differs"),
+                      "attributes: a lost ACL says so (\(failure))")
+            }
+            try copyAgain()
+            // Spotlight labels a file with an attribute of its own, named per volume, whenever it
+            // likes: on the vault's side only, as between the two comparisons, it doesn't count.
+            let label = "com.apple.metadata:kMDLabel_inventedvolumelabel"
+            check(setAttribute(original, label, "invented") && getxattr(original, label, nil, 0, 0, XATTR_NOFOLLOW) >= 0
+                  && getxattr(copied, label, nil, 0, 0, XATTR_NOFOLLOW) < 0, "attributes: a Spotlight label is on the vault's file alone")
+            check(verifies(), "attributes: a Spotlight label on one side doesn't count")
+            check(HarborVault.extendedAttributes(original)?[label] == nil
+                  && HarborVault.attributeIgnored("com.apple.metadata:kMDLabel_x")
+                  && !HarborVault.attributeIgnored("com.apple.metadata:kMDItemWhereFroms")
+                  && !HarborVault.attributeIgnored("org.example.invented"), "attributes: only the label prefix is ignored")
+            _ = removexattr(original, label, XATTR_NOFOLLOW)
+            try copyAgain()
+            // Harbor's own changes before the second comparison: the vault-only marks removed from
+            // the copy, the models moved into it (with the engine folder the move made).
+            try manager.createDirectory(at: fake.home.appendingPathComponent(".engine-moving-in/base"),
+                                        withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: fake.home.appendingPathComponent(".engine-moving-in/base/settings.json"))
+            check(!verifies() && verifies(afterCleaning: true), "attributes: the removed marks are allowed only after cleaning")
+            try manager.createDirectory(at: fake.returning.appendingPathComponent("engine/models/tiny"),
+                                        withIntermediateDirectories: true)
+            try Data("weights".utf8).write(to: fake.returning.appendingPathComponent("engine/models/tiny/w.bin"))
+            check(!verifies(afterCleaning: true) && verifies(afterCleaning: true, modelsMoved: true),
+                  "attributes: the models moved in are allowed only when they moved")
+            try manager.createDirectory(at: fake.home.appendingPathComponent("engine/models"), withIntermediateDirectories: true)
+            try Data("invented".utf8).write(to: fake.home.appendingPathComponent("engine/models/new.bin"))
+            check(!verifies(afterCleaning: true, modelsMoved: true), "attributes: never over models that appeared in the vault")
+            try manager.removeItem(at: fake.home.appendingPathComponent("engine/models/new.bin"))
+            check(verifies(afterCleaning: true, modelsMoved: true), "attributes: the vault's empty engine/models is fine")
+            try Data("invented".utf8).write(to: fake.home.appendingPathComponent("engine/late.txt"))
+            check(!verifies(afterCleaning: true, modelsMoved: true), "attributes: anything else new in the vault fails")
+        } catch {
+            check(false, "attributes threw \(error)")
+        }
+
+        // An undo erases only the copy's own folder, by the inode number recorded when it was made.
+        // A cut right after it was made: the empty folder goes.
+        do {
+            let (l, keys, _) = try turnedOn("off-copy-made")
+            let key = keys.key
+            HarborVault.crashAfterStep = "copy-made"
+            defer { HarborVault.crashAfterStep = nil }
+            do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+            HarborVault.crashAfterStep = nil
+            check(HarborVault.readState(l)?.plain_copy_inode != nil
+                  && HarborVault.readState(l)?.plain_copy_inode == HarborVault.folderInode(l.returning),
+                  "off copy made: its inode number is recorded before anything is in it")
+            try HarborVault.prepareAtLaunch(l, keys: keys)
+            stillOn(l, keys, key: key, "off copy made")
+            check(HarborVault.lastProblem(l) == nil, "off copy made: no note")
+            check(HarborVault.lockIfActive(l), "off copy made: locks")
+        } catch {
+            check(false, "off copy made threw \(error)")
+        }
+
+        // Another folder where the copy was, or a record with no inode number (an earlier build's):
+        // never erased, the vault on again, and Settings says so. Later, an erase whose recorded
+        // number doesn't match leaves the folder too.
+        for kind in ["swapped", "no number"] {
+            do {
+                let (l, keys, _) = try turnedOn("off-unproven-\(kind.replacingOccurrences(of: " ", with: "-"))")
+                let key = keys.key
+                HarborVault.crashAfterStep = "cleaned"
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                if kind == "swapped" {
+                    let other = scratch.appendingPathComponent("off-unproven-other")
+                    try manager.copyItem(at: l.returning, to: other)
+                    try manager.removeItem(at: l.returning)
+                    try manager.moveItem(at: other, to: l.returning)
+                } else {
+                    var state = HarborVault.readState(l)!
+                    state.plain_copy_inode = nil
+                    try HarborVault.writeState(state, l)
+                }
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                check(HarborVault.status(l) == .active(unlocked: true) && HarborVault.present(l.bundle)
+                      && (try? keys.load()) == key, "off unproven \(kind): the vault is on, image and key kept")
+                check(manager.fileExists(atPath: l.returning.appendingPathComponent("assistant.db").path),
+                      "off unproven \(kind): the folder there is left untouched")
+                check(HarborVault.readState(l)?.erase_pending == nil && HarborVault.readState(l)?.plain_copy_inode == nil,
+                      "off unproven \(kind): never marked for erasing")
+                check(HarborVault.lastProblem(l) == HarborVault.turnOffCopyLeftProblem, "off unproven \(kind): said")
+                check(manager.fileExists(atPath: l.engine.appendingPathComponent("models/tiny/w.bin").path),
+                      "off unproven \(kind): the models are outside")
+                check(!HarborVault.turnOffAvailable(l), "off unproven \(kind): Turn Off isn't offered while it is there")
+                // Said from the disk, not the stored note: a later note (a quit that couldn't lock,
+                // say) replacing it never hides the copy.
+                HarborVault.noteProblem(HarborVault.stayedOpenProblem, l)
+                check(HarborVault.plainCopyLeftNote(l)?.contains(l.returning.path) == true,
+                      "off unproven \(kind): Settings names the copy whatever note is stored")
+                HarborVault.noteProblem(nil, l)
+                var state = HarborVault.readState(l)!
+                state.erase_pending = true
+                state.plain_copy_inode = (HarborVault.folderInode(l.returning) ?? 0) &+ 1
+                try HarborVault.writeState(state, l)
+                HarborVault.eraseLeftoverPlainCopy(l)
+                check(manager.fileExists(atPath: l.returning.appendingPathComponent("assistant.db").path)
+                      && HarborVault.readState(l)?.erase_pending == nil
+                      && HarborVault.lastProblem(l) == HarborVault.turnOffCopyLeftProblem,
+                      "off unproven \(kind): an erase whose number doesn't match leaves it")
+                check(HarborVault.plainCopyLeftNote(l) != nil, "off unproven \(kind): still named in Settings")
+                try manager.removeItem(at: l.returning)
+                check(HarborVault.plainCopyLeftNote(l) == nil && HarborVault.turnOffAvailable(l),
+                      "off unproven \(kind): deleted by hand, the note goes and Turn Off is offered")
+                check(HarborVault.lockIfActive(l), "off unproven \(kind): locks")
+            } catch {
+                check(false, "off unproven \(kind) threw \(error)")
+            }
+        }
+
+        // From "detached", the image already deleted to make room for the "off" record, and the
+        // checked copy gone or another folder in its place: never recorded on without an image;
+        // the record stays (the service waits) and Settings says what is missing.
+        for kind in ["gone", "swapped"] {
+            do {
+                let (l, keys, _) = try turnedOn("off-no-image-\(kind)")
+                HarborVault.crashAfterStep = "detached"
+                defer { HarborVault.crashAfterStep = nil }
+                do { try HarborVault.disable(l, keys: keys) } catch is HarborVault.SimulatedCrash {}
+                HarborVault.crashAfterStep = nil
+                try manager.removeItem(at: l.bundle)
+                let other = scratch.appendingPathComponent("off-no-image-other-\(kind)")
+                try manager.copyItem(at: l.returning, to: other)
+                try manager.removeItem(at: l.returning)
+                if kind == "swapped" { try manager.moveItem(at: other, to: l.returning) }
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                check(HarborVault.status(l) == .turningOff && HarborVault.readState(l)?.step == "detached",
+                      "off no image \(kind): the record stays as it is")
+                check(HarborVault.lastProblem(l) == HarborVault.turnOffCopyMissingProblem(l)
+                      && HarborVault.turnOffCopyMissingProblem(l).contains(l.stateFile.path), "off no image \(kind): said, with the way out")
+                check(manager.fileExists(atPath: l.freshKeyFile.path), "off no image \(kind): the old key is never reused")
+                check(kind == "gone" || manager.fileExists(atPath: l.returning.appendingPathComponent("assistant.db").path),
+                      "off no image \(kind): the folder there is left untouched")
+                check(!HarborVault.turnOnAvailable(l) && !HarborVault.mountedOn(l.home), "off no image \(kind): nothing else")
+                // The way out the note gives: the data put back at ~/.moe, the record deleted by hand.
+                try manager.removeItem(at: l.home)
+                try manager.moveItem(at: kind == "gone" ? other : l.returning, to: l.home)
+                try manager.removeItem(at: l.stateFile)
+                try HarborVault.prepareAtLaunch(l, keys: keys)
+                check(HarborVault.status(l) == .off && !HarborVault.present(l.stateFile) && !HarborVault.mountedOn(l.home),
+                      "off no image \(kind): with the record removed, launch goes on with the vault off")
+                check(HarborVault.lastProblem(l) == nil, "off no image \(kind): the note goes with the record")
+                check((try? String(contentsOf: l.home.appendingPathComponent("assistant.db"), encoding: .utf8))?
+                        .hasPrefix(sentinel) == true && HarborVault.turnOnAvailable(l), "off no image \(kind): plain Harbor again")
+            } catch {
+                check(false, "off no image \(kind) threw \(error)")
+            }
+        }
+
+        // An image with no record: Turn On isn't offered, and Settings says why.
+        do {
+            let l = layout(scratch.appendingPathComponent("unrecorded-image"))
+            check(HarborVault.unrecordedImageNote(l) == nil, "unrecorded image: nothing to say with no image")
+            try manager.createDirectory(at: l.bundle, withIntermediateDirectories: true)
+            check(!HarborVault.turnOnAvailable(l) && HarborVault.unrecordedImageNote(l)?.contains(l.bundle.path) == true,
+                  "unrecorded image: said, with its path")
+            try Data("{}".utf8).write(to: l.stateFile)
+            check(HarborVault.unrecordedImageNote(l) == nil, "unrecorded image: not with a record")
+        } catch {
+            check(false, "unrecorded image threw \(error)")
+        }
+
         // No room even for the "off" record: the image goes first (the plain copy, already in
         // place, was checked against it) and the record is tried again; failing that, the record
         // stays at "detached", never removed, and the next launch finishes from it.
@@ -1459,10 +1758,15 @@ struct HarborVaultChecks {
 
         // Failures that aren't crashes, through the tools: ditto failing part way, the vault
         // that won't close, a copied file whose bytes or mode differ. Each is undone at once.
-        for failure in ["ditto", "detach", "bytes", "mode"] {
+        for failure in ["ditto", "detach", "bytes", "mode", "xattr", "acl"] {
             do {
                 let (l, keys, _) = try turnedOn("off-fails-\(failure)")
                 let key = keys.key
+                let note = l.home.appendingPathComponent("private/note.txt").path
+                if failure == "xattr" {
+                    check(setAttribute(note, "org.example.invented", "invented tag"), "off fails xattr: set in the vault")
+                }
+                if failure == "acl" { check(addReadACL(note), "off fails acl: set in the vault") }
                 let realTool = HarborVault.runTool
                 var dittos = 0
                 HarborVault.runTool = { path, arguments, stdin in
@@ -1476,6 +1780,13 @@ struct HarborVaultChecks {
                         }
                         if failure == "mode", arguments.first?.hasSuffix("/private") == true, let target = arguments.last {
                             _ = chmod(target + "/note.txt", 0o644)
+                        }
+                        // ditto carries both; their loss stands in for a copy that dropped them.
+                        if failure == "xattr", arguments.first?.hasSuffix("/private") == true, let target = arguments.last {
+                            _ = removexattr(target + "/note.txt", "org.example.invented", XATTR_NOFOLLOW)
+                        }
+                        if failure == "acl", arguments.first?.hasSuffix("/private") == true, let target = arguments.last {
+                            _ = realTool("/bin/chmod", ["-N", target + "/note.txt"], nil)
                         }
                         return result
                     }
@@ -1491,8 +1802,12 @@ struct HarborVaultChecks {
                     case "detach": expected = .unavailable(HarborVault.turnOffBusyReason)
                     case "bytes": expected = .unavailable("The copy taken out of the vault didn't match it (assistant.db); "
                                                           + "nothing was deleted.")
-                    default: expected = .unavailable("The copy taken out of the vault didn't match it (private/note.txt); "
-                                                     + "nothing was deleted.")
+                    case "mode": expected = .unavailable("The copy taken out of the vault didn't match it "
+                        + "(private/note.txt: its permissions differ); nothing was deleted.")
+                    case "xattr": expected = .unavailable("The copy taken out of the vault didn't match it "
+                        + "(private/note.txt: its extended attributes differ (org.example.invented)); nothing was deleted.")
+                    default: expected = .unavailable("The copy taken out of the vault didn't match it "
+                        + "(private/note.txt: its access control list differs); nothing was deleted.")
                     }
                     check(error == expected, "off fails \(failure): says why (\(error))")
                 }
@@ -1528,6 +1843,8 @@ struct HarborVaultChecks {
                     _ = chmod(l.returning.appendingPathComponent("held").path, 0o500)   // can't be erased now
                     var state = HarborVault.readState(l)!
                     state.erase_pending = true
+                    // The undone turn-off's own copy: its inode number is in the record.
+                    state.plain_copy_inode = HarborVault.folderInode(l.returning)
                     try HarborVault.writeState(state, l)
                     expected = "A plain copy of your data is still at \(l.returning.path). Delete it, and turn the "
                         + "vault off again."
