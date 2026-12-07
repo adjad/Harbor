@@ -2,6 +2,11 @@
 
 All notable changes to Harbor are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Harbor no longer waits for a macOS folder prompt before it opens.** A "would like to access files in your Downloads folder" prompt (or Desktop, Documents) kept the whole app from opening until it was answered. Now Harbor opens at once; only the built-in engine, and your skills if one of them names a folder behind the prompt, wait for the answer. A folder you decline is left out of the engine's model list, with a line in Harbor's log saying so.
+
 ## [0.2.1] - 2026-12-06
 
 See [docs/releases/0.2.1.md](docs/releases/0.2.1.md) for the release notes. 0.1.10's GitHub page was

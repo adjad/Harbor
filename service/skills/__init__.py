@@ -33,6 +33,7 @@ import re
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -346,6 +347,50 @@ def _contract_problem(skill: Skill) -> str:
 
 
 def load() -> dict[str, Skill]:
+    """(Re)scan bundled skills, then user-installed overrides, and publish them.
+
+    scan() then publish(): the service's startup runs scan() off the event loop (a skill's
+    declared folders are resolved, which may wait for macOS's privacy prompt) and publish()
+    on it. Everything else, /skills/reload included, calls this on the loop.
+    """
+    found = publish(*scan())
+    return found
+
+
+_generation_lock = threading.Lock()
+_generation = 0          # the last scan() begun
+_published = 0           # the scan() whose skills are published
+
+
+def scan() -> tuple[int, dict[str, "Skill"], list]:
+    """Read every skill and plan its tools; publishes nothing (see load()).
+
+    Returns (generation, skills, planned tools) for publish()."""
+    global _generation
+    with _generation_lock:
+        _generation += 1
+        generation = _generation
+    found = _scan()
+    from service.skills.tools import plan_skill_tools
+    return generation, found, plan_skill_tools(found)
+
+
+def publish(generation: int, found: dict[str, "Skill"], planned: list) -> dict[str, "Skill"]:
+    """Make a scan()'s skills and tools the current ones, on the event loop (it changes the
+    tool registry requests read). A scan begun before one already published is stale (a
+    startup scan that waited for macOS's prompt while the person reloaded): dropped, and
+    the current skills are returned."""
+    global _skills, _published
+    if generation < _published:
+        return _skills
+    _published = generation
+    _skills = found
+    from service.skills.tools import apply_skill_tools
+    apply_skill_tools(planned)
+    return found
+
+
+def _scan() -> dict[str, Skill]:
     """(Re)scan bundled skills, then user-installed overrides.
 
     Bundled workflows ship inside Harbor.app, while ``~/.moe/skills`` remains
@@ -357,7 +402,6 @@ def load() -> dict[str, Skill]:
     take that skill's place, and its Settings switch, under a name the person
     knows as Harbor's own.
     """
-    global _skills
     found: dict[str, Skill] = {}
     try:
         SKILLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -413,10 +457,6 @@ def load() -> dict[str, Skill]:
         skill = found.get(name)
         if skill is not None and skill.bundled and not skill.error:
             skill.enabled = enabled
-    _skills = found
-
-    from service.skills.tools import register_skill_tools
-    register_skill_tools(found)
     return found
 
 
