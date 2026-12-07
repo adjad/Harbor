@@ -911,6 +911,27 @@ struct ProactiveChecks {
             check(BriefReady.arrival(card: byMessage, threads: arrivedThreads) == midnight - 3600, "a card by its reply's message")
             check(BriefReady.arrival(card: ProactiveCard(id: "c-none", meta: "REMINDER"), threads: arrivedThreads) == nil,
                   "a card naming no thread has no time")
+            // A drafted reply whose thread isn't listed (cut, cleared, or not in this read): its own time.
+            var unlisted = ProactiveCard(id: "c-own", sources: [.init(kind: "mail", ref: "m-gone")],
+                                         action: .init(method: "email_reply", draft: "Sure."))
+            check(BriefReady.arrival(card: unlisted, threads: arrivedThreads) == nil, "an unlisted thread and no own time: nil (Earlier)")
+            unlisted.receivedTs = midnight + 600
+            check(BriefReady.arrival(card: unlisted, threads: arrivedThreads) == midnight + 600, "an unlisted thread: the card's own time")
+            unlisted.sources = [.init(kind: "mail", ref: "m-old")]
+            check(BriefReady.arrival(card: unlisted, threads: arrivedThreads) == midnight - 3600,
+                  "the listed thread's time comes before the card's own")
+            unlisted.sources = [.init(kind: "messages", ref: "t-none")]
+            check(BriefReady.arrival(card: unlisted, threads: arrivedThreads) == midnight + 600,
+                  "a listed thread with no time falls back to the card's own")
+            unlisted.receivedTs = 0
+            check(BriefReady.arrival(card: unlisted, threads: [arrivedThreads[2]]) == nil, "a zero own time is no time")
+            let decodedCard = try! JSONDecoder().decode(ProactiveCard.self, from: Data(
+                #"{"id":"c-json","received_ts":1773069000.5,"sources":[{"kind":"mail","ref":"m-x"}]}"#.utf8))
+            check(decodedCard.receivedTs == 1_773_069_000.5, "a card decodes its received_ts")
+            let badCard = try! JSONDecoder().decode(ProactiveCard.self, from: Data(#"{"id":"c-bad","received_ts":"soon"}"#.utf8))
+            check(badCard.receivedTs == nil && badCard.id == "c-bad", "an unreadable received_ts is no time, the card still decodes")
+            let negativeCard = try! JSONDecoder().decode(ProactiveCard.self, from: Data(#"{"id":"c-neg","received_ts":-4}"#.utf8))
+            check(negativeCard.receivedTs == nil, "a negative received_ts is no time")
             var madeFrom = ProactiveTodo(id: "td-1", title: "Send the form", source: "mail", dueTs: midnight + 86_400)
             check(BriefReady.arrival(todo: madeFrom, threads: arrivedThreads) == nil,
                   "a to-do with no ref has no time: its due time is not when it arrived")
@@ -946,20 +967,50 @@ struct ProactiveChecks {
             check(mixed.arrowLabel(from: "b", by: 1) == "Next card" && mixed.arrowLabel(from: "d", by: -1) == "Previous card",
                   "an arrow within the group says only that")
 
-            // One group empty: no switch, every page one group, as before.
+            // One group empty: the switch still shows, the empty segment "Today 0" can't be chosen.
             let onlyToday = BriefReady.PageGroups(today: ["p", "q"], earlier: [])
-            check(!onlyToday.showsSwitch && onlyToday.step(from: "q", by: 1) == "p" && onlyToday.step(from: "p", by: -1) == "q",
-                  "Today alone wraps within itself")
-            check(onlyToday.counterText("q") == "2 of 2" && onlyToday.counterLabel("q") == "Card 2 of 2"
-                  && onlyToday.arrowLabel(from: "q", by: 1) == "Next card" && onlyToday.metaGroup("q") == nil,
-                  "Today alone: the counter, its label and the meta line as before")
+            check(onlyToday.showsSwitch && onlyToday.step(from: "q", by: 1) == "p" && onlyToday.step(from: "p", by: -1) == "q",
+                  "Today alone: the switch shows and the pages wrap within Today")
+            check(onlyToday.counterText("q") == "2 of 2" && onlyToday.counterLabel("q") == "Today, card 2 of 2"
+                  && onlyToday.arrowLabel(from: "q", by: 1) == "Next card" && onlyToday.metaGroup("q") == .today,
+                  "Today alone: the counter within Today, its label and NEW on the meta line")
+            check(onlyToday.isEmpty(.earlier) && !onlyToday.isEmpty(.today) && onlyToday.first(of: .earlier) == nil
+                  && onlyToday.segmentTitle(.earlier) == "Earlier 0" && onlyToday.segmentLabel(.earlier) == "Earlier, no pages",
+                  "the empty Earlier segment: 0, said as no pages, nothing to show")
             let onlyEarlier = BriefReady.PageGroups(today: [], earlier: ["x", "y", "z"])
-            check(!onlyEarlier.showsSwitch && onlyEarlier.opening == "x" && onlyEarlier.step(from: "z", by: 1) == "x"
+            check(onlyEarlier.showsSwitch && onlyEarlier.opening == "x" && onlyEarlier.step(from: "z", by: 1) == "x"
                   && onlyEarlier.step(from: "x", by: -1) == "z" && onlyEarlier.counterText("y") == "2 of 3",
-                  "Earlier alone opens on its first and wraps within itself")
+                  "Earlier alone: the switch shows; it opens on its first and wraps within itself")
+            check(onlyEarlier.segmentTitle(.today) == "Today 0" && onlyEarlier.segmentLabel(.today) == "Today, no pages"
+                  && onlyEarlier.isEmpty(.today) && onlyEarlier.first(of: .today) == nil
+                  && onlyEarlier.segmentTitle(.earlier) == "Earlier 3",
+                  "all Earlier: the switch reads Today 0 | Earlier 3 and Today can't be chosen")
+            check(onlyEarlier.metaGroup("y") == .earlier && onlyEarlier.counterLabel("y") == "Earlier, card 2 of 3"
+                  && onlyEarlier.arrowLabel(from: "z", by: 1) == "Next card",
+                  "all Earlier: EARLIER on the meta line, the counter says its group, the wrap stays in Earlier")
+            // Neither shown nor step ever lands in the empty group.
+            let earlierSteps = (-4...4).compactMap { onlyEarlier.step(from: "y", by: $0) }
+            check(!earlierSteps.isEmpty && earlierSteps.allSatisfy { onlyEarlier.group(of: $0) == .earlier },
+                  "every step from an Earlier page stays in Earlier: \(earlierSteps)")
+            check([nil, "x", "gone", "zz"].allSatisfy { hero in
+                      onlyEarlier.shown(hero: hero, remembered: ["gone", "x", "y", "z"]).flatMap(onlyEarlier.group(of:)) == .earlier
+                  } && onlyToday.shown(hero: "gone", remembered: ["q", "gone"]).flatMap(onlyToday.group(of:)) == .today,
+                  "the page shown is always in a group that has pages")
+            // Exactly one page: no switch, no pager, but the meta line still says its group.
+            let single = BriefReady.PageGroups(today: [], earlier: ["only"])
+            check(!single.showsSwitch && single.metaGroup("only") == .earlier && single.shown(hero: nil, remembered: []) == "only",
+                  "one Earlier page: no switch, EARLIER on its meta line")
+            let singleToday = BriefReady.PageGroups([("new-one", midnight + 5)], now: noon, calendar: tokyo)
+            check(!singleToday.showsSwitch && singleToday.metaGroup("new-one") == .today, "one Today page: no switch, NEW on its meta line")
             let none = BriefReady.PageGroups(today: [], earlier: [])
             check(!none.showsSwitch && none.opening == nil && none.step(from: "x", by: 1) == nil
                   && none.shown(hero: "x", remembered: ["x"]) == nil, "no pages: no switch, nothing shown")
+            // A plain list (the Emails tab's pager): no switch, no group words, one counter over every page.
+            let plain = BriefReady.PageGroups.ungrouped(["m1", "m2", "m3"])
+            check(!plain.showsSwitch && plain.metaGroup("m2") == nil && plain.counterText("m3") == "3 of 3"
+                  && plain.counterLabel("m2") == "Card 2 of 3" && plain.arrowLabel(from: "m3", by: 1) == "Next card"
+                  && plain.step(from: "m3", by: 1) == "m1",
+                  "a plain list: as it always was")
 
             // A group of one: the arrows still cross.
             let lone = BriefReady.PageGroups(today: ["t"], earlier: ["e1", "e2", "e3"])
@@ -995,6 +1046,8 @@ struct ProactiveChecks {
                   "a segment says its group and how many")
             check(mixed.metaGroup("b") == .today && mixed.metaGroup("a") == .earlier && mixed.metaGroup("zz") == nil,
                   "the meta line's group while the switch shows")
+            check(!mixed.isEmpty(.today) && !mixed.isEmpty(.earlier) && mixed.segmentLabel(.today) == "Today, 3 cards",
+                  "both groups have pages: both segments can be chosen")
             check(BriefReady.groupedMeta(.today, meta: "MAIL") == "NEW · MAIL"
                   && BriefReady.groupedMeta(.earlier, meta: "MAIL · 9:14 AM") == "EARLIER · MAIL · 9:14 AM"
                   && BriefReady.groupedMeta(.today, meta: "") == "NEW", "the meta line's leading word")

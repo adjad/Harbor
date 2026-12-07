@@ -992,19 +992,39 @@ struct ProactiveBriefSection: View, Equatable {
         return BriefReady.PageGroups(arrivals, now: today.now, calendar: calendar)
     }
 
-    /// The groups the pager turns through: Ready's, else every page as one group.
+    /// The groups the pager turns through: Ready's, else every page as one plain list.
     private func pagerGroups(_ pages: [String]) -> BriefReady.PageGroups {
         if !actions.onEmailsTab && actions.readyGroups.order == pages { return actions.readyGroups }
-        return BriefReady.PageGroups(today: pages, earlier: [])
+        return BriefReady.PageGroups.ungrouped(pages)
     }
 
     /// A page's meta line, with "NEW" (amber) or "EARLIER" (muted) ahead of it
-    /// when `group` is given (Ready's switch beside it on one row); otherwise
-    /// as it always was.
-    @ViewBuilder private func metaLine(_ line: String, color: Color, group: BriefReady.PageGroup?, help: String?) -> some View {
-        let text: Text = metaText(line, color: color, group: group)
-            .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
-        if let help { text.lineLimit(1).help(help) } else { text.lineLimit(1) }
+    /// when `group` is given (Ready); otherwise as it always was. `whole` keeps
+    /// the line at its full width (the one-row head, chosen only when it fits);
+    /// else the group's word keeps its width and only the rest truncates, so
+    /// the word is never cut to "N…".
+    @ViewBuilder private func metaLine(_ line: String, color: Color, group: BriefReady.PageGroup?, help: String?,
+                                       whole: Bool = false) -> some View {
+        if let help { metaBody(line, color: color, group: group, whole: whole).help(help) }
+        else { metaBody(line, color: color, group: group, whole: whole) }
+    }
+
+    @ViewBuilder private func metaBody(_ line: String, color: Color, group: BriefReady.PageGroup?, whole: Bool) -> some View {
+        let font: Font = .harbor(size: 10, weight: .medium, design: .monospaced)
+        if let group, !whole {
+            HStack(spacing: 0) {
+                Text(group.metaWord).foregroundStyle(group == .today ? Theme.warn : Theme.textMuted)
+                    .font(font).tracking(0.6).lineLimit(1).fixedSize()
+                if !line.isEmpty {
+                    Text(" · " + line).foregroundStyle(color).font(font).tracking(0.6).lineLimit(1)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else if whole {
+            metaText(line, color: color, group: group).font(font).tracking(0.6).lineLimit(1).fixedSize()
+        } else {
+            metaText(line, color: color, group: group).font(font).tracking(0.6).lineLimit(1)
+        }
     }
 
     private func metaText(_ line: String, color: Color, group: BriefReady.PageGroup?) -> Text {
@@ -1015,11 +1035,12 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// A large card's top line, the same for a card, a to-do and an email: its
     /// tag, its meta line, "‹ 2 of 4 ›" when there is more than one page, then
-    /// `trailing` (Dismiss, Later, Clear). On Ready with pages in both groups
-    /// the Today | Earlier switch joins it: on the one row, beside the pager
-    /// with the group's word ahead of the meta line, when all of it fits with
-    /// the meta line whole; else on a row of its own above, and the head row
-    /// is as it was (the switch above already says the group).
+    /// `trailing` (Dismiss, Later, Clear). On Ready the meta line always leads
+    /// with the page's group ("NEW", "EARLIER"), a lone page's too, and with
+    /// more than one page the Today | Earlier switch joins it (even when one
+    /// group is empty): on the one row, beside the pager, when all of it fits
+    /// with the meta line whole; else on a row of its own above, the meta line
+    /// below keeping its group's word whole and truncating only the rest.
     @ViewBuilder private func pageHead<Trailing: View>(tag: String, meta: String, metaColor: Color = Theme.textMuted,
                                                        metaHelp: String? = nil, pageID: String,
                                                        position: Int, of pages: [String],
@@ -1031,7 +1052,7 @@ struct ProactiveBriefSection: View, Equatable {
                 // Chosen only when the meta line fits at its full width.
                 HStack(alignment: .center, spacing: 8) {
                     readyTag(tag)
-                    metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp).fixedSize()
+                    metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp, whole: true)
                     Spacer(minLength: 4)
                     groupSwitch(groups, shown: id)
                     pager(groups, shown: id, of: pages)
@@ -1041,7 +1062,7 @@ struct ProactiveBriefSection: View, Equatable {
                     groupSwitch(groups, shown: id)
                     HStack(alignment: .center, spacing: 8) {
                         readyTag(tag)
-                        metaLine(meta, color: metaColor, group: nil, help: metaHelp)
+                        metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp)
                         Spacer(minLength: 4)
                         pager(groups, shown: id, of: pages)
                         trailing()
@@ -1051,7 +1072,7 @@ struct ProactiveBriefSection: View, Equatable {
         } else {
             HStack(alignment: .center, spacing: 8) {
                 readyTag(tag)
-                metaLine(meta, color: metaColor, group: nil, help: metaHelp)
+                metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp)
                 Spacer(minLength: 4)
                 if pages.count > 1 { pager(groups, shown: id, of: pages) }
                 trailing()
@@ -2080,13 +2101,14 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     /// "Today 4 | Earlier 3": the chosen one is the group of the page shown.
-    /// A tap shows that group's first page.
+    /// A tap shows that group's first page; an empty group's segment ("Today 0")
+    /// is muted and disabled.
     private func groupSwitch(_ groups: BriefReady.PageGroups, shown id: String) -> some View {
         let chosen: BriefReady.PageGroup? = groups.group(of: id)
         return HStack(spacing: 2) {
             ForEach(BriefReady.PageGroup.allCases, id: \.self) { group in
                 GroupSegment(title: groups.segmentTitle(group), spoken: groups.segmentLabel(group),
-                             group: group, on: group == chosen) {
+                             group: group, on: group == chosen, empty: groups.isEmpty(group)) {
                     showGroup(group, groups)
                 }
             }
@@ -2098,7 +2120,7 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// A segment of the switch: that group's first page.
     private func showGroup(_ group: BriefReady.PageGroup, _ groups: BriefReady.PageGroups) {
-        guard let first = groups.first(of: group) else { return }
+        guard !groups.isEmpty(group), let first = groups.first(of: group) else { return }
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             actions.heroID = first
             actions.showingPage(first)
@@ -4080,22 +4102,25 @@ private struct ReadyTabButton: View {
 /// 28 pt tall target, as tall as the pager's arrows beside it. Chosen, Today
 /// is an amber tint with amber words (READY FOR YOU's "needs you" accent) and
 /// Earlier the neutral chip fill; not chosen, muted words and no fill. With
-/// Increase Contrast the chosen capsule is outlined too.
+/// Increase Contrast the chosen capsule is outlined too. An empty group's
+/// segment ("Today 0") is dimmer still, never lit and disabled.
 private struct GroupSegment: View {
     let title: String
     let spoken: String
     let group: BriefReady.PageGroup
     let on: Bool
+    var empty: Bool = false
     let action: () -> Void
     @State private var hovering = false
 
     private var words: Color {
+        if empty { return Theme.textMuted.opacity(0.6) }
         guard on else { return hovering ? Theme.textSecondary : Theme.textMuted }
         return group == .today ? Theme.warn : Theme.textSecondary
     }
 
     private var fill: Color {
-        guard on else { return Color.white.opacity(hovering ? 0.06 : 0) }
+        guard on else { return Color.white.opacity(hovering && !empty ? 0.06 : 0) }
         return group == .today ? Theme.warn.opacity(Theme.increaseContrast ? 0.26 : 0.16) : Theme.chipFill
     }
 
@@ -4116,8 +4141,10 @@ private struct GroupSegment: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(empty)
         .onHover { hovering = $0 }
-        .help(group == .today ? "What arrived today" : "What arrived before today")
+        .help(empty ? (group == .today ? "Nothing arrived today" : "Nothing from before today")
+              : (group == .today ? "What arrived today" : "What arrived before today"))
         .accessibilityLabel(spoken)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }

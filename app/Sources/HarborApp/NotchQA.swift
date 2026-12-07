@@ -98,6 +98,8 @@ enum NotchQADriver {
         let emailsWhenever = dayModel(.emailsWhenever)
         // Ready with Dana's email arrived this morning: READY's large card in Today and Earlier.
         let danaToday = dayModel(.danaToday)
+        // Ready with one page only (Dana's drafted reply, from yesterday): no switch, no pager, EARLIER on its meta line.
+        let lonePage = dayModel(.lonePage)
         // First-day states: a new user's empty day, the same day with Calendar,
         // Reminders, Mail and Messages unreadable, and the service still starting.
         func variantModel(_ variant: DayVariant) -> TodayModel {
@@ -259,6 +261,13 @@ enum NotchQADriver {
             // beside the pager when the row fits (stacked), on its own row above it side by side.
             ("brief-groups", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: briefState())) }),
             ("brief-groups-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: briefState(), wide: true)) }),
+            // Every page from before today (the plain demo day): the switch still shows, "Today 0" muted
+            // and disabled, EARLIER on the meta line and the counter within Earlier.
+            ("brief-groups-earlier", .brief, { AnyView(NotchBriefView(model: model, today: today, actions: briefState())) }),
+            ("brief-groups-earlier-wide", .brief, { AnyView(NotchBriefView(model: model, today: today, actions: briefState(), wide: true)) }),
+            // One page: no switch and no pager, EARLIER still on its meta line.
+            ("brief-groups-single", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState())) }),
+            ("brief-groups-single-wide", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState(), wide: true)) }),
         ] + NotchQASetup.scenes() + panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
         for scene in scenes {
@@ -300,9 +309,11 @@ enum NotchQADriver {
                 await school.refreshUpcoming()
                 await school.refreshStoredBrief()
             }
-            await danaToday.refresh()
-            await danaToday.refreshUpcoming()
-            await danaToday.refreshStoredBrief()
+            for grouped in [danaToday, lonePage] {
+                await grouped.refresh()
+                await grouped.refreshUpcoming()
+                await grouped.refreshStoredBrief()
+            }
             // The week read before the first frame, so its row opens full height.
             if let plan = c3Week.currentPlan {
                 var weekCalendar = Calendar(identifier: .gregorian)
@@ -333,7 +344,8 @@ enum NotchQADriver {
                 (manyEmails.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12 &&
                 (emailsStress.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12 &&
                 emailsWhenever.currentPlan?.workspace?.proactive?.cards.count == 3 &&
-                danaToday.currentPlan?.workspace?.proactive?.cards.count == 4
+                danaToday.currentPlan?.workspace?.proactive?.cards.count == 4 &&
+                lonePage.currentPlan?.workspace?.proactive?.cards.count == 2
             }
             while !populated() && Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
@@ -605,7 +617,8 @@ enum NotchQADriver {
     /// `danaToday` is `ready` with Dana's email arrived this morning, so READY's large card has Today and Earlier.
     /// `emailsStress` is `manyEmails` with Dana's email at its longest (subject, summary, sender, draft), and
     /// `emailsWhenever` holds only older emails to read, so the board's only section is Whenever.
-    enum ProactiveFixture { case ready, working, none, manyEmails, danaToday, emailsStress, emailsWhenever }
+    /// `lonePage` is `ready` cut to Dana's drafted reply (and what Harbor added), so READY's large card has one page.
+    enum ProactiveFixture { case ready, working, none, manyEmails, danaToday, emailsStress, emailsWhenever, lonePage }
 
     /// A first-day state: `dayOne` is a new user's empty day with every source
     /// read; `blocked` is that day with Calendar and Reminders access off and
@@ -716,7 +729,7 @@ enum NotchQADriver {
     /// six thread summaries (one from a linked judge account).
     static func fixtureProactive(dayStart: Double, working: Bool, manyEmails: Bool = false,
                                  danaToday: Bool = false, emailsStress: Bool = false,
-                                 emailsWhenever: Bool = false) -> [String: Any] {
+                                 emailsWhenever: Bool = false, lonePage: Bool = false) -> [String: Any] {
         func at(_ h: Double) -> Double { dayStart + h * 3600 }
         let me = "me"
         let manyRows: Bool = manyEmails || emailsStress
@@ -867,7 +880,10 @@ enum NotchQADriver {
             "lede": "Hack Day fills your midday, and Worksheet 3 is the one thing to get ahead of.",
             "summary": "Hack Day runs 11:45 to 2 with Hacktoberfest at noon. Worksheet 3 for QNT 210 is due tomorrow, Dana is waiting on an exam reply, and Jo wants to talk tomorrow.",
             "stats": ["read": 49, "found": 3, "drafted": 1, "as_of": at(10.4)],
-            "cards": working ? Array(cards.prefix(1)) : cards, "todos": todos, "threads": threads,
+            "cards": working ? Array(cards.prefix(1))
+                : lonePage ? cards.filter { ["card-ed", "card-added"].contains($0["id"] as? String ?? "") } : cards,
+            "todos": lonePage ? [] : todos,
+            "threads": lonePage ? threads.filter { ($0["id"] as? String) == "t-ed" } : threads,
         ]
     }
 
@@ -966,7 +982,8 @@ enum NotchQADriver {
                                                       manyEmails: proactive == .manyEmails,
                                                       danaToday: proactive == .danaToday,
                                                       emailsStress: proactive == .emailsStress,
-                                                      emailsWhenever: proactive == .emailsWhenever)
+                                                      emailsWhenever: proactive == .emailsWhenever,
+                                                      lonePage: proactive == .lonePage)
         }
         // Study (service/study/day_hook.py): two study blocks before what they're
         // for, both deadlines, and the summary behind the Brief's SCHOOL line.

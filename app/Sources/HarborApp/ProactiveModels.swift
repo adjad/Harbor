@@ -482,13 +482,17 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
     /// For a reply: what it answers, one line built by the engine from the message itself
     /// ("Community meeting — “Can you come Thursday at 5?”"). Empty from an older service.
     var context = ""
+    /// When the email or text the card was made from arrived (`received_ts`), so
+    /// Ready can put it in Today or Earlier when its thread isn't listed. Nil
+    /// from an older service or for a card made from no message.
+    var receivedTs: Double? = nil
 
     static let groupMethod = "harbor_did"
     static let groupRows = 4
     var isGroup: Bool { action?.method == Self.groupMethod }
 
     private enum Keys: String, CodingKey {
-        case id, meta, title, body, why, account, sources, action, reply_ref, members, notes, when, context
+        case id, meta, title, body, why, account, sources, action, reply_ref, members, notes, when, context, received_ts
     }
 
     init(id: String, meta: String = "", title: String = "", body: String = "", why: String = "",
@@ -512,6 +516,7 @@ struct ProactiveCard: Decodable, Equatable, Identifiable {
         notes = (c.lenient(.notes, LossyList<String>.self)?.items ?? []).filter { !$0.isEmpty }
         when = c.lenientString(.when) ?? ""
         context = c.lenientString(.context) ?? ""
+        receivedTs = c.lenient(.received_ts, Double.self).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 
     /// The card's name on a chip under the one shown.
@@ -1177,14 +1182,16 @@ extension BriefReady {
 
     /// When a card's source arrived: the latest received time of the threads it
     /// names (a source ref is the thread's item, or its reply reference is the
-    /// thread's message). A card carries no time of its own, so none is nil.
+    /// thread's message); with none listed, the card's own `received_ts` (what
+    /// the service stamps on a card made from a message); else nil (Earlier).
     static func arrival(card: ProactiveCard, threads: [ProactiveThread]) -> Double? {
         let refs = Set(card.sources.map(\.ref).filter { !$0.isEmpty })
         let message = card.replyRef["message_id"] ?? ""
-        return threads.filter { thread in
+        let listed: Double? = threads.filter { thread in
             refs.contains(threadItem(thread)) || refs.contains(thread.id)
                 || (!message.isEmpty && thread.replyRef["message_id"] == message)
-        }.compactMap(\.receivedTs).max()
+        }.compactMap(\.receivedTs).filter { $0.isFinite && $0 > 0 }.max()
+        return listed ?? card.receivedTs.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 
     /// When the email or text a to-do was made from arrived: its thread's
@@ -1206,13 +1213,27 @@ extension BriefReady {
     /// Earlier's first is Today's last, Previous on Today's first is Earlier's
     /// last (Today's last with Earlier empty) and Next on Earlier's last is
     /// Today's first (Earlier's first with Today empty).
+    ///
+    /// On Ready (`grouped`) the Today | Earlier switch shows whenever there is
+    /// more than one page, even with one group empty (its segment then reads
+    /// "Today 0" and can't be chosen); the counter is within the shown page's
+    /// group; and every page's meta line leads with its group's word, a lone
+    /// page's too. The Emails tab's pager is one plain list (`ungrouped`).
     struct PageGroups: Equatable {
         var today: [String]
         var earlier: [String]
+        /// Ready's Today and Earlier; false for a plain list (the Emails tab).
+        var grouped: Bool
 
-        init(today: [String], earlier: [String]) {
+        init(today: [String], earlier: [String], grouped: Bool = true) {
             self.today = today
             self.earlier = earlier
+            self.grouped = grouped
+        }
+
+        /// One plain list: no switch, no group words, a counter over every page.
+        static func ungrouped(_ pages: [String]) -> PageGroups {
+            PageGroups(today: pages, earlier: [], grouped: false)
         }
 
         /// A stable partition of `pages` (id, when its source arrived) by `pageGroup`.
@@ -1231,16 +1252,20 @@ extension BriefReady {
         /// Every page in turning order: Today's, then Earlier's.
         var order: [String] { today + earlier }
 
-        /// The switch shows only while both groups have pages.
-        var showsSwitch: Bool { !today.isEmpty && !earlier.isEmpty }
+        /// The switch shows on Ready whenever there is more than one page, even
+        /// when every page is in one group.
+        var showsSwitch: Bool { grouped && order.count > 1 }
 
         func ids(in group: PageGroup) -> [String] { group == .today ? today : earlier }
+
+        /// A group with no pages: its segment shows "Today 0", muted, and does nothing.
+        func isEmpty(_ group: PageGroup) -> Bool { ids(in: group).isEmpty }
 
         func group(of id: String) -> PageGroup? {
             today.contains(id) ? .today : earlier.contains(id) ? .earlier : nil
         }
 
-        /// The page a group's segment shows: its first.
+        /// The page a group's segment shows: its first; nil for an empty group.
         func first(of group: PageGroup) -> String? { ids(in: group).first }
 
         /// The page shown with nothing chosen: Today's first, else Earlier's first.
@@ -1248,7 +1273,8 @@ extension BriefReady {
 
         /// The page to show: the chosen one while it is a page; when it left, the
         /// next one still here after it in the order it was last shown in
-        /// (`remembered`), wrapping; else the opening page.
+        /// (`remembered`), wrapping; else the opening page. Always a page that
+        /// is here, so never in an empty group.
         func shown(hero: String?, remembered: [String]) -> String? {
             let here = order
             guard let hero else { return opening }
@@ -1260,7 +1286,8 @@ extension BriefReady {
             return opening
         }
 
-        /// The page `step` away from `id` in turning order, wrapping at either end.
+        /// The page `step` away from `id` in turning order, wrapping at either
+        /// end. An empty group has no pages, so a step never lands in it.
         func step(from id: String, by step: Int) -> String? {
             let here = order
             guard !here.isEmpty else { return nil }
@@ -1268,10 +1295,10 @@ extension BriefReady {
             return here[((at + step) % here.count + here.count) % here.count]
         }
 
-        /// Where `id` is: 1-based within its group and the group's size while the
-        /// switch shows, else within every page.
+        /// Where `id` is: 1-based within its group and the group's size on
+        /// Ready, else within every page.
         func counter(_ id: String) -> (position: Int, count: Int) {
-            let list: [String] = showsSwitch ? (group(of: id).map(ids(in:)) ?? order) : order
+            let list: [String] = grouped ? (group(of: id).map(ids(in:)) ?? order) : order
             return ((list.firstIndex(of: id) ?? 0) + 1, list.count)
         }
 
@@ -1281,33 +1308,34 @@ extension BriefReady {
             return "\(at.position) of \(at.count)"
         }
 
-        /// "Today, card 2 of 4" while the switch shows; else "Card 2 of 4".
+        /// "Today, card 2 of 4" on Ready; else "Card 2 of 4".
         func counterLabel(_ id: String) -> String {
             let at = counter(id)
-            guard showsSwitch, let group = group(of: id) else { return "Card \(at.position) of \(at.count)" }
+            guard grouped, let group = group(of: id) else { return "Card \(at.position) of \(at.count)" }
             return "\(group.title), card \(at.position) of \(at.count)"
         }
 
         /// "Next card", or "Next card, Earlier" when the step goes to the other group.
         func arrowLabel(from id: String, by step: Int) -> String {
             let base = step < 0 ? "Previous card" : "Next card"
-            guard showsSwitch, let here = group(of: id), let next = self.step(from: id, by: step),
+            guard grouped, let here = group(of: id), let next = self.step(from: id, by: step),
                   let there = group(of: next), there != here else { return base }
             return base + ", " + there.title
         }
 
-        /// A segment's words: "Today 4".
+        /// A segment's words: "Today 4", "Today 0".
         func segmentTitle(_ group: PageGroup) -> String { "\(group.title) \(ids(in: group).count)" }
 
-        /// A segment's spoken label: "Today, 4 cards".
+        /// A segment's spoken label: "Today, 4 cards"; "Today, no pages" when empty.
         func segmentLabel(_ group: PageGroup) -> String {
             let count = ids(in: group).count
+            guard count > 0 else { return "\(group.title), no pages" }
             return "\(group.title), \(count) card" + (count == 1 ? "" : "s")
         }
 
-        /// The meta line's leading group for `id`: only while the switch shows
-        /// (the view adds it only when the switch shares the head row).
-        func metaGroup(_ id: String) -> PageGroup? { showsSwitch ? group(of: id) : nil }
+        /// The meta line's leading group for `id`: on Ready always (one group
+        /// or both, one page or many); never on a plain list.
+        func metaGroup(_ id: String) -> PageGroup? { grouped ? group(of: id) : nil }
     }
 
     // MARK: The Emails tab
