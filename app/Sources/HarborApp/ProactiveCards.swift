@@ -111,6 +111,9 @@ final class ProactiveActions: ObservableObject {
     @Published var readyTab: String? = nil
     /// The email open above the Emails tab's board; nil is none (the board alone).
     @Published var emailHeroID: String? = nil
+    /// The Emails board's open section (BriefReady.EmailColumn's raw value); nil is
+    /// the default (BriefReady.openSection).
+    @Published var emailSection: String? = nil
     /// Whether the Emails tab is the one showing (set as the panel lays out; the pager reads it).
     var onEmailsTab = false
     /// Ready's large card's pages in Today and Earlier (set as the panel lays
@@ -463,8 +466,9 @@ final class ProactiveActions: ObservableObject {
     #if HARBOR_NOTCH_QA
     func qaReset(account: String? = nil, openDraft: String? = nil, expanded: Set<String> = [], replying: String? = nil,
                  hero: String? = nil, openRow: String? = nil, showAll: Bool = false,
-                 readyTab: String? = nil, emailHero: String? = nil) {
+                 readyTab: String? = nil, emailHero: String? = nil, emailSection: String? = nil) {
         self.account = account
+        self.emailSection = emailSection
         heroID = hero
         self.readyTab = readyTab
         emailHeroID = emailHero
@@ -926,7 +930,7 @@ struct ProactiveBriefSection: View, Equatable {
                 Text(actions.analyzeError).font(.harbor(size: 11)).foregroundStyle(Theme.bad)
             }
             if tab == .emails {
-                emailBoard(held.emailPages, todos: held.boardTodos)
+                emailBoard(held.emailPages, todos: held.boardTodos, threads: held.threads)
             } else {
                 pageStack(pages, groups: pageGroups(pages, threads: held.threads))
                 if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
@@ -1080,34 +1084,49 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// Every email at once in three columns (Act now, This week, Whenever), in place
-    /// of paging through them. A tapped row opens its full card above the board.
-    @ViewBuilder private func emailBoard(_ pages: [ReadyPage], todos: [ProactiveTodo]) -> some View {
+    /// Every email at once, in three sections stacked as an accordion (Act now,
+    /// This week, Whenever): one open, a line per email; the others folded to a
+    /// line naming who wrote. A tapped row opens its full card above the board.
+    @ViewBuilder private func emailBoard(_ pages: [ReadyPage], todos: [ProactiveTodo], threads: [ProactiveThread]) -> some View {
         let items: [BoardItem] = boardItems(pages, todos: todos)
         let open: BoardItem? = items.first { $0.id == actions.emailHeroID }
-        VStack(alignment: .leading, spacing: 16) {
-            if let open { openEmail(open) }
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(BriefReady.EmailColumn.allCases) { column in
-                    boardColumn(column, items: items.filter { $0.column == column }, openID: open?.id)
+        let counts: [BriefReady.EmailColumn: Int] = Dictionary(grouping: items, by: \.column).mapValues(\.count)
+        let chosen: BriefReady.EmailColumn? = actions.emailSection.flatMap { BriefReady.EmailColumn(rawValue: $0) }
+        let section: BriefReady.EmailColumn = BriefReady.openSection(chosen: chosen, counts: counts)
+        VStack(alignment: .leading, spacing: 12) {
+            if let open { openEmail(open, threads: threads) }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(BriefReady.EmailColumn.allCases.enumerated()), id: \.element) { index, column in
+                    if index > 0 { boardHairline }
+                    boardSection(column, items: items.filter { $0.column == column }, open: column == section,
+                                 openID: open?.id, emailOpen: open != nil, threads: threads)
                 }
             }
         }
-        .padding(.top, 6).padding(.bottom, 4)
+        .padding(.top, 2).padding(.bottom, 2)
     }
 
-    /// The opened email's own card (Reply, Send, Done…), with Close back to the board.
-    private func openEmail(_ item: BoardItem) -> some View {
+    private var boardHairline: some View {
+        Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true)
+    }
+
+    /// What an opened email's card needs from the board: the threads (for a
+    /// drafted reply's sender, subject and time) and how to close it.
+    private struct BoardOpen {
+        var threads: [ProactiveThread]
+        var close: () -> Void
+    }
+
+    /// The opened email's own card (Reply, Send, Done…). Its ✕ closes it back to
+    /// the board; Dismiss or Clear sits in its action row instead.
+    private func openEmail(_ item: BoardItem, threads: [ProactiveThread]) -> some View {
         let only: [String] = [item.id]
-        return VStack(alignment: .trailing, spacing: 6) {
-            secondary("Close", chevron: "chevron.up") { toggleEmail(item.id) }
-                .help("Close this email; the board stays")
-            Group {
-                switch item.page {
-                case .card(let card): cardView(card, position: 0, of: only)
-                case .todo(let todo): todoCard(todo, position: 0, of: only)
-                case .email(let thread): emailCard(thread, position: 0, of: only)
-                }
+        let board = BoardOpen(threads: threads, close: { toggleEmail(item.id) })
+        return Group {
+            switch item.page {
+            case .card(let card): cardView(card, position: 0, of: only, board: board)
+            case .todo(let todo): todoCard(todo, position: 0, of: only, board: board)
+            case .email(let thread): emailCard(thread, position: 0, of: only, board: board)
             }
         }
         .id(item.id)
@@ -1122,113 +1141,126 @@ struct ProactiveBriefSection: View, Equatable {
         model.onResize()
     }
 
-    /// A column: its heading and count (ACT NOW also says how many replies are
-    /// drafted), then its rows, three in view and the rest a scroll away.
-    private func boardColumn(_ column: BriefReady.EmailColumn, items: [BoardItem], openID: String?) -> some View {
-        let lit: Bool = column == .actNow && !items.isEmpty
+    /// Opens a section and folds the others. The open one stays open, and an
+    /// empty one never opens (BriefReady.openSection).
+    private func chooseSection(_ column: BriefReady.EmailColumn, open: Bool, empty: Bool) {
+        guard !open, !empty else { return }
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.emailSection = column.rawValue }
+        model.onResize()
+    }
+
+    /// A section: its header, and while open its rows, a few in view and the
+    /// rest a scroll away under "N more".
+    private func boardSection(_ column: BriefReady.EmailColumn, items: [BoardItem], open: Bool, openID: String?,
+                              emailOpen: Bool, threads: [ProactiveThread]) -> some View {
         let drafted: Int = items.filter { $0.reply == .drafted }.count
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                zoneTitle(column.title, spoken: column.spoken, count: items.count, lit: lit).fixedSize()
-                Spacer(minLength: 2)
-                if column == .actNow, let line = BriefReady.draftedCount(drafted) {
-                    Text(line).font(.harbor(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Theme.warn).lineLimit(1).fixedSize()
+        let texts: [(sender: String, gist: String)] = items.map { boardText($0, threads: threads) }
+        return VStack(alignment: .leading, spacing: 0) {
+            sectionHeader(column, count: items.count, drafted: drafted, open: open, senders: texts.map(\.sender))
+            if open && !items.isEmpty {
+                BoardColumnRows(ids: items.map(\.id), shown: BriefReady.sectionRows(emailOpen: emailOpen), spacing: 0,
+                                guessRow: 31, reduceMotion: reduceMotion, onResize: { model.onResize() }) { index in
+                    boardRow(items[index], text: texts[index], first: index == 0, open: items[index].id == openID)
                 }
-            }
-            .padding(.bottom, 2)
-            .help(column.help)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(column.spoken), \(items.count)" + (drafted > 0 ? ", \(drafted) with a reply drafted" : ""))
-            if items.isEmpty {
-                Text(column.empty).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !items.isEmpty {
-                BoardColumnRows(ids: items.map(\.id), shown: BriefReady.columnRows, spacing: 8,
-                                reduceMotion: reduceMotion, onResize: { model.onResize() }) { index in
-                    boardRow(items[index], open: items[index].id == openID)
-                }
+                .padding(.bottom, 8)
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.025)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .stroke(lit ? Theme.warn.opacity(0.35) : Theme.cardStroke, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(column.spoken)
     }
 
-    /// The row's heading, the line under it, and a drafted reply's first words.
-    private func boardText(_ item: BoardItem) -> (title: String, sub: String, quote: String?) {
-        switch item.page {
-        case .card(let card):
-            let who: String = card.sources.first.map { BriefPlate.who($0.who) } ?? ""
-            return (card.title, who, BriefReady.draftQuote(card.action?.draft ?? ""))
-        case .email(let thread):
-            let tag: String = thread.needsReply && !thread.canReply ? "Needs reply" : ""
-            let parts: [String] = [tag, thread.shownWho, timeLabel(thread.receivedTs)]
-            return (BriefReady.emailTitle(thread), parts.filter { !$0.isEmpty }.joined(separator: " · "), nil)
-        case .todo(let todo):
-            let now: Double = today.now.timeIntervalSince1970
-            let tag: String = BriefReady.todoTag(todo, now: now).capitalized
-            let parts: [String] = [tag, todo.dueLabel, todo.shownWho]
-            return (todo.title, parts.filter { !$0.isEmpty }.joined(separator: " · "), nil)
-        }
-    }
-
-    /// One email as a row: its reply mark first (the clearest thing on the
-    /// board), the subject in up to two lines, then who and when. Tapping opens it.
-    private func boardRow(_ item: BoardItem, open: Bool) -> some View {
-        let text = boardText(item)
-        let drafted: Bool = item.reply == .drafted
-        let stroke: Color = drafted ? Theme.warn.opacity(0.55) : (open ? Theme.chipStroke : Color.clear)
-        let mark: String? = BriefReady.replyMark(item.reply)
-        return Button { toggleEmail(item.id) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                if let mark { replyMark(item.reply, mark).padding(.bottom, 2) }
-                Text(text.title)
-                    .font(.harbor(size: 12.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-                    .lineSpacing(1).lineLimit(2).multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let quote = text.quote {
-                    Text(quote).font(.harbor(size: 11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+    /// "ACT NOW 7 · 5 drafted ⌄" open; folded, "THIS WEEK 4  Avery, Library +2 ›".
+    private func sectionHeader(_ column: BriefReady.EmailColumn, count: Int, drafted: Int, open: Bool,
+                               senders: [String]) -> some View {
+        let color: Color = column == .actNow ? Theme.warn : Theme.textMuted
+        let empty: Bool = count == 0
+        let preview = BriefReady.senderPreview(senders)
+        return Button { chooseSection(column, open: open, empty: empty) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(column.title).font(.harbor(size: 10, weight: .semibold, design: .monospaced)).tracking(0.6)
+                    .foregroundStyle(color).fixedSize()
+                Text("\(count)").font(.harbor(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit()
+                    .foregroundStyle(color).fixedSize()
+                if let tail = BriefReady.sectionDrafted(column, drafted: drafted) {
+                    Text(tail).font(.harbor(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.warn).fixedSize()
                 }
-                if !text.sub.isEmpty {
-                    Text(text.sub).font(.harbor(size: 10.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                if !open {
+                    if empty {
+                        Text(column.empty).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                            .lineLimit(1).truncationMode(.tail).padding(.leading, 6)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(preview.names.joined(separator: ", ")).lineLimit(1).truncationMode(.tail)
+                            if preview.more > 0 { Text("+\(preview.more)").monospacedDigit().fixedSize() }
+                        }
+                        .font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
+                        .padding(.leading, 6)
+                    }
+                }
+                Spacer(minLength: 4)
+                if !empty {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.harbor(size: 9, weight: .bold)).foregroundStyle(Theme.textMuted)
+                        .frame(width: 12)
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(.horizontal, 8).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(open ? Theme.chipOn : (drafted ? Theme.warn.opacity(0.07) : Theme.cardFill)))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(stroke, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(BriefReady.replyMarkHelp(item.reply) ?? (open ? "Close this email" : "Open this email"))
-        .accessibilityLabel([mark, text.title, text.sub].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
-        .accessibilityHint(open ? "Closes it" : "Opens it above the board")
-        .accessibilityAddTraits(open ? .isSelected : [])
+        .help(column.help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(BriefReady.sectionSpoken(column, count: count, drafted: drafted, open: open))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityHint(open || empty ? "" : "Opens this section")
     }
 
-    /// "Reply drafted": a filled amber pill, so a reply that is one tap from sending
-    /// stands out. "Harbor can draft": the outline of one, for Reply writes a draft.
-    @ViewBuilder private func replyMark(_ state: BriefReady.ReplyState, _ words: String) -> some View {
-        let drafted: Bool = state == .drafted
-        HStack(spacing: 4) {
-            Image(systemName: drafted ? "arrowshape.turn.up.left.fill" : "sparkle")
-                .font(.harbor(size: 8.5, weight: .bold))
-            Text(words.uppercased()).lineLimit(1)
+    /// A row's sender and its gist of the email (never of a drafted reply).
+    private func boardText(_ item: BoardItem, threads: [ProactiveThread]) -> (sender: String, gist: String) {
+        switch item.page {
+        case .card(let card):
+            return (BriefReady.cardSender(card).name,
+                    BriefReady.rowGist(card: card, thread: BriefReady.cardThread(card, threads: threads)))
+        case .email(let thread):
+            return (thread.shownWho, BriefReady.rowGist(thread))
+        case .todo(let todo):
+            return (todo.shownWho, BriefReady.rowGist(todo))
         }
-        .font(.harbor(size: 9, weight: .semibold, design: .monospaced)).tracking(0.3)
-        .foregroundStyle(drafted ? Color.black : Theme.warn)
-        .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(Capsule().fill(drafted ? Theme.warn : Color.clear))
-        .overlay(Capsule().stroke(Theme.warn.opacity(drafted ? 0 : 0.6), lineWidth: 1))
-        .fixedSize()
-        .accessibilityHidden(true)
+    }
+
+    /// One email as one line: an amber ↩ for a drafted reply, who sent it, then
+    /// " — " and the gist out to the row's edge. A hairline above all but the
+    /// first. Tapping opens it above the board (again, closes it).
+    private func boardRow(_ item: BoardItem, text: (sender: String, gist: String), first: Bool, open: Bool) -> some View {
+        let drafted: Bool = item.reply == .drafted
+        return Button { toggleEmail(item.id) } label: {
+            HStack(alignment: .center, spacing: 7) {
+                if drafted {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.harbor(size: 9.5, weight: .bold)).foregroundStyle(Theme.warn)
+                        .frame(width: 12)
+                }
+                SenderGistRow(spacing: 5) {
+                    Text(text.sender).font(.harbor(size: 12.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Text((text.sender.isEmpty ? "" : "— ") + text.gist)
+                        .font(.harbor(size: 12)).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Rectangle().fill(open ? Theme.chipOn : Color.clear))
+            .overlay(alignment: .top) { if !first { boardHairline } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(BriefReady.replyMarkHelp(item.reply) ?? (open ? BriefReady.closeEmail : "Open this email"))
+        .accessibilityLabel(BriefReady.rowSpoken(reply: item.reply, sender: text.sender, gist: text.gist))
+        .accessibilityHint(open ? "Closes it" : "Opens it above the board")
+        .accessibilityAddTraits(open ? .isSelected : [])
     }
 
     /// Ready · n and Emails · n, as the notch's own tabs look: the chosen one
@@ -1902,25 +1934,37 @@ struct ProactiveBriefSection: View, Equatable {
 
     // MARK: The large card
 
-    private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View {
+    /// `board`: opened above the Emails board, where its ✕ closes it, Dismiss
+    /// is a quiet button in the action row, and the email shows in more detail
+    /// (who sent it and when, its subject, what it says, more of the draft).
+    private func cardView(_ card: ProactiveCard, position: Int, of cards: [String], board: BoardOpen? = nil) -> some View {
         let fire = actions.fireState(card)
         let draftOpen = actions.openDrafts.contains(card.id)
         let action = card.action
         let hasDraft = !(action?.draft ?? "").isEmpty
         let quote: String? = draftOpen || action?.sendsDraft != true ? nil : BriefReady.draftQuote(action?.draft ?? "")
+        let thread: ProactiveThread? = board.flatMap { BriefReady.cardThread(card, threads: $0.threads) }
         return VStack(alignment: .leading, spacing: 6) {
-            cardHead(card, position: position, of: cards, fire: fire)
+            cardHead(card, position: position, of: cards, fire: fire, board: board)
             Text(card.title)
                 .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+            if board != nil {
+                let sender = BriefReady.cardSender(card)
+                senderRow(name: sender.name, address: sender.address, arrived: thread?.receivedTs)
+                if let subject = BriefReady.cardSubject(card, thread: thread) { subjectLine(subject) }
+            }
             if card.isGroup { groupRows(card) }
-            if quote != nil, let line = BriefReady.contextLine(card.context) {
+            if board != nil, quote != nil || draftOpen, let excerpt = BriefReady.cardExcerpt(card, thread: thread) {
+                // What the email says, above the draft: up to four lines, More for the rest.
+                ClampedText(text: excerpt, lines: BriefReady.openedExcerptLines, onToggle: { model.onResize() })
+            } else if quote != nil, let line = BriefReady.contextLine(card.context) {
                 // What the reply answers, above the draft: one line, the whole of it in the editor.
                 contextLine(line)
             }
             if let quote {
                 // The reply Harbor drafted, as it would go: the whole of it opens with the button.
-                draftQuote(quote, full: action?.draft ?? "")
+                draftQuote(quote, full: action?.draft ?? "", lines: board == nil ? 1 : BriefReady.openedDraftLines)
             } else if !card.body.isEmpty {
                 // Two lines keep the card short; More opens the rest in place,
                 // so it isn't reachable only by hovering for the tooltip.
@@ -1952,6 +1996,15 @@ struct ProactiveBriefSection: View, Equatable {
                     }
                     .disabled(fire == .sending)
                     .help("Open the draft to change it before you send it")
+                }
+                if board != nil, !card.isGroup, let words = BriefReady.letGo(.card) {
+                    // On the board the ✕ closes the email; Dismiss is here instead.
+                    if actions.dismissing.contains(card.id) {
+                        ProgressView().controlSize(.mini)
+                    } else if fire != .sending, !isDone(fire) {
+                        secondary(words.spoken) { Task { await actions.dismiss(card, today: today) } }
+                            .help(words.help)
+                    }
                 }
                 Spacer(minLength: 4)
                 if action?.sendsDraft == true && !isDone(fire) { sendsOnTap }
@@ -1986,17 +2039,20 @@ struct ProactiveBriefSection: View, Equatable {
     /// The card's top line: what Harbor did (DRAFTED…), when and where from,
     /// then "1 of 3 ›" and Dismiss.
     private func cardHead(_ card: ProactiveCard, position: Int, of cards: [String],
-                          fire: ProactiveActions.Fire?) -> some View {
+                          fire: ProactiveActions.Fire?, board: BoardOpen? = nil) -> some View {
         let tag: String = BriefReady.cardTag(method: card.action?.method ?? "", hasDraft: !(card.action?.draft ?? "").isEmpty)
         return pageHead(tag: tag, meta: card.metaLine, metaColor: card.harborDidThis ? Theme.textSecondary : Theme.textMuted,
                         metaHelp: card.why, pageID: card.id, position: position, of: cards) {
-            if card.isGroup {
+            if let board, let words = BriefReady.headGlyph(.card, onBoard: true) {
+                // Opened on the Emails board: ✕ closes it; the board stays and nothing is dismissed.
+                glyphButton("xmark", help: words.help, spoken: words.spoken) { board.close() }
+            } else if card.isGroup {
                 // A group has no Dismiss: each row has its own Undo, and it leaves with its rows.
                 EmptyView()
             } else if actions.dismissing.contains(card.id) {
                 ProgressView().controlSize(.mini)
-            } else if fire != .sending, !isDone(fire) {
-                glyphButton("xmark", help: "Dismiss: Harbor won't bring this one back", spoken: "Dismiss") {
+            } else if fire != .sending, !isDone(fire), let words = BriefReady.headGlyph(.card, onBoard: false) {
+                glyphButton("xmark", help: words.help, spoken: words.spoken) {
                     Task { await actions.dismiss(card, today: today) }
                 }
             }
@@ -2072,7 +2128,7 @@ struct ProactiveBriefSection: View, Equatable {
     /// An email or text Harbor made a to-do of, as a page of the large card:
     /// where it came from and when, what it is, a short summary, what Harbor
     /// already did, then what you can do (Add to Day, Done) and Clear.
-    private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View {
+    private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String], board: BoardOpen? = nil) -> some View {
         let now: Double = today.now.timeIntervalSince1970
         let busy: Bool = actions.todoBusy.contains(todo.id)
         let added: Bool = actions.isAddedToDay(todo)
@@ -2089,20 +2145,30 @@ struct ProactiveBriefSection: View, Equatable {
                             putOff(todo.briefRow)
                         }
                     }
-                    glyphButton("xmark", help: "Clear: take it off your to-dos", spoken: "Clear") {
-                        Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() }
+                    if board == nil, let words = BriefReady.headGlyph(.todo, onBoard: false) {
+                        glyphButton("xmark", help: words.help, spoken: words.spoken) {
+                            Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() }
+                        }
                     }
+                }
+                if let board, let words = BriefReady.headGlyph(.todo, onBoard: true) {
+                    // Opened on the Emails board: ✕ closes it; Clear is in the action row.
+                    glyphButton("xmark", help: words.help, spoken: words.spoken) { board.close() }
                 }
             }
             Text(todo.title)
                 .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let from = BriefReady.todoFrom(todo) {
+            if let board {
+                senderRow(name: todo.shownWho, address: "",
+                          arrived: BriefReady.arrival(todo: todo, threads: board.threads))
+            } else if let from = BriefReady.todoFrom(todo) {
                 Text(from).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
                     .help(from)
             }
             if !todo.quote.isEmpty {
-                ClampedText(text: todo.quote, onToggle: { model.onResize() })
+                ClampedText(text: todo.quote, lines: board == nil ? 2 : BriefReady.openedExcerptLines,
+                            onToggle: { model.onResize() })
             }
             HStack(spacing: 5) {
                 Image(systemName: "checkmark").font(.harbor(size: 9.5, weight: .bold))
@@ -2127,6 +2193,11 @@ struct ProactiveBriefSection: View, Equatable {
                         todoPrimary("Done") { Task { await actions.toggleDone(todo, today: today); model.onResize() } }
                             .help("Check it off")
                             .accessibilityLabel("Check off \(todo.title)")
+                    }
+                    if board != nil, !clearing, todo.briefRow.fingerprint != nil, let words = BriefReady.letGo(.todo) {
+                        // On the board the ✕ closes the email; Clear is here instead.
+                        secondary(words.spoken) { Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() } }
+                            .help(words.help)
                     }
                 }
                 Spacer(minLength: 4)
@@ -2161,7 +2232,7 @@ struct ProactiveBriefSection: View, Equatable {
     /// An email Harbor flagged, as a page of the Emails tab: REPLY or TO READ,
     /// when it came, the subject, who sent it, Harbor's summary, what Harbor
     /// did, then Reply (or Open), Ask about this and Done, which clears it.
-    private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {
+    private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String], board: BoardOpen? = nil) -> some View {
         let clearing: Bool = itemActions.busy[thread.briefRow.id] != nil
         let replying: Bool = actions.replying == thread.id
         let who: String = thread.shownWho.isEmpty ? "Someone" : thread.shownWho
@@ -2169,15 +2240,24 @@ struct ProactiveBriefSection: View, Equatable {
         return VStack(alignment: .leading, spacing: 6) {
             pageHead(tag: BriefReady.emailTag(thread), meta: BriefReady.emailMeta(thread, time: timeLabel(thread.receivedTs)),
                      pageID: BriefReady.emailPageID(thread.id), position: position, of: pages) {
-                EmptyView()
+                if let board, let words = BriefReady.headGlyph(.email, onBoard: true) {
+                    // Opened on the Emails board: ✕ closes it (Done still clears it).
+                    glyphButton("xmark", help: words.help, spoken: words.spoken) { board.close() }
+                }
             }
             Text(title)
                 .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("From " + who).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
-                .help("From " + who)
+            if board != nil {
+                // Its meta line already says when it came (MAIL · 9:14 AM).
+                senderRow(name: who, address: "", arrived: nil)
+            } else {
+                Text("From " + who).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                    .help("From " + who)
+            }
             if let summary = BriefReady.emailSummary(thread) {
-                ClampedText(text: summary, onToggle: { model.onResize() })
+                ClampedText(text: summary, lines: board == nil ? 2 : BriefReady.openedExcerptLines,
+                            onToggle: { model.onResize() })
             }
             HStack(spacing: 5) {
                 Image(systemName: "sparkle").font(.harbor(size: 9.5, weight: .bold))
@@ -2235,6 +2315,37 @@ struct ProactiveBriefSection: View, Equatable {
         .accessibilityLabel(BriefReady.emailTag(thread) + " email from " + who + ". " + title)
     }
 
+    /// An opened email's sender (name · address, either alone) and, at the
+    /// row's end, when it arrived. The address never pushes the time out.
+    @ViewBuilder private func senderRow(name: String, address: String, arrived: Double?) -> some View {
+        let line: String? = BriefReady.senderLine(name: name, address: address)
+        let time: String? = BriefReady.arrivedLine(timeLabel(arrived))
+        if line != nil || time != nil {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let line {
+                    Text(line).font(.harbor(size: 11.5)).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(line)
+                        .accessibilityLabel(BriefReady.senderSpoken(name: name, address: address) ?? line)
+                }
+                Spacer(minLength: 4)
+                if let time {
+                    Text(time).font(.harbor(size: 11)).monospacedDigit().foregroundStyle(Theme.textMuted)
+                        .lineLimit(1).fixedSize()
+                        .accessibilityLabel(time)
+                }
+            }
+        }
+    }
+
+    /// The email's own subject, whole, under a drafted reply's title.
+    private func subjectLine(_ subject: String) -> some View {
+        (Text("Subject  ").foregroundStyle(Theme.textMuted) + Text(subject).foregroundStyle(Theme.textSecondary))
+            .font(.harbor(size: 12)).lineSpacing(1)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Subject: " + subject)
+    }
+
     /// The page's main button: the white pill the large card's own action uses.
     private func todoPrimary(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -2257,10 +2368,11 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     /// The drafted reply in one quoted line; the whole draft is in its tooltip.
-    private func draftQuote(_ quote: String, full: String) -> some View {
+    private func draftQuote(_ quote: String, full: String, lines: Int = 1) -> some View {
         HStack(alignment: .top, spacing: 9) {
             RoundedRectangle(cornerRadius: 1).fill(Theme.chipStroke).frame(width: 2).accessibilityHidden(true)
-            Text(quote).font(.harbor(size: 12.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            Text(quote).font(.harbor(size: 12.5)).foregroundStyle(Theme.textSecondary).lineLimit(lines)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -3187,14 +3299,13 @@ struct BoardColumnRows<Row: View>: View {
     let ids: [String]
     let shown: Int
     let spacing: CGFloat
+    /// A row's height before the rows are measured (one line, on the Emails board).
+    var guessRow: CGFloat = 78
     let reduceMotion: Bool
     let onResize: () -> Void
     @ViewBuilder let row: (Int) -> Row
     @State private var heights: [String: CGFloat] = [:]
     @State private var top: String?
-
-    /// Before the rows are measured: about three two-line rows.
-    private static var guessRow: CGFloat { 78 }
 
     private var topIndex: Int { top.flatMap { ids.firstIndex(of: $0) } ?? 0 }
     private var below: Int { max(0, ids.count - topIndex - shown) }
@@ -3204,7 +3315,7 @@ struct BoardColumnRows<Row: View>: View {
     /// column is its real height on the first frame rather than the guess.
     private var windowHeight: CGFloat {
         let first = ids.prefix(shown)
-        let rows: CGFloat = first.reduce(0) { $0 + (heights[$1] ?? BoardRowHeightMemory.height($1) ?? Self.guessRow) }
+        let rows: CGFloat = first.reduce(0) { $0 + (heights[$1] ?? BoardRowHeightMemory.height($1) ?? guessRow) }
         return rows + spacing * CGFloat(max(0, first.count - 1))
     }
 
@@ -3264,15 +3375,49 @@ struct BoardColumnRows<Row: View>: View {
                 Text(label).font(.harbor(size: 11.5, weight: .medium))
             }
             .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .frame(maxWidth: .infinity)
-            .background(Capsule().fill(Theme.cardFill))
-            .overlay(Capsule().stroke(Theme.cardStroke, lineWidth: 1))
-            .contentShape(Capsule())
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(more ? "Scroll this column to the next emails" : "Scroll this column back to the top")
+        .help(more ? "Scroll this section to the next emails" : "Scroll this section back to the top")
         .accessibilityLabel(more ? "Show \(below) more" : "Back to top")
+    }
+}
+
+/// A board row's sender and gist on one line: the sender at its own width up
+/// to a cap (so a long name can't squeeze the gist out, nor the gist the
+/// name), the gist in the rest, cut at the edge.
+struct SenderGistRow: Layout {
+    var spacing: CGFloat = 5
+    /// The sender never takes more than this share of the row, nor this many points.
+    var share: CGFloat = 0.4
+    var cap: CGFloat = 220
+
+    private func widths(_ width: CGFloat, _ subviews: Subviews) -> (lead: CGFloat, rest: CGFloat) {
+        guard subviews.count == 2 else { return (0, 0) }
+        let ideal: CGFloat = subviews[0].sizeThatFits(.unspecified).width
+        let lead: CGFloat = min(ideal, cap, max(0, width * share))
+        let placed: CGFloat = lead > 0 ? min(lead, subviews[0].sizeThatFits(ProposedViewSize(width: lead, height: nil)).width) : 0
+        return (placed, max(0, width - placed - (placed > 0 ? spacing : 0)))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let width: CGFloat = proposal.width
+            ?? (subviews[0].sizeThatFits(.unspecified).width + spacing + subviews[1].sizeThatFits(.unspecified).width)
+        let w = widths(width, subviews)
+        let a = subviews[0].sizeThatFits(ProposedViewSize(width: w.lead, height: nil))
+        let b = subviews[1].sizeThatFits(ProposedViewSize(width: w.rest, height: nil))
+        return CGSize(width: width, height: max(a.height, b.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let w = widths(bounds.width, subviews)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: w.lead, height: nil))
+        subviews[1].place(at: CGPoint(x: bounds.maxX - w.rest, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: w.rest, height: nil))
     }
 }
 

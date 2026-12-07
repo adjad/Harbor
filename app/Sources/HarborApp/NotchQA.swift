@@ -93,6 +93,9 @@ enum NotchQADriver {
         let c3Week = dayModel(.ready, study: true, calendarFacts: true, week: true)
         // Ready with a dozen more invented emails: the Emails board's columns scroll.
         let manyEmails = dayModel(.manyEmails)
+        // The Emails board under its longest opened email, and with every email in one section.
+        let emailsStress = dayModel(.emailsStress)
+        let emailsWhenever = dayModel(.emailsWhenever)
         // Ready with Dana's email arrived this morning: READY's large card in Today and Earlier.
         let danaToday = dayModel(.danaToday)
         // First-day states: a new user's empty day, the same day with Calendar,
@@ -182,22 +185,48 @@ enum NotchQADriver {
             // A text Harbor made a to-do of, as a page of the large card (emails are on the Emails tab) (Day's Still to fit hands it over).
             ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                 actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-jo")) })) }),
-            // READY FOR YOU's Emails tab: one email Harbor flagged, as a page.
+            // READY FOR YOU's Emails tab: a few emails, Act now open, the other sections folded.
             ("brief-emails", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                               actions: state { $0.qaReset(readyTab: "emails") })) }),
-            // The same tab on its first page: Dana's drafted reply, with its draft and Send, ahead of the rest.
+            ("brief-emails-wide", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                   actions: state { $0.qaReset(readyTab: "emails") },
+                                                                   wide: true)) }),
+            // Dana's drafted reply opened above the board: who sent it and when, its subject, what it
+            // says, the draft on up to three lines, ✕ to close it and Dismiss beside Edit.
             ("brief-emails-drafted", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                       actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") })) }),
-            // More emails than a column shows: three in each, the rest a scroll away under "N more".
+            // More emails than a section shows: six, the rest a scroll away under "N more".
             ("brief-emails-many", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
                                                                    actions: state { $0.qaReset(readyTab: "emails") })) }),
             ("brief-emails-many-wide", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
                                                                         actions: state { $0.qaReset(readyTab: "emails") },
                                                                         wide: true)) }),
+            // This week chosen: Act now folds to its senders.
+            ("brief-emails-many-week", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                        actions: state { $0.qaReset(readyTab: "emails", emailSection: "thisWeek") })) }),
+            // Every email in Whenever: Act now is empty, so Whenever opens by itself.
+            ("brief-emails-one", .brief, { AnyView(NotchBriefView(model: model, today: emailsWhenever,
+                                                                  actions: state { $0.qaReset(readyTab: "emails") })) }),
+            ("brief-emails-one-wide", .brief, { AnyView(NotchBriefView(model: model, today: emailsWhenever,
+                                                                       actions: state { $0.qaReset(readyTab: "emails") },
+                                                                       wide: true)) }),
+            // An email to read opened above the board: its ✕ closes it, Done still clears it.
+            ("brief-emails-open-read", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                        actions: state { $0.qaReset(readyTab: "emails", emailHero: BriefReady.emailPageID("t-sam")) })) }),
             // The board at the notch's wide size, one email open above it.
             ("brief-emails-drafted-wide", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                            actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") },
                                                                            wide: true)) }),
+            // An opened email over a full board, both at the notch's cap.
+            ("brief-emails-many-drafted", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                           actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") })) }),
+            ("brief-emails-many-drafted-wide", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                                actions: state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") },
+                                                                                wide: true)) }),
+            // The longest opened email (a ~120-character subject, a long summary, sender and draft) over a
+            // full board, inside the panel's capped scroll on the smaller (878 pt) screen: it must fit whole.
+            emailCapScene("brief-emails-stress", model: model, today: emailsStress, wide: false, state: state),
+            emailCapScene("brief-emails-stress-wide", model: model, today: emailsStress, wide: true, state: state),
             ("brief-working", .brief, { AnyView(NotchBriefView(model: model, today: working, actions: state())) }),
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
@@ -266,7 +295,7 @@ enum NotchQADriver {
             }
             await starting.refresh()
             // The "-study" scenes' days load like the rest (they rendered "Starting Harbor…" before).
-            for school in [schoolDay, schoolLegacy, c3Day, c3Late, c3NoCalendar, c3Week, manyEmails] {
+            for school in [schoolDay, schoolLegacy, c3Day, c3Late, c3NoCalendar, c3Week, manyEmails, emailsStress, emailsWhenever] {
                 await school.refresh()
                 await school.refreshUpcoming()
                 await school.refreshStoredBrief()
@@ -302,6 +331,8 @@ enum NotchQADriver {
                 c3NoCalendar.currentPlan?.calendarState == .unread &&
                 c3Week.weekReply?.days.count == 7 &&
                 (manyEmails.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12 &&
+                (emailsStress.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12 &&
+                emailsWhenever.currentPlan?.workspace?.proactive?.cards.count == 3 &&
                 danaToday.currentPlan?.workspace?.proactive?.cards.count == 4
             }
             while !populated() && Date() < deadline {
@@ -321,6 +352,17 @@ enum NotchQADriver {
                     window.setContentSize(view.fittingSize)
                     view.layoutSubtreeIfNeeded()
                     try? await Task.sleep(nanoseconds: 400_000_000)
+                }
+                if let cap = emailFitCaps[name] {
+                    // The Emails board under its longest opened email fits the panel's cap
+                    // whole: nothing past the cap, so nothing to scroll to or cut off.
+                    let scroll = tabScrollView(in: view)
+                    precondition(scroll != nil, "\(name): Brief must sit in a scroll view")
+                    if let scroll, let document = scroll.documentView {
+                        precondition(document.frame.height <= cap + 0.5,
+                                     "\(name): content \(Int(document.frame.height)) pt passes the cap \(Int(cap)) pt")
+                        print("\(name): cap \(Int(cap)) pt, content \(Int(document.frame.height)) pt")
+                    }
                 }
                 if let limit = panelLimits[name] {
                     // The panel never passes the display's room, and what it holds
@@ -354,6 +396,8 @@ enum NotchQADriver {
     private static var windows: [String: NSWindow] = [:]
     /// The panel scenes' tallest allowed render, by scene name.
     private static var panelLimits: [String: CGFloat] = [:]
+    /// The Emails stress scenes' tab cap, by scene name: their content must fit under it.
+    private static var emailFitCaps: [String: CGFloat] = [:]
     /// Panel scenes whose reply composer opens just before capture.
     private static var panelReplies: [String: ProactiveActions] = [:]
 
@@ -410,6 +454,36 @@ enum NotchQADriver {
             }
         }
         return scenes
+    }
+
+    /// A chosen Emails tab with Dana's email opened, as the panel holds it on the
+    /// smaller (878 pt) screen: a header-sized band, then the tab's capped scroll.
+    static func emailCapScene(_ name: String, model: OverlayModel, today: TodayModel, wide: Bool,
+                              state: @escaping ((ProactiveActions) -> Void) -> ProactiveActions)
+        -> (name: String, tab: NotchTab, view: () -> AnyView) {
+        let header: CGFloat = 30
+        let (w, h): (CGFloat, CGFloat) = (1352, 878)
+        let side = (w - 185) / 2
+        let layout = SurfaceLayout.make(for: DisplayMetrics(
+            frame: CGRect(x: 0, y: 0, width: w, height: h),
+            visibleFrame: CGRect(x: 0, y: 0, width: w, height: h - 32),
+            safeAreaTop: 32, auxLeftWidth: side, auxRightWidth: side, isBuiltIn: true))
+        let cap = layout.tabScrollCap(headerHeight: header)
+        emailFitCaps[name] = cap
+        return (name, .brief, {
+            let actions = state { $0.qaReset(readyTab: "emails", emailHero: "card-ed") }
+            return AnyView(VStack(alignment: .leading, spacing: 0) {
+                Text("HEADER (fixed) · \(Int(w))×\(Int(h)) pt · tab cap \(Int(cap))")
+                    .font(.harbor(size: 11, design: .monospaced)).foregroundStyle(Theme.textMuted)
+                    .frame(maxWidth: .infinity, minHeight: header, maxHeight: header, alignment: .leading)
+                CappedScroll(cap: cap, reveals: true) {
+                    NotchBriefView(model: model, today: today, actions: actions, wide: wide)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, SurfaceLayout.tabTopPadding)
+            }
+            .padding(.top, layout.contentTopInset - 18))
+        })
     }
 
     /// The outermost vertical scroll view: the tab's, not an opened row's.
@@ -529,7 +603,9 @@ enum NotchQADriver {
     /// Which `workspace.proactive` the fixture carries.
     /// `manyEmails` is `ready` with more invented emails, so every board column passes three rows and scrolls.
     /// `danaToday` is `ready` with Dana's email arrived this morning, so READY's large card has Today and Earlier.
-    enum ProactiveFixture { case ready, working, none, manyEmails, danaToday }
+    /// `emailsStress` is `manyEmails` with Dana's email at its longest (subject, summary, sender, draft), and
+    /// `emailsWhenever` holds only older emails to read, so the board's only section is Whenever.
+    enum ProactiveFixture { case ready, working, none, manyEmails, danaToday, emailsStress, emailsWhenever }
 
     /// A first-day state: `dayOne` is a new user's empty day with every source
     /// read; `blocked` is that day with Calendar and Reminders access off and
@@ -639,10 +715,12 @@ enum NotchQADriver {
     /// coffee chat and a Trader Joe's reminder; three cards, seven to-dos and
     /// six thread summaries (one from a linked judge account).
     static func fixtureProactive(dayStart: Double, working: Bool, manyEmails: Bool = false,
-                                 danaToday: Bool = false) -> [String: Any] {
+                                 danaToday: Bool = false, emailsStress: Bool = false,
+                                 emailsWhenever: Bool = false) -> [String: Any] {
         func at(_ h: Double) -> Double { dayStart + h * 3600 }
         let me = "me"
-        let cards: [[String: Any]] = [
+        let manyRows: Bool = manyEmails || emailsStress
+        var cards: [[String: Any]] = [
             ["id": "card-stat", "meta": "Due tomorrow · Reminders", "account": me,
              "title": "Worksheet 3 for QNT 210",
              "body": "You're free 2–3 PM after Hack Day. I'll hold that hour.",
@@ -686,7 +764,7 @@ enum NotchQADriver {
              // Clear (and Mark done for a dated reminder) behind the Brief's row icons.
              "fingerprint": "fp-" + id, "can_complete": source == "reminders" && due != nil]
         }
-        let todos: [[String: Any]] = [
+        var todos: [[String: Any]] = [
             todo("todo-read-cse", "Readings", "reminders", who: "CMP 140", due: 17, label: "5 PM"),
             todo("todo-read-stat", "Readings", "reminders", who: "QNT 210", due: 24 + 12, label: "Tomorrow"),
             todo("todo-stat", "Worksheet 3", "reminders", who: "QNT 210", due: 24 + 23.98, label: "Tomorrow", card: "card-stat"),
@@ -704,7 +782,7 @@ enum NotchQADriver {
                  due: 24 * 3 + 20, label: "Tue"),
             todo("todo-cs-reading", "Chapter 4 reading [CS 101]", "reminders", due: 24 * 3 + 21, label: "Tue"),
         ]
-        let threadRows: [[String: Any]] = [
+        var threadRows: [[String: Any]] = [
             ["id": "t-ed", "source": "mail", "account": me, "who": "Dana", "title": "Exam 1 timing",
              "summary": "Asks if you can take Exam 1 early on Tuesday morning; the exam itself is Wednesday at 10.",
              "needs_reply": true, "received_ts": danaToday ? at(8) : at(-14),
@@ -732,10 +810,12 @@ enum NotchQADriver {
         // four from today (This week) and four older ones (Whenever).
         func extra(_ id: String, _ who: String, _ title: String, reply: Bool, hoursAgo: Double) -> [String: Any] {
             ["id": id, "source": "mail", "account": me, "who": who, "title": title,
-             "summary": "An invented email for the board's scroll.", "needs_reply": reply, "received_ts": at(10.4 - hoursAgo),
+             "summary": emailsStress
+                ? "An invented email for the board's scroll, written long on purpose so its gist runs past the row's edge and is cut there."
+                : "An invented email for the board's scroll.", "needs_reply": reply, "received_ts": at(10.4 - hoursAgo),
              "reply_ref": ["message_id": "<\(id)@example.com>", "account": me, "account_id": "acct-1"]]
         }
-        let extraRows: [[String: Any]] = manyEmails ? [
+        let extraRows: [[String: Any]] = manyRows ? [
             extra("t-x1", "Riley Chen", "Lab partner swap for next week", reply: true, hoursAgo: 3),
             extra("t-x2", "Morgan Diaz", "Can you cover my Thursday shift?", reply: true, hoursAgo: 5),
             extra("t-x3", "Club Board", "Vote on the spring budget by Friday", reply: true, hoursAgo: 20),
@@ -747,6 +827,34 @@ enum NotchQADriver {
             extra("t-x9", "Dining Services", "New hours over the holidays", reply: false, hoursAgo: 120),
             extra("t-x10", "Alumni Office", "Mentor program sign-ups open", reply: false, hoursAgo: 150),
         ] : []
+        if emailsStress {
+            // Dana's email at its longest: a ~120-character subject, a long summary, a long
+            // sender and address, and a long drafted reply (all invented).
+            threadRows[0]["title"] = "Exam 1 timing, the room change for Wednesday, and whether the early sitting on Tuesday morning still works for you"
+            threadRows[0]["who"] = "Dana Okafor-Whitfield"
+            threadRows[0]["summary"] = "Asks if you can take Exam 1 early on Tuesday morning instead of Wednesday, because the room "
+                + "was double-booked. She needs an answer by tonight so she can tell the testing office, and says the early sitting "
+                + "would be in Room 118 with the same time limit and the same calculator rules as everyone else."
+            cards[1]["title"] = "Reply to Dana's exam email about the early sitting"
+            cards[1]["sources"] = [["kind": "mail", "ref": "mail:ed-1", "who": "Dana Okafor-Whitfield",
+                                    "quote": "Would you be able to take Exam 1 early, Tuesday morning?"]]
+            cards[1]["action"] = ["method": "email_reply", "button": "Send the yes?",
+                                  "recipient": "Dana Okafor-Whitfield <dana.okafor-whitfield.testing-office@department.example.edu>",
+                                  "draft": "Hi Dana,\n\nYes, Tuesday morning works for me. I can be in Room 118 by 8:45 so we start "
+                                      + "on time at 9, and I'll bring my own calculator. Thank you for sorting out the room and "
+                                      + "letting me know so early; please tell the testing office I'm confirmed.\n\nBest,\nAlex",
+                                  "event": NSNull(), "envelope": "opaque"]
+        }
+        if emailsWhenever {
+            // Only older emails to read: no drafted reply, nothing that needs an answer, nothing fresh.
+            cards.removeAll { ($0["action"] as? [String: Any])?["method"] as? String == "email_reply" }
+            todos.removeAll { $0["source"] as? String == "mail" }
+            threadRows = threadRows.map { row in
+                var row = row
+                if row["source"] as? String == "mail" { row["needs_reply"] = false; row["received_ts"] = at(-24 * 4) }
+                return row
+            }
+        }
         // Each thread's Clear needs its fingerprint, as the service sends it.
         let threads: [[String: Any]] = (threadRows + extraRows).map { row in
             var row = row
@@ -856,7 +964,9 @@ enum NotchQADriver {
         if proactive != .none {
             workspace["proactive"] = fixtureProactive(dayStart: dayStart, working: proactive == .working,
                                                       manyEmails: proactive == .manyEmails,
-                                                      danaToday: proactive == .danaToday)
+                                                      danaToday: proactive == .danaToday,
+                                                      emailsStress: proactive == .emailsStress,
+                                                      emailsWhenever: proactive == .emailsWhenever)
         }
         // Study (service/study/day_hook.py): two study blocks before what they're
         // for, both deadlines, and the summary behind the Brief's SCHOOL line.
