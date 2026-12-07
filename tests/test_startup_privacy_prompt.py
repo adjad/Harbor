@@ -19,6 +19,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import contextvars
 import threading
 import time
 from pathlib import Path
@@ -664,7 +665,8 @@ def test_a_turn_waiting_on_the_folder_search_is_told_why(engine_home, monkeypatc
         async def emit(event):
             events.append(event)
 
-        def notice():
+        def notice(searching):
+            assert searching is True, "the folder search is what holds the lock here"
             loop.call_soon_threadsafe(lambda: loop.create_task(emit({"type": "status",
                                                                      "text": MODEL_FOLDERS_WAIT_STATUS})))
         engine_manager.FOLDER_WAIT_NOTICE.set(notice)
@@ -698,7 +700,7 @@ def test_a_quick_prepare_says_nothing(engine_home, monkeypatch, capsys):
     monkeypatch.setattr(runtime, "_extra_dirs", lambda layout: [])
     monkeypatch.setattr(engine_manager, "FOLDER_WAIT_NOTICE_SECONDS", 1.5)   # room on a slow runner
     told = []
-    token = engine_manager.FOLDER_WAIT_NOTICE.set(lambda: told.append("still looking"))
+    token = engine_manager.FOLDER_WAIT_NOTICE.set(lambda searching: told.append("still looking"))
     over = engine_manager.FOLDER_WAIT_OVER.set(lambda: told.append("over"))
     try:
         runtime.manager().prepare()
@@ -762,3 +764,62 @@ def test_harbors_own_folder_that_cannot_be_resolved_is_not_reported_as_one_of_yo
     monkeypatch.setattr(Path, "resolve", resolve)
     assert engine_manager.user_model_dirs(home, own=own) == [theirs]
     assert "did not let Harbor look" not in capsys.readouterr().out
+
+
+def test_a_wait_that_is_not_the_folder_search_names_no_folder(engine_home, monkeypatch, capsys):
+    """The lock also covers writing the engine's settings and the cache cap. Held by one of
+    those (a slow disk), with no folder search running, the line must not say Harbor is
+    looking through the person's folders."""
+    from service.errors import ENGINE_PREPARE_WAIT_STATUS, MODEL_FOLDERS_WAIT_STATUS
+    monkeypatch.setattr(runtime, "_extra_dirs", lambda layout: [])
+    monkeypatch.setattr(engine_manager, "FOLDER_WAIT_NOTICE_SECONDS", 0.2)
+    engine = runtime.manager()
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_cap() -> None:                       # the other writer of settings.json, held
+        entered.set()
+        release.wait(20)
+    background = threading.Thread(target=engine.prepare, args=(slow_cap,))
+    background.start()
+    assert entered.wait(5)
+    assert engine._searching is False, "the search is over; only the settings writer holds the lock"
+    told = []
+    token = engine_manager.FOLDER_WAIT_NOTICE.set(told.append)
+    over = engine_manager.FOLDER_WAIT_OVER.set(lambda: told.append("over"))
+    waiting = threading.Thread(target=contextvars.copy_context().run, args=(engine.prepare,))
+    try:
+        waiting.start()
+        for _ in range(150):
+            if told:
+                break
+            time.sleep(0.02)
+        assert told == [False] and waiting.is_alive(), "told once, not about folders, and still waiting"
+    finally:
+        release.set()
+        background.join(5)
+        waiting.join(5)
+        engine_manager.FOLDER_WAIT_NOTICE.reset(token)
+        engine_manager.FOLDER_WAIT_OVER.reset(over)
+    assert told == [False, "over"]
+    out = capsys.readouterr().out
+    assert "still waiting for the engine's settings to be written" in out
+    assert "model-folder search" not in out and "macOS" not in out
+    assert "folder" not in ENGINE_PREPARE_WAIT_STATUS and "macOS" not in ENGINE_PREPARE_WAIT_STATUS
+    assert ENGINE_PREPARE_WAIT_STATUS != MODEL_FOLDERS_WAIT_STATUS
+
+
+def test_the_turn_shows_the_folder_line_only_for_a_folder_search():
+    source = (Path(__file__).resolve().parents[1] / "service/main.py").read_text(encoding="utf-8")
+    body = source[source.index("        def folder_wait_notice(searching: bool):"):][:500]
+    assert "MODEL_FOLDERS_WAIT_STATUS if searching else ENGINE_PREPARE_WAIT_STATUS" in body
+
+
+def test_a_closed_log_never_stops_the_wait_line(monkeypatch):
+    import builtins
+
+    def closed(*args, **kwargs):
+        raise ValueError("I/O operation on closed file")
+    monkeypatch.setattr(builtins, "print", closed)
+    told = []
+    engine_manager._explain_folder_wait(told.append, True)
+    assert told == [True]

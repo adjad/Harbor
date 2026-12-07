@@ -3364,11 +3364,13 @@ async def agent(body: dict[str, Any]):
         # Likewise while this turn's engine start waits on the model-folder search, which a
         # macOS folder question can hold (service/engine/manager.FOLDER_WAIT_NOTICE).
         from service.engine.manager import FOLDER_WAIT_NOTICE
-        from service.errors import MODEL_FOLDERS_WAIT_STATUS
+        from service.errors import ENGINE_PREPARE_WAIT_STATUS, MODEL_FOLDERS_WAIT_STATUS
 
-        def folder_wait_notice():
+        def folder_wait_notice(searching: bool):
+            # The folder line only while the folder search is what runs; else no folder is named.
+            text = MODEL_FOLDERS_WAIT_STATUS if searching else ENGINE_PREPARE_WAIT_STATUS
             turn_loop.call_soon_threadsafe(lambda: turn_loop.create_task(
-                emit({"type": "status", "text": MODEL_FOLDERS_WAIT_STATUS})))
+                emit({"type": "status", "text": text})))
         FOLDER_WAIT_NOTICE.set(folder_wait_notice)
         from service.engine.manager import FOLDER_WAIT_OVER
 

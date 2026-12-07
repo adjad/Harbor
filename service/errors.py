@@ -47,6 +47,9 @@ KEYCHAIN_WAIT_STATUS = "Waiting for you to allow Keychain access…"
 # by macOS's folder question, or just be slow.
 MODEL_FOLDERS_WAIT_STATUS = ("Harbor is still looking through your model folders. If macOS is asking "
                              "whether Harbor may open a folder, answer it to continue.")
+# The same wait when no folder search is running (the engine's settings are being written):
+# nothing about folders, since none is being looked at.
+ENGINE_PREPARE_WAIT_STATUS = "Harbor is still getting its engine ready…"
 
 
 def _credential_failure(exc: BaseException):

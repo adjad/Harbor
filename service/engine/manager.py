@@ -43,13 +43,15 @@ CACHE_CAP_TEXT = "2GB"
 # How long quitting waits for an engine start in progress before it gives up on the lock
 # (EngineManager.close); inside the service's 3 s engine step at shutdown.
 CLOSE_LOCK_SECONDS = 2.0
-# A prepare() that has waited this long for another's model-folder search (the one startup
-# left running) says why: in the log, and in Ask when a turn started the engine
-# (FOLDER_WAIT_NOTICE).
+# A prepare() that has waited this long for another prepare() says why: in the log, and in
+# Ask when a turn started the engine (FOLDER_WAIT_NOTICE). The other one may be searching the
+# person's model folders (which a macOS folder question can hold) or writing the engine's
+# settings; the words say which (EngineManager._searching).
 FOLDER_WAIT_NOTICE_SECONDS = 2.0
-# Set by an Ask turn (service/main.py) to a callable that shows MODEL_FOLDERS_WAIT_STATUS in
-# that turn's status line; called from a worker thread. Copied into the start's thread by
-# asyncio.to_thread, as keychain_legacy.WAIT_NOTICE is.
+# Set by an Ask turn (service/main.py) to a callable that shows a line in that turn's status:
+# called with True while the folder search is what runs (MODEL_FOLDERS_WAIT_STATUS), with
+# False otherwise (ENGINE_PREPARE_WAIT_STATUS). Called from a worker thread; copied into the
+# start's thread by asyncio.to_thread, as keychain_legacy.WAIT_NOTICE is.
 FOLDER_WAIT_NOTICE: contextvars.ContextVar = contextvars.ContextVar("engine_folder_wait_notice",
                                                                     default=None)
 
@@ -61,14 +63,22 @@ FOLDER_WAIT_OVER: contextvars.ContextVar = contextvars.ContextVar("engine_folder
                                                                   default=None)
 
 
-def _explain_folder_wait(notice) -> None:
-    """The engine start has waited FOLDER_WAIT_NOTICE_SECONDS for the folder search. We can't
-    know macOS's question is what holds it, so the words only say what is certain."""
-    print("[engine] still waiting for the model-folder search to finish "
-          "(macOS may be asking whether Harbor may open a folder)", flush=True)
+def _explain_folder_wait(notice, searching: bool) -> None:
+    """The engine start has waited FOLDER_WAIT_NOTICE_SECONDS for another prepare(). The
+    folder line is said only while the folder search is what that one is doing, and even
+    then we can't know macOS's question is what holds it, so the words say only what is
+    certain. Otherwise the line is about the engine's settings and names no folder."""
+    try:
+        if searching:
+            print("[engine] still waiting for the model-folder search to finish "
+                  "(macOS may be asking whether Harbor may open a folder)", flush=True)
+        else:
+            print("[engine] still waiting for the engine's settings to be written", flush=True)
+    except Exception:  # noqa: BLE001 — a closed log never stops the start
+        pass
     if notice is not None:
         try:
-            notice()
+            notice(searching)
         except Exception:  # noqa: BLE001 — a status line never stops the start
             pass
 
@@ -549,6 +559,9 @@ class EngineManager:
     _folders_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     # After a search that failed unexpectedly: not tried again before this (time.monotonic()).
     _find_retry_at: float = field(default=0.0, init=False, repr=False)
+    # True only while the finder itself runs (_find_folders): what a prepare() kept waiting
+    # reads to say the folder line, and not while settings are being written.
+    _searching: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.port in RESERVED_PORTS or not 1024 <= self.port <= 65535:
@@ -608,6 +621,7 @@ class EngineManager:
                 return
             self.find_folders = None
             generation = self._folders_generation
+        self._searching = True
         try:
             found = list(finder())
         except Exception as error:  # noqa: BLE001 — never stops the engine with Harbor's own models
@@ -619,6 +633,8 @@ class EngineManager:
                   "so only its own models are available for now; it tries again at a later "
                   "engine start.", flush=True)
             return
+        finally:
+            self._searching = False
         with self._folders_lock:
             if generation == self._folders_generation:
                 self.extra_model_dirs = found
@@ -636,13 +652,14 @@ class EngineManager:
         another writer of settings.json (service/omlx_cache.ensure_cap at startup), so the
         two never read and rewrite the file over each other."""
         # Another prepare holding the lock (the search startup left running) can hold it as
-        # long as a macOS folder question stays open. Past FOLDER_WAIT_NOTICE_SECONDS the turn
+        # long as a macOS folder question stays open; one writing the settings or the cache
+        # cap on a slow disk can hold it too, and then the line names no folder. Past FOLDER_WAIT_NOTICE_SECONDS the turn
         # that started the engine is told why, once, and the words are taken back when the
         # wait ends. No thread or timer: the wait itself is what is timed. (A search this
         # call runs itself, after a failed one or a Settings change, is not timed.)
         said = False
         if not self._prepare_lock.acquire(timeout=FOLDER_WAIT_NOTICE_SECONDS):
-            _explain_folder_wait(FOLDER_WAIT_NOTICE.get())
+            _explain_folder_wait(FOLDER_WAIT_NOTICE.get(), self._searching)
             said = True
             self._prepare_lock.acquire()
         try:
