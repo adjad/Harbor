@@ -43,6 +43,9 @@ struct NotchSettingsBrief: View {
     @State private var calendarSelection: String
     @State private var calendarMessage: String?
     @State private var calendarTurning = false
+    /// Bumped by every calendar change made here, so a list read that started
+    /// before one is dropped instead of putting the older state back.
+    @State private var calendarEdits = 0
 
     @MainActor
     init(model: OverlayModel, settings: SettingsLoader, refreshes: Bool, preset: NotchSettingsPreset) {
@@ -587,7 +590,13 @@ struct NotchSettingsBrief: View {
 
     private func loadCalendars() async {
         calendarOn = DayCalendarSyncSettings.isEnabled()
-        calendarChoices = await Self.readCalendarChoices()
+        let edits = calendarEdits
+        let choices = await Self.readCalendarChoices()
+        // A switch flipped or a calendar picked during the read wins: the read is
+        // older than it. Turning on reads the list again itself.
+        guard edits == calendarEdits, !calendarTurning else { return }
+        calendarOn = DayCalendarSyncSettings.isEnabled()
+        calendarChoices = choices
         calendarSelection = DayCalendarChoices.selection(calendarChoices, stored: DayCalendarSyncSettings.calendarID()) ?? ""
         Self.keptCalendars = (calendarChoices, calendarSelection)
         if calendarOn, let problem = DayCalendarWriter.shared.problem { calendarMessage = problem }
@@ -601,12 +610,14 @@ struct NotchSettingsBrief: View {
 
     private func choseCalendar(_ id: String) {
         guard refreshes else { return }
+        calendarEdits += 1
         calendarSelection = id
         DayCalendarSyncSettings.set(enabled: true, calendarID: id)
     }
 
     private func turnCalendar(_ on: Bool) {
         guard refreshes, !calendarTurning else { return }
+        calendarEdits += 1
         guard on else {
             calendarOn = false
             calendarMessage = nil

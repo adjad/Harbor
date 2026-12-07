@@ -271,3 +271,17 @@ def test_gpu_limits_caption_points_to_where_save_power_is():
                     "private func gpuCaption(_ state: AdvancedSettingsState) -> String")
     assert '"Save power is off in Models › Power, so no limit applies now. 0 W means no limit."' in caption
     assert "in General" not in caption
+
+
+def test_brief_calendar_read_never_undoes_a_change_made_during_it():
+    # The calendar list is read off the main thread. A switch flipped or a calendar
+    # picked while it reads must not be overwritten by the older answer.
+    view = _read("NotchSettings/NotchSettingsBrief.swift")
+    load = _body(view, "    private func loadCalendars() async")
+    read_at = load.index("await Self.readCalendarChoices()")
+    guard_at = load.index("guard edits == calendarEdits, !calendarTurning else { return }")
+    assert load.index("let edits = calendarEdits") < read_at < guard_at
+    assert guard_at < load.index("calendarChoices = choices")
+    assert guard_at < load.index("calendarSelection = ")
+    for change in ("    private func choseCalendar(_ id: String)", "    private func turnCalendar(_ on: Bool)"):
+        assert "calendarEdits += 1" in _body(view, change)
