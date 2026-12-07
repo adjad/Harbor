@@ -92,26 +92,23 @@ drafted by Harbor. Which mail gets it and which does
 not is listed in [PRIVACY.md](PRIVACY.md#mail-harbor-drafts). Harbor is for
 people 18 and over. It is not for emergencies or for medical, legal or financial advice.
 
-## What's new in 0.1.10
+## What's new in 0.2.1
 
-- **Ideate is now a creative partner, not a coding agent.** It brainstorms, refines, sketches and
-  drafts on the model Ask uses, so it needs no extra download and works on 16 GB Macs.
-- **Text me** (optional, off by default): Harbor can text your own phone for the reminders you
-  choose. Texts go only to your saved number, at most 12 a day.
+- **Slack and Discord** in Settings › Apps: Ask reads the chats you pick and sends to them after
+  you approve each card, and "People can ask Harbor", off by default, tells people you allow when
+  you are free. See [docs/platforms.md](docs/platforms.md).
+- **8 GB Macs** on the smaller Gemma 4 E2B model.
+- **The encrypted vault can be turned off** in Settings › Advanced › Privacy and data.
+- **Mail Harbor's model wrote says so**, with a line you can turn off.
+- **Quicker and smoother:** a faster start, notch tabs that open at their final size, Copy and ↑
+  in Ask, Later on Needs you rows, and several hundred bug fixes.
 
 The full list, and what was and was not tried by hand, is in the
-[0.1.10 release notes](docs/releases/0.1.10.md). Everything in [0.1.9](docs/releases/0.1.9.md) and
-[0.1.8](docs/releases/0.1.8.md) still applies.
+[0.2.1 release notes](docs/releases/0.2.1.md). Everything in [0.1.10](docs/releases/0.1.10.md) still
+applies. 0.1.10's GitHub page was later titled "Harbor 0.2.0"; the app inside it says 0.1.10.
 
-### On main, not yet released
+### Not in the download
 
-These are in the source code but not in any download yet. They are listed under "Unreleased" in
-[CHANGELOG.md](CHANGELOG.md).
-
-- **8 GB Macs** on the smaller Gemma 4 E2B model.
-- **Connected apps:** Slack and Discord in Settings › Apps, and "People can ask Harbor", a Slack
-  and Discord bot that tells people you allow when you are free and, if you turn it on, lets them
-  book meetings with you. See [docs/platforms.md](docs/platforms.md).
 - **WhatsApp is left out of release builds.** The project could not show that Harbor's WhatsApp
   connection keeps within WhatsApp's Terms of Service, whose "Acceptable Use Of Our Services"
   section bars "auto-messaging" (that is the project's reading, not legal advice). It is in the
