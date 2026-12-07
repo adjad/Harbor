@@ -17,7 +17,7 @@ import pytest
 from service.assistant import day_placements, today_api
 from service.assistant.daily_workspace import assess
 from service.assistant.store import AssistantStore
-from service.assistant.today import MISSED_WARNING, build_plan
+from service.assistant.today import MISSED_SUGGESTION_WARNING, MISSED_WARNING, build_plan
 from service.study import plan as study_plan
 
 DAY = "2026-09-24"
@@ -160,6 +160,8 @@ def test_suggested_block_keeps_its_time_across_refreshes():
     b = _suggestion(gone)
     assert b["start"] == start and b["missed"] is True
     assert "Suggested time · duration is an estimate" not in b["warnings"]
+    # A suggestion has no task to mark done: its copy says move or dismiss.
+    assert b["warnings"] == [MISSED_SUGGESTION_WARNING] and MISSED_WARNING not in b["warnings"]
 
 
 def test_authored_task_in_workspace_keeps_its_held_time_without_a_past_pin_warning():
@@ -228,7 +230,8 @@ def test_store_keeps_placements_across_a_restart(db_path):
     reopened = AssistantStore(db_path)
     assert reopened.day_placements(DAY, ZONE) == {"hw-1": at(10, 7)}
     assert reopened.day_placements(DAY, "UTC") == {}
-    reopened.remember_placements("2026-10-30", ZONE, {"x": at(9)}, at(9))     # prunes > 14 days older
+    # Pruned by the real local today: 20 days on, this day's rows are older than 14 days.
+    reopened.remember_placements("2026-10-14", ZONE, {"x": at(9) + 20 * 86400}, at(9) + 20 * 86400)
     assert reopened.day_placements(DAY, ZONE) == {}
     reopened.clear_placements("2026-10-30", ZONE)
     assert reopened.day_placements("2026-10-30", ZONE) == {}
@@ -281,4 +284,88 @@ def test_snapshot_keeps_a_saved_task_at_one_time_across_refreshes_and_restart(db
     # Replan is the person asking for a fresh placement: the held time is dropped.
     store.clear_placements(day, zone)
     assert store.day_placements(day, zone) == {}
+    store._db.close()
+
+
+def test_writing_a_far_ahead_day_never_prunes_todays_held_rows(db_path):
+    """Auditor note 2: the prune cutoff comes from the real local today, not the day written."""
+    store = AssistantStore(db_path)
+    now = at(10, 7)
+    store.remember_placements(DAY, ZONE, {"hw-1": at(10, 7)}, now)
+    store.remember_placements("2026-10-20", ZONE, {"hw-9": at(9) + 26 * 86400}, now)   # 26 days ahead
+    assert store.day_placements(DAY, ZONE) == {"hw-1": at(10, 7)}
+    store._db.close()
+
+
+class _Recorder:
+    """Only the two placement calls: anything else would be a test bug."""
+    def __init__(self, rows=None):
+        self.rows, self.writes = dict(rows or {}), []
+
+    def day_placements(self, day, timezone):
+        return dict(self.rows)
+
+    def remember_placements(self, day, timezone, starts, now):
+        self.writes.append((day, dict(starts)))
+        return len(starts)
+
+
+def test_only_today_is_held_or_remembered():
+    """Auditor note 1: planning another day (move suggestions, the week row, a day browsed
+    ahead) never gives out or applies a held time, so Day on that day starts fresh."""
+    store = _Recorder({"hw-1": at(9)})
+    now_two_days_before = at(10) - 2 * 86400
+    assert day_placements.held(store, DAY, ZONE, now_two_days_before) == {}
+    shown = {"blocks": [dict(id="task:hw-1", task_id="hw-1", start=at(9), end=at(10), kind="task")]}
+    assert day_placements.remember(store, DAY, ZONE, shown, [task()], now_two_days_before) == 0
+    assert store.writes == []
+    assert day_placements.held(store, DAY, ZONE, at(10)) == {"hw-1": at(9)}
+    assert day_placements.remember(store, DAY, ZONE, shown, [task()], at(10)) == 1
+
+
+def test_workspace_for_a_future_day_writes_nothing_and_today_then_places_fresh(db_path, tmp_path, monkeypatch):
+    """The Auditor's scenario end to end: two days early, a plan of day D (as
+    checkin.move_suggestions builds) holds nothing; Day on D at 14:00 places the
+    homework afresh rather than showing a 09:00 block as Missed."""
+    from service.assistant import daily_workspace
+    monkeypatch.setenv("MOE_DIR", str(tmp_path))
+    import time as time_module
+    early = at(9) - 2 * 86400
+    monkeypatch.setattr(time_module, "time", lambda: early)      # the receipt is current at that clock
+    store = AssistantStore(db_path)
+    for source in ("calendar", "reminders"):
+        store.sync_source(source, [], diagnostics=dict(coverage_start=early - 86400, coverage_end=early + 5 * 86400,
+                                                       snapshot_started_at=early - 1))
+    store.today_save_task(dict(title="Invented homework set", day=DAY, timezone=ZONE, duration_minutes=60))
+    plan_of_d = daily_workspace.workspace(store, DAY, ZONE, now=early)
+    assert any(b.get("kind") == "task" for b in plan_of_d["proposed_plan"]["blocks"]), "D was planned"
+    assert store.day_placements(DAY, ZONE) == {}
+    later = build_plan(DAY, ZONE, [task()], [], PREF, ready(at(14)), now=at(14),
+                       held=day_placements.held(store, DAY, ZONE, at(14)))
+    b = block(later)
+    assert b["start"] == at(14) and not b.get("missed")
+    store._db.close()
+
+
+def test_week_row_for_today_counts_the_held_time(db_path, monkeypatch):
+    """Note 5: today's week row plans with the same held times Day shows."""
+    import time as real_time
+    from datetime import timezone as tz
+    real = real_time.time()
+    offset = 12 - datetime.fromtimestamp(real, tz.utc).hour
+    zone = "UTC" if offset == 0 else f"Etc/GMT{'-' if offset > 0 else '+'}{abs(offset)}"
+    day = datetime.fromtimestamp(real, ZoneInfo(zone)).date().isoformat()
+    store = AssistantStore(db_path)
+    monkeypatch.setattr(today_api, "assistant_store", store)
+    for source in ("calendar", "reminders"):
+        store.sync_source(source, [], diagnostics=dict(coverage_start=real - 3 * 86400, coverage_end=real + 3 * 86400))
+    store.today_save_preferences(day, zone, dict(start_minute=0, end_minute=23 * 60 + 59, not_before=None), 0)
+    saved = store.today_save_task(dict(title="Invented homework set", day=day, timezone=zone, duration_minutes=15))
+    held_start = real + 3 * 3600
+    store.remember_placements(day, zone, {saved["id"]: held_start}, real)
+    row = today_api.week_day(day, zone, real + 60)
+    assert row["calendar_ready"] is True
+    local = datetime.fromtimestamp(held_start, ZoneInfo(zone))
+    # Without the held time the task would be placed a minute after "now", hours earlier.
+    assert any(r[0] == local.hour * 60 + local.minute and r[2] == "task" for r in row["spans"])
     store._db.close()

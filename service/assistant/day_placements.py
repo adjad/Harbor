@@ -26,7 +26,21 @@ def placement_key(item_id: str) -> str:
     return GROUP_KEY if item_id.startswith(GROUP_PREFIX) else item_id
 
 
-def held(store, day: str, timezone: str) -> dict[str, float]:
+def local_today(timezone: str, now: float) -> str | None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        return datetime.fromtimestamp(now, ZoneInfo(timezone)).date().isoformat()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def held(store, day: str, timezone: str, now: float) -> dict[str, float]:
+    """Held starts for ``day``, only when it is today where the person is. Another
+    day's plan (the week row, move suggestions, a day browsed ahead) is never held:
+    a time "given out" days early would read as Missed the first time Day opens it."""
+    if day != local_today(timezone, now):
+        return {}
     read = getattr(store, "day_placements", None)
     if read is None:
         return {}
@@ -82,6 +96,9 @@ def starts(result: dict, tasks) -> dict[str, float]:
 
 
 def remember(store, day: str, timezone: str, result: dict, tasks, now: float) -> int:
+    """Store the starts a plan of today shows; any other day writes nothing."""
+    if day != local_today(timezone, now):
+        return 0
     write = getattr(store, "remember_placements", None)
     if write is None:
         return 0

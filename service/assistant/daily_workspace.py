@@ -16,7 +16,7 @@ import threading
 from zoneinfo import ZoneInfo
 
 from service.assistant.stale_reminders import passed_date
-from service.assistant.today import build_plan, day_bounds
+from service.assistant.today import MISSED_SUGGESTION_WARNING, MISSED_WARNING, build_plan, day_bounds
 
 SOURCES = ("calendar", "reminders", "email", "messages", "notes")
 MAX_ITEMS = 80
@@ -1061,7 +1061,11 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
             block.update(task_id=None, kind="suggestion", evidence_id=origin["evidence_id"])
             if origin["id"] in members:
                 block["members"] = members[origin["id"]]
-            if not block.get("missed"):
+            if block.get("missed"):
+                # A suggestion has no task to mark done: it can be moved or removed.
+                block["warnings"] = [MISSED_SUGGESTION_WARNING if w == MISSED_WARNING else w
+                                     for w in block["warnings"]]
+            else:
                 block["warnings"].append("Suggested time · duration is an estimate")
     proposal["tasks"] = state["tasks"]
     return dict(day=day, timezone=timezone, generated_at=now, attention=items[:MAX_ITEMS],
@@ -1457,11 +1461,11 @@ def workspace(store, day, timezone, *, now, behavior=None, ignored_windows=(), p
     cleared = getattr(store, "needs_you_dismissals", None)
     removed = getattr(store, "removed_suggestion_times", None) or getattr(store, "removed_suggestions", None)
     from service.assistant import day_placements
-    held = day_placements.held(store, day, timezone)
+    held = day_placements.held(store, day, timezone, now)
     result = assess(day, timezone, state, evidence, now=now, behavior=behavior,
                     ignored_windows=ignored_windows, profile=profile,
                     dismissed=cleared() if cleared is not None else None,
                     removed=removed() if removed is not None else None, held=held)
-    # The Brief places the day too: what it gives out is kept for the Day.
+    # The Brief places today too: what it gives out is kept for the Day (today only).
     day_placements.remember(store, day, timezone, {"workspace": result}, state["tasks"], now)
     return result

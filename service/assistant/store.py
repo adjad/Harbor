@@ -3009,7 +3009,12 @@ class AssistantStore:
                 and current.get(k) != float(v)]
         if not rows:
             return 0
-        cutoff = (date.fromisoformat(day) - timedelta(days=self.PLACEMENT_DAYS_KEPT)).isoformat()
+        # From the real local today, never from the day written: a far-ahead day must not
+        # prune today's rows (and re-place today's blocks from "now").
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        today = datetime.fromtimestamp(now, ZoneInfo(timezone)).date()
+        cutoff = (today - timedelta(days=self.PLACEMENT_DAYS_KEPT)).isoformat()
         with self._write_transaction():
             self._db.executemany(
                 "INSERT INTO today_placements(day,timezone,item_id,start,assigned_at) VALUES (?,?,?,?,?) "

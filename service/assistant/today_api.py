@@ -105,7 +105,7 @@ def snapshot(day, timezone, *, debug=False):
         # Flexible blocks keep the start they were given earlier today: never re-placed
         # from "now" on each refresh (service/assistant/day_placements.py).
         from service.assistant import day_placements
-        held = day_placements.held(assistant_store, day, timezone)
+        held = day_placements.held(assistant_store, day, timezone, now)
         plan = build_plan(day, timezone, state["tasks"], state["commitments"], state["preferences"],
                           state["sources"], now=now, held=held)
         trace.event("plan", tasks=len(plan["tasks"]), blocks=len(plan["blocks"]),
@@ -196,8 +196,10 @@ def week_day(day: str, timezone: str, now: float) -> dict:
         lo, hi = day_bounds(day, timezone)
         state = assistant_store.today_snapshot(day, timezone)
         tasks = assistant_store.hide_stale_tasks(state["tasks"], now)
+        # Today's row counts the held times Day shows (other days have none); read only.
+        from service.assistant import day_placements
         plan = build_plan(day, timezone, tasks, state["commitments"], state["preferences"],
-                          state["sources"], now=now)
+                          state["sources"], now=now, held=day_placements.held(assistant_store, day, timezone, now))
     except Exception:  # noqa: BLE001 - an unreadable day shows its date only
         return {"day": day, "calendar_ready": False}
     if not plan["sources"]["calendar"]["ready"]:

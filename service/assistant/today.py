@@ -296,6 +296,7 @@ def with_access(sources: dict, live: dict, *, now: float, started_at: float) -> 
 
 # A flexible block whose held time ran out without being started or finished.
 MISSED_WARNING = "Missed: this time passed without it being started. Move it or mark it done"
+MISSED_SUGGESTION_WARNING = "Missed: this suggested time passed. Move it or dismiss it"
 
 
 def held_slot(held, item_id, duration, *, now, floor, limit, occupied):
