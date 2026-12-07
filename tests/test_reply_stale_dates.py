@@ -174,3 +174,23 @@ def test_a_kept_card_whose_draft_says_today_about_an_old_email_goes(same_ask):
 
 def test_without_the_zone_a_kept_card_stays_as_before(same_ask):
     assert [c["id"] for c in _carry(_old(STALE), tz=None)] == ["card:a"]
+
+
+# --- when the message arrived ----------------------------------------------------------------
+
+
+def test_a_card_carries_when_its_message_arrived():
+    """The Brief puts a card in Today or Earlier by its thread's received time,
+    and by the card's own `received_ts` when the thread isn't listed."""
+    cards = run([judged(1, **GALA)])
+    assert len(cards) == 1 and cards[0]["received_ts"] == NOW - 2 * DAY
+
+
+def test_no_usable_arrival_time_leaves_the_card_without_one():
+    for received in (None, 0, -5, float("nan"), float("inf"), True, "yesterday"):
+        item = judged(1, **{**GALA, "received": received})
+        assert prepare.arrived_at(item) is None
+    item = judged(1, **GALA)
+    item["item"].pop("received_ts")
+    cards = run([item])
+    assert len(cards) == 1 and "received_ts" not in cards[0]
