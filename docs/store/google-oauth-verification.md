@@ -142,13 +142,15 @@ What to tell the reviewer, all true of the code today:
     becomes a count line and everything else is deleted; without it, no older line is changed. While
     the pause is set, the same blanking is repeated at each start and each time Settings reads the
     log, for lines that another copy of Harbor without this rule (an older version sharing the same
-    data folder) added since; it also blanks the earlier lines when the pause is set later.
+    data folder) added since. When the pause is set later, the earlier lines are blanked right
+    away, and these checks retry it if that failed.
   - Limits, also stated in PRIVACY.md: the pause is only as complete as the places above that start
     it, so Google data reaching the log before one of them fires would be kept; a Mac that linked
     and fully erased Google before this version and left none of the signs is not paused; if both
     pause files are lost (a full disk, or both removed by hand or by a restore of a backup made
     before linking) and no sign is left, the pause is lost; lines written before an account was
-    linked stay until the next start or Settings read after the link; lines another copy adds
+    linked stay until the next start or Settings read after the link only if blanking them when
+    it was linked failed; lines another copy adds
     stay until the next such check; and it rewrites files, so old text can stay in free disk space until it is
     overwritten.
 - **Not sold, not used for ads**, and not shared except as above.

@@ -6235,9 +6235,10 @@ async def run_agent(
             # shows the text that is sent. A body the person typed word for word, in this
             # message or an earlier one ("saying ..." before Harbor asked for the address),
             # is theirs. A forward's note counts; the forwarded original is never touched.
-            if name in ("send_email", "draft_email", "reply_to_email", "schedule_send",
-                        "forward_email"):
-                from service.mail_mark import mark_drafted_mail
+            # mail_mark decides which calls carry the model's mail: Harbor's own five tools
+            # and the Gmail write tools of its Google tools helper.
+            from service.mail_mark import mail_field, mark_drafted_mail
+            if mail_field(name, args):
                 args = mark_drafted_mail(name, args, said=[_message_text(m) for m in messages
                                                            if m.get("role") == "user"])
 

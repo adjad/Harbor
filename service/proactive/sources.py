@@ -1865,6 +1865,8 @@ def chat_items(now: float | None = None, *, own: str | None = None,
       WhatsApp group, never a bot. Other people's chatter is never read. The owner's own lines are kept,
       so a plain "yes" after a date still counts as handled (autoadd._confirmed).
     - Who wrote a line is the platform's own sender field (line_who), never a name in the text.
+    - Which yes a line needs follows its own `platform` (autoadd._action_of): Slack "add_chats",
+      WhatsApp "add_chats_whatsapp".
     - Lines are redacted the way a text's are (redact_summary_codes); `secret` comes
       from the raw lines, so a chat that carried a code is never acted on."""
     now = time.time() if now is None else now

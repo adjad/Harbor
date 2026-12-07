@@ -27,7 +27,8 @@ or older); you must meet the age of any provider you connect.
 Harbor's answers, summaries, drafts and suggestions are written by an AI model. They can be
 wrong, incomplete or out of date, and they can misread what someone wrote. Check anything
 important before you rely on it. Mail Harbor's model writes for you in Ask (including a note on a
-forward), in the Brief's reply box and on "Reply drafted" cards carries the line "Drafted with
+forward and Gmail written through the Google tools helper), in the Brief's reply box, on "Reply
+drafted" cards and in a workflow's report sent by email carries the line "Drafted with
 Harbor, an AI assistant." under it unless you turn that off (Settings › Advanced › Replies › Mark
 mail drafted by Harbor); in the Brief's reply box, on a card or in a Mail draft you can also
 delete it before you send. Which mail gets it is listed in

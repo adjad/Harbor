@@ -500,7 +500,8 @@ def test_news_draft_and_schedule_keep_exact_approved_payload(tmp_path, monkeypat
         approver = Approver()
         result = asyncio.run(execute_workflow(plan, emit, approver, session_store=store))
         assert result.status == 'completed'
-        assert executed[-1]['body'] == str(display)
+        # An email report carries Harbor's AI line (service/mail_mark.py), in the preview too.
+        assert executed[-1]['body'] == str(display) + '\n\nDrafted with Harbor, an AI assistant.'
         assert finish_workflow(store, sid, plan, {'tool_calls': result.tool_calls,
             'tool_results': result.tool_results}) == 'completed'
         assert approver.seen[-1]['args'] == executed[-1]
@@ -783,8 +784,11 @@ def test_real_outbound_tools_preserve_normalized_approved_news_bytes(tmp_path, m
             assert result.status == 'completed', result.response
             approval = approver.seen[-1]
             key = 'text' if channel == 'messages' and delivery != 'scheduled' else 'body'
-            assert approval['args'][key] == expected
-            assert expected in approval['preview']
+            # An email report ends with Harbor's AI line; a Messages one never has it.
+            sent = expected + ('\n\nDrafted with Harbor, an AI assistant.' if channel == 'email' else '')
+            assert approval['args'][key] == sent
+            assert sent in approval['preview']
+            assert action_tools.normalize_outbound_text(sent) == sent
             if delivery == 'scheduled':
                 actual = queued[-1]['body']
             elif delivery == 'draft' and channel == 'messages':
@@ -870,7 +874,9 @@ def test_whole_news_references_keep_exact_body_through_endpoint(tmp_path, monkey
                 assert len(effects) == before + 1
                 name, args = effects[-1]
                 assert previews[-1]['args'] == args
-                assert args.get('text', args.get('body')) == str(display)
+                # Email effects carry `body` and the AI line; Messages ones carry `text` and never.
+                line = '\n\nDrafted with Harbor, an AI assistant.' if 'body' in args else ''
+                assert args.get('text', args.get('body')) == str(display) + line
                 assert ('draft' in name) == (who == 'me' or verb in ('draft', 'compose', 'write'))
                 assert store.latest_workflow(sid)['status'] == 'completed', (verb, who, channel, store.latest_workflow(sid))
     # An omitted channel remains bound while the user chooses it.
@@ -973,3 +979,116 @@ def test_bare_answers_are_not_mistaken_for_reads():
         assert first is not None and first.plan.status == "waiting_for_channel"
         turn = prepare_turn(store, "answer", "any works")
         assert turn is not None  # still handled inside the delivery flow
+
+
+# --- The AI line under a report sent by email (service/mail_mark.py) ----------------------
+
+AI_LINE = 'Drafted with Harbor, an AI assistant.'
+
+
+def _run_report(monkeypatch, tmp_path, *, body, channel='email', delivery='send', request='send it',
+                effect_name=None, on=True):
+    import asyncio
+    from datetime import datetime
+    from service import mail_mark
+    from service.tools import timeranges
+    from service.tools.registry import REGISTRY, Tool
+    from service.workflows import executor
+    from service.workflows.executor import execute_workflow
+    from service.workflows.models import WorkflowPlan
+    from tests.test_direct_dispatch_exec import Approver
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv('HARBOR_HOME', str(tmp_path / 'home'))
+    if not on:
+        mail_mark.set_enabled(False)
+    monkeypatch.setattr(executor, 'resolve_destination', lambda r, c: ('fixture@example.com', ''))
+    monkeypatch.setattr(timeranges, 'resolve_when', lambda _: (datetime(2099, 1, 1).astimezone(), ''))
+    sent = []
+    for name in ('send_email', 'draft_email', 'schedule_send', 'send_message'):
+        monkeypatch.setitem(REGISTRY, name, Tool(
+            name=name, description='Synthetic effect', category='system_read',
+            parameters={'type': 'object', 'properties': {k: {'type': 'string'} for k in (
+                'to', 'text', 'body', 'subject', 'channel', 'when')}},
+            func=lambda _n=name, **a: sent.append((_n, a)) or {
+                'send_email': 'Email sent to synthetic recipient.', 'draft_email': 'Draft opened in Mail.',
+                'schedule_send': 'Scheduled: 2099-01-01', 'send_message': 'Message sent to synthetic recipient.'}[_n]))
+    plan = WorkflowPlan(status='running', recipient='fixture@example.com', channel=channel,
+                        delivery=delivery, when='2099-01-01', artifact_text=body,
+                        artifact_provenance='verified_tool_receipt', original_request=request)
+    approver = Approver()
+    store = SessionStore(tmp_path / f'report-{len(sent)}-{plan.id}.db')
+    sid = store.create_session()
+    store.save_workflow(sid, plan.to_dict())
+    result = asyncio.run(execute_workflow(plan, lambda e: _noop(), approver,
+                                          store=store, session_id=sid))
+    store._db.close()
+    return result, sent, approver
+
+
+async def _noop():
+    return None
+
+
+@pytest.mark.parametrize('delivery, effect', [('send', 'send_email'), ('draft', 'draft_email'),
+                                                ('scheduled', 'schedule_send')])
+def test_an_email_report_ends_with_the_ai_line_in_the_preview_and_the_send(monkeypatch, tmp_path,
+                                                                           delivery, effect):
+    body = 'Your day: stand-up at nine, review at two.'
+    result, sent, approver = _run_report(monkeypatch, tmp_path, body=body, delivery=delivery)
+    assert result.status == 'completed', result.response
+    marked = body + '\n\n' + AI_LINE
+    assert sent == [(effect, {**approver.seen[-1]['args']})]
+    assert sent[0][1]['body'] == marked
+    assert marked in approver.seen[-1]['preview']
+    if effect == 'schedule_send':
+        assert sent[0][1]['channel'] == 'email'
+
+
+def test_a_report_by_messages_never_gets_the_line(monkeypatch, tmp_path):
+    for delivery in ('send', 'scheduled'):
+        result, sent, approver = _run_report(monkeypatch, tmp_path, body='Stand-up at nine.',
+                                             channel='messages', delivery=delivery)
+        assert result.status == 'completed', result.response
+        assert AI_LINE not in str(sent) and AI_LINE not in approver.seen[-1]['preview']
+
+
+def test_a_report_never_gets_the_line_twice_and_the_switch_off_takes_a_copy_out(monkeypatch, tmp_path):
+    echoed = 'Stand-up at nine.\n\n' + AI_LINE
+    _, sent, _ = _run_report(monkeypatch, tmp_path, body=echoed)
+    assert sent[0][1]['body'] == echoed and sent[0][1]['body'].count(AI_LINE) == 1
+    _, sent, _ = _run_report(monkeypatch, tmp_path / 'off', body=echoed, on=False)
+    assert sent[0][1]['body'] == 'Stand-up at nine.'
+    _, sent, _ = _run_report(monkeypatch, tmp_path / 'off2', body='Stand-up at nine.', on=False)
+    assert sent[0][1]['body'] == 'Stand-up at nine.'
+
+
+def test_a_report_that_is_the_persons_own_words_gets_no_line(monkeypatch, tmp_path):
+    words = 'Running late today, please start the review without me.'
+    _, sent, _ = _run_report(monkeypatch, tmp_path, body=words,
+                             request=f'email Sam saying "{words}"')
+    assert sent[0][1]['body'] == words
+
+
+def test_the_line_counts_toward_the_report_length_limit(monkeypatch, tmp_path):
+    fits = 'x' * (18000 - len('\n\n' + AI_LINE))
+    result, sent, _ = _run_report(monkeypatch, tmp_path, body=fits)
+    assert result.status == 'completed' and len(sent[0][1]['body']) == 18000
+    result, sent, _ = _run_report(monkeypatch, tmp_path / 'long', body=fits + 'y')
+    assert result.status == 'failed' and not sent and 'too long' in result.response
+
+
+def test_the_line_survives_the_outbound_normalising_unchanged(monkeypatch, tmp_path):
+    from service.tools import action_tools
+    _, sent, _ = _run_report(monkeypatch, tmp_path, body='Line one.\\nLine two with a \\"quote\\".')
+    body = sent[0][1]['body']
+    assert body.endswith('\n\n' + AI_LINE)
+    assert action_tools.normalize_outbound_text(body) == body
+    assert action_tools._degarble(body) == body
+
+
+def test_a_copy_of_the_line_hidden_in_literal_escapes_is_not_added_twice(monkeypatch, tmp_path):
+    # The settling turns a literal backslash-n into a line break: the line is added after it,
+    # so the copy it reveals counts.
+    _, sent, approver = _run_report(monkeypatch, tmp_path, body='Hi there.\\n\\n' + AI_LINE)
+    assert sent[0][1]['body'] == 'Hi there.\n\n' + AI_LINE
+    assert sent[0][1]['body'] in approver.seen[-1]['preview']

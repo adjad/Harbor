@@ -376,15 +376,16 @@ def _auto_add_more() -> tuple[bool, bool]:
         return True, True
 
 
-def _auto_add_chats() -> bool:
-    """Whether the yes names "add_chats" (acting.ACTIONS): autoadd adds from a picked
-    WhatsApp or Slack DM, or a picked Slack chat's message that @mentions the owner.
-    Unreadable: no."""
+def _auto_add_chats() -> tuple[bool, bool]:
+    """(Slack, WhatsApp): whether the yes names "add_chats" (acting.ACTIONS: a picked
+    Slack DM, or a picked Slack chat's message that @mentions the owner) and
+    "add_chats_whatsapp" (a picked WhatsApp DM; never in a build without WhatsApp,
+    where the key is not in ACTIONS). Unreadable: no."""
     try:
         from service.proactive import acting
-        return acting.enabled("add_chats")
+        return acting.enabled("add_chats"), acting.enabled(acting.CHATS_WHATSAPP)
     except Exception:  # noqa: BLE001
-        return False
+        return False, False
 
 
 def _auto_also() -> tuple[bool, bool]:
@@ -416,11 +417,11 @@ def _auto_add_lines(add: bool = True, reply: bool = True, hold: bool = True) -> 
             source = ("an iMessage, a text (SMS or RCS) or a group chat message from a saved contact, or from "
                       "an email from someone you know that Google verified")
             short = "an iMessage, a text, a group chat or a verified email"
-        if _auto_add_chats():
-            from service.platforms.base import PLATFORM_IDS
-            direct = "WhatsApp or Slack" if "whatsapp" in PLATFORM_IDS else "Slack"   # the build switch
-            source += (f", or a {direct} direct message, or a Slack message that @mentions you, "
-                       "in a chat you picked")
+        slack, whatsapp = _auto_add_chats()       # each app only as far as its own yes reaches
+        if slack or whatsapp:
+            direct = "WhatsApp or Slack" if slack and whatsapp else "Slack" if slack else "WhatsApp"
+            mention = ", or a Slack message that @mentions you," if slack else ""
+            source += f", or a {direct} direct message{mention} in a chat you picked"
             short += " or a picked chat"
         does.append((f"add a time-sensitive event or deadline from {source} to your Calendar or Reminders on my own",
                      f"a time-sensitive event or deadline from {short} to your Calendar or Reminders"))
@@ -811,7 +812,8 @@ def privacy() -> str:
 # wording (ACTIONS, NEVER, SCOPE) and its live state, read and never written.
 
 _ACTING_LABELS = {"add": "Texts with a date", "add_more": "Other texts and email",
-                  "add_chats": "Picked chats", "hold": "Deadlines", "follow_up": "Replies you owe"}
+                  "add_chats": "Picked Slack chats", "add_chats_whatsapp": "Picked WhatsApp chats",
+                  "hold": "Deadlines", "follow_up": "Replies you owe"}
 _ACT_WHERE = "Settings › Privacy, or the notch's settings (the gear)"
 _DRAFTS = "I draft replies for you to send; a send always shows a card and waits for your OK."
 
@@ -853,7 +855,9 @@ def acting() -> str:
     out += [f"- **{_ACTING_LABELS.get(key, key)}**: {state['actions'][key]}" for key in keys]
     waiting = [key for key in state["actions"] if key not in keys]
     if state["enabled"] and waiting:
-        out.append("- **Not agreed yet**: " + _join([_ACTING_LABELS.get(k, k).lower() for k in waiting])
+        # Only the first letter lowered: an app's name ("Picked WhatsApp chats") keeps its capitals.
+        out.append("- **Not agreed yet**: " + _join([(label := _ACTING_LABELS.get(k, k))[:1].lower() + label[1:]
+                                                     for k in waiting])
                    + ". I don't do that until you say yes to it.")
     used = state.get("used")
     cap = "- **Limit**: none per day. Each action shows in the Brief with an Undo."
