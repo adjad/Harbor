@@ -24,6 +24,7 @@ later titled "Harbor 0.2.0"; the app inside it says 0.1.10, so this version foll
 
 ### Changed
 - **The Emails board is roomier:** three emails a column with "N more", and nothing else on the tab (#48).
+- **Ready splits its drafted cards into Today and Earlier:** a Today | Earlier switch beside the pager, Today in amber; the counter and arrows work within the group, and Next goes on from Today into Earlier (#94).
 - **Ready's footer has no "Ask about this";** each card and each opened email keeps its own (#81).
 - **Faster start and Needs you:** the app carries compiled bytecode, and Needs you reuses work in mail scoring (#68). Notch tabs open at their final size and switch faster (#75), Settings in the notch is smoother (#66), and unchanged Messages and Mail posts are skipped (#82, #84).
 - **The built-in engine's Gemma context window is 32,000 tokens** by default (#46).
