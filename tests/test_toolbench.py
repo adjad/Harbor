@@ -1252,7 +1252,12 @@ def _gate_step1_digests() -> dict[str, str]:
     socket.socket.connect = socket.socket.connect_ex = refuse
     runner.pin_endpoint(runner.DEFAULT_OMLX_PORT)
     world = build_world(TODAY)
-    runner.install_fakes(world)
+    # install_fakes seeds the world's explicit memories, which store.add stamps
+    # with time.time(); set_clock leaves that real, so the prompt's memory block
+    # ("[memory 6; <date>; ...]") changed when two processes straddled midnight.
+    from unittest import mock
+    with mock.patch("time.time", lambda: world.now.timestamp()):
+        runner.install_fakes(world)
     runner.bind_model(CANDIDATE, profile_as=GEMMA)
     client = runner.scripted_client_class()(api_key="toolbench-test", target=role_target("agent"))
     runner.set_clock(world.now)
