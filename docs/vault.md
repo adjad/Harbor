@@ -186,8 +186,11 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
       the volume's root are made anew). Extended attributes macOS adds, rewrites or keeps
       from being copied on its own are left out of the comparison:
       `com.apple.provenance`, `com.apple.quarantine`, `com.apple.lastuseddate#PS`,
-      `com.apple.macl` and `com.apple.rootless`; a `com.apple.FinderInfo` of all zeros counts
-      as none. Turning on doesn't compare attributes or ACLs. Then the vault must still be
+      `com.apple.macl` and `com.apple.rootless`, and any name starting
+      `com.apple.metadata:kMDLabel_` (Spotlight's own per-volume labels, which it can put on a
+      file in the mounted vault at any moment); a `com.apple.FinderInfo` of all zeros counts
+      as none. A file that fails is named with what differed (permissions, which extended
+      attributes, the ACL) or what couldn't be read. Turning on doesn't compare attributes or ACLs. Then the vault must still be
       mounted on `~/.moe` with the same marker it had at the start: a vault that closed
       meanwhile leaves only its bare mount point, whose copy would be empty and still match.
    2. `copied-out`. Then remove from the copy what only means something with the vault

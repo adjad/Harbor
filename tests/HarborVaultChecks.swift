@@ -1526,10 +1526,31 @@ struct HarborVaultChecks {
             _ = removexattr(copied, "org.example.invented", XATTR_NOFOLLOW)
             do { try HarborVault.verifyCopyOut(fake, afterCleaning: false, modelsMoved: false)
                  check(false, "attributes: a lost attribute fails") }
-            catch let failure as HarborVault.Failure { check(failure == .verifyFailed("docs/a.txt"), "attributes: names the file") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .verifyFailed("docs/a.txt: its extended attributes differ (org.example.invented)"),
+                      "attributes: names the file, what differs and which attribute (\(failure))")
+            }
             check(setAttribute(copied, "org.example.invented", "another tag") && !verifies(), "attributes: a changed one fails")
             try copyAgain()
             check(HarborVault.runTool("/bin/chmod", ["-N", copied], nil).0 == 0 && !verifies(), "attributes: a lost ACL fails")
+            do { try HarborVault.verifyCopyOut(fake, afterCleaning: false, modelsMoved: false)
+                 check(false, "attributes: a lost ACL throws") }
+            catch let failure as HarborVault.Failure {
+                check(failure == .verifyFailed("docs/a.txt: its access control list differs"),
+                      "attributes: a lost ACL says so (\(failure))")
+            }
+            try copyAgain()
+            // Spotlight labels a file with an attribute of its own, named per volume, whenever it
+            // likes: on the vault's side only, as between the two comparisons, it doesn't count.
+            let label = "com.apple.metadata:kMDLabel_inventedvolumelabel"
+            check(setAttribute(original, label, "invented") && getxattr(original, label, nil, 0, 0, XATTR_NOFOLLOW) >= 0
+                  && getxattr(copied, label, nil, 0, 0, XATTR_NOFOLLOW) < 0, "attributes: a Spotlight label is on the vault's file alone")
+            check(verifies(), "attributes: a Spotlight label on one side doesn't count")
+            check(HarborVault.extendedAttributes(original)?[label] == nil
+                  && HarborVault.attributeIgnored("com.apple.metadata:kMDLabel_x")
+                  && !HarborVault.attributeIgnored("com.apple.metadata:kMDItemWhereFroms")
+                  && !HarborVault.attributeIgnored("org.example.invented"), "attributes: only the label prefix is ignored")
+            _ = removexattr(original, label, XATTR_NOFOLLOW)
             try copyAgain()
             // Harbor's own changes before the second comparison: the vault-only marks removed from
             // the copy, the models moved into it (with the engine folder the move made).
@@ -1781,8 +1802,12 @@ struct HarborVaultChecks {
                     case "detach": expected = .unavailable(HarborVault.turnOffBusyReason)
                     case "bytes": expected = .unavailable("The copy taken out of the vault didn't match it (assistant.db); "
                                                           + "nothing was deleted.")
-                    default: expected = .unavailable("The copy taken out of the vault didn't match it (private/note.txt); "
-                                                     + "nothing was deleted.")
+                    case "mode": expected = .unavailable("The copy taken out of the vault didn't match it "
+                        + "(private/note.txt: its permissions differ); nothing was deleted.")
+                    case "xattr": expected = .unavailable("The copy taken out of the vault didn't match it "
+                        + "(private/note.txt: its extended attributes differ (org.example.invented)); nothing was deleted.")
+                    default: expected = .unavailable("The copy taken out of the vault didn't match it "
+                        + "(private/note.txt: its access control list differs); nothing was deleted.")
                     }
                     check(error == expected, "off fails \(failure): says why (\(error))")
                 }

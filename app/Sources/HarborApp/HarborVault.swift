@@ -1802,10 +1802,27 @@ enum HarborVault {
             let mine = layout.home.appendingPathComponent(relative).path
             let theirs = layout.returning.appendingPathComponent(relative).path
             var a = stat(), b = stat()
-            guard lstat(mine, &a) == 0, lstat(theirs, &b) == 0, a.st_mode & 0o7777 == b.st_mode & 0o7777,
-                  let attributes = extendedAttributes(mine), attributes == extendedAttributes(theirs),
-                  let list = accessControlList(mine), list == accessControlList(theirs)
-            else { throw Failure.verifyFailed(relative) }
+            guard lstat(mine, &a) == 0, lstat(theirs, &b) == 0 else {
+                throw Failure.verifyFailed("\(relative): couldn't be read")
+            }
+            guard a.st_mode & 0o7777 == b.st_mode & 0o7777 else {
+                throw Failure.verifyFailed("\(relative): its permissions differ")
+            }
+            guard let attributes = extendedAttributes(mine), let copied = extendedAttributes(theirs) else {
+                throw Failure.verifyFailed("\(relative): its extended attributes couldn't be read")
+            }
+            guard attributes == copied else {
+                let names = Set(attributes.keys).symmetricDifference(copied.keys)
+                    .union(attributes.keys.filter { copied[$0] != nil && copied[$0] != attributes[$0] })
+                throw Failure.verifyFailed("\(relative): its extended attributes differ ("
+                                           + names.sorted().joined(separator: ", ") + ")")
+            }
+            guard let list = accessControlList(mine), let copiedList = accessControlList(theirs) else {
+                throw Failure.verifyFailed("\(relative): its access control list couldn't be read")
+            }
+            guard list == copiedList else {
+                throw Failure.verifyFailed("\(relative): its access control list differs")
+            }
         }
     }
 
@@ -1816,6 +1833,13 @@ enum HarborVault {
         "com.apple.provenance", "com.apple.quarantine", "com.apple.lastuseddate#PS", "com.apple.macl",
         "com.apple.rootless",
     ]
+    /// Spotlight labels files with attributes of its own, one name per volume
+    /// (com.apple.metadata:kMDLabel_...), at any moment: one put on a file in the mounted vault
+    /// between the two comparisons isn't a change to the person's data. Ignored by prefix.
+    static let attributePrefixesIgnored = ["com.apple.metadata:kMDLabel_"]
+    static func attributeIgnored(_ name: String) -> Bool {
+        attributesIgnored.contains(name) || attributePrefixesIgnored.contains(where: { name.hasPrefix($0) })
+    }
 
     /// A file's or folder's own extended attributes by name (never a link's target's), leaving
     /// out attributesIgnored and a Finder info of all zeros, which means the same as none; nil
@@ -1829,7 +1853,7 @@ enum HarborVault {
         guard listxattr(path, &names, size, XATTR_NOFOLLOW) == size else { return nil }
         for raw in names.split(separator: 0) {
             let name = String(decoding: raw.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            if attributesIgnored.contains(name) { continue }
+            if attributeIgnored(name) { continue }
             let length = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
             guard length >= 0 else { return nil }
             var value = [UInt8](repeating: 0, count: length)
