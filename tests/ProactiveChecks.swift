@@ -764,6 +764,139 @@ struct ProactiveChecks {
         let undelivered = ProactiveOutcome.parse(Data(#"{"ok":false,"status":"not_delivered","error":"Messages shows it as Not Delivered. Check Messages before trying again."}"#.utf8))
         check(undelivered.refusal(method: "text_reply") == .unconfirmed("Messages shows it as Not Delivered. Check Messages before trying again."),
               "a Not Delivered send offers no second Send")
+
+        do {
+            // Ready's large card in two groups: Today (arrived since local midnight) and Earlier.
+            var tokyo = Calendar(identifier: .gregorian)
+            tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+            // 2026-03-10 00:00 in Tokyo (UTC+9) is 2026-03-09 15:00 UTC.
+            let midnight: Double = tokyo.date(from: DateComponents(year: 2026, month: 3, day: 10))!.timeIntervalSince1970
+            check(midnight == 1_773_068_400, "the fixed Tokyo midnight: \(midnight)")
+            let noon = Date(timeIntervalSince1970: midnight + 12 * 3600)
+            check(BriefReady.pageGroup(arrived: midnight, now: noon, calendar: tokyo) == .today, "midnight itself is Today")
+            check(BriefReady.pageGroup(arrived: midnight + 1, now: noon, calendar: tokyo) == .today, "a second after midnight is Today")
+            check(BriefReady.pageGroup(arrived: midnight - 1, now: noon, calendar: tokyo) == .earlier, "a second before midnight is Earlier")
+            // Just after midnight, yesterday evening is already Earlier.
+            check(BriefReady.pageGroup(arrived: midnight - 1, now: Date(timeIntervalSince1970: midnight + 1), calendar: tokyo) == .earlier,
+                  "a minute into the day, the evening before is Earlier")
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(identifier: "UTC")!
+            check(BriefReady.pageGroup(arrived: midnight + 1, now: noon, calendar: utc) == .earlier,
+                  "Today in Tokyo is Earlier by UTC's midnight: the calendar's zone decides")
+            check(BriefReady.pageGroup(arrived: nil, now: noon, calendar: tokyo) == .earlier, "no time is Earlier")
+            check(BriefReady.pageGroup(arrived: 0, now: noon, calendar: tokyo) == .earlier, "a zero time is Earlier")
+            check(BriefReady.pageGroup(arrived: -5, now: noon, calendar: tokyo) == .earlier, "a negative time is Earlier")
+            check(BriefReady.pageGroup(arrived: .nan, now: noon, calendar: tokyo) == .earlier, "a NaN time is Earlier")
+            check(BriefReady.pageGroup(arrived: .infinity, now: noon, calendar: tokyo) == .earlier, "an infinite time is Earlier")
+            check(BriefReady.pageGroup(arrived: midnight + 3 * 86_400, now: noon, calendar: tokyo) == .today, "a future time is Today")
+
+            // When each page's source arrived.
+            let arrivedThreads: [ProactiveThread] = [
+                ProactiveThread(id: "thread:m-new", source: "mail", who: "Avery Example", receivedTs: midnight + 60,
+                                replyRef: ["message_id": "<new@example.com>"]),
+                ProactiveThread(id: "thread:m-old", source: "mail", who: "Blake Example", receivedTs: midnight - 3600,
+                                replyRef: ["message_id": "<old@example.com>"]),
+                ProactiveThread(id: "thread:t-none", source: "messages", who: "Casey Example"),
+            ]
+            check(BriefReady.arrival(arrivedThreads[0]) == midnight + 60 && BriefReady.arrival(arrivedThreads[2]) == nil,
+                  "a thread's own received time")
+            var bySource = ProactiveCard(id: "c-src", sources: [.init(kind: "mail", ref: "m-new", who: "Avery Example")])
+            check(BriefReady.arrival(card: bySource, threads: arrivedThreads) == midnight + 60, "a card by its source's thread")
+            bySource.sources = [.init(kind: "mail", ref: "m-old"), .init(kind: "mail", ref: "m-new")]
+            check(BriefReady.arrival(card: bySource, threads: arrivedThreads) == midnight + 60, "a card by its latest source")
+            var byMessage = ProactiveCard(id: "c-msg", sources: [.init(kind: "mail", ref: "elsewhere")])
+            byMessage.replyRef = ["message_id": "<old@example.com>"]
+            check(BriefReady.arrival(card: byMessage, threads: arrivedThreads) == midnight - 3600, "a card by its reply's message")
+            check(BriefReady.arrival(card: ProactiveCard(id: "c-none", meta: "REMINDER"), threads: arrivedThreads) == nil,
+                  "a card naming no thread has no time")
+            var madeFrom = ProactiveTodo(id: "td-1", title: "Send the form", source: "mail", dueTs: midnight + 86_400)
+            check(BriefReady.arrival(todo: madeFrom, threads: arrivedThreads) == nil,
+                  "a to-do with no ref has no time: its due time is not when it arrived")
+            madeFrom.ref = "m-old"
+            check(BriefReady.arrival(todo: madeFrom, threads: arrivedThreads) == midnight - 3600, "a to-do by its thread")
+            madeFrom.ref = "gone"
+            check(BriefReady.arrival(todo: madeFrom, threads: arrivedThreads) == nil, "a to-do whose thread isn't listed has no time")
+
+            // A stable partition, in the pages' own order.
+            let mixed = BriefReady.PageGroups([("a", midnight - 10), ("b", midnight + 10), ("c", nil), ("d", midnight + 20),
+                                               ("e", 0), ("f", midnight + 30)], now: noon, calendar: tokyo)
+            check(mixed.today == ["b", "d", "f"] && mixed.earlier == ["a", "c", "e"] && mixed.order == ["b", "d", "f", "a", "c", "e"],
+                  "Today then Earlier, each in the pages' order: \(mixed.order)")
+            check(mixed.showsSwitch && mixed.opening == "b" && mixed.first(of: .earlier) == "a", "the opening page is Today's first")
+            check(mixed.group(of: "c") == .earlier && mixed.group(of: "f") == .today && mixed.group(of: "zz") == nil, "a page's group")
+
+            // The counter, within the group shown.
+            check(mixed.counter("d") == (2, 3) && mixed.counterText("d") == "2 of 3", "Today's second of three")
+            check(mixed.counter("e") == (3, 3) && mixed.counterText("a") == "1 of 3", "Earlier counts on its own")
+            check(mixed.counterLabel("d") == "Today, card 2 of 3" && mixed.counterLabel("a") == "Earlier, card 1 of 3",
+                  "the counter says its group")
+
+            // Stepping: within a group, across at the inner ends, wrapping at the outer ones.
+            check(mixed.step(from: "b", by: 1) == "d" && mixed.step(from: "d", by: -1) == "b", "within Today")
+            check(mixed.step(from: "f", by: 1) == "a", "Next past Today's last is Earlier's first")
+            check(mixed.step(from: "a", by: -1) == "f", "Previous before Earlier's first is Today's last")
+            check(mixed.step(from: "e", by: 1) == "b", "Next on Earlier's last wraps to Today's first")
+            check(mixed.step(from: "b", by: -1) == "e", "Previous on Today's first wraps to Earlier's last")
+            check(mixed.arrowLabel(from: "f", by: 1) == "Next card, Earlier" && mixed.arrowLabel(from: "a", by: -1) == "Previous card, Today",
+                  "an arrow that crosses says where it goes")
+            check(mixed.arrowLabel(from: "e", by: 1) == "Next card, Today" && mixed.arrowLabel(from: "b", by: -1) == "Previous card, Earlier",
+                  "a wrap that crosses says so too")
+            check(mixed.arrowLabel(from: "b", by: 1) == "Next card" && mixed.arrowLabel(from: "d", by: -1) == "Previous card",
+                  "an arrow within the group says only that")
+
+            // One group empty: no switch, every page one group, as before.
+            let onlyToday = BriefReady.PageGroups(today: ["p", "q"], earlier: [])
+            check(!onlyToday.showsSwitch && onlyToday.step(from: "q", by: 1) == "p" && onlyToday.step(from: "p", by: -1) == "q",
+                  "Today alone wraps within itself")
+            check(onlyToday.counterText("q") == "2 of 2" && onlyToday.counterLabel("q") == "Card 2 of 2"
+                  && onlyToday.arrowLabel(from: "q", by: 1) == "Next card" && onlyToday.metaGroup("q") == nil,
+                  "Today alone: the counter, its label and the meta line as before")
+            let onlyEarlier = BriefReady.PageGroups(today: [], earlier: ["x", "y", "z"])
+            check(!onlyEarlier.showsSwitch && onlyEarlier.opening == "x" && onlyEarlier.step(from: "z", by: 1) == "x"
+                  && onlyEarlier.step(from: "x", by: -1) == "z" && onlyEarlier.counterText("y") == "2 of 3",
+                  "Earlier alone opens on its first and wraps within itself")
+            let none = BriefReady.PageGroups(today: [], earlier: [])
+            check(!none.showsSwitch && none.opening == nil && none.step(from: "x", by: 1) == nil
+                  && none.shown(hero: "x", remembered: ["x"]) == nil, "no pages: no switch, nothing shown")
+
+            // A group of one: the arrows still cross.
+            let lone = BriefReady.PageGroups(today: ["t"], earlier: ["e1", "e2", "e3"])
+            check(lone.showsSwitch && lone.counterText("t") == "1 of 1" && lone.counterLabel("t") == "Today, card 1 of 1",
+                  "Today's one page counts 1 of 1")
+            check(lone.step(from: "t", by: 1) == "e1" && lone.step(from: "t", by: -1) == "e3"
+                  && lone.step(from: "e1", by: -1) == "t" && lone.step(from: "e3", by: 1) == "t",
+                  "a lone Today page steps across both ways")
+            let loneEarlier = BriefReady.PageGroups(today: ["t1", "t2"], earlier: ["e"])
+            check(loneEarlier.step(from: "t2", by: 1) == "e" && loneEarlier.step(from: "e", by: 1) == "t1"
+                  && loneEarlier.step(from: "e", by: -1) == "t2" && loneEarlier.step(from: "t1", by: -1) == "e"
+                  && loneEarlier.counterText("e") == "1 of 1", "a lone Earlier page steps across both ways")
+
+            // The page shown: the chosen one; nothing chosen, the opening; once it left, the next after it.
+            check(mixed.shown(hero: nil, remembered: []) == "b" && mixed.shown(hero: "c", remembered: []) == "c",
+                  "nothing chosen opens on Today's first; a chosen page shows")
+            check(BriefReady.PageGroups(today: [], earlier: ["x"]).shown(hero: nil, remembered: []) == "x",
+                  "with Today empty, Earlier's first opens")
+            let before = ["b", "d", "f", "a", "c", "e"]
+            let dLeft = BriefReady.PageGroups(today: ["b", "f"], earlier: ["a", "c", "e"])
+            check(dLeft.shown(hero: "d", remembered: before) == "f", "after a page leaves, the next in its group")
+            let fLeft = BriefReady.PageGroups(today: ["b", "d"], earlier: ["a", "c", "e"])
+            check(fLeft.shown(hero: "f", remembered: before) == "a", "after Today's last leaves, Earlier's first")
+            let eLeft = BriefReady.PageGroups(today: ["b", "d", "f"], earlier: ["a", "c"])
+            check(eLeft.shown(hero: "e", remembered: before) == "b", "after Earlier's last leaves, Today's first")
+            check(dLeft.shown(hero: "d", remembered: []) == "b" && dLeft.shown(hero: "zz", remembered: before) == "b",
+                  "a chosen page never seen falls back to the opening page")
+
+            // The switch's words, the segments' labels and the meta line.
+            check(mixed.segmentTitle(.today) == "Today 3" && mixed.segmentTitle(.earlier) == "Earlier 3",
+                  "the segments' words")
+            check(lone.segmentLabel(.today) == "Today, 1 card" && lone.segmentLabel(.earlier) == "Earlier, 3 cards",
+                  "a segment says its group and how many")
+            check(mixed.metaGroup("b") == .today && mixed.metaGroup("a") == .earlier && mixed.metaGroup("zz") == nil,
+                  "the meta line's group while the switch shows")
+            check(BriefReady.groupedMeta(.today, meta: "MAIL") == "NEW · MAIL"
+                  && BriefReady.groupedMeta(.earlier, meta: "MAIL · 9:14 AM") == "EARLIER · MAIL · 9:14 AM"
+                  && BriefReady.groupedMeta(.today, meta: "") == "NEW", "the meta line's leading word")
+        }
         print("Proactive checks: \(count) passed")
     }
 }
