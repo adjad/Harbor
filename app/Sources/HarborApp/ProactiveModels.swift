@@ -1550,4 +1550,202 @@ extension BriefReady {
 
     /// "2 drafted" beside ACT NOW's heading, or nil with none.
     static func draftedCount(_ count: Int) -> String? { count > 0 ? "\(count) drafted" : nil }
+
+    // MARK: The Emails tab as an accordion
+
+    /// The section open on the board: the one chosen, while it holds an email;
+    /// else Act now, or the first section with an email in it when Act now is
+    /// empty. Exactly one is open. A tap on the open section's header leaves it
+    /// open; an empty section never opens (its header says it is empty).
+    static func openSection(chosen: EmailColumn?, counts: [EmailColumn: Int]) -> EmailColumn {
+        if let chosen, (counts[chosen] ?? 0) > 0 { return chosen }
+        return EmailColumn.allCases.first { (counts[$0] ?? 0) > 0 } ?? .actNow
+    }
+
+    /// "· 5 drafted" after Act now's count; nil for another section or none drafted.
+    static func sectionDrafted(_ column: EmailColumn, drafted: Int) -> String? {
+        guard column == .actNow, let count = draftedCount(drafted) else { return nil }
+        return "· " + count
+    }
+
+    /// A header as one line of text: "ACT NOW 7 · 5 drafted".
+    static func sectionHeader(_ column: EmailColumn, count: Int, drafted: Int) -> String {
+        ([column.title, "\(count)"] + [sectionDrafted(column, drafted: drafted)].compactMap { $0 }).joined(separator: " ")
+    }
+
+    /// How VoiceOver reads a header: "Act now, 7 emails, 5 drafted, expanded".
+    static func sectionSpoken(_ column: EmailColumn, count: Int, drafted: Int, open: Bool) -> String {
+        var parts: [String] = [column.spoken, count == 1 ? "1 email" : "\(count) emails"]
+        if column == .actNow, drafted > 0 { parts.append("\(drafted) drafted") }
+        parts.append(open ? "expanded" : "collapsed")
+        return parts.joined(separator: ", ")
+    }
+
+    /// Distinct senders shown in a folded section's preview.
+    static let previewSenders = 3
+
+    /// A folded section's preview: the first few distinct senders in order, and
+    /// how many of its emails are from someone else (+N). Blank names are skipped.
+    static func senderPreview(_ senders: [String], limit: Int = previewSenders) -> (names: [String], more: Int) {
+        var names: [String] = []
+        for raw in senders {
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty || names.contains(name) { continue }
+            if names.count == limit { break }
+            names.append(name)
+        }
+        let covered = senders.filter { names.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.count
+        return (names, senders.count - covered)
+    }
+
+    /// "A, B, C +6"; "" with no names.
+    static func senderPreviewText(_ senders: [String], limit: Int = previewSenders) -> String {
+        let preview = senderPreview(senders, limit: limit)
+        let names = preview.names.joined(separator: ", ")
+        guard preview.more > 0 else { return names }
+        return names.isEmpty ? "+\(preview.more)" : names + " +\(preview.more)"
+    }
+
+    /// Text on one line: line breaks and runs of spaces as one space.
+    static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+    }
+
+    /// The first of `candidates` with words in it, on one line; "" for none.
+    static func firstText(_ candidates: [String]) -> String {
+        candidates.lazy.map(oneLine).first { !$0.isEmpty } ?? ""
+    }
+
+    /// A row's gist of a drafted reply: what the EMAIL says, never the draft:
+    /// its thread's summary, else what the reply answers, else the quoted line,
+    /// else the card's title.
+    static func rowGist(card: ProactiveCard, thread: ProactiveThread?) -> String {
+        firstText([thread?.summary ?? "", card.context, card.sources.first?.quote ?? "", card.title])
+    }
+
+    /// An email's gist: its summary, else its subject.
+    static func rowGist(_ thread: ProactiveThread) -> String { firstText([thread.summary, thread.title]) }
+
+    /// A mail to-do's gist: the quoted line, else its title.
+    static func rowGist(_ todo: ProactiveTodo) -> String { firstText([todo.quote, todo.title]) }
+
+    /// How VoiceOver reads a row: "Reply drafted. Sender. Gist".
+    static func rowSpoken(reply: ReplyState, sender: String, gist: String) -> String {
+        let mark: String? = reply == .drafted ? replyMark(.drafted) : nil
+        return [mark, sender, gist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
+    }
+
+    /// Rows an open section shows at once: fewer while an email is open above the
+    /// board, so the two fit the notch's cap; the rest wait under "N more".
+    static func sectionRows(emailOpen: Bool) -> Int { emailOpen ? 3 : 6 }
+
+    /// Of `total` rows, how many show and how many wait under "N more".
+    static func rowsShown(total: Int, limit: Int) -> (shown: Int, more: Int) {
+        let shown = min(max(0, total), max(0, limit))
+        return (shown, max(0, total) - shown)
+    }
+
+    // MARK: The Emails tab's opened email
+
+    /// Which kind of page is open above the board.
+    enum OpenedKind { case card, todo, email }
+
+    /// A control's words: its tooltip and what VoiceOver reads.
+    struct ControlWords: Equatable { var help: String; var spoken: String }
+
+    static let closeEmail = "Close this email"
+
+    /// The large card's ✕. Opened on the Emails board it only closes the email
+    /// (the board stays, nothing is sent to the service); on Ready it is Dismiss
+    /// for a card and Clear for a to-do, as always. An email page on Ready has none.
+    static func headGlyph(_ kind: OpenedKind, onBoard: Bool) -> ControlWords? {
+        if onBoard { return ControlWords(help: closeEmail, spoken: closeEmail) }
+        return letGo(kind)
+    }
+
+    /// Dismiss (a card) or Clear (a to-do): the ✕ on Ready, and a quiet text
+    /// button in the action row of an email opened on the board. An email page
+    /// has Done for that already, so none.
+    static func letGo(_ kind: OpenedKind) -> ControlWords? {
+        switch kind {
+        case .card: return ControlWords(help: "Dismiss: Harbor won't bring this one back", spoken: "Dismiss")
+        case .todo: return ControlWords(help: "Clear: take it off your to-dos", spoken: "Clear")
+        case .email: return nil
+        }
+    }
+
+    /// The address in "Name <address>", or a bare address; "" for none.
+    static func address(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = text.lastIndex(of: "<"), let close = text.lastIndex(of: ">"), open < close {
+            let inner = text[text.index(after: open)..<close].trimmingCharacters(in: .whitespaces)
+            return inner.contains("@") ? inner : ""
+        }
+        return text.contains("@") && !text.contains(" ") ? text : ""
+    }
+
+    /// The name in "Name <address>"; "" when it is only an address.
+    static func addressName(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let open = text.lastIndex(of: "<") else { return text.contains("@") ? "" : text }
+        return text[..<open].trimmingCharacters(in: CharacterSet(charactersIn: "\" ").union(.whitespaces))
+    }
+
+    /// Who a drafted reply answers: its source's sender, and the address the
+    /// reply goes to (the sender's own, for an email reply). The service sends
+    /// no sender address of its own, so a card that isn't an email reply has none.
+    static func cardSender(_ card: ProactiveCard) -> (name: String, address: String) {
+        let recipient = card.action?.method == "email_reply" ? (card.action?.recipient ?? "") : ""
+        let source = BriefPlate.who(card.sources.first?.who ?? "")
+        let name = source.isEmpty ? addressName(recipient) : source
+        return (name, address(recipient))
+    }
+
+    /// "Dana Okafor · dana@example.edu", either part alone, or nil for neither.
+    static func senderLine(name: String, address: String) -> String? {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        let address = address.trimmingCharacters(in: .whitespaces)
+        let parts = [name, address.lowercased() == name.lowercased() ? "" : address].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "From Dana Okafor, dana@example.edu", for VoiceOver.
+    static func senderSpoken(name: String, address: String) -> String? {
+        senderLine(name: name, address: address).map { "From " + $0.replacingOccurrences(of: " · ", with: ", ") }
+    }
+
+    /// "Arrived 9:14 AM" (or "Arrived Mon"); nil with no time.
+    static func arrivedLine(_ time: String) -> String? {
+        let time = time.trimmingCharacters(in: .whitespaces)
+        return time.isEmpty ? nil : "Arrived " + time
+    }
+
+    /// The thread a drafted reply answers, the latest of those it names (as
+    /// `arrival(card:threads:)` matches them): its subject, summary and time.
+    static func cardThread(_ card: ProactiveCard, threads: [ProactiveThread]) -> ProactiveThread? {
+        let refs = Set(card.sources.map(\.ref).filter { !$0.isEmpty })
+        let message = card.replyRef["message_id"] ?? ""
+        return threads.filter { thread in
+            refs.contains(threadItem(thread)) || refs.contains(thread.id)
+                || (!message.isEmpty && thread.replyRef["message_id"] == message)
+        }.max { ($0.receivedTs ?? -.infinity) < ($1.receivedTs ?? -.infinity) }
+    }
+
+    /// The subject line under a drafted reply's title: the email's own subject,
+    /// whole; nil when there is none or the title already says it.
+    static func cardSubject(_ card: ProactiveCard, thread: ProactiveThread?) -> String? {
+        let subject = oneLine(thread?.title ?? "")
+        return subject.isEmpty || subject == oneLine(card.title) ? nil : subject
+    }
+
+    /// What the opened reply's email says, above the draft (up to
+    /// `openedExcerptLines`): the same choice as the row's gist, less the title.
+    static func cardExcerpt(_ card: ProactiveCard, thread: ProactiveThread?) -> String? {
+        let text = firstText([thread?.summary ?? "", card.context, card.sources.first?.quote ?? ""])
+        return text.isEmpty ? nil : text
+    }
+
+    /// Lines the opened email's summary shows before More, and its drafted reply.
+    static let openedExcerptLines = 4
+    static let openedDraftLines = 3
 }

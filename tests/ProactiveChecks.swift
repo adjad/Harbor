@@ -734,6 +734,108 @@ struct ProactiveChecks {
                 && BriefReady.replyMarkHelp(.canDraft)?.contains("Nothing sends by itself") == true,
               "the mark says nothing goes out without a tap")
         check(BriefReady.draftedCount(2) == "2 drafted" && BriefReady.draftedCount(0) == nil, "ACT NOW counts its drafted replies")
+
+        // The board as an accordion: one section open, Act now by default.
+        check(BriefReady.openSection(chosen: nil, counts: [.actNow: 2, .thisWeek: 1]) == .actNow, "Act now opens by default")
+        check(BriefReady.openSection(chosen: nil, counts: [.actNow: 0, .thisWeek: 0, .whenever: 4]) == .whenever,
+              "Act now empty: the first section with an email opens")
+        check(BriefReady.openSection(chosen: nil, counts: [.thisWeek: 3, .whenever: 4]) == .thisWeek,
+              "a missing count is empty")
+        check(BriefReady.openSection(chosen: .whenever, counts: [.actNow: 2, .whenever: 1]) == .whenever, "the chosen section stays open")
+        check(BriefReady.openSection(chosen: .thisWeek, counts: [.actNow: 2, .thisWeek: 0]) == .actNow,
+              "a chosen section that emptied gives way to the default")
+        check(BriefReady.openSection(chosen: nil, counts: [:]) == .actNow, "nothing anywhere: Act now")
+        check(BriefReady.sectionDrafted(.actNow, drafted: 5) == "· 5 drafted" && BriefReady.sectionDrafted(.actNow, drafted: 0) == nil
+                && BriefReady.sectionDrafted(.thisWeek, drafted: 2) == nil, "only Act now says how many are drafted, and not 0")
+        check(BriefReady.sectionHeader(.actNow, count: 7, drafted: 5) == "ACT NOW 7 · 5 drafted"
+                && BriefReady.sectionHeader(.whenever, count: 3, drafted: 0) == "WHENEVER 3", "a section's header")
+        check(BriefReady.sectionSpoken(.actNow, count: 7, drafted: 5, open: true) == "Act now, 7 emails, 5 drafted, expanded",
+              "an open header's label")
+        check(BriefReady.sectionSpoken(.thisWeek, count: 1, drafted: 0, open: false) == "This week, 1 email, collapsed",
+              "a folded header's label, one email")
+        let folded = ["Avery Brooks", "Library", "Avery Brooks", "", "Campus Rec", "Housing Office", "Career Center"]
+        check(BriefReady.senderPreview(folded).names == ["Avery Brooks", "Library", "Campus Rec"], "three distinct senders, in order")
+        check(BriefReady.senderPreview(folded).more == 3, "+N counts the emails from anyone else (an unnamed one too)")
+        check(BriefReady.senderPreviewText(folded) == "Avery Brooks, Library, Campus Rec +3", "the folded preview")
+        check(BriefReady.senderPreviewText(["Riley", "Riley"]) == "Riley", "one sender twice: no +N")
+        check(BriefReady.senderPreviewText([]) == "" && BriefReady.senderPreviewText(["", " "]) == "+2", "no names")
+        // A row's gist describes the email, never the draft.
+        let gistThread = ProactiveThread(id: "thread:mail:g1", source: "mail", who: "Dana", title: "Exam 1",
+                                         summary: "  Asks about\nthe early   sitting. ")
+        var gistCard = ProactiveCard(id: "c-g", title: "Reply to Dana",
+                                     sources: [.init(kind: "mail", ref: "mail:g1", who: "Dana Okafor", quote: "Can you come Tuesday?")],
+                                     action: .init(method: "email_reply", draft: "Yes, Tuesday works.",
+                                                   recipient: "Dana Okafor <dana@example.edu>"))
+        check(BriefReady.rowGist(card: gistCard, thread: gistThread) == "Asks about the early sitting.",
+              "a drafted reply's gist is its email's summary, on one line")
+        check(BriefReady.rowGist(card: gistCard, thread: nil) == "Can you come Tuesday?", "no thread: the quoted line")
+        gistCard.context = "Exam 1 — “Can you come Tuesday?”"
+        check(BriefReady.rowGist(card: gistCard, thread: nil) == "Exam 1 — “Can you come Tuesday?”", "what the reply answers before the quote")
+        check(BriefReady.rowGist(card: ProactiveCard(id: "c-bare", title: "Reply to Jo"), thread: nil) == "Reply to Jo", "else the title")
+        check(!BriefReady.rowGist(card: gistCard, thread: gistThread).contains("Tuesday works"), "never the draft")
+        check(BriefReady.rowGist(ProactiveThread(id: "e", source: "mail", title: "Lab", summary: "")) == "Lab"
+                && BriefReady.rowGist(gistThread) == "Asks about the early sitting.", "an email's gist: summary, else subject")
+        check(BriefReady.rowGist(ProactiveTodo(id: "t", title: "Form", source: "mail", quote: "sign it")) == "sign it"
+                && BriefReady.rowGist(ProactiveTodo(id: "t", title: "Form", source: "mail")) == "Form", "a to-do's gist: quote, else title")
+        check(BriefReady.rowSpoken(reply: .drafted, sender: "Dana", gist: "Asks about Exam 1") == "Reply drafted. Dana. Asks about Exam 1"
+                && BriefReady.rowSpoken(reply: .canDraft, sender: "Sam", gist: "Coffee") == "Sam. Coffee"
+                && BriefReady.rowSpoken(reply: .none, sender: "", gist: "Coffee") == "Coffee", "a row's label")
+        check(BriefReady.sectionRows(emailOpen: false) == 6 && BriefReady.sectionRows(emailOpen: true) == 3,
+              "fewer rows while an email is open above the board")
+        check(BriefReady.rowsShown(total: 10, limit: 6) == (6, 4) && BriefReady.rowsShown(total: 2, limit: 6) == (2, 0)
+                && BriefReady.rowsShown(total: 0, limit: 3) == (0, 0), "rows shown and N more")
+
+        // The opened email: ✕ means close on the board, Dismiss or Clear on Ready.
+        check(BriefReady.headGlyph(.card, onBoard: true) == .init(help: "Close this email", spoken: "Close this email")
+                && BriefReady.headGlyph(.todo, onBoard: true)?.spoken == "Close this email"
+                && BriefReady.headGlyph(.email, onBoard: true)?.spoken == "Close this email",
+              "on the Emails board every opened page's ✕ closes it")
+        check(BriefReady.headGlyph(.card, onBoard: false) == .init(help: "Dismiss: Harbor won't bring this one back", spoken: "Dismiss"),
+              "on Ready a card's ✕ is still Dismiss")
+        check(BriefReady.headGlyph(.todo, onBoard: false) == .init(help: "Clear: take it off your to-dos", spoken: "Clear"),
+              "on Ready a to-do's ✕ is still Clear")
+        check(BriefReady.headGlyph(.email, onBoard: false) == nil, "an email page on Ready has no ✕")
+        check(BriefReady.letGo(.card)?.spoken == "Dismiss" && BriefReady.letGo(.todo)?.spoken == "Clear" && BriefReady.letGo(.email) == nil,
+              "on the board Dismiss and Clear move to the action row; an email keeps Done")
+        check(BriefReady.letGo(.card) == BriefReady.headGlyph(.card, onBoard: false)
+                && BriefReady.letGo(.todo) == BriefReady.headGlyph(.todo, onBoard: false),
+              "the moved buttons say what Ready's ✕ says")
+        // Who sent it and when.
+        check(BriefReady.address("Dana Okafor <dana@example.edu>") == "dana@example.edu"
+                && BriefReady.address("dana@example.edu") == "dana@example.edu"
+                && BriefReady.address("Dana Okafor") == "" && BriefReady.address("\"Okafor, Dana\" <d@x.edu>") == "d@x.edu"
+                && BriefReady.address("Dana <not an address>") == "", "an address, from either form")
+        check(BriefReady.addressName("\"Okafor, Dana\" <d@x.edu>") == "Okafor, Dana" && BriefReady.addressName("d@x.edu") == ""
+                && BriefReady.addressName("Dana") == "Dana", "the name beside an address")
+        check(BriefReady.cardSender(gistCard) == ("Dana Okafor", "dana@example.edu"), "a reply's sender and the address it goes to")
+        let noSource = ProactiveCard(id: "c-n", title: "Reply", action: .init(method: "email_reply", recipient: "Pat Lin <pat@example.com>"))
+        check(BriefReady.cardSender(noSource) == ("Pat Lin", "pat@example.com"), "no source: the name from the recipient")
+        let textReply = ProactiveCard(id: "c-t", title: "Reply", sources: [.init(kind: "messages", who: "Jo")],
+                                      action: .init(method: "text_reply", recipient: "+15550100"))
+        check(BriefReady.cardSender(textReply) == ("Jo", ""), "a text reply's recipient is no email address")
+        check(BriefReady.senderLine(name: "Dana Okafor", address: "dana@example.edu") == "Dana Okafor · dana@example.edu"
+                && BriefReady.senderLine(name: "Dana", address: "") == "Dana"
+                && BriefReady.senderLine(name: "", address: "dana@example.edu") == "dana@example.edu"
+                && BriefReady.senderLine(name: "d@x.edu", address: "D@X.edu") == "d@x.edu"
+                && BriefReady.senderLine(name: " ", address: "") == nil, "the sender line")
+        check(BriefReady.senderSpoken(name: "Dana Okafor", address: "dana@example.edu") == "From Dana Okafor, dana@example.edu"
+                && BriefReady.senderSpoken(name: "", address: "") == nil, "the sender line's label")
+        check(BriefReady.arrivedLine("9:14 AM") == "Arrived 9:14 AM" && BriefReady.arrivedLine("Mon") == "Arrived Mon"
+                && BriefReady.arrivedLine("") == nil, "when it arrived")
+        let older = ProactiveThread(id: "thread:mail:g1", source: "mail", title: "Exam 1", summary: "older", receivedTs: 100)
+        let newer = ProactiveThread(id: "t-other", source: "mail", title: "Re: Exam 1", summary: "newer", receivedTs: 200,
+                                    replyRef: ["message_id": "<m9@x>"])
+        var bothCard = gistCard
+        bothCard.replyRef = ["message_id": "<m9@x>"]
+        check(BriefReady.cardThread(gistCard, threads: [older, newer])?.summary == "older", "a reply's thread by its source's ref")
+        check(BriefReady.cardThread(bothCard, threads: [older, newer])?.summary == "newer", "the latest of the threads it names")
+        check(BriefReady.cardThread(noSource, threads: [older, newer]) == nil, "none named: no thread")
+        check(BriefReady.cardSubject(gistCard, thread: older) == "Exam 1" && BriefReady.cardSubject(gistCard, thread: nil) == nil
+                && BriefReady.cardSubject(ProactiveCard(id: "c", title: "Exam 1"), thread: older) == nil,
+              "the subject, unless there is none or the title already says it")
+        check(BriefReady.cardExcerpt(gistCard, thread: older) == "older"
+                && BriefReady.cardExcerpt(ProactiveCard(id: "c", title: "T"), thread: nil) == nil, "the excerpt, never the title")
+        check(BriefReady.openedExcerptLines == 4 && BriefReady.openedDraftLines == 3, "four lines of the email, three of the draft")
         // A reply the service holds locked (its send wasn't confirmed, and the app may have been
         // relaunched since) shows as one that may have gone out: no Send, no "Reply drafted".
         let lockedCards = decode("""

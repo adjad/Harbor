@@ -288,7 +288,7 @@ def test_a_reply_on_an_email_card_holds_the_panel_while_its_card_shows():
     # kept (no closeReply), so Reply shows what was typed or how a send went.
     assert "expanded.remove(id)" in shown and "replying = nil" in shown
     assert "replyModels" not in shown and "closeReply" not in shown
-    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {")
+    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]")
     assert "actions.openReply(thread.id)" in card
     assert "actions.replying = thread.id" not in card
     # Every way the email in view changes says which page shows now.
@@ -383,7 +383,7 @@ def test_a_reply_opened_on_ready_pins_its_page_so_a_refresh_cannot_hide_it():
     out of view while `replying` still held the panel open. Reply now pins the
     email's own page, off the Emails tab (which keeps its own place)."""
     cards = swift("ProactiveCards.swift")
-    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]) -> some View {")
+    card = body(cards, "private func emailCard(_ thread: ProactiveThread, position: Int, of pages: [String]")
     pin = "if !actions.onEmailsTab { actions.heroID = BriefReady.emailPageID(thread.id) }"
     assert pin in card
     assert card.index(pin) < card.index("actions.openReply(thread.id)")

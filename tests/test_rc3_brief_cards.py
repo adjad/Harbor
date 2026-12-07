@@ -25,7 +25,7 @@ def _body(text: str, signature: str) -> str:
 
 
 FIRE = _body(CARDS, "func fire(_ card: ProactiveCard, today: TodayModel) async")
-CARD_VIEW = _body(CARDS, "private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]) -> some View")
+CARD_VIEW = _body(CARDS, "private func cardView(_ card: ProactiveCard, position: Int, of cards: [String]")
 DRAFT_EDITOR = _body(CARDS, "private func draftEditor(_ card: ProactiveCard, _ action: ProactiveCard.Action")
 
 
@@ -125,7 +125,7 @@ def test_a_to_do_cards_failed_done_or_add_to_day_says_so():
     """An email or text to-do is shown only as a card (Ready, the Emails board), and
     changeTodo files a failed Done or Add to Day under todoErrors[todo.id]. The card
     showed only Clear's failure, so the spinner went and the same buttons came back."""
-    card = _body(CARDS, "private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]) -> some View")
+    card = _body(CARDS, "private func todoCard(_ todo: ProactiveTodo, position: Int, of pages: [String]")
     assert "if let error = actions.todoErrors[todo.id] {" in card
     shown = card[card.index("if let error = actions.todoErrors[todo.id] {"):]
     assert "Text(error)" in shown[:shown.index("}")] and "Theme.bad" in shown[:shown.index("}")]
