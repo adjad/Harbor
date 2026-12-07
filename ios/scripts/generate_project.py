@@ -72,7 +72,7 @@ for config in ['Debug', 'Release']:
         CODE_SIGN_ENTITLEMENTS = App/HarborPhone.entitlements;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
         TARGETED_DEVICE_FAMILY = 1; CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 2; MARKETING_VERSION = 0.2.0;
+        CURRENT_PROJECT_VERSION = 3; MARKETING_VERSION = 0.2.1;
         SWIFT_OPTIMIZATION_LEVEL = {quote('-Onone' if config == 'Debug' else '-O')};
     }};'''))
 project_list = obj('project-configs', f'isa = XCConfigurationList; buildConfigurations = ({",".join(project_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')

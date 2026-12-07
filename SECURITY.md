@@ -36,12 +36,11 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   stock symbol or page address go to public services (DuckDuckGo, Wikipedia, Google News,
   Open-Meteo, OpenStreetMap and others listed in [PRIVACY.md](PRIVACY.md)), which also see the
   Mac's IP address. There is no switch for them.
-- **"Learn from my use" is on by default**, and first-run setup says so (not yet released: 0.1.10's
-  setup does not say it). It keeps a private log on
+- **"Learn from my use" is on by default**, and first-run setup says so. It keeps a private log on
   the Mac of your requests and of the mail, messages and files Harbor read to answer them, for 90
   days (at most 200 MB), left out of Time Machine. Once a Google account has been linked on the Mac,
   it keeps no content, only a count line per exchange (time, ids, model, engine and tool names), and
-  that does not start again after disconnecting (not yet released: 0.1.10 keeps Google results in this log). The pause is kept in two small files with no
+  that does not start again after disconnecting (Harbor 0.1.10 and earlier kept Google results in this log). The pause is kept in two small files with no
   content, one of them outside the log's folder. The first run of this version blanks the content
   of older lines once, on a Mac where Google is linked or shows signs of having been; on any other
   Mac no older line is changed at that time, and if Google is linked or read later those lines
@@ -51,7 +50,7 @@ oMLX or Google's services themselves, and the known limits listed in the README.
   [PRIVACY.md](PRIVACY.md#learn-from-my-use)). Nothing is trained on it or sent anywhere.
   Settings › Advanced › Privacy and data turns it off or deletes it.
 - **Approval for risky actions.** Full access is on by default (`service/config/policy.yaml`), and
-  first-run setup says so (not yet released: 0.1.10's setup does not say it) and where to turn it
+  first-run setup says so and where to turn it
   off (Settings › Privacy › What Harbor may do). Under
   it, mutating shell commands, file writes and moves, single-file deletes, drafts and mailbox
   triage run without a card. These always wait for the user, in every mode: sending mail or

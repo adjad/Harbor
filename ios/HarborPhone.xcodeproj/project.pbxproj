@@ -68,7 +68,7 @@ EDDA600A3F771F810A8065C9 = { isa = XCBuildConfiguration; baseConfigurationRefere
         CODE_SIGN_ENTITLEMENTS = App/HarborPhone.entitlements;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
         TARGETED_DEVICE_FAMILY = 1; CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 2; MARKETING_VERSION = 0.2.0;
+        CURRENT_PROJECT_VERSION = 3; MARKETING_VERSION = 0.2.1;
         SWIFT_OPTIMIZATION_LEVEL = "-Onone";
     }; };
 07CA1E69F6068DEA30A4DA6B = { isa = XCBuildConfiguration; name = Release; buildSettings = { CLANG_ENABLE_MODULES = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; }; };
@@ -79,7 +79,7 @@ EDDA600A3F771F810A8065C9 = { isa = XCBuildConfiguration; baseConfigurationRefere
         CODE_SIGN_ENTITLEMENTS = App/HarborPhone.entitlements;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
         TARGETED_DEVICE_FAMILY = 1; CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 2; MARKETING_VERSION = 0.2.0;
+        CURRENT_PROJECT_VERSION = 3; MARKETING_VERSION = 0.2.1;
         SWIFT_OPTIMIZATION_LEVEL = "-O";
     }; };
 B4E10CAA9C5E22150B71559C = { isa = XCConfigurationList; buildConfigurations = (2B23A31EEC75B029432F2445,07CA1E69F6068DEA30A4DA6B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };

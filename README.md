@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/adjad/Harbor/releases/latest"><b>Download the latest Harbor</b></a>
-  · <a href="docs/releases/0.1.10.md">What's new in 0.1.10</a>
+  · <a href="docs/releases/0.2.1.md">What's new in 0.2.1</a>
   · <a href="PRIVACY.md">Privacy</a>
 </p>
 
@@ -88,30 +88,27 @@ wrong. Check anything important. Mail Harbor's model writes for you in Ask (incl
 forward and Gmail written through the Google tools helper), in the Brief's reply box, on "Reply
 drafted" cards and in a workflow's report sent by email ends with the line "Drafted with
 Harbor, an AI assistant." unless you turn that off in Settings › Advanced › Replies › Mark mail
-drafted by Harbor (not yet released: 0.1.10 adds no such line). Which mail gets it and which does
+drafted by Harbor. Which mail gets it and which does
 not is listed in [PRIVACY.md](PRIVACY.md#mail-harbor-drafts). Harbor is for
-people 18 and over (not yet released: 0.1.10's setup does not say so). It is not for emergencies or for medical, legal or financial advice.
+people 18 and over. It is not for emergencies or for medical, legal or financial advice.
 
-## What's new in 0.1.10
+## What's new in 0.2.1
 
-- **Ideate is now a creative partner, not a coding agent.** It brainstorms, refines, sketches and
-  drafts on the model Ask uses, so it needs no extra download and works on 16 GB Macs.
-- **Text me** (optional, off by default): Harbor can text your own phone for the reminders you
-  choose. Texts go only to your saved number, at most 12 a day.
+- **Slack and Discord** in Settings › Apps: Ask reads the chats you pick and sends to them after
+  you approve each card, and "People can ask Harbor", off by default, tells people you allow when
+  you are free. See [docs/platforms.md](docs/platforms.md).
+- **8 GB Macs** on the smaller Gemma 4 E2B model.
+- **The encrypted vault can be turned off** in Settings › Advanced › Privacy and data.
+- **Mail Harbor's model wrote says so**, with a line you can turn off.
+- **Quicker and smoother:** a faster start, notch tabs that open at their final size, Copy and ↑
+  in Ask, Later on Needs you rows, and several hundred bug fixes.
 
 The full list, and what was and was not tried by hand, is in the
-[0.1.10 release notes](docs/releases/0.1.10.md). Everything in [0.1.9](docs/releases/0.1.9.md) and
-[0.1.8](docs/releases/0.1.8.md) still applies.
+[0.2.1 release notes](docs/releases/0.2.1.md). Everything in [0.1.10](docs/releases/0.1.10.md) still
+applies. 0.1.10's GitHub page was later titled "Harbor 0.2.0"; the app inside it says 0.1.10.
 
-### On main, not yet released
+### Not in the download
 
-These are in the source code but not in any download yet. They are listed under "Unreleased" in
-[CHANGELOG.md](CHANGELOG.md).
-
-- **8 GB Macs** on the smaller Gemma 4 E2B model.
-- **Connected apps:** Slack and Discord in Settings › Apps, and "People can ask Harbor", a Slack
-  and Discord bot that tells people you allow when you are free and, if you turn it on, lets them
-  book meetings with you. See [docs/platforms.md](docs/platforms.md).
 - **WhatsApp is left out of release builds.** The project could not show that Harbor's WhatsApp
   connection keeps within WhatsApp's Terms of Service, whose "Acceptable Use Of Our Services"
   section bars "auto-messaging" (that is the project's reading, not legal advice). It is in the
@@ -169,8 +166,7 @@ Harbor's use and transfer of information received from Google APIs adheres to th
 including the Limited Use requirements. Google data stays on the Mac and goes to a cloud model only
 if you turn one on. Once a Google account is linked on the Mac, the "Learn from my use" log keeps
 no content, only a count line per exchange, within the limits listed in
-[PRIVACY.md](PRIVACY.md#learn-from-my-use) (not yet released: 0.1.10 keeps Google results in that
-log).
+[PRIVACY.md](PRIVACY.md#learn-from-my-use).
 
 ## Privacy
 
@@ -180,8 +176,7 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   stored in `~/.moe`, which only your user account can open. It is not encrypted by Harbor unless
   you turn on the encrypted vault (Settings › Advanced › Privacy and data); otherwise FileVault, if
   it is on, protects it. `~/.moe` is included in Time Machine backups, except the use log's folder.
-- **Learn from my use is on by default**, and setup says so (not yet released: 0.1.10's setup does
-  not say it). Harbor keeps a private log on the Mac of your Ask requests answered by its own
+- **Learn from my use is on by default**, and setup says so. Harbor keeps a private log on the Mac of your Ask requests answered by its own
   model and of what it read to answer them, which can include other people's mail and messages,
   for 90 days. Once a Google account has been linked on the Mac, Harbor stops keeping prompts and
   answers in it and keeps only a count line per exchange (time, ids, model, engine and tool names).
@@ -191,7 +186,7 @@ The full policy is [PRIVACY.md](PRIVACY.md). In short:
   other Mac no older line is changed at that time, and if Google is linked or read later those lines
   are blanked right away (or, if that fails, at the next start or when Settings is opened). While the pause is set, lines that another copy of Harbor
   without this rule (an older version sharing the same data folder) adds are blanked to count lines
-  at the next start or when Settings is opened. None of this is in 0.1.10, which keeps Google
+  at the next start or when Settings is opened. Harbor 0.1.10 and earlier kept Google
   results in the log. The limits are in [PRIVACY.md](PRIVACY.md#learn-from-my-use). Nothing is trained on the log,
   nothing in it is sent anywhere, and it is not used to train any model shared with anyone else.
   Turn it off in Settings › Advanced › Privacy and data.
@@ -216,7 +211,7 @@ What can leave the Mac:
   Tasks can also be changed.
 - **Texts and messages you approve** go through Mail, Messages, Slack or Discord. Text me goes
   through Messages to your own phone.
-- **Slack and Discord** (not yet released), only once you connect each one: Harbor reads the chats
+- **Slack and Discord**, only once you connect each one: Harbor reads the chats
   you pick. Slack posts as you with your user token, Discord as a bot you create. Connecting Slack
   may need your workspace admin's permission, and at work your employer's rules apply. On Discord
   you are the bot's developer under Discord's Developer Terms. WhatsApp is not in release builds
@@ -233,8 +228,7 @@ If Codex is installed, Harbor also reads its local task records in `~/.codex` to
 task finishes. It sends nothing for this.
 
 Text from mail, web pages, school pages and files is treated as untrusted data, never as
-instructions. **Full access is on by default**, and setup says so (not yet released: 0.1.10's setup does not
-say it): Harbor then runs commands,
+instructions. **Full access is on by default**, and setup says so: Harbor then runs commands,
 changes and moves files (including deleting single files), writes drafts and tidies your mailbox
 without asking. Some
 actions always ask, whatever the setting: sending mail or messages, changes Harbor makes to your
@@ -259,12 +253,12 @@ To turn things off or delete them (Settings is the gear in the notch, or ⌘,):
 
 ## Requirements
 
-- A Mac with Apple silicon (M1 or later), 16 GB of memory, and about 8 GB of free disk for the
-  first model download.
+- A Mac with Apple silicon (M1 or later) and 16 GB of memory, or 8 GB with the smaller Gemma 4 E2B
+  model, and about 8 GB of free disk for the first model download.
 - macOS 14 or newer. The built-in engine needs macOS 26.2 or newer; on macOS 14 to 26.1, Harbor
   needs another local engine running on the Mac (oMLX, Ollama, LM Studio or any
   OpenAI-compatible server).
-- Intel Macs: there is no Intel build of 0.1.9 or 0.1.10. The last Intel build is
+- Intel Macs: there is no Intel build of 0.1.9, 0.1.10 or 0.2.1. The last Intel build is
   [0.1.8](docs/releases/0.1.8.md), which cannot run the local model and sends every model role to
   one OpenAI-compatible server you configure. See [docs/REMOTE_INFERENCE.md](docs/REMOTE_INFERENCE.md).
 - Building from source needs macOS 14 or newer, Python 3.13 (the version the app ships; the build
@@ -294,7 +288,7 @@ the file and do not open it. Then:
 Setup is one window with steps you can skip or jump between: Model (it downloads in the
 background), Permissions (Calendar, Reminders and Contacts, each optional and asked only when you
 click it), Google (optional), About you (optional), You (which extra tabs suit you), How to use (a
-picture of the open notch, and, not yet released, the two settings that start on: Full access and
+picture of the open notch, and the two settings that start on: Full access and
 Learn from my use),
 and Get more (Full Disk Access and automation, all optional, plus a few
 questions to try). Harbor then lives in the notch and menu bar. Option-Space opens Ask,

@@ -10,7 +10,7 @@ enum HarborLinks {
     static let source = URL(string: "https://github.com/adjad/Harbor")!
     static let macSetupGuide = URL(string: "https://github.com/adjad/Harbor/blob/main/ios/README.md#set-up-the-mac-side")!
 
-    /// "0.2.0 (2)": the version and build, as App Store Connect shows them.
+    /// "0.2.1 (3)": the version and build, as App Store Connect shows them.
     static var versionText: String {
         let info = Bundle.main.infoDictionary ?? [:]
         let version = info["CFBundleShortVersionString"] as? String ?? "–"

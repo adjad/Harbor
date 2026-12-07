@@ -294,6 +294,8 @@ marked **counsel** need a lawyer's answer.
   was retitled "Harbor 0.2.0", while the tag is still `v0.1.10` and the app still says 0.1.10.
   Left: the owner compares the page's title and body with `docs/releases/0.1.10.md` and decides
   which version the page should name.
+  **2026-12-06:** the next release is 0.2.1, so the app version, the `v0.2.1` tag and the page
+  title agree again; the 0.1.10 page keeps its "Harbor 0.2.0" title unless the owner changes it.
 - [ ] **Tidy older release pages** (REL-17). Next: mark `v0.1.8-dev.93` as a pre-release (or delete
   it); remove the stray 0.1.6 Intel ZIP from the 0.1.5 release.
 - [ ] **Immutable releases** (GAP-14). Why: tags and assets can still be replaced. Next: after

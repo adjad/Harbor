@@ -1,6 +1,6 @@
 # Harbor privacy policy
 
-Last updated: 5 December 2026
+Last updated: 6 December 2026
 
 This policy covers Harbor for Mac, Harbor for iPhone, the Linux build and the source code in
 this repository. It describes the code on the `main` branch. Features that are on `main` but not
@@ -107,9 +107,9 @@ not excluded; it holds only a time). Copies in old backups stay until the backup
 | Diagnostic records | 7 days |
 | The engine's prompt cache | 7 days since last use |
 | Meeting transcripts and notes | The newest 200 meetings; audio is never kept |
-| Messages from Slack and Discord (not yet released), and from WhatsApp in a build with it turned on | 90 days, and at most 5,000 messages per app |
+| Messages from Slack and Discord, and from WhatsApp in a build with it turned on | 90 days, and at most 5,000 messages per app |
 | The list of chats each of those apps offers you to pick from (names and ids; for WhatsApp, every chat's name and phone-number id) | Until you disconnect the app |
-| "People can ask Harbor" (not yet released): its log of questions | The last 300 questions, each kept for 30 days |
+| "People can ask Harbor": its log of questions | The last 300 questions, each kept for 30 days |
 | "People can ask Harbor": notes people left | 30 days |
 | "People can ask Harbor": meetings it booked | Until a day after each meeting starts |
 | "People can ask Harbor": the people you allowed or blocked (user ids and display names) | Until you remove them (at most 500 people; past that the oldest go) |
@@ -118,8 +118,7 @@ not excluded; it holds only a time). Copies in old backups stay until the backup
 
 ## Learn from my use
 
-"Learn from my use" is **on by default**, and setup says so (not yet released: 0.1.10's setup does
-not say it). While it is on, Harbor keeps a
+"Learn from my use" is **on by default**, and setup says so. While it is on, Harbor keeps a
 private log on your Mac of what you asked and how it answered, including the mail, messages and
 files it read to answer you, and messages from Slack and Discord. It is kept so that a future
 version of Harbor can learn from how you use it. Nothing is trained on it today. It stays on your
@@ -132,8 +131,7 @@ a cloud model or another app's model answers. A model call Harbor makes inside a
 Ask (a long email's digest, reading an attachment or a picture) is kept too, while the log keeps
 content.
 
-**Once you link a Google account, the log stops keeping what you say.** (Not yet released: 0.1.10
-keeps what Harbor read from Google in this log.) From the moment a Google account is linked on
+**Once you link a Google account, the log stops keeping what you say.** (Harbor 0.1.10 and earlier kept what Harbor read from Google in this log.) From the moment a Google account is linked on
 your Mac, Harbor keeps only one short count line per exchange in this log, whichever Ask
 conversation it is. The line holds the time, a random id, the conversation's id, the model's name,
 the engine's name (always `local`) and the names of the tools the answer called, each only in the
@@ -250,8 +248,7 @@ What Harbor treats as Google). The general explanation of the log is not shown w
 
 ## Mail Harbor drafts
 
-Mail that Harbor's model wrote ends with this line, after one blank line (not yet released: 0.1.10
-adds no such line):
+Mail that Harbor's model wrote ends with this line, after one blank line (since Harbor 0.2.1):
 
 > Drafted with Harbor, an AI assistant.
 
@@ -385,8 +382,7 @@ use, keeps it on your device, never sells it, never uses it for advertising, and
 to train AI models. It goes to another service only when you send it there yourself, such as to a
 cloud model you connected, and a cloud model gets it only if you turn one on. Harbor keeps it on
 your Mac, in `~/.moe`. Once a Google account is linked, the "Learn from my use" log keeps no
-content at all, only a count line per exchange (not yet released: 0.1.10 keeps Google results in
-that log), within the limits listed under [Learn from my use](#learn-from-my-use).
+content at all, only a count line per exchange, within the limits listed under [Learn from my use](#learn-from-my-use).
 
 ### Other features you turn on
 
@@ -400,7 +396,7 @@ that log), within the limits listed under [Learn from my use](#learn-from-my-use
 - **Voice and meeting notes.** The audio is turned into text by the model on your Mac and is not
   kept. When a cloud model handles everything (for example with Gemini handles everything on), the
   audio and transcript go to that provider instead.
-- **Slack and Discord** (Settings › Apps, off until you connect each one; not yet released).
+- **Slack and Discord** (Settings › Apps, off until you connect each one).
   Harbor reads the chats you pick and sends messages after you approve them. Slack uses your Slack
   user token, so messages are posted as you. Discord uses a bot you create, so messages are posted
   as your bot. Messages Harbor reads from these apps go to a cloud model when one handles the task
@@ -449,7 +445,7 @@ that log), within the limits listed under [Learn from my use](#learn-from-my-use
     and [Developer Policy](https://discord.com/developers/docs/policies-and-agreements/developer-policy).
     Tell the members of each server that the bot reads the channels you picked, and how they can
     ask you to remove what it kept.
-- **"People can ask Harbor"** (the Slack and Discord bot, off by default; not yet released).
+- **"People can ask Harbor"** (the Slack and Discord bot, off by default).
   People you allow in your workspace or server can ask when you are free. The bot answers with
   fixed sentences holding times, days and your first name, never event details.
   - If you turn on "Ask for a meeting" (off by default), people you allow can ask the bot to book a
@@ -527,8 +523,7 @@ you record, and follow your local law.
 
 ## Children
 
-Harbor is for people 18 and over, and the Mac app's setup says so (not yet released: 0.1.10's
-setup does not). It is not directed at children, and the
+Harbor is for people 18 and over, and the Mac app's setup says so. It is not directed at children, and the
 maintainer collects no information through Harbor from anyone, of any age. Cloud model providers
 set their own minimum ages too: the Gemini API, for example, requires users to be 18 or older.
 Check the terms of the provider you connect.
@@ -594,8 +589,7 @@ also be removed at <https://myaccount.google.com/permissions>.
   phone gateway, if you start it to pair an iPhone, also answers your paired iPhone over
   Tailscale.)
 - Text from mail, web pages, school pages and files is treated as data, never as instructions.
-- **Full access is on by default**, and setup says so (not yet released: 0.1.10's setup does not
-  say it). With it on, Harbor runs commands on your Mac, changes and moves
+- **Full access is on by default**, and setup says so. With it on, Harbor runs commands on your Mac, changes and moves
   files (including deleting single files), writes drafts and tidies your mailbox (archive, mark as
   read) without asking. It still asks every time before it sends anything as you, changes your
   calendar or contacts, deletes a folder or many files at once, installs a tool, runs

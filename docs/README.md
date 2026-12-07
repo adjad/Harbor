@@ -61,7 +61,7 @@ Start with the root [README](../README.md) for what Harbor is and how to run it.
 - [PERFORMANCE.md](PERFORMANCE.md) — UI/backend speed: the perf harness (`scripts/perf/`) and before/after numbers.
 - [../TESTING.md](../TESTING.md) — manual test plan.
 - [google-cloud-setup.md](google-cloud-setup.md) — Google Cloud project, tester list and OAuth client for Connect Google.
-- [releases/](releases/) — curated release notes, one page per version; start with [0.1.10](releases/0.1.10.md).
+- [releases/](releases/) — curated release notes, one page per version; start with [0.2.1](releases/0.2.1.md).
 
 ## Working notes
 
