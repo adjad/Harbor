@@ -22,6 +22,10 @@ CRED_TEXT = "my token is ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"   # inve
 
 @pytest.fixture(autouse=True)
 def log(tmp_path, monkeypatch):
+    # A "use-log-latch" thread from the test before must end before this test's state is
+    # set: one still running would load the earlier test's google.json into the fresh
+    # globals below (latched and saved, or scrubbed) with nothing of it in this folder.
+    _latch_thread_ends()
     folder = tmp_path / "state" / "use-log"
     monkeypatch.setattr(use_log, "log_dir", lambda: folder)
     monkeypatch.setattr(use_log, "_exclude_from_backup", lambda p: None)
@@ -35,6 +39,7 @@ def log(tmp_path, monkeypatch):
     use_log._last.clear()
     yield folder
     use_log.flush()
+    _latch_thread_ends()            # ...and none of this test's runs on into the next one
     use_log._last.clear()
 
 
@@ -438,15 +443,25 @@ def _call(cid, name, args):
 
 
 def _raw(folder):
-    """Every byte in the log folder, google.json included."""
-    return b"".join(p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()) if folder.exists() else b""
+    """Every byte in the log folder, google.json included. A file gone between the listing
+    and the read is skipped: the latch thread's ".google.json.*.tmp", renamed onto
+    google.json, which sorts after it and is read with that content."""
+    out = []
+    for p in sorted(folder.iterdir()) if folder.exists() else ():
+        try:
+            out.append(p.read_bytes())
+        except (FileNotFoundError, IsADirectoryError):
+            pass
+    return b"".join(out)
 
 
-# Values Harbor makes itself: a random 12- or 32-hex id, ref or conversation key, and an
-# epoch time. They can hold "4471" by chance (CI saw the id "78b447108882"), so the secret
-# check drops them first. None of them can carry text, so nothing a leak would write is lost.
+# Values Harbor makes itself: a random 12- or 32-hex id, ref or conversation key, an epoch
+# time, and google.json's "checked" map (day-file names to mtime and size). They can hold
+# "4471" by chance (CI saw the id "78b447108882"), so the secret check drops them first.
+# None of them can carry text, so nothing a leak would write is lost.
 _MADE_BY_HARBOR = re.compile(rb'"(?:id|ref|conversation)": ?"(?:[0-9a-f]{32}|[0-9a-f]{12})"'
-                             rb'|"(?:ts|latched_at)": ?[0-9]+(?:\.[0-9]+)?(?=[,}])')
+                             rb'|"(?:ts|latched_at)": ?[0-9]+(?:\.[0-9]+)?(?=[,}])'
+                             rb'|"checked": ?\{(?:"use-[0-9-]+\.jsonl": ?\[[0-9]+, ?[0-9]+\],? ?)*\}')
 
 
 def _clean(raw):
@@ -456,13 +471,16 @@ def _clean(raw):
 
 def test_the_secret_check_ignores_ids_and_times_harbor_makes():
     # #88's Simulation QA (760b8a28) failed on a clean log: the random id held "4471".
-    state = b'{"latched": true, "latched_at": 1796544710.447, "scrubbed": 4}'
+    state = (b'{"latched": true, "latched_at": 1796544710.447, "scrubbed": 4, '
+             b'"checked": {"use-2026-12-03.jsonl": [1796604936919447100, 4471], '
+             b'"use-2026-12-04.jsonl": [1796604936944710000, 212]}}')
     line = (b'{"v":1,"kind":"google","id":"78b447108882","ts":1796544710.447,'
             b'"conversation":"5a4471c0ffee","model":"gemma","endpoint":"local","calls":[]}\n')
     assert _clean(state + line)
     assert not _clean(line.replace(b'"model":"gemma"', b'"model":"invoice 4471"'))
     assert not _clean(line.replace(b'"5a4471c0ffee"', b'"Brightwave 4471"'))
     assert not _clean(b'{"id":"Zephyr","ts":1}')
+    assert not _clean(b'{"checked": {"Brightwave invoice 4471": [1, 2]}}')
 
 
 def _tool(name, func):
@@ -476,8 +494,9 @@ def _state(folder):
 
 
 def _saved(folder):
-    """Wait for the background save of the latch (it never runs on the caller's thread)."""
-    end = time.monotonic() + 5
+    """Wait for the background save of the latch (it never runs on the caller's thread).
+    30 s: a loaded CI runner can keep a ready thread waiting for seconds."""
+    end = time.monotonic() + 30
     while time.monotonic() < end:
         try:
             if _state(folder).get("latched") is True:
@@ -956,7 +975,8 @@ def test_note_user_message_records_nothing_while_latched(log, monkeypatch):
     use_log.note_user_message("conv-u", "about " + MAIL_TEXT)
     assert use_log._queue.qsize() == 0
     use_log.flush()
-    assert [r["kind"] for r in _lines(log)] == ["exchange"] and _clean(_raw(log))
+    _latch_thread_ends()            # the latch blanks the exchange written before it
+    assert [r["kind"] for r in _lines(log)] == ["google"] and _clean(_raw(log))
 
 
 def test_marker_line_holds_only_its_fields(log, monkeypatch):
@@ -1933,7 +1953,7 @@ def _latch_thread_ends():
     import threading
     for thread in threading.enumerate():
         if thread.name == "use-log-latch":
-            thread.join(10)
+            thread.join(30)
             assert not thread.is_alive()
 
 
