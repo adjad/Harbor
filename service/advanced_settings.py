@@ -201,7 +201,10 @@ def own_folder() -> Path:
 
 def engine_folders(own: Path | None = None, path: Path | None = None) -> list[Path]:
     """The folders the built-in engine lists besides its own: the person's, or the usual ones.
-    A chosen folder that has gone (an unplugged disk) is left out until it is back."""
+    A chosen folder that has gone (an unplugged disk) is left out until it is back.
+
+    Looks in those folders, which may wait for macOS's privacy prompt: never on the
+    service's startup path (engine.runtime.manager defers it to the engine's prepare())."""
     own = own_folder() if own is None else own
     chosen = custom_folders(path)
     if chosen is None:
@@ -215,7 +218,10 @@ def engine_folders(own: Path | None = None, path: Path | None = None) -> list[Pa
                 continue
             if folder.resolve() == own.resolve():
                 continue
-        except OSError:
+        except OSError as error:
+            # Desktop, Documents, Downloads or a removable disk the person said no to.
+            from service.engine.manager import folder_refused
+            folder_refused(folder, error)
             continue
         found.append(folder)
     return found

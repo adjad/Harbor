@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 import httpx
 
@@ -39,6 +39,9 @@ LOG_ROTATE_BYTES = 20 * 1024 * 1024
 # The prompt cache's size cap a first start writes: service/omlx_cache.CAP_TEXT (that module
 # reads Harbor's config, too heavy to import here).
 CACHE_CAP_TEXT = "2GB"
+# How long quitting waits for an engine start in progress before it gives up on the lock
+# (EngineManager.close); inside the service's 3 s engine step at shutdown.
+CLOSE_LOCK_SECONDS = 2.0
 
 
 class EngineError(RuntimeError):
@@ -157,8 +160,26 @@ def _recorded_dirs(path: Path) -> list[str] | None:
 USER_MODEL_DIRS = ("Desktop/OMLX_Model_Files", "Documents/OMLX_Model_Files", ".omlx/models")
 
 
+def folder_refused(path: Path, error: OSError) -> None:
+    """Say, in plain words, that macOS kept Harbor out of a model folder (Desktop, Documents,
+    Downloads, iCloud Drive or a removable disk are behind its privacy prompt). The engine
+    starts without that folder's models; nothing else is affected."""
+    if not isinstance(error, PermissionError):
+        return
+    try:
+        shown = "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        shown = str(path)
+    print(f"[engine] macOS did not let Harbor look in {shown}, so models there are not listed. "
+          "Allow it in System Settings › Privacy & Security › Files and Folders.", flush=True)
+
+
 def user_model_dirs(home: Path | None = None, own: Path | None = None) -> list[Path]:
-    """The USER_MODEL_DIRS that exist as real folders (no shortcuts), never Harbor's own folder."""
+    """The USER_MODEL_DIRS that exist as real folders (no shortcuts), never Harbor's own folder.
+
+    Desktop and Documents are behind macOS's privacy prompt: looking here can wait until the
+    person answers it. Never call this on the service's startup path; EngineManager.prepare
+    calls it (through `find_folders`) when the engine is about to start."""
     home = Path.home() if home is None else home
     found: list[Path] = []
     for rel in USER_MODEL_DIRS:
@@ -166,7 +187,8 @@ def user_model_dirs(home: Path | None = None, own: Path | None = None) -> list[P
         try:
             if path.is_symlink() or not path.is_dir():
                 continue
-        except OSError:
+        except OSError as error:
+            folder_refused(path, error)
             continue
         if own is not None and path.resolve() == own.resolve():
             continue
@@ -467,6 +489,20 @@ class EngineManager:
     _closed: bool = field(default=False, init=False, repr=False)
     # The folders the last prepare() wrote: the ones a running engine lists (it reads them at start).
     prepared_dirs: list[str] | None = field(default=None, init=False, repr=False)
+    # Finds the person's model folders for extra_model_dirs, run by the first prepare() rather
+    # than when the manager is made. Those folders can sit behind macOS's privacy prompt
+    # (Desktop, Documents, Downloads, a removable disk), and looking there waits until the
+    # person answers it: only the engine start that needs them may wait, never the service's
+    # startup (service/main.py lifespan). None once found, or when the dirs were given.
+    find_folders: Callable[[], Sequence[Path]] | None = field(default=None, repr=False)
+    # One prepare() at a time: the one startup runs in the background and the one an engine
+    # start runs (under _lock) write the same files. Never taken while holding it is _lock.
+    _prepare_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    # Bumped by choose_folders: a search begun before the person's newer choice (it waited for
+    # macOS's prompt meanwhile) never replaces that choice. Guarded by _folders_lock, which is
+    # never held while looking in a folder.
+    _folders_generation: int = field(default=0, init=False, repr=False)
+    _folders_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.port in RESERVED_PORTS or not 1024 <= self.port <= 65535:
@@ -496,7 +532,57 @@ class EngineManager:
                 "LANG": "en_US.UTF-8", "TMPDIR": str(self.layout.data_dir / "tmp")}
 
     # -- lifecycle -----------------------------------------------------------------
-    def prepare(self) -> None:
+    def write_key(self) -> bool:
+        """Put this manager's key in settings.json if it is not there yet, so a client made now
+        reads the key the engine will use. Only Harbor's own engine folder is read or written,
+        never a model folder: the service's startup awaits this, and prepare() (which may wait
+        for macOS's privacy prompt) runs after it, in the background. Keeps every other key.
+        True when the file was written."""
+        if stored_api_key(self.layout.settings_path) == self.api_key:
+            return False
+        for directory in (self.layout.data_dir, self.layout.base_path):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        existing = read_settings(self.layout.settings_path)
+        auth = engine_settings(self.port, self.api_key, ())["auth"]
+        _write_private(self.layout.settings_path, json.dumps(merge_owned(existing, {"auth": auth}), indent=2))
+        return True
+
+    def _find_folders(self) -> None:
+        """Run `find_folders` once (see its field). The finder leaves out a folder macOS keeps
+        Harbor out of, with a plain log line (folder_refused); it never raises for one."""
+        with self._folders_lock:
+            finder, self.find_folders = self.find_folders, None
+            generation = self._folders_generation
+        if finder is None:
+            return
+        found = list(finder())
+        with self._folders_lock:
+            if generation == self._folders_generation:
+                self.extra_model_dirs = found
+
+    def choose_folders(self, folders: Sequence[Path]) -> None:
+        """The person's model folders, just saved in Settings: kept over any search still
+        running (see _folders_generation). The next prepare() lists them."""
+        with self._folders_lock:
+            self._folders_generation += 1
+            self.find_folders = None
+            self.extra_model_dirs = list(folders)
+
+    def prepare(self, then: Callable[[], object] | None = None) -> None:
+        """Write the engine's settings. `then` runs right after, under the same lock, for
+        another writer of settings.json (service/omlx_cache.ensure_cap at startup), so the
+        two never read and rewrite the file over each other."""
+        with self._prepare_lock:
+            try:
+                self._find_folders()
+                self._prepare()
+            finally:
+                # Even when the settings could not be written: the other writer still gets
+                # its turn (the cache cap must not be skipped for a whole launch).
+                if then is not None:
+                    then()
+
+    def _prepare(self) -> None:
         for directory in (self.layout.data_dir, self.layout.home, self.layout.base_path,
                           self.layout.models_dir, self.layout.data_dir / "tmp"):
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -573,6 +659,9 @@ class EngineManager:
             raise EngineError("The bundled engine is not installed")
         self._reap_stale()
         self.prepare()
+        if self._closed:
+            # Harbor began quitting while prepare() waited (macOS's privacy prompt on a model folder).
+            raise EngineError("Harbor is quitting; the engine stays stopped")
         if self._port_in_use():
             raise EngineError(f"Port {self.port} is already in use by another process")
         _rotate_log(self.layout.log_path, LOG_ROTATE_BYTES)   # no engine of ours is writing to it here
@@ -651,11 +740,27 @@ class EngineManager:
         with self._lock:
             self._stop(grace)
 
-    def close(self, grace: float = 10.0) -> None:
+    def close(self, grace: float = 10.0, lock_wait: float = CLOSE_LOCK_SECONDS) -> None:
         """Stop for good: this manager never starts an engine again (Harbor is quitting)."""
-        with self._lock:
-            self._closed = True
+        # Set before the lock: a start holding it while its prepare() waits for macOS's privacy
+        # prompt re-checks this afterwards and launches nothing (_start).
+        self._closed = True
+        if not self._lock.acquire(timeout=lock_wait):
+            # That start holds the lock, maybe for as long as the prompt stays unanswered, and
+            # quitting must not wait for it. _start returns early while a child of ours runs,
+            # so none should be; one found anyway is stopped without the lock.
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(grace)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            return
+        try:
             self._stop(grace)
+        finally:
+            self._lock.release()
 
     def _stop(self, grace: float) -> None:
         proc, self._proc, self._incarnation = self._proc, None, None

@@ -83,10 +83,46 @@ def persist_default() -> None:
         log.warning("Harbor could not save its first-launch engine selection")
 
 
+# How long a start waits to save the first-launch choice (service/main.py _STARTUP_STEP_SECONDS).
+_PERSIST_WAIT_SECONDS = 5.0
+_persist_task: asyncio.Task | None = None
+
+
+def persist_default_task() -> asyncio.Task:
+    """persist_default, run once per event loop in a thread and shared: service/main.py's
+    lifespan starts it and waits a bounded time, and this router's lifespan, which FastAPI
+    runs after main's (before serving), finds it started and does not wait again."""
+    global _persist_task
+    loop = asyncio.get_running_loop()
+    if _persist_task is None or _persist_task.get_loop() is not loop:
+        _persist_task = loop.create_task(asyncio.to_thread(persist_default))
+    return _persist_task
+
+
+def _persist_started_here() -> bool:
+    try:
+        return _persist_task is not None and _persist_task.get_loop() is asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+
 @asynccontextmanager
 async def _lifespan(app):
-    await asyncio.to_thread(persist_default)
-    yield
+    # Saving can wait on a lock another backend holds; serving never waits for it unbounded.
+    # Within Harbor main's lifespan already started (and bounded, and stops) it; this router
+    # alone in an app starts it here, waits as long, and cancels the wait when the app stops.
+    owner = not _persist_started_here()
+    task = persist_default_task()
+    if owner:
+        try:
+            await asyncio.wait_for(asyncio.shield(task), _PERSIST_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            log.warning("Harbor is serving before its first-launch engine selection is saved")
+    try:
+        yield
+    finally:
+        if owner and not task.done():
+            task.cancel()
 
 
 router = APIRouter(prefix="/engine", tags=["engine"], lifespan=_lifespan)

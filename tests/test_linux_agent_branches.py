@@ -299,7 +299,8 @@ def test_a_linux_start_skips_every_omlx_step(host, monkeypatch):
     monkeypatch.setattr(main, "ensure_omlx", ensure_omlx)
     monkeypatch.setattr(main, "cloud_super_model_enabled", lambda: False)
     # Skills, Google Workspace, MCP and the research store.
-    monkeypatch.setattr(skills, "load", lambda: None)
+    monkeypatch.setattr(skills, "scan", lambda: (0, {}, []))       # read off the loop
+    monkeypatch.setattr(skills, "publish", lambda *a: {})          # published on it
     monkeypatch.setattr(google_workspace, "ensure_env", lambda: None)
     monkeypatch.setattr(google_workspace, "sync_credentials", lambda *a, **k: None)
     monkeypatch.setattr(gmail_source, "connected_accounts", lambda: [])

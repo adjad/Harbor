@@ -112,8 +112,9 @@ def _refresh_engine_folders() -> None:
     """The built-in engine's next start lists the new folders (it reads them when it starts)."""
     from service.engine import runtime
     if runtime._manager is not None:
-        runtime._manager.extra_model_dirs = advanced_settings.engine_folders(
-            own=runtime._manager.layout.models_dir)
+        # Wins over a search still waiting for macOS's prompt (EngineManager.choose_folders).
+        runtime._manager.choose_folders(advanced_settings.engine_folders(
+            own=runtime._manager.layout.models_dir))
 
 
 @router.post("/settings/advanced", dependencies=[Depends(_native_only)])
