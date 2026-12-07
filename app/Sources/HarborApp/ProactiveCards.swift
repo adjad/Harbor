@@ -113,6 +113,12 @@ final class ProactiveActions: ObservableObject {
     @Published var emailHeroID: String? = nil
     /// Whether the Emails tab is the one showing (set as the panel lays out; the pager reads it).
     var onEmailsTab = false
+    /// Ready's large card's pages in Today and Earlier (set as the panel lays
+    /// out, like onEmailsTab; the pager, its switch and the meta line read it).
+    var readyGroups = BriefReady.PageGroups(today: [], earlier: [])
+    /// The pages' turning order the last time the chosen page (heroID) was
+    /// among them: when it leaves (done, sent, dismissed) the page after it shows.
+    var readyPlace: [String] = []
     /// The same, published once the Brief has laid out, for the Brief's footer
     /// (what Harbor read), which the Emails tab leaves out.
     @Published var emailsTabShown = false
@@ -767,6 +773,8 @@ struct ProactiveBriefSection: View, Equatable {
         /// Every open to-do, for the board: an email's own to-do (left off it, as the same
         /// email) still moves that email to the column its due date puts it in.
         var boardTodos: [ProactiveTodo] = []
+        /// Every thread the plan lists, for when each page's email or text arrived (Today or Earlier).
+        var threads: [ProactiveThread] = []
         var count: Int { asks.count + study.count + found.count + due.count + mail.count + emailPages.count }
         /// The emails important enough for Ready too: the ones waiting on a reply.
         var importantEmails: [ProactiveThread] { emails.filter(\.needsReply) }
@@ -833,7 +841,7 @@ struct ProactiveBriefSection: View, Equatable {
                      due: dueSoon.filter { BriefReady.dueTag(day: $0.day) != nil }, mail: mail, emails: emails,
                      emailCards: emailCards, emailTodos: BriefReady.emailTodos(messages, besides: emails, cards: emailCards),
                      readyEmailTodos: BriefReady.emailTodos(messages, besides: emails.filter(\.needsReply), cards: emailCards),
-                     boardTodos: messages)
+                     boardTodos: messages, threads: shown.threads)
     }
 
     /// "Found in your mail" while the person has it showing ("live"): every
@@ -920,7 +928,7 @@ struct ProactiveBriefSection: View, Equatable {
             if tab == .emails {
                 emailBoard(held.emailPages, todos: held.boardTodos)
             } else {
-                pageStack(pages, emails: false)
+                pageStack(pages, groups: pageGroups(pages, threads: held.threads))
                 if !rest.isEmpty || studyCards.moreLine != nil { otherCards(rest) }
                 if MailMemoryNotes.shows(mailMemory) {
                     MailMemoryNotes(memory: mailMemory, addLabel: "Add?", onResize: { model.onResize() })
@@ -935,22 +943,115 @@ struct ProactiveBriefSection: View, Equatable {
         .overlay(shape.stroke(Theme.warn.opacity(0.24), lineWidth: 1))
     }
 
-    /// The large card: one page at a time, turned with ‹ › or a sideways scroll.
-    @ViewBuilder private func pageStack(_ pages: [ReadyPage], emails: Bool) -> some View {
-        if !pages.isEmpty {
-            let ids: [String] = pages.map(\.id)
-            let hero: String? = emails ? actions.emailHeroID : actions.heroID
-            let index: Int = ids.firstIndex { $0 == hero } ?? 0
+    /// Ready's large card: one page at a time, turned with ‹ › or a sideways
+    /// scroll. Its pages are in Today and Earlier (BriefReady.PageGroups),
+    /// turned Today then Earlier. With nothing chosen, Today's first page shows
+    /// (else Earlier's); when the chosen page leaves, the one after it. (The
+    /// Emails tab is a board, with its own opened email: openEmail.)
+    @ViewBuilder private func pageStack(_ pages: [ReadyPage], groups: BriefReady.PageGroups) -> some View {
+        let ids: [String] = groups.order
+        if let shown = groups.shown(hero: actions.heroID, remembered: actions.readyPlace),
+           let page = pages.first(where: { $0.id == shown }),
+           let index = ids.firstIndex(of: shown) {
+            let _ = rememberReadyPlace(groups)
             Group {
-                switch pages[index] {
+                switch page {
                 case .card(let card): cardView(card, position: index, of: ids)
                 case .todo(let todo): todoCard(todo, position: index, of: ids)
                 case .email(let thread): emailCard(thread, position: index, of: ids)
                 }
             }
-            .id(ids[index])
+            .id(shown)
             .transition(.opacity)
             .background(HorizontalSwipe { step in turnPage(by: step, of: ids) })
+        }
+    }
+
+    /// Kept for the pager and the next layout (not published, as onEmailsTab).
+    private func rememberReadyPlace(_ groups: BriefReady.PageGroups) {
+        actions.readyGroups = groups
+        if let hero = actions.heroID, groups.order.contains(hero) { actions.readyPlace = groups.order }
+    }
+
+    /// Each page by when its email or text arrived: a thread's own time, a card's
+    /// or to-do's thread's (none: Earlier), against the start of today here.
+    private func pageGroups(_ pages: [ReadyPage], threads: [ProactiveThread]) -> BriefReady.PageGroups {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = today.timezone
+        let arrivals: [(id: String, arrived: Double?)] = pages.map { page in
+            switch page {
+            case .card(let card): return (page.id, BriefReady.arrival(card: card, threads: threads))
+            case .todo(let todo): return (page.id, BriefReady.arrival(todo: todo, threads: threads))
+            case .email(let thread): return (page.id, BriefReady.arrival(thread))
+            }
+        }
+        return BriefReady.PageGroups(arrivals, now: today.now, calendar: calendar)
+    }
+
+    /// The groups the pager turns through: Ready's, else every page as one group.
+    private func pagerGroups(_ pages: [String]) -> BriefReady.PageGroups {
+        if !actions.onEmailsTab && actions.readyGroups.order == pages { return actions.readyGroups }
+        return BriefReady.PageGroups(today: pages, earlier: [])
+    }
+
+    /// A page's meta line, with "NEW" (amber) or "EARLIER" (muted) ahead of it
+    /// when `group` is given (Ready's switch beside it on one row); otherwise
+    /// as it always was.
+    @ViewBuilder private func metaLine(_ line: String, color: Color, group: BriefReady.PageGroup?, help: String?) -> some View {
+        let text: Text = metaText(line, color: color, group: group)
+            .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
+        if let help { text.lineLimit(1).help(help) } else { text.lineLimit(1) }
+    }
+
+    private func metaText(_ line: String, color: Color, group: BriefReady.PageGroup?) -> Text {
+        guard let group else { return Text(line).foregroundStyle(color) }
+        let word = Text(group.metaWord).foregroundStyle(group == .today ? Theme.warn : Theme.textMuted)
+        return line.isEmpty ? word : word + Text(" · " + line).foregroundStyle(color)
+    }
+
+    /// A large card's top line, the same for a card, a to-do and an email: its
+    /// tag, its meta line, "‹ 2 of 4 ›" when there is more than one page, then
+    /// `trailing` (Dismiss, Later, Clear). On Ready with pages in both groups
+    /// the Today | Earlier switch joins it: on the one row, beside the pager
+    /// with the group's word ahead of the meta line, when all of it fits with
+    /// the meta line whole; else on a row of its own above, and the head row
+    /// is as it was (the switch above already says the group).
+    @ViewBuilder private func pageHead<Trailing: View>(tag: String, meta: String, metaColor: Color = Theme.textMuted,
+                                                       metaHelp: String? = nil, pageID: String,
+                                                       position: Int, of pages: [String],
+                                                       @ViewBuilder trailing: @escaping () -> Trailing) -> some View {
+        let groups: BriefReady.PageGroups = pagerGroups(pages)
+        let id: String = pages.indices.contains(position) ? pages[position] : pageID
+        if pages.count > 1 && groups.showsSwitch {
+            ViewThatFits(in: .horizontal) {
+                // Chosen only when the meta line fits at its full width.
+                HStack(alignment: .center, spacing: 8) {
+                    readyTag(tag)
+                    metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp).fixedSize()
+                    Spacer(minLength: 4)
+                    groupSwitch(groups, shown: id)
+                    pager(groups, shown: id, of: pages)
+                    trailing()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    groupSwitch(groups, shown: id)
+                    HStack(alignment: .center, spacing: 8) {
+                        readyTag(tag)
+                        metaLine(meta, color: metaColor, group: nil, help: metaHelp)
+                        Spacer(minLength: 4)
+                        pager(groups, shown: id, of: pages)
+                        trailing()
+                    }
+                }
+            }
+        } else {
+            HStack(alignment: .center, spacing: 8) {
+                readyTag(tag)
+                metaLine(meta, color: metaColor, group: nil, help: metaHelp)
+                Spacer(minLength: 4)
+                if pages.count > 1 { pager(groups, shown: id, of: pages) }
+                trailing()
+            }
         }
     }
 
@@ -1887,14 +1988,8 @@ struct ProactiveBriefSection: View, Equatable {
     private func cardHead(_ card: ProactiveCard, position: Int, of cards: [String],
                           fire: ProactiveActions.Fire?) -> some View {
         let tag: String = BriefReady.cardTag(method: card.action?.method ?? "", hasDraft: !(card.action?.draft ?? "").isEmpty)
-        return HStack(alignment: .center, spacing: 8) {
-            readyTag(tag)
-            Text(card.metaLine)
-                .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
-                .foregroundStyle(card.harborDidThis ? Theme.textSecondary : Theme.textMuted).lineLimit(1)
-                .help(card.why)
-            Spacer(minLength: 4)
-            if cards.count > 1 { pager(position: position, of: cards) }
+        return pageHead(tag: tag, meta: card.metaLine, metaColor: card.harborDidThis ? Theme.textSecondary : Theme.textMuted,
+                        metaHelp: card.why, pageID: card.id, position: position, of: cards) {
             if card.isGroup {
                 // A group has no Dismiss: each row has its own Undo, and it leaves with its rows.
                 EmptyView()
@@ -1910,13 +2005,16 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// "‹ 1 of 3 ›": the previous and next page of the large card. A sideways
     /// scroll on the card turns it too (HorizontalSwipe).
-    private func pager(position: Int, of pages: [String]) -> some View {
-        HStack(spacing: 0) {
-            pageButton("chevron.left", help: "Previous card", spoken: "Previous card") { turnPage(by: -1, of: pages) }
-            Text("\(position + 1) of \(pages.count)").monospacedDigit()
+    /// The count is within the group shown on Ready ("Today, card 2 of 4").
+    private func pager(_ groups: BriefReady.PageGroups, shown id: String, of pages: [String]) -> some View {
+        let back: String = groups.arrowLabel(from: id, by: -1)
+        let ahead: String = groups.arrowLabel(from: id, by: 1)
+        return HStack(spacing: 0) {
+            pageButton("chevron.left", help: back, spoken: back) { turnPage(by: -1, of: pages) }
+            Text(groups.counterText(id)).monospacedDigit()
                 .font(.harbor(size: 11.5, weight: .medium)).foregroundStyle(Theme.textMuted)
-                .accessibilityLabel("Card \(position + 1) of \(pages.count)")
-            pageButton("chevron.right", help: "Next card", spoken: "Next card") { turnPage(by: 1, of: pages) }
+                .accessibilityLabel(groups.counterLabel(id))
+            pageButton("chevron.right", help: ahead, spoken: ahead) { turnPage(by: 1, of: pages) }
         }
         .fixedSize()
     }
@@ -1925,13 +2023,43 @@ struct ProactiveBriefSection: View, Equatable {
         PagerArrow(symbol: symbol, help: help, spoken: spoken, action: action)
     }
 
-    /// Shows the page `step` away, wrapping at either end.
+    /// "Today 4 | Earlier 3": the chosen one is the group of the page shown.
+    /// A tap shows that group's first page.
+    private func groupSwitch(_ groups: BriefReady.PageGroups, shown id: String) -> some View {
+        let chosen: BriefReady.PageGroup? = groups.group(of: id)
+        return HStack(spacing: 2) {
+            ForEach(BriefReady.PageGroup.allCases, id: \.self) { group in
+                GroupSegment(title: groups.segmentTitle(group), spoken: groups.segmentLabel(group),
+                             group: group, on: group == chosen) {
+                    showGroup(group, groups)
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Today or earlier")
+    }
+
+    /// A segment of the switch: that group's first page.
+    private func showGroup(_ group: BriefReady.PageGroup, _ groups: BriefReady.PageGroups) {
+        guard let first = groups.first(of: group) else { return }
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
+            actions.heroID = first
+            actions.showingPage(first)
+        }
+        model.onResize()
+    }
+
+    /// Shows the page `step` away, wrapping at either end. On Ready, through
+    /// Today then Earlier (BriefReady.PageGroups.step).
     private func turnPage(by step: Int, of pages: [String]) {
         guard pages.count > 1 else { return }
         // The Emails tab keeps its own place, so switching tabs never loses either.
         let emails: Bool = actions.onEmailsTab
-        let at: Int = pages.firstIndex { $0 == (emails ? actions.emailHeroID : actions.heroID) } ?? 0
-        let next: String = pages[((at + step) % pages.count + pages.count) % pages.count]
+        let groups: BriefReady.PageGroups = pagerGroups(pages)
+        let at: String? = groups.shown(hero: emails ? actions.emailHeroID : actions.heroID,
+                                       remembered: emails ? [] : actions.readyPlace)
+        guard let next: String = at.flatMap({ groups.step(from: $0, by: step) }) else { return }
         withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
             if emails { actions.emailHeroID = next } else { actions.heroID = next }
             actions.showingPage(next)
@@ -1950,13 +2078,8 @@ struct ProactiveBriefSection: View, Equatable {
         let added: Bool = actions.isAddedToDay(todo)
         let clearing: Bool = itemActions.busy[todo.briefRow.id] != nil
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                readyTag(BriefReady.todoTag(todo, now: now))
-                Text(BriefReady.todoMeta(todo))
-                    .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
-                    .foregroundStyle(Theme.textMuted).lineLimit(1)
-                Spacer(minLength: 4)
-                if pages.count > 1 { pager(position: position, of: pages) }
+            pageHead(tag: BriefReady.todoTag(todo, now: now), meta: BriefReady.todoMeta(todo),
+                     pageID: BriefReady.todoPageID(todo.id), position: position, of: pages) {
                 if clearing {
                     ProgressView().controlSize(.mini)
                 } else if todo.briefRow.fingerprint != nil {
@@ -2044,13 +2167,9 @@ struct ProactiveBriefSection: View, Equatable {
         let who: String = thread.shownWho.isEmpty ? "Someone" : thread.shownWho
         let title: String = BriefReady.emailTitle(thread)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                readyTag(BriefReady.emailTag(thread))
-                Text(BriefReady.emailMeta(thread, time: timeLabel(thread.receivedTs)))
-                    .font(.harbor(size: 10, weight: .medium, design: .monospaced)).tracking(0.6)
-                    .foregroundStyle(Theme.textMuted).lineLimit(1)
-                Spacer(minLength: 4)
-                if pages.count > 1 { pager(position: position, of: pages) }
+            pageHead(tag: BriefReady.emailTag(thread), meta: BriefReady.emailMeta(thread, time: timeLabel(thread.receivedTs)),
+                     pageID: BriefReady.emailPageID(thread.id), position: position, of: pages) {
+                EmptyView()
             }
             Text(title)
                 .font(.harbor(size: 15.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
@@ -3808,6 +3927,53 @@ private struct ReadyTabButton: View {
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// One segment of Ready's Today | Earlier switch: a small capsule inside a
+/// 28 pt tall target, as tall as the pager's arrows beside it. Chosen, Today
+/// is an amber tint with amber words (READY FOR YOU's "needs you" accent) and
+/// Earlier the neutral chip fill; not chosen, muted words and no fill. With
+/// Increase Contrast the chosen capsule is outlined too.
+private struct GroupSegment: View {
+    let title: String
+    let spoken: String
+    let group: BriefReady.PageGroup
+    let on: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    private var words: Color {
+        guard on else { return hovering ? Theme.textSecondary : Theme.textMuted }
+        return group == .today ? Theme.warn : Theme.textSecondary
+    }
+
+    private var fill: Color {
+        guard on else { return Color.white.opacity(hovering ? 0.06 : 0) }
+        return group == .today ? Theme.warn.opacity(Theme.increaseContrast ? 0.26 : 0.16) : Theme.chipFill
+    }
+
+    private var stroke: Color {
+        guard on, Theme.increaseContrast else { return .clear }
+        return group == .today ? Theme.warn.opacity(0.75) : Theme.chipStroke
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).monospacedDigit()
+                .font(.harbor(size: 10, weight: .semibold, design: .monospaced)).tracking(0.3)
+                .foregroundStyle(words).lineLimit(1).fixedSize()
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Capsule().fill(fill))
+                .overlay(Capsule().stroke(stroke, lineWidth: 1))
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(group == .today ? "What arrived today" : "What arrived before today")
+        .accessibilityLabel(spoken)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }
