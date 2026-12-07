@@ -1147,6 +1147,169 @@ extension BriefReady {
         return "Harbor made a to-do from " + from
     }
 
+    // MARK: Ready's large card in two groups: Today and Earlier
+
+    /// Which group a page of Ready's large card is in: what arrived since local
+    /// midnight, or before it.
+    enum PageGroup: String, CaseIterable, Equatable {
+        case today, earlier
+        /// The switch's word: "Today", "Earlier".
+        var title: String { self == .today ? "Today" : "Earlier" }
+        /// The meta line's leading word: "NEW · MAIL", "EARLIER · MAIL".
+        var metaWord: String { self == .today ? "NEW" : "EARLIER" }
+    }
+
+    /// Today when the source item arrived at or after the start of `now`'s day
+    /// in `calendar` (its time zone); a time still ahead counts as Today. No
+    /// usable time (missing, zero or less, not finite) is Earlier.
+    static func pageGroup(arrived: Double?, now: Date, calendar: Calendar) -> PageGroup {
+        guard let arrived, arrived.isFinite, arrived > 0 else { return .earlier }
+        return arrived >= calendar.startOfDay(for: now).timeIntervalSince1970 ? .today : .earlier
+    }
+
+    /// A thread's item id: its id without "thread:" (what a card's source and a to-do's ref carry).
+    static func threadItem(_ thread: ProactiveThread) -> String {
+        thread.id.hasPrefix("thread:") ? String(thread.id.dropFirst("thread:".count)) : thread.id
+    }
+
+    /// When an email or text arrived: its own received time.
+    static func arrival(_ thread: ProactiveThread) -> Double? { thread.receivedTs }
+
+    /// When a card's source arrived: the latest received time of the threads it
+    /// names (a source ref is the thread's item, or its reply reference is the
+    /// thread's message). A card carries no time of its own, so none is nil.
+    static func arrival(card: ProactiveCard, threads: [ProactiveThread]) -> Double? {
+        let refs = Set(card.sources.map(\.ref).filter { !$0.isEmpty })
+        let message = card.replyRef["message_id"] ?? ""
+        return threads.filter { thread in
+            refs.contains(threadItem(thread)) || refs.contains(thread.id)
+                || (!message.isEmpty && thread.replyRef["message_id"] == message)
+        }.compactMap(\.receivedTs).max()
+    }
+
+    /// When the email or text a to-do was made from arrived: its thread's
+    /// received time (by the to-do's ref). Its due time is not when it arrived,
+    /// so a to-do with no listed thread is nil.
+    static func arrival(todo: ProactiveTodo, threads: [ProactiveThread]) -> Double? {
+        guard !todo.ref.isEmpty else { return nil }
+        return threads.filter { threadItem($0) == todo.ref || $0.id == todo.ref }.compactMap(\.receivedTs).max()
+    }
+
+    /// "NEW · MAIL": the group's word ahead of a page's meta line.
+    static func groupedMeta(_ group: PageGroup, meta: String) -> String {
+        meta.isEmpty ? group.metaWord : group.metaWord + " · " + meta
+    }
+
+    /// Ready's large card's pages split into Today and Earlier, each in the
+    /// pages' own order. Turning steps through Today then Earlier and wraps,
+    /// so Next past Today's last page is Earlier's first, Previous before
+    /// Earlier's first is Today's last, Previous on Today's first is Earlier's
+    /// last (Today's last with Earlier empty) and Next on Earlier's last is
+    /// Today's first (Earlier's first with Today empty).
+    struct PageGroups: Equatable {
+        var today: [String]
+        var earlier: [String]
+
+        init(today: [String], earlier: [String]) {
+            self.today = today
+            self.earlier = earlier
+        }
+
+        /// A stable partition of `pages` (id, when its source arrived) by `pageGroup`.
+        init(_ pages: [(id: String, arrived: Double?)], now: Date, calendar: Calendar) {
+            var today: [String] = [], earlier: [String] = []
+            for page in pages {
+                if BriefReady.pageGroup(arrived: page.arrived, now: now, calendar: calendar) == .today {
+                    today.append(page.id)
+                } else {
+                    earlier.append(page.id)
+                }
+            }
+            self.init(today: today, earlier: earlier)
+        }
+
+        /// Every page in turning order: Today's, then Earlier's.
+        var order: [String] { today + earlier }
+
+        /// The switch shows only while both groups have pages.
+        var showsSwitch: Bool { !today.isEmpty && !earlier.isEmpty }
+
+        func ids(in group: PageGroup) -> [String] { group == .today ? today : earlier }
+
+        func group(of id: String) -> PageGroup? {
+            today.contains(id) ? .today : earlier.contains(id) ? .earlier : nil
+        }
+
+        /// The page a group's segment shows: its first.
+        func first(of group: PageGroup) -> String? { ids(in: group).first }
+
+        /// The page shown with nothing chosen: Today's first, else Earlier's first.
+        var opening: String? { order.first }
+
+        /// The page to show: the chosen one while it is a page; when it left, the
+        /// next one still here after it in the order it was last shown in
+        /// (`remembered`), wrapping; else the opening page.
+        func shown(hero: String?, remembered: [String]) -> String? {
+            let here = order
+            guard let hero else { return opening }
+            if here.contains(hero) { return hero }
+            if let at = remembered.firstIndex(of: hero) {
+                let after = remembered[(at + 1)...] + remembered[..<at]
+                if let next = after.first(where: { here.contains($0) }) { return next }
+            }
+            return opening
+        }
+
+        /// The page `step` away from `id` in turning order, wrapping at either end.
+        func step(from id: String, by step: Int) -> String? {
+            let here = order
+            guard !here.isEmpty else { return nil }
+            let at = here.firstIndex(of: id) ?? 0
+            return here[((at + step) % here.count + here.count) % here.count]
+        }
+
+        /// Where `id` is: 1-based within its group and the group's size while the
+        /// switch shows, else within every page.
+        func counter(_ id: String) -> (position: Int, count: Int) {
+            let list: [String] = showsSwitch ? (group(of: id).map(ids(in:)) ?? order) : order
+            return ((list.firstIndex(of: id) ?? 0) + 1, list.count)
+        }
+
+        /// "2 of 4".
+        func counterText(_ id: String) -> String {
+            let at = counter(id)
+            return "\(at.position) of \(at.count)"
+        }
+
+        /// "Today, card 2 of 4" while the switch shows; else "Card 2 of 4".
+        func counterLabel(_ id: String) -> String {
+            let at = counter(id)
+            guard showsSwitch, let group = group(of: id) else { return "Card \(at.position) of \(at.count)" }
+            return "\(group.title), card \(at.position) of \(at.count)"
+        }
+
+        /// "Next card", or "Next card, Earlier" when the step goes to the other group.
+        func arrowLabel(from id: String, by step: Int) -> String {
+            let base = step < 0 ? "Previous card" : "Next card"
+            guard showsSwitch, let here = group(of: id), let next = self.step(from: id, by: step),
+                  let there = group(of: next), there != here else { return base }
+            return base + ", " + there.title
+        }
+
+        /// A segment's words: "Today 4".
+        func segmentTitle(_ group: PageGroup) -> String { "\(group.title) \(ids(in: group).count)" }
+
+        /// A segment's spoken label: "Today, 4 cards".
+        func segmentLabel(_ group: PageGroup) -> String {
+            let count = ids(in: group).count
+            return "\(group.title), \(count) card" + (count == 1 ? "" : "s")
+        }
+
+        /// The meta line's leading group for `id`: only while the switch shows
+        /// (the view adds it only when the switch shares the head row).
+        func metaGroup(_ id: String) -> PageGroup? { showsSwitch ? group(of: id) : nil }
+    }
+
     // MARK: The Emails tab
 
     /// READY FOR YOU's two tabs: what Harbor got ready, and the emails to read.

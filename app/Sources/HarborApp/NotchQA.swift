@@ -93,6 +93,8 @@ enum NotchQADriver {
         let c3Week = dayModel(.ready, study: true, calendarFacts: true, week: true)
         // Ready with a dozen more invented emails: the Emails board's columns scroll.
         let manyEmails = dayModel(.manyEmails)
+        // Ready with Dana's email arrived this morning: READY's large card in Today and Earlier.
+        let danaToday = dayModel(.danaToday)
         // First-day states: a new user's empty day, the same day with Calendar,
         // Reminders, Mail and Messages unreadable, and the service still starting.
         func variantModel(_ variant: DayVariant) -> TodayModel {
@@ -224,6 +226,10 @@ enum NotchQADriver {
             ("day-c3-week", .day, { AnyView(NotchDayView(model: model, today: c3Week)) }),
             ("day-c3-week-wide", .day, { AnyView(NotchDayView(model: model, today: c3Week, wide: true)) }),
             ("brief-legacy-study", .brief, { AnyView(NotchBriefView(model: model, today: schoolLegacy, open: nil)) }),
+            // READY's large card split into Today (Dana's drafted reply) and Earlier: the switch
+            // beside the pager when the row fits (stacked), on its own row above it side by side.
+            ("brief-groups", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: briefState())) }),
+            ("brief-groups-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: briefState(), wide: true)) }),
         ] + NotchQASetup.scenes() + panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
         for scene in scenes {
@@ -265,6 +271,9 @@ enum NotchQADriver {
                 await school.refreshUpcoming()
                 await school.refreshStoredBrief()
             }
+            await danaToday.refresh()
+            await danaToday.refreshUpcoming()
+            await danaToday.refreshStoredBrief()
             // The week read before the first frame, so its row opens full height.
             if let plan = c3Week.currentPlan {
                 var weekCalendar = Calendar(identifier: .gregorian)
@@ -292,7 +301,8 @@ enum NotchQADriver {
                 c3Late.currentPlan != nil &&
                 c3NoCalendar.currentPlan?.calendarState == .unread &&
                 c3Week.weekReply?.days.count == 7 &&
-                (manyEmails.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12
+                (manyEmails.currentPlan?.workspace?.proactive?.threads.count ?? 0) > 12 &&
+                danaToday.currentPlan?.workspace?.proactive?.cards.count == 4
             }
             while !populated() && Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
@@ -518,7 +528,8 @@ enum NotchQADriver {
 
     /// Which `workspace.proactive` the fixture carries.
     /// `manyEmails` is `ready` with more invented emails, so every board column passes three rows and scrolls.
-    enum ProactiveFixture { case ready, working, none, manyEmails }
+    /// `danaToday` is `ready` with Dana's email arrived this morning, so READY's large card has Today and Earlier.
+    enum ProactiveFixture { case ready, working, none, manyEmails, danaToday }
 
     /// A first-day state: `dayOne` is a new user's empty day with every source
     /// read; `blocked` is that day with Calendar and Reminders access off and
@@ -627,7 +638,8 @@ enum NotchQADriver {
     /// block time for, Dana's exam email, "Jo: let's talk tmrw", a recruiter's
     /// coffee chat and a Trader Joe's reminder; three cards, seven to-dos and
     /// six thread summaries (one from a linked judge account).
-    static func fixtureProactive(dayStart: Double, working: Bool, manyEmails: Bool = false) -> [String: Any] {
+    static func fixtureProactive(dayStart: Double, working: Bool, manyEmails: Bool = false,
+                                 danaToday: Bool = false) -> [String: Any] {
         func at(_ h: Double) -> Double { dayStart + h * 3600 }
         let me = "me"
         let cards: [[String: Any]] = [
@@ -695,7 +707,7 @@ enum NotchQADriver {
         let threadRows: [[String: Any]] = [
             ["id": "t-ed", "source": "mail", "account": me, "who": "Dana", "title": "Exam 1 timing",
              "summary": "Asks if you can take Exam 1 early on Tuesday morning; the exam itself is Wednesday at 10.",
-             "needs_reply": true, "received_ts": at(-14),
+             "needs_reply": true, "received_ts": danaToday ? at(8) : at(-14),
              "reply_ref": ["message_id": "<dana-1@example.edu>", "account": me, "account_id": "acct-1"]],
             ["id": "t-jo", "source": "messages", "account": me, "who": "Jo Tanaka", "title": "",
              "summary": "Wants to talk tomorrow; nothing urgent, just catching up.",
@@ -843,7 +855,8 @@ enum NotchQADriver {
         ]
         if proactive != .none {
             workspace["proactive"] = fixtureProactive(dayStart: dayStart, working: proactive == .working,
-                                                      manyEmails: proactive == .manyEmails)
+                                                      manyEmails: proactive == .manyEmails,
+                                                      danaToday: proactive == .danaToday)
         }
         // Study (service/study/day_hook.py): two study blocks before what they're
         // for, both deadlines, and the summary behind the Brief's SCHOOL line.
