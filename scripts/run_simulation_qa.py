@@ -512,6 +512,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_day_past_purpose.py",
     # Day Remove on a suggestion: kept out of Replan over a scratch store; nothing native.
     "tests/test_day_remove_suggestion.py",
+    # Day blocks keep their given time: invented tasks, events and assignments over a scratch
+    # store and an inert in-process snapshot; nothing native, no network.
+    "tests/test_day_fixed_times.py",
     # Messages read-failure reasons over module state and an inert ASGI app; no native reader.
     "tests/test_messages_read_failure.py",
     # Unchanged-sync replays (POST /assistant/sync/unchanged) over invented Messages and Mail
