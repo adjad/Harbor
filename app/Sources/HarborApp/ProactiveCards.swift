@@ -2023,8 +2023,11 @@ struct ProactiveBriefSection: View, Equatable {
                     if actions.dismissing.contains(card.id) {
                         ProgressView().controlSize(.mini)
                     } else if fire != .sending, !isDone(fire) {
+                        // Set apart and quieter: it is permanent, and must not be a slip away from Send or Edit.
                         secondary(words.spoken) { Task { await actions.dismiss(card, today: today) } }
                             .help(words.help)
+                            .opacity(0.62)
+                            .padding(.leading, 16)
                     }
                 }
                 Spacer(minLength: 4)
@@ -2218,8 +2221,11 @@ struct ProactiveBriefSection: View, Equatable {
                     }
                     if board != nil, !clearing, todo.briefRow.fingerprint != nil, let words = BriefReady.letGo(.todo) {
                         // On the board the ✕ closes the email; Clear is here instead.
+                        // Set apart and quieter, like the card's Dismiss.
                         secondary(words.spoken) { Task { await itemActions.perform(.clear, on: todo.briefRow); model.onResize() } }
                             .help(words.help)
+                            .opacity(0.62)
+                            .padding(.leading, 16)
                     }
                 }
                 Spacer(minLength: 4)
