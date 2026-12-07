@@ -90,7 +90,9 @@ def test_harbors_own_folder_comes_first_so_its_copy_wins(tmp_path):
 def test_the_runtime_engine_gets_the_user_folders_and_never_reads_omlx_settings():
     runtime = (ROOT / "service/engine/runtime.py").read_text()
     # The folders chosen in Settings › Models › Advanced, else the usual ones (advanced_settings.engine_folders).
-    assert "extra_model_dirs=_extra_dirs(layout)" in runtime
+    # Found by the first prepare(), never when the manager is made (startup must not wait on
+    # macOS's privacy prompt: tests/test_startup_privacy_prompt.py).
+    assert "find_folders=lambda: _extra_dirs(layout)" in runtime
     assert "engine_folders(own=layout.models_dir)" in runtime
     assert "return user_model_dirs(own=layout.models_dir)" in runtime
     source = (ROOT / "service/engine/manager.py").read_text()

@@ -1115,6 +1115,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
+    # The service serves while macOS's privacy prompt holds a model-folder or skill-folder
+    # look: blocking stubs on invented tmp folders, lifespan(None), no socket, no engine.
+    "tests/test_startup_privacy_prompt.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {

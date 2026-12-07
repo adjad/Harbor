@@ -399,6 +399,34 @@ def _refuse_hidden_tool(tool_name: str) -> None:
         raise HTTPException(status_code=409, detail=reason)
 
 
+# How long startup waits for a step that reaches outside Harbor's own folders before it
+# serves without it. macOS holds a file call in Desktop, Documents, Downloads, iCloud Drive or
+# a removable disk until the person answers its privacy prompt: a backend once sat at
+# "Waiting for application startup" for 36 minutes behind one, port closed, app unreachable.
+_STARTUP_STEP_SECONDS = 5.0
+
+
+async def _startup_step(name: str, work, lingering: list, seconds: float | None = None) -> bool:
+    """Await a startup step for at most `seconds`, then serve without it.
+
+    `work` is a coroutine or task, usually asyncio.to_thread(...). Past the bound it goes on
+    in the background, kept in `lingering` (the shutdown cancels and gathers those), and one
+    `[lifecycle]` line names it. Only for steps nothing needs finished before serving: one a
+    later feature depends on must be awaited by that feature (as the engine start waits for
+    EngineManager.prepare), never abandoned. True when it finished in time; its error,
+    BaseException included, comes out here as before."""
+    task = asyncio.ensure_future(work)
+    try:
+        await asyncio.wait_for(asyncio.shield(task), _STARTUP_STEP_SECONDS if seconds is None else seconds)
+        return True
+    except asyncio.TimeoutError:
+        lingering.append(task)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())   # never left unread
+        print(f"[lifecycle] {name} is still running (macOS may be asking for access to a folder); "
+              "serving without waiting for it", flush=True)
+        return False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lifespan_started = time.monotonic()
@@ -426,20 +454,41 @@ async def lifespan(app: FastAPI):
             print(f"[engine] {exc}", file=sys.stderr, flush=True)
             raise SystemExit(f"Harbor's service can't start: {exc}") from None
     hostplatform.hide_mac_only_tools()      # does nothing on macOS
+    # Startup steps that ran past _STARTUP_STEP_SECONDS and finish in the background
+    # (_startup_step); cancelled and gathered at shutdown like the tasks below.
+    lingering: list = []
     if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # Make the first-launch engine choice sticky now, not when Settings is first opened.
+        # Bounded: it checks /Applications and waits on a lock another backend may hold, and
+        # nothing needs it saved before serving (the choice in force is already made).
         from service.engine.api import persist_default as persist_engine_default
-        await asyncio.to_thread(persist_engine_default)
+        await _startup_step("saving the engine choice", asyncio.to_thread(persist_engine_default), lingering)
     if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # The engine runs in its own session, so a crash or a SIGKILL of the previous backend
         # leaves it running (and holding its memory). Stop it in either mode before anything
-        # else looks at the port.
+        # else looks at the port. Awaited in full: only Harbor's own engine.pid, /bin/ps and the
+        # kernel's process table, no privacy prompt; and a reap still running when an engine
+        # starts could take the new engine for the old one.
         from service.engine.runtime import reap_orphan
         await asyncio.to_thread(reap_orphan)
+    engine_prepare_task = None
     if is_bundled() and remote_only_profile() is None:
-        # The client reads the engine's key from its settings file at construction.
-        from service.engine.runtime import manager
-        await asyncio.to_thread(manager().prepare)
+        # The client reads the engine's key from its settings file at construction: written
+        # now, from Harbor's own engine folder only. The rest of the engine's settings name
+        # the person's model folders (Desktop, Documents, a folder chosen in Settings, maybe in
+        # Downloads), and looking there waits for macOS's privacy prompt until it is answered:
+        # that runs in the background. An engine start runs prepare() itself and waits for
+        # this one (EngineManager._prepare_lock), so only the engine waits for the answer.
+        from service.engine import runtime as engine_runtime
+        await asyncio.to_thread(engine_runtime.write_key)
+        engine_prepare_task = asyncio.create_task(asyncio.to_thread(engine_runtime.prepare))
+
+        def _prepared(task: asyncio.Task) -> None:
+            if not task.cancelled() and (error := task.exception()) is not None:
+                # The engine start runs prepare() again and reports its own failure.
+                print(f"[engine] settings not prepared at startup ({type(error).__name__}); "
+                      "the engine start tries again", flush=True)
+        engine_prepare_task.add_done_callback(_prepared)
     client = OMLXClient()
     profile = remote_only_profile()
     started_tasks = []
@@ -512,8 +561,11 @@ async def lifespan(app: FastAPI):
     from service.inference.remote_policy import remote_parity
     parity = profile is not None and remote_parity()
     if profile is None or parity:
+        # Off the loop and bounded: a skill's declared folders (read_scopes, e.g. a folder in
+        # Downloads) are resolved as it loads, which can wait for macOS's privacy prompt. Past
+        # the bound skills arrive when that is answered; everything else serves meanwhile.
         try:
-            skills.load()
+            await _startup_step("loading skills", asyncio.to_thread(skills.load), lingering)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -681,10 +733,14 @@ async def lifespan(app: FastAPI):
             children = running_children()
         except Exception:  # noqa: BLE001 — collecting them never stops the shutdown
             children = []
-        for task in (cache_sweep_task, *started_tasks, *children):
+        # The engine's background prepare and any startup step still running: their threads
+        # may be held by macOS's privacy prompt. Cancelling stops the wait, not the thread.
+        startup_leftovers = [*lingering, *([engine_prepare_task] if engine_prepare_task else [])]
+        for task in (cache_sweep_task, *started_tasks, *children, *startup_leftovers):
             task.cancel()
         await step("background tasks", asyncio.gather(recovery_task, attachment_prune_task, cache_sweep_task,
-                                                       *started_tasks, *children, return_exceptions=True),
+                                                       *started_tasks, *children, *startup_leftovers,
+                                                       return_exceptions=True),
                    _SHUTDOWN_TASKS_SECONDS)
         await step("summaries", _stop_summary_folds(), _SHUTDOWN_STEP_SECONDS)
         if profile is None or parity:

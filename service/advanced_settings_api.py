@@ -114,6 +114,7 @@ def _refresh_engine_folders() -> None:
     if runtime._manager is not None:
         runtime._manager.extra_model_dirs = advanced_settings.engine_folders(
             own=runtime._manager.layout.models_dir)
+        runtime._manager.find_folders = None       # just found: the next prepare() keeps these
 
 
 @router.post("/settings/advanced", dependencies=[Depends(_native_only)])

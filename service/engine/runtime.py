@@ -1,20 +1,40 @@
 """The one engine this backend process owns, when running in bundled mode."""
 from __future__ import annotations
 
+import threading
+
 from .manager import EngineLayout, EngineManager, user_model_dirs
 from .mode import engine_code_root, engine_data_dir, is_bundled
 
 _manager: EngineManager | None = None
+_made = threading.Lock()
 
 
 def manager() -> EngineManager:
+    """Made from Harbor's own folders only, so it never waits on macOS's privacy prompt."""
     global _manager
     if _manager is None:
-        layout = EngineLayout(engine_code_root(), engine_data_dir())
-        # Every model already on this Mac, not only Harbor's downloads (manager.USER_MODEL_DIRS),
-        # or the folders the person chose in Settings › Models › Advanced.
-        _manager = EngineManager(layout, extra_model_dirs=_extra_dirs(layout))
+        with _made:
+            if _manager is None:
+                layout = EngineLayout(engine_code_root(), engine_data_dir())
+                # Every model already on this Mac, not only Harbor's downloads
+                # (manager.USER_MODEL_DIRS), or the folders the person chose in Settings ›
+                # Models › Advanced. Found by the first prepare(), not here: they can be behind
+                # macOS's privacy prompt (Desktop, Documents, Downloads), and the service's
+                # startup must never wait for the person's answer.
+                _manager = EngineManager(layout, find_folders=lambda: _extra_dirs(layout))
     return _manager
+
+
+def write_key() -> bool:
+    """Startup, before the client is made: the engine's key in its settings file (own folder only)."""
+    return manager().write_key()
+
+
+def prepare() -> None:
+    """Startup, in the background: the engine's settings, with the person's model folders.
+    An engine start runs prepare() itself and waits for this one (EngineManager._prepare_lock)."""
+    manager().prepare()
 
 
 def _extra_dirs(layout: EngineLayout) -> list:
