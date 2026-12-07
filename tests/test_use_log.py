@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -441,8 +442,27 @@ def _raw(folder):
     return b"".join(p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()) if folder.exists() else b""
 
 
+# Values Harbor makes itself: a random 12- or 32-hex id, ref or conversation key, and an
+# epoch time. They can hold "4471" by chance (CI saw the id "78b447108882"), so the secret
+# check drops them first. None of them can carry text, so nothing a leak would write is lost.
+_MADE_BY_HARBOR = re.compile(rb'"(?:id|ref|conversation)": ?"(?:[0-9a-f]{32}|[0-9a-f]{12})"'
+                             rb'|"(?:ts|latched_at)": ?[0-9]+(?:\.[0-9]+)?(?=[,}])')
+
+
 def _clean(raw):
+    raw = _MADE_BY_HARBOR.sub(b"", raw)
     return not any(s in raw for s in SECRETS)
+
+
+def test_the_secret_check_ignores_ids_and_times_harbor_makes():
+    # #88's Simulation QA (760b8a28) failed on a clean log: the random id held "4471".
+    state = b'{"latched": true, "latched_at": 1796544710.447, "scrubbed": 4}'
+    line = (b'{"v":1,"kind":"google","id":"78b447108882","ts":1796544710.447,'
+            b'"conversation":"5a4471c0ffee","model":"gemma","endpoint":"local","calls":[]}\n')
+    assert _clean(state + line)
+    assert not _clean(line.replace(b'"model":"gemma"', b'"model":"invoice 4471"'))
+    assert not _clean(line.replace(b'"5a4471c0ffee"', b'"Brightwave 4471"'))
+    assert not _clean(b'{"id":"Zephyr","ts":1}')
 
 
 def _tool(name, func):
