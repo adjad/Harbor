@@ -86,24 +86,34 @@ def persist_default() -> None:
 # How long a start waits to save the first-launch choice (service/main.py _STARTUP_STEP_SECONDS).
 _PERSIST_WAIT_SECONDS = 5.0
 _persist_task: asyncio.Task | None = None
+# Whether a router lifespan has already taken _persist_task as the one for its startup.
+_persist_claimed = True
 
 
-def persist_default_task() -> asyncio.Task:
-    """persist_default, run once per event loop in a thread and shared: service/main.py's
-    lifespan starts it and waits a bounded time, and this router's lifespan, which FastAPI
-    runs after main's (before serving), finds it started and does not wait again."""
-    global _persist_task
+def persist_default_task(*, fresh: bool = False) -> asyncio.Task:
+    """persist_default in a thread, as a task shared within ONE startup: service/main.py's
+    lifespan starts a fresh one (`fresh`) and waits a bounded time, and this router's
+    lifespan, which FastAPI runs after main's (before serving), takes that same task and does
+    not wait again. A later startup, on this loop or another, starts its own."""
+    global _persist_task, _persist_claimed
     loop = asyncio.get_running_loop()
-    if _persist_task is None or _persist_task.get_loop() is not loop:
+    if fresh or _persist_task is None or _persist_task.get_loop() is not loop:
         _persist_task = loop.create_task(asyncio.to_thread(persist_default))
+        _persist_claimed = False
     return _persist_task
 
 
-def _persist_started_here() -> bool:
+def _claim_started_task() -> asyncio.Task | None:
+    """main's task for this startup, when it started one that no router lifespan has taken."""
+    global _persist_claimed
     try:
-        return _persist_task is not None and _persist_task.get_loop() is asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        return False
+        return None
+    if _persist_task is None or _persist_claimed or _persist_task.get_loop() is not loop:
+        return None
+    _persist_claimed = True
+    return _persist_task
 
 
 @asynccontextmanager
@@ -111,9 +121,12 @@ async def _lifespan(app):
     # Saving can wait on a lock another backend holds; serving never waits for it unbounded.
     # Within Harbor main's lifespan already started (and bounded, and stops) it; this router
     # alone in an app starts it here, waits as long, and cancels the wait when the app stops.
-    owner = not _persist_started_here()
-    task = persist_default_task()
+    global _persist_claimed
+    task = _claim_started_task()
+    owner = task is None
     if owner:
+        task = persist_default_task(fresh=True)
+        _persist_claimed = True
         try:
             await asyncio.wait_for(asyncio.shield(task), _PERSIST_WAIT_SECONDS)
         except asyncio.TimeoutError:

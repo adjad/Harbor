@@ -464,7 +464,7 @@ async def lifespan(app: FastAPI):
         # shared task: the engine router's own lifespan (service/engine/api.py), which runs
         # after this one and before serving, finds it started and does not wait again.
         from service.engine import api as engine_api
-        await _startup_step("saving the engine choice", engine_api.persist_default_task(), lingering)
+        await _startup_step("saving the engine choice", engine_api.persist_default_task(fresh=True), lingering)
     if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # The engine runs in its own session, so a crash or a SIGKILL of the previous backend
         # leaves it running (and holding its memory). Stop it in either mode before anything
@@ -3361,6 +3361,25 @@ async def agent(body: dict[str, Any]):
             turn_loop.call_soon_threadsafe(lambda: turn_loop.create_task(
                 emit({"type": "status", "text": KEYCHAIN_WAIT_STATUS})))
         WAIT_NOTICE.set(keychain_wait_notice)
+        # Likewise while this turn's engine start waits on the model-folder search, which a
+        # macOS folder question can hold (service/engine/manager.FOLDER_WAIT_NOTICE).
+        from service.engine.manager import FOLDER_WAIT_NOTICE
+        from service.errors import ENGINE_PREPARE_WAIT_STATUS, MODEL_FOLDERS_WAIT_STATUS
+
+        def folder_wait_notice(searching: bool):
+            # The folder line only while the folder search is what runs; else no folder is named.
+            text = MODEL_FOLDERS_WAIT_STATUS if searching else ENGINE_PREPARE_WAIT_STATUS
+            turn_loop.call_soon_threadsafe(lambda: turn_loop.create_task(
+                emit({"type": "status", "text": text})))
+        FOLDER_WAIT_NOTICE.set(folder_wait_notice)
+        from service.engine.manager import FOLDER_WAIT_OVER
+
+        def folder_wait_over():
+            # The search ended after its line was shown: the engine start's usual words go
+            # back, or the line would stay through the rest of the start.
+            turn_loop.call_soon_threadsafe(lambda: turn_loop.create_task(
+                emit({"type": "status", "text": "Starting the AI engine…"})))
+        FOLDER_WAIT_OVER.set(folder_wait_over)
         from service.memory.capture import current_source
         import time as _memory_time
         current_source.set(None if test_mode else {"source_type": "user_request",
