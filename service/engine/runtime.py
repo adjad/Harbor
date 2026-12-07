@@ -31,10 +31,11 @@ def write_key() -> bool:
     return manager().write_key()
 
 
-def prepare() -> None:
-    """Startup, in the background: the engine's settings, with the person's model folders.
-    An engine start runs prepare() itself and waits for this one (EngineManager._prepare_lock)."""
-    manager().prepare()
+def prepare(then=None) -> None:
+    """Startup, in the background: the engine's settings, with the person's model folders,
+    then `then` under the same lock (EngineManager.prepare). An engine start runs prepare()
+    itself and waits for this one (EngineManager._prepare_lock)."""
+    manager().prepare(then)
 
 
 def _extra_dirs(layout: EngineLayout) -> list:

@@ -39,6 +39,9 @@ LOG_ROTATE_BYTES = 20 * 1024 * 1024
 # The prompt cache's size cap a first start writes: service/omlx_cache.CAP_TEXT (that module
 # reads Harbor's config, too heavy to import here).
 CACHE_CAP_TEXT = "2GB"
+# How long quitting waits for an engine start in progress before it gives up on the lock
+# (EngineManager.close); inside the service's 3 s engine step at shutdown.
+CLOSE_LOCK_SECONDS = 2.0
 
 
 class EngineError(RuntimeError):
@@ -495,6 +498,11 @@ class EngineManager:
     # One prepare() at a time: the one startup runs in the background and the one an engine
     # start runs (under _lock) write the same files. Never taken while holding it is _lock.
     _prepare_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    # Bumped by choose_folders: a search begun before the person's newer choice (it waited for
+    # macOS's prompt meanwhile) never replaces that choice. Guarded by _folders_lock, which is
+    # never held while looking in a folder.
+    _folders_generation: int = field(default=0, init=False, repr=False)
+    _folders_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.port in RESERVED_PORTS or not 1024 <= self.port <= 65535:
@@ -540,22 +548,35 @@ class EngineManager:
         return True
 
     def _find_folders(self) -> None:
-        """Run `find_folders` once (see its field). A folder macOS keeps Harbor out of is left
-        out with a plain log line, and a finder refused outright is tried again next time."""
-        finder, self.find_folders = self.find_folders, None
+        """Run `find_folders` once (see its field). The finder leaves out a folder macOS keeps
+        Harbor out of, with a plain log line (folder_refused); it never raises for one."""
+        with self._folders_lock:
+            finder, self.find_folders = self.find_folders, None
+            generation = self._folders_generation
         if finder is None:
             return
-        try:
-            self.extra_model_dirs = list(finder())
-        except OSError as error:
-            self.find_folders = finder
-            print("[engine] Harbor could not look for models outside its own folder "
-                  f"({type(error).__name__}); starting with its own models only.", flush=True)
+        found = list(finder())
+        with self._folders_lock:
+            if generation == self._folders_generation:
+                self.extra_model_dirs = found
 
-    def prepare(self) -> None:
+    def choose_folders(self, folders: Sequence[Path]) -> None:
+        """The person's model folders, just saved in Settings: kept over any search still
+        running (see _folders_generation). The next prepare() lists them."""
+        with self._folders_lock:
+            self._folders_generation += 1
+            self.find_folders = None
+            self.extra_model_dirs = list(folders)
+
+    def prepare(self, then: Callable[[], object] | None = None) -> None:
+        """Write the engine's settings. `then` runs right after, under the same lock, for
+        another writer of settings.json (service/omlx_cache.ensure_cap at startup), so the
+        two never read and rewrite the file over each other."""
         with self._prepare_lock:
             self._find_folders()
             self._prepare()
+            if then is not None:
+                then()
 
     def _prepare(self) -> None:
         for directory in (self.layout.data_dir, self.layout.home, self.layout.base_path,
@@ -715,14 +736,27 @@ class EngineManager:
         with self._lock:
             self._stop(grace)
 
-    def close(self, grace: float = 10.0) -> None:
+    def close(self, grace: float = 10.0, lock_wait: float = CLOSE_LOCK_SECONDS) -> None:
         """Stop for good: this manager never starts an engine again (Harbor is quitting)."""
-        # Set before the lock too: a start holding it while prepare() waits for macOS's privacy
-        # prompt then never launches, even if this close is cut short waiting for the lock.
+        # Set before the lock: a start holding it while its prepare() waits for macOS's privacy
+        # prompt re-checks this afterwards and launches nothing (_start).
         self._closed = True
-        with self._lock:
-            self._closed = True
+        if not self._lock.acquire(timeout=lock_wait):
+            # That start holds the lock, maybe for as long as the prompt stays unanswered, and
+            # quitting must not wait for it. _start returns early while a child of ours runs,
+            # so none should be; one found anyway is stopped without the lock.
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(grace)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            return
+        try:
             self._stop(grace)
+        finally:
+            self._lock.release()
 
     def _stop(self, grace: float) -> None:
         proc, self._proc, self._incarnation = self._proc, None, None

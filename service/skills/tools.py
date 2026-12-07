@@ -351,15 +351,21 @@ def _tool_problems(skill) -> str:
 
 def register_skill_tools(skills: dict) -> list[str]:
     """Register every enabled skill's declared tools; retract stale ones."""
-    for name in _registered:
-        REGISTRY.pop(name, None)
-    _registered.clear()
+    return apply_skill_tools(plan_skill_tools(skills))
+
+
+def plan_skill_tools(skills: dict) -> list[tuple]:
+    """The tools register_skill_tools would add: (name, description, schema, runner).
+
+    Resolves each tool's declared folders (scopes.parse_scopes), which may wait for macOS's
+    privacy prompt (a scope inside Downloads, say), so it may run off the event loop. It
+    only reads the registry and sets `error` on the skills given (not yet published);
+    apply_skill_tools, on the loop, is what changes REGISTRY."""
     # Linux has no sandbox for a skill's tool yet (sandbox.refusal), so a registered tool
     # could only refuse; none is offered there.
     if hostplatform.IS_LINUX:
         return []
-
-    added: list[str] = []
+    planned: list[tuple] = []
     # Tool names already claimed in this pass, by skill: a later skill may not
     # take one over (standing grants are keyed by tool name; pentest #23).
     claimed: dict[str, str] = {}
@@ -381,7 +387,7 @@ def register_skill_tools(skills: dict) -> list[str]:
                 continue
             # Never let a skill shadow a built-in. Silently replacing
             # `send_email` or `run_shell` with a skill's own version would be a
-            # capability swap the user never sees.
+            # capability swap the user never sees. Checked again when applied.
             if name in REGISTRY and name not in _registered:
                 continue
             if not (spec.get("command") or spec.get("script")):
@@ -402,11 +408,26 @@ def register_skill_tools(skills: dict) -> list[str]:
             }
             description = (str(spec.get("description") or name)
                            + f" (from the '{skill.name}' skill)")
-            register(name, description, schema, category="skill_tool")(
-                _make_runner(skill.path, spec, name, bundled=bool(skill.bundled)))
-            _registered.add(name)
+            planned.append((name, description, schema,
+                            _make_runner(skill.path, spec, name, bundled=bool(skill.bundled))))
             claimed[name] = skill.name
-            added.append(name)
+    return planned
+
+
+def apply_skill_tools(planned: list[tuple]) -> list[str]:
+    """Retract the skill tools registered before and register `planned` (plan_skill_tools).
+    Touches no folder; changes REGISTRY, so in the service it runs on the event loop, where
+    requests read it."""
+    for name in _registered:
+        REGISTRY.pop(name, None)
+    _registered.clear()
+    added: list[str] = []
+    for name, description, schema, runner in planned:
+        if name in REGISTRY:            # a built-in registered since the plan was made
+            continue
+        register(name, description, schema, category="skill_tool")(runner)
+        _registered.add(name)
+        added.append(name)
     return added
 
 

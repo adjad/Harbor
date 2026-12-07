@@ -5,16 +5,20 @@ until it was answered the backend sat at "Waiting for application startup" for 3
 the lifespan awaited the engine's prepare(), which looked in the person's model folders
 (Desktop, Documents, a folder chosen in Settings) and macOS held that call. Now only the
 engine start waits for those folders; startup writes the engine's key from Harbor's own
-folder and serves, and a skill whose declared folder waits the same way is bounded too.
+folder and serves. Skills (whose declared folders are resolved) and saving the first-launch
+engine choice get a bounded wait, across the whole app's startup.
 
-Every folder here is invented under tmp_path; the "prompt" is a stub blocked on a
-threading.Event the test controls, released before the test ends. No socket, no engine,
-no model, no real Desktop, Documents or Downloads.
+Every folder here is invented under tmp_path, and the home folder is an invented one too,
+so no test ever looks in the real Desktop, Documents or Downloads. The "prompt" is a stub
+blocked on a threading.Event the test controls, released before the test ends. No socket,
+no engine, no model.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -23,7 +27,7 @@ import pytest
 
 import service.skills.tools  # noqa: F401  (registered into the real registry first)
 import service.tools  # noqa: F401
-from service import hostplatform
+from service import advanced_settings, hostplatform
 from service.engine import manager as engine_manager
 from service.engine import runtime
 
@@ -32,13 +36,25 @@ PROMPT_HELD_SECONDS = 20
 
 
 @pytest.fixture
-def engine_home(tmp_path, monkeypatch):
-    """runtime.manager() made over an invented engine folder, and made afresh after."""
+def home(tmp_path, monkeypatch):
+    """An invented home folder: the usual model folders are looked for here, never in the
+    real ~/Desktop or ~/Documents, whatever HOME the test run has."""
+    invented = tmp_path / "home"
+    invented.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: invented))
+    return invented
+
+
+@pytest.fixture
+def engine_home(tmp_path, monkeypatch, home):
+    """runtime.manager() made over an invented engine folder, with no folders chosen in
+    Settings (never the real settings file), and made afresh after."""
     code, data = tmp_path / "engine-code", tmp_path / "engine-data"
     code.mkdir()
     monkeypatch.setattr(runtime, "engine_code_root", lambda: code)
     monkeypatch.setattr(runtime, "engine_data_dir", lambda: data)
     monkeypatch.setattr(runtime, "_manager", None)
+    monkeypatch.setattr(advanced_settings, "custom_folders", lambda path=None: None)
     yield data
     runtime._manager = None
 
@@ -58,6 +74,26 @@ def _held_folder(answer, entered, found):
         assert answer.wait(PROMPT_HELD_SECONDS), "the test never answered the prompt"
         return found
     return look
+
+
+def _refuse(monkeypatch, protected: Path):
+    """macOS says no: any look inside `protected` fails as it does on a Mac (EPERM)."""
+    real_is_dir, real_is_symlink = Path.is_dir, Path.is_symlink
+
+    def inside(path: Path) -> bool:
+        return path == protected or protected in path.parents
+
+    def is_dir(self, *args, **kwargs):
+        if inside(self):
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_is_dir(self, *args, **kwargs)
+
+    def is_symlink(self):
+        if inside(self):
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_is_symlink(self)
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
 
 
 def _settings(data: Path) -> dict:
@@ -111,40 +147,69 @@ def test_an_engine_start_waits_for_the_folder_answer_and_then_lists_it(engine_ho
     assert str(shared) in _settings(engine_home)["model"]["model_dirs"]
 
 
-def test_a_refused_folder_is_said_plainly_and_the_engine_gets_its_own_models(engine_home, monkeypatch,
-                                                                             capsys):
-    def refused(layout):
-        raise PermissionError(1, "Operation not permitted")
-    monkeypatch.setattr(runtime, "_extra_dirs", refused)
-    runtime.write_key()
-    runtime.prepare()
-    saved = _settings(engine_home)
-    assert saved["model"]["model_dirs"] == [str(runtime.manager().layout.models_dir)]
-    out = capsys.readouterr().out
-    assert "could not look for models outside its own folder" in out
-    assert "Operation not permitted" not in out                 # plain words, not the errno text
-
-
-def test_a_usual_folder_macos_refuses_is_named_and_left_out(tmp_path, monkeypatch, capsys):
-    home = tmp_path / "home"
+def test_a_refused_usual_folder_is_named_plainly_and_left_out(engine_home, home, monkeypatch, capsys):
+    # The real finder (runtime._extra_dirs -> advanced_settings.engine_folders ->
+    # manager.user_model_dirs), with macOS refusing Desktop.
     (home / "Desktop/OMLX_Model_Files").mkdir(parents=True)
     (home / "Documents/OMLX_Model_Files").mkdir(parents=True)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    real_is_dir = Path.is_dir
-
-    def is_dir(self, *args, **kwargs):
-        if "Desktop" in self.parts:
-            raise PermissionError(1, "Operation not permitted")
-        return real_is_dir(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "is_dir", is_dir)
-    assert engine_manager.user_model_dirs(home) == [home / "Documents/OMLX_Model_Files"]
+    _refuse(monkeypatch, home / "Desktop")
+    runtime.write_key()
+    runtime.prepare()
+    dirs = _settings(engine_home)["model"]["model_dirs"]
+    assert str(home / "Documents/OMLX_Model_Files") in dirs
+    assert not any("Desktop" in d for d in dirs)
     out = capsys.readouterr().out
     assert "macOS did not let Harbor look in ~/Desktop/OMLX_Model_Files" in out
-    assert "Privacy & Security" in out
+    assert "Privacy & Security" in out and "Operation not permitted" not in out
 
 
-def test_quitting_while_the_start_waits_for_the_answer_never_launches(engine_home, tmp_path,
-                                                                     monkeypatch, prompt):
+def test_a_refused_chosen_folder_is_named_plainly_and_left_out(engine_home, home, monkeypatch, capsys):
+    chosen = home / "Downloads" / "Invented Models"
+    chosen.mkdir(parents=True)
+    monkeypatch.setattr(advanced_settings, "custom_folders", lambda path=None: [str(chosen)])
+    _refuse(monkeypatch, home / "Downloads")
+    runtime.write_key()
+    runtime.prepare()
+    assert _settings(engine_home)["model"]["model_dirs"] == [str(runtime.manager().layout.models_dir)]
+    assert "macOS did not let Harbor look in ~/Downloads/Invented Models" in capsys.readouterr().out
+
+
+def test_a_newer_choice_in_settings_beats_a_search_still_waiting(engine_home, tmp_path, monkeypatch, prompt):
+    answer, entered = prompt
+    old, new = tmp_path / "old-choice", tmp_path / "new-choice"
+    monkeypatch.setattr(runtime, "_extra_dirs", _held_folder(answer, entered, [old]))
+    engine = runtime.manager()
+    background = threading.Thread(target=runtime.prepare)
+    background.start()
+    assert entered.wait(5)
+    engine.choose_folders([new])        # the person saves new folders meanwhile
+    answer.set()
+    background.join(5)
+    assert not background.is_alive()
+    assert engine.extra_model_dirs == [new]
+    engine.prepare()
+    dirs = _settings(engine_home)["model"]["model_dirs"]
+    assert str(new) in dirs and str(old) not in dirs
+
+
+def test_the_cap_writer_runs_under_the_prepare_lock(engine_home, monkeypatch, prompt):
+    answer, entered = prompt
+    monkeypatch.setattr(runtime, "_extra_dirs", lambda layout: [])
+    engine = runtime.manager()
+    held = threading.Thread(target=engine.prepare, args=(_held_folder(answer, entered, None),))
+    held.start()
+    assert entered.wait(5)
+    other = threading.Thread(target=engine.prepare)
+    other.start()
+    other.join(0.3)
+    assert other.is_alive(), "a second writer waits while `then` still writes"
+    answer.set()
+    held.join(5)
+    other.join(5)
+    assert not held.is_alive() and not other.is_alive()
+
+
+def test_quitting_while_the_start_waits_for_the_answer_never_launches(engine_home, monkeypatch, prompt):
     answer, entered = prompt
     monkeypatch.setattr(runtime, "_extra_dirs", _held_folder(answer, entered, []))
     engine = runtime.manager()
@@ -161,13 +226,42 @@ def test_quitting_while_the_start_waits_for_the_answer_never_launches(engine_hom
     starting = threading.Thread(target=start)
     starting.start()
     assert entered.wait(5)
-    closing = threading.Thread(target=engine.close, args=(0.1,))
-    closing.start()
-    closing.join(0.3)                             # waits for the start's lock, as before
+    began = time.monotonic()
+    engine.close(0.1, lock_wait=0.2)              # returns: it does not wait for the answer
+    assert time.monotonic() - began < 2
     answer.set()
     starting.join(5)
-    closing.join(5)
     assert launched == [] and errors and "quitting" in errors[0]
+
+
+def test_quitting_stops_a_running_engine_even_without_the_lock(engine_home):
+    engine = runtime.manager()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    engine._proc = child
+    engine._lock.acquire()            # a start stuck in prepare() holds it
+    try:
+        began = time.monotonic()
+        engine.close(1.0, lock_wait=0.2)
+        assert time.monotonic() - began < 3
+        assert child.poll() is not None, "a running engine must still be stopped"
+    finally:
+        engine._lock.release()
+        if child.poll() is None:
+            child.kill()
+        child.wait(5)
+
+
+def test_quitting_with_the_lock_free_stops_as_before(engine_home):
+    engine = runtime.manager()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    engine._proc = child
+    try:
+        engine.close(1.0)
+        assert child.poll() is not None and engine._proc is None and engine._closed
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(5)
 
 
 # -- the service's startup (service/main.py lifespan) ------------------------------------
@@ -175,7 +269,7 @@ def test_quitting_while_the_start_waits_for_the_answer_never_launches(engine_hom
 def _quiet_start(monkeypatch, *, bundled: bool):
     """Every lifespan step stubbed except the engine's (runtime) and the step under test."""
     from service import (attachment_store, gmail_source, google_workspace, identity, main, nodes,
-                         omlx_cache, personal_style)
+                         omlx_cache, personal_style, skills)
     from service.assistant import scheduler
     from service.browser import host as browser_host
     from service.config import quarantine
@@ -201,6 +295,8 @@ def _quiet_start(monkeypatch, *, bundled: bool):
     async def nothing(*args, **kwargs):
         return None
 
+    monkeypatch.delenv("HARBOR_LAUNCH_NONCE", raising=False)
+    monkeypatch.setattr(main, "_chain_sigterm", lambda loop: None)
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     monkeypatch.setattr(hostplatform, "IS_MACOS", True)
     monkeypatch.setattr(hostplatform, "hide_mac_only_tools", lambda: [])
@@ -218,6 +314,8 @@ def _quiet_start(monkeypatch, *, bundled: bool):
     monkeypatch.setattr(main, "_sync_keep_warm", lambda: None)
     monkeypatch.setattr(main, "ensure_omlx", nothing)
     monkeypatch.setattr(main, "cloud_super_model_enabled", lambda: False)
+    monkeypatch.setattr(skills, "scan", lambda: (0, {}, []))
+    monkeypatch.setattr(skills, "publish", lambda *a: {})
     monkeypatch.setattr(google_workspace, "ensure_env", lambda: None)
     monkeypatch.setattr(google_workspace, "sync_credentials", lambda *a, **k: None)
     monkeypatch.setattr(gmail_source, "connected_accounts", lambda: {})
@@ -243,17 +341,20 @@ def _quiet_start(monkeypatch, *, bundled: bool):
     return main
 
 
-def _run_held(main, inside, *, release):
+def _run_held(main, inside, *, release, whole_app=False):
     """Start the lifespan, run `inside()` at its yield, stop it, then answer the prompt.
 
-    Returns (seconds to reach the yield, seconds to stop). The prompt is answered only after
-    the stop, so both are measured with the held call still waiting."""
+    `whole_app`: the real app's merged lifespan (main's, then the engine router's), as
+    uvicorn runs it before serving, instead of main's alone. Returns (seconds to reach the
+    yield, seconds to stop). The prompt is answered only after the stop, so both are
+    measured with the held call still waiting."""
     timings = {}
 
     async def go():
         began = time.monotonic()
+        context = main.app.router.lifespan_context(main.app) if whole_app else main.lifespan(None)
         try:
-            async with main.lifespan(None):
+            async with context:
                 timings["ready"] = time.monotonic() - began
                 await inside()
                 stopping = time.monotonic()
@@ -291,10 +392,29 @@ def test_startup_serves_while_a_model_folder_waits_for_macos(engine_home, tmp_pa
     assert "[lifecycle] serving" in capsys.readouterr().out
 
 
-def test_a_refused_model_folder_never_stops_startup(engine_home, monkeypatch, capsys):
-    def refused(layout):
-        raise PermissionError(1, "Operation not permitted")
-    monkeypatch.setattr(runtime, "_extra_dirs", refused)
+def test_the_prompt_cache_cap_waits_for_the_background_prepare(engine_home, tmp_path, monkeypatch, prompt):
+    from service import omlx_cache
+    answer, entered = prompt
+    monkeypatch.setattr(runtime, "_extra_dirs", _held_folder(answer, entered, []))
+    main = _quiet_start(monkeypatch, bundled=True)
+    capped = threading.Event()
+    monkeypatch.setattr(omlx_cache, "ensure_cap", lambda *a, **k: capped.set())
+
+    async def inside():
+        assert entered.wait(5)
+        assert not capped.is_set(), "not on the loop, and not before the held prepare"
+        answer.set()
+        for _ in range(250):
+            if capped.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert capped.is_set(), "it runs once the prepare is done"
+    _run_held(main, inside, release=answer)
+
+
+def test_a_refused_model_folder_never_stops_startup(engine_home, home, monkeypatch, capsys):
+    (home / "Documents/OMLX_Model_Files").mkdir(parents=True)
+    _refuse(monkeypatch, home / "Documents")
     main = _quiet_start(monkeypatch, bundled=True)
 
     async def inside():
@@ -306,37 +426,125 @@ def test_a_refused_model_folder_never_stops_startup(engine_home, monkeypatch, ca
     assert ready < 3
     out = capsys.readouterr().out
     assert "[lifecycle] serving" in out
-    assert "could not look for models outside its own folder" in out
+    assert "macOS did not let Harbor look in ~/Documents/OMLX_Model_Files" in out
     assert _settings(engine_home)["model"]["model_dirs"] == [str(runtime.manager().layout.models_dir)]
 
 
-def test_a_skill_folder_waiting_for_macos_is_bounded(monkeypatch, prompt, capsys):
-    from service import skills
+def test_the_whole_app_serves_while_saving_the_engine_choice_waits(engine_home, monkeypatch, prompt, capsys):
+    # The engine router's own lifespan runs after main's, before serving: it must not wait again.
+    from service.engine import api as engine_api
     answer, entered = prompt
-    monkeypatch.setattr(skills, "load", _held_folder(answer, entered, {}))
     main = _quiet_start(monkeypatch, bundled=False)
+    monkeypatch.setattr(engine_api, "persist_default", _held_folder(answer, entered, None))
     monkeypatch.setattr(main, "_STARTUP_STEP_SECONDS", 0.2)
 
     async def inside():
         assert entered.is_set() and not answer.is_set()
 
+    ready, stopped = _run_held(main, inside, release=answer, whole_app=True)
+    assert ready < 3, f"the app took {ready:.1f} s to start serving behind a held save"
+    assert stopped < 5
+    assert "[lifecycle] saving the engine choice is still running" in capsys.readouterr().out
+
+
+def test_the_engine_router_alone_bounds_its_own_save(monkeypatch, prompt):
+    from fastapi import FastAPI
+    from service.engine import api as engine_api
+    answer, entered = prompt
+    monkeypatch.setattr(engine_api, "persist_default", _held_folder(answer, entered, None))
+    monkeypatch.setattr(engine_api, "_PERSIST_WAIT_SECONDS", 0.2)
+    app = FastAPI()
+    app.include_router(engine_api.router)
+
+    async def go():
+        began = time.monotonic()
+        try:
+            async with app.router.lifespan_context(app):
+                assert time.monotonic() - began < 3
+        finally:
+            answer.set()
+    asyncio.run(asyncio.wait_for(go(), 30))
+
+
+# -- skills ------------------------------------------------------------------------------
+
+def test_a_skill_folder_waiting_for_macos_is_bounded_and_published_on_the_loop(monkeypatch, prompt, capsys):
+    from service import skills
+    answer, entered = prompt
+    main = _quiet_start(monkeypatch, bundled=False)
+    monkeypatch.setattr(skills, "scan", _held_folder(answer, entered, (7, {}, [])))
+    published = []
+    monkeypatch.setattr(skills, "publish", lambda *a: published.append((a, threading.get_ident())) or {})
+    monkeypatch.setattr(main, "_STARTUP_STEP_SECONDS", 0.2)
+    loop_thread = {}
+
+    async def inside():
+        loop_thread["id"] = threading.get_ident()
+        assert entered.is_set() and published == []
+        answer.set()                                  # the person answers while serving
+        for _ in range(250):
+            if published:
+                break
+            await asyncio.sleep(0.02)
+
     ready, stopped = _run_held(main, inside, release=answer)
     assert ready < 3 and stopped < 5
+    assert published == [((7, {}, []), loop_thread["id"])], \
+        "late skills change the tool registry on the event loop, never from the worker thread"
     out = capsys.readouterr().out
     assert "[lifecycle] loading skills is still running" in out
     assert out.index("loading skills is still running") < out.index("[lifecycle] serving")
 
 
-def test_a_skill_load_that_finishes_in_time_is_awaited_as_before(monkeypatch, capsys):
+def test_skills_read_in_time_are_published_before_serving(monkeypatch, capsys):
     from service import skills
-    loaded = threading.Event()
-    monkeypatch.setattr(skills, "load", lambda: loaded.set() or {})
     main = _quiet_start(monkeypatch, bundled=False)
+    scanned_on, published_on = [], []
+    monkeypatch.setattr(skills, "scan", lambda: scanned_on.append(threading.get_ident()) or (1, {}, []))
+    monkeypatch.setattr(skills, "publish", lambda *a: published_on.append(threading.get_ident()) or {})
+    loop_thread = {}
 
     async def inside():
-        assert loaded.is_set(), "loaded before serving, as before"
+        loop_thread["id"] = threading.get_ident()
+        assert published_on, "published before serving, as before"
     _run_held(main, inside, release=threading.Event())
+    assert scanned_on and scanned_on[0] != loop_thread["id"], "read off the loop"
+    assert published_on == [loop_thread["id"]], "published on the loop"
     assert "still running" not in capsys.readouterr().out
+
+
+def test_a_stale_skill_scan_never_replaces_a_newer_reload(monkeypatch):
+    from service import skills
+    from service.skills import tools as skill_tools
+    applied = []
+    monkeypatch.setattr(skill_tools, "apply_skill_tools", lambda planned: applied.append(planned) or [])
+    monkeypatch.setattr(skills, "_skills", {})
+    monkeypatch.setattr(skills, "_generation", 0)
+    monkeypatch.setattr(skills, "_published", 0)
+    scans = iter([{"startup": "invented"}, {"reload": "invented"}])
+    monkeypatch.setattr(skills, "_scan", lambda: next(scans))
+    monkeypatch.setattr(skill_tools, "plan_skill_tools", lambda found: [tuple(found)])
+    startup = skills.scan()                  # began first, waited for the prompt
+    assert skills.load() == {"reload": "invented"}       # /skills/reload meanwhile
+    assert skills.publish(*startup) == {"reload": "invented"}
+    assert skills._skills == {"reload": "invented"} and applied == [[("reload",)]]
+
+
+def test_applying_skill_tools_never_takes_a_built_in_registered_after_the_plan(monkeypatch):
+    from service.skills import tools as skill_tools
+    from service.tools import registry
+    monkeypatch.setattr(skill_tools, "_registered", set())
+    name = "invented_late_builtin"
+
+    async def builtin(**args):
+        return "built-in"
+    monkeypatch.setitem(registry.REGISTRY, name, registry.Tool(
+        name, "Synthetic", {"type": "object", "properties": {}}, "assistant_read", builtin))
+
+    async def runner(**args):
+        return "skill"
+    assert skill_tools.apply_skill_tools([(name, "d", {"type": "object", "properties": {}}, runner)]) == []
+    assert registry.REGISTRY[name].func is builtin
 
 
 def test_the_bounded_step_hands_back_a_steps_own_error():

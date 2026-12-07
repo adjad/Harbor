@@ -460,9 +460,11 @@ async def lifespan(app: FastAPI):
     if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # Make the first-launch engine choice sticky now, not when Settings is first opened.
         # Bounded: it checks /Applications and waits on a lock another backend may hold, and
-        # nothing needs it saved before serving (the choice in force is already made).
-        from service.engine.api import persist_default as persist_engine_default
-        await _startup_step("saving the engine choice", asyncio.to_thread(persist_engine_default), lingering)
+        # nothing needs it saved before serving (the choice in force is already made). One
+        # shared task: the engine router's own lifespan (service/engine/api.py), which runs
+        # after this one and before serving, finds it started and does not wait again.
+        from service.engine import api as engine_api
+        await _startup_step("saving the engine choice", engine_api.persist_default_task(), lingering)
     if remote_only_profile() is None and not hostplatform.IS_LINUX:
         # The engine runs in its own session, so a crash or a SIGKILL of the previous backend
         # leaves it running (and holding its memory). Stop it in either mode before anything
@@ -481,7 +483,16 @@ async def lifespan(app: FastAPI):
         # this one (EngineManager._prepare_lock), so only the engine waits for the answer.
         from service.engine import runtime as engine_runtime
         await asyncio.to_thread(engine_runtime.write_key)
-        engine_prepare_task = asyncio.create_task(asyncio.to_thread(engine_runtime.prepare))
+        # The prompt cache's cap (omlx_cache.ensure_cap, below) rewrites this same settings
+        # file, so here it runs after prepare(), under its lock, instead of on the loop.
+        from service import omlx_cache as _cache
+
+        def _cap() -> None:
+            try:
+                _cache.ensure_cap()
+            except Exception:  # noqa: BLE001 — best-effort, as on the loop below
+                pass
+        engine_prepare_task = asyncio.create_task(asyncio.to_thread(engine_runtime.prepare, _cap))
 
         def _prepared(task: asyncio.Task) -> None:
             if not task.cancelled() and (error := task.exception()) is not None:
@@ -561,11 +572,15 @@ async def lifespan(app: FastAPI):
     from service.inference.remote_policy import remote_parity
     parity = profile is not None and remote_parity()
     if profile is None or parity:
-        # Off the loop and bounded: a skill's declared folders (read_scopes, e.g. a folder in
-        # Downloads) are resolved as it loads, which can wait for macOS's privacy prompt. Past
-        # the bound skills arrive when that is answered; everything else serves meanwhile.
+        # Bounded: a skill's declared folders (read_scopes, e.g. a folder in Downloads) are
+        # resolved as it is read, which can wait for macOS's privacy prompt. The reading runs
+        # off the loop; the publishing, which changes the tool registry requests iterate, runs
+        # here on the loop, after the bound too. Past the bound skills arrive when the prompt
+        # is answered (or a newer /skills/reload wins: skills.publish); everything else serves.
+        async def _load_skills() -> None:
+            skills.publish(*await asyncio.to_thread(skills.scan))
         try:
-            await _startup_step("loading skills", asyncio.to_thread(skills.load), lingering)
+            await _startup_step("loading skills", _load_skills(), lingering)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -591,7 +606,7 @@ async def lifespan(app: FastAPI):
     # bound it (the cap applies at the next engine start) and drop stale files.
     from service import omlx_cache
     try:
-        if not hostplatform.IS_LINUX:
+        if not hostplatform.IS_LINUX and engine_prepare_task is None:   # else after its prepare()
             omlx_cache.ensure_cap()
     except Exception:  # noqa: BLE001
         pass
