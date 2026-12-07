@@ -101,11 +101,16 @@ def test_only_two_places_start_the_relaunch_helper_for_a_privacy_switch():
     are the person's own too."""
     users = sorted(n for n, t in _sources().items() if "HarborReset.relaunchShell" in t)
     assert users == ["AccessProbeMonitor.swift", "AppDelegate.swift", "NotchSettingsVault.swift"], users
-    # The vault's relaunch follows only its own confirm, never a privacy switch.
+    # The vault's relaunch follows only its own confirms (turning it on or off), never a
+    # privacy switch.
     vault = _sources()["NotchSettingsVault.swift"]
-    assert "HarborReset.relaunchShell" in _body(vault, "private func turnOn(")
+    assert "HarborReset.relaunchShell" in _body(vault, "private func restart(")
+    assert "restart()" in _body(vault, "private func turnOn(") and "restart()" in _body(vault, "private func turnOff(")
+    assert vault.count("restart()") == 3   # those two calls and the definition
     assert re.search(r'confirmTitle: "Restart and Encrypt",\s*confirm: \{ confirmingOn = false; turnOn\(\) \}', vault)
+    assert re.search(r'confirmTitle: "Restart and Turn Off",\s*confirm: \{ confirmingOff = false; turnOff\(\) \}', vault)
     assert vault.count("turnOn()") == 2   # that call and the definition
+    assert vault.count("turnOff()") == 2
     app = _src("AppDelegate.swift")
     relaunch = _body(app, "private func relaunchIfSystemSettingsAsked(")
     assert "accessProbePasses: access.works" in relaunch and "AccessProbe.probe().state" in relaunch

@@ -44,8 +44,9 @@ The Swift app starts the Python service as its child and is the only thing that 
 - **Vault.** Opt-in. `~/.moe` becomes the mount point of an `hdiutil` AES-256 sparse bundle. The
   key is 256 random bits in the Keychain, shown once as a recovery key. A step-recorded migration
   (`vault.json`, schema 1) copies, verifies every file by SHA-256, and rolls back after a crash.
-  The service exits with status 76 while an active vault is locked (`service/vault.py`). There is
-  no turn-off flow. Code: `app/Sources/HarborApp/HarborVault.swift`, `docs/vault.md`.
+  The service exits with status 76 while an active vault is locked (`service/vault.py`). Settings'
+  Turn Off… copies the data back to a plain `~/.moe`, verifies it, then deletes the image and key
+  (see `docs/vault.md`, "Turning it off"). Code: `app/Sources/HarborApp/HarborVault.swift`, `docs/vault.md`.
 - **Permissions.** `Permissions.swift` and `NotchPermissionPage.swift` ask macOS for Calendar,
   Reminders, Contacts, Notifications, Microphone, Screen Recording, Accessibility, Automation
   (Mail, Notes, Messages) and Full Disk Access, and send the user to System Settings when refused.
@@ -403,7 +404,7 @@ Elsewhere, the shell unmounts at quit and cleans up at next launch.
 
 What the user is told: gocryptfs hides file contents and names but shows the number of files, their
 sizes and the directory shape. The key is only as strong as the login that unlocks the keyring.
-There is no turn-off flow, as on the Mac.
+There is no turn-off flow on Linux yet; the Mac has one (`docs/vault.md`).
 
 Package names: `gocryptfs` and `fuse3` on every family. Also ship the upstream static `gocryptfs`
 binary as a fallback. Not available: Flatpak (the sandbox cannot mount), containers without
