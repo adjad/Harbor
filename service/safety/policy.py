@@ -1161,18 +1161,26 @@ def _credential_roots() -> list[Path]:
         outside = outside_engine_dir(home)
         if outside is not None:
             roots.append(outside / "base" / "settings.json")
+            # What an older Harbor wrote outside after a move, kept instead of erased
+            # (service/vault.KEPT): it can hold that build's engine settings and key.
+            roots.append(outside / "kept-from-an-older-harbor")
     except Exception as exc:  # noqa: BLE001 - every root is kept, never lost to a raise
         failed = exc
-    if failed is not None:
-        # Only the app's own folder outside is covered then, not one a record names elsewhere.
-        roots.append(vault_dir.parent / "engine" / "base" / "settings.json")
-        if not _vault_roots_warned:
-            _vault_roots_warned = True
-            import logging
-            logging.getLogger("harbor.policy").warning(
-                "service/vault.py couldn't say where the engine's key and the vault's record are "
-                "(%s); their default places are guarded instead", type(failed).__name__)
+    if failed is not None and not _vault_roots_warned:
+        _vault_roots_warned = True
+        import logging
+        logging.getLogger("harbor.policy").warning(
+            "service/vault.py couldn't say where the engine's key and the vault's record are "
+            "(%s); their default places are guarded instead", type(failed).__name__)
     roots.append(vault_dir)
+    # The app's own engine folder outside the vault, with or without a record: the engine's
+    # settings and key, its home (where a turn-off moves the engine's state back to), and what
+    # was kept from an older Harbor. Covered whether the vault is on, off, or was never on.
+    own = vault_dir.parent / "engine"
+    roots += [own / "base" / "settings.json", own / "home", own / "kept-from-an-older-harbor"]
+    # The plain copies of ~/.moe that turning the vault on and off make beside it
+    # (service/vault.PLAIN_COPY, PLAIN_COPY_RETURNING): each holds all of ~/.moe, its keys too.
+    roots += [home / ".moe-vault-migrating", home / ".moe-vault-returning"]
     for moe in dict.fromkeys((MOE_DIR, home / ".moe")):
         roots += [moe / "engine" / "base" / "settings.json",
                   # An older layout's engine state on its way into the vault, its key included
@@ -1205,7 +1213,9 @@ _SHELL_SECRET = [
     r"(?<![\w-])\.(?:npmrc|pypirc|git-credentials|bash_history|zsh_history)(?![\w-])",
     r"(?<![\w-])\.(?:docker/config\.json|kube/config)\b", r"\.omlx/settings\.json\b",
     r"\bengine/base/settings\.json\b", r"\.engine-moving-in\b",
-    r"\.moved-in\.json\b", r"\.state-moved-in\b",
+    r"\.moved-in\.json\b", r"\.state-moved-in\b", r"\bkept-from-an-older-harbor\b",
+    # The plain copies of ~/.moe beside it while the vault is turned on or off.
+    r"(?<![\w-])\.moe-vault-(?:migrating|returning)(?![\w-])",
     # The Linux secret stores _credential_roots lists.
     r"(?<![\w-])\.(?:mozilla|password-store|thunderbird)(?![\w-])",
     r"\.config/(?:google-chrome|chromium|BraveSoftware|microsoft-edge)(?![\w-])",

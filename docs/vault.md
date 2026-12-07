@@ -137,6 +137,109 @@ that holds only a public key. See `docs/post-quantum-crypto.md`.
    every launch. The tests cover a cut just
    before and just after that move, and a plain copy gone after it, or copied back.
 
+## Turning it off
+
+1. Settings shows **Turn Off…** while the vault is on and open and no plain copy waits to
+   be erased (`erase_pending`), and asks once. The confirmation says that anything put in
+   the Trash from inside `~/.moe` (the volume's own `.Trashes`) is deleted with the vault.
+   The request is written to `~/Library/Application Support/Harbor/Vault/disable-requested`,
+   and Harbor quits normally and reopens.
+2. The next launch unlocks the vault as usual and then, before the service starts, checks
+   everything first and changes nothing if any check fails. A launch opened with the
+   recovery key runs a pending turn-off the same way; if that throws, launch goes back to its
+   usual alert (recovery key or Try Again) instead of starting the service. Settings then says why, with "Your
+   data is still in the vault":
+   - the vault must be open. A locked vault whose key can't be read shows the usual alert
+     with Enter Recovery Key…, and the request waits for a launch that opens it;
+   - an engine still running from the vault is stopped as at quit, and only Harbor's own
+     (the same proof); one Harbor can't prove is its engine refuses;
+   - the plain copy sits beside the image until the image is deleted, so the disk the
+     home folder is on needs free space for everything in the vault plus 512 MB. The models
+     move back by a rename, so they need none, and the folder outside must be on the same
+     disk as `~/.moe`: one on another disk is refused, since a copy of tens of GB cut short
+     could lose them;
+   - the engine's state must be in `~/.moe/engine`: on a Mac whose vault an older Harbor
+     turned on, while its state is still in the folder outside, Harbor asks to be opened
+     once more first. Models in both `~/.moe/engine/models` and the folder outside are
+     never merged; a pipe, socket or device in the vault is refused as when turning on;
+   - no plain copy from turning on (`~/.moe-vault-migrating`) or from an earlier try
+     (`~/.moe-vault-returning`) is still there or waits to be erased; the message names the
+     folder found.
+3. Each step is recorded in `vault.json` first, with the state `disabling`, during which
+   the service refuses to start with its own sentence and exit status (77: "Harbor is
+   still turning off its encrypted vault"; a locked vault is 76). Quit closes a vault still
+   mounted in that state, as it does one that is on.
+   1. `copying-out`: copy every entry at the volume's root into
+      `~/.moe-vault-returning` (0700), files and folders with `ditto`, links as links. The
+      volume's own folders (`HarborVault.volumeHousekeeping`: its marker,
+      `.metadata_never_index`, `.Spotlight-V100`, `.fseventsd`, `.Trashes`, ...) are never
+      opened or copied, so what is in the volume's `.Trashes` is deleted with the image.
+      Verify the copy against the mounted volume as turning on does (every folder, link and
+      file, files by SHA-256, nothing else in the copy), and every folder's and file's
+      permission bits, so private files stay private. Then the vault must still be mounted
+      on `~/.moe` with the same marker it had at the start: a vault that closed meanwhile
+      leaves only its bare mount point, whose copy would be empty and still match.
+   2. `copied-out`. Then remove from the copy what only means something with the vault
+      on: `.engine-moving-in`, `engine/.moved-in.json` and `engine/.state-moved-in`. A mark
+      left in a plain `~/.moe` would let a later vault erase what is outside as stale
+      without comparing it.
+   3. `cleaned`. Then `models-moving`: the models in the folder outside move into the
+      copy's `engine/models` by a rename; then `models-back`. Skipped with no models outside.
+   4. Every file and folder of the copy is synced (`fsync`), then the drive's own cache
+      (`F_FULLFSYNC`). The vault's marker is checked once more, and the vault is closed
+      (never forced; something still using it stops here), then `detached`, with the inode
+      number of `~/.moe-vault-returning`.
+   5. Only the folder with that inode number becomes `~/.moe`: the bare mount point is
+      removed (only if it is empty apart from `.DS_Store`) and the copy renamed into place.
+      The record then says `off`, written in one rename.
+4. From `off` the vault is off, and the service reads that record as off. The image and
+   the Keychain key (in the login keychain and the place an earlier build kept it) are
+   deleted, the folder outside removed if nothing is left in it, and then the record. What
+   can't be deleted yet is retried at every launch and said in Settings, never a reason a
+   launch fails; Turn On… is hidden until it is done, since a launch only turns the vault on
+   with no record and no image. A disk too full for even the `off` record: the image is
+   deleted first to make room (the copy in `~/.moe` was checked against it) and the record
+   tried again; if that fails too, the record stays at `detached`, never removed, so the
+   service waits (status 77) and every launch finishes from it, and Settings asks for free
+   space. If the key can't be removed from either place, Harbor writes
+   `~/Library/Application Support/Harbor/Vault/new-key-required`, so the next turn-on makes
+   a new key instead of reusing it; that file goes only once that turn-on has recorded the
+   vault on, so a turn-on that is rolled back (and may not remove its own new key either)
+   leaves it for the next. The old data-protection keychain place refusing a build without
+   the keychain entitlement counts as no key there. The engine's
+   state and models are in `~/.moe/engine`, where a Harbor without the vault keeps them
+   (`service/vault.engine_dir` and `models_dir` give the default again). Turning it on
+   later makes a new image.
+
+A crash or failure part way: before `detached`, the vault is the copy that counts. The
+next launch (or the failure at once) moves the models back outside if they had begun to move
+(`models-moving` or `models-back`; before that, `engine/models` in the copy is the vault's
+own and goes with the copy), then
+erases the plain copy, then records the vault on again and opens it; in that order a disk
+too full for the record still loses no copy. Models that appeared outside meanwhile are
+never merged with or erased along with the copy: the ones in the copy are moved aside to
+`~/Library/Application Support/Harbor/models-kept-from-turning-off` (or `-2`, ...), and
+Settings says so. From `detached` on, the verified plain copy is put in place and the image
+and key go, but only the folder with the recorded inode number counts: if it has
+disappeared by then (deleted from outside Harbor), or something else stands at its name,
+the vault, untouched since it was copied, stays on, whatever is there is left alone, and
+Settings says so. Models that had moved into a copy that disappeared are gone with it and
+are downloaded again. The tests cover a crash after each step; a cut after the mount point
+was removed and after the copy was renamed; the copy gone and another folder in its place;
+a vault closed between the checks and the copy; a record that can't be written during the
+undo; models in both places during the undo; an image that can't be deleted; and a key
+that can't be removed.
+
+What was left outside when the vault is turned off (an older Harbor's leftovers, what was
+kept from it) stays there; nothing reads it, it stays a credential root in the tool policy,
+and Reset Harbor deletes what was kept (see Limits). An older Harbor never erases
+`~/.moe-vault-returning`: a turn-off undone part way and then opened by an older build
+leaves that plain copy beside the vault until a Harbor with this change opens it.
+
+Older builds: a Harbor without Turn Off that finds an `off` or `disabling` record can't read
+it, so its service refuses to start until a build with Turn Off has opened once and finished
+(or undone) the turn-off. Older builds ignore `new-key-required`.
+
 ## Macs whose vault an older Harbor turned on
 
 An older Harbor moved the whole engine folder out of the vault, so the engine's log,
@@ -187,12 +290,13 @@ it as it is (the comparison below). As on the mark, `base/` outside is also left
 `~/.moe/engine` has no settings file of its own (the folder in the vault was emptied by
 hand), and an entry that appears outside while the rest is compared keeps the note for the
 next start. Apart from that, the note is stricter than the mark: once the note is gone,
-what an older Harbor writes outside is erased as a stale copy. A write that lands outside
-between an entry's comparison and its deletion is not seen.
+what an older Harbor writes outside is cleared away on the mark (below), its changed
+settings kept rather than erased. A write that lands outside between an entry's comparison
+and its deletion is not seen.
 
 If `~/.moe/engine` already exists without a note, the engine uses the folder in the
 vault, and nothing is moved into it or merged with it. The engine never reads the folder
-outside again, but the engine's entries there are erased only once they are proven a
+outside again, but the engine's entries there are cleared away only once they are proven a
 stale copy:
 
 - `~/.moe/engine` carries the mark of a move (an older Harbor ran after this one moved
@@ -201,7 +305,20 @@ stale copy:
   `base/settings.json` and `~/.moe/engine` has no `base/settings.json` of its own, the
   mark proves nothing: the file outside may be the only copy of the engine's settings
   and key, and the outcome names it as missing there. The engine writes its own at its
-  next start, and from then on the mark counts again; or
+  next start, and from then on the mark counts again. What the older Harbor wrote may hold
+  settings, a key or per-model settings the person changed while using it, so on the mark
+  an entry is erased only where `~/.moe/engine` holds every folder and file of it as it is
+  (the comparison below; `base/cache` and `base/logs` left out), or where it holds nothing
+  the person set: the log, `engine.pid`, `tmp/`, and `base/cache` and `base/logs`. Every
+  other entry that differs (`base/` with its settings and key, `home/`, the three records)
+  is kept: renamed, never copied, into a new folder named for the date and time in
+  `~/Library/Application Support/Harbor/engine/kept-from-an-older-harbor/`, both folders
+  private (0700), once its prompt cache and logs are erased. Nothing reads that folder as
+  the engine's state, and Harbor never erases it on a later start or on turning the vault
+  off; only Reset Harbor deletes it. The service's log names what was kept as a warning,
+  and it can be looked through and deleted by hand. It is a credential root in the tool policy, as the engine's
+  own key is. A link at that name is never followed: the entry then stays where it is and
+  is tried again at the next start; or
 - `~/.moe/engine` holds every folder and file of those entries, at the same place, a
   file with the same size and SHA-256, as the move compares them. A link outside is
   never matched this way, so only the mark proves such a copy stale: it could only be
@@ -228,10 +345,14 @@ once nothing in them is needed.
 Once the state outside is proven stale and no engine may run from there (asked again right
 before erasing, on the mark too, so an engine that started since the first question, before
 it wrote its pid file, stops the erase), every one of the engine's entries left there is
-erased: its log and prompt cache, and also
-`base/settings.json` with the old API key, `home/`, `tmp/`, `engine.pid` and the three
-records. A link is removed as a link, never followed, and models are never touched. What
-can't be erased is named in the service's log and tried again at the next start. Only a
+erased, apart from what the mark keeps (above): on the comparison, its log and prompt
+cache, and also `base/settings.json` with the old API key, `home/`, `tmp/`, `engine.pid`
+and the three records. A link is removed as a link, never followed (and kept as a link),
+and models are never touched. What can't be erased or kept is named in the service's log
+and tried again at the next start ("still to erase" or "still to clear"); a dated folder that
+nothing could be moved into is removed again. An entry that appears outside while the rest
+is compared is never erased or kept at that start: it is named, and compared at the next.
+Only a
 real folder at `~/.moe/engine` counts: if
 it is a link (to the folder outside, say), not a folder, or the folder outside itself,
 the engine may be running on the folder outside through it, so nothing there is moved
@@ -288,8 +409,12 @@ be opened.**
   the disk or the image while Harbor is closed. Against a backup or disk copy that also
   holds `~/Library/Keychains`, it is only as strong as the login keychain password (see
   Key); FileVault and encrypted Time Machine backups are what protect that file.
-- There is no "turn off" yet. Turning it off would move the data back out and delete
-  the image.
+- Turning off assumes no Harbor service is still running from a crashed launch, as the
+  move-in does: a leftover service that writes during the copy fails the check, which
+  undoes the turn-off; a write landing after the check is lost with the image. While the
+  plain copy waits in `~/.moe-vault-returning`, Time Machine or a local snapshot may
+  capture it, and once the vault is off `~/.moe` is plain files again, as before it was
+  turned on. The image's freed blocks are not shredded (see the note on APFS above).
 - Reset Harbor erases the data inside the vault and leaves the vault on. The vault's
   marker and `.metadata_never_index` stay as they are. macOS's own folders at the root
   of the volume stay too, since macOS needs them, but are emptied, since each can hold a
@@ -313,8 +438,13 @@ be opened.**
   engine's log and prompt cache in `~/.moe/engine` and in the folder outside the
   vault, where a Mac whose vault an older Harbor turned on may still have them. A
   plain copy left from turning the vault on (`~/.moe-vault-migrating`, which the app
-  erases at every launch) is outside `~/.moe`, so a reset never erases it; while it is
-  still there, the reset says so.
+  erases at every launch), or from a turn-off that was undone (`~/.moe-vault-returning`),
+  is outside `~/.moe`, so a reset never erases it; while one is still there, the reset
+  says so and names that folder. Both plain copies are credential roots in the tool
+  policy, as are the engine's settings and `home/` in the app's own folder outside
+  (`~/Library/Application Support/Harbor/engine`), with or without a vault record. The
+  reset does delete `kept-from-an-older-harbor` in that folder (for good, never moved to a
+  trash), and says so when it can't.
 - An engine still running at quit holds the vault open. Harbor stops the one it
   launched before it locks; a process it can't prove is that engine (one running from
   anywhere but `Harbor.app/Contents/Resources/engine`, a developer checkout's engine

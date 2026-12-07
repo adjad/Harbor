@@ -870,7 +870,12 @@ def test_the_engine_key_and_the_vault_record_stay_credential_paths_when_the_vaul
             for target in (str(key), str(record)):
                 assert policy.credential_path_hit({"path": target}, "read_file") == target
             # The roots listed after the vault's are all still there.
-            for kept in (home / ".moe" / "grants.json", home / ".moe" / ".engine-moving-in"):
+            # So are the turn-off's: the app's own engine home and what was kept from an older
+            # Harbor outside ~/.moe, and both plain copies of ~/.moe beside it.
+            for kept in (home / ".moe" / "grants.json", home / ".moe" / ".engine-moving-in",
+                         harbor / "engine" / "home" / "state.json",
+                         harbor / "engine" / "kept-from-an-older-harbor" / "2026-01-01-000000",
+                         home / ".moe-vault-migrating" / "grants.json", home / ".moe-vault-returning" / "grants.json"):
                 assert policy.credential_path_hit({"path": str(kept)}, "read_file") == str(kept)
         profile = documents.child_profile(None)
     deny = next(line for line in profile.splitlines() if line.startswith("(deny file-read*"))
