@@ -587,3 +587,147 @@ def test_the_other_settings_writer_still_runs_when_prepare_fails(engine_home, mo
     assert ran == ["cap"]
     assert engine._prepare_lock.acquire(timeout=1), "the lock is released after a failure"
     engine._prepare_lock.release()
+
+
+# -- follow-ups: an unexpected search error, the visible wait, a second startup -----------
+
+def test_an_unexpected_error_in_the_folder_search_keeps_the_engine_on_its_own_models(
+        engine_home, monkeypatch, capsys):
+    calls = []
+
+    def broken(layout):
+        calls.append(time.monotonic())
+        raise RuntimeError("invented: a link loop above a model folder")
+    monkeypatch.setattr(runtime, "_extra_dirs", broken)
+    engine = runtime.manager()
+    engine.prepare()                                   # succeeds: Harbor's own models
+    assert _settings(engine_home)["model"]["model_dirs"] == [str(engine.layout.models_dir)]
+    out = capsys.readouterr().out
+    assert "Harbor could not list your model folders (RuntimeError)" in out
+    assert "only its own models are available for now" in out
+    assert "invented" not in out, "the error's own text (paths, file contents) is never logged"
+    # Not tried again at once: a lasting error would be logged at every engine start.
+    engine.prepare()
+    assert len(calls) == 1 and capsys.readouterr().out == ""
+    # Tried again at a later start, once FOLDER_RETRY_SECONDS have passed.
+    found = engine_home.parent / "Invented Models"
+    monkeypatch.setattr(runtime, "_extra_dirs", lambda layout: calls.append(time.monotonic()) or [found])
+    engine._find_retry_at = 0.0                        # as if a minute had gone by
+    engine.prepare()
+    assert len(calls) == 2
+    assert str(found) in _settings(engine_home)["model"]["model_dirs"]
+    assert engine_manager.FOLDER_RETRY_SECONDS >= 30
+
+
+def test_a_choice_made_after_a_failed_search_is_not_replaced_by_the_retry(engine_home, tmp_path, monkeypatch):
+    def broken(layout):
+        raise ValueError("invented")
+    monkeypatch.setattr(runtime, "_extra_dirs", broken)
+    engine = runtime.manager()
+    engine.prepare()
+    chosen = tmp_path / "chosen"
+    engine.choose_folders([chosen])                    # the person saves folders in Settings
+    engine._find_retry_at = 0.0
+    engine.prepare()
+    assert engine.find_folders is None and engine.extra_model_dirs == [chosen]
+
+
+def test_a_folder_that_cannot_be_resolved_is_skipped_not_fatal(home, monkeypatch):
+    (home / "Desktop/OMLX_Model_Files").mkdir(parents=True)
+    (home / "Documents/OMLX_Model_Files").mkdir(parents=True)
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if "Desktop" in self.parts:
+            raise RuntimeError("invented: symlink loop")
+        return real_resolve(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    own = home / "own-models"
+    assert engine_manager.user_model_dirs(home, own=own) == [home / "Documents/OMLX_Model_Files"]
+
+
+def test_a_turn_waiting_on_the_folder_search_is_told_why(engine_home, monkeypatch, prompt, capsys):
+    from service.errors import MODEL_FOLDERS_WAIT_STATUS
+    answer, entered = prompt
+    monkeypatch.setattr(runtime, "_extra_dirs", _held_folder(answer, entered, []))
+    monkeypatch.setattr(engine_manager, "FOLDER_WAIT_NOTICE_SECONDS", 0.2)
+    engine = runtime.manager()
+    background = threading.Thread(target=engine.prepare)       # the search startup left running
+    background.start()
+    assert entered.wait(5)
+    events = []
+
+    async def turn():
+        # As service/main.py's runner_body installs it: a status event on this turn's stream.
+        loop = asyncio.get_running_loop()
+
+        async def emit(event):
+            events.append(event)
+
+        def notice():
+            loop.call_soon_threadsafe(lambda: loop.create_task(emit({"type": "status",
+                                                                     "text": MODEL_FOLDERS_WAIT_STATUS})))
+        engine_manager.FOLDER_WAIT_NOTICE.set(notice)
+        starting = asyncio.ensure_future(asyncio.to_thread(engine.prepare))   # the engine start
+        for _ in range(150):
+            if events:
+                break
+            await asyncio.sleep(0.02)
+        assert not starting.done(), "the start still waits: no timeout fails the turn"
+        answer.set()
+        await asyncio.wait_for(starting, 5)
+    asyncio.run(turn())
+    background.join(5)
+    assert events == [{"type": "status", "text": MODEL_FOLDERS_WAIT_STATUS}], "said once"
+    assert "macOS is asking" in MODEL_FOLDERS_WAIT_STATUS and "If" in MODEL_FOLDERS_WAIT_STATUS
+    assert "still waiting for the model-folder search" in capsys.readouterr().out
+
+
+def test_a_quick_prepare_says_nothing(engine_home, monkeypatch, capsys):
+    monkeypatch.setattr(runtime, "_extra_dirs", lambda layout: [])
+    monkeypatch.setattr(engine_manager, "FOLDER_WAIT_NOTICE_SECONDS", 0.2)
+    told = []
+    token = engine_manager.FOLDER_WAIT_NOTICE.set(lambda: told.append(True))
+    try:
+        runtime.manager().prepare()
+        time.sleep(0.4)
+    finally:
+        engine_manager.FOLDER_WAIT_NOTICE.reset(token)
+    assert told == [] and "still waiting" not in capsys.readouterr().out
+
+
+def test_each_ask_turn_installs_the_folder_wait_line():
+    source = (Path(__file__).resolve().parents[1] / "service/main.py").read_text(encoding="utf-8")
+    body = source[source.index("    async def runner_body():"):][:4000]
+    assert "FOLDER_WAIT_NOTICE.set(folder_wait_notice)" in body
+    assert "MODEL_FOLDERS_WAIT_STATUS" in body
+
+
+def test_a_second_startup_on_the_same_loop_saves_the_engine_choice_again(engine_home, monkeypatch):
+    from service.engine import api as engine_api
+    main = _quiet_start(monkeypatch, bundled=False)
+    saved = []
+    monkeypatch.setattr(engine_api, "persist_default", lambda: saved.append(True))
+
+    async def twice():
+        for _ in range(2):
+            async with main.app.router.lifespan_context(main.app):   # main's, then the router's
+                pass
+    asyncio.run(asyncio.wait_for(twice(), 30))
+    assert saved == [True, True], "each startup saves once: not zero, not twice"
+
+
+def test_the_router_alone_saves_again_at_a_second_startup(monkeypatch):
+    from fastapi import FastAPI
+    from service.engine import api as engine_api
+    saved = []
+    monkeypatch.setattr(engine_api, "persist_default", lambda: saved.append(True))
+    app = FastAPI()
+    app.include_router(engine_api.router)
+
+    async def twice():
+        for _ in range(2):
+            async with app.router.lifespan_context(app):
+                pass
+    asyncio.run(asyncio.wait_for(twice(), 30))
+    assert saved == [True, True]

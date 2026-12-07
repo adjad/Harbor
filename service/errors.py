@@ -42,6 +42,11 @@ COPY_PENDING_KEY_MESSAGE = ("Harbor still needs to bring your cloud AI key acros
                             "and allow Keychain access when macOS asks.")
 # The status line Ask shows while macOS's question is on screen.
 KEYCHAIN_WAIT_STATUS = "Waiting for you to allow Keychain access…"
+# The status line Ask shows while the engine start waits for the model-folder search
+# (service/engine/manager.FOLDER_WAIT_NOTICE). Only what is certain: the search may be held
+# by macOS's folder question, or just be slow.
+MODEL_FOLDERS_WAIT_STATUS = ("Harbor is still looking through your model folders. If macOS is asking "
+                             "whether Harbor may open a folder, answer it to continue.")
 
 
 def _credential_failure(exc: BaseException):
