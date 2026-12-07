@@ -1122,6 +1122,8 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/assistant/behavior_seed.py',
     'service/assistant/behavior_sources.py',
     'service/assistant/daily_workspace.py',
+    # Held Day times (the start each flexible block was given): the Store's own table only.
+    'service/assistant/day_placements.py',
     'service/assistant/recovery.py',
     'service/assistant/reminders.py',
     'service/assistant/scheduler.py',

@@ -48,7 +48,7 @@ def replay(report):
     spec.loader.exec_module(planner)
     plan = planner.build_plan(capture["day"], capture["timezone"], capture["tasks"],
                               capture["commitments"], capture["preferences"], capture["sources"],
-                              now=capture["now"])
+                              now=capture["now"], held=capture.get("held") or None)
     matched = plan == capture.get("expected_plan")
     return {"mode": "today", "matches_capture": matched, "plan": plan}
 

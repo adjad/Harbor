@@ -102,8 +102,12 @@ def snapshot(day, timezone, *, debug=False):
         now = time.time()
         # A Day task that duplicates a reminder the stale policy hides is hidden with it.
         state = {**state, "tasks": assistant_store.hide_stale_tasks(state["tasks"], now)}
+        # Flexible blocks keep the start they were given earlier today: never re-placed
+        # from "now" on each refresh (service/assistant/day_placements.py).
+        from service.assistant import day_placements
+        held = day_placements.held(assistant_store, day, timezone, now)
         plan = build_plan(day, timezone, state["tasks"], state["commitments"], state["preferences"],
-                          state["sources"], now=now)
+                          state["sources"], now=now, held=held)
         trace.event("plan", tasks=len(plan["tasks"]), blocks=len(plan["blocks"]),
                     unscheduled=len(plan["unscheduled"]), warnings=len(plan["warnings"]),
                     revision=state["revision"], calendar_ready=plan["sources"]["calendar"]["ready"],
@@ -120,7 +124,7 @@ def snapshot(day, timezone, *, debug=False):
                 # The people the user named in "Getting to know you" rise to the
                 # top of Needs you here too, as that screen promised.
                 profile=user_profile(),
-                dismissed=cleared_needs(), removed=removed_suggestions())
+                dismissed=cleared_needs(), removed=removed_suggestions(), held=held)
         except Exception:
             # The original revisioned planner remains usable when an optional
             # source or private workspace settings are unavailable.
@@ -158,14 +162,15 @@ def snapshot(day, timezone, *, debug=False):
             # School deadlines and study blocks from the Study tab (service/study).
             # Never fatal; a Mac that never used Study is left untouched.
             from service.study import day_hook
-            day_hook.attach(result, now=now, timezone=timezone)
+            day_hook.attach(result, now=now, timezone=timezone, held=held)
         except Exception:  # noqa: BLE001
             pass
+        day_placements.remember(assistant_store, day, timezone, result, state["tasks"], now)
         if debug:
             # Returned only on explicit opt-in; never journaled. Fixed clock and
             # exact inputs make a replay independent of current state/sources.
             result["replay"] = {"schema_version": 1, "planner_fingerprint": diagnostics.planner_fingerprint(), "day": day, "timezone": timezone,
-                                "now": now, **{k: state[k] for k in
+                                "now": now, "held": held, **{k: state[k] for k in
                                 ("tasks", "commitments", "preferences", "sources")},
                                 "expected_plan": plan}
         return result
@@ -191,8 +196,10 @@ def week_day(day: str, timezone: str, now: float) -> dict:
         lo, hi = day_bounds(day, timezone)
         state = assistant_store.today_snapshot(day, timezone)
         tasks = assistant_store.hide_stale_tasks(state["tasks"], now)
+        # Today's row counts the held times Day shows (other days have none); read only.
+        from service.assistant import day_placements
         plan = build_plan(day, timezone, tasks, state["commitments"], state["preferences"],
-                          state["sources"], now=now)
+                          state["sources"], now=now, held=day_placements.held(assistant_store, day, timezone, now))
     except Exception:  # noqa: BLE001 - an unreadable day shows its date only
         return {"day": day, "calendar_ready": False}
     if not plan["sources"]["calendar"]["ready"]:
@@ -275,6 +282,10 @@ def replan(body: Replan):
             if values[key] is None:
                 values[key] = usual[key]
         assistant_store.today_save_preferences(body.day, body.timezone, values, body.revision)
+        # Replan is the person asking for a fresh placement: held times are dropped.
+        clear = getattr(assistant_store, "clear_placements", None)
+        if clear is not None:
+            clear(body.day, body.timezone)
         return snapshot(body.day, body.timezone)
     except ValueError as exc:
         fail(exc)

@@ -400,10 +400,12 @@ def _busy(busy) -> list[tuple[float, float]]:
 
 
 def study_blocks(assignments: list[dict], busy: list[tuple[float, float]], *, now: float, timezone: str,
-                 day: str, slides: dict | None = None, booked=None) -> list[dict]:
+                 day: str, slides: dict | None = None, booked=None, held=None) -> list[dict]:
     """At most MAX_BLOCKS blocks, one per school item, in free time. ``booked``: the block ids
     already on the calendar; a block whose twin's id was booked keeps that id, so the booking is
-    still recognised (blocks_api.mark)."""
+    still recognised (blocks_api.mark). ``held``: {block id: start} given out earlier today
+    (service/assistant/day_placements.py); such a block keeps that start while it still fits,
+    and once its time passes unstarted it stays there marked ``missed``, never slid to "now"."""
     zone = _zone(timezone)
     today = _local_day(now, zone)
     if date.fromisoformat(day) != today:
@@ -417,9 +419,39 @@ def study_blocks(assignments: list[dict], busy: list[tuple[float, float]], *, no
     candidates = _sorted([a for a in collapse(assignments, timezone=timezone) if _open(a)
                           and now < _due(a) <= now + 48 * 3600])
     booked = set(booked or ())
+    from service.assistant.today import MISSED_WARNING, held_slot
+    placed: dict = {}
+    # Held blocks first, so a new block never takes a time already given out.
+    for a in candidates:
+        if len(placed) >= MAX_BLOCKS:
+            break
+        ids = [f"study-block:{i}" for i in _ids(a)]
+        ident = next((i for i in ids if i in booked), ids[0])
+        if ident in booked or not held:
+            continue
+        verdict = held_slot(held, ident, BLOCK_SECONDS, now=now, floor=window_start,
+                            limit=min(_due(a), window_end), occupied=taken)
+        if verdict is None:
+            continue
+        placed[id(a)] = (ident, verdict)
+        taken.append((verdict[1], verdict[1] + BLOCK_SECONDS))
+    for a in candidates:
+        if id(a) not in placed:
+            continue
+        ident, (state, start) = placed[id(a)]
+        block = {"id": ident, "title": f"Study: {(a.get('title') or '').strip()}",
+                 "start": start, "end": start + BLOCK_SECONDS, "kind": "study", "task_id": None,
+                 "warnings": [MISSED_WARNING] if state == "missed" else []}
+        if state == "missed":
+            block["missed"] = True
+        if slides is not None:
+            _slide_fields(block, _found(slides, a), review=False)
+        blocks.append(block)
     for a in candidates:
         if len(blocks) >= MAX_BLOCKS:
             break
+        if id(a) in placed:
+            continue
         limit = min(_due(a), window_end)
         cursor = earliest
         for start, end in sorted(taken):

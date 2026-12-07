@@ -597,6 +597,14 @@ class AssistantStore:
                     revision INTEGER NOT NULL DEFAULT 1,
                     PRIMARY KEY(day, timezone)
                 )""")
+                # The start each flexible Day block was given (day_placements): kept on
+                # every later plan so a block never slides to "now" on each refresh.
+                # A cache of the planner's own choice; no source record is changed.
+                self._db.execute("""CREATE TABLE IF NOT EXISTS today_placements (
+                    day TEXT NOT NULL, timezone TEXT NOT NULL, item_id TEXT NOT NULL,
+                    start REAL NOT NULL, assigned_at REAL NOT NULL,
+                    PRIMARY KEY(day, timezone, item_id)
+                )""")
                 from service.discovery.store import migrate
                 migrate(self._db)
                 # Read-only projection keeps floating reminder dates in the
@@ -2981,6 +2989,44 @@ class AssistantStore:
         """The attention item ids whose suggested blocks the user removed."""
         with self.transaction(write=False) as db:
             return {r["evidence_id"] for r in db.execute("SELECT evidence_id FROM assistant_removed_suggestions")}
+
+    # Days of held Day placements kept; older rows are pruned on the next write.
+    PLACEMENT_DAYS_KEPT = 14
+
+    def day_placements(self, day: str, timezone: str) -> dict[str, float]:
+        """{flexible item id: start} the Day already gave out for this day."""
+        with self.transaction(write=False) as db:
+            return {r["item_id"]: r["start"] for r in db.execute(
+                "SELECT item_id,start FROM today_placements WHERE day=? AND timezone=?", (day, timezone))}
+
+    def remember_placements(self, day: str, timezone: str, starts: dict, now: float) -> int:
+        """Store the start of each flexible block placed on ``day``; only changed
+        rows are written. Returns how many were written."""
+        from datetime import date, timedelta
+        current = self.day_placements(day, timezone)
+        rows = [(day, timezone, str(k), float(v), float(now)) for k, v in starts.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                and current.get(k) != float(v)]
+        if not rows:
+            return 0
+        # From the real local today, never from the day written: a far-ahead day must not
+        # prune today's rows (and re-place today's blocks from "now").
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        today = datetime.fromtimestamp(now, ZoneInfo(timezone)).date()
+        cutoff = (today - timedelta(days=self.PLACEMENT_DAYS_KEPT)).isoformat()
+        with self._write_transaction():
+            self._db.executemany(
+                "INSERT INTO today_placements(day,timezone,item_id,start,assigned_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(day,timezone,item_id) DO UPDATE SET start=excluded.start,assigned_at=excluded.assigned_at",
+                rows)
+            self._db.execute("DELETE FROM today_placements WHERE day<?", (cutoff,))
+        return len(rows)
+
+    def clear_placements(self, day: str, timezone: str) -> None:
+        """Replan: forget this day's held times, so every flexible block is placed afresh."""
+        with self._write_transaction():
+            self._db.execute("DELETE FROM today_placements WHERE day=? AND timezone=?", (day, timezone))
 
     def keep_stale_reminder(self, source_id: str, title: str) -> None:
         with self._write_transaction():
