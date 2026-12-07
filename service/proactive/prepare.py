@@ -271,6 +271,17 @@ def stale_relative_day(words: str, item: dict, now: float, tz: str) -> bool:
     return _arrived_day(item, now, tz) is not None and bool(_RELATIVE_DAY.search(words or ""))
 
 
+def arrived_at(item: dict) -> float | None:
+    """When the email or text an item was read from arrived: its received time,
+    finite and after 1970, else None. Stamped on its card (`received_ts`) so the
+    Brief can put a card in Today or Earlier when its thread isn't listed."""
+    received = (item.get("item") or {}).get("received_ts")
+    if isinstance(received, bool) or not isinstance(received, (int, float)):
+        return None
+    received = float(received)
+    return received if received == received and 0 < received < float("inf") else None
+
+
 def expires_at(item: dict, tz: str) -> float | None:
     """When a meeting or call is over: its clock time, or the end of its day.
     None for anything else: a reply owed by a time ("reply by 5 PM Monday") is
@@ -540,6 +551,7 @@ async def prepare(items: list[dict], sched: dict, reply_fn, abort, *, now: float
                 "asks": list(item.get("asks") or []),
                 "due_ts": None,
                 "critical": True,
+                **({"received_ts": arrived_at(item)} if arrived_at(item) is not None else {}),
             })
             if message:
                 shown_messages[message] = True
@@ -611,6 +623,7 @@ async def prepare(items: list[dict], sched: dict, reply_fn, abort, *, now: float
             "fingerprints": list(item.get("fingerprints") or []),
             "asks": list(item.get("asks") or []),
             "due_ts": item.get("due_ts"),
+            **({"received_ts": arrived_at(item)} if arrived_at(item) is not None else {}),
             **({"context": reply_context(item, now, tz)} if method in _REPLY_METHODS else {}),
             **({"expires_ts": expires_at(item, tz)}
                if method in _REPLY_METHODS and expires_at(item, tz) is not None else {}),
