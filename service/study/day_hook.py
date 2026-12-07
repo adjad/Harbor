@@ -156,7 +156,7 @@ def _weak(store, courses: dict, now: float) -> list[dict]:
     return plan.weak_items(misses, course_labels=labels, material_courses=material_courses, decks=decks, now=now)
 
 
-def attach(result: dict, *, now: float, timezone: str) -> None:
+def attach(result: dict, *, now: float, timezone: str, held=None) -> None:
     try:
         if not store_path().exists():
             return
@@ -235,7 +235,7 @@ def attach(result: dict, *, now: float, timezone: str) -> None:
         busy += _busy([{"start": v.get("start"), "end": v.get("end")} for v in booked.values()
                        if isinstance(v, dict) and v.get("day") == day])
         blocks = plan.study_blocks(rows, busy, now=now, timezone=timezone, day=day, slides=slides,
-                                   booked=mine)
+                                   booked=mine, held=held)
         try:
             if not calendar_on:
                 raise LookupError("study calendar off")

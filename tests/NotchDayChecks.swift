@@ -321,6 +321,8 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(DayTimeline.plainWarning("Overlaps Club") == "Overlaps Club.", "overlap warning")
     check(DayTimeline.plainWarning("Pinned time is in the past; mark done or move it")
           == "This time has passed. Move it or mark it done.", "past pin warning")
+    check(DayTimeline.plainWarning("Missed: this time passed without it being started. Move it or mark it done")
+          == "Missed. This time passed. Move it or mark it done.", "missed held block warning")
     check(DayTimeline.plainWarning("Something new") == "Something new", "an unknown warning passes through")
     check(DayTimeline.plainReason("Needs 90 uninterrupted minutes; largest available gap before the deadline or end of working hours is 40 minutes")
           == "no gap long enough (the longest is 40\u{00A0}min)", "unscheduled reason: short, the number kept with its unit")

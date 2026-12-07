@@ -791,7 +791,7 @@ def needs_you(attention, *, now, day_end, dismissed=None):
 
 
 def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_windows=(), profile=None,
-           dismissed=None, removed=None):
+           dismissed=None, removed=None, held=None):
     """Return explainable attention items and a proposed itinerary, all transient.
 
     ``evidence`` contains source-labelled records and explicit readiness/coverage.
@@ -803,6 +803,8 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
     (store.removed_suggestion_times, or a plain set of ids); those items are never
     suggested again, though they stay in ``attention``. With removal times, items
     removed together count as one block in ``removed_suggestion_blocks``.
+    ``held`` is {placement key: start} for flexible blocks placed earlier this day
+    (day_placements): they keep that time instead of being placed again from "now".
     Its windows need current evidence, increasing bounds, >=0.65 recurrence strength,
     a named timezone, and a human-readable explanation. No percentage is shown:
     these scores are evidence strength, not calibrated forecast probabilities.
@@ -817,8 +819,9 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
     if not _native_receipt_current(receipt, now):
         state = {**state, "sources": {**state["sources"], "calendar": {**receipt, "available": False,
                   "reason": "Calendar receipt is missing, stale or partial; refresh before planning flexible work"}}}
+    held = held or {}
     base = build_plan(day, timezone, state["tasks"], state["commitments"],
-                      state["preferences"], state["sources"], now=now)
+                      state["preferences"], state["sources"], now=now, held=held)
     # A connected chat app (chat_attention) only while it is: never an empty row.
     for source in (*SOURCES, *(s for s in _CHAT_SOURCES if s in evidence)):
         info = evidence.get(source, {})
@@ -1020,8 +1023,12 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
 
     reserve("busy", occupied)
     authored_plan = build_plan(day, timezone, state["tasks"],
-                               state["commitments"] + behavioral, state["preferences"], state["sources"], now=now)
-    authored_starts = {b["task_id"]: b["start"] for b in authored_plan["blocks"] if b.get("task_id") is not None}
+                               state["commitments"] + behavioral, state["preferences"], state["sources"], now=now,
+                               held=held)
+    # A held block already running or missed is placed by the proposal from ``held``
+    # itself: pinning it here would mark it "Pinned time is in the past".
+    authored_starts = {b["task_id"]: b["start"] for b in authored_plan["blocks"]
+                       if b.get("task_id") is not None and b["start"] >= now}
     # Computer inactivity does not establish personal availability. Its optional
     # advice can use only gaps left AFTER fitting authored work around busy time.
     advisory_occupied = [(max(lo, b["start"]), min(hi, b["end"]) if finite(b.get("end")) else hi)
@@ -1032,8 +1039,10 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
     reserved_tasks = [dict(t, pinned_start=authored_starts[t["id"]])
                       if t.get("pinned_start") is None and t["id"] in authored_starts else t
                       for t in state["tasks"]]
+    from service.assistant.day_placements import for_tasks
     proposal = build_plan(day, timezone, reserved_tasks + suggestions,
-                          state["commitments"] + behavioral, state["preferences"], state["sources"], now=now)
+                          state["commitments"] + behavioral, state["preferences"], state["sources"], now=now,
+                          held=for_tasks(held, [x["id"] for x in suggestions]))
     source_by_task = {s["id"]: s for s in suggestions}
     behavior_by_id = {b["id"]: b for b in behavioral}
     for block in proposal["blocks"]:
@@ -1052,7 +1061,8 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
             block.update(task_id=None, kind="suggestion", evidence_id=origin["evidence_id"])
             if origin["id"] in members:
                 block["members"] = members[origin["id"]]
-            block["warnings"].append("Suggested time · duration is an estimate")
+            if not block.get("missed"):
+                block["warnings"].append("Suggested time · duration is an estimate")
     proposal["tasks"] = state["tasks"]
     return dict(day=day, timezone=timezone, generated_at=now, attention=items[:MAX_ITEMS],
                 needs_you=needs_you(items[:MAX_ITEMS], now=now, day_end=hi, dismissed=dismissed),
@@ -1446,7 +1456,12 @@ def workspace(store, day, timezone, *, now, behavior=None, ignored_windows=(), p
     evidence = collect_evidence(store, state, day, timezone, now=now)
     cleared = getattr(store, "needs_you_dismissals", None)
     removed = getattr(store, "removed_suggestion_times", None) or getattr(store, "removed_suggestions", None)
-    return assess(day, timezone, state, evidence, now=now, behavior=behavior,
-                  ignored_windows=ignored_windows, profile=profile,
-                  dismissed=cleared() if cleared is not None else None,
-                  removed=removed() if removed is not None else None)
+    from service.assistant import day_placements
+    held = day_placements.held(store, day, timezone)
+    result = assess(day, timezone, state, evidence, now=now, behavior=behavior,
+                    ignored_windows=ignored_windows, profile=profile,
+                    dismissed=cleared() if cleared is not None else None,
+                    removed=removed() if removed is not None else None, held=held)
+    # The Brief places the day too: what it gives out is kept for the Day.
+    day_placements.remember(store, day, timezone, {"workspace": result}, state["tasks"], now)
+    return result

@@ -1419,6 +1419,9 @@ struct DayTimeline: Equatable {
             return "Reminders haven't synced, so a deadline could be missing."
         }
         if w.hasPrefix("Pinned time is in the past") { return "This time has passed. Move it or mark it done." }
+        // A suggested or flexible block keeps the time it was given; when that passes unstarted
+        // it stays there, marked, instead of sliding to "now" on every refresh.
+        if w.hasPrefix("Missed:") { return "Missed. This time passed. Move it or mark it done." }
         if w.hasPrefix("Pinned outside working hours") { return "Outside your working hours." }
         if w.hasPrefix("Pinned block ends after its deadline") { return "Ends after it's due." }
         if w.hasPrefix("Pinned on a day with an all-day event") { return "There's an all-day event today. Check you're free." }

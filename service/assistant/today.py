@@ -294,7 +294,37 @@ def with_access(sources: dict, live: dict, *, now: float, started_at: float) -> 
     return out
 
 
-def build_plan(day, timezone, tasks, commitments, preferences, status, *, now):
+# A flexible block whose held time ran out without being started or finished.
+MISSED_WARNING = "Missed: this time passed without it being started. Move it or mark it done"
+
+
+def held_slot(held, item_id, duration, *, now, floor, limit, occupied):
+    """What to do with a flexible item's held start (its earlier placement):
+    ``("missed", s)`` when the whole slot is in the past, ``("keep", s)`` when it
+    is running now or still fits (inside ``floor``..``limit`` and clear of every
+    ``occupied`` (start, end) span), else ``None``: place it afresh. A held time is
+    never slid forward because the clock moved; only a real change re-places it."""
+    s = (held or {}).get(item_id)
+    if isinstance(s, bool) or not isinstance(s, (int, float)) or not math.isfinite(s):
+        return None
+    s = float(s)
+    if s + duration <= now:
+        return ("missed", s)
+    running = s <= now < s + duration
+    if not running and (s < floor or s + duration > limit):
+        return None
+    for a, b in occupied:
+        if b is not None and b > a and a < s + duration and s < b:
+            return None
+    return ("keep", s)
+
+
+def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, held=None):
+    """``held``: {flexible task id: start} from earlier plans of this day
+    (day_placements). A held start is kept on every later plan until something real
+    changes: a fixed block now overlaps it, the task is pinned, done or removed,
+    working hours or its deadline no longer fit it, or its time passes unstarted
+    (then it stays where it was, marked ``missed``, never slid to "now")."""
     lo, hi = day_bounds(day, timezone)
     preferences = stored_preferences(day, timezone, preferences)
     start = wall_time(day, timezone, preferences["start_minute"])
@@ -381,7 +411,28 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now):
                 b["warnings"].append("Overlaps " + a["title"])
     flexible = sorted((t for t in active if t.get("pinned_start") is None),
                       key=lambda t: (t["priority"], t.get("due_ts") or float("inf"), t["id"]))
+    gated = (not sources["calendar"]["ready"] or unknown_duration or all_day_constraint)
+    floor = max(start, preferences.get("not_before") or start)
+    fresh = []
+    # Held placements first, so a new task never takes a slot already given out.
     for t in flexible:
+        duration = t["duration_minutes"] * 60
+        limit = min(end, t["due_ts"] if t.get("due_ts") is not None else end)
+        verdict = None if not held else held_slot(
+            held, t["id"], duration, now=now, floor=floor, limit=limit,
+            occupied=[(b["start"], b["end"]) for b in blocks])
+        if verdict and verdict[0] == "keep" and gated and not verdict[1] <= now:
+            verdict = None          # a future slot waits for a current calendar like any other
+        if verdict is None:
+            fresh.append(t)
+            continue
+        s = verdict[1]
+        missed = verdict[0] == "missed"
+        blocks.append(dict(id="task:" + t["id"], task_id=t["id"], title=t["title"], kind=t["kind"],
+                           start=s, end=s + duration, warnings=[MISSED_WARNING] if missed else [],
+                           **({"missed": True} if missed else {}),
+                           **({"harbor_hold": True} if t.get("harbor_hold") is True else {})))
+    for t in fresh:
         reason, code, largest_gap, cursor = None, None, None, earliest
         if earliest >= end and start < now:
             # The working day is over: there is no gap to measure, and "the
