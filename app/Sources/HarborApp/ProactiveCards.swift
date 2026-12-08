@@ -1384,7 +1384,7 @@ struct ProactiveBriefSection: View, Equatable {
             readSourceLine
             Spacer(minLength: 4)
             accountMenu
-            analyzeControl
+            if showsAnalyze { analyzeControl }
         }
         .frame(minHeight: Self.controlsHeaderHeight)
     }
@@ -1425,7 +1425,6 @@ struct ProactiveBriefSection: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let state = actingState, state.enabled { actingLogButton }
                 accountMenu
-                if !button { analyzeControl }
             }
             // The row's one action, under the line it answers.
             if button { analyzeButton.padding(.leading, 18) }
@@ -1468,6 +1467,9 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// A cycle is running, or Analyze now was tapped and the engine hasn't picked it up.
     private var analyzeBusy: Bool { proactive.isWorking || actions.analyzePending() }
+
+    /// No Analyze now beside a cycle that is already running (BriefReady.showsAnalyze).
+    private var showsAnalyze: Bool { BriefReady.showsAnalyze(building: proactive.building, busy: analyzeBusy) }
 
     /// The one line: what Harbor checked and when, and what it did today; or,
     /// while it is reading or couldn't, the reason (never an all-clear for a
@@ -2009,6 +2011,7 @@ struct ProactiveBriefSection: View, Equatable {
 
     /// The header's icon-only Analyze now: the same words and rule as the
     /// labelled button (BriefReady.analyzeControl), so it can't fire twice either.
+    /// Shown only while no cycle is building or running (showsAnalyze).
     private var analyzeControl: some View {
         let words = BriefReady.analyzeControl(busy: analyzeBusy)
         return Button {

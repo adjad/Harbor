@@ -1068,7 +1068,9 @@ enum BriefHold {
 /// The Brief while it is still building after a long gap, and after its wait
 /// timed out (service/proactive/brief_warmup.py). Pure, for the checks.
 enum BriefBuilding {
-    static let label = "Brief is still building…"
+    /// One cycle, one status: Analyze now runs this same cycle, so no Analyze
+    /// now control shows beside it (BriefReady.showsAnalyze).
+    static let label = "Building your Brief…"
     /// A zone or list with nothing in it yet: never "nothing needs you".
     static let emptyLine = "Still building · this fills in as your sources come in."
 
@@ -1385,7 +1387,15 @@ extension BriefReady {
     /// button: wherever a cycle can be asked for (nothing read yet, sources
     /// unreadable, all clear), but not while the Brief is still being built
     /// at launch (its sources aren't in; the line says so).
-    static func showsAnalyzeButton(building: Bool) -> Bool { !building }
+    static func showsAnalyzeButton(building: Bool) -> Bool { showsAnalyze(building: building, busy: false) }
+
+    /// Whether any Analyze now control shows, labelled or the header's
+    /// sparkle: never while the Brief is building (the first one after setup,
+    /// or after a long gap) or a cycle is running or about to. That cycle is
+    /// what Analyze now would start, and its own line already says so
+    /// ("Building your Brief…", the progress row); a second control beside it
+    /// reads as a second, different thing.
+    static func showsAnalyze(building: Bool, busy: Bool) -> Bool { !building && !busy }
 
     /// The empty line beside that button: a sentence pointing at it ("Tap
     /// Analyze now.", "Tap ✦ to read your mail and texts.") is left out, since
