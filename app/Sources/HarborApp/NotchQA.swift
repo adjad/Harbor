@@ -176,7 +176,10 @@ enum NotchQADriver {
             actions.emailSection = tap.flatMap { BriefReady.sectionRaw($0.choice) }
             if tap?.closesEmail == true { actions.emailHeroID = nil }
         }
-        let scenes: [(name: String, tab: NotchTab, view: () -> AnyView)] = [
+        // Built in pieces: one literal this long is past the type checker's limit on a slower machine.
+        typealias Scene = (name: String, tab: NotchTab, view: () -> AnyView)
+        var scenes: [Scene] = []
+        scenes += [
             ("brief", .brief, { AnyView(NotchBriefView(model: model, today: today, actions: briefState())) }),
             ("brief-wide", .brief, { AnyView(NotchBriefView(model: model, today: today, actions: briefState(), wide: true)) }),
             // R6 side by side with school work, and with nothing in either zone.
@@ -202,6 +205,8 @@ enum NotchQADriver {
                                                                actions: state { $0.qaReset(expanded: ["t-sam"], replying: "t-sam") })) }),
             ("brief-draft", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed", readyTab: "emails", emailHero: "card-ed") })) }),
+        ] as [Scene]
+        scenes += [
             // A text Harbor made a to-do of, as a page of the large card (emails are on the Emails tab) (Day's Still to fit hands it over).
             ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                 actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-jo")) })) }),
@@ -234,6 +239,8 @@ enum NotchQADriver {
             // with it (BriefReady.tapSection), so no card and that section folded.
             ("brief-emails-fold-closed", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                           actions: state(foldedCard))) }),
+        ] as [Scene]
+        scenes += [
             ("brief-emails-fold-closed-wide", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                                actions: state(foldedCard), wide: true)) }),
             // Every email in Whenever: Act now is empty, so Whenever opens by itself.
@@ -263,6 +270,8 @@ enum NotchQADriver {
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
             ("brief-legacy", .brief, { AnyView(NotchBriefView(model: model, today: legacy, open: nil)) }),
+        ] as [Scene]
+        scenes += [
             ("day", .day, { AnyView(NotchDayView(model: model, today: today)) }),
             ("brief-dayone", .brief, { AnyView(NotchBriefView(model: model, today: dayOne, open: nil)) }),
             ("day-dayone", .day, { AnyView(NotchDayView(model: model, today: dayOne)) }),
@@ -274,6 +283,8 @@ enum NotchQADriver {
             ("day-study", .day, { AnyView(NotchDayView(model: model, today: schoolDay)) }),
             // The Day in the wide panel: two halves, the left up to Old reminders.
             ("day-wide", .day, { AnyView(NotchDayView(model: model, today: today, wide: true)) }),
+        ] as [Scene]
+        scenes += [
             ("day-wide-study", .day, { AnyView(NotchDayView(model: model, today: schoolDay, wide: true)) }),
             ("day-wide-empty", .day, { AnyView(NotchDayView(model: model, today: blockedProactive, wide: true)) }),
             ("day-c3-wide", .day, { AnyView(NotchDayView(model: model, today: c3Day, wide: true)) }),
@@ -285,6 +296,8 @@ enum NotchQADriver {
             ("day-c3-nocalendar", .day, { AnyView(NotchDayView(model: model, today: c3NoCalendar)) }),
             ("day-c3-nocalendar-wide", .day, { AnyView(NotchDayView(model: model, today: c3NoCalendar, wide: true)) }),
             ("day-c3-week", .day, { AnyView(NotchDayView(model: model, today: c3Week)) }),
+        ] as [Scene]
+        scenes += [
             ("day-c3-week-wide", .day, { AnyView(NotchDayView(model: model, today: c3Week, wide: true)) }),
             ("brief-legacy-study", .brief, { AnyView(NotchBriefView(model: model, today: schoolLegacy, open: nil)) }),
             // READY's large card split into Today (Dana's drafted reply) and Earlier: the switch
@@ -298,7 +311,9 @@ enum NotchQADriver {
             // One page: no switch and no pager, EARLIER still on its meta line.
             ("brief-groups-single", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState())) }),
             ("brief-groups-single-wide", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState(), wide: true)) }),
-        ] + NotchQASetup.scenes() + panelScenes(model: model, manyEmails: manyEmails, state: state)
+        ] as [Scene]
+        scenes += NotchQASetup.scenes()
+        scenes += panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
         for scene in scenes {
             let name = scene.name
