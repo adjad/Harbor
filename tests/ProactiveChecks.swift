@@ -1063,6 +1063,30 @@ struct ProactiveChecks {
             check(mixed.showsSwitch && mixed.opening == "b" && mixed.first(of: .earlier) == "a", "the opening page is Today's first")
             check(mixed.group(of: "c") == .earlier && mixed.group(of: "f") == .today && mixed.group(of: "zz") == nil, "a page's group")
 
+            // The large card's top: the same rows and parts on a Today page as on an Earlier one,
+            // for any kind of page and any length of meta line (headRows never sees the page).
+            let fullRow: [BriefReady.HeadPart] = [.tag, .meta, .groupSwitch, .pager, .trailing]
+            let onlyEarlierRows = BriefReady.PageGroups(today: [], earlier: ["x", "y", "z"])
+            let onlyTodayRows = BriefReady.PageGroups(today: ["p", "q"], earlier: [])
+            check(Set(mixed.order.map { mixed.group(of: $0) }).count == 2
+                    && BriefReady.headRows(pages: mixed.order.count, groups: mixed, sideBySide: false) == [fullRow],
+                  "stacked, Today and Earlier pages alike: ONE row of tag, meta, switch, pager, then the card's buttons")
+            check(BriefReady.headRows(pages: 3, groups: onlyEarlierRows, sideBySide: false) == [fullRow]
+                    && BriefReady.headRows(pages: 2, groups: onlyTodayRows, sideBySide: false) == [fullRow],
+                  "all Earlier or all Today: the same one row")
+            let narrowRows: [[BriefReady.HeadPart]] = [[.groupSwitch], [.tag, .meta, .pager, .trailing]]
+            check(BriefReady.headRows(pages: mixed.order.count, groups: mixed, sideBySide: true) == narrowRows
+                    && BriefReady.headRows(pages: 3, groups: onlyEarlierRows, sideBySide: true) == narrowRows
+                    && BriefReady.headRows(pages: 2, groups: onlyTodayRows, sideBySide: true) == narrowRows,
+                  "side by side: the switch always on the row above, for both groups")
+            for wide in [false, true] {
+                check(BriefReady.headRows(pages: 1, groups: BriefReady.PageGroups(today: [], earlier: ["only"]), sideBySide: wide)
+                        == [[.tag, .meta, .trailing]], "one page: no switch, no pager (side by side \(wide))")
+                check(BriefReady.headRows(pages: 3, groups: BriefReady.PageGroups.ungrouped(["m1", "m2", "m3"]), sideBySide: wide)
+                        == [[.tag, .meta, .pager, .trailing]], "a plain list (the Emails tab): the pager, no switch")
+            }
+            check(BriefReady.headButtonSlots == 2, "room for Later and ✕, so the switch doesn't shift on a card with ✕ alone")
+
             // The counter, within the group shown.
             check(mixed.counter("d") == (2, 3) && mixed.counterText("d") == "2 of 3", "Today's second of three")
             check(mixed.counter("e") == (3, 3) && mixed.counterText("a") == "1 of 3", "Earlier counts on its own")

@@ -1215,6 +1215,32 @@ extension BriefReady {
         return threads.filter { threadItem($0) == todo.ref || $0.id == todo.ref }.compactMap(\.receivedTs).max()
     }
 
+    /// A part of a large card's top row, left to right.
+    enum HeadPart: Equatable { case tag, meta, groupSwitch, pager, trailing }
+
+    /// The top of a large card, as rows of parts left to right. What it holds
+    /// depends only on how many pages there are, whether Ready is grouped and
+    /// the panel's layout; never on which group the page shown is in, what
+    /// kind of page it is or how long its meta line is. So a Today page and an
+    /// Earlier page have the same head, with the switch, the pager and the
+    /// card's own buttons in the same places.
+    /// Stacked (the full-width card): one row. Side by side, the half-width
+    /// card can't hold the switch, the pager and two buttons on one row, so
+    /// the switch always has the row above.
+    static func headRows(pages: Int, groups: PageGroups, sideBySide: Bool) -> [[HeadPart]] {
+        let switched: Bool = pages > 1 && groups.showsSwitch
+        var row: [HeadPart] = [.tag, .meta]
+        if switched && !sideBySide { row.append(.groupSwitch) }
+        if pages > 1 { row.append(.pager) }
+        row.append(.trailing)
+        return switched && sideBySide ? [[.groupSwitch], row] : [row]
+    }
+
+    /// How many of the card's own buttons the row keeps room for beside the
+    /// switch (Later and ✕ on a to-do; ✕ alone on a card), so the switch and
+    /// the pager don't shift between a page with one and a page with two.
+    static let headButtonSlots = 2
+
     /// "NEW · MAIL": the group's word ahead of a page's meta line.
     static func groupedMeta(_ group: PageGroup, meta: String) -> String {
         meta.isEmpty ? group.metaWord : group.metaWord + " · " + meta
