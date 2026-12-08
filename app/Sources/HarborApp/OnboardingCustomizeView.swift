@@ -2,7 +2,8 @@ import SwiftUI
 
 // Setup's "You" step: who the person is, so the notch shows the tabs that suit
 // them. One local choice that drives only the tab strip and the Ideate variant
-// (WildcardTabs.swift). Skipping keeps what the strip already is (Meet and
+// (WildcardTabs.swift), applied the moment it is clicked: the notch's strip and
+// Settings' Tabs row follow at once (harborWildcardTabsChanged). Skipping keeps what the strip already is (Meet and
 // Study). It asks for no permission, and Meet's microphone is left for the
 // moment a meeting starts.
 
@@ -53,10 +54,10 @@ struct OnboardingCustomizeStep: View {
         let chosen = group == item
         return Button {
             group = item
-            if item.hasSubtypes {
-                // The second question decides; a tab is suggested once it is answered.
-                if persona?.group != item { persona = nil }
-            } else if let leaf = item.leaves.first {
+            // The click itself changes the tabs; a second question, when the group
+            // has one, then refines the answer (QuaysidePersonaStore.answer). Clicking the
+            // group already chosen keeps the answer and any tabs changed by hand.
+            if persona?.group != item, let leaf = QuaysidePersonaStore.answer(forGroup: item, current: persona) {
                 apply(leaf)
             }
         } label: {
