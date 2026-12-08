@@ -305,6 +305,16 @@ enum QuaysidePersonaStore {
         NotificationCenter.default.post(name: .harborWildcardTabsChanged, object: nil)
     }
 
+    /// The answer a click on a group puts in place at once, so the tabs follow the
+    /// click and never wait for the second question (2026-12-07: picking "I'm a
+    /// student" after "Meetings fill my day" left Meet in the strip). The answer
+    /// already saved when it is in this group, else the group's first offered one;
+    /// its second question then only refines it. Pure.
+    static func answer(forGroup group: QuaysidePersonaGroup, current: QuaysidePersona?) -> QuaysidePersona? {
+        if let current, current.group == group, current.isOffered { return current }
+        return group.leaves.first
+    }
+
     /// Saves the persona and applies what it suggests: the wildcard tabs, and
     /// Ideate's starting mode when it has one.
     static func choose(_ persona: QuaysidePersona, defaults: UserDefaults = .standard) {

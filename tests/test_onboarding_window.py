@@ -413,10 +413,12 @@ def test_messages_has_its_own_permission_row():
     step = _body(setup, "private var permissionsStep: some View")
     # A title is a literal, or PrivacyNames for a permission macOS renamed.
     rows = re.findall(r'permissionRow\(\.(\w+), icon: "[^"]+", title: "?([^",]+)"?,', step)
-    # 2026-11-23: setup asks the three basics; Full Disk Access is the last page (OnboardingAccess).
-    assert rows == [("calendar", "Calendar"), ("reminders", "Reminders"), ("contacts", "Contacts")], rows
+    # 2026-11-23: setup asks the three basics. 2026-12-07: Full Disk Access shows right under
+    # Contacts too (the owner's ask), optional and never counted toward "still off".
+    assert rows == [("calendar", "Calendar"), ("reminders", "Reminders"), ("contacts", "Contacts"),
+                    ("fullDiskAccess", "Full Disk Access")], rows
     assert "static let setup: [Item] = [.calendar, .reminders, .contacts]" in setup
-    assert "permissionRow(.mail" not in step and "permissionRow(.fullDiskAccess" not in step
+    assert "permissionRow(.mail" not in step
     sender = _sources()["OutboundSender.swift"]
     send = _body(sender, "static func sendMessage(actionId: String, to given: String, text: String)")
     assert "let firstAsk = messagesNotAskedYet()" in send
@@ -455,8 +457,8 @@ def test_messages_has_its_own_permission_row():
     assert "AXIsProcessTrustedWithOptions" not in setup and "CGRequestScreenCaptureAccess" not in setup
     footnote = step[step.index('Text("Skipped one?'):]
     assert "microphone" in footnote and "asked for later" not in footnote
-    # 2026-11-23: Contacts is a setup row and Full Disk Access (Mail, Messages, Notes) is the last page.
-    for asked_at_use in ("The rest are asked when a task needs them", "Full Disk Access comes on the last page",
+    # 2026-11-23: Contacts is a setup row and Full Disk Access (Mail, Messages, Notes) is also the last page.
+    for asked_at_use in ("The rest are asked when a task needs them", "Full Disk Access is also on the last page",
                          "Messages when you first send a text", "Notifications when Harbor first has", "Screen Recording"):
         assert asked_at_use in footnote, asked_at_use
     # Nothing else in the step: the rest are asked when a task needs them, and
@@ -674,7 +676,7 @@ def test_one_click_on_allow_gets_macos_to_ask():
     order = ["let patience = letGoIfUnanswered(item, token: token)", "eventStores[entity] = nil",
              "NSApp.activate(ignoringOtherApps: true)", "let store = eventStore(entity)",
              "requestFullAccessToReminders()", "if granted { Self.noteGranted(entity) }",
-             "after = Self.eventKitStatus(entity)",
+             "after = Self.effectiveStatus(EKEventStore.authorizationStatus(for: entity)",
              "while Self.eventKitAsksAgain(before: before, after: after, tries: tries)",
              "patience.cancel()", "waiting.remove(item)",
              "unanswered[item] = Self.eventKitUnanswered(before: before, after: after)"]
@@ -922,9 +924,10 @@ def test_brief_and_day_ask_for_what_setup_no_longer_does():
     brief = _sources()["NotchBriefView.swift"]
     assert brief.count("BriefAccessRowsView(") == 2 and "accessRow(" not in brief
     assert "BriefAccessRowsView(" in _sources()["NotchDayView.swift"]
-    # Setup's step no longer lists them.
+    # Setup's step no longer lists Mail & Notes. Full Disk Access came back under Contacts
+    # on 2026-12-07 (the owner's ask; test_full_disk_access_sits_under_contacts_and_is_probed_off_main).
     step = _body(_sources()["FirstRunSetupView.swift"], "private var permissionsStep: some View")
-    assert "Mail & Notes" not in step and "Full Disk Access\"" not in step
+    assert "Mail & Notes" not in step and step.count("Full Disk Access\"") == 1
 
 
 def test_day_calendar_sync_follows_its_long_lived_store():
@@ -1024,3 +1027,47 @@ def test_fix_it_text_names_the_control_settings_really_has():
                  if "Permissions…" in line and not line.lstrip().startswith("//")]
         assert shown == [], (name, shown)
         assert "Review next to Mac permissions" in sources[name]
+
+
+def test_full_disk_access_sits_under_contacts_and_is_probed_off_main():
+    """2026-12-07, the owner: "ask for full disk access ... under contacts". The row sits
+    right under Contacts in setup's permission step, the notch's permission page and
+    Settings › Privacy (all read FirstRunPermissions.Item's order). Its state comes from
+    AccessProbe (opens, never reads), off the main thread and bounded by a deadline; its
+    button opens System Settings at Full Disk Access, and the row re-checks when Harbor is
+    back in front."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    assert "case calendar, reminders, mail, messages, contacts, fullDiskAccess, notifications," in setup
+    step = _body(setup, "private var permissionsStep: some View")
+    assert step.index("permissionRow(.contacts") < step.index("permissionRow(.fullDiskAccess")
+    assert "OnboardingAccessPage.Row.fullDiskAccess.detail" in step
+    refresh = _body(setup, "func refresh() async")
+    assert "await Self.fullDiskAccessStateOffMain()" in refresh
+    assert "Task.detached { Self.fullDiskAccessState() }" not in refresh
+    probe = setup[setup.index("nonisolated static func fullDiskAccessStateOffMain("):]
+    probe = probe[:probe.index("private static func notificationsState()")]
+    assert "DispatchQueue.global(qos: .userInitiated).async" in probe and "asyncAfter(deadline: .now() + seconds)" in probe
+    assert "NSApplication.didBecomeActiveNotification" in _body(setup, "func start()")
+    access = _sources()["OnboardingAccess.swift"]
+    assert "Lets Harbor read Mail, Messages and Notes" in access
+    perms = _sources()["Permissions.swift"]
+    assert 'fullDiskAccessPane = "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"' in perms
+    probe_src = _sources()["AccessProbe.swift"]
+    assert "O_RDONLY" in probe_src and "read(" not in probe_src.replace("readdir(", "").replace("Reading", "")
+
+
+def test_permission_rows_show_allowed_only_from_macos_current_status():
+    """2026-12-07: a row read "Allowed" from the request's own yes this launch while macOS
+    still said not decided, so the owner believed Calendar and Reminders were granted. The
+    rows read EKEventStore.authorizationStatus as it is; the yes only keeps the ask from
+    asking twice or reporting a question that never showed."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    status = _body(setup, "nonisolated static func eventKitStatus(_ entity: EKEntityType) -> EKAuthorizationStatus")
+    assert "EKEventStore.authorizationStatus(for: entity)" in status
+    assert "grantedThisLaunch" not in status and "effectiveStatus" not in status
+    # Every state read goes through eventKitStatus; effectiveStatus only in the ask loop.
+    assert setup.count("effectiveStatus(") == 2  # its definition and the ask loop's one use
+    request = _body(setup, "func request(_ item: Item) async")
+    assert "after = Self.effectiveStatus(EKEventStore.authorizationStatus(for: entity)" in request
+    perms = _sources()["Permissions.swift"]
+    assert "effectiveStatus" not in perms and "grantedThisLaunch" not in perms

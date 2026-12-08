@@ -333,7 +333,7 @@ struct FirstRunSetupChecks {
               && !FirstRunPermissions.eventKitUnanswered(before: .notDetermined, after: .denied)
               && !FirstRunPermissions.eventKitUnanswered(before: .denied, after: .denied),
               "An ask that leaves macOS with no answer is reported; a Don't Allow is an answer")
-        // 2026-11-18: a yes the request reported counts while the status still lags.
+        // 2026-11-18: a yes the request reported counts in the ask's own bookkeeping while the status lags.
         check(FirstRunPermissions.effectiveStatus(.notDetermined, grantedThisLaunch: true) == .fullAccess
               && FirstRunPermissions.effectiveStatus(.notDetermined, grantedThisLaunch: false) == .notDetermined
               && FirstRunPermissions.effectiveStatus(.denied, grantedThisLaunch: true) == .denied,
@@ -346,6 +346,14 @@ struct FirstRunSetupChecks {
               "Start over for Calendar forgets only Calendar's yes")
         FirstRunPermissions.forgetGranted(.reminders)
         check(!FirstRunPermissions.isGrantedThisLaunch(.reminder), "Start over for Reminders forgets Reminders' yes")
+        // 2026-12-07: the rows show macOS's status as it is, never this launch's yes.
+        FirstRunPermissions.noteGranted(.event)
+        FirstRunPermissions.noteGranted(.reminder)
+        check(FirstRunPermissions.eventKitStatus(.event) == EKEventStore.authorizationStatus(for: .event)
+              && FirstRunPermissions.eventKitStatus(.reminder) == EKEventStore.authorizationStatus(for: .reminder),
+              "A yes macOS hasn't recorded never shows as Allowed")
+        FirstRunPermissions.forgetGranted(.calendar)
+        FirstRunPermissions.forgetGranted(.reminders)
         // An Automation question nobody answers: "Asking…" while it is new, then Ask again.
         // 2026-11-13, a tester on 0.5.0: one click on Allow for Reminders showed no
         // question. An ask macOS leaves unanswered is made once more by the same
@@ -1014,9 +1022,25 @@ struct FirstRunSetupChecks {
               && FirstRunSetupView.settingsPane(.reminders).hasSuffix("Privacy_Reminders"), "Each opens its own page")
         // Messages: its own Automation row, so the first send from Ask isn't the
         // moment macOS asks. Mail & Notes keeps its own targets and its own answer.
-        check(FirstRunPermissions.Item.allCases == [.calendar, .reminders, .mail, .messages, .fullDiskAccess,
-                                                    .contacts, .notifications, .screenRecording, .accessibility],
-              "Messages sits after Mail & Notes; Screen Recording and Accessibility come last")
+        check(FirstRunPermissions.Item.allCases == [.calendar, .reminders, .mail, .messages, .contacts,
+                                                    .fullDiskAccess, .notifications, .screenRecording, .accessibility],
+              "Messages sits after Mail & Notes; Full Disk Access right under Contacts; Screen Recording and Accessibility come last")
+        // Full Disk Access's probe is bounded: a stalled disk gives nil (keep the last answer), never a hang.
+        func offMain(within seconds: Double, _ probe: @escaping @Sendable () -> FirstRunPermissions.State)
+            -> (answer: FirstRunPermissions.State?, took: TimeInterval) {
+            final class Box: @unchecked Sendable { var answer: FirstRunPermissions.State? }
+            let box = Box(), done = DispatchSemaphore(value: 0), started = Date()
+            Task.detached {
+                box.answer = await FirstRunPermissions.fullDiskAccessStateOffMain(within: seconds, probe: probe)
+                done.signal()
+            }
+            done.wait()
+            return (box.answer, Date().timeIntervalSince(started))
+        }
+        let quick = offMain(within: 2) { .allowed }
+        check(quick.answer == .allowed && quick.took < 1, "A probe that answers in time gives its answer")
+        let stalled = offMain(within: 0.2) { Thread.sleep(forTimeInterval: 1.5); return .allowed }
+        check(stalled.answer == nil && stalled.took < 1, "A stalled probe gives up at its deadline instead of waiting")
         check(FirstRunPermissions.messagesAutomationTargets == ["com.apple.MobileSMS"], "Messages asks about Messages only")
         check(FirstRunPermissions.automationTargets == ["com.apple.mail", "com.apple.Notes"]
               && Set(FirstRunPermissions.automationTargets).isDisjoint(with: FirstRunPermissions.messagesAutomationTargets),

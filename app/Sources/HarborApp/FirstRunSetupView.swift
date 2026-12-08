@@ -726,6 +726,21 @@ struct DownloadProgressWatch: Equatable {
 
 // MARK: - Permissions
 
+/// Hands FirstRunPermissions.fullDiskAccessStateOffMain's continuation the first
+/// answer only: the probe's, or the deadline's nil.
+private final class FullDiskAccessProbeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<FirstRunPermissions.State?, Never>?
+    init(_ continuation: CheckedContinuation<FirstRunPermissions.State?, Never>) { self.continuation = continuation }
+    func resume(_ value: FirstRunPermissions.State?) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
+    }
+}
+
 @MainActor
 final class FirstRunPermissions: ObservableObject {
     /// `mail` is Automation for Mail and Notes, which only helps while those apps
@@ -734,9 +749,10 @@ final class FirstRunPermissions: ObservableObject {
     /// send (or from its row in Settings › Privacy); `fullDiskAccess` is what reads
     /// Messages, and Mail and Notes when they are closed. `screenRecording` and
     /// `accessibility` are asked through Permissions' own click-time requests, so
-    /// only the microphone and per-app Automation wait until first use.
+    /// only the microphone and per-app Automation wait until first use. Full Disk
+    /// Access sits right under Contacts on every list (2026-12-07, the owner's ask).
     enum Item: String, CaseIterable, Identifiable {
-        case calendar, reminders, mail, messages, fullDiskAccess, contacts, notifications, screenRecording, accessibility
+        case calendar, reminders, mail, messages, contacts, fullDiskAccess, notifications, screenRecording, accessibility
 
         /// Under the step's "More access" disclosure: nothing in setup or a first
         /// answer needs them, so they never count toward "still off" or hold the
@@ -953,7 +969,8 @@ final class FirstRunPermissions: ObservableObject {
         // an answer a newer one (or request()) already stored.
         let mailRead = await Self.automationProbe(ask: false)
         let messagesRead = await Self.messagesAutomationProbe(ask: false)
-        let fullDiskAccess = await Task.detached { Self.fullDiskAccessState() }.value
+        // Off the main thread and bounded: a probe that stalls keeps the row's last answer.
+        let fullDiskAccess = await Self.fullDiskAccessStateOffMain() ?? states[.fullDiskAccess] ?? .checking
         let readable = await Task.detached { Self.messagesReadable() }.value
         guard generation > refreshApplied else { return }
         refreshApplied = generation
@@ -1034,7 +1051,10 @@ final class FirstRunPermissions: ObservableObject {
                     } catch {
                         NSLog("Harbor: macOS did not answer the \(item.rawValue) request: \(error.localizedDescription)")
                     }
-                    after = Self.eventKitStatus(entity)
+                    // The ask's own bookkeeping counts its yes, so a slow macOS isn't asked
+                    // twice or blamed for a question it showed. The row never does (eventKitStatus).
+                    after = Self.effectiveStatus(EKEventStore.authorizationStatus(for: entity),
+                                                 grantedThisLaunch: Self.isGrantedThisLaunch(entity))
                 } while Self.eventKitAsksAgain(before: before, after: after, tries: tries)
                 patience.cancel()
                 // After the let-go a newer click may own the row: this late answer
@@ -1145,12 +1165,17 @@ final class FirstRunPermissions: ObservableObject {
     /// Whether a yes was noted for this launch (the checks read it).
     static func isGrantedThisLaunch(_ entity: EKEntityType) -> Bool { grantedThisLaunch.contains(entity) }
 
-    /// macOS's answer for Calendar or Reminders, counting a yes it gave this launch.
+    /// macOS's answer for Calendar or Reminders as it stands now: what every row, label
+    /// and Allow button reads. 2026-12-07: counting this launch's yes here showed "Allowed"
+    /// while macOS still said not decided, and the owner believed Calendar and Reminders
+    /// were on. A yes macOS hasn't recorded yet shows as not set, with Allow, until the
+    /// row's next read finds it.
     nonisolated static func eventKitStatus(_ entity: EKEntityType) -> EKAuthorizationStatus {
-        effectiveStatus(EKEventStore.authorizationStatus(for: entity), grantedThisLaunch: grantedThisLaunch.contains(entity))
+        EKEventStore.authorizationStatus(for: entity)
     }
 
     /// Pure: a status still reading notDetermined after a confirmed yes is full access.
+    /// For the ask's own retry and "no answer" bookkeeping only, never a row's state.
     nonisolated static func effectiveStatus(_ raw: EKAuthorizationStatus, grantedThisLaunch: Bool) -> EKAuthorizationStatus {
         raw == .notDetermined && grantedThisLaunch ? .fullAccess : raw
     }
@@ -1237,6 +1262,19 @@ final class FirstRunPermissions: ObservableObject {
         case .on, .partial: return .allowed
         case .off: return .notAllowed
         case .unknown: return .notOnThisMac
+        }
+    }
+
+    /// The probe on a background queue, waited for at most `seconds`; nil when it
+    /// didn't answer in time (a stalled disk or network home), so the caller keeps what
+    /// it had. Never on the main thread, never at startup on its own.
+    nonisolated static func fullDiskAccessStateOffMain(within seconds: Double = 2,
+                                                       probe: @escaping @Sendable () -> State = { fullDiskAccessState() })
+        async -> State? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<State?, Never>) in
+            let once = FullDiskAccessProbeOnce(continuation)
+            DispatchQueue.global(qos: .userInitiated).async { once.resume(probe()) }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { once.resume(nil) }
         }
     }
 
@@ -2385,9 +2423,13 @@ struct FirstRunSetupView: View {
                               state: permissions.state(.reminders), unanswered: permissions.unanswered[.reminders] == true))
             permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
                           detail: "So the people in your mail and texts show by name, not number.")
+            // Right under Contacts (2026-12-07). macOS can't ask for it: the button opens
+            // its System Settings page, and the row re-checks when Harbor is back in front.
+            permissionRow(.fullDiskAccess, icon: "internaldrive", title: "Full Disk Access",
+                          detail: OnboardingAccessPage.Row.fullDiskAccess.detail)
             launchAtLoginRow
             Text("Skipped one? Open Harbor's Settings and choose Review next to Mac permissions under Privacy, any time. "
-                 + "Full Disk Access comes on the last page. The rest are asked when a task needs them: "
+                 + "Full Disk Access is also on the last page. The rest are asked when a task needs them: "
                  + "Messages when you first send a text, Notifications when Harbor first has an alert for you, "
                  + "the microphone when you first ask by voice, and Screen Recording or "
                  + "\(PrivacyNames.accessibilityWithFormerName) when you first ask about your screen or read "
