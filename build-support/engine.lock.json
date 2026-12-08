@@ -1,6 +1,6 @@
 {
   "minimum_macos": "26.2",
-  "omlx_version": "0.8.5",
+  "omlx_version": "0.8.6rc1",
   "schema": 1,
-  "source_tree_sha256": "3f26c4cfa2e2cd21a097902526287d67f862137a089aaf26cfb8dc92bd9cd1c2"
+  "source_tree_sha256": "f803ea844a9e8d36062c48a3a233cc1dcafa17b30d30998e3a7bc0d9a0f3c694"
 }

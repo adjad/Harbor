@@ -596,7 +596,7 @@ calls. Linux has no chip name to key on, so the starting class comes from the se
 per second on the chosen device, and learning continues from the usage fields `llama-server`
 returns (detail in the engine file).
 
-Other macOS engine matters, and where they stand: the oMLX 0.8.5 pin and its patch overlay do not
+Other macOS engine matters, and where they stand: the oMLX pin and its patch overlay do not
 apply; the kernel guard in that overlay (a GPU kernel that fails is remembered and refused) has
 its Linux counterpart in the self-test, which keeps a device that fails off; Rosetta detection
 does not apply; the Save memory batch-window rule (below 24 GB, a WARN does not close a model-load

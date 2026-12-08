@@ -200,7 +200,7 @@ disabled library validation).
 
 Why the engine has those three entitlements: they are the ones the pinned oMLX
 release signs its own hardened-runtime interpreter with
-(`Python/cpython-3.11/bin/python3.11` in the 0.8.5 app, team PSK5Q5T46L, checked
+(`Python/cpython-3.11/bin/python3.11` in the 0.8.5 and 0.8.6rc1 apps, team PSK5Q5T46L, checked
 with `codesign -d --entitlements -`; upstream also has `device.audio-input`, which
 Harbor leaves out because the engine never opens the microphone). Harbor copies
 upstream rather than guessing, because:

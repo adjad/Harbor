@@ -1,7 +1,7 @@
 {
   "path": "omlx/patches/mlx_lm_mtp/batch_generator.py",
-  "input_sha256": "449e448a3dd6faf8c8e7fcd5d0c7b60f9e61a93bac8e1cffb19c4ba920eb2a2a",
-  "output_sha256": "2b1c0552a4020598ad5eeca6eb64167abb118541fa38fd28323a553d5d26c5ea",
+  "input_sha256": "897a10032c97600a749bb31c7e32e231fdeb0a3752b14beceb34d48c6130a5f4",
+  "output_sha256": "9da400a3ee550787e41b2b3a6b697833d2505b3548b377dd7424adcdabf909e5",
   "edits": [
     {
       "old": "from omlx.prefill_progress import get_prefill_tracker\n",

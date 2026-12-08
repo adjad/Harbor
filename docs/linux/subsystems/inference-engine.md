@@ -16,7 +16,7 @@ Harbor does no inference in its own process. `service/inference/omlx_client.py` 
 sends OpenAI-style HTTP to an engine. Which engine is decided once at import by
 `service/engine/mode.py`:
 
-- **Bundled oMLX 0.8.5**, started as a child by `service/engine/manager.py` on `127.0.0.1:8791`.
+- **Bundled oMLX 0.8.6rc1**, started as a child by `service/engine/manager.py` on `127.0.0.1:8791`.
   It is built from the signed oMLX disk image by `build-support/engine.py`, pruned, hash-locked
   (`engine-source.json`, `engine.lock.json`, `engine-prune.json`), patched by
   `build-support/engine_guard_overlay.py`, and re-signed. The overlay includes a kernel guard
