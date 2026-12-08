@@ -235,7 +235,10 @@ final class DayCalendarWriter {
         var waitedForLoad = false
     }
 
-    nonisolated static var fullAccess: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    /// Whether Harbor may use the calendar: the readers' rule (RemindersWriter.Access.isReadable),
+    /// so a grant macOS's cached status hasn't caught up with still writes. Denied,
+    /// restricted and add only never.
+    nonisolated static var fullAccess: Bool { RemindersWriter.Access.isReadable(.event) }
 
     /// Reads Harbor's own events, plans, and applies the plan with its own event store.
     /// `expectedCalendars` and `chosenExpected` are what the long-lived store holds (expectedLoad).

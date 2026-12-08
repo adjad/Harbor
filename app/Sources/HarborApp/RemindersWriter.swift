@@ -211,12 +211,18 @@ final class RemindersWriter {
             private var entries: [EKEntityType: Entry] = [:]
             private var reading: Set<EKEntityType> = []
             private var failed: Set<EKEntityType> = []
+            /// When a store last read, per kind: a lone miss soon after it doesn't count.
+            private var lastHit: [EKEntityType: TimeInterval] = [:]
 
             /// The last proof, however old: a reader keeps it until a newer one, so an
             /// expired proof never flips access off and on (and resets the store) by itself.
+            /// A lone miss right after a store read (Access.keepsReadsThrough) still reads.
             func last(_ entity: EKEntityType) -> Proof? {
                 lock.lock(); defer { lock.unlock() }
-                return entries[entity]?.proof
+                guard let entry = entries[entity] else { return nil }
+                if entry.proof == .readsNothing, let hit = lastHit[entity],
+                   Access.keepsReadsThrough(misses: entry.misses, sinceHit: entry.at - hit) { return .reads }
+                return entry.proof
             }
 
             /// The last proof while it still stands; nil when it is due to be read again.
@@ -224,24 +230,38 @@ final class RemindersWriter {
                 lock.lock(); defer { lock.unlock() }
                 guard let entry = entries[entity],
                       now - entry.at < Access.proofStandsFor(entry.proof, misses: entry.misses) else { return nil }
-                return entry.proof
+                return shown(entity)   // the rows see what the readers see
             }
 
             /// Records a read; true when it changed what the last one said.
             @discardableResult
             func record(_ entity: EKEntityType, _ proof: Proof, now: TimeInterval) -> Bool {
                 lock.lock(); defer { lock.unlock() }
+                let shownBefore = shown(entity)
                 let before = entries[entity]
                 let misses = proof == .readsNothing ? (before?.proof == .readsNothing ? before!.misses + 1 : 1) : 0
                 entries[entity] = Entry(proof: proof, at: now, misses: misses)
-                if proof == .readsNothing { failed.remove(entity) }
-                return before?.proof != proof
+                if proof == .reads { lastHit[entity] = now }
+                let shownNow = shown(entity)
+                if shownNow == .readsNothing { failed.remove(entity) }
+                // A change is a change in what readers go by, not in the raw read.
+                return shownBefore != shownNow
             }
 
-            /// Read again at the next chance: after an Allow or a Start over.
+            /// `last` without the lock (the caller holds it).
+            private func shown(_ entity: EKEntityType) -> Proof? {
+                guard let entry = entries[entity] else { return nil }
+                if entry.proof == .readsNothing, let hit = lastHit[entity],
+                   Access.keepsReadsThrough(misses: entry.misses, sinceHit: entry.at - hit) { return .reads }
+                return entry.proof
+            }
+
+            /// Read again at the next chance: after an Allow or a Start over. Start over drops
+            /// macOS's answer, so an earlier read no longer vouches for a miss either.
             func forget(_ entity: EKEntityType) {
                 lock.lock(); defer { lock.unlock() }
                 entries[entity] = nil
+                lastHit[entity] = nil
                 failed.remove(entity)
             }
 
@@ -270,6 +290,16 @@ final class RemindersWriter {
 
         static let proofs = ProofCache()
 
+        /// Pure: a miss that still counts as reading. Just after wake a new store can list
+        /// nothing for a moment; one such miss within `missGrace` of a read that saw calendars
+        /// must not turn access off, empty Day, and reset the store when the next read sees
+        /// them again (Auditor note on #110). Two misses in a row, or one long after the last
+        /// read, do count.
+        static let missGrace: TimeInterval = 60
+        static func keepsReadsThrough(misses: Int, sinceHit: TimeInterval) -> Bool {
+            misses == 1 && sinceHit >= 0 && sinceHit < missGrace
+        }
+
         /// Whether Harbor may read right now, never blocking: macOS's status, and while
         /// it says not decided, the last proof. Readers gate every read on this.
         static func isReadable(_ entity: EKEntityType,
@@ -279,11 +309,12 @@ final class RemindersWriter {
         }
 
         /// Reads the proof now (blocking: off the main thread only) and records it.
+        /// Returns what readers now go by (ProofCache.last), which a lone miss doesn't change.
+        @discardableResult
         static func proveNow(_ entity: EKEntityType, cache: ProofCache = proofs,
                              read: (EKEntityType) -> Proof = proofRead) -> Proof {
-            let proof = read(entity)
-            cache.record(entity, proof, now: Date().timeIntervalSince1970)
-            return proof
+            cache.record(entity, read(entity), now: Date().timeIntervalSince1970)
+            return cache.last(entity) ?? .readsNothing
         }
 
         /// A reader's background re-read: only while macOS says not decided, only when the
@@ -295,9 +326,9 @@ final class RemindersWriter {
                   proofs.beginRead(entity) else { return }
             DispatchQueue.global(qos: .utility).async {
                 let before = proofs.last(entity)
-                let proof = proveNow(entity)
+                proveNow(entity)
                 proofs.endRead(entity)
-                guard before != proof else { return }
+                guard before != proofs.last(entity) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated { changed() } }
             }
         }

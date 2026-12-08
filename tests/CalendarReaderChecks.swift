@@ -335,6 +335,38 @@ import Foundation
         check(misses.beginRead(.event) && !misses.beginRead(.event) && misses.beginRead(.reminder), "one read per kind")
         misses.endRead(.event)
         check(misses.beginRead(.event), "the next read starts once the last ends")
+        // Auditor note on #110: one empty read just after wake must not turn access off,
+        // empty Day and reset the store again. A reader across reads → one miss → reads resets once.
+        let wake = A.ProofCache()
+        var lastReported: Bool? = false
+        var resets = 0
+        func readerSync(_ proof: A.Proof, at now: TimeInterval) {
+            wake.record(.event, proof, now: now)
+            let authorized = A.isReadable(.event, status: .notDetermined, cache: wake)
+            if A.storeNeedsReset(lastReportedAuthorized: lastReported, authorizedNow: authorized) { resets += 1 }
+            lastReported = authorized
+        }
+        readerSync(.reads, at: 1000)
+        readerSync(.readsNothing, at: 1005)
+        check(lastReported == true && wake.last(.event) == .reads && wake.fresh(.event, now: 1006) == .reads,
+              "a lone miss within a minute of a read still reads, for readers and rows alike")
+        readerSync(.reads, at: 1010)
+        check(resets == 1, "reads → one miss → reads resets the store once, not twice (\(resets))")
+        readerSync(.readsNothing, at: 1015)
+        readerSync(.readsNothing, at: 1020)
+        check(lastReported == false && wake.last(.event) == .readsNothing, "two misses in a row do turn access off")
+        let late = A.ProofCache()
+        late.record(.reminder, .reads, now: 0)
+        late.record(.reminder, .readsNothing, now: A.missGrace)
+        check(late.last(.reminder) == .readsNothing, "a miss a minute or more after the last read counts")
+        let wiped = A.ProofCache()
+        wiped.record(.event, .reads, now: 0)
+        wiped.forget(.event)
+        wiped.record(.event, .readsNothing, now: 1)
+        check(wiped.last(.event) == .readsNothing, "after Start over an earlier read vouches for nothing")
+        check(A.keepsReadsThrough(misses: 1, sinceHit: 0) && !A.keepsReadsThrough(misses: 2, sinceHit: 1)
+              && !A.keepsReadsThrough(misses: 1, sinceHit: 60) && !A.keepsReadsThrough(misses: 1, sinceHit: -1),
+              "the grace rule")
         // A fetch that fails after the proof let the reader in says to quit and reopen.
         misses.noteFetch(.event, failed: true)
         check(misses.fetchFailed(.event) && !misses.fetchFailed(.reminder), "a failed fetch is noted per kind")
