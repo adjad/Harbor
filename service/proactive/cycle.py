@@ -49,8 +49,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from service import brief_pace
-from service.proactive import (announce, guard, handled, judge as judge_mod, prepare as prepare_mod, sent_check, sources,
-                               stable, triage)
+from service.proactive import (announce, gist as gist_mod, guard, handled, judge as judge_mod, prepare as prepare_mod,
+                               sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
 
 JUDGE_EVERY_S = 30 * 60
@@ -612,7 +612,15 @@ def _served_thread(thread: dict, names: list[str]) -> dict:
     title = re.sub(r"^\s*you\s*:\s*", "", thread.get("title", ""), flags=re.I)
     if like["group"]:
         title = re.sub(r"^group\s+(?=\S)", "", title, flags=re.I)    # "Group camp larp"
-    return {**thread, "summary": summary, "title": guard.second_person(title, names)}
+    served = {**thread, "summary": summary, "title": guard.second_person(title, names)}
+    if thread.get("source") == "mail" and "gist" not in thread:
+        # Stored by a build before the Emails tab's one-line gist: from the summary and title
+        # only (no body is at hand here), so the field is there at once after an upgrade.
+        try:
+            served["gist"] = gist_mod.stored_gist(served)
+        except Exception:  # noqa: BLE001 — no gist this time; the app shows the summary
+            served["gist"] = ""
+    return served
 
 
 def _attended(thread: dict, now: float, tz: str) -> dict:
@@ -742,6 +750,13 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
                     "deadline": mentioned_deadline(item, now, tz),
                     "received_ts": item.get("received_ts"), "reply_ref": item.get("reply_ref", ""),
                     "asks": [a] if (a := stable.ask_key(item)) else []})
+        if item["source"] == "mail":
+            # The Emails tab's one line (gist.thread_gist): built once here, where the item is,
+            # and kept with the thread. Never logged.
+            try:
+                out[-1]["gist"] = gist_mod.thread_gist(item, result, add_only=bool(survivor.get("add_only")))
+            except Exception:  # noqa: BLE001 — no gist this time; the app shows the summary
+                out[-1]["gist"] = ""
         if len(out) >= MAX_THREADS:
             break
     return out
