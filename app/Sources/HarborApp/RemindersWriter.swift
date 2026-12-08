@@ -69,6 +69,8 @@ final class RemindersWriter {
     private var recheckObservers: [NSObjectProtocol] = []
     /// Whether the last report said Reminders could be read; nil before the first.
     private var lastReportedAuthorized: Bool?
+    /// Access just came (Access.storeNeedsReset): announce once the first real read is posted.
+    private var announceAfterPost = false
     private var pendingChangeSync: DispatchWorkItem?
     // Snapshot decisions and count are updated together on the main thread.
     // A late EventKit callback cannot replace a newer snapshot's count.
@@ -110,6 +112,57 @@ final class RemindersWriter {
                                          reasonKind: "calendar_access")
 
             var settingsPath: String { "System Settings > Privacy & Security > \(settingsPane)" }
+
+            /// UserDefaults key (Bool): this Mac's Harbor has read this source with full
+            /// access at least once. "harbor.eventkit.calendar.hadFullAccess",
+            /// "harbor.eventkit.reminders.hadFullAccess".
+            var hadFullAccessKey: String { "harbor.eventkit.\(name.lowercased()).hadFullAccess" }
+        }
+
+        /// Where a permission stands for a reader's report.
+        ///
+        /// Live failure the stale case exists for (2026-12-07): the person had allowed
+        /// Calendar and Reminders, and System Settings still showed both switched on,
+        /// but macOS had saved them for an older copy of Harbor (an ad-hoc build is a
+        /// different code signature each time), so EventKit told this copy "not
+        /// determined". Harbor then said "click Allow", the person found the switch
+        /// already on, and there was nothing left to do. Harbor once having full
+        /// access, then "not determined", is that saved-for-an-older-copy grant: the way
+        /// out is Start over on Harbor's permission page (Permissions.startOver).
+        enum Standing: Equatable { case allowed, neverAsked, staleGrant, turnedOff }
+
+        /// Pure: the status EventKit reports now, and whether Harbor had full access before.
+        static func standing(status: Status, hadFullAccess: Bool) -> Standing {
+            switch status {
+            case .authorized: return .allowed
+            case .deniedOrRestricted: return .turnedOff
+            case .notDetermined: return hadFullAccess ? .staleGrant : .neverAsked
+            }
+        }
+
+        /// Pure: the remembered "had full access" flag after one status read. Only real
+        /// full access sets it; nothing here clears it (a denial or "not determined"
+        /// keeps it, so the stale-grant sentence doesn't vanish after one sync).
+        static func remembersFullAccess(status: Status, before: Bool) -> Bool {
+            before || status == .authorized
+        }
+
+        /// Reads the remembered flag for `source`, setting it when `status` is full
+        /// access, and returns it. Main thread (the readers' sync).
+        static func noteStatus(_ status: Status, source: Source, defaults: UserDefaults = .standard) -> Bool {
+            let before = defaults.bool(forKey: source.hadFullAccessKey)
+            let after = remembersFullAccess(status: status, before: before)
+            if after != before { defaults.set(after, forKey: source.hadFullAccessKey) }
+            return after
+        }
+
+        /// Pure: access just came, after a report that said it couldn't be read. The
+        /// reader's long-lived EKEventStore was made before the grant and can keep
+        /// answering with no calendars or lists, so it is reset before this read. Only
+        /// a false-to-true change: a reset's own change notice leads to a sync that sees
+        /// true-to-true, so it never resets again.
+        static func storeNeedsReset(lastReportedAuthorized: Bool?, authorizedNow: Bool) -> Bool {
+            lastReportedAuthorized == false && authorizedNow
         }
 
         struct Report: Equatable {
@@ -180,17 +233,30 @@ final class RemindersWriter {
         /// (also reached from Settings › Privacy's Permissions…), so a prompt only
         /// ever follows that click. Until then the source is unavailable, with a
         /// reason that says where to allow it; never "syncing", never a request.
-        static func passive(status: Status, source: Source = .reminders) -> Report {
+        /// `hadFullAccess` (noteStatus) turns "not determined" into the stale-grant
+        /// sentence: a grant saved for an older copy of Harbor, fixed by Start over.
+        static func passive(status: Status, source: Source = .reminders, hadFullAccess: Bool = false) -> Report {
             guard status == .notDetermined else {
                 return report(status: status, requestOutstanding: false, lastRequestAt: nil, now: 0, source: source)
             }
+            let stale = standing(status: status, hadFullAccess: hadFullAccess) == .staleGrant
             return Report(authorized: false, syncing: false, needsRequest: false,
-                          reason: notAskedReason(source), reasonKind: source.reasonKind)
+                          reason: stale ? staleGrantReason(source) : notAskedReason(source),
+                          reasonKind: source.reasonKind)
         }
 
         static func notAskedReason(_ source: Source) -> String {
             "Harbor hasn't been allowed to see your \(source.name) yet. Open Harbor's Settings, "
                 + "choose Review next to Mac permissions under Privacy, and click Allow next to \(source.name)."
+        }
+
+        /// Said when Harbor had full access before and macOS now says "not determined".
+        /// The Brief row's link is "Allow…" (Permissions.allowLabel); on Harbor's
+        /// permission page macOS shows no question, and Start over appears
+        /// (NotchPermissionPage.canStartOver, `unanswered`).
+        static func staleGrantReason(_ source: Source) -> String {
+            "macOS saved Harbor's \(source.name) permission for an older copy of Harbor, so this copy "
+                + "can't see your \(source.name.lowercased()). Click Allow…, then Start over, then Allow."
         }
 
         /// The diagnostics object the backend reads (`record_sync`, sync_status).
@@ -691,16 +757,30 @@ final class RemindersWriter {
         }
         // Capture before the asynchronous fetch: receipt order is not snapshot order.
         let snapshotStartedAt = Date().timeIntervalSince1970
+        // Remembered across launches: real full access sets it, nothing here clears it.
+        let hadFullAccess = Access.noteStatus(Access.status(of: EKEventStore.authorizationStatus(for: .reminder)),
+                                              source: .reminders)
         let authorizedNow = isAuthorized
-        if lastReportedAuthorized == false && authorizedNow {
+        if Access.storeNeedsReset(lastReportedAuthorized: lastReportedAuthorized, authorizedNow: authorizedNow) {
+            // The launch-time store was made before the grant and can list no reminder
+            // lists, which would post an empty set as real. Its change notice after the
+            // reset only schedules a later sync, which sees no change and resets nothing.
+            store.reset()
+            announceAfterPost = true
             NotificationCenter.default.post(name: .harborSourceAccessChanged, object: nil)
         }
         lastReportedAuthorized = authorizedNow
         guard isAuthorized else {
+            announceAfterPost = false
             // Never asks: see Access.passive.
-            let report = Access.passive(status: Access.status(of: EKEventStore.authorizationStatus(for: .reminder)))
-            post(reminders: [], diagnostics: Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt),
-                 startedAt: snapshotStartedAt, authoritative: false)
+            let raw = EKEventStore.authorizationStatus(for: .reminder)
+            let status = Access.status(of: raw)
+            let report = Access.passive(status: status, source: .reminders, hadFullAccess: hadFullAccess)
+            var diagnostics = Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt)
+            // Counts and flags only: EKAuthorizationStatus raw value, as Calendar sends.
+            diagnostics["status"] = raw.rawValue
+            diagnostics["stale_grant"] = Access.standing(status: status, hadFullAccess: hadFullAccess) == .staleGrant
+            post(reminders: [], diagnostics: diagnostics, startedAt: snapshotStartedAt, authoritative: false)
             return
         }
         // Incomplete reminders WITH a due date become time-windowed commitments (get_upcoming's
@@ -976,6 +1056,12 @@ final class RemindersWriter {
             if authoritative { self.consecutiveTransientReports = 0 }
             self.post(reminders: reminders, diagnostics: diagnostics, undated: undated,
                       undatedTotal: undatedTotal)
+            // The first real read after access came: the Brief and Day look again now
+            // that it is posted, not only when access was first seen (once).
+            if authoritative && self.announceAfterPost {
+                self.announceAfterPost = false
+                NotificationCenter.default.post(name: .harborSourceAccessChanged, object: nil)
+            }
         }
     }
 

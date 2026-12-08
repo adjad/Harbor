@@ -358,6 +358,27 @@ def test_missing_identity_falls_back_to_a_verified_adhoc_copy_and_says_grants_re
     assert "WILL RESET" in rli.summary(record)
 
 
+def test_the_earlier_identity_stands_in_when_the_default_is_missing(tmp_path):
+    listing = LISTING.replace("Harbor Dev", "Wisp Dev")
+    tools = FakeTools(listing=listing, authority="Wisp Dev")
+    record = rli.resign(make_bundle(tmp_path), tmp_path / "Harbor.app.new", log=None, runner=tools, now=0)
+    assert record.resigned and record.requirement_stable
+    assert record.identity == "Wisp Dev" and record.identity_hash == IDENTITY_HASH
+    assert record.installed_requirement == GOOD_REQUIREMENT
+    # A name given on purpose is exact: no stand-in for it.
+    named = rli.resign(make_bundle(tmp_path, "N.app"), tmp_path / "N.app.new", identity="Quay Dev", log=None,
+                       runner=FakeTools(listing=listing, authority="Wisp Dev"), now=0)
+    assert not named.resigned and "Quay Dev" in named.reason and "WILL RESET" in named.reason
+    # Neither name: both are said.
+    neither = rli.resign(make_bundle(tmp_path, "O.app"), tmp_path / "O.app.new", log=None,
+                         runner=FakeTools(listing="  0 valid identities found\n"), now=0)
+    assert not neither.resigned and "Harbor Dev" in neither.reason and "Wisp Dev" in neither.reason
+    # An ambiguous default is never papered over with the earlier name.
+    two = LISTING + f'  2) {"A" * 40} "Harbor Dev"\n  3) {"B" * 40} "Wisp Dev"\n'
+    unsure = rli.resign(make_bundle(tmp_path, "P.app"), tmp_path / "P.app.new", log=None, runner=FakeTools(listing=two), now=0)
+    assert not unsure.resigned and "refusing to guess" in unsure.reason
+
+
 def test_ambiguous_or_unreadable_identities_fall_back_with_the_reason(tmp_path):
     two = LISTING + f'  2) {"A" * 40} "Harbor Dev"\n'
     record = rli.resign(make_bundle(tmp_path, "A.app"), tmp_path / "A.app.new", log=None, runner=FakeTools(listing=two), now=0)
@@ -510,8 +531,10 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     log = tmp_path / "l.jsonl"
     installed = str(tmp_path / "Nowhere.app")
     monkeypatch.setattr(rli, "run", FakeTools(listing="  0 valid identities found\n"))
-    assert rli.main([str(app), "--output", str(tmp_path / "a.app.new"), "--log", str(log), "--installed", installed]) == 0
-    assert "WILL RESET" in capsys.readouterr().out and (tmp_path / "a.app.new").is_dir()
+    assert rli.main([str(app), "--output", str(tmp_path / "a.app.new"), "--log", str(log), "--installed", installed]) == 3
+    said = capsys.readouterr()
+    assert "WILL RESET" in said.out and (tmp_path / "a.app.new").is_dir()
+    assert "NOT RE-SIGNED" in said.err and "AD-HOC" in said.err, "an ad-hoc fallback is loud and exits non-zero"
     monkeypatch.setattr(rli, "run", FakeTools(sign_rc=1))
     assert rli.main([str(app), "--output", str(tmp_path / "b.app.new"), "--log", str(log), "--installed", installed, "--require"]) == 2
     assert not (tmp_path / "b.app.new").exists(), "--require stages nothing when not re-signed"

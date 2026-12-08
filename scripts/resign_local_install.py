@@ -26,9 +26,11 @@ What this does, and only this:
   * appends one JSON line to the local install log with the artifact's cdhash
     next to the installed one.
 
-When the identity is missing, ambiguous, or codesign refuses, the output is the
-verified, untouched ad-hoc copy and this says so plainly: the grants will reset
-again. A codesign that hangs (an unanswered keychain prompt) is a hard failure
+With the default identity missing, "Wisp Dev" (the name earlier Harbor installs on
+this Mac were signed with) is used when the keychain has it. When no identity is
+found, it is ambiguous, or codesign refuses, the output is the verified, untouched
+ad-hoc copy, this says so plainly on stderr and exits 3: the grants will reset
+again (--require stages nothing and exits 2 instead). A codesign that hangs (an unanswered keychain prompt) is a hard failure
 after the timeout, with nothing left at --output.
 
 Trade-off, stated once: with a certificate-bound requirement, anything signed
@@ -61,6 +63,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 DEFAULT_IDENTITY = "Harbor Dev"
+# The identity earlier Harbor installs on this Mac were signed with (from before the
+# rename): the saved grants are bound to its leaf, so it stands in when the default
+# name is not in the keychain. Only for the default; a name given with --identity is exact.
+LEGACY_IDENTITY = "Wisp Dev"
 BUNDLE_ID = "com.harbor.assistant"
 # Outside ~/.moe: with the encrypted vault on, ~/.moe is the vault's mount point, an
 # empty folder while Harbor is quit, and Harbor refuses to unlock over one holding a file.
@@ -399,6 +405,14 @@ def resign(artifact: Path, output: Path, *, identity: str = DEFAULT_IDENTITY, lo
     try:
         fresh_copy()
         identity_hash, why = find_identity(identity, runner)
+        if identity_hash is None and identity == DEFAULT_IDENTITY and why.startswith("no valid"):
+            # Missing, not ambiguous or unreadable: the identity earlier installs were signed with.
+            legacy_hash, legacy_why = find_identity(LEGACY_IDENTITY, runner)
+            if legacy_hash is not None:
+                identity, identity_hash = LEGACY_IDENTITY, legacy_hash
+                record.identity = identity
+            else:
+                why = f"{why}, and {legacy_why}"
         if identity_hash is None:
             record = fallback(f"Not re-signed: {why}. Installing the ad-hoc artifact; Calendar, Reminders and "
                               "Full Disk Access grants WILL RESET.")
@@ -515,7 +529,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("artifact", type=Path, help="the verified Harbor.app the pipeline built")
     parser.add_argument("--output", type=Path, required=True, help="where the re-signed copy goes (must not exist), e.g. /Applications/Harbor.app.new")
-    parser.add_argument("--identity", default=DEFAULT_IDENTITY, help='common name of the code-signing identity (default "Harbor Dev")')
+    parser.add_argument("--identity", default=DEFAULT_IDENTITY, help='common name of the code-signing identity (default "Harbor Dev", else "Wisp Dev" when only that exists)')
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG, help="JSONL install log (default ~/Library/Application Support/Harbor/local-installs.jsonl)")
     parser.add_argument("--installed", type=Path, default=Path("/Applications/Harbor.app"),
                         help="the app whose grants should carry over; its requirement is read, never changed (default /Applications/Harbor.app)")
@@ -537,6 +551,10 @@ def main(argv=None) -> int:
         print(f"RESIGN FAILED: {exc}", file=sys.stderr)
         return 1
     print(summary(record))
+    if not record.resigned:
+        # Loud, and a failing exit: a swap script must not carry on as if the grants were kept.
+        print(f"NOT RE-SIGNED: the copy at {args.output} is AD-HOC. {record.reason or ''}".rstrip(), file=sys.stderr)
+        return 3
     return 0
 
 

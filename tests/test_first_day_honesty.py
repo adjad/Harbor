@@ -97,6 +97,19 @@ def test_an_unanswered_prompt_is_a_short_wait_then_a_next_step():
     assert "quit and reopen Harbor" in stalled["reason"]
 
 
+def test_a_not_decided_status_also_covers_a_stale_grant_from_an_older_copy():
+    # macOS kept the grant for a re-signed build: status 0 though System Settings shows the switch on.
+    for source in ("calendar", "reminders"):
+        access = source_access(source, live(diagnostics=dict(authorized=False, status=0)),
+                               now=NOW, started_at=NOW - 600)
+        assert access["blocked"] == f"{source}_access"
+        assert "quit and reopen Harbor" in access["reason"]
+        assert access["reason"].endswith("If it is already on there, open Harbor's permissions, press Start over, then Allow.")
+    # Denied and add-only keep their own wording.
+    denied = source_access("calendar", live(diagnostics=dict(authorized=False, status=2)), now=NOW, started_at=NOW - 600)
+    assert "Start over" not in denied["reason"]
+
+
 def test_the_readers_own_reason_kind_and_sentence_win():
     reported = live(diagnostics=dict(authorized=False, reason_kind="reminders_access",
                                      reason="Reminders access is turned off for Harbor."))

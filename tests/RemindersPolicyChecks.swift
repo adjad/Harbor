@@ -229,5 +229,66 @@ enum HarborClient { static let baseURL = URL(string: "http://offline.fixture/")!
         check(A.report(status: .deniedOrRestricted, requestOutstanding: false, lastRequestAt: nil, now: 1)
               .reason == "Reminders access is turned off for Harbor. Turn it on in "
                 + "System Settings > Privacy & Security > Reminders.", "Reminders copy is unchanged")
+        staleGrantChecks()
+    }
+
+    // A grant macOS saved for an older copy of Harbor: Harbor once had full access and
+    // EventKit now says "not determined". The reason says Start over, not "allow it".
+    static func staleGrantChecks() {
+        typealias A = RemindersWriter.Access
+        func check(_ ok: Bool, _ message: String) { precondition(ok, message) }
+        let neverAsked = "Harbor hasn't been allowed to see your Reminders yet. Open Harbor's Settings, "
+            + "choose Review next to Mac permissions under Privacy, and click Allow next to Reminders."
+        let startOver = "macOS saved Harbor's Reminders permission for an older copy of Harbor, so this copy "
+            + "can't see your reminders. Click Allow…, then Start over, then Allow."
+        let turnedOff = "Reminders access is turned off for Harbor. Turn it on in "
+            + "System Settings > Privacy & Security > Reminders."
+
+        check(A.Source.reminders.hadFullAccessKey == "harbor.eventkit.reminders.hadFullAccess", "the Reminders key")
+        check(A.Source.calendar.hadFullAccessKey == "harbor.eventkit.calendar.hadFullAccess", "the Calendar key")
+
+        // Never asked: the old sentence, word for word.
+        check(A.standing(status: .notDetermined, hadFullAccess: false) == .neverAsked, "never asked")
+        var x = A.passive(status: .notDetermined, source: .reminders, hadFullAccess: false)
+        check(x.reason == neverAsked && x.reasonKind == "reminders_access" && !x.syncing && !x.needsRequest,
+              "a true first ask keeps the never-asked sentence")
+        check(A.passive(status: .notDetermined).reason == neverAsked, "the default is a first ask")
+
+        // Had access, now not determined: the Start over sentence, still never a request.
+        check(A.standing(status: .notDetermined, hadFullAccess: true) == .staleGrant, "stale grant")
+        x = A.passive(status: .notDetermined, source: .reminders, hadFullAccess: true)
+        check(x.reason == startOver, "the stale grant says Start over: \(x.reason ?? "-")")
+        check(!x.authorized && !x.syncing && !x.needsRequest && x.reasonKind == "reminders_access",
+              "the stale grant is a reason with a step, never a wait or a request")
+        let diagnostics = A.diagnostics(for: x, snapshotStartedAt: 7)
+        check(diagnostics["reason"] as? String == startOver && diagnostics["reason_kind"] as? String == "reminders_access",
+              "the stale sentence travels as the reason")
+
+        // Denied: the turned-off sentence, unchanged, whether or not Harbor had access.
+        for had in [false, true] {
+            check(A.standing(status: .deniedOrRestricted, hadFullAccess: had) == .turnedOff, "denied is turned off")
+            check(A.passive(status: .deniedOrRestricted, source: .reminders, hadFullAccess: had).reason == turnedOff,
+                  "denied copy is unchanged (had access: \(had))")
+        }
+
+        // Full access: no reason, and it sets the flag.
+        for had in [false, true] {
+            check(A.standing(status: .authorized, hadFullAccess: had) == .allowed, "full access is allowed")
+            let ok = A.passive(status: .authorized, source: .reminders, hadFullAccess: had)
+            check(ok.authorized && ok.reason == nil && ok.reasonKind == nil, "full access has no reason")
+        }
+        check(A.remembersFullAccess(status: .authorized, before: false), "full access sets the flag")
+        check(A.remembersFullAccess(status: .authorized, before: true), "and keeps it")
+        check(!A.remembersFullAccess(status: .notDetermined, before: false), "not determined never sets it")
+        check(!A.remembersFullAccess(status: .deniedOrRestricted, before: false), "a denial never sets it")
+        check(A.remembersFullAccess(status: .notDetermined, before: true), "not determined never clears it")
+        check(A.remembersFullAccess(status: .deniedOrRestricted, before: true), "a denial never clears it")
+
+        // The store is reset only when access comes after a report that said it couldn't read.
+        check(A.storeNeedsReset(lastReportedAuthorized: false, authorizedNow: true), "access came: reset")
+        check(!A.storeNeedsReset(lastReportedAuthorized: true, authorizedNow: true), "a reset's own change sync: no reset")
+        check(!A.storeNeedsReset(lastReportedAuthorized: nil, authorizedNow: true), "first sync at launch: no reset")
+        check(!A.storeNeedsReset(lastReportedAuthorized: false, authorizedNow: false), "still no access: no reset")
+        check(!A.storeNeedsReset(lastReportedAuthorized: true, authorizedNow: false), "access went away: no reset")
     }
 }
