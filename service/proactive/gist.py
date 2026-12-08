@@ -28,11 +28,17 @@ The rules, in order (thread_gist):
 
 Every gist is one line, no quote marks, no markdown, no "…" hole in the middle,
 and at most HARD_CAP characters (fit): cut at a sentence end, else at a clause
-boundary, else at a word with one trailing "…".
+boundary, else at a word with one trailing "…". The cap is len() of the Python
+string, i.e. Unicode code points; a cut never splits a user-perceived character
+(an emoji ZWJ sequence, a flag pair, a skin tone, a variation selector or a
+combining mark stays whole: _grapheme_floor). Sentence ends (_sentence_ends)
+skip common abbreviations ("Dr.", "Mon.", "U.S.", "e.g.", "No. 4", initials)
+and accept 。！？ with no space after them.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from service.proactive import guard
 
@@ -67,12 +73,24 @@ _BARE_LINK = re.compile(r"^\W*(?:https?://|www\.)\S+\W*$", re.I)
 # Harbor's own privacy masks and stand-ins: a sentence carrying one is never a gist.
 _MASK = re.compile(r"\[(?:secret |code |number |link details )?omitted\]|\[removed\]|details omitted|"
                    r"details withheld|review (?:the )?original (?:request|message)|requires review", re.I)
-# The subject stand-in sources.shown_title writes for a withheld subject ("Sam: new email").
-_PLACEHOLDER_SUBJECT = re.compile(r"^new [a-z]+(?: [a-z]+)?$", re.I)
+# The exact subject stand-ins sources.shown_title writes for a withheld subject ("Sam: new email"),
+# one per daily_workspace._PLACEHOLDER_KINDS noun (its leading article dropped; "email" is
+# "course update" for school mail). Matched whole, case-folded, after clean_subject drops "Sam:".
+_PLACEHOLDER_SUBJECTS = frozenset({
+    "new security notice", "new health or safety notice", "new request with a deadline", "new deadline notice",
+    "new schedule change", "new possible request", "new request", "new email", "new course update"})
 _ELLIPSIS = re.compile(r"\s*(?:…|\.{3,})\s*")
 _LINK_MD = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
-_CLAUSE = re.compile(r", |; | — | – | - |: ")
+_SENTENCE_MARK = re.compile(r"[.!?](?=\s|$)|[。！？]")
+_CLAUSE = re.compile(r", |; | — | – | - |: |[，；：、]")
+# Words whose period is an abbreviation's, never a sentence end ("Dr. Vale", "Mon. Oct 5").
+_ABBREV_ALWAYS = frozenset(
+    "mr mrs ms dr prof st vs mon tue tues wed thu thur thurs fri sat sun "
+    "jan feb mar apr jun jul aug sep sept oct nov dec".split())
+# Ends a sentence only when a capitalized word follows ("… and so on, etc. Then").
+_ABBREV_BEFORE_LOWER = frozenset({"e.g", "i.e", "etc"})
+# "a.m." / "p.m.": not an end before a lowercase word or a digit.
+_ABBREV_CLOCK = frozenset({"a.m", "p.m"})
 _STANDIN = re.compile(r"^(?:.{1,80} emailed(?:: .*| you\.?)|.{1,80} texted (?:you\.?|about .{1,80}|you — .*)|"
                       r"Texts with .{1,80})$", re.I | re.S)
 _ATTRIBUTION_VERB = (r"emailed|texted|wrote|sent|messaged|replied|reached out|forwarded|shared|posted|"
@@ -88,10 +106,20 @@ _ABOUT = re.compile(r"^(?:you\s+)?(?:about|regarding|re|on|with)\b\s*:?\s*", re.
 
 def sanitize(text) -> str:
     """One plain line: links' words kept, markdown, quote marks and any mid-text
-    ellipsis gone (the text stops before such a hole), whitespace collapsed."""
+    ellipsis gone (the text stops before such a hole), whitespace collapsed.
+    Markdown markers go only when paired (**x**, *x*, __x__, _x_, `x`) or at a line
+    start ("# Heading", "- item", "* item") or a word's edge; "Lab #4", "#lab" and
+    "snake_case" keep theirs. A backtick never stays."""
     text = str(text or "")
     text = _LINK_MD.sub(r"\1", text)
-    text = re.sub(r"[`*#_]", " ", text)
+    text = re.sub(r"`+([^`\n]*)`+", r"\1", text)
+    text = text.replace("`", "")
+    text = re.sub(r"(\*\*|__)(\S(?:[^\n]*?\S)?)\1", r"\2", text)
+    text = re.sub(r"(?<![\w*])\*(\S(?:[^*\n]*?\S)?)\*(?![\w*])", r"\1", text)
+    text = re.sub(r"(?<!\w)_(\S(?:[^_\n]*?\S)?)_(?!\w)", r"\1", text)
+    text = re.sub(r"(?m)^[ \t]*(?:#{1,6}|[-*+])[ \t]+", "", text)
+    text = re.sub(r"(?<!\S)#{1,6}(?=\s|$)", " ", text)            # a lone "#" or "##"
+    text = re.sub(r"(?<!\S)[*_]+|[*_]+(?!\S)", " ", text)           # a marker at a word's edge
     text = re.sub(r"[\"“”„«»]", "", text)
     text = re.sub(r"(?<![A-Za-z])['‘’]|['‘’](?![A-Za-z])", "", text)
     text = re.sub(r"\s+", " ", text).strip()
@@ -101,6 +129,70 @@ def sanitize(text) -> str:
         text = parts[0] if len(parts[0].split()) >= 3 or not any(parts[1:]) else next(p for p in parts[1:] if p)
     text = text.strip(" -–—:;,")
     return text
+
+
+def _sentence_ends(text: str) -> list[int]:
+    """Each index just past a sentence's end mark in `text`. A [.!?] counts when
+    followed by whitespace or the end, and not by a lowercase word; a period after
+    an abbreviation or an initial does not count (the rules on the module's
+    abbreviation sets, plus "No." before a digit, "U.S."-style dotted capitals and a
+    single capital letter: "J. Vale"). 。！？ count with nothing after them."""
+    ends = []
+    for m in _SENTENCE_MARK.finditer(text):
+        mark, end = m.group(0), m.end()
+        if mark in "。！？":
+            ends.append(end)
+            continue
+        after = text[end:].lstrip()
+        nxt = after[:1]
+        if nxt and nxt.islower():
+            continue                              # "… and then. later" is no sentence end
+        if mark == ".":
+            token = re.split(r"\s", text[:m.start()])[-1].lstrip("([{\"'“‘")
+            low = token.casefold()
+            if low in _ABBREV_ALWAYS or re.fullmatch(r"[A-Z]", token) or re.fullmatch(r"(?:[A-Z]\.)+[A-Z]", token):
+                continue                          # "Dr.", "Mon.", "J.", "U.S."
+            if low in _ABBREV_BEFORE_LOWER and nxt and nxt.islower():
+                continue
+            if low in _ABBREV_CLOCK and nxt and (nxt.islower() or nxt.isdigit()):
+                continue
+            if low == "no" and nxt.isdigit():
+                continue                          # "No. 4"
+        ends.append(end)
+    return ends
+
+
+def _extends(ch: str) -> bool:
+    """A code point that joins the one before it into one visible character."""
+    code = ord(ch)
+    return (unicodedata.combining(ch) != 0 or unicodedata.category(ch) in ("Mn", "Me", "Mc")
+            or code == 0x200D or 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF
+            or 0x1F3FB <= code <= 0x1F3FF or 0xE0020 <= code <= 0xE007F or 0xDC00 <= code <= 0xDFFF)
+
+
+def _regional(ch: str) -> bool:
+    return 0x1F1E6 <= ord(ch) <= 0x1F1FF
+
+
+def _grapheme_floor(text: str, index: int) -> int:
+    """The largest index <= `index` where `text` may be cut without splitting a
+    visible character: not before a combining mark, variation selector, skin tone,
+    tag or ZWJ, not right after a ZWJ, and not inside a regional-indicator pair."""
+    index = max(0, min(index, len(text)))
+    while 0 < index < len(text):
+        here, before = text[index], text[index - 1]
+        if _extends(here) or ord(before) == 0x200D:
+            index -= 1
+            continue
+        if _regional(here) and _regional(before):
+            run = 0
+            while index - run - 1 >= 0 and _regional(text[index - run - 1]):
+                run += 1
+            if run % 2:
+                index -= 1                        # between the two halves of a flag
+                continue
+        break
+    return index
 
 
 def _dangling_trim(words: list[str]) -> list[str]:
@@ -116,20 +208,22 @@ def fit(text: str, cap: int = HARD_CAP) -> str:
     if len(text) <= cap:
         return text
     window = text[:cap + 1]
-    ends = [m.end() for m in _SENTENCE_END.finditer(window) if _MIN_CUT <= m.end() <= cap]
+    ends = [e for e in _sentence_ends(text) if _MIN_CUT <= e <= cap and _grapheme_floor(text, e) == e]
     if ends:
         return text[:ends[-1]].strip()
-    clauses = [m.start() for m in _CLAUSE.finditer(window) if _MIN_CUT <= m.start() <= cap]
+    clauses = [m.start() for m in _CLAUSE.finditer(window)
+               if _MIN_CUT <= m.start() <= cap and _grapheme_floor(text, m.start()) == m.start()]
     if clauses:
-        cut = text[:clauses[-1]].rstrip(" ,;:-–—")
+        cut = text[:clauses[-1]].rstrip(" ,;:-–—，；：、")
         words = _dangling_trim(cut.split(" "))
-        return " ".join(words).rstrip(" ,;:-–—")
-    words = text[:cap - 1].split(" ")
-    if len(words) > 1:
-        words = words[:-1]                      # the last piece may be cut mid-word
+        return " ".join(words).rstrip(" ,;:-–—，；：、")
+    room = _grapheme_floor(text, cap - 1)
+    words = text[:room].split(" ")
+    if len(words) > 1 and text[room:room + 1] not in ("", " "):
+        words = words[:-1]                      # the last piece was cut mid-word
     words = _dangling_trim(words)
-    out = " ".join(words).rstrip(" ,;:-–—.")
-    return out[:cap - 1] + "…"
+    out = " ".join(words).rstrip(" ,;:-–—.，；：、")
+    return out[:_grapheme_floor(out, cap - 1)] + "…"
 
 
 # --- pieces --------------------------------------------------------------------
@@ -156,41 +250,51 @@ def clean_subject(subject, who: str = "") -> str:
 
 def _first_sentence(text: str) -> str:
     text = re.sub(r"\s+", " ", str(text or "")).strip()
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'“(])", text)
-    return parts[0].strip() if parts else ""
+    ends = _sentence_ends(text)
+    return text[:ends[0]].strip() if ends else text
 
 
 def _cap_first(text: str) -> str:
     return text[:1].upper() + text[1:] if text else text
 
 
+_SAID = re.compile(r"(?:emailed|texted|wrote|messaged|sent(?: you)?(?: an? (?:email|message|note))?|"
+                   r"reached out|followed up|replied)(?: to)?(?: you)?\b\s*[:,—-]?\s*", re.I)
+_VERB = re.compile(r"(?:" + _ATTRIBUTION_VERB + r")\b", re.I)
+
+
 def strip_attribution(text: str, who: str = "") -> str:
     """The sentence without the sender in front: "Sam Lee emailed you about the
-    trip." → "The trip."; "From Sam: …" → "…"; "Sam wants you to …" → "Wants you to …"."""
+    trip." → "The trip."; "From Sam: …" → "…"; "Sam wants you to …" → "Wants you to …".
+
+    The sender in front is `who`, any leading run of its words ("Quill Harbor" for
+    "Quill Harbor Books"), or the whole `who` with one or two more capitalized words
+    after it ("Sam Lee" for "Sam"). Only an attribution verb right after it lets it go, so a
+    name that is merely the subject of another sentence stays. The one exception,
+    kept from before: the whole `who` or its first word with a possessive ("Sam's
+    quiz moved." → "Quiz moved.")."""
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     text = re.sub(r"^from\s+[^:]{1,60}:\s*", "", text, flags=re.I)
-    who = re.sub(r"\s+", " ", str(who or "")).strip()
-    names = []
-    if who:
-        names.append(who)
-        first = who.split(" ")[0]
-        if len(first) >= 2 and first.casefold() != who.casefold():
-            names.append(first)
-    for name in names:
-        m = re.match(re.escape(name) + r"(?:'s|’s)?\s+", text, flags=re.I)
-        if not m:
-            continue
-        rest = text[m.end():]
-        said = re.match(r"(?:emailed|texted|wrote|messaged|sent(?: you)?(?: an? (?:email|message|note))?|"
-                        r"reached out|followed up|replied)(?: to)?(?: you)?\b\s*[:,—-]?\s*", rest, flags=re.I)
-        if said:
-            rest = _ABOUT.sub("", rest[said.end():])
-            return _cap_first(rest.strip())
-        if re.match(r"(?:" + _ATTRIBUTION_VERB + r")\b", rest, flags=re.I):
-            return _cap_first(rest)
-        if m.group(0).strip().endswith(("'s", "’s")):
-            return _cap_first(rest)           # "Sam's quiz moved to Friday." → "Quiz moved to Friday."
-        break
+    tokens = re.sub(r"\s+", " ", str(who or "")).strip().split(" ") if str(who or "").strip() else []
+    prefixes = [" ".join(tokens[:n]) for n in range(len(tokens), 0, -1)]
+    prefixes = [p for p in prefixes if len(p) >= 2]
+    for name in prefixes:
+        whole = name.casefold() == " ".join(tokens).casefold()
+        whole_or_first = whole or name.casefold() == tokens[0].casefold()
+        # More capitalized words after the name only for the whole `who` ("Sam" → "Sam Lee").
+        extras = ("", r"\s+[A-Z][\w'’.-]*", r"(?:\s+[A-Z][\w'’.-]*){2}") if whole else ("",)
+        for extra in extras:
+            m = re.match(re.escape(name) + extra + r"(?:'s|’s)?\s+", text, flags=re.I if not extra else 0)
+            if not m:
+                continue
+            rest = text[m.end():]
+            said = _SAID.match(rest)
+            if said:
+                return _cap_first(_ABOUT.sub("", rest[said.end():]).strip())
+            if _VERB.match(rest):
+                return _cap_first(rest)
+            if not extra and whole_or_first and m.group(0).strip().endswith(("'s", "’s")):
+                return _cap_first(rest)       # "Sam's quiz moved to Friday." → "Quiz moved to Friday."
     return text
 
 
@@ -263,7 +367,7 @@ def _join(subject: str, sentence: str) -> str:
     subject, sentence = sanitize(subject), sanitize(sentence)
     if not sentence:
         return fit(subject)
-    if not subject or _PLACEHOLDER_SUBJECT.match(subject):
+    if not subject or subject.casefold().rstrip(".") in _PLACEHOLDER_SUBJECTS:
         return fit(sentence)
     fold = lambda s: re.sub(r"[^\w]+", " ", s.casefold()).strip()  # noqa: E731
     if fold(subject) in fold(sentence):
