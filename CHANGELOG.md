@@ -2,12 +2,6 @@
 
 All notable changes to Harbor are documented here.
 
-## [Unreleased]
-
-### Fixed
-- **The first Brief is built during setup.** When setup finishes, Harbor starts the Brief right away, so a finished one is waiting the first time you open Harbor, instead of "Tap Analyze now."
-- **A stale Calendar or Reminders permission now says how to fix it.** When macOS kept the permission for an older copy of Harbor, Harbor sees it as not answered even though System Settings shows it on. The message now adds: open Harbor's permissions, press Start over, then Allow.
-
 ## [0.2.1] - 2026-12-07
 
 See [docs/releases/0.2.1.md](docs/releases/0.2.1.md) for the release notes. 0.1.10's GitHub page was
@@ -34,6 +28,13 @@ later titled "Harbor 0.2.0"; the app inside it says 0.1.10, so this version foll
 - **An opened email on the Emails tab shows more:** the sender's name and address, when it arrived, the full subject, a longer summary and drafted reply, and no Close row. Its ✕ now closes it; Dismiss and Clear are text buttons beside Send and Edit. Ready's ✕ is unchanged (#101).
 - **Ready splits its drafted cards into Today and Earlier:** a Today | Earlier switch beside the pager, Today in amber; the counter and arrows work within the group, and Next goes on from Today into Earlier (#94). The switch shows whenever there is more than one card, with an empty side greyed out, and every card is marked NEW or EARLIER. Cards made from a message now carry its arrival time, so they land in the right group (#97).
 - **Day keeps a block at the time it was given.** A block no longer moves to start a minute from now on every refresh. It stays put unless a calendar event, a pinned block, your working hours or its deadline now clash with it, and then it moves once. A block whose time passed without being started stays where it was, marked "Missed. This time passed." with a choice to move it or mark it done. Replan sets new times for the day (#99).
+- **Emails sections fold.** Tapping the open section's header or chevron folds it, so all three can be folded to one-line headers; tapping a folded one opens it and folds the rest. Folding the section that holds an opened email closes the email, as its ✕ would. Folding, opening and closing move together in one smooth motion, with the chevron turning (#107).
+- **Ready's Today | Earlier switch is one track** with a sliding pill on the chosen side, amber for Today (#107).
+- **An empty Brief has a labelled "✦ Analyze now" button,** and the header's sparkle says "Analyze your mail and texts now" on hover. Both read "Analyzing…" while a Brief is being built (#107).
+- **Full Disk Access is asked for under Contacts** in setup, the notch's permission page and Settings › Privacy: "Lets Harbor read Mail, Messages and Notes even when those apps are closed." Its button opens that page of System Settings, and the row checks again when you come back (#105).
+- **Setup's You step sets your tabs at once.** Picking a group with a follow-up question, such as Student, now switches the Study, Meet or Ideate tab right away instead of waiting for the follow-up answer (#105).
+- **The first Brief is built during setup.** When setup finishes and a model is ready, Harbor starts the Brief, so a finished one is waiting the first time you open it, instead of "Tap Analyze now." It loads only the model you chose, never a second one, and waits for anything you are asking (#104).
+- `scripts/resign_local_install.py` signs with "Wisp Dev", the name earlier installs on this Mac were signed with, when "Harbor Dev" is not in the keychain, so the saved Calendar and Reminders permissions still apply. When it can't sign at all, it prints "NOT RE-SIGNED" and exits 3 (#104).
 - **Ready's footer has no "Ask about this";** each card and each opened email keeps its own (#81).
 - **Faster start and Needs you:** the app carries compiled bytecode, and Needs you reuses work in mail scoring (#68). Notch tabs open at their final size and switch faster (#75), Settings in the notch is smoother (#66), and unchanged Messages and Mail posts are skipped (#82, #84).
 - **The built-in engine's Gemma context window is 32,000 tokens** by default (#46).
@@ -51,6 +52,9 @@ later titled "Harbor 0.2.0"; the app inside it says 0.1.10, so this version foll
 - **Harbor no longer waits for a macOS folder prompt before it opens.** A "would like to access files in your Downloads folder" prompt (or Desktop, Documents) kept the whole app from opening until it was answered. Now Harbor opens at once; only the built-in engine, and your skills if one of them names a folder behind the prompt, wait for the answer. A folder you decline is left out of the engine's model list, with a line in Harbor's log saying so. (#96)
 - **Ask now says why it is waiting on your model folders.** If the built-in engine is still looking through your model folders after a couple of seconds, Ask shows that, and that macOS may be asking whether Harbor may open a folder. If listing those folders fails for another reason, Harbor starts with its own models and tries your folders again at a later start, instead of failing the start. (#100)
 - **Brief settings keep a calendar choice made while the calendar list is loading,** instead of an older answer putting the switch back (#98).
+- **A Calendar or Reminders permission saved for an older copy of Harbor now says how to fix it.** macOS can keep the permission for an earlier copy, so System Settings shows it on while Harbor is still not allowed. Harbor now says so, and that the fix is to open Harbor's permissions, press Start over, then Allow; Day's "Harbor can't read your calendar" line points to Allow… and Start over too. When access arrives while Harbor is open, Day and the Brief fill in without a relaunch (#104).
+- **Calendar and Reminders rows say Allowed only when macOS does.** They no longer count this launch's request as allowed while macOS still has no answer (#105).
+- Emails rows use the service's gist when there is one, drop a repeated "Sam emailed:" lead-in, and are never blank (#107).
 - The launch-time question about cloud use is asked again in the same launch when it couldn't be decided (#69).
 - Encrypted vault, Turn Off: the copy of your data is now checked against the vault a second time right before the vault is closed, so anything written into the vault meanwhile stops the turn-off instead of being lost, and both checks now also compare extended attributes and ACLs. An undone turn-off only ever erases the copy it made itself, never another folder in its place, and no longer says models "had appeared outside" when they hadn't.
 - Encrypted vault: a turn-off whose vault image was already deleted to make room no longer claims your data is still in the vault when the copy has gone missing; Settings says where to put it back. Turning the vault off on a build without the keychain entitlement now always makes the next turn-on use a new key, and Settings explains why Turn On… is missing when a vault image with no record is in the way.
