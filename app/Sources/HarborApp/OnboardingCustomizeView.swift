@@ -29,7 +29,7 @@ struct OnboardingCustomizeStep: View {
             OnboardingHeading(title: "Who are you?",
                               subtitle: "Harbor adds one or two tabs to \(DisplayGeometry.shared.layout.placeName) to suit you. "
                                   + "It's one choice kept on this Mac, "
-                                  + "and you can change it any time in Settings. Skip it and nothing changes.")
+                                  + "and you can change it any time in Settings. Skip it to keep the tabs you have.")
             ForEach(QuaysidePersonaGroup.allCases, id: \.self) { item in
                 groupCard(item)
                 if group == item, item.hasSubtypes { subtypes(item) }

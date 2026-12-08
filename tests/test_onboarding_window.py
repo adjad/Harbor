@@ -884,10 +884,12 @@ def test_a_yes_from_macos_counts_before_the_status_catches_up():
     """2026-11-18, the owner on 0.1.7 build 45: Allow on Reminders, the request
     answered YES, but EKEventStore.authorizationStatus still said notDetermined in
     that launch, so the row read "macOS didn't show its question". The request's own
-    yes now counts, for the click and for every later read of the row."""
+    yes counts for the click (no second ask, no "didn't show" note). Since 2026-12-07 it no
+    longer counts for the row, which reads macOS as it is (FirstRunSetupChecks)."""
     setup = _sources()["FirstRunSetupView.swift"]
     assert "static func effectiveStatus(_ raw: EKAuthorizationStatus, grantedThisLaunch: Bool)" in setup
-    assert "switch eventKitStatus(entity) {" in _body(setup, "private static func eventKitState(")
+    state = setup[setup.index("static func eventKitState("):]
+    assert "switch eventKitStatus(entity, raw: raw) {" in state[:state.index("private static func contactsState()")]
     request = _body(setup, "func request(_ item: Item) async")
     assert "after = EKEventStore.authorizationStatus(for: entity)" not in request
 
@@ -1030,44 +1032,24 @@ def test_fix_it_text_names_the_control_settings_really_has():
 
 
 def test_full_disk_access_sits_under_contacts_and_is_probed_off_main():
-    """2026-12-07, the owner: "ask for full disk access ... under contacts". The row sits
-    right under Contacts in setup's permission step, the notch's permission page and
-    Settings › Privacy (all read FirstRunPermissions.Item's order). Its state comes from
-    AccessProbe (opens, never reads), off the main thread and bounded by a deadline; its
-    button opens System Settings at Full Disk Access, and the row re-checks when Harbor is
-    back in front."""
+    """2026-12-07, the owner: "ask for full disk access ... under contacts". Only the wiring a
+    native check can't reach is read here: where the row sits in setup's view and that
+    refresh goes through the bounded probe. The order of Item (notch page, Settings), the
+    probe's deadline, its one-at-a-time gate and the rows' status are run for real in
+    tests/FirstRunSetupChecks.swift (scripts/test_first_run_setup.sh)."""
     setup = _sources()["FirstRunSetupView.swift"]
-    assert "case calendar, reminders, mail, messages, contacts, fullDiskAccess, notifications," in setup
     step = _body(setup, "private var permissionsStep: some View")
     assert step.index("permissionRow(.contacts") < step.index("permissionRow(.fullDiskAccess")
     assert "OnboardingAccessPage.Row.fullDiskAccess.detail" in step
     refresh = _body(setup, "func refresh() async")
     assert "await Self.fullDiskAccessStateOffMain()" in refresh
-    assert "Task.detached { Self.fullDiskAccessState() }" not in refresh
-    probe = setup[setup.index("nonisolated static func fullDiskAccessStateOffMain("):]
-    probe = probe[:probe.index("private static func notificationsState()")]
-    assert "DispatchQueue.global(qos: .userInitiated).async" in probe and "asyncAfter(deadline: .now() + seconds)" in probe
     assert "NSApplication.didBecomeActiveNotification" in _body(setup, "func start()")
-    access = _sources()["OnboardingAccess.swift"]
-    assert "Lets Harbor read Mail, Messages and Notes" in access
-    perms = _sources()["Permissions.swift"]
-    assert 'fullDiskAccessPane = "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"' in perms
-    probe_src = _sources()["AccessProbe.swift"]
-    assert "O_RDONLY" in probe_src and "read(" not in probe_src.replace("readdir(", "").replace("Reading", "")
 
 
 def test_permission_rows_show_allowed_only_from_macos_current_status():
-    """2026-12-07: a row read "Allowed" from the request's own yes this launch while macOS
-    still said not decided, so the owner believed Calendar and Reminders were granted. The
-    rows read EKEventStore.authorizationStatus as it is; the yes only keeps the ask from
-    asking twice or reporting a question that never showed."""
+    """2026-12-07: a row read "Allowed" from the request's own yes while macOS still said
+    not decided. The behaviour is run in tests/FirstRunSetupChecks.swift with macOS stood in
+    for; here only that the ask loop is the one place the yes is counted."""
     setup = _sources()["FirstRunSetupView.swift"]
-    status = _body(setup, "nonisolated static func eventKitStatus(_ entity: EKEntityType) -> EKAuthorizationStatus")
-    assert "EKEventStore.authorizationStatus(for: entity)" in status
-    assert "grantedThisLaunch" not in status and "effectiveStatus" not in status
-    # Every state read goes through eventKitStatus; effectiveStatus only in the ask loop.
     assert setup.count("effectiveStatus(") == 2  # its definition and the ask loop's one use
-    request = _body(setup, "func request(_ item: Item) async")
-    assert "after = Self.effectiveStatus(EKEventStore.authorizationStatus(for: entity)" in request
-    perms = _sources()["Permissions.swift"]
-    assert "effectiveStatus" not in perms and "grantedThisLaunch" not in perms
+    assert "effectiveStatus" not in _sources()["Permissions.swift"]

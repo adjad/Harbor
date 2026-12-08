@@ -741,6 +741,28 @@ private final class FullDiskAccessProbeOnce: @unchecked Sendable {
     }
 }
 
+/// At most one Full Disk Access probe at a time. A probe stalled past its deadline
+/// still holds its thread until the disk answers; while it does, the next refresh
+/// starts none and keeps the row's last answer, so a stalled disk costs one blocked
+/// thread, not one per refresh (Auditor note on #105).
+final class FullDiskAccessProbeGate: @unchecked Sendable {
+    static let shared = FullDiskAccessProbeGate()
+    private let lock = NSLock()
+    private var running = false
+
+    /// Claims the gate; false when a probe is still running.
+    func enter() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if running { return false }
+        running = true
+        return true
+    }
+
+    func leave() { lock.lock(); running = false; lock.unlock() }
+
+    var inFlight: Bool { lock.lock(); defer { lock.unlock() }; return running }
+}
+
 @MainActor
 final class FirstRunPermissions: ObservableObject {
     /// `mail` is Automation for Mail and Notes, which only helps while those apps
@@ -1170,8 +1192,13 @@ final class FirstRunPermissions: ObservableObject {
     /// while macOS still said not decided, and the owner believed Calendar and Reminders
     /// were on. A yes macOS hasn't recorded yet shows as not set, with Allow, until the
     /// row's next read finds it.
-    nonisolated static func eventKitStatus(_ entity: EKEntityType) -> EKAuthorizationStatus {
-        EKEventStore.authorizationStatus(for: entity)
+    /// `raw` is macOS's own read; a check passes a stand-in to prove a noted yes never
+    /// changes what it says.
+    nonisolated static func eventKitStatus(
+        _ entity: EKEntityType,
+        raw: (EKEntityType) -> EKAuthorizationStatus = { EKEventStore.authorizationStatus(for: $0) }
+    ) -> EKAuthorizationStatus {
+        raw(entity)
     }
 
     /// Pure: a status still reading notDetermined after a confirmed yes is full access.
@@ -1229,8 +1256,12 @@ final class FirstRunPermissions: ObservableObject {
 
     /// Calendar and Reminders are two permissions with two Settings pages, so two
     /// rows: one row for both sent a person who denied only Reminders to Calendars.
-    private static func eventKitState(_ entity: EKEntityType) -> State {
-        switch eventKitStatus(entity) {
+    /// `raw` as in eventKitStatus: the checks hand it a stand-in.
+    static func eventKitState(
+        _ entity: EKEntityType,
+        raw: (EKEntityType) -> EKAuthorizationStatus = { EKEventStore.authorizationStatus(for: $0) }
+    ) -> State {
+        switch eventKitStatus(entity, raw: raw) {
         case .fullAccess: return .allowed
         case .notDetermined: return .notAsked
         default: return .notAllowed
@@ -1266,14 +1297,21 @@ final class FirstRunPermissions: ObservableObject {
     }
 
     /// The probe on a background queue, waited for at most `seconds`; nil when it
-    /// didn't answer in time (a stalled disk or network home), so the caller keeps what
-    /// it had. Never on the main thread, never at startup on its own.
+    /// didn't answer in time (a stalled disk or network home), or when an earlier probe
+    /// is still stuck (`gate`), so the caller keeps what it had. Never on the main
+    /// thread, never at startup on its own.
     nonisolated static func fullDiskAccessStateOffMain(within seconds: Double = 2,
+                                                       gate: FullDiskAccessProbeGate = .shared,
                                                        probe: @escaping @Sendable () -> State = { fullDiskAccessState() })
         async -> State? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<State?, Never>) in
+        guard gate.enter() else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<State?, Never>) in
             let once = FullDiskAccessProbeOnce(continuation)
-            DispatchQueue.global(qos: .userInitiated).async { once.resume(probe()) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let state = probe()
+                gate.leave()
+                once.resume(state)
+            }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { once.resume(nil) }
         }
     }
