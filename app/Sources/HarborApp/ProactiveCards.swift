@@ -1003,19 +1003,17 @@ struct ProactiveBriefSection: View, Equatable {
     }
 
     /// A page's meta line, with "NEW" (amber) or "EARLIER" (muted) ahead of it
-    /// when `group` is given (Ready); otherwise as it always was. `whole` keeps
-    /// the line at its full width (the one-row head, chosen only when it fits);
-    /// else the group's word keeps its width and only the rest truncates, so
-    /// the word is never cut to "N…".
-    @ViewBuilder private func metaLine(_ line: String, color: Color, group: BriefReady.PageGroup?, help: String?,
-                                       whole: Bool = false) -> some View {
-        if let help { metaBody(line, color: color, group: group, whole: whole).help(help) }
-        else { metaBody(line, color: color, group: group, whole: whole) }
+    /// when `group` is given (Ready); otherwise as it always was. The group's
+    /// word keeps its width and only the rest truncates, so the word is never
+    /// cut to "N…".
+    @ViewBuilder private func metaLine(_ line: String, color: Color, group: BriefReady.PageGroup?, help: String?) -> some View {
+        if let help { metaBody(line, color: color, group: group).help(help) }
+        else { metaBody(line, color: color, group: group) }
     }
 
-    @ViewBuilder private func metaBody(_ line: String, color: Color, group: BriefReady.PageGroup?, whole: Bool) -> some View {
+    @ViewBuilder private func metaBody(_ line: String, color: Color, group: BriefReady.PageGroup?) -> some View {
         let font: Font = .harbor(size: 10, weight: .medium, design: .monospaced)
-        if let group, !whole {
+        if let group {
             HStack(spacing: 0) {
                 Text(group.metaWord).foregroundStyle(group == .today ? Theme.warn : Theme.textMuted)
                     .font(font).tracking(0.6).lineLimit(1).fixedSize()
@@ -1024,8 +1022,6 @@ struct ProactiveBriefSection: View, Equatable {
                 }
             }
             .accessibilityElement(children: .combine)
-        } else if whole {
-            metaText(line, color: color, group: group).font(font).tracking(0.6).lineLimit(1).fixedSize()
         } else {
             metaText(line, color: color, group: group).font(font).tracking(0.6).lineLimit(1)
         }
@@ -1037,49 +1033,45 @@ struct ProactiveBriefSection: View, Equatable {
         return line.isEmpty ? word : word + Text(" · " + line).foregroundStyle(color)
     }
 
-    /// A large card's top line, the same for a card, a to-do and an email: its
-    /// tag, its meta line, "‹ 2 of 4 ›" when there is more than one page, then
-    /// `trailing` (Dismiss, Later, Clear). On Ready the meta line always leads
-    /// with the page's group ("NEW", "EARLIER"), a lone page's too, and with
-    /// more than one page the Today | Earlier switch joins it (even when one
-    /// group is empty): on the one row, beside the pager, when all of it fits
-    /// with the meta line whole; else on a row of its own above, the meta line
-    /// below keeping its group's word whole and truncating only the rest.
+    /// A large card's top line, the same for a card, a to-do and an email, and
+    /// the same on a Today page as on an Earlier one: its rows and their parts
+    /// come from BriefReady.headRows (tag, meta line, the Today | Earlier
+    /// switch, "‹ 2 of 4 ›", then `trailing`: Later, Dismiss, Clear), which
+    /// never looks at the page. On Ready the meta line always leads with the
+    /// page's group ("NEW", "EARLIER"), a lone page's too. A long meta line
+    /// never moves anything: it truncates (its group's word kept whole; its
+    /// tooltip is why Harbor made the card, else the full line), and beside
+    /// the switch the buttons keep room for two, so the switch, the pager and
+    /// ✕ stay where they are from page to page.
     @ViewBuilder private func pageHead<Trailing: View>(tag: String, meta: String, metaColor: Color = Theme.textMuted,
                                                        metaHelp: String? = nil, pageID: String,
                                                        position: Int, of pages: [String],
                                                        @ViewBuilder trailing: @escaping () -> Trailing) -> some View {
         let groups: BriefReady.PageGroups = pagerGroups(pages)
         let id: String = pages.indices.contains(position) ? pages[position] : pageID
-        if pages.count > 1 && groups.showsSwitch {
-            ViewThatFits(in: .horizontal) {
-                // Chosen only when the meta line fits at its full width.
-                HStack(alignment: .center, spacing: 8) {
-                    readyTag(tag)
-                    metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp, whole: true)
-                    Spacer(minLength: 4)
+        let rows: [[BriefReady.HeadPart]] = BriefReady.headRows(pages: pages.count, groups: groups, sideBySide: sideBySide)
+        let switched: Bool = rows.contains { $0.contains(.groupSwitch) }
+        let slots: CGFloat = CGFloat(BriefReady.headButtonSlots)
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, parts in
+                if parts == [.groupSwitch] {
                     groupSwitch(groups, shown: id)
-                    pager(groups, shown: id, of: pages)
-                    trailing()
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    groupSwitch(groups, shown: id)
+                } else {
                     HStack(alignment: .center, spacing: 8) {
                         readyTag(tag)
-                        metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp)
+                        metaLine(meta, color: metaColor, group: groups.metaGroup(pageID),
+                                 help: metaHelp ?? (meta.isEmpty ? nil : meta))
                         Spacer(minLength: 4)
-                        pager(groups, shown: id, of: pages)
-                        trailing()
+                        if parts.contains(.groupSwitch) { groupSwitch(groups, shown: id) }
+                        if parts.contains(.pager) { pager(groups, shown: id, of: pages) }
+                        if switched {
+                            HStack(alignment: .center, spacing: 8) { trailing() }
+                                .frame(minWidth: slots * Theme.iconButtonSize + (slots - 1) * 8, alignment: .trailing)
+                        } else {
+                            trailing()
+                        }
                     }
                 }
-            }
-        } else {
-            HStack(alignment: .center, spacing: 8) {
-                readyTag(tag)
-                metaLine(meta, color: metaColor, group: groups.metaGroup(pageID), help: metaHelp)
-                Spacer(minLength: 4)
-                if pages.count > 1 { pager(groups, shown: id, of: pages) }
-                trailing()
             }
         }
     }

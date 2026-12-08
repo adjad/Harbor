@@ -308,7 +308,7 @@ enum NotchQADriver {
             ("day-c3-week-wide", .day, { AnyView(NotchDayView(model: model, today: c3Week, wide: true)) }),
             ("brief-legacy-study", .brief, { AnyView(NotchBriefView(model: model, today: schoolLegacy, open: nil)) }),
             // READY's large card split into Today (Dana's drafted reply) and Earlier: the switch
-            // beside the pager when the row fits (stacked), on its own row above it side by side.
+            // beside the pager on the card's one top row (stacked), always on the row above it side by side.
             ("brief-groups", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: briefState())) }),
             ("brief-groups-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: briefState(), wide: true)) }),
             // Every page from before today (the plain demo day): the switch still shows, "Today 0" muted
@@ -318,6 +318,14 @@ enum NotchQADriver {
             // One page: no switch and no pager, EARLIER still on its meta line.
             ("brief-groups-single", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState())) }),
             ("brief-groups-single-wide", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState(), wide: true)) }),
+        ] as [Scene]
+        // The same top row on an Earlier page (a card, then a to-do with Later) as on Today's
+        // drafted reply (brief-groups): the switch, the pager and ✕ in the same places.
+        scenes += [
+            ("brief-head-earlier-draft", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "card-exam") })) }),
+            ("brief-head-earlier-draft-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "card-exam") }, wide: true)) }),
+            ("brief-head-earlier-todo", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "todo:todo-sam") })) }),
+            ("brief-head-earlier-todo-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "todo:todo-sam") }, wide: true)) }),
         ] as [Scene]
         scenes += NotchQASetup.scenes()
         scenes += panelScenes(model: model, manyEmails: manyEmails, state: state)

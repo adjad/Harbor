@@ -147,3 +147,16 @@ def test_a_planner_task_checked_off_while_day_saves_is_not_called_unsaved():
     day = (ROOT / "app/Sources/HarborApp/NotchDayView.swift").read_text(encoding="utf-8")
     done = day[day.index("NotchChrome.small(\"Done\") { Task { await proactive.completePlanTask(taskID, key: row.id, today: today) } }"):]
     assert done[:done.index(".help(")].rstrip().endswith(".disabled(today.busy)")
+
+
+def test_a_large_cards_top_row_is_the_same_for_today_and_earlier():
+    # A long meta line (an Earlier drafted card's) once moved the Today | Earlier
+    # switch to a row of its own. The head's rows now come from headRows, which
+    # is given the page count, the groups and the layout, never the page.
+    head = CARDS[CARDS.index("private func pageHead<Trailing: View>"):CARDS.index("// MARK: The Emails tab as a board")]
+    assert "ViewThatFits" not in head
+    assert "BriefReady.headRows(pages: pages.count, groups: groups, sideBySide: sideBySide)" in head
+    row = head[head.index("HStack(alignment: .center, spacing: 8) {"):]
+    order = [row.index(part) for part in ("readyTag(tag)", "metaLine(meta", "groupSwitch(groups", "pager(groups", "trailing()")]
+    assert order == sorted(order)
+    assert "static func headRows(pages: Int, groups: PageGroups, sideBySide: Bool) -> [[HeadPart]]" in MODELS
