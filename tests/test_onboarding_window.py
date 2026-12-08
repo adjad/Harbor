@@ -1044,6 +1044,13 @@ def test_full_disk_access_sits_under_contacts_and_is_probed_off_main():
     refresh = _body(setup, "func refresh() async")
     assert "await Self.fullDiskAccessStateOffMain()" in refresh
     assert "NSApplication.didBecomeActiveNotification" in _body(setup, "func start()")
+    # Privacy: the probe only opens the stores to see if macOS lets it, and never reads them.
+    probe_src = _sources()["AccessProbe.swift"]
+    assert "O_RDONLY" in probe_src and "read(" not in probe_src.replace("readdir(", "").replace("Reading", "")
+    access = _sources()["OnboardingAccess.swift"]
+    assert "Lets Harbor read Mail, Messages and Notes" in access
+    perms = _sources()["Permissions.swift"]
+    assert 'fullDiskAccessPane = "com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"' in perms
 
 
 def test_permission_rows_show_allowed_only_from_macos_current_status():
