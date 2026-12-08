@@ -3,6 +3,7 @@
 // Calendar access and no network. Compile with CalendarReader.swift and
 // its real siblings (the same list as tests/test_behavior_native_history.py);
 // RemindersWriter.swift holds the shared permission rules.
+import EventKit
 import Foundation
 
 @main struct CalendarReaderChecks {
@@ -288,5 +289,91 @@ import Foundation
         check(A.storeNeedsReset(lastReportedAuthorized: false, authorizedNow: true), "access came: reset the store")
         check(!A.storeNeedsReset(lastReportedAuthorized: true, authorizedNow: true), "the sync after a reset: no reset")
         check(!A.storeNeedsReset(lastReportedAuthorized: nil, authorizedNow: true), "the first sync: no reset")
+
+        // Build 179, the owner: setup said "Not set" and Allow did nothing while macOS's cached
+        // status stayed notDetermined. Readers and rows now go by what a new store can see.
+        let cache = A.ProofCache()
+        for entity in [EKEntityType.event, .reminder] {
+            check(!A.isReadable(entity, status: .notDetermined, cache: cache),
+                  "not decided and never read: the reader doesn't sync")
+            check(cache.record(entity, .reads, now: 100), "a first proof is a change")
+            check(A.isReadable(entity, status: .notDetermined, cache: cache),
+                  "stale notDetermined with a store that reads: the reader syncs")
+            check(!A.isReadable(entity, status: .writeOnly, cache: cache)
+                  && !A.isReadable(entity, status: .denied, cache: cache)
+                  && !A.isReadable(entity, status: .restricted, cache: cache),
+                  "add only, denied and restricted never sync, whatever a store lists")
+            check(A.isReadable(entity, status: .fullAccess, cache: A.ProofCache()), "full access syncs with no proof")
+            // The proof turning true is the reader's false-to-true: its store is reset once.
+            check(A.storeNeedsReset(lastReportedAuthorized: false,
+                                    authorizedNow: A.isReadable(entity, status: .notDetermined, cache: cache)),
+                  "a proof that turns true resets the reader's store")
+        }
+        check(A.readable(status: .notDetermined, proof: .reads) && !A.readable(status: .notDetermined, proof: .readsNothing)
+              && !A.readable(status: .notDetermined, proof: nil) && A.readable(status: .fullAccess, proof: nil)
+              && !A.readable(status: .writeOnly, proof: .reads), "the one rule")
+        // An expired proof still stands for the reader until a newer read: no flip off and on.
+        check(cache.fresh(.event, now: 100 + A.proofStands - 1) == .reads && cache.fresh(.event, now: 100 + A.proofStands) == nil
+              && cache.last(.event) == .reads, "a proof stands 5 s for a re-read, and is kept until a newer one")
+        // A store that reads nothing backs off: 5, 10, 20, 40, then 60 s at most.
+        let misses = A.ProofCache()
+        var at: TimeInterval = 0
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            misses.record(.reminder, .readsNothing, now: at)
+            var wait: TimeInterval = 0
+            while misses.fresh(.reminder, now: at + wait) != nil { wait += 1 }
+            waits.append(wait)
+            at += wait
+        }
+        check(waits == [5, 10, 20, 40, 60, 60], "reads that find nothing back off to a minute: \(waits)")
+        check(!misses.record(.reminder, .readsNothing, now: at) && misses.record(.reminder, .reads, now: at)
+              && misses.fresh(.reminder, now: at + 4.9) == .reads, "a read resets the back-off")
+        misses.forget(.reminder)
+        check(misses.fresh(.reminder, now: at) == nil && misses.last(.reminder) == nil, "Allow or Start over reads again at once")
+        // One read per kind at a time.
+        check(misses.beginRead(.event) && !misses.beginRead(.event) && misses.beginRead(.reminder), "one read per kind")
+        misses.endRead(.event)
+        check(misses.beginRead(.event), "the next read starts once the last ends")
+        // Auditor note on #110: one empty read just after wake must not turn access off,
+        // empty Day and reset the store again. A reader across reads → one miss → reads resets once.
+        let wake = A.ProofCache()
+        var lastReported: Bool? = false
+        var resets = 0
+        func readerSync(_ proof: A.Proof, at now: TimeInterval) {
+            wake.record(.event, proof, now: now)
+            let authorized = A.isReadable(.event, status: .notDetermined, cache: wake)
+            if A.storeNeedsReset(lastReportedAuthorized: lastReported, authorizedNow: authorized) { resets += 1 }
+            lastReported = authorized
+        }
+        readerSync(.reads, at: 1000)
+        readerSync(.readsNothing, at: 1005)
+        check(lastReported == true && wake.last(.event) == .reads && wake.fresh(.event, now: 1006) == .reads,
+              "a lone miss within a minute of a read still reads, for readers and rows alike")
+        readerSync(.reads, at: 1010)
+        check(resets == 1, "reads → one miss → reads resets the store once, not twice (\(resets))")
+        readerSync(.readsNothing, at: 1015)
+        readerSync(.readsNothing, at: 1020)
+        check(lastReported == false && wake.last(.event) == .readsNothing, "two misses in a row do turn access off")
+        let late = A.ProofCache()
+        late.record(.reminder, .reads, now: 0)
+        late.record(.reminder, .readsNothing, now: A.missGrace)
+        check(late.last(.reminder) == .readsNothing, "a miss a minute or more after the last read counts")
+        let wiped = A.ProofCache()
+        wiped.record(.event, .reads, now: 0)
+        wiped.forget(.event)
+        wiped.record(.event, .readsNothing, now: 1)
+        check(wiped.last(.event) == .readsNothing, "after Start over an earlier read vouches for nothing")
+        check(A.keepsReadsThrough(misses: 1, sinceHit: 0) && !A.keepsReadsThrough(misses: 2, sinceHit: 1)
+              && !A.keepsReadsThrough(misses: 1, sinceHit: 60) && !A.keepsReadsThrough(misses: 1, sinceHit: -1),
+              "the grace rule")
+        // A fetch that fails after the proof let the reader in says to quit and reopen.
+        misses.noteFetch(.event, failed: true)
+        check(misses.fetchFailed(.event) && !misses.fetchFailed(.reminder), "a failed fetch is noted per kind")
+        misses.noteFetch(.event, failed: false)
+        check(!misses.fetchFailed(.event), "a good fetch clears it")
+        check(A.relaunchReason(.calendar) == "Quit and reopen Harbor so it can use your calendar."
+              && A.relaunchReason(.reminders) == "Quit and reopen Harbor so it can use your reminders.",
+              "the relaunch line names the source")
     }
 }

@@ -113,8 +113,8 @@ enum Permissions {
     /// macOS now says yes, so the reply's old button would do nothing.
     private static func askFixDone(_ kind: String) -> Bool {
         switch kind {
-        case "calendar_access": return EKEventStore.authorizationStatus(for: .event) == .fullAccess
-        case "reminders_access": return EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+        case "calendar_access": return RemindersWriter.Access.isReadable(.event)
+        case "reminders_access": return RemindersWriter.Access.isReadable(.reminder)
         case "contacts_access": return CNContactStore.authorizationStatus(for: .contacts) == .authorized
         default: return false
         }

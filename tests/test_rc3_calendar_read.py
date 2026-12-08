@@ -37,7 +37,8 @@ def test_the_read_uses_its_own_store_and_never_posts_an_unreadable_calendar():
     assert "let store = EKEventStore()" in read
     assert "store.events(matching: pred)" in read
     # Access is checked before and after; a store with no calendars loaded posts nothing.
-    assert read.count("guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }") == 2
+    # Access.isReadable: full access, or not decided while a new store lists calendars.
+    assert read.count("guard Access.isReadable(.event) else { return nil }") == 2
     assert "guard !cals.isEmpty || expectedCalendars == 0 else { return nil }" in read
     # The same payload keys and diagnostics as before.
     for key in ('"source_id"', '"kind"', '"title"', '"context"', '"when_ts"', '"all_day"', '"location"',
@@ -63,3 +64,16 @@ def test_reads_are_one_at_a_time_and_posted_in_order():
     assert "private let historyDays = 365" in source and "private let horizonDays = 30" in source
     checks = (ROOT / "tests" / "CalendarReaderChecks.swift").read_text()
     assert "readGateChecks()" in checks and "the older read is dropped" in checks
+
+
+def test_day_writes_to_the_calendar_by_the_readers_rule():
+    """Auditor note on #110: Day's add-to-calendar gated on .fullAccess alone said it needed
+    full access while the proof let the readers in. It goes by Access.isReadable, which keeps
+    denied, restricted and add only closed; a not-decided ask still goes through requestFullAccess."""
+    writer = (ROOT / "app" / "Sources" / "HarborApp" / "DayCalendarWriter.swift").read_text()
+    assert "nonisolated static var fullAccess: Bool { RemindersWriter.Access.isReadable(.event) }" in writer
+    assert "== .fullAccess" not in writer
+    ensure = writer[writer.index("static func ensureFullAccess() async -> Bool"):]
+    ensure = ensure[:ensure.index("\n    }\n")]
+    assert "if fullAccess { return true }" in ensure
+    assert "guard EKEventStore.authorizationStatus(for: .event) == .notDetermined else { return false }" in ensure

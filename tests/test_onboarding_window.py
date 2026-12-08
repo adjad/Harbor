@@ -889,7 +889,14 @@ def test_a_yes_from_macos_counts_before_the_status_catches_up():
     setup = _sources()["FirstRunSetupView.swift"]
     assert "static func effectiveStatus(_ raw: EKAuthorizationStatus, grantedThisLaunch: Bool)" in setup
     state = setup[setup.index("static func eventKitState("):]
-    assert "switch eventKitStatus(entity, raw: raw) {" in state[:state.index("private static func contactsState()")]
+    assert "eventKitState(status: eventKitStatus(entity, raw: raw), proof: nil)" in \
+        state[:state.index("private static func contactsState()")]
+    # The rows' own read: macOS's status, then (only while it says not decided) a store's read.
+    refresh = _body(setup, "func refresh() async")
+    assert "let status = Self.eventKitStatus(entity)" in refresh
+    assert "Self.eventKitState(status: status, proof: proofs[entity], previous: states[item])" in refresh
+    # This launch's yes feeds only the stale-grant line, never the row's state.
+    assert "effectiveStatus" not in refresh
     request = _body(setup, "func request(_ item: Item) async")
     assert "after = EKEventStore.authorizationStatus(for: entity)" not in request
 
@@ -1012,10 +1019,12 @@ def test_start_over_forgets_a_grant_noted_earlier_in_the_launch():
     setup = _sources()["FirstRunSetupView.swift"]
     forget = _body(setup, "static func forgetGranted(_ item: Item)")
     assert "grantedThisLaunch.remove(.event)" in forget and "grantedThisLaunch.remove(.reminder)" in forget
+    # One Start over for setup and the notch page: macOS's answer first, then the note.
+    start_over = _body(setup, "func startOver(_ item: Item) -> Bool")
+    assert start_over.index("Permissions.startOver(item)") < start_over.index("Self.forgetGranted(item)")
+    assert "staleGrant.remove(item)" in start_over
     page = _sources()["NotchPermissionPage.swift"]
-    start_over = _body(page, "func startOver(_ item: Item)")
-    assert "FirstRunPermissions.forgetGranted(item)" in start_over
-    assert start_over.index("Permissions.startOver(item)") < start_over.index("FirstRunPermissions.forgetGranted(item)")
+    assert "let reset = access.startOver(item)" in _body(page, "func startOver(_ item: Item)")
 
 
 def test_fix_it_text_names_the_control_settings_really_has():

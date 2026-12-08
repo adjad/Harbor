@@ -119,18 +119,22 @@ enum NotchPermissionPage {
     /// nil reads it from this Mac.
     static func next(_ item: Item, _ state: State, waiting: Bool = false, reset: Bool = false,
                      unanswered: Bool = false, notReached: Bool = false, contactsWait: Bool = false,
-                     calendarAddOnly: Bool? = nil) -> String {
+                     calendarAddOnly: Bool? = nil, staleGrant: Bool = false, needsRelaunch: Bool = false) -> String {
         if item == .contacts && contactsWait {
             return "It's useful once Full Disk Access lets Harbor read Messages, so it waits for that."
         }
         switch state {
         case .checking: return ""
-        case .allowed: return "Harbor has this. There's nothing to do."
+        case .allowed:
+            return needsRelaunch ? FirstRunPermissions.eventKitRelaunchNote(item) : "Harbor has this. There's nothing to do."
         case .notOnThisMac: return "Nothing on this Mac needs it yet."
         case .notAsked:
             if waiting { return FirstRunPermissions.automationWaitingNote }
             if notReached { return FirstRunPermissions.automationNotReachedNote(item) }
             if reset { return FirstRunPermissions.automationResetNote }
+            if staleGrant && canStartOver(item, state, staleGrant: true) {
+                return FirstRunPermissions.eventKitStaleGrantNote(item)
+            }
             if unanswered && canStartOver(item, state, unanswered: true) {
                 return "macOS didn't show its question. If Harbor is already switched on in System Settings, that was "
                     + "saved for an older copy of Harbor: press Start over, then Allow."
@@ -169,13 +173,13 @@ enum NotchPermissionPage {
     /// (`unanswered`), which is the same saved answer in the way. Calendar set to
     /// add only is not that: its Options menu is the way on.
     static func canStartOver(_ item: Item, _ state: State, unanswered: Bool = false,
-                             calendarAddOnly: Bool? = nil) -> Bool {
+                             calendarAddOnly: Bool? = nil, staleGrant: Bool = false) -> Bool {
         switch item {
         case .screenRecording, .accessibility:
             return state == .notAllowed
         case .calendar, .reminders:
             if state == .notAllowed { return !FirstRunPermissions.isAddOnly(item, state, calendarAddOnly: calendarAddOnly) }
-            return state == .notAsked && unanswered
+            return state == .notAsked && (unanswered || staleGrant)
         default:
             return false
         }
@@ -346,10 +350,8 @@ final class NotchPermissionPageModel: ObservableObject {
     func startOver(_ item: Item) {
         guard Permissions.staleGrant(item) != nil else { return }
         rowChoice = .chosen(item)
-        let reset = Permissions.startOver(item)
-        if reset { FirstRunPermissions.forgetGranted(item) }
+        let reset = access.startOver(item)
         startOverFailed = reset ? nil : item
-        Task { [access] in await access.refresh() }
     }
 
     /// The click, before anything is asked: the page now stays through the close.
