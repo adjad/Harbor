@@ -607,7 +607,7 @@ def test_the_snapshot_carries_the_building_fields(monkeypatch):
 
 def test_the_app_shows_building_and_never_an_all_clear_meanwhile():
     models = (ROOT / "app" / "Sources" / "HarborApp" / "ProactiveModels.swift").read_text(encoding="utf-8")
-    assert "building_for" in models and '"Brief is still building…"' in models
+    assert "building_for" in models and '"Building your Brief…"' in models
     cards = (ROOT / "app" / "Sources" / "HarborApp" / "ProactiveCards.swift").read_text(encoding="utf-8")
     assert "state.isWorking || state.building" in cards
     assert cards.count("if proactive.building { return BriefBuilding.emptyLine }") == 2

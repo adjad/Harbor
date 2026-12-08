@@ -430,7 +430,9 @@ struct ProactiveChecks {
               "building and its sources decode (blank ids dropped): \(building.buildingFor)")
         let plain = try! JSONDecoder().decode(ProactiveState.self, from: Data(#"{"state":"ready","as_of":1700000000}"#.utf8))
         check(!plain.building && plain.buildingFor.isEmpty && plain.late.isEmpty, "an older service: not building")
-        check(BriefBuilding.label == "Brief is still building…", "the building row's words")
+        check(BriefBuilding.label == "Building your Brief…", "the building row's words")
+        check(!BriefBuilding.label.lowercased().contains("analy") && !BriefBuilding.emptyLine.lowercased().contains("analy"),
+              "the building lines never word the same cycle as a second, \"analyze\" thing")
         check(BriefBuilding.names(["email", "calendar", "day", "drafts"]) == ["Mail", "Calendar", "Drafts"],
               "Day is left out beside Calendar, which it plans from")
         check(BriefBuilding.names(["day", "bogus"]) == ["Day"], "Day alone is named; unknown ids are dropped")
@@ -838,6 +840,18 @@ struct ProactiveChecks {
               "while a cycle runs: Analyzing…, a spinner, and a second tap can't start another")
         check(BriefReady.showsAnalyzeButton(building: false) && !BriefReady.showsAnalyzeButton(building: true),
               "the button shows wherever a cycle can be asked for, not while the Brief is still being built")
+        // One running cycle, one status: no Analyze now control, labelled or the sparkle, beside it.
+        check(BriefReady.showsAnalyze(building: false, busy: false), "idle: Analyze now shows")
+        check(!BriefReady.showsAnalyze(building: true, busy: false) && !BriefReady.showsAnalyze(building: true, busy: true),
+              "while the Brief is building, no Analyze now control shows")
+        check(!BriefReady.showsAnalyze(building: false, busy: true), "nor while a cycle runs or a tap is waiting")
+        for building in [false, true] {
+            for busy in [false, true] where building || busy {
+                check(!BriefReady.showsAnalyze(building: building, busy: busy) || BriefReady.analyzeControl(busy: busy).enabled == false,
+                      "never a visible, enabled Analyze now beside a running cycle (building \(building), busy \(busy))")
+                check(!(BriefReady.showsAnalyzeButton(building: building) && building), "nor the labelled button while building")
+            }
+        }
         check(BriefReady.emptyLine("Harbor hasn't read your mail and texts yet. Tap Analyze now.", withButton: true)
                 == "Harbor hasn't read your mail and texts yet.", "beside the button, the line doesn't say to tap it")
         check(BriefReady.emptyLine("Not caught up yet. Tap ✦ to read your mail and texts.", withButton: true)

@@ -119,6 +119,7 @@ enum NotchQADriver {
         let dayOne = variantModel(.dayOne)
         let blocked = variantModel(.blocked)
         let blockedProactive = variantModel(.blockedProactive)
+        let buildingBrief = variantModel(.building)
         let starting = variantModel(.starting)
         starting.retrySleep = { _ in try await Task.sleep(for: .seconds(3600)) }
         let startingModel = OverlayModel()
@@ -190,12 +191,18 @@ enum NotchQADriver {
             ("brief-empty", .brief, { AnyView(NotchBriefView(model: model, today: blockedProactive, actions: state(),
                                                              mailMemory: noMail)) }),
             // Analyze now tapped from that empty line: the engine hasn't reported working yet,
-            // so READY FOR YOU shows "Starting…" and both Analyze now controls are disabled.
+            // so READY FOR YOU shows "Starting…" and no Analyze now control beside it.
             // (Dated ahead: the scenes render one after another, and a tap counts as
             // waiting for only 30 seconds.)
             ("brief-empty-analyzing", .brief, { AnyView(NotchBriefView(model: model, today: blockedProactive,
                                                                        actions: state { $0.analyzeRequested = Date().addingTimeInterval(3600) },
                                                                        mailMemory: noMail)) }),
+            // The first Brief still building: its one line says so, and no Analyze now
+            // control (labelled or the sparkle) shows beside the cycle it would start.
+            ("brief-building", .brief, { AnyView(NotchBriefView(model: model, today: buildingBrief, actions: state(),
+                                                                mailMemory: noMail)) }),
+            ("brief-wide-building", .brief, { AnyView(NotchBriefView(model: model, today: buildingBrief, actions: state(),
+                                                                     wide: true, mailMemory: noMail)) }),
             ("brief-wide-empty-analyzing", .brief, { AnyView(NotchBriefView(model: model, today: blockedProactive,
                                                                             actions: state { $0.analyzeRequested = Date().addingTimeInterval(3600) },
                                                                             wide: true, mailMemory: noMail)) }),
@@ -342,7 +349,7 @@ enum NotchQADriver {
             await working.refresh()
             await legacy.refresh()
             await legacy.refreshUpcoming()
-            for variant in [dayOne, blocked, blockedProactive] {
+            for variant in [dayOne, blocked, blockedProactive, buildingBrief] {
                 await variant.refresh()
                 await variant.refreshUpcoming()
                 await variant.refreshStoredBrief()
@@ -667,8 +674,9 @@ enum NotchQADriver {
 
     /// A first-day state: `dayOne` is a new user's empty day with every source
     /// read; `blocked` is that day with Calendar and Reminders access off and
-    /// Mail and Messages unreadable; `starting` never answers (cold launch).
-    enum DayVariant { case dayOne, blocked, blockedProactive, starting }
+    /// Mail and Messages unreadable; `building` is the first Brief still being
+    /// built (nothing read yet, its sources coming in); `starting` never answers (cold launch).
+    enum DayVariant { case dayOne, blocked, blockedProactive, building, starting }
 
     static func fixtureVariantPlan(_ variant: DayVariant, day: String, dayStart: Double) throws -> Data {
         func at(_ h: Double) -> Double { dayStart + h * 3600 }
@@ -700,6 +708,15 @@ enum NotchQADriver {
                 "lede": "Harbor can't see your calendar yet.", "summary": "Harbor can't see your calendar yet.",
                 "stats": ["read": 0, "found": 0, "drafted": 0], "cards": [], "todos": [], "threads": [],
                 "unread": ["calendar", "reminders", "email", "messages"],
+            ] as [String: Any]
+        }
+        if variant == .building {
+            // The first Brief, started on its own at the end of setup: still building.
+            workspace["proactive"] = [
+                "state": "ready", "as_of": at(10.3), "accounts": [String](), "owner": ["id": "me", "label": "Alex"],
+                "lede": "", "summary": "", "stats": ["read": 0, "found": 0, "drafted": 0],
+                "cards": [], "todos": [], "threads": [], "unread": [String](),
+                "building": true, "building_for": ["email", "messages", "calendar"], "late": [String](),
             ] as [String: Any]
         }
         func source(_ blockedKind: String) -> [String: Any] {
