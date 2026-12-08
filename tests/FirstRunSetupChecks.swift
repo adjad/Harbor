@@ -349,9 +349,17 @@ struct FirstRunSetupChecks {
         // 2026-12-07: the rows show macOS's status as it is, never this launch's yes.
         FirstRunPermissions.noteGranted(.event)
         FirstRunPermissions.noteGranted(.reminder)
-        check(FirstRunPermissions.eventKitStatus(.event) == EKEventStore.authorizationStatus(for: .event)
-              && FirstRunPermissions.eventKitStatus(.reminder) == EKEventStore.authorizationStatus(for: .reminder),
-              "A yes macOS hasn't recorded never shows as Allowed")
+        // macOS stood in for, still saying not decided after the yes: the rows must say so.
+        let undecided: (EKEntityType) -> EKAuthorizationStatus = { _ in .notDetermined }
+        check(FirstRunPermissions.isGrantedThisLaunch(.event) && FirstRunPermissions.isGrantedThisLaunch(.reminder)
+              && FirstRunPermissions.eventKitStatus(.event, raw: undecided) == .notDetermined
+              && FirstRunPermissions.eventKitState(.event, raw: undecided) == .notAsked
+              && FirstRunPermissions.eventKitState(.reminder, raw: undecided) == .notAsked,
+              "A yes macOS hasn't recorded never shows as Allowed: the row stays Not set, with Allow")
+        check(FirstRunPermissions.eventKitState(.event, raw: { _ in .fullAccess }) == .allowed
+              && FirstRunPermissions.eventKitState(.reminder, raw: { _ in .denied }) == .notAllowed
+              && FirstRunPermissions.eventKitState(.event, raw: { _ in .writeOnly }) == .notAllowed,
+              "Allowed only when macOS says full access")
         FirstRunPermissions.forgetGranted(.calendar)
         FirstRunPermissions.forgetGranted(.reminders)
         // An Automation question nobody answers: "Asking…" while it is new, then Ask again.
@@ -1026,21 +1034,39 @@ struct FirstRunSetupChecks {
                                                     .fullDiskAccess, .notifications, .screenRecording, .accessibility],
               "Messages sits after Mail & Notes; Full Disk Access right under Contacts; Screen Recording and Accessibility come last")
         // Full Disk Access's probe is bounded: a stalled disk gives nil (keep the last answer), never a hang.
-        func offMain(within seconds: Double, _ probe: @escaping @Sendable () -> FirstRunPermissions.State)
-            -> (answer: FirstRunPermissions.State?, took: TimeInterval) {
-            final class Box: @unchecked Sendable { var answer: FirstRunPermissions.State? }
-            let box = Box(), done = DispatchSemaphore(value: 0), started = Date()
+        // No wall-clock limits (they flake on a busy runner): a probe held on a semaphore can only
+        // come back through the deadline.
+        final class Box: @unchecked Sendable { var answer: FirstRunPermissions.State?; var calls = 0 }
+        func offMain(within seconds: Double, gate: FullDiskAccessProbeGate, box: Box,
+                     _ probe: @escaping @Sendable () -> FirstRunPermissions.State) -> FirstRunPermissions.State? {
+            let done = DispatchSemaphore(value: 0)
             Task.detached {
-                box.answer = await FirstRunPermissions.fullDiskAccessStateOffMain(within: seconds, probe: probe)
+                let answer = await FirstRunPermissions.fullDiskAccessStateOffMain(within: seconds, gate: gate) {
+                    box.calls += 1
+                    return probe()
+                }
+                box.answer = answer
                 done.signal()
             }
             done.wait()
-            return (box.answer, Date().timeIntervalSince(started))
+            return box.answer
         }
-        let quick = offMain(within: 2) { .allowed }
-        check(quick.answer == .allowed && quick.took < 1, "A probe that answers in time gives its answer")
-        let stalled = offMain(within: 0.2) { Thread.sleep(forTimeInterval: 1.5); return .allowed }
-        check(stalled.answer == nil && stalled.took < 1, "A stalled probe gives up at its deadline instead of waiting")
+        let gate = FullDiskAccessProbeGate()
+        let quick = Box()
+        check(offMain(within: 30, gate: gate, box: quick) { .allowed } == .allowed && !gate.inFlight,
+              "A probe that answers in time gives its answer and frees the gate")
+        let held = DispatchSemaphore(value: 0)
+        let stalled = Box()
+        check(offMain(within: 0.2, gate: gate, box: stalled) { held.wait(); return .allowed } == nil && gate.inFlight,
+              "A stalled probe gives up at its deadline, and the gate stays held while it runs")
+        let skipped = Box()
+        check(offMain(within: 30, gate: gate, box: skipped) { .allowed } == nil && skipped.calls == 0,
+              "While a probe is stuck, the next refresh starts none: one blocked thread at most")
+        held.signal()
+        for _ in 0..<500 where gate.inFlight { Thread.sleep(forTimeInterval: 0.01) }
+        let after = Box()
+        check(!gate.inFlight && offMain(within: 30, gate: gate, box: after) { .notAllowed } == .notAllowed && after.calls == 1,
+              "Once the stuck probe returns, probing resumes")
         check(FirstRunPermissions.messagesAutomationTargets == ["com.apple.MobileSMS"], "Messages asks about Messages only")
         check(FirstRunPermissions.automationTargets == ["com.apple.mail", "com.apple.Notes"]
               && Set(FirstRunPermissions.automationTargets).isDisjoint(with: FirstRunPermissions.messagesAutomationTargets),
