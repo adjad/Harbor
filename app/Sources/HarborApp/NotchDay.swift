@@ -371,7 +371,7 @@ enum DayCalendarState: Equatable {
         switch self {
         case .read: return nil
         case .reading: return "Harbor is still reading your calendar, so this may not be your whole day."
-        case .unread: return "Harbor can't read your calendar. Allow it in System Settings › Privacy & Security › Calendars."
+        case .unread: return "Harbor can't read your calendar. Open Allow… to let it. If Calendars is already on in System Settings, press Start over, then Allow."
         }
     }
 

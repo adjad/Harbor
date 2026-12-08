@@ -1,6 +1,6 @@
 # Harbor privacy policy
 
-Last updated: 6 December 2026
+Last updated: 7 December 2026
 
 This policy covers Harbor for Mac, Harbor for iPhone, the Linux build and the source code in
 this repository. It describes the code on the `main` branch. Features that are on `main` but not
@@ -106,6 +106,7 @@ not excluded; it holds only a time). Copies in old backups stay until the backup
 | Web pages saved by research | 30 days for the page text; the notes and sources stay until you delete them |
 | Diagnostic records | 7 days |
 | The engine's prompt cache | 7 days since last use |
+| The start time Day gave each block (so it stays put) | 14 days |
 | Meeting transcripts and notes | The newest 200 meetings; audio is never kept |
 | Messages from Slack and Discord, and from WhatsApp in a build with it turned on | 90 days, and at most 5,000 messages per app |
 | The list of chats each of those apps offers you to pick from (names and ids; for WhatsApp, every chat's name and phone-number id) | Until you disconnect the app |

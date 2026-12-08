@@ -49,8 +49,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from service import brief_pace
-from service.proactive import (announce, guard, handled, judge as judge_mod, prepare as prepare_mod, sent_check, sources,
-                               stable, triage)
+from service.proactive import (announce, gist as gist_mod, guard, handled, judge as judge_mod, prepare as prepare_mod,
+                               sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
 
 JUDGE_EVERY_S = 30 * 60
@@ -612,7 +612,15 @@ def _served_thread(thread: dict, names: list[str]) -> dict:
     title = re.sub(r"^\s*you\s*:\s*", "", thread.get("title", ""), flags=re.I)
     if like["group"]:
         title = re.sub(r"^group\s+(?=\S)", "", title, flags=re.I)    # "Group camp larp"
-    return {**thread, "summary": summary, "title": guard.second_person(title, names)}
+    served = {**thread, "summary": summary, "title": guard.second_person(title, names)}
+    if thread.get("source") == "mail" and "gist" not in thread:
+        # Stored by a build before the Emails tab's one-line gist: from the summary and title
+        # only (no body is at hand here), so the field is there at once after an upgrade.
+        try:
+            served["gist"] = gist_mod.stored_gist(served)
+        except Exception:  # noqa: BLE001 — no gist this time; the app shows the summary
+            served["gist"] = ""
+    return served
 
 
 def _attended(thread: dict, now: float, tz: str) -> dict:
@@ -742,6 +750,13 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
                     "deadline": mentioned_deadline(item, now, tz),
                     "received_ts": item.get("received_ts"), "reply_ref": item.get("reply_ref", ""),
                     "asks": [a] if (a := stable.ask_key(item)) else []})
+        if item["source"] == "mail":
+            # The Emails tab's one line (gist.thread_gist): built once here, where the item is,
+            # and kept with the thread. Never logged.
+            try:
+                out[-1]["gist"] = gist_mod.thread_gist(item, result, add_only=bool(survivor.get("add_only")))
+            except Exception:  # noqa: BLE001 — no gist this time; the app shows the summary
+                out[-1]["gist"] = ""
         if len(out) >= MAX_THREADS:
             break
     return out
@@ -1730,9 +1745,12 @@ ANALYZE_RETRY_S = 15.0
 ANALYZE_BUSY_POLL_S = 0.5
 
 
-def analyze(account: str | None = None, **kwargs) -> dict:
+def analyze(account: str | None = None, *, load_asked: bool = True, **kwargs) -> dict:
     """Analyze now: a forced, patient cycle in the background. One already
-    running gets a forced rerun queued behind it, never a second cycle."""
+    running gets a forced rerun queued behind it, never a second cycle.
+
+    ``load_asked`` False is for a build nobody tapped (request_first_analyze):
+    the model comes up under the unattended memory-pressure rules."""
     global _task, _rerun
     if running():
         _rerun = {"account": account}
@@ -1755,7 +1773,7 @@ def analyze(account: str | None = None, **kwargs) -> dict:
         global _rerun
         retries = 0
         _log("analyze: starting")
-        await load_model_for_brief(asked=True)
+        await load_model_for_brief(asked=load_asked)
         result = await full(account)
         while True:
             if _rerun is None and isinstance(result, dict) and result.get("status") == "yielded" \
@@ -1774,7 +1792,7 @@ def analyze(account: str | None = None, **kwargs) -> dict:
     return {"ok": True, "state": "working", "queued": False, "progress": _status["progress"]}
 
 
-def request_analyze(account: str | None = None) -> dict:
+def request_analyze(account: str | None = None, *, load_asked: bool = True) -> dict:
     """For callers outside this package (W4's Connect Google): start Analyze now
     for an account. Sync; safe with or without a running event loop: without
     one, the request waits for the scheduler's next tick."""
@@ -1784,7 +1802,34 @@ def request_analyze(account: str | None = None) -> dict:
     except RuntimeError:
         _rerun = {"account": account}
         return {"ok": True, "state": "working", "queued": True, "progress": _status["progress"]}
-    return analyze(account)
+    return analyze(account, load_asked=load_asked)
+
+
+def request_first_analyze() -> str:
+    """Setup is done: build the first Brief now, so a finished one waits when the
+    person first opens Harbor. Returns a word for logs and tests: "built" (a
+    cycle has completed before), "running", "paused" (a remote model keeps
+    automatic work off), "started" or "failed". Never raises.
+
+    The same path as Analyze now, so a turn in progress still wins (the cycle is
+    patient and yields; the model load stands down while a turn is busy) and no
+    second model is loaded. Nobody tapped anything, so the model load follows
+    the unattended memory-pressure rules (load_asked=False): under memory
+    pressure the cycle runs on rules and the hourly tick brings the model in later."""
+    try:
+        from service.proactive.store import store as default_store
+        if default_store().state().get("as_of"):
+            return "built"
+        if running():
+            return "running"
+        if _remote_background_paused():
+            return "paused"
+        request_analyze(load_asked=False)
+        _log("first Brief: started at the end of setup")
+        return "started"
+    except Exception:  # noqa: BLE001 — the first Brief then comes from Analyze now or the tick
+        traceback.print_exc()
+        return "failed"
 
 
 # --- what the Brief shows -------------------------------------------------------------------------

@@ -22,6 +22,8 @@ final class CalendarReader {
     private var recheckObservers: [NSObjectProtocol] = []
     /// Whether the last report said Calendar could be read; nil before the first.
     private var lastReportedAuthorized: Bool?
+    /// Access just came (Access.storeNeedsReset): announce once the first real read is posted.
+    private var announceAfterPost = false
     private var pendingChangeSync: DispatchWorkItem?
     private var lastSyncStartedAt: TimeInterval?
     // Main-thread state: which read is running and which report was posted last.
@@ -116,16 +118,27 @@ final class CalendarReader {
         let snapshotStartedAt = Date().timeIntervalSince1970
         lastSyncStartedAt = snapshotStartedAt
         let number = readGate.issue()
+        // Remembered across launches: real full access sets it, nothing here clears it.
+        let hadFullAccess = Access.noteStatus(Access.status(of: EKEventStore.authorizationStatus(for: .event)),
+                                              source: .calendar)
         let authorizedNow = isAuthorized
-        if lastReportedAuthorized == false && authorizedNow {
+        if Access.storeNeedsReset(lastReportedAuthorized: lastReportedAuthorized, authorizedNow: authorizedNow) {
+            // The long-lived store was made before the grant and can list no calendars,
+            // which `expectedCalendars` below and the writes rely on. Its change notice
+            // after the reset only schedules a later sync, which sees no change.
+            store.reset()
+            announceAfterPost = true
             NotificationCenter.default.post(name: .harborSourceAccessChanged, object: nil)
         }
         lastReportedAuthorized = authorizedNow
         guard isAuthorized else {
+            announceAfterPost = false
             let raw = EKEventStore.authorizationStatus(for: .event)
-            let report = Access.passive(status: Access.status(of: raw), source: .calendar)
+            let status = Access.status(of: raw)
+            let report = Access.passive(status: status, source: .calendar, hadFullAccess: hadFullAccess)
             var diagnostics = Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt)
             diagnostics["status"] = raw.rawValue
+            diagnostics["stale_grant"] = Access.standing(status: status, hadFullAccess: hadFullAccess) == .staleGrant
             // A read still running from before access went away must not post after this.
             _ = readGate.accept(number)
             post(events: [], diagnostics: diagnostics)
@@ -158,6 +171,12 @@ final class CalendarReader {
             // after a newer report.
             if let snapshot, self.readGate.accept(number) {
                 self.post(events: snapshot.events, diagnostics: snapshot.diagnostics)
+                // The first real read after access came: the Brief and Day look again
+                // now that it is posted (a year of events can take longer than their wait).
+                if self.announceAfterPost {
+                    self.announceAfterPost = false
+                    NotificationCenter.default.post(name: .harborSourceAccessChanged, object: nil)
+                }
             }
             // Access that went away during the read is reported now, not a heartbeat later.
             if again || (snapshot == nil && !self.isAuthorized) { self.sync() }

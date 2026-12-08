@@ -154,4 +154,34 @@ func wildcardTabsChecks(_ check: (Bool, String) -> Void) {
     QuaysidePersonaStore.setIdeateKind(.refine, defaults: defaults)
     NotificationCenter.default.removeObserver(observer)
     check(posted == 2, "changing the tabs or the variant tells the strip")
+
+    // 2026-12-07: on the You step, the click on a group is what changes the strip. Picking
+    // "I'm a student" after "Meetings fill my day" left Meet up until a second click.
+    let tap = { (group: QuaysidePersonaGroup) -> [NotchTab] in
+        if let leaf = QuaysidePersonaStore.answer(forGroup: group, current: QuaysidePersonaStore.persona(defaults: defaults)) {
+            QuaysidePersonaStore.choose(leaf, defaults: defaults)
+        }
+        return NotchTab.strip(wildcards: WildcardTabs.chosen(defaults: defaults))
+    }
+    QuaysidePersonaStore.choose(.meetings, defaults: defaults)
+    var heard = 0
+    let listener = NotificationCenter.default.addObserver(forName: .harborWildcardTabsChanged, object: nil, queue: nil) { _ in heard += 1 }
+    let asStudent = tap(.student)
+    check(asStudent.contains(.study) && !asStudent.contains(.meet) && heard == 1,
+          "Meetings, then Student: the strip swaps Meet for Study at once, and the open strip is told")
+    check(QuaysidePersonaStore.persona(defaults: defaults) == .studentCollege, "a student starts as College until the second question")
+    let asBuilder = tap(.builder)
+    check(asBuilder.contains(.ideate) && !asBuilder.contains(.study), "Student, then I build things: Ideate replaces Study")
+    check(tap(.meetings).contains(.meet) && !tap(.meetings).contains(.ideate), "back to Meetings: Meet again")
+    check(tap(.basics) == NotchTab.fixedStrip, "Just the basics: no extra tabs")
+    NotificationCenter.default.removeObserver(listener)
+    QuaysidePersonaStore.choose(.studentGrad, defaults: defaults)
+    check(QuaysidePersonaStore.answer(forGroup: .student, current: .studentGrad) == .studentGrad,
+          "the group already answered keeps its answer")
+    check(QuaysidePersonaStore.answer(forGroup: .student, current: .meetings) == .studentCollege
+          && QuaysidePersonaStore.answer(forGroup: .student, current: .studentHighSchool) == .studentCollege
+          && QuaysidePersonaStore.answer(forGroup: .builder, current: nil) == QuaysidePersonaGroup.builder.leaves.first,
+          "another group's answer, or one no longer offered, gives the group's first choice")
+    check(QuaysidePersonaGroup.allCases.allSatisfy { QuaysidePersonaStore.answer(forGroup: $0, current: nil) != nil },
+          "every group puts an answer in place on its own click")
 }

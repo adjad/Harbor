@@ -268,7 +268,8 @@ def source_access(source: str, live: dict | None, *, now: float, started_at: flo
         # Unanswered (status 0), or a reader that sent its own sentence.
         return dict(state="unavailable", blocked=kind,
                     reason=reported or (f"macOS hasn't recorded an answer about {label} for Harbor. "
-                                        f"Allow it in {settings}; if Harbor isn't listed there, quit and reopen Harbor."))
+                                        f"Allow it in {settings}; if Harbor isn't listed there, quit and reopen Harbor. "
+                                        f"If it is already on there, open Harbor's permissions, press Start over, then Allow."))
     if syncing and not stalled:
         return dict(state="syncing", blocked=None, reason=f"Reading your {label}…")
     return dict(state="unavailable", blocked=None,

@@ -76,6 +76,19 @@ def _isolated(monkeypatch, tmp_path):
     config.models_config.cache_clear()
 
 
+from service.proactive import cycle as _cycle_module            # noqa: E402
+_REAL_FIRST_ANALYZE = _cycle_module.request_first_analyze
+
+
+@pytest.fixture(autouse=True)
+def _no_first_analyze(monkeypatch):
+    """The endpoint's first-analyze request never reaches the real engine here."""
+    from service.proactive import cycle
+    calls: list[int] = []
+    monkeypatch.setattr(cycle, "request_first_analyze", lambda: calls.append(1) or "started")
+    return calls
+
+
 def _answer_onboarding(store) -> None:
     # Answered a minute after first launch, inside the mocked clock's day.
     first = store.first_launch_at()
@@ -277,3 +290,68 @@ class TestKick:
         client.post("/assistant/onboarding/brief_ready")
         client.post("/assistant/onboarding/brief_ready")
         assert kicks == [1]
+
+    def test_endpoint_asks_for_the_first_analyze_once(self, _isolated, _no_first_analyze, monkeypatch):
+        from fastapi.testclient import TestClient
+        from service import main
+        monkeypatch.setattr(main, "assistant_store", _isolated)
+        monkeypatch.setattr(scheduler, "kick_first_brief", lambda: None)
+        client = TestClient(main.app)
+        client.post("/assistant/onboarding/brief_ready")
+        client.post("/assistant/onboarding/brief_ready")
+        assert _no_first_analyze == [1]
+
+    def test_a_failing_first_analyze_does_not_fail_the_endpoint(self, _isolated, monkeypatch):
+        from fastapi.testclient import TestClient
+        from service import main
+        from service.proactive import cycle
+
+        def boom():
+            raise RuntimeError("no engine")
+        monkeypatch.setattr(main, "assistant_store", _isolated)
+        monkeypatch.setattr(cycle, "request_first_analyze", boom)
+        response = TestClient(main.app).post("/assistant/onboarding/brief_ready")
+        assert response.status_code == 200 and response.json() == {"ok": True}
+        assert _isolated.completion(MARKER) is not None
+
+
+class TestRequestFirstAnalyze:
+    @pytest.fixture
+    def world(self, monkeypatch):
+        from service.proactive import cycle, store as store_module
+        world = {"as_of": None, "calls": []}
+        monkeypatch.setattr(cycle, "request_first_analyze", _REAL_FIRST_ANALYZE)
+        monkeypatch.setattr(store_module, "store", lambda: type("S", (), {"state": lambda self: {"as_of": world["as_of"]}})())
+        monkeypatch.setattr(cycle, "running", lambda: world.get("running", False))
+        monkeypatch.setattr(cycle, "_remote_background_paused", lambda: world.get("paused", False))
+        monkeypatch.setattr(cycle, "request_analyze",
+                            lambda account=None, **kw: world["calls"].append(kw) or {"ok": True})
+        return world
+
+    def test_a_built_brief_is_left_alone(self, world):
+        from service.proactive import cycle
+        world["as_of"] = 1_700_000_000.0
+        assert cycle.request_first_analyze() == "built" and world["calls"] == []
+
+    def test_a_running_cycle_is_not_started_again(self, world):
+        from service.proactive import cycle
+        world["running"] = True
+        assert cycle.request_first_analyze() == "running" and world["calls"] == []
+
+    def test_a_remote_model_pauses_it(self, world):
+        from service.proactive import cycle
+        world["paused"] = True
+        assert cycle.request_first_analyze() == "paused" and world["calls"] == []
+
+    def test_otherwise_one_unattended_analyze_starts(self, world):
+        from service.proactive import cycle
+        assert cycle.request_first_analyze() == "started"
+        assert world["calls"] == [{"load_asked": False}]
+
+    def test_it_never_raises(self, world, monkeypatch):
+        from service.proactive import cycle
+
+        def boom(account=None, **kw):
+            raise RuntimeError("x")
+        monkeypatch.setattr(cycle, "request_analyze", boom)
+        assert cycle.request_first_analyze() == "failed"
