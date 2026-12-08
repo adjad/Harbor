@@ -1121,6 +1121,8 @@ ADDITIONAL_FULL_TESTS = {
     # The service serves while macOS's privacy prompt holds a model-folder or skill-folder
     # look: blocking stubs on invented tmp folders, lifespan(None), no socket, no engine.
     "tests/test_startup_privacy_prompt.py",
+    # The Emails tab's one-line gist: invented mail, a fake model, a tmp proactive store.
+    "tests/test_email_gist.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {

@@ -7,6 +7,7 @@ All notable changes to Harbor are documented here.
 ### Fixed
 - **Harbor no longer waits for a macOS folder prompt before it opens.** A "would like to access files in your Downloads folder" prompt (or Desktop, Documents) kept the whole app from opening until it was answered. Now Harbor opens at once; only the built-in engine, and your skills if one of them names a folder behind the prompt, wait for the answer. A folder you decline is left out of the engine's model list, with a line in Harbor's log saying so.
 - **Ask now says why it is waiting on your model folders.** If the built-in engine is still looking through your model folders after a couple of seconds, Ask shows that, and that macOS may be asking whether Harbor may open a folder. If listing those folders fails for another reason, Harbor starts with its own models and tries your folders again at a later start, instead of failing the start.
+- **Each email in the Brief's Emails tab gets a one-line gist.** Instead of "Sam emailed: Subject" or a course system's "replies to this email will be posted…" note, every email now comes with one short line saying what it is about or asks, written from the email's summary or, with no model, from its subject and first real sentence. Mail held back for privacy still shows no details.
 
 ## [0.2.1] - 2026-12-06
 
