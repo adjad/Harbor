@@ -395,6 +395,26 @@ struct FirstRunSetupChecks {
               && NotchPermissionPage.next(.reminders, .notAsked, staleGrant: true)
                   == FirstRunPermissions.eventKitStaleGrantNote(.reminders),
               "The notch page offers Start over with the same line")
+        // The proof let Harbor in but the reader still found nothing: quit and reopen, not an empty Day.
+        check(FirstRunPermissions.eventKitNeedsRelaunch(status: .notDetermined, state: .allowed, fetchFailed: true)
+              && !FirstRunPermissions.eventKitNeedsRelaunch(status: .fullAccess, state: .allowed, fetchFailed: true)
+              && !FirstRunPermissions.eventKitNeedsRelaunch(status: .notDetermined, state: .allowed, fetchFailed: false)
+              && !FirstRunPermissions.eventKitNeedsRelaunch(status: .notDetermined, state: .notAsked, fetchFailed: true),
+              "Quit and reopen only when the proof let Harbor in and its read failed")
+        check(FirstRunPermissions.eventKitDetail(.calendar, base: "Your day.", state: .allowed, unanswered: false,
+                                                 needsRelaunch: true) == "Quit and reopen Harbor so it can use your calendar."
+              && NotchPermissionPage.next(.reminders, .allowed, needsRelaunch: true)
+                  == "Quit and reopen Harbor so it can use your reminders."
+              && NotchPermissionPage.next(.reminders, .allowed) == "Harbor has this. There's nothing to do.",
+              "Setup and the notch page say the same relaunch line")
+        // The rows' rule is the readers' rule.
+        for status in [EKAuthorizationStatus.notDetermined, .fullAccess, .denied, .restricted, .writeOnly] {
+            for proof in [Proof.reads, .readsNothing] {
+                check((FirstRunPermissions.eventKitState(status: status, proof: proof) == .allowed)
+                      == RemindersWriter.Access.readable(status: status, proof: proof),
+                      "A row says Allowed exactly when the readers may read (\(status.rawValue), \(proof))")
+            }
+        }
         // The read itself: bounded and one at a time, like Full Disk Access's.
         final class ProofBox: @unchecked Sendable { var answer: Proof?; var calls = 0 }
         func proofOffMain(_ seconds: Double, _ gate: FullDiskAccessProbeGate, _ box: ProofBox,

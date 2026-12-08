@@ -37,7 +37,8 @@ def test_the_read_uses_its_own_store_and_never_posts_an_unreadable_calendar():
     assert "let store = EKEventStore()" in read
     assert "store.events(matching: pred)" in read
     # Access is checked before and after; a store with no calendars loaded posts nothing.
-    assert read.count("guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }") == 2
+    # Access.isReadable: full access, or not decided while a new store lists calendars.
+    assert read.count("guard Access.isReadable(.event) else { return nil }") == 2
     assert "guard !cals.isEmpty || expectedCalendars == 0 else { return nil }" in read
     # The same payload keys and diagnostics as before.
     for key in ('"source_id"', '"kind"', '"title"', '"context"', '"when_ts"', '"all_day"', '"location"',

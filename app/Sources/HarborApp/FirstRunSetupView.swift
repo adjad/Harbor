@@ -812,6 +812,11 @@ final class FirstRunPermissions: ObservableObject {
     @Published private(set) var unanswered: [Item: Bool] = [:]
     /// Calendar or Reminders that macOS said yes to, yet still can't be read (eventKitStaleGrant).
     @Published private(set) var staleGrant: Set<Item> = []
+    /// Calendar or Reminders that the proof lets in, but whose reader still came back
+    /// with nothing (eventKitNeedsRelaunch): the row says to quit and reopen Harbor.
+    @Published private(set) var needsRelaunch: Set<Item> = []
+    /// The row whose last Start over macOS refused (Permissions.startOver false).
+    @Published private(set) var startOverFailed: Item?
     /// Mail & Notes or Messages whose app could not be asked about on the last
     /// click: it had not finished opening, so macOS had nobody to ask about and
     /// showed nothing (see automationReached).
@@ -1007,9 +1012,14 @@ final class FirstRunPermissions: ObservableObject {
         refreshApplied = generation
         var next: [Item: State] = [:]
         var stale: Set<Item> = []
+        var relaunch: Set<Item> = []
         for (item, entity) in [(Item.calendar, EKEntityType.event), (.reminders, .reminder)] {
             let status = Self.eventKitStatus(entity)
             next[item] = Self.eventKitState(status: status, proof: proofs[entity], previous: states[item])
+            if Self.eventKitNeedsRelaunch(status: status, state: next[item] ?? .checking,
+                                          fetchFailed: RemindersWriter.Access.proofs.fetchFailed(entity)) {
+                relaunch.insert(item)
+            }
             if Self.eventKitStaleGrant(status: status, proof: proofs[entity],
                                        grantedThisLaunch: Self.isGrantedThisLaunch(entity)) {
                 stale.insert(item)
@@ -1018,6 +1028,7 @@ final class FirstRunPermissions: ObservableObject {
             }
         }
         staleGrant = stale
+        needsRelaunch = relaunch
         next[.contacts] = Self.contactsState()
         next[.fullDiskAccess] = fullDiskAccess
         next[.notifications] = notifications
@@ -1098,6 +1109,8 @@ final class FirstRunPermissions: ObservableObject {
                                                  grantedThisLaunch: Self.isGrantedThisLaunch(entity))
                 } while Self.eventKitAsksAgain(before: before, after: after, tries: tries)
                 patience.cancel()
+                // Whatever macOS answered, the row's next read looks again at once.
+                RemindersWriter.Access.proofs.forget(entity)
                 // After the let-go a newer click may own the row: this late answer
                 // must not overwrite what that one shows.
                 let ownsRow = askTokens[item] == token || askTokens[item] == nil
@@ -1213,7 +1226,9 @@ final class FirstRunPermissions: ObservableObject {
             Self.forgetGranted(item)
             staleGrant.remove(item)
             unanswered[item] = nil
+            if let entity = Self.eventKitEntity(item) { RemindersWriter.Access.proofs.forget(entity) }
         }
+        startOverFailed = reset ? nil : item
         Task { await refresh() }
         return reset
     }
@@ -1262,7 +1277,8 @@ final class FirstRunPermissions: ObservableObject {
     /// has turned it down or never answered, what to do next. `calendarAddOnly`
     /// as in isAddOnly.
     static func eventKitDetail(_ item: Item, base: String, state: State, unanswered: Bool,
-                               calendarAddOnly: Bool? = nil, staleGrant: Bool = false) -> String {
+                               calendarAddOnly: Bool? = nil, staleGrant: Bool = false,
+                               needsRelaunch: Bool = false) -> String {
         let page = item == .reminders ? "Reminders" : "Calendars"
         switch state {
         case .notAllowed where isAddOnly(item, state, calendarAddOnly: calendarAddOnly):
@@ -1271,6 +1287,8 @@ final class FirstRunPermissions: ObservableObject {
         case .notAllowed:
             return "Harbor is off in System Settings. Click Open System Settings, then switch Harbor on under "
                 + "Privacy & Security > \(page)."
+        case .allowed where needsRelaunch:
+            return eventKitRelaunchNote(item)
         case .notAsked where staleGrant:
             return eventKitStaleGrantNote(item)
         case .notAsked where unanswered:
@@ -1311,11 +1329,10 @@ final class FirstRunPermissions: ObservableObject {
     /// - denied, restricted or add only: Not allowed, with Open System Settings.
     nonisolated static func eventKitState(status: EKAuthorizationStatus, proof: EventKitProof?,
                                           previous: State? = nil) -> State {
+        // The readers' rule: a row is Allowed exactly when Day and Reminders may read.
+        if RemindersWriter.Access.readable(status: status, proof: proof) { return .allowed }
         switch status {
-        case .fullAccess: return .allowed
-        case .notDetermined:
-            if proof == .reads { return .allowed }
-            return proof == nil && previous == .allowed ? .allowed : .notAsked
+        case .notDetermined: return proof == nil && previous == .allowed ? .allowed : .notAsked
         default: return .notAllowed
         }
     }
@@ -1327,6 +1344,24 @@ final class FirstRunPermissions: ObservableObject {
     nonisolated static func eventKitStaleGrant(status: EKAuthorizationStatus, proof: EventKitProof?,
                                                grantedThisLaunch: Bool) -> Bool {
         status == .notDetermined && grantedThisLaunch && proof == .readsNothing
+    }
+
+    /// The proof let Harbor in but the reader's fetch still found nothing: this launch
+    /// can't use the grant. Pure.
+    nonisolated static func eventKitNeedsRelaunch(status: EKAuthorizationStatus, state: State, fetchFailed: Bool) -> Bool {
+        status == .notDetermined && state == .allowed && fetchFailed
+    }
+
+    nonisolated static func eventKitRelaunchNote(_ item: Item) -> String {
+        RemindersWriter.Access.relaunchReason(item == .reminders ? .reminders : .calendar)
+    }
+
+    nonisolated static func eventKitEntity(_ item: Item) -> EKEntityType? {
+        switch item {
+        case .calendar: return .event
+        case .reminders: return .reminder
+        default: return nil
+        }
     }
 
     nonisolated static func eventKitStaleGrantNote(_ item: Item) -> String {
@@ -1395,21 +1430,24 @@ final class FirstRunPermissions: ObservableObject {
     /// what macOS really lets this copy of Harbor read, where the class's cached
     /// authorizationStatus can still say notDetermined after a grant (2026-11-18, and
     /// the owner on build 179: Allow did nothing while the row stayed "Not set").
-    enum EventKitProof: Equatable, Sendable { case reads, readsNothing }
-
-    nonisolated static func eventKitProof(_ entity: EKEntityType) -> EventKitProof {
-        EKEventStore().calendars(for: entity).isEmpty ? .readsNothing : .reads
-    }
+    /// The readers' own proof (RemindersWriter.Access): one rule, one cache.
+    typealias EventKitProof = RemindersWriter.Access.Proof
 
     nonisolated static let eventKitGates: [EKEntityType: FullDiskAccessProbeGate] =
         [.event: FullDiskAccessProbeGate(), .reminder: FullDiskAccessProbeGate()]
 
-    /// eventKitProof off the main thread, bounded like the Full Disk Access probe: nil
-    /// when it didn't answer within `seconds` or the last one is still running.
+    /// The proof off the main thread, bounded like the Full Disk Access probe: nil
+    /// when it didn't answer within `seconds` or the last one is still running. A proof
+    /// read in the last few seconds (Access.proofStandsFor, longer after a read that
+    /// found nothing) is used as it is, so the 1 s poll doesn't make a store each time.
     nonisolated static func eventKitProofOffMain(_ entity: EKEntityType, within seconds: Double = 2,
                                                  gate: FullDiskAccessProbeGate? = nil,
                                                  probe: (@Sendable () -> EventKitProof)? = nil) async -> EventKitProof? {
-        let read: @Sendable () -> EventKitProof = probe ?? { eventKitProof(entity) }
+        if probe == nil,
+           let standing = RemindersWriter.Access.proofs.fresh(entity, now: Date().timeIntervalSince1970) {
+            return standing
+        }
+        let read: @Sendable () -> EventKitProof = probe ?? { RemindersWriter.Access.proveNow(entity) }
         return await offMain(within: seconds, gate: gate ?? eventKitGates[entity] ?? FullDiskAccessProbeGate(), read)
     }
 
@@ -2549,7 +2587,8 @@ struct FirstRunSetupView: View {
                           detail: FirstRunPermissions.eventKitDetail(
                               .calendar, base: "Your meetings and events, for your day plan.",
                               state: permissions.state(.calendar), unanswered: permissions.unanswered[.calendar] == true,
-                              staleGrant: permissions.staleGrant.contains(.calendar)))
+                              staleGrant: permissions.staleGrant.contains(.calendar),
+                              needsRelaunch: permissions.needsRelaunch.contains(.calendar)))
             if OnboardingCalendarSyncCard.isShown(calendarAllowed: permissions.state(.calendar) == .allowed) {
                 calendarSyncCard
             }
@@ -2557,7 +2596,8 @@ struct FirstRunSetupView: View {
                           detail: FirstRunPermissions.eventKitDetail(
                               .reminders, base: "What's due, and the reminders Harbor sets for you.",
                               state: permissions.state(.reminders), unanswered: permissions.unanswered[.reminders] == true,
-                              staleGrant: permissions.staleGrant.contains(.reminders)))
+                              staleGrant: permissions.staleGrant.contains(.reminders),
+                              needsRelaunch: permissions.needsRelaunch.contains(.reminders)))
             permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
                           detail: "So the people in your mail and texts show by name, not number.")
             // Right under Contacts (2026-12-07). macOS can't ask for it: the button opens
@@ -2656,7 +2696,8 @@ struct FirstRunSetupView: View {
         let note = FirstRunPermissions.rowNote(item, state, waiting: permissions.waiting.contains(item),
                                                notReached: permissions.notReached.contains(item),
                                                reset: permissions.resetItems.contains(item))
-        let detail = note.map { detail + " " + $0 } ?? detail
+        var detail = note.map { detail + " " + $0 } ?? detail
+        if permissions.startOverFailed == item { detail += " " + NotchPermissionPage.startOverFailed }
         return OnboardingCard(icon: icon, title: title, detail: detail) {
             HStack(spacing: 8) {
                 switch state {

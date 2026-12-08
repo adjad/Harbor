@@ -102,11 +102,9 @@ final class CalendarReader {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    var isAuthorized: Bool {
-        let s = EKEventStore.authorizationStatus(for: .event)
-        if #available(macOS 14.0, *) { return s == .fullAccess }
-        return s == .authorized
-    }
+    /// Full access, or not decided while a new store does list calendars
+    /// (Access.isReadable): the rows in setup and Settings say Allowed by the same rule.
+    var isAuthorized: Bool { Access.isReadable(.event) }
 
     func sync() {
         // The permission-request state is main-thread state, and a backend
@@ -118,6 +116,12 @@ final class CalendarReader {
         let snapshotStartedAt = Date().timeIntervalSince1970
         lastSyncStartedAt = snapshotStartedAt
         let number = readGate.issue()
+        // While macOS says not decided, a new store's list says whether Harbor can read;
+        // a change in that answer syncs again (Access.refreshProofIfDue).
+        Access.refreshProofIfDue(.event) { [weak self] in self?.sync() }
+        // Let in by the proof rather than by macOS's status: a read that still finds
+        // nothing then says to quit and reopen Harbor, never an empty day.
+        let byProof = EKEventStore.authorizationStatus(for: .event) == .notDetermined
         // Remembered across launches: real full access sets it, nothing here clears it.
         let hadFullAccess = Access.noteStatus(Access.status(of: EKEventStore.authorizationStatus(for: .event)),
                                               source: .calendar)
@@ -169,7 +173,14 @@ final class CalendarReader {
             let again = self.readGate.finish()
             // sync_source replaces the active set, so an older read never posts
             // after a newer report.
-            if let snapshot, self.readGate.accept(number) {
+            if snapshot == nil && byProof, self.readGate.accept(number) {
+                Access.proofs.noteFetch(.event, failed: true)
+                let report = Access.Report(authorized: false, syncing: false, needsRequest: false,
+                                           reason: Access.relaunchReason(.calendar),
+                                           reasonKind: Access.Source.calendar.reasonKind)
+                self.post(events: [], diagnostics: Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt))
+            } else if let snapshot, self.readGate.accept(number) {
+                Access.proofs.noteFetch(.event, failed: false)
                 self.post(events: snapshot.events, diagnostics: snapshot.diagnostics)
                 // The first real read after access came: the Brief and Day look again
                 // now that it is posted (a year of events can take longer than their wait).
@@ -201,7 +212,7 @@ final class CalendarReader {
     static func readSnapshot(start: Date, end: Date, snapshotStartedAt: TimeInterval,
                              expectedCalendars: Int) -> (events: [[String: Any]], diagnostics: [String: Any])? {
         let store = EKEventStore()
-        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
+        guard Access.isReadable(.event) else { return nil }
         let cals = store.calendars(for: .event)
         guard !cals.isEmpty || expectedCalendars == 0 else { return nil }
         let pred = store.predicateForEvents(withStart: start, end: end, calendars: nil)
@@ -273,7 +284,7 @@ final class CalendarReader {
             }
             return row
         }
-        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
+        guard Access.isReadable(.event) else { return nil }
         var diagnostics: [String: Any] = [
             "authorized": true,
             "snapshot_started_at": snapshotStartedAt,
@@ -313,7 +324,7 @@ final class CalendarReader {
                       let end = job["page_end"] as? Double else { return }
                 let capture: ([[String: Any]]?, String) = await Task.detached(priority: .utility) {
                     let source = EKEventStore()
-                    guard EKEventStore.authorizationStatus(for: .event) == .fullAccess,
+                    guard Access.isReadable(.event),
                           !source.calendars(for: .event).isEmpty else { return (nil,"access_unavailable") }
                     let predicate = source.predicateForEvents(withStart: Date(timeIntervalSince1970: start),
                         end: Date(timeIntervalSince1970: end), calendars: nil)
@@ -332,7 +343,7 @@ final class CalendarReader {
                             allDay: ev.isAllDay, calendar: ev.calendar?.title ?? "") else { return (nil,"invalid_record") }
                         result.append(row)
                     }
-                    guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return (nil,"access_unavailable") }
+                    guard Access.isReadable(.event) else { return (nil,"access_unavailable") }
                     return (result,"")
                 }.value
                 let rows = capture.0

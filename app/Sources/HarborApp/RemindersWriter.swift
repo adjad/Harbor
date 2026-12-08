@@ -165,6 +165,149 @@ final class RemindersWriter {
             lastReportedAuthorized == false && authorizedNow
         }
 
+        // MARK: Access from proof (build 179)
+        //
+        // EKEventStore.authorizationStatus is cached per process and can stay
+        // notDetermined for the life of a launch after a grant (2026-11-18; the owner
+        // on build 179: setup said "Not set" and Allow did nothing). What macOS really
+        // allows shows in whether a new store lists any calendar or reminders list.
+        // One rule for the readers here, CalendarReader, Permissions' fix-it check and
+        // the permission rows (FirstRunPermissions), so they can't disagree.
+
+        /// A new store's list of calendars (`.event`) or reminders lists (`.reminder`).
+        enum Proof: Equatable, Sendable { case reads, readsNothing }
+
+        /// Pure: whether Harbor may read. Full access, or not decided while a new store
+        /// does read. Denied, restricted and add only never, whatever a store lists.
+        static func readable(status: EKAuthorizationStatus, proof: Proof?) -> Bool {
+            switch status {
+            case .fullAccess: return true
+            case .notDetermined: return proof == .reads
+            default: return false
+            }
+        }
+
+        /// Lists calendars only: never an event or a reminder, never a request.
+        static func proofRead(_ entity: EKEntityType) -> Proof {
+            EKEventStore().calendars(for: entity).isEmpty ? .readsNothing : .reads
+        }
+
+        /// Pure: how long a proof stands before it is read again. A store that reads is
+        /// looked at again after `proofStands`; one that reads nothing backs off, doubling
+        /// up to `proofBackoffCap`, so a Mac that never allowed Harbor isn't asked for a
+        /// new store every second (the permission page polls each second).
+        static let proofStands: TimeInterval = 5
+        static let proofBackoffCap: TimeInterval = 60
+        static func proofStandsFor(_ proof: Proof, misses: Int) -> TimeInterval {
+            guard proof == .readsNothing else { return proofStands }
+            return min(proofStands * pow(2, Double(max(misses, 1) - 1)), proofBackoffCap)
+        }
+
+        /// The last proof per kind, when it was read, and whether a reader's fetch failed
+        /// after it said yes. Any thread.
+        final class ProofCache: @unchecked Sendable {
+            private struct Entry { var proof: Proof; var at: TimeInterval; var misses: Int }
+            private let lock = NSLock()
+            private var entries: [EKEntityType: Entry] = [:]
+            private var reading: Set<EKEntityType> = []
+            private var failed: Set<EKEntityType> = []
+
+            /// The last proof, however old: a reader keeps it until a newer one, so an
+            /// expired proof never flips access off and on (and resets the store) by itself.
+            func last(_ entity: EKEntityType) -> Proof? {
+                lock.lock(); defer { lock.unlock() }
+                return entries[entity]?.proof
+            }
+
+            /// The last proof while it still stands; nil when it is due to be read again.
+            func fresh(_ entity: EKEntityType, now: TimeInterval) -> Proof? {
+                lock.lock(); defer { lock.unlock() }
+                guard let entry = entries[entity],
+                      now - entry.at < Access.proofStandsFor(entry.proof, misses: entry.misses) else { return nil }
+                return entry.proof
+            }
+
+            /// Records a read; true when it changed what the last one said.
+            @discardableResult
+            func record(_ entity: EKEntityType, _ proof: Proof, now: TimeInterval) -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                let before = entries[entity]
+                let misses = proof == .readsNothing ? (before?.proof == .readsNothing ? before!.misses + 1 : 1) : 0
+                entries[entity] = Entry(proof: proof, at: now, misses: misses)
+                if proof == .readsNothing { failed.remove(entity) }
+                return before?.proof != proof
+            }
+
+            /// Read again at the next chance: after an Allow or a Start over.
+            func forget(_ entity: EKEntityType) {
+                lock.lock(); defer { lock.unlock() }
+                entries[entity] = nil
+                failed.remove(entity)
+            }
+
+            /// One read per kind at a time; false while one runs.
+            func beginRead(_ entity: EKEntityType) -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                return reading.insert(entity).inserted
+            }
+
+            func endRead(_ entity: EKEntityType) {
+                lock.lock(); defer { lock.unlock() }
+                reading.remove(entity)
+            }
+
+            /// A reader's fetch came back empty or failed although the proof said it reads.
+            func noteFetch(_ entity: EKEntityType, failed didFail: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                if didFail { failed.insert(entity) } else { failed.remove(entity) }
+            }
+
+            func fetchFailed(_ entity: EKEntityType) -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                return failed.contains(entity)
+            }
+        }
+
+        static let proofs = ProofCache()
+
+        /// Whether Harbor may read right now, never blocking: macOS's status, and while
+        /// it says not decided, the last proof. Readers gate every read on this.
+        static func isReadable(_ entity: EKEntityType,
+                               status: EKAuthorizationStatus? = nil, cache: ProofCache = proofs) -> Bool {
+            let status = status ?? EKEventStore.authorizationStatus(for: entity)
+            return readable(status: status, proof: status == .notDetermined ? cache.last(entity) : nil)
+        }
+
+        /// Reads the proof now (blocking: off the main thread only) and records it.
+        static func proveNow(_ entity: EKEntityType, cache: ProofCache = proofs,
+                             read: (EKEntityType) -> Proof = proofRead) -> Proof {
+            let proof = read(entity)
+            cache.record(entity, proof, now: Date().timeIntervalSince1970)
+            return proof
+        }
+
+        /// A reader's background re-read: only while macOS says not decided, only when the
+        /// last proof is due, one at a time. `changed` runs on the main thread when the
+        /// answer moved, so the reader syncs again.
+        static func refreshProofIfDue(_ entity: EKEntityType, changed: @escaping @MainActor () -> Void) {
+            guard EKEventStore.authorizationStatus(for: entity) == .notDetermined,
+                  proofs.fresh(entity, now: Date().timeIntervalSince1970) == nil,
+                  proofs.beginRead(entity) else { return }
+            DispatchQueue.global(qos: .utility).async {
+                let before = proofs.last(entity)
+                let proof = proveNow(entity)
+                proofs.endRead(entity)
+                guard before != proof else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { changed() } }
+            }
+        }
+
+        /// Said when the proof let a reader in but its fetch still came back with nothing:
+        /// this launch can't use the grant, and a new one will.
+        static func relaunchReason(_ source: Source) -> String {
+            "Quit and reopen Harbor so it can use your \(source.name.lowercased())."
+        }
+
         struct Report: Equatable {
             var authorized: Bool
             var syncing: Bool
@@ -700,11 +843,9 @@ final class RemindersWriter {
                 "title": title, "due_ts": Double(minute * 60)]
     }
 
-    var isAuthorized: Bool {
-        let s = EKEventStore.authorizationStatus(for: .reminder)
-        if #available(macOS 14.0, *) { return s == .fullAccess }
-        return s == .authorized
-    }
+    /// Full access, or not decided while a new store does list reminders lists
+    /// (Access.isReadable): the rows in setup and Settings say Allowed by the same rule.
+    var isAuthorized: Bool { Access.isReadable(.reminder) }
 
     // Start reading incomplete reminders back into the
     // commitment store (source="reminders" — kept separate from Calendar's
@@ -757,6 +898,12 @@ final class RemindersWriter {
         }
         // Capture before the asynchronous fetch: receipt order is not snapshot order.
         let snapshotStartedAt = Date().timeIntervalSince1970
+        // While macOS says not decided, a new store's list says whether Harbor can read;
+        // a change in that answer syncs again (Access.refreshProofIfDue).
+        Access.refreshProofIfDue(.reminder) { [weak self] in self?.sync() }
+        // Let in by the proof rather than by macOS's status: a fetch that still finds
+        // nothing then says to quit and reopen Harbor, never an empty list.
+        let byProof = EKEventStore.authorizationStatus(for: .reminder) == .notDetermined
         // Remembered across launches: real full access sets it, nothing here clears it.
         let hadFullAccess = Access.noteStatus(Access.status(of: EKEventStore.authorizationStatus(for: .reminder)),
                                               source: .reminders)
@@ -797,6 +944,11 @@ final class RemindersWriter {
                  startedAt: snapshotStartedAt, authoritative: false)
         }
         let calendars = store.calendars(for: .reminder)
+        if byProof && calendars.isEmpty {
+            Access.proofs.noteFetch(.reminder, failed: true)
+            postUnavailable(Access.relaunchReason(.reminders))
+            return
+        }
         startCompletedHistoryScan()
         ledger.flush()
         scheduleMarkerCleanup()
@@ -817,9 +969,12 @@ final class RemindersWriter {
         store.fetchReminders(matching: predicate) { [weak self] reminders in
             guard let self else { return }
             guard let reminders else {
-                postUnavailable("The Reminders store did not return a result")
+                if byProof { Access.proofs.noteFetch(.reminder, failed: true) }
+                postUnavailable(byProof ? Access.relaunchReason(.reminders)
+                                        : "The Reminders store did not return a result")
                 return
             }
+            Access.proofs.noteFetch(.reminder, failed: false)
             let payload: [[String: Any]] = reminders.compactMap { r in
                 guard let calendar = r.calendar,
                       Self.eligibleForIncompleteSync(
@@ -1007,7 +1162,7 @@ final class RemindersWriter {
                   let end = job["page_end"] as? Double else { return }
             let capture: ([[String: Any]]?, String) = await Task.detached(priority: .utility) {
                 let source = EKEventStore()
-                guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess,
+                guard Access.isReadable(.reminder),
                       !source.calendars(for: .reminder).isEmpty else { return (nil,"access_unavailable") }
                 let predicate = source.predicateForCompletedReminders(
                     withCompletionDateStarting: Date(timeIntervalSince1970: start),
@@ -1016,7 +1171,7 @@ final class RemindersWriter {
                     source.fetchReminders(matching: predicate) { continuation.resume(returning: $0) }
                 }
                 guard let reminders,
-                      EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else { return (nil,"access_unavailable") }
+                      Access.isReadable(.reminder) else { return (nil,"access_unavailable") }
                 guard reminders.count <= 10000 else { return (nil,"row_limit") }
                 var result: [[String: Any]] = []
                 for r in reminders {

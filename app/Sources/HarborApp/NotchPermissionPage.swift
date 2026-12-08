@@ -119,13 +119,14 @@ enum NotchPermissionPage {
     /// nil reads it from this Mac.
     static func next(_ item: Item, _ state: State, waiting: Bool = false, reset: Bool = false,
                      unanswered: Bool = false, notReached: Bool = false, contactsWait: Bool = false,
-                     calendarAddOnly: Bool? = nil, staleGrant: Bool = false) -> String {
+                     calendarAddOnly: Bool? = nil, staleGrant: Bool = false, needsRelaunch: Bool = false) -> String {
         if item == .contacts && contactsWait {
             return "It's useful once Full Disk Access lets Harbor read Messages, so it waits for that."
         }
         switch state {
         case .checking: return ""
-        case .allowed: return "Harbor has this. There's nothing to do."
+        case .allowed:
+            return needsRelaunch ? FirstRunPermissions.eventKitRelaunchNote(item) : "Harbor has this. There's nothing to do."
         case .notOnThisMac: return "Nothing on this Mac needs it yet."
         case .notAsked:
             if waiting { return FirstRunPermissions.automationWaitingNote }
