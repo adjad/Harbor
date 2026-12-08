@@ -263,11 +263,14 @@ def test_calendar_set_to_add_events_only_is_not_called_denied():
     assert "only add events" in note and "Options next to Harbor" in note and "Full Access" in note
 
     # Still not allowed, and still System Settings: no state, button or request changed.
-    # Its default `raw` closure has braces of its own: the body starts after the return type.
-    after = setup[setup.index("static func eventKitState(\n        _ entity: EKEntityType,"):]
-    state = _body(after, ") -> State {")
+    # The one row rule: add only falls to `default` (Not allowed) whatever a store reads.
+    state = _body(setup, "nonisolated static func eventKitState(status: EKAuthorizationStatus, proof: EventKitProof?,")
     assert "case .fullAccess: return .allowed" in state and "default: return .notAllowed" in state
     assert "writeOnly" not in state
+    # The read that backs a not-decided status lists calendars only: it never asks, never fetches.
+    proof = _body(setup, "nonisolated static func eventKitProof(_ entity: EKEntityType) -> EventKitProof")
+    assert "calendars(for: entity)" in proof
+    assert "request" not in proof and "events(matching" not in proof and "predicate" not in proof
     # The state's own read only reads macOS (or a check's stand-in); it never asks.
     after = setup[setup.index("nonisolated static func eventKitStatus(\n        _ entity: EKEntityType,"):]
     status = _body(after, ") -> EKAuthorizationStatus {")

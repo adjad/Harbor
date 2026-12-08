@@ -360,6 +360,70 @@ struct FirstRunSetupChecks {
               && FirstRunPermissions.eventKitState(.reminder, raw: { _ in .denied }) == .notAllowed
               && FirstRunPermissions.eventKitState(.event, raw: { _ in .writeOnly }) == .notAllowed,
               "Allowed only when macOS says full access")
+        // Build 179, the owner: Day read Calendar and Reminders while the rows said "Not set",
+        // and Allow did nothing. A row now goes by what a new store really sees.
+        typealias Proof = FirstRunPermissions.EventKitProof
+        check(FirstRunPermissions.eventKitState(status: .notDetermined, proof: .reads) == .allowed,
+              "A stale not-decided status with a store that does read: Allowed")
+        check(FirstRunPermissions.eventKitState(status: .notDetermined, proof: .readsNothing) == .notAsked
+              && FirstRunPermissions.eventKitState(status: .notDetermined, proof: nil) == .notAsked,
+              "Not decided and nothing read: Not set, with Allow")
+        check(FirstRunPermissions.eventKitState(status: .notDetermined, proof: nil, previous: .allowed) == .allowed
+              && FirstRunPermissions.eventKitState(status: .notDetermined, proof: .readsNothing, previous: .allowed) == .notAsked,
+              "A read that didn't answer keeps a proven Allowed; one that reads nothing drops it")
+        check(FirstRunPermissions.eventKitState(status: .writeOnly, proof: .reads) == .notAllowed
+              && FirstRunPermissions.eventKitState(status: .denied, proof: .reads) == .notAllowed
+              && FirstRunPermissions.eventKitState(status: .restricted, proof: .reads) == .notAllowed
+              && FirstRunPermissions.eventKitState(status: .fullAccess, proof: .readsNothing) == .allowed,
+              "Add only, denied and restricted stay Not allowed whatever a read says; full access is Allowed")
+        // macOS said yes this launch, yet nothing reads: the stale-grant line and Start over.
+        check(FirstRunPermissions.eventKitStaleGrant(status: .notDetermined, proof: .readsNothing, grantedThisLaunch: true)
+              && !FirstRunPermissions.eventKitStaleGrant(status: .notDetermined, proof: .reads, grantedThisLaunch: true)
+              && !FirstRunPermissions.eventKitStaleGrant(status: .notDetermined, proof: nil, grantedThisLaunch: true)
+              && !FirstRunPermissions.eventKitStaleGrant(status: .notDetermined, proof: .readsNothing, grantedThisLaunch: false)
+              && !FirstRunPermissions.eventKitStaleGrant(status: .denied, proof: .readsNothing, grantedThisLaunch: true),
+              "Stale grant only for a yes this launch that a read can't back")
+        let staleLine = FirstRunPermissions.eventKitDetail(.calendar, base: "Your day.", state: .notAsked, unanswered: false,
+                                                           staleGrant: true)
+        check(staleLine == FirstRunPermissions.eventKitStaleGrantNote(.calendar) && staleLine.contains("Start over")
+              && staleLine.contains("older copy") && staleLine.contains("your calendar")
+              && FirstRunPermissions.eventKitStaleGrantNote(.reminders).contains("your reminders"),
+              "Setup's row says the yes went to an older copy and to Start over")
+        check(NotchPermissionPage.canStartOver(.calendar, .notAsked, staleGrant: true)
+              && NotchPermissionPage.canStartOver(.reminders, .notAsked, staleGrant: true)
+              && !NotchPermissionPage.canStartOver(.calendar, .notAsked)
+              && NotchPermissionPage.next(.reminders, .notAsked, staleGrant: true)
+                  == FirstRunPermissions.eventKitStaleGrantNote(.reminders),
+              "The notch page offers Start over with the same line")
+        // The read itself: bounded and one at a time, like Full Disk Access's.
+        final class ProofBox: @unchecked Sendable { var answer: Proof?; var calls = 0 }
+        func proofOffMain(_ seconds: Double, _ gate: FullDiskAccessProbeGate, _ box: ProofBox,
+                          _ probe: @escaping @Sendable () -> Proof) -> Proof? {
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                box.answer = await FirstRunPermissions.eventKitProofOffMain(.event, within: seconds, gate: gate) {
+                    box.calls += 1
+                    return probe()
+                }
+                done.signal()
+            }
+            done.wait()
+            return box.answer
+        }
+        let proofGate = FullDiskAccessProbeGate()
+        check(proofOffMain(30, proofGate, ProofBox()) { .reads } == .reads && !proofGate.inFlight,
+              "A Calendar read that answers gives its answer")
+        let proofHeld = DispatchSemaphore(value: 0)
+        check(proofOffMain(0.2, proofGate, ProofBox()) { proofHeld.wait(); return .reads } == nil && proofGate.inFlight,
+              "A stalled Calendar read gives up at its deadline")
+        let proofSkipped = ProofBox()
+        check(proofOffMain(30, proofGate, proofSkipped) { .reads } == nil && proofSkipped.calls == 0,
+              "While it is stuck no second read starts")
+        proofHeld.signal()
+        for _ in 0..<500 where proofGate.inFlight { Thread.sleep(forTimeInterval: 0.01) }
+        check(FirstRunPermissions.eventKitGates[.event] !== FirstRunPermissions.eventKitGates[.reminder]
+              && FirstRunPermissions.eventKitGates[.event] != nil && FirstRunPermissions.eventKitGates[.reminder] != nil,
+              "Calendar and Reminders each have their own gate")
         FirstRunPermissions.forgetGranted(.calendar)
         FirstRunPermissions.forgetGranted(.reminders)
         // An Automation question nobody answers: "Asking…" while it is new, then Ask again.

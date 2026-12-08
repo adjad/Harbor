@@ -726,13 +726,13 @@ struct DownloadProgressWatch: Equatable {
 
 // MARK: - Permissions
 
-/// Hands FirstRunPermissions.fullDiskAccessStateOffMain's continuation the first
-/// answer only: the probe's, or the deadline's nil.
-private final class FullDiskAccessProbeOnce: @unchecked Sendable {
+/// Hands FirstRunPermissions.offMain's continuation the first answer only: the
+/// probe's, or the deadline's nil.
+private final class ProbeOnce<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<FirstRunPermissions.State?, Never>?
-    init(_ continuation: CheckedContinuation<FirstRunPermissions.State?, Never>) { self.continuation = continuation }
-    func resume(_ value: FirstRunPermissions.State?) {
+    private var continuation: CheckedContinuation<Value?, Never>?
+    init(_ continuation: CheckedContinuation<Value?, Never>) { self.continuation = continuation }
+    func resume(_ value: Value?) {
         lock.lock()
         let pending = continuation
         continuation = nil
@@ -741,7 +741,8 @@ private final class FullDiskAccessProbeOnce: @unchecked Sendable {
     }
 }
 
-/// At most one Full Disk Access probe at a time. A probe stalled past its deadline
+/// At most one probe of a kind at a time (Full Disk Access; the Calendar and the
+/// Reminders read, one gate each). A probe stalled past its deadline
 /// still holds its thread until the disk answers; while it does, the next refresh
 /// starts none and keeps the row's last answer, so a stalled disk costs one blocked
 /// thread, not one per refresh (Auditor note on #105).
@@ -809,6 +810,8 @@ final class FirstRunPermissions: ObservableObject {
     private var askTokens: [Item: UUID] = [:]
     /// Calendar or Reminders asked, and macOS recorded no answer (see eventKitUnanswered).
     @Published private(set) var unanswered: [Item: Bool] = [:]
+    /// Calendar or Reminders that macOS said yes to, yet still can't be read (eventKitStaleGrant).
+    @Published private(set) var staleGrant: Set<Item> = []
     /// Mail & Notes or Messages whose app could not be asked about on the last
     /// click: it had not finished opening, so macOS had nobody to ask about and
     /// showed nothing (see automationReached).
@@ -994,11 +997,27 @@ final class FirstRunPermissions: ObservableObject {
         // Off the main thread and bounded: a probe that stalls keeps the row's last answer.
         let fullDiskAccess = await Self.fullDiskAccessStateOffMain() ?? states[.fullDiskAccess] ?? .checking
         let readable = await Task.detached { Self.messagesReadable() }.value
+        // Calendar and Reminders: macOS's status, and while it says not decided, whether a
+        // new store really sees anything (eventKitProof), off the main thread and bounded.
+        var proofs: [EKEntityType: EventKitProof] = [:]
+        for entity in [EKEntityType.event, .reminder] where Self.eventKitStatus(entity) == .notDetermined {
+            if let proof = await Self.eventKitProofOffMain(entity) { proofs[entity] = proof }
+        }
         guard generation > refreshApplied else { return }
         refreshApplied = generation
         var next: [Item: State] = [:]
-        next[.calendar] = Self.eventKitState(.event)
-        next[.reminders] = Self.eventKitState(.reminder)
+        var stale: Set<Item> = []
+        for (item, entity) in [(Item.calendar, EKEntityType.event), (.reminders, .reminder)] {
+            let status = Self.eventKitStatus(entity)
+            next[item] = Self.eventKitState(status: status, proof: proofs[entity], previous: states[item])
+            if Self.eventKitStaleGrant(status: status, proof: proofs[entity],
+                                       grantedThisLaunch: Self.isGrantedThisLaunch(entity)) {
+                stale.insert(item)
+            } else if proofs[entity] == nil && status == .notDetermined && staleGrant.contains(item) {
+                stale.insert(item)   // a read that didn't answer keeps the line it had
+            }
+        }
+        staleGrant = stale
         next[.contacts] = Self.contactsState()
         next[.fullDiskAccess] = fullDiskAccess
         next[.notifications] = notifications
@@ -1184,6 +1203,21 @@ final class FirstRunPermissions: ObservableObject {
         }
     }
 
+    /// Start over for one row, from setup or the notch's permission page: forget macOS's
+    /// saved answer (Permissions.startOver) and this launch's yes, then read again.
+    /// True when macOS dropped it.
+    @discardableResult
+    func startOver(_ item: Item) -> Bool {
+        let reset = Permissions.startOver(item)
+        if reset {
+            Self.forgetGranted(item)
+            staleGrant.remove(item)
+            unanswered[item] = nil
+        }
+        Task { await refresh() }
+        return reset
+    }
+
     /// Whether a yes was noted for this launch (the checks read it).
     static func isGrantedThisLaunch(_ entity: EKEntityType) -> Bool { grantedThisLaunch.contains(entity) }
 
@@ -1228,7 +1262,7 @@ final class FirstRunPermissions: ObservableObject {
     /// has turned it down or never answered, what to do next. `calendarAddOnly`
     /// as in isAddOnly.
     static func eventKitDetail(_ item: Item, base: String, state: State, unanswered: Bool,
-                               calendarAddOnly: Bool? = nil) -> String {
+                               calendarAddOnly: Bool? = nil, staleGrant: Bool = false) -> String {
         let page = item == .reminders ? "Reminders" : "Calendars"
         switch state {
         case .notAllowed where isAddOnly(item, state, calendarAddOnly: calendarAddOnly):
@@ -1237,6 +1271,8 @@ final class FirstRunPermissions: ObservableObject {
         case .notAllowed:
             return "Harbor is off in System Settings. Click Open System Settings, then switch Harbor on under "
                 + "Privacy & Security > \(page)."
+        case .notAsked where staleGrant:
+            return eventKitStaleGrantNote(item)
         case .notAsked where unanswered:
             return "macOS didn't show its question. Quit and reopen Harbor, then click Allow again."
         default:
@@ -1256,16 +1292,47 @@ final class FirstRunPermissions: ObservableObject {
 
     /// Calendar and Reminders are two permissions with two Settings pages, so two
     /// rows: one row for both sent a person who denied only Reminders to Calendars.
-    /// `raw` as in eventKitStatus: the checks hand it a stand-in.
+    /// `raw` as in eventKitStatus: the checks hand it a stand-in. With no read to go on.
     static func eventKitState(
         _ entity: EKEntityType,
         raw: (EKEntityType) -> EKAuthorizationStatus = { EKEventStore.authorizationStatus(for: $0) }
     ) -> State {
-        switch eventKitStatus(entity, raw: raw) {
+        eventKitState(status: eventKitStatus(entity, raw: raw), proof: nil)
+    }
+
+    /// The one rule for a Calendar or Reminders row, in setup, on the notch's permission
+    /// page and in Settings › Privacy (all read refresh()). Pure.
+    /// - full access: Allowed.
+    /// - not decided, but a new store does see calendars or lists (`proof`): Allowed, since
+    ///   macOS lets Harbor read and only the cached status lags. A noted yes alone never
+    ///   is (2026-12-07): it counts only through this read.
+    /// - not decided otherwise: Not set, with Allow. `previous` keeps an Allowed a read
+    ///   already proved when this read didn't answer in time (`proof` nil).
+    /// - denied, restricted or add only: Not allowed, with Open System Settings.
+    nonisolated static func eventKitState(status: EKAuthorizationStatus, proof: EventKitProof?,
+                                          previous: State? = nil) -> State {
+        switch status {
         case .fullAccess: return .allowed
-        case .notDetermined: return .notAsked
+        case .notDetermined:
+            if proof == .reads { return .allowed }
+            return proof == nil && previous == .allowed ? .allowed : .notAsked
         default: return .notAllowed
         }
+    }
+
+    /// macOS said yes to this launch's Allow, yet a new store still sees nothing and the
+    /// status says not decided: the permission is saved for an older copy of Harbor (a
+    /// re-signed build, #104). The row says so and offers Start over instead of going back
+    /// to a "Not set" whose Allow can't change anything. Pure.
+    nonisolated static func eventKitStaleGrant(status: EKAuthorizationStatus, proof: EventKitProof?,
+                                               grantedThisLaunch: Bool) -> Bool {
+        status == .notDetermined && grantedThisLaunch && proof == .readsNothing
+    }
+
+    nonisolated static func eventKitStaleGrantNote(_ item: Item) -> String {
+        let what = item == .reminders ? "your reminders" : "your calendar"
+        return "macOS said yes, but this copy of Harbor still can't see \(what): the permission was saved "
+            + "for an older copy of Harbor. Click Start over, then Allow, and macOS asks again for this copy."
     }
 
     private static func contactsState() -> State {
@@ -1304,16 +1371,46 @@ final class FirstRunPermissions: ObservableObject {
                                                        gate: FullDiskAccessProbeGate = .shared,
                                                        probe: @escaping @Sendable () -> State = { fullDiskAccessState() })
         async -> State? {
+        await offMain(within: seconds, gate: gate, probe)
+    }
+
+    /// `probe` on a background queue, waited for at most `seconds`; nil when it didn't
+    /// answer in time or an earlier one under `gate` is still running.
+    nonisolated static func offMain<Value: Sendable>(within seconds: Double, gate: FullDiskAccessProbeGate,
+                                                     _ probe: @escaping @Sendable () -> Value) async -> Value? {
         guard gate.enter() else { return nil }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<State?, Never>) in
-            let once = FullDiskAccessProbeOnce(continuation)
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
+            let once = ProbeOnce(continuation)
             DispatchQueue.global(qos: .userInitiated).async {
-                let state = probe()
+                let value = probe()
                 gate.leave()
-                once.resume(state)
+                once.resume(value)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { once.resume(nil) }
         }
+    }
+
+    /// Whether a new EKEventStore can see any calendar (`.event`) or reminders list
+    /// (`.reminder`). Only the list of calendars: no event or reminder is fetched. It is
+    /// what macOS really lets this copy of Harbor read, where the class's cached
+    /// authorizationStatus can still say notDetermined after a grant (2026-11-18, and
+    /// the owner on build 179: Allow did nothing while the row stayed "Not set").
+    enum EventKitProof: Equatable, Sendable { case reads, readsNothing }
+
+    nonisolated static func eventKitProof(_ entity: EKEntityType) -> EventKitProof {
+        EKEventStore().calendars(for: entity).isEmpty ? .readsNothing : .reads
+    }
+
+    nonisolated static let eventKitGates: [EKEntityType: FullDiskAccessProbeGate] =
+        [.event: FullDiskAccessProbeGate(), .reminder: FullDiskAccessProbeGate()]
+
+    /// eventKitProof off the main thread, bounded like the Full Disk Access probe: nil
+    /// when it didn't answer within `seconds` or the last one is still running.
+    nonisolated static func eventKitProofOffMain(_ entity: EKEntityType, within seconds: Double = 2,
+                                                 gate: FullDiskAccessProbeGate? = nil,
+                                                 probe: (@Sendable () -> EventKitProof)? = nil) async -> EventKitProof? {
+        let read: @Sendable () -> EventKitProof = probe ?? { eventKitProof(entity) }
+        return await offMain(within: seconds, gate: gate ?? eventKitGates[entity] ?? FullDiskAccessProbeGate(), read)
     }
 
     private static func notificationsState() async -> State {
@@ -2451,14 +2548,16 @@ struct FirstRunSetupView: View {
             permissionRow(.calendar, icon: "calendar", title: "Calendar",
                           detail: FirstRunPermissions.eventKitDetail(
                               .calendar, base: "Your meetings and events, for your day plan.",
-                              state: permissions.state(.calendar), unanswered: permissions.unanswered[.calendar] == true))
+                              state: permissions.state(.calendar), unanswered: permissions.unanswered[.calendar] == true,
+                              staleGrant: permissions.staleGrant.contains(.calendar)))
             if OnboardingCalendarSyncCard.isShown(calendarAllowed: permissions.state(.calendar) == .allowed) {
                 calendarSyncCard
             }
             permissionRow(.reminders, icon: "checklist", title: "Reminders",
                           detail: FirstRunPermissions.eventKitDetail(
                               .reminders, base: "What's due, and the reminders Harbor sets for you.",
-                              state: permissions.state(.reminders), unanswered: permissions.unanswered[.reminders] == true))
+                              state: permissions.state(.reminders), unanswered: permissions.unanswered[.reminders] == true,
+                              staleGrant: permissions.staleGrant.contains(.reminders)))
             permissionRow(.contacts, icon: "person.crop.circle", title: "Contacts",
                           detail: "So the people in your mail and texts show by name, not number.")
             // Right under Contacts (2026-12-07). macOS can't ask for it: the button opens
@@ -2575,6 +2674,12 @@ struct FirstRunSetupView: View {
                     }
                     .buttonStyle(FirstRunButtonStyle())
                     .accessibilityLabel("Open System Settings for \(title)")
+                case .notAsked where permissions.staleGrant.contains(item):
+                    // macOS's yes reached an older copy of Harbor: Allow can't change that.
+                    Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
+                    Button(NotchPermissionPage.startOverTitle) { permissions.startOver(item) }
+                        .buttonStyle(FirstRunButtonStyle(primary: true))
+                        .accessibilityLabel("Start over for \(title)")
                 case .notAsked:
                     Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.textMuted)
                     Button(FirstRunPermissions.allowTitle(item, asking: permissions.asking.contains(item),
