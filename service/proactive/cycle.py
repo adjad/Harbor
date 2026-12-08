@@ -1745,9 +1745,12 @@ ANALYZE_RETRY_S = 15.0
 ANALYZE_BUSY_POLL_S = 0.5
 
 
-def analyze(account: str | None = None, **kwargs) -> dict:
+def analyze(account: str | None = None, *, load_asked: bool = True, **kwargs) -> dict:
     """Analyze now: a forced, patient cycle in the background. One already
-    running gets a forced rerun queued behind it, never a second cycle."""
+    running gets a forced rerun queued behind it, never a second cycle.
+
+    ``load_asked`` False is for a build nobody tapped (request_first_analyze):
+    the model comes up under the unattended memory-pressure rules."""
     global _task, _rerun
     if running():
         _rerun = {"account": account}
@@ -1770,7 +1773,7 @@ def analyze(account: str | None = None, **kwargs) -> dict:
         global _rerun
         retries = 0
         _log("analyze: starting")
-        await load_model_for_brief(asked=True)
+        await load_model_for_brief(asked=load_asked)
         result = await full(account)
         while True:
             if _rerun is None and isinstance(result, dict) and result.get("status") == "yielded" \
@@ -1789,7 +1792,7 @@ def analyze(account: str | None = None, **kwargs) -> dict:
     return {"ok": True, "state": "working", "queued": False, "progress": _status["progress"]}
 
 
-def request_analyze(account: str | None = None) -> dict:
+def request_analyze(account: str | None = None, *, load_asked: bool = True) -> dict:
     """For callers outside this package (W4's Connect Google): start Analyze now
     for an account. Sync; safe with or without a running event loop: without
     one, the request waits for the scheduler's next tick."""
@@ -1799,7 +1802,34 @@ def request_analyze(account: str | None = None) -> dict:
     except RuntimeError:
         _rerun = {"account": account}
         return {"ok": True, "state": "working", "queued": True, "progress": _status["progress"]}
-    return analyze(account)
+    return analyze(account, load_asked=load_asked)
+
+
+def request_first_analyze() -> str:
+    """Setup is done: build the first Brief now, so a finished one waits when the
+    person first opens Harbor. Returns a word for logs and tests: "built" (a
+    cycle has completed before), "running", "paused" (a remote model keeps
+    automatic work off), "started" or "failed". Never raises.
+
+    The same path as Analyze now, so a turn in progress still wins (the cycle is
+    patient and yields; the model load stands down while a turn is busy) and no
+    second model is loaded. Nobody tapped anything, so the model load follows
+    the unattended memory-pressure rules (load_asked=False): under memory
+    pressure the cycle runs on rules and the hourly tick brings the model in later."""
+    try:
+        from service.proactive.store import store as default_store
+        if default_store().state().get("as_of"):
+            return "built"
+        if running():
+            return "running"
+        if _remote_background_paused():
+            return "paused"
+        request_analyze(load_asked=False)
+        _log("first Brief: started at the end of setup")
+        return "started"
+    except Exception:  # noqa: BLE001 — the first Brief then comes from Analyze now or the tick
+        traceback.print_exc()
+        return "failed"
 
 
 # --- what the Brief shows -------------------------------------------------------------------------

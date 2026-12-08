@@ -243,5 +243,50 @@ import Foundation
         check((diagnostics["reason"] as? String)?.isEmpty == false, "diagnostics carry the reason")
         let waiting = A.diagnostics(for: report(.notDetermined, last: nil, now: 5), snapshotStartedAt: 5)
         check(waiting["reason_kind"] == nil && waiting["reason"] == nil, "a real wait carries no reason")
+        staleGrantChecks()
+    }
+
+    // Calendar's grant saved for an older copy of Harbor: Harbor once read Calendar with
+    // full access and EventKit now says "not determined". The reader says Start over.
+    static func staleGrantChecks() {
+        typealias A = RemindersWriter.Access
+        let neverAsked = "Harbor hasn't been allowed to see your Calendar yet. Open Harbor's Settings, "
+            + "choose Review next to Mac permissions under Privacy, and click Allow next to Calendar."
+        let startOver = "macOS saved Harbor's Calendar permission for an older copy of Harbor, so this copy "
+            + "can't see your calendar. Click Allow…, then Start over, then Allow."
+        let turnedOff = "Calendar access is turned off for Harbor. Turn it on in "
+            + "System Settings > Privacy & Security > Calendars."
+        check(A.Source.calendar.hadFullAccessKey == "harbor.eventkit.calendar.hadFullAccess", "Calendar's key")
+
+        var x = A.passive(status: .notDetermined, source: .calendar, hadFullAccess: false)
+        check(x.reason == neverAsked && x.reasonKind == "calendar_access", "never asked keeps the old sentence")
+        check(A.passive(status: .notDetermined, source: .calendar).reason == neverAsked, "the default is a first ask")
+
+        x = A.passive(status: .notDetermined, source: .calendar, hadFullAccess: true)
+        check(x.reason == startOver, "had access, now not determined: Start over: \(x.reason ?? "-")")
+        check(!x.authorized && !x.syncing && !x.needsRequest && x.reasonKind == "calendar_access",
+              "the stale grant is a reason with a step, never a wait or a request")
+        check(A.standing(status: .notDetermined, hadFullAccess: true) == .staleGrant
+              && A.standing(status: .notDetermined, hadFullAccess: false) == .neverAsked, "standing tells them apart")
+        let diagnostics = A.diagnostics(for: x, snapshotStartedAt: 9)
+        check(diagnostics["reason"] as? String == startOver && diagnostics["reason_kind"] as? String == "calendar_access"
+              && diagnostics["authorized"] as? Bool == false,
+              "the sentence reaches the service as the reason, with calendar_access")
+
+        for had in [false, true] {
+            check(A.passive(status: .deniedOrRestricted, source: .calendar, hadFullAccess: had).reason == turnedOff,
+                  "denied copy is unchanged (had access: \(had))")
+            let ok = A.passive(status: .authorized, source: .calendar, hadFullAccess: had)
+            check(ok.authorized && ok.reason == nil, "full access has no reason (had access: \(had))")
+        }
+        check(A.remembersFullAccess(status: .authorized, before: false), "full access sets the flag")
+        check(A.remembersFullAccess(status: .notDetermined, before: true)
+              && A.remembersFullAccess(status: .deniedOrRestricted, before: true), "nothing else clears it")
+        check(!A.remembersFullAccess(status: .notDetermined, before: false)
+              && !A.remembersFullAccess(status: .deniedOrRestricted, before: false), "nothing else sets it")
+
+        check(A.storeNeedsReset(lastReportedAuthorized: false, authorizedNow: true), "access came: reset the store")
+        check(!A.storeNeedsReset(lastReportedAuthorized: true, authorizedNow: true), "the sync after a reset: no reset")
+        check(!A.storeNeedsReset(lastReportedAuthorized: nil, authorizedNow: true), "the first sync: no reset")
     }
 }

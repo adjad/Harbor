@@ -57,6 +57,14 @@ is never removed; an interrupt removes only what this run created. A codesign th
 key" prompt, which only the user may answer) is a hard failure after the timeout with
 nothing left at `--output`.
 
+When "Harbor Dev" is not in the keychain and "Wisp Dev" is, the tool signs with "Wisp Dev":
+earlier Harbor installs on this Mac were signed with it, so the saved grants are bound to its
+leaf. This applies to the default only; a name given with `--identity` is exact, and an
+ambiguous "Harbor Dev" is never replaced. Without `--require`, any run that leaves the ad-hoc
+copy prints `NOT RE-SIGNED` on stderr and exits 3, so a swap script cannot carry on as if the
+grants were kept (found 2026-12-07: three installs in a row were swapped ad-hoc and lost
+Calendar and Reminders).
+
 **Trade-off, stated plainly.** Under ad-hoc signing no other program could inherit Harbor's
 grants. With a certificate-bound requirement, anything signed with the "Harbor Dev" key and
 `identifier com.harbor.assistant` would match the TCC grants and the keychain ACL readers. The

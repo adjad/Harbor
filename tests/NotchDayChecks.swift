@@ -1149,7 +1149,7 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
 
     // An unread calendar: never "Nothing is planned".
     let empty = build([])
-    let cantRead = "Harbor can't read your calendar. Allow it in System Settings › Privacy & Security › Calendars."
+    let cantRead = "Harbor can't read your calendar. Open Allow… to let it. If Calendars is already on in System Settings, press Start over, then Allow."
     check(DayTimeline.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, calendar: .unread)
             == cantRead, "an unread calendar is named")
     check(DayTimeline.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
