@@ -770,13 +770,114 @@ struct ProactiveChecks {
               "a drafted reply's gist is its email's summary, on one line")
         check(BriefReady.rowGist(card: gistCard, thread: nil) == "Can you come Tuesday?", "no thread: the quoted line")
         gistCard.context = "Exam 1 — “Can you come Tuesday?”"
-        check(BriefReady.rowGist(card: gistCard, thread: nil) == "Exam 1 — “Can you come Tuesday?”", "what the reply answers before the quote")
+        check(BriefReady.rowGist(card: gistCard, thread: nil) == "“Can you come Tuesday?”",
+              "what the reply answers: the quote alone, never \"Subject — “quote\" after the row's own dash")
+        gistCard.context = "Exam 1 — “Okay”"
+        check(BriefReady.rowGist(card: gistCard, thread: nil) == "Exam 1", "a quote that says little: the subject alone")
+        gistCard.context = "Exam 1 — Mon: “Bring the form tomorrow please”"
+        check(BriefReady.rowGist(card: gistCard, thread: nil) == "Mon: “Bring the form tomorrow please”", "a dated quote keeps its day")
+        gistCard.context = "Exam 1 — “The room … has moved”"
+        check(BriefReady.rowGist(card: gistCard, thread: nil) == "Exam 1", "a quote with a hole: the subject")
+        check(BriefReady.answers("Just a subject") == "Just a subject" && BriefReady.answers("") == "", "a plain context stays")
+        gistCard.context = "Exam 1 — “Can you come Tuesday?”"
         check(BriefReady.rowGist(card: ProactiveCard(id: "c-bare", title: "Reply to Jo"), thread: nil) == "Reply to Jo", "else the title")
         check(!BriefReady.rowGist(card: gistCard, thread: gistThread).contains("Tuesday works"), "never the draft")
         check(BriefReady.rowGist(ProactiveThread(id: "e", source: "mail", title: "Lab", summary: "")) == "Lab"
                 && BriefReady.rowGist(gistThread) == "Asks about the early sitting.", "an email's gist: summary, else subject")
         check(BriefReady.rowGist(ProactiveTodo(id: "t", title: "Form", source: "mail", quote: "sign it")) == "sign it"
                 && BriefReady.rowGist(ProactiveTodo(id: "t", title: "Form", source: "mail")) == "Form", "a to-do's gist: quote, else title")
+        // No sender twice, no holes.
+        check(BriefReady.gistText("Robin Vale emailed: Lab 2 moved to Friday.", sender: "Robin Vale") == "Lab 2 moved to Friday.",
+              "\"<Sender> emailed:\" is dropped: the row already names them")
+        check(BriefReady.gistText("robin vale wrote: see the new slides", sender: " Robin Vale ") == "see the new slides"
+                && BriefReady.gistText("Robin Vale texted you: running late", sender: "Robin Vale") == "running late"
+                && BriefReady.gistText("Robin Vale sent — the signed form", sender: "Robin Vale") == "the signed form",
+              "any case, trimmed, other verbs, \"you\", a dash")
+        check(BriefReady.gistText("Robin Vale emailed: Lab 2", sender: "Kit Moss") == "Robin Vale emailed: Lab 2",
+              "another name stays")
+        check(BriefReady.gistText("Robin Vale says the lab is open", sender: "Robin Vale") == "Robin Vale says the lab is open",
+              "a sentence that only starts with the name stays")
+        check(BriefReady.gistText("Robin Vale emailed you.", sender: "Robin Vale") == nil, "nothing but who wrote: the next candidate")
+        check(BriefReady.gistText("Note: the … for this form is posted online", sender: "") == nil
+                && BriefReady.gistText("See the notes... then sign", sender: "") == nil, "a hole in the middle")
+        check(BriefReady.gistText("The slides are up…", sender: "") == "The slides are up…"
+                && BriefReady.gistText("Bring the form...", sender: "") == "Bring the form..."
+                && BriefReady.gistText("“Bring the form…”", sender: "") == "“Bring the form…”", "an ellipsis at the end is fine")
+        check(BriefReady.rowGist(ProactiveThread(id: "h", source: "mail", who: "Robin Vale", title: "Lab 2 room",
+                                                 summary: "Robin Vale emailed: Lab 2 room."), sender: "Robin Vale") == "Lab 2 room.",
+              "an email's summary loses its sender")
+        check(BriefReady.rowGist(ProactiveThread(id: "h", source: "mail", title: "Lab 2 room",
+                                                 summary: "The … for Lab 2 is posted"), sender: "Robin Vale") == "Lab 2 room",
+              "a summary with a hole: the subject")
+        check(BriefReady.rowGist(ProactiveThread(id: "h", source: "mail", summary: "The … for Lab 2 is posted"), sender: "")
+                == "The … for Lab 2 is posted", "nothing else to show: the summary as it is, never blank")
+        check(BriefReady.rowGist(ProactiveTodo(id: "t", title: "Form", source: "mail", quote: "sign … by noon")) == "Form",
+              "a to-do's quote with a hole: its title")
+        // The service's own gist wins when it sends one.
+        let gisted = ProactiveThread(id: "g", source: "mail", who: "Robin Vale", title: "Lab 2",
+                                     summary: "Robin Vale emailed: Lab 2.", gist: "  Lab 2 moves to the east building on Friday. ")
+        check(BriefReady.rowGist(gisted, sender: "Robin Vale") == "Lab 2 moves to the east building on Friday.", "the gist wins")
+        check(BriefReady.rowGist(ProactiveThread(id: "g", source: "mail", title: "Lab 2", summary: "", gist: "  ")) == "Lab 2",
+              "a blank gist falls back")
+        check(BriefReady.rowGist(card: gistCard, thread: gisted) == "Lab 2 moves to the east building on Friday.",
+              "a drafted reply's gist is its thread's gist first")
+        func decodedGist(_ json: String) -> String?? {
+            (try? JSONDecoder().decode(ProactiveThread.self, from: Data(json.utf8))).map(\.gist)
+        }
+        check(decodedGist(#"{"id": "a", "gist": " One line. "}"#) == .some("One line."), "a gist decodes, trimmed")
+        check(decodedGist(#"{"id": "a"}"#) == .some(nil) && decodedGist(#"{"id": "a", "gist": null}"#) == .some(nil)
+                && decodedGist(#"{"id": "a", "gist": 7}"#) == .some(nil) && decodedGist(#"{"id": "a", "gist": ["x"]}"#) == .some(nil)
+                && decodedGist(#"{"id": "a", "gist": "  "}"#) == .some(nil),
+              "a missing, null, mistyped or blank gist is nil, and the thread still decodes")
+
+        // Analyze now: a labelled button in the empty state, one rule for it and the header's sparkle.
+        let idle = BriefReady.analyzeControl(busy: false), running = BriefReady.analyzeControl(busy: true)
+        check(idle.label == "Analyze now" && idle.enabled && !idle.spinner, "idle: Analyze now, enabled")
+        check(idle.help == "Analyze your mail and texts now" && idle.spoken == idle.help, "its tooltip and label")
+        check(running.label == "Analyzing…" && !running.enabled && running.spinner,
+              "while a cycle runs: Analyzing…, a spinner, and a second tap can't start another")
+        check(BriefReady.showsAnalyzeButton(building: false) && !BriefReady.showsAnalyzeButton(building: true),
+              "the button shows wherever a cycle can be asked for, not while the Brief is still being built")
+        check(BriefReady.emptyLine("Harbor hasn't read your mail and texts yet. Tap Analyze now.", withButton: true)
+                == "Harbor hasn't read your mail and texts yet.", "beside the button, the line doesn't say to tap it")
+        check(BriefReady.emptyLine("Not caught up yet. Tap ✦ to read your mail and texts.", withButton: true)
+                == "Not caught up yet.", "nor to tap the sparkle")
+        check(BriefReady.emptyLine("Not caught up yet. Tap ✦ to read your mail and texts.", withButton: false)
+                == "Not caught up yet. Tap ✦ to read your mail and texts.", "without the button, the line as it was")
+        check(BriefReady.emptyLine("Tap Analyze now.", withButton: true) == "Tap Analyze now.", "never blank")
+        check(BriefReady.emptyLine("Checked 49 · 10:24 AM. Nothing new.", withButton: true) == "Checked 49 · 10:24 AM. Nothing new.",
+              "any other line stays")
+
+        // Folding: the open section's header folds it; every section can fold.
+        let some: [BriefReady.EmailColumn: Int] = [.actNow: 2, .thisWeek: 3, .whenever: 0]
+        check(BriefReady.sectionChoice(nil) == .unset && BriefReady.sectionChoice("folded") == .allFolded
+                && BriefReady.sectionChoice("thisWeek") == .open(.thisWeek) && BriefReady.sectionChoice("bogus") == .unset,
+              "the stored choice reads back")
+        check([BriefReady.SectionChoice.unset, .allFolded, .open(.whenever)].allSatisfy {
+                  BriefReady.sectionChoice(BriefReady.sectionRaw($0)) == $0 }, "and writes as it reads")
+        check(BriefReady.shownSection(.unset, counts: some) == .actNow, "nothing chosen yet: the default opens")
+        check(BriefReady.shownSection(.allFolded, counts: some) == nil, "folded by the person: nothing springs back open")
+        check(BriefReady.shownSection(.open(.whenever), counts: some) == .actNow, "a chosen section that emptied gives way")
+        check(BriefReady.tapSection(.actNow, choice: .unset, counts: some, emailIn: nil)
+                == .init(choice: .allFolded, closesEmail: false), "the open (default) section's header folds it")
+        check(BriefReady.tapSection(.thisWeek, choice: .open(.thisWeek), counts: some, emailIn: nil)?.choice == .allFolded,
+              "a chosen section's header folds it")
+        check(BriefReady.tapSection(.thisWeek, choice: .allFolded, counts: some, emailIn: nil)
+                == .init(choice: .open(.thisWeek), closesEmail: false), "a folded header opens its section")
+        check(BriefReady.tapSection(.thisWeek, choice: .unset, counts: some, emailIn: nil)?.choice == .open(.thisWeek),
+              "and folds the one that was open")
+        check(BriefReady.tapSection(.whenever, choice: .unset, counts: some, emailIn: nil) == nil
+                && BriefReady.tapSection(.whenever, choice: .allFolded, counts: some, emailIn: nil) == nil,
+              "an empty section never opens")
+        check(BriefReady.tapSection(.actNow, choice: .unset, counts: some, emailIn: .actNow)?.closesEmail == true,
+              "folding the opened email's section closes its card")
+        check(BriefReady.tapSection(.thisWeek, choice: .unset, counts: some, emailIn: .actNow)?.closesEmail == true,
+              "opening another section closes the card")
+        check(BriefReady.tapSection(.thisWeek, choice: .allFolded, counts: some, emailIn: .thisWeek)?.closesEmail == false,
+              "opening the card's own section keeps it")
+        check(BriefReady.tapSection(.actNow, choice: .open(.actNow), counts: some, emailIn: .thisWeek)?.closesEmail == false,
+              "folding a section the card isn't in keeps it")
+
         check(BriefReady.rowSpoken(reply: .drafted, sender: "Dana", gist: "Asks about Exam 1") == "Reply drafted. Dana. Asks about Exam 1"
                 && BriefReady.rowSpoken(reply: .canDraft, sender: "Sam", gist: "Coffee") == "Sam. Coffee"
                 && BriefReady.rowSpoken(reply: .none, sender: "", gist: "Coffee") == "Coffee", "a row's label")
@@ -1048,6 +1149,15 @@ struct ProactiveChecks {
                   "the meta line's group while the switch shows")
             check(!mixed.isEmpty(.today) && !mixed.isEmpty(.earlier) && mixed.segmentLabel(.today) == "Today, 3 cards",
                   "both groups have pages: both segments can be chosen")
+            check(mixed.segmentHelp(.earlier, chosen: false) == "Show what arrived before today"
+                  && mixed.segmentHelp(.today, chosen: false) == "Show what arrived today",
+                  "an unchosen segment's tooltip says what a tap shows")
+            check(mixed.segmentHelp(.today, chosen: true) == "Showing what arrived today"
+                  && mixed.segmentHelp(.earlier, chosen: true) == "Showing what arrived before today",
+                  "the chosen one's says what is showing")
+            check(onlyToday.segmentHelp(.earlier, chosen: false) == "Nothing from before today"
+                  && onlyEarlier.segmentHelp(.today, chosen: false) == "Nothing arrived today",
+                  "an empty segment's says why it does nothing")
             check(BriefReady.groupedMeta(.today, meta: "MAIL") == "NEW · MAIL"
                   && BriefReady.groupedMeta(.earlier, meta: "MAIL · 9:14 AM") == "EARLIER · MAIL · 9:14 AM"
                   && BriefReady.groupedMeta(.today, meta: "") == "NEW", "the meta line's leading word")

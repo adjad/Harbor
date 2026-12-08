@@ -224,6 +224,10 @@ private final class ThemeSettingsCache: NSObject, @unchecked Sendable {
     }
 
     var increaseContrast: Bool {
+        #if HARBOR_NOTCH_QA
+        // The QA driver's renders under Increase Contrast, without changing the Mac's setting.
+        if ProcessInfo.processInfo.environment["HARBOR_QA_INCREASE_CONTRAST"] == "1" { return true }
+        #endif
         lock.lock()
         if let contrast { lock.unlock(); return contrast }
         let seen = generation
