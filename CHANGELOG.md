@@ -2,6 +2,12 @@
 
 All notable changes to Harbor are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **The first Brief is built during setup.** When setup finishes, Harbor starts the Brief right away, so a finished one is waiting the first time you open Harbor, instead of "Tap Analyze now."
+- **A stale Calendar or Reminders permission now says how to fix it.** When macOS kept the permission for an older copy of Harbor, Harbor sees it as not answered even though System Settings shows it on. The message now adds: open Harbor's permissions, press Start over, then Allow.
+
 ## [0.2.1] - 2026-12-07
 
 See [docs/releases/0.2.1.md](docs/releases/0.2.1.md) for the release notes. 0.1.10's GitHub page was

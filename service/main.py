@@ -5255,6 +5255,12 @@ async def onboarding_brief_ready() -> dict[str, Any]:
     if assistant_store.completion(assistant_scheduler.ONBOARDING_ANSWERED_KEY) is None:
         assistant_store.record_completion(assistant_scheduler.ONBOARDING_ANSWERED_KEY, repr(time.time()))
         assistant_scheduler.kick_first_brief()
+        # The proactive Brief too (Analyze now's path), so it is built when they first open Harbor.
+        try:
+            from service.proactive import cycle as proactive_cycle
+            proactive_cycle.request_first_analyze()
+        except Exception:  # noqa: BLE001 — the Brief builds on its usual cadence or on Analyze now
+            pass
     return {"ok": True}
 
 
