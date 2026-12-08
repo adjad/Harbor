@@ -168,7 +168,18 @@ enum NotchQADriver {
                         HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, onDismiss: close))
         }
-        let scenes: [(name: String, tab: NotchTab, view: () -> AnyView)] = [
+        // Dana's drafted reply open (in Act now, the default section), then Act now's
+        // header tapped: the state the board's tap rule leaves.
+        func foldedCard(_ actions: ProactiveActions) {
+            actions.qaReset(readyTab: "emails", emailHero: "card-ed")
+            let tap = BriefReady.tapSection(.actNow, choice: .unset, counts: [.actNow: 1], emailIn: .actNow)
+            actions.emailSection = tap.flatMap { BriefReady.sectionRaw($0.choice) }
+            if tap?.closesEmail == true { actions.emailHeroID = nil }
+        }
+        // Built in pieces: one literal this long is past the type checker's limit on a slower machine.
+        typealias Scene = (name: String, tab: NotchTab, view: () -> AnyView)
+        var scenes: [Scene] = []
+        scenes += [
             ("brief", .brief, { AnyView(NotchBriefView(model: model, today: today, actions: briefState())) }),
             ("brief-wide", .brief, { AnyView(NotchBriefView(model: model, today: today, actions: briefState(), wide: true)) }),
             // R6 side by side with school work, and with nothing in either zone.
@@ -178,12 +189,24 @@ enum NotchQADriver {
                                                                   mailMemory: noMail)) }),
             ("brief-empty", .brief, { AnyView(NotchBriefView(model: model, today: blockedProactive, actions: state(),
                                                              mailMemory: noMail)) }),
+            // Analyze now tapped from that empty line: the engine hasn't reported working yet,
+            // so READY FOR YOU shows "Starting…" and both Analyze now controls are disabled.
+            // (Dated ahead: the scenes render one after another, and a tap counts as
+            // waiting for only 30 seconds.)
+            ("brief-empty-analyzing", .brief, { AnyView(NotchBriefView(model: model, today: blockedProactive,
+                                                                       actions: state { $0.analyzeRequested = Date().addingTimeInterval(3600) },
+                                                                       mailMemory: noMail)) }),
+            ("brief-wide-empty-analyzing", .brief, { AnyView(NotchBriefView(model: model, today: blockedProactive,
+                                                                            actions: state { $0.analyzeRequested = Date().addingTimeInterval(3600) },
+                                                                            wide: true, mailMemory: noMail)) }),
             ("brief-todos", .brief, { AnyView(NotchBriefView(model: model, today: today, uncapped: true,
                                                              actions: state { $0.qaReset(openRow: "todos", showAll: true) })) }),
             ("brief-threads", .brief, { AnyView(NotchBriefView(model: model, today: today, uncapped: true,
                                                                actions: state { $0.qaReset(expanded: ["t-sam"], replying: "t-sam") })) }),
             ("brief-draft", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(openDraft: "card-ed", hero: "card-ed", readyTab: "emails", emailHero: "card-ed") })) }),
+        ] as [Scene]
+        scenes += [
             // A text Harbor made a to-do of, as a page of the large card (emails are on the Emails tab) (Day's Still to fit hands it over).
             ("brief-mailcard", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                                 actions: state { $0.qaReset(hero: BriefReady.todoPageID("todo-jo")) })) }),
@@ -206,6 +229,20 @@ enum NotchQADriver {
             // This week chosen: Act now folds to its senders.
             ("brief-emails-many-week", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
                                                                         actions: state { $0.qaReset(readyTab: "emails", emailSection: "thisWeek") })) }),
+            // Every section folded by the person: three one-line headers, each naming who wrote.
+            ("brief-emails-folded", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                     actions: state { $0.qaReset(readyTab: "emails", emailSection: BriefReady.foldedRaw) })) }),
+            ("brief-emails-folded-wide", .brief, { AnyView(NotchBriefView(model: model, today: manyEmails,
+                                                                          actions: state { $0.qaReset(readyTab: "emails", emailSection: BriefReady.foldedRaw) },
+                                                                          wide: true)) }),
+            // Dana's drafted reply was open and its section (Act now) was folded: the card closed
+            // with it (BriefReady.tapSection), so no card and that section folded.
+            ("brief-emails-fold-closed", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                          actions: state(foldedCard))) }),
+        ] as [Scene]
+        scenes += [
+            ("brief-emails-fold-closed-wide", .brief, { AnyView(NotchBriefView(model: model, today: today,
+                                                                               actions: state(foldedCard), wide: true)) }),
             // Every email in Whenever: Act now is empty, so Whenever opens by itself.
             ("brief-emails-one", .brief, { AnyView(NotchBriefView(model: model, today: emailsWhenever,
                                                                   actions: state { $0.qaReset(readyTab: "emails") })) }),
@@ -233,6 +270,8 @@ enum NotchQADriver {
             ("brief-judge", .brief, { AnyView(NotchBriefView(model: model, today: today,
                                                              actions: state { $0.qaReset(account: judgeAccount) })) }),
             ("brief-legacy", .brief, { AnyView(NotchBriefView(model: model, today: legacy, open: nil)) }),
+        ] as [Scene]
+        scenes += [
             ("day", .day, { AnyView(NotchDayView(model: model, today: today)) }),
             ("brief-dayone", .brief, { AnyView(NotchBriefView(model: model, today: dayOne, open: nil)) }),
             ("day-dayone", .day, { AnyView(NotchDayView(model: model, today: dayOne)) }),
@@ -244,6 +283,8 @@ enum NotchQADriver {
             ("day-study", .day, { AnyView(NotchDayView(model: model, today: schoolDay)) }),
             // The Day in the wide panel: two halves, the left up to Old reminders.
             ("day-wide", .day, { AnyView(NotchDayView(model: model, today: today, wide: true)) }),
+        ] as [Scene]
+        scenes += [
             ("day-wide-study", .day, { AnyView(NotchDayView(model: model, today: schoolDay, wide: true)) }),
             ("day-wide-empty", .day, { AnyView(NotchDayView(model: model, today: blockedProactive, wide: true)) }),
             ("day-c3-wide", .day, { AnyView(NotchDayView(model: model, today: c3Day, wide: true)) }),
@@ -255,6 +296,8 @@ enum NotchQADriver {
             ("day-c3-nocalendar", .day, { AnyView(NotchDayView(model: model, today: c3NoCalendar)) }),
             ("day-c3-nocalendar-wide", .day, { AnyView(NotchDayView(model: model, today: c3NoCalendar, wide: true)) }),
             ("day-c3-week", .day, { AnyView(NotchDayView(model: model, today: c3Week)) }),
+        ] as [Scene]
+        scenes += [
             ("day-c3-week-wide", .day, { AnyView(NotchDayView(model: model, today: c3Week, wide: true)) }),
             ("brief-legacy-study", .brief, { AnyView(NotchBriefView(model: model, today: schoolLegacy, open: nil)) }),
             // READY's large card split into Today (Dana's drafted reply) and Earlier: the switch
@@ -268,7 +311,9 @@ enum NotchQADriver {
             // One page: no switch and no pager, EARLIER still on its meta line.
             ("brief-groups-single", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState())) }),
             ("brief-groups-single-wide", .brief, { AnyView(NotchBriefView(model: model, today: lonePage, actions: briefState(), wide: true)) }),
-        ] + NotchQASetup.scenes() + panelScenes(model: model, manyEmails: manyEmails, state: state)
+        ] as [Scene]
+        scenes += NotchQASetup.scenes()
+        scenes += panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
         for scene in scenes {
             let name = scene.name
@@ -805,6 +850,8 @@ enum NotchQADriver {
              "needs_reply": true, "received_ts": at(-15), "reply_ref": [String: String]()],
             ["id": "t-sam", "source": "mail", "account": me, "who": "Sam Rivera", "title": "Coffee chat next week?",
              "summary": "A recruiter confirmed your 30-minute coffee chat for Thursday at 3; a calendar invite is coming.",
+             // The service's one-line gist for the Emails board (invented); the other threads have none.
+             "gist": "Coffee chat confirmed for Thursday at 3; an invite is on its way.",
              "needs_reply": false, "received_ts": at(-36),
              "reply_ref": ["message_id": "<sam-1@example.com>", "account": me, "account_id": "acct-1"]],
             ["id": "t-lee-park", "source": "messages", "account": me, "who": "Lee Park", "title": "",
@@ -816,6 +863,7 @@ enum NotchQADriver {
              "reply_ref": ["message_id": "<marlow-4@example.edu>", "account": me, "account_id": "acct-1"]],
             ["id": "t-hack", "source": "mail", "account": judgeAccount, "who": "Hackathon Team", "title": "Judging schedule",
              "summary": "Judging starts at noon in Hall B; each demo gets five minutes plus questions.",
+             "gist": "Judging starts at noon in Hall B, five minutes per demo.",
              "needs_reply": false, "received_ts": at(8),
              "reply_ref": ["message_id": "<hack-1@gmail.com>", "account": judgeAccount]],
         ]
@@ -828,13 +876,25 @@ enum NotchQADriver {
                 : "An invented email for the board's scroll.", "needs_reply": reply, "received_ts": at(10.4 - hoursAgo),
              "reply_ref": ["message_id": "<\(id)@example.com>", "account": me, "account_id": "acct-1"]]
         }
+        // Some as the service writes them: a gist of its own, a summary opening
+        // with the sender ("<who> emailed: …", dropped on the row), one with a
+        // hole in it (the row shows the subject instead).
+        func shaped(_ row: [String: Any], summary: String? = nil, gist: String? = nil) -> [String: Any] {
+            var row = row
+            if let summary { row["summary"] = summary }
+            if let gist { row["gist"] = gist }
+            return row
+        }
         let extraRows: [[String: Any]] = manyRows ? [
-            extra("t-x1", "Riley Chen", "Lab partner swap for next week", reply: true, hoursAgo: 3),
+            shaped(extra("t-x1", "Riley Chen", "Lab partner swap for next week", reply: true, hoursAgo: 3),
+                   gist: "Wants to swap lab partners before Monday's session."),
             extra("t-x2", "Morgan Diaz", "Can you cover my Thursday shift?", reply: true, hoursAgo: 5),
             extra("t-x3", "Club Board", "Vote on the spring budget by Friday", reply: true, hoursAgo: 20),
             extra("t-x4", "Avery Brooks", "Notes from today's section", reply: false, hoursAgo: 1),
-            extra("t-x5", "Library", "Your hold is ready for pickup", reply: false, hoursAgo: 2),
-            extra("t-x6", "Campus Rec", "Intramural schedule posted", reply: false, hoursAgo: 6),
+            shaped(extra("t-x5", "Library", "Your hold is ready for pickup", reply: false, hoursAgo: 2),
+                   summary: "Library emailed: Your hold is ready for pickup."),
+            shaped(extra("t-x6", "Campus Rec", "Intramural schedule posted", reply: false, hoursAgo: 6),
+                   summary: "Note: the … for the spring season is now posted online."),
             extra("t-x7", "Housing Office", "Winter break move-out checklist", reply: false, hoursAgo: 72),
             extra("t-x8", "Career Center", "Resume review drop-in hours", reply: false, hoursAgo: 96),
             extra("t-x9", "Dining Services", "New hours over the holidays", reply: false, hoursAgo: 120),

@@ -728,15 +728,25 @@ struct ProactiveThread: Decodable, Equatable, Identifiable {
     /// When a deadline the email names is due (the service's "deadline" attention);
     /// nil for none and from an older service.
     var deadlineTs: Double? = nil
+    /// The service's one-sentence gist for the Emails board's row (no sender
+    /// in it); nil when it sent none, a blank one or not a string.
+    var gist: String? = nil
 
     private enum Keys: String, CodingKey {
-        case id, source, account, who, title, summary, needs_reply, received_ts, reply_ref, fingerprint, deadline_ts
+        case id, source, account, who, title, summary, needs_reply, received_ts, reply_ref, fingerprint, deadline_ts, gist
     }
 
     init(id: String, source: String, account: String = "", who: String = "", title: String = "", summary: String = "",
-         needsReply: Bool = false, receivedTs: Double? = nil, replyRef: [String: String] = [:]) {
+         needsReply: Bool = false, receivedTs: Double? = nil, replyRef: [String: String] = [:], gist: String? = nil) {
         self.id = id; self.source = source; self.account = account; self.who = who; self.title = title
         self.summary = summary; self.needsReply = needsReply; self.receivedTs = receivedTs; self.replyRef = replyRef
+        self.gist = ProactiveThread.cleanGist(gist)
+    }
+
+    /// Trimmed; nil for none or blank.
+    static func cleanGist(_ raw: String?) -> String? {
+        let text = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     init(from decoder: Decoder) throws {
@@ -752,6 +762,7 @@ struct ProactiveThread: Decodable, Equatable, Identifiable {
         replyRef = c.lenientRef(.reply_ref)
         fingerprint = c.lenientString(.fingerprint) ?? ""
         deadlineTs = c.lenient(.deadline_ts, Double.self).flatMap { $0.isFinite ? $0 : nil }
+        gist = Self.cleanGist(c.lenient(.gist, String.self))
     }
 
     /// Who it is from as a row shows it (BriefPlate.who); `who` stays as sent.
@@ -1326,6 +1337,14 @@ extension BriefReady {
         /// A segment's words: "Today 4", "Today 0".
         func segmentTitle(_ group: PageGroup) -> String { "\(group.title) \(ids(in: group).count)" }
 
+        /// A segment's tooltip: what a tap shows ("Show what arrived before
+        /// today"), what is showing for the chosen one, or why an empty one does nothing.
+        func segmentHelp(_ group: PageGroup, chosen: Bool) -> String {
+            if isEmpty(group) { return group == .today ? "Nothing arrived today" : "Nothing from before today" }
+            let what = group == .today ? "what arrived today" : "what arrived before today"
+            return (chosen ? "Showing " : "Show ") + what
+        }
+
         /// A segment's spoken label: "Today, 4 cards"; "Today, no pages" when empty.
         func segmentLabel(_ group: PageGroup) -> String {
             let count = ids(in: group).count
@@ -1336,6 +1355,47 @@ extension BriefReady {
         /// The meta line's leading group for `id`: on Ready always (one group
         /// or both, one page or many); never on a plain list.
         func metaGroup(_ id: String) -> PageGroup? { grouped ? group(of: id) : nil }
+    }
+
+    // MARK: Analyze now
+
+    /// Analyze now's words: its label, tooltip and what VoiceOver reads, and
+    /// whether a tap can start a cycle.
+    struct AnalyzeControl: Equatable {
+        var label: String
+        var help: String
+        var spoken: String
+        var enabled: Bool
+        /// The small spinner beside "Analyzing…".
+        var spinner: Bool
+    }
+
+    static let analyzeHelp = "Analyze your mail and texts now"
+
+    /// Idle, "Analyze now"; while a cycle runs or a tap is waiting for the
+    /// engine to pick it up (`busy`), "Analyzing…", disabled, so a second tap
+    /// can't start a second cycle. The header's sparkle reads the same words.
+    static func analyzeControl(busy: Bool) -> AnalyzeControl {
+        busy ? AnalyzeControl(label: "Analyzing…", help: "Harbor is reading your mail and texts",
+                              spoken: "Analyzing your mail and texts", enabled: false, spinner: true)
+             : AnalyzeControl(label: "Analyze now", help: analyzeHelp, spoken: analyzeHelp, enabled: true, spinner: false)
+    }
+
+    /// Whether READY FOR YOU's empty line carries the labelled Analyze now
+    /// button: wherever a cycle can be asked for (nothing read yet, sources
+    /// unreadable, all clear), but not while the Brief is still being built
+    /// at launch (its sources aren't in; the line says so).
+    static func showsAnalyzeButton(building: Bool) -> Bool { !building }
+
+    /// The empty line beside that button: a sentence pointing at it ("Tap
+    /// Analyze now.", "Tap ✦ to read your mail and texts.") is left out, since
+    /// the button is right there. Without the button, the line is as given.
+    static func emptyLine(_ line: String, withButton: Bool) -> String {
+        guard withButton else { return line }
+        let kept = line.replacingOccurrences(of: "\\s*Tap (?:Analyze now|✦)[^.!]*[.!]?", with: "",
+                                             options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespaces)
+        return kept.isEmpty ? line : kept
     }
 
     // MARK: The Emails tab
@@ -1555,11 +1615,68 @@ extension BriefReady {
 
     /// The section open on the board: the one chosen, while it holds an email;
     /// else Act now, or the first section with an email in it when Act now is
-    /// empty. Exactly one is open. A tap on the open section's header leaves it
-    /// open; an empty section never opens (its header says it is empty).
+    /// empty. An empty section never opens (its header says it is empty). The
+    /// person can also fold every section (shownSection, tapSection).
     static func openSection(chosen: EmailColumn?, counts: [EmailColumn: Int]) -> EmailColumn {
         if let chosen, (counts[chosen] ?? 0) > 0 { return chosen }
         return EmailColumn.allCases.first { (counts[$0] ?? 0) > 0 } ?? .actNow
+    }
+
+    /// What the person chose on the board: nothing yet (the default section
+    /// opens), one section, or every section folded. Kept as a string in
+    /// ProactiveActions.emailSection: nil, a column's raw value, or `foldedRaw`.
+    enum SectionChoice: Equatable {
+        case unset, open(EmailColumn), allFolded
+    }
+
+    /// emailSection's value for "every section folded".
+    static let foldedRaw = "folded"
+
+    static func sectionChoice(_ raw: String?) -> SectionChoice {
+        guard let raw else { return .unset }
+        if raw == foldedRaw { return .allFolded }
+        return EmailColumn(rawValue: raw).map { .open($0) } ?? .unset
+    }
+
+    static func sectionRaw(_ choice: SectionChoice) -> String? {
+        switch choice {
+        case .unset: return nil
+        case .open(let column): return column.rawValue
+        case .allFolded: return foldedRaw
+        }
+    }
+
+    /// The section open on the board, or nil with every one folded. Folded by
+    /// the person, the board stays folded (the default never springs back);
+    /// otherwise as openSection(chosen:counts:).
+    static func shownSection(_ choice: SectionChoice, counts: [EmailColumn: Int]) -> EmailColumn? {
+        switch choice {
+        case .allFolded: return nil
+        case .unset: return openSection(chosen: nil, counts: counts)
+        case .open(let column): return openSection(chosen: column, counts: counts)
+        }
+    }
+
+    /// A tap on a section's header (or chevron): what the board does.
+    struct SectionTap: Equatable {
+        /// The choice after the tap.
+        var choice: SectionChoice
+        /// The opened email's card closes with it (as its ✕ does: nothing sent).
+        var closesEmail: Bool
+    }
+
+    /// The open section's header folds it (every section folded); a folded
+    /// one's opens it and folds the rest; an empty one does nothing (nil).
+    /// The opened email (`emailIn`: the section its email is in, nil for none
+    /// open) closes when its section folds, and when another section opens:
+    /// it stays only while its own section is the one open.
+    static func tapSection(_ tapped: EmailColumn, choice: SectionChoice, counts: [EmailColumn: Int],
+                           emailIn: EmailColumn?) -> SectionTap? {
+        guard (counts[tapped] ?? 0) > 0 else { return nil }
+        if tapped == shownSection(choice, counts: counts) {
+            return SectionTap(choice: .allFolded, closesEmail: emailIn == tapped)
+        }
+        return SectionTap(choice: .open(tapped), closesEmail: emailIn != nil && emailIn != tapped)
     }
 
     /// "· 5 drafted" after Act now's count; nil for another section or none drafted.
@@ -1618,16 +1735,83 @@ extension BriefReady {
 
     /// A row's gist of a drafted reply: what the EMAIL says, never the draft:
     /// its thread's summary, else what the reply answers, else the quoted line,
-    /// else the card's title.
-    static func rowGist(card: ProactiveCard, thread: ProactiveThread?) -> String {
-        firstText([thread?.summary ?? "", card.context, card.sources.first?.quote ?? "", card.title])
+    /// else the card's title; the thread's own gist from the service before
+    /// all of them. Each as gistText cleans it, the row's `sender`
+    /// already shown before it.
+    static func rowGist(card: ProactiveCard, thread: ProactiveThread?, sender: String = "") -> String {
+        if let given = thread?.gist { return oneLine(given) }
+        return gist([thread?.summary ?? "", answers(card.context), card.sources.first?.quote ?? "", card.title], sender: sender)
     }
 
-    /// An email's gist: its summary, else its subject.
-    static func rowGist(_ thread: ProactiveThread) -> String { firstText([thread.summary, thread.title]) }
+    /// An email's gist: the service's own gist, else its summary, else its subject.
+    static func rowGist(_ thread: ProactiveThread, sender: String = "") -> String {
+        if let given = thread.gist { return oneLine(given) }
+        return gist([thread.summary, thread.title], sender: sender)
+    }
 
     /// A mail to-do's gist: the quoted line, else its title.
-    static func rowGist(_ todo: ProactiveTodo) -> String { firstText([todo.quote, todo.title]) }
+    static func rowGist(_ todo: ProactiveTodo, sender: String = "") -> String {
+        gist([todo.quote, todo.title], sender: sender)
+    }
+
+    /// The first candidate gistText keeps; when it keeps none, the first with
+    /// words in it as it is (a row never goes blank over a rule).
+    static func gist(_ candidates: [String], sender: String) -> String {
+        candidates.lazy.compactMap { gistText($0, sender: sender) }.first ?? firstText(candidates)
+    }
+
+    /// Verbs the service's summaries open with after the sender's name
+    /// ("Ed emailed: …", triage.template_summary; "… emailed you — details withheld").
+    static let gistVerbs = ["emailed", "wrote", "sent", "texted", "messaged", "says", "said", "asks", "asked",
+                            "replied", "forwarded", "shared"]
+
+    /// One gist candidate made fit for "Sender — gist", or nil to try the next:
+    /// on one line; "<Sender> emailed:" (or wrote, sent, texted… with "you"
+    /// or a dash in place of the colon) dropped when it names the row's sender;
+    /// nil when nothing but that is left ("Ed emailed you.") and for text with a
+    /// hole in it (an ellipsis before more words; one at the end is fine).
+    static func gistText(_ raw: String, sender: String) -> String? {
+        var text = oneLine(raw)
+        let name = oneLine(sender)
+        if !name.isEmpty, text.lowercased().hasPrefix(name.lowercased()) {
+            let rest = text.dropFirst(name.count)
+            let verbs = gistVerbs.joined(separator: "|")
+            let pattern = "^\\s+(?:\(verbs))(?:\\s+you)?\\s*(?::|—|–|-(?=\\s))\\s*"
+            if let range = rest.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
+                text = String(rest[range.upperBound...])
+            } else if rest.range(of: "^\\s+(?:\(verbs))(?:\\s+you)?\\s*[.!]?$",
+                                 options: [.regularExpression, .caseInsensitive]) != nil {
+                return nil
+            }
+        }
+        text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, !hasHole(text) else { return nil }
+        return text
+    }
+
+    /// An ellipsis ("…" or "...") with words after it: the summary left a gap.
+    static func hasHole(_ text: String) -> Bool {
+        let tail = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".…!?\"'”’)]"))
+        let body = text.trimmingCharacters(in: tail)
+        return body.contains("…") || body.contains("...")
+    }
+
+    /// What a drafted reply answers, as the service writes it ("Subject — “quote”",
+    /// or "Subject — Mon: “quote”"): one of the two, since the row already has a
+    /// dash after its sender. The quote when it says something (three words or
+    /// more, no hole, not just the subject again), else the subject. Anything
+    /// else is kept as it is.
+    static func answers(_ context: String) -> String {
+        let text = oneLine(context)
+        guard let dash = text.range(of: " — "), text.hasSuffix("”") else { return text }
+        let subject = text[..<dash.lowerBound].trimmingCharacters(in: .whitespaces)
+        let quote = text[dash.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard let open = quote.firstIndex(of: "“") else { return text }
+        let words = quote[quote.index(after: open)...].dropLast().trimmingCharacters(in: .whitespaces)
+        let says = words.split(separator: " ").count >= 3 && !hasHole(words)
+            && words.lowercased() != subject.lowercased()
+        return says || subject.isEmpty ? quote : subject
+    }
 
     /// How VoiceOver reads a row: "Reply drafted. Sender. Gist".
     static func rowSpoken(reply: ReplyState, sender: String, gist: String) -> String {

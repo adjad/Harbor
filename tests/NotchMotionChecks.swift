@@ -412,6 +412,24 @@ enum Harness {
             try await run("meet-to-narrow-brief") { m.tab = .brief }
             try await run("narrow-brief-to-study") { m.tab = .study }
             try await run("study-to-narrow-brief") { m.tab = .brief }
+            // READY FOR YOU's Emails tab as an accordion: a folded header opening as
+            // the open one folds (one move), the open one folding (every section
+            // folded), one opening again, and a fold that closes the opened email's
+            // card with it. Taps go through the board's own handler.
+            let proactive = ProactiveActions.shared
+            let tapSection = { (raw: String) in ProactiveBriefSection.qaSectionTap.send(raw) }
+            try await run("emails-section-switch", prepare: {
+                proactive.readyTab = "emails"; proactive.emailSection = nil; proactive.emailHeroID = nil
+                m.onResize()
+            }) { tapSection("thisWeek") }
+            try await run("emails-section-fold") { tapSection("thisWeek") }
+            try await run("emails-section-open") { tapSection("actNow") }
+            try await run("emails-fold-closes-card", prepare: {
+                proactive.emailHeroID = "card-ed"; m.onResize()
+            }) { tapSection("actNow") }
+            proactive.readyTab = nil; proactive.emailSection = nil; proactive.emailHeroID = nil
+            m.onResize()
+            try await rig.settle()
             // Brief and Day in two columns (one shared choice): the panel widens
             // to its wide layout (840 pt where the display allows), Brief and Day
             // switch without any change of width, and tabs switch out of both.
@@ -859,6 +877,16 @@ enum Harness {
             : leavingInk(samples: samples, finalVis: final.vis, beforeVis: before.vis)
         if let ghost, ghost.ink >= 24 {
             problems.append("(h) ghost: the leaving page still shows (ink \(ghost.ink)/255) under the new page's edge at \(ghost.ms) ms, 120 ms or more after the surface set off")
+        }
+        // (i) The Emails board's sections fold and open on one non-bouncy
+        // spring: the content never passes the taller of its two ends (no
+        // overshoot, no frame with both sections open at once) nor shrinks
+        // under the shorter (no two-step dip).
+        if name.hasPrefix("emails-"), !samples.isEmpty {
+            let hi = max(before.vis, final.vis), lo = min(before.vis, final.vis)
+            let peak = samples.map(\.vis).max() ?? hi, dip = samples.map(\.vis).min() ?? lo
+            if peak > hi + 1 { problems.append("(i) overshoot: content reached \(f(peak)) pt, past the taller end \(f(hi))") }
+            if dip < lo - 1 { problems.append("(i) dip: content fell to \(f(dip)) pt, under the shorter end \(f(lo))") }
         }
         if total <= 20 { visibleTotal += " (small: snap check skipped)" }
         let widthLine = widthCheck(before: before, samples: samples, final: final, reduce: reduce,

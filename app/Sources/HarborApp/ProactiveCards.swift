@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import AppKit
 
@@ -621,7 +622,10 @@ struct ProactiveBriefSection: View, Equatable {
     /// A list row's text starts here: the check circle and its gap.
     private static let listInset: CGFloat = 26
     @State private var hoveredThread: String? = nil
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    /// The motion checks' Reduce Motion, else the system's.
+    @Environment(\.reduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     /// Whether the zones sit side by side: from the width the panel lays the
     /// Brief out at (its page width, OverlayView), decided in the same update
     /// as the width changes. A width measured after layout lagged a pass, so
@@ -1112,19 +1116,29 @@ struct ProactiveBriefSection: View, Equatable {
         let items: [BoardItem] = boardItems(pages, todos: todos)
         let open: BoardItem? = items.first { $0.id == actions.emailHeroID }
         let counts: [BriefReady.EmailColumn: Int] = Dictionary(grouping: items, by: \.column).mapValues(\.count)
-        let chosen: BriefReady.EmailColumn? = actions.emailSection.flatMap { BriefReady.EmailColumn(rawValue: $0) }
-        let section: BriefReady.EmailColumn = BriefReady.openSection(chosen: chosen, counts: counts)
+        let section: BriefReady.EmailColumn? = BriefReady.shownSection(BriefReady.sectionChoice(actions.emailSection),
+                                                                        counts: counts)
         VStack(alignment: .leading, spacing: 12) {
             if let open { openEmail(open, threads: threads) }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(BriefReady.EmailColumn.allCases.enumerated()), id: \.element) { index, column in
                     if index > 0 { boardHairline }
                     boardSection(column, items: items.filter { $0.column == column }, open: column == section,
-                                 openID: open?.id, emailOpen: open != nil, threads: threads)
+                                 openID: open?.id, emailOpen: open != nil, threads: threads) {
+                        chooseSection(column, counts: counts, emailIn: open?.column)
+                    }
                 }
             }
         }
         .padding(.top, 2).padding(.bottom, 2)
+        #if HARBOR_NOTCH_QA
+        // The motion checks tap a header as a person would (BriefReady.tapSection).
+        .onReceive(Self.qaSectionTap) { raw in
+            if let column = BriefReady.EmailColumn(rawValue: raw) {
+                chooseSection(column, counts: counts, emailIn: open?.column)
+            }
+        }
+        #endif
     }
 
     private var boardHairline: some View {
@@ -1151,7 +1165,10 @@ struct ProactiveBriefSection: View, Equatable {
             }
         }
         .id(item.id)
-        .transition(.opacity)
+        // Closing (its ✕, or its section folding) it is gone in a tenth of a
+        // second, so the board gliding up into its place never shows through it.
+        .transition(.asymmetric(insertion: .opacity,
+                                removal: .opacity.animation(reduceMotion ? nil : Theme.Motion.pageFadeOut)))
     }
 
     private func toggleEmail(_ id: String) {
@@ -1162,41 +1179,72 @@ struct ProactiveBriefSection: View, Equatable {
         model.onResize()
     }
 
-    /// Opens a section and folds the others. The open one stays open, and an
-    /// empty one never opens (BriefReady.openSection).
-    private func chooseSection(_ column: BriefReady.EmailColumn, open: Bool, empty: Bool) {
-        guard !open, !empty else { return }
-        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) { actions.emailSection = column.rawValue }
+    /// A header's tap (BriefReady.tapSection): the open section folds; a
+    /// folded one opens and folds the rest; an empty one does nothing. The
+    /// opened email's card closes with its section (as its ✕ does: nothing is
+    /// sent) and when another section opens. One transaction on the panel's
+    /// spring moves the fold, the open, the card and the panel's height
+    /// together; the window is refitted in the same pass (model.onResize), as
+    /// every in-page change is. Reduce Motion: no movement (the rows fade in).
+    private func chooseSection(_ column: BriefReady.EmailColumn, counts: [BriefReady.EmailColumn: Int],
+                               emailIn: BriefReady.EmailColumn?) {
+        let choice = BriefReady.sectionChoice(actions.emailSection)
+        guard let tap = BriefReady.tapSection(column, choice: choice, counts: counts, emailIn: emailIn) else { return }
+        withAnimation(Theme.Motion.panel(reduceMotion: reduceMotion)) {
+            actions.emailSection = BriefReady.sectionRaw(tap.choice)
+            if tap.closesEmail {
+                actions.emailHeroID = nil
+                actions.showingPage(nil)
+            }
+        }
         model.onResize()
     }
+
+    #if HARBOR_NOTCH_QA
+    /// A section's raw value: the motion checks' tap on its header.
+    static let qaSectionTap = PassthroughSubject<String, Never>()
+    #endif
 
     /// A section: its header, and while open its rows, a few in view and the
     /// rest a scroll away under "N more".
     private func boardSection(_ column: BriefReady.EmailColumn, items: [BoardItem], open: Bool, openID: String?,
-                              emailOpen: Bool, threads: [ProactiveThread]) -> some View {
+                              emailOpen: Bool, threads: [ProactiveThread], tap: @escaping () -> Void) -> some View {
         let drafted: Int = items.filter { $0.reply == .drafted }.count
         let texts: [(sender: String, gist: String)] = items.map { boardText($0, threads: threads) }
         return VStack(alignment: .leading, spacing: 0) {
-            sectionHeader(column, count: items.count, drafted: drafted, open: open, senders: texts.map(\.sender))
+            sectionHeader(column, count: items.count, drafted: drafted, open: open, senders: texts.map(\.sender), tap: tap)
             if open && !items.isEmpty {
                 BoardColumnRows(ids: items.map(\.id), shown: BriefReady.sectionRows(emailOpen: emailOpen), spacing: 0,
                                 guessRow: 31, reduceMotion: reduceMotion, onResize: { model.onResize() }) { index in
                     boardRow(items[index], text: texts[index], first: index == 0, open: items[index].id == openID)
                 }
                 .padding(.bottom, 8)
+                .transition(Self.sectionRows(reduceMotion: reduceMotion))
             }
         }
+        // Rows folding away (or opening) move with their section and never draw
+        // past its edge, over the next header, while the height changes.
+        .clipped()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(column.spoken)
     }
 
+    /// An opening section's rows settle one slide step down into place and fade
+    /// in as its height grows; folding, they leave the same way. Reduce Motion:
+    /// the height changes at once and the new rows only fade in (the old go at once).
+    private static func sectionRows(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion
+            ? .asymmetric(insertion: .opacity.animation(Theme.Motion.pageFadeOut), removal: .identity)
+            : .opacity.combined(with: .offset(y: -Theme.Motion.slideStep))
+    }
+
     /// "ACT NOW 7 · 5 drafted ⌄" open; folded, "THIS WEEK 4  Avery, Library +2 ›".
     private func sectionHeader(_ column: BriefReady.EmailColumn, count: Int, drafted: Int, open: Bool,
-                               senders: [String]) -> some View {
+                               senders: [String], tap: @escaping () -> Void) -> some View {
         let color: Color = column == .actNow ? Theme.warn : Theme.textMuted
         let empty: Bool = count == 0
         let preview = BriefReady.senderPreview(senders)
-        return Button { chooseSection(column, open: open, empty: empty) } label: {
+        return Button(action: tap) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(column.title).font(.harbor(size: 10, weight: .semibold, design: .monospaced)).tracking(0.6)
                     .foregroundStyle(color).fixedSize()
@@ -1217,12 +1265,18 @@ struct ProactiveBriefSection: View, Equatable {
                         }
                         .font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted)
                         .padding(.leading, 6)
+                        // Opening, the preview is gone in a tenth of a second: left
+                        // where the header was, it would show over the rows coming in.
+                        .transition(.asymmetric(insertion: .opacity,
+                                                removal: .opacity.animation(reduceMotion ? nil : Theme.Motion.pageFadeOut)))
                     }
                 }
                 Spacer(minLength: 4)
                 if !empty {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    // One glyph that turns as the section opens and folds.
+                    Image(systemName: "chevron.right")
                         .font(.harbor(size: 9, weight: .bold)).foregroundStyle(Theme.textMuted)
+                        .rotationEffect(.degrees(open ? 90 : 0))
                         .frame(width: 12)
                 }
             }
@@ -1235,19 +1289,19 @@ struct ProactiveBriefSection: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(BriefReady.sectionSpoken(column, count: count, drafted: drafted, open: open))
         .accessibilityAddTraits(.isHeader)
-        .accessibilityHint(open || empty ? "" : "Opens this section")
+        .accessibilityHint(empty ? "" : (open ? "Folds this section" : "Opens this section"))
     }
 
     /// A row's sender and its gist of the email (never of a drafted reply).
     private func boardText(_ item: BoardItem, threads: [ProactiveThread]) -> (sender: String, gist: String) {
         switch item.page {
         case .card(let card):
-            return (BriefReady.cardSender(card).name,
-                    BriefReady.rowGist(card: card, thread: BriefReady.cardThread(card, threads: threads)))
+            let sender = BriefReady.cardSender(card).name
+            return (sender, BriefReady.rowGist(card: card, thread: BriefReady.cardThread(card, threads: threads), sender: sender))
         case .email(let thread):
-            return (thread.shownWho, BriefReady.rowGist(thread))
+            return (thread.shownWho, BriefReady.rowGist(thread, sender: thread.shownWho))
         case .todo(let todo):
-            return (todo.shownWho, BriefReady.rowGist(todo))
+            return (todo.shownWho, BriefReady.rowGist(todo, sender: todo.shownWho))
         }
     }
 
@@ -1356,21 +1410,25 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
-    /// Nothing ready: one line, with Analyze now beside it; its log under it while
+    /// Nothing ready: one line, the labelled Analyze now under it; its log under it while
     /// "Let Harbor act for me" is on. Nothing about it while it is off: the question
     /// comes later, on the card of an action Harbor could have done itself.
     private var readyEmpty: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let button: Bool = BriefReady.showsAnalyzeButton(building: proactive.building)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "sparkle").font(.harbor(size: 10, weight: .semibold)).foregroundStyle(Theme.warn)
                     .accessibilityHidden(true)
-                Text(readyEmptyLine).font(.harbor(size: 12.5)).foregroundStyle(Theme.textSecondary)
+                Text(BriefReady.emptyLine(readyEmptyLine, withButton: button))
+                    .font(.harbor(size: 12.5)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let state = actingState, state.enabled { actingLogButton }
                 accountMenu
-                analyzeControl
+                if !button { analyzeControl }
             }
+            // The row's one action, under the line it answers.
+            if button { analyzeButton.padding(.leading, 18) }
             if let state = actingState, state.enabled, actions.showActingLog { actingLog(state) }
             // What Found in your mail couldn't check or held back, under the one line.
             if MailMemoryNotes.shows(mailMemory) {
@@ -1380,6 +1438,36 @@ struct ProactiveBriefSection: View, Equatable {
         }
         .padding(.vertical, 2)
     }
+
+    /// Analyze now, labelled, as the white pill a card's own action is: while a
+    /// cycle runs, "Analyzing…" with a spinner, disabled (BriefReady.analyzeControl).
+    private var analyzeButton: some View {
+        let words = BriefReady.analyzeControl(busy: analyzeBusy)
+        return Button {
+            Task { await actions.analyze(today: today, account: chosen); model.onResize() }
+        } label: {
+            HStack(spacing: 6) {
+                if words.spinner {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "sparkles").font(.harbor(size: 11, weight: .semibold))
+                }
+                Text(words.label).font(.harbor(size: 12.5, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundStyle(Color.black)
+            .padding(.horizontal, 13).padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(words.enabled ? 0.92 : 0.6)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!words.enabled)
+        .help(words.help)
+        .accessibilityLabel(words.spoken)
+    }
+
+    /// A cycle is running, or Analyze now was tapped and the engine hasn't picked it up.
+    private var analyzeBusy: Bool { proactive.isWorking || actions.analyzePending() }
 
     /// The one line: what Harbor checked and when, and what it did today; or,
     /// while it is reading or couldn't, the reason (never an all-clear for a
@@ -1919,22 +2007,23 @@ struct ProactiveBriefSection: View, Equatable {
         }
     }
 
+    /// The header's icon-only Analyze now: the same words and rule as the
+    /// labelled button (BriefReady.analyzeControl), so it can't fire twice either.
     private var analyzeControl: some View {
-        let busy = proactive.isWorking || actions.analyzePending()
+        let words = BriefReady.analyzeControl(busy: analyzeBusy)
         return Button {
             Task { await actions.analyze(today: today, account: chosen); model.onResize() }
         } label: {
-            Image(systemName: busy ? "ellipsis" : "sparkles").font(.harbor(size: 10, weight: .semibold))
+            Image(systemName: words.enabled ? "sparkles" : "ellipsis").font(.harbor(size: 10, weight: .semibold))
                 .foregroundStyle(Theme.textSecondary)
                 .frame(width: 22, height: 20)
                 .background(Capsule().fill(Theme.chipFill))
                 .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .disabled(busy)
-        .help(chosen.map { "Analyze now: read \($0)'s mail and texts and catch up" }
-              ?? "Analyze now: read your mail, texts, calendar and reminders and catch up")
-        .accessibilityLabel("Analyze now")
+        .disabled(!words.enabled)
+        .help(words.help)
+        .accessibilityLabel(words.spoken)
     }
 
     private var progressRow: some View {
@@ -2103,22 +2192,13 @@ struct ProactiveBriefSection: View, Equatable {
         PagerArrow(symbol: symbol, help: help, spoken: spoken, action: action)
     }
 
-    /// "Today 4 | Earlier 3": the chosen one is the group of the page shown.
-    /// A tap shows that group's first page; an empty group's segment ("Today 0")
-    /// is muted and disabled.
+    /// "Today 4 | Earlier 3" as a two-option control (GroupSwitch): the
+    /// chosen one is the group of the page shown. A tap shows that group's
+    /// first page; an empty group's segment ("Today 0") is dim and disabled.
     private func groupSwitch(_ groups: BriefReady.PageGroups, shown id: String) -> some View {
-        let chosen: BriefReady.PageGroup? = groups.group(of: id)
-        return HStack(spacing: 2) {
-            ForEach(BriefReady.PageGroup.allCases, id: \.self) { group in
-                GroupSegment(title: groups.segmentTitle(group), spoken: groups.segmentLabel(group),
-                             group: group, on: group == chosen, empty: groups.isEmpty(group)) {
-                    showGroup(group, groups)
-                }
-            }
+        GroupSwitch(groups: groups, chosen: groups.group(of: id), reduceMotion: reduceMotion) { group in
+            showGroup(group, groups)
         }
-        .fixedSize()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Today or earlier")
     }
 
     /// A segment of the switch: that group's first page.
@@ -3417,9 +3497,10 @@ struct BoardColumnRows<Row: View>: View {
 /// name), the gist in the rest, cut at the edge.
 struct SenderGistRow: Layout {
     var spacing: CGFloat = 5
-    /// The sender never takes more than this share of the row, nor this many points.
-    var share: CGFloat = 0.4
-    var cap: CGFloat = 220
+    /// The sender never takes more than this share of the row, nor this many
+    /// points: the gist, what the email says, gets the rest.
+    var share: CGFloat = 0.35
+    var cap: CGFloat = 200
 
     private func widths(_ width: CGFloat, _ subviews: Subviews) -> (lead: CGFloat, rest: CGFloat) {
         guard subviews.count == 2 else { return (0, 0) }
@@ -4104,55 +4185,147 @@ private struct ReadyTabButton: View {
     }
 }
 
-/// One segment of Ready's Today | Earlier switch: a small capsule inside a
-/// 28 pt tall target, as tall as the pager's arrows beside it. Chosen, Today
-/// is an amber tint with amber words (READY FOR YOU's "needs you" accent) and
-/// Earlier the neutral chip fill; not chosen, muted words and no fill. With
-/// Increase Contrast the chosen capsule is outlined too. An empty group's
-/// segment ("Today 0") is dimmer still, never lit and disabled.
+/// Ready's Today | Earlier switch, drawn as a two-option control: both
+/// segments inside one visible track (a faint fill, a chip outline), the
+/// chosen one a solid pill that slides between them (matchedGeometryEffect,
+/// on the panel's spring from the tap's transaction; with Reduce Motion that
+/// transaction has no animation, so it moves at once). A thin divider
+/// separates the segments only while neither is chosen nor under the pointer:
+/// beside the pill it read as a stray bar.
+private struct GroupSwitch: View {
+    let groups: BriefReady.PageGroups
+    let chosen: BriefReady.PageGroup?
+    let reduceMotion: Bool
+    let pick: (BriefReady.PageGroup) -> Void
+    @Namespace private var pill
+    @State private var hovered: BriefReady.PageGroup? = nil
+    /// A segment's pill, as laid out (its words and padding): the track is this plus its inset.
+    @State private var pillHeight: CGFloat = 19
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.today)
+            Rectangle().fill(Theme.hairline).frame(width: 1, height: 10)
+                .padding(.horizontal, 2)
+                // Only between two bare segments: never against the chosen pill or a
+                // hovered fill (in this two-segment switch, so only while neither is chosen).
+                .opacity(hovered == nil && chosen == nil ? 1 : 0)
+                .accessibilityHidden(true)
+            segment(.earlier)
+        }
+        .padding(.horizontal, GroupSegment.trackInset)
+        // The track: around both segments' pills, centred in the 28 pt targets.
+        .background(
+            Capsule().fill(Theme.chipFill)
+                .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
+                .frame(height: pillHeight + 2 * GroupSegment.trackInset)
+                .accessibilityHidden(true)
+        )
+        .onPreferenceChange(GroupPillHeight.self) { height in
+            MainActor.assumeIsolated { if height > 0 { pillHeight = height } }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Today or earlier")
+    }
+
+    private func segment(_ group: BriefReady.PageGroup) -> some View {
+        GroupSegment(title: groups.segmentTitle(group), spoken: groups.segmentLabel(group),
+                     help: groups.segmentHelp(group, chosen: group == chosen),
+                     group: group, on: group == chosen, empty: groups.isEmpty(group), pill: pill,
+                     hovering: Binding(get: { hovered == group },
+                                       set: { inside in
+                                           if inside { hovered = group } else if hovered == group { hovered = nil }
+                                       })) {
+            pick(group)
+        }
+    }
+}
+
+/// A segment's pill height, for the track drawn behind both.
+private struct GroupPillHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// One segment of the switch inside a 28 pt tall target, as tall as the
+/// pager's arrows beside it. Chosen, the sliding pill sits under its words:
+/// Today an amber tint with amber words (READY FOR YOU's "needs you" accent),
+/// Earlier the neutral chosen fill with primary words; with Increase Contrast
+/// the pill is outlined too. Not chosen, secondary words (it reads as a
+/// choice, not a label), a light fill and the pointing hand under the pointer.
+/// An empty group's segment ("Today 0") is dim, never lit and disabled.
 private struct GroupSegment: View {
     let title: String
     let spoken: String
+    let help: String
     let group: BriefReady.PageGroup
     let on: Bool
     var empty: Bool = false
+    let pill: Namespace.ID
+    @Binding var hovering: Bool
     let action: () -> Void
-    @State private var hovering = false
+    /// Whether this segment pushed the pointing hand (popped when it leaves).
+    @State private var handPushed = false
+
+    /// The track's room around the pills.
+    static let trackInset: CGFloat = 2
 
     private var words: Color {
         if empty { return Theme.textMuted.opacity(0.6) }
-        guard on else { return hovering ? Theme.textSecondary : Theme.textMuted }
-        return group == .today ? Theme.warn : Theme.textSecondary
+        guard on else { return hovering ? Theme.textPrimary : Theme.textSecondary }
+        return group == .today ? Theme.warn : Theme.textPrimary
     }
 
-    private var fill: Color {
-        guard on else { return Color.white.opacity(hovering && !empty ? 0.06 : 0) }
-        return group == .today ? Theme.warn.opacity(Theme.increaseContrast ? 0.26 : 0.16) : Theme.chipFill
+    private var pillFill: Color {
+        group == .today ? Theme.warn.opacity(Theme.increaseContrast ? 0.26 : 0.16) : Theme.chipOn
     }
 
-    private var stroke: Color {
-        guard on, Theme.increaseContrast else { return .clear }
+    private var pillStroke: Color {
+        guard Theme.increaseContrast else { return .clear }
         return group == .today ? Theme.warn.opacity(0.75) : Theme.chipStroke
     }
+
+    private var lit: Bool { !on && !empty && hovering }
 
     var body: some View {
         Button(action: action) {
             Text(title).monospacedDigit()
                 .font(.harbor(size: 10, weight: .semibold, design: .monospaced)).tracking(0.3)
                 .foregroundStyle(words).lineLimit(1).fixedSize()
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(Capsule().fill(fill))
-                .overlay(Capsule().stroke(stroke, lineWidth: 1))
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background {
+                    if on {
+                        Capsule().fill(pillFill)
+                            .overlay(Capsule().strokeBorder(pillStroke, lineWidth: 1))
+                            .matchedGeometryEffect(id: "pill", in: pill)
+                    } else if lit {
+                        Capsule().fill(Color.white.opacity(0.08))
+                    }
+                }
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: GroupPillHeight.self, value: geo.size.height)
+                })
                 .frame(minHeight: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(empty)
-        .onHover { hovering = $0 }
-        .help(empty ? (group == .today ? "Nothing arrived today" : "Nothing from before today")
-              : (group == .today ? "What arrived today" : "What arrived before today"))
+        .onHover { inside in
+            hovering = inside && !empty
+            hand(inside && !empty && !on)
+        }
+        .onChange(of: on) { _, now in if now { hand(false) } }
+        .onDisappear { hand(false) }
+        .help(help)
         .accessibilityLabel(spoken)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// The pointing hand while a segment that can be chosen is under the pointer.
+    private func hand(_ show: Bool) {
+        if show, !handPushed { NSCursor.pointingHand.push(); handPushed = true }
+        if !show, handPushed { NSCursor.pop(); handPushed = false }
     }
 }
 
