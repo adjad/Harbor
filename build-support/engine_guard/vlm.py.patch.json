@@ -1,7 +1,7 @@
 {
   "path": "omlx/engine/vlm.py",
-  "input_sha256": "d244ebb13b6e9240914ecfef9bcd0e8d450dd9d293eadbac19a15be79f3890f4",
-  "output_sha256": "650adc70d25a8e77cf514abda5739d86b8adf95af386a456c4fe7917a8e6b8b6",
+  "input_sha256": "3ae0a7209f6022280bcc34b165ef41281f958ea7ffa1ed72dec257c414004629",
+  "output_sha256": "dd4ee662cc18b941eaa3a0051cb20fae4333cb7e857e0c3c35fd645451498180",
   "edits": [
     {
       "old": "from ..patches.gemma4_audio import apply_gemma4_audio_patch\n",

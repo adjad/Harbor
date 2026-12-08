@@ -1,7 +1,7 @@
 {
   "version": 2,
   "id": "harbor-engine-overlay-v2",
-  "upstream_tree_sha256": "3f26c4cfa2e2cd21a097902526287d67f862137a089aaf26cfb8dc92bd9cd1c2",
+  "upstream_tree_sha256": "f803ea844a9e8d36062c48a3a233cc1dcafa17b30d30998e3a7bc0d9a0f3c694",
   "patches": [
     {
       "path": "omlx/__init__.py",
@@ -12,17 +12,17 @@
     },
     {
       "path": "omlx/engine/vlm.py",
-      "input_sha256": "d244ebb13b6e9240914ecfef9bcd0e8d450dd9d293eadbac19a15be79f3890f4",
-      "output_sha256": "650adc70d25a8e77cf514abda5739d86b8adf95af386a456c4fe7917a8e6b8b6",
+      "input_sha256": "3ae0a7209f6022280bcc34b165ef41281f958ea7ffa1ed72dec257c414004629",
+      "output_sha256": "dd4ee662cc18b941eaa3a0051cb20fae4333cb7e857e0c3c35fd645451498180",
       "patch": "vlm.py.patch.json",
-      "patch_sha256": "5e77c2fd25ecb9e0a80da38da8fcba978cb80829eea580d2389fd4b0864bfead"
+      "patch_sha256": "e8cec665f6f32df9d96dd85e4fc890a2bf1d261b596bc42756b55e82d2da5c3e"
     },
     {
       "path": "omlx/engine_pool.py",
-      "input_sha256": "1e3152f30bcf52d7b7099da55d9ed33c4efca4be44495c581fbf178051fb9162",
-      "output_sha256": "4e802f728af5033e6a21980c3732f0b0e498babfae730e5249aa4f8df8f21e51",
+      "input_sha256": "008930d37247c705eafc31fd4f76fc5db2173717683de86daff9928885163e65",
+      "output_sha256": "37d4de95222d552279c79699d5712cf9adcc00f3f712c35219daef1154b41c7e",
       "patch": "engine_pool.py.patch.json",
-      "patch_sha256": "b5c5279fad6b63e1e510a8ded1b6ba53801b570f684f9421dd713bf04f57b4e7"
+      "patch_sha256": "1a57f02c3a20c118237f83b2f19607c9396e65234d478d9b16e05a76d7afb15a"
     },
     {
       "path": "omlx/patches/gemma4_verify_attention.py",
@@ -40,24 +40,24 @@
     },
     {
       "path": "omlx/patches/mlx_lm_mtp/batch_generator.py",
-      "input_sha256": "449e448a3dd6faf8c8e7fcd5d0c7b60f9e61a93bac8e1cffb19c4ba920eb2a2a",
-      "output_sha256": "2b1c0552a4020598ad5eeca6eb64167abb118541fa38fd28323a553d5d26c5ea",
+      "input_sha256": "897a10032c97600a749bb31c7e32e231fdeb0a3752b14beceb34d48c6130a5f4",
+      "output_sha256": "9da400a3ee550787e41b2b3a6b697833d2505b3548b377dd7424adcdabf909e5",
       "patch": "batch_generator.py.patch.json",
-      "patch_sha256": "c24ac89fd57eb1101b9b21c76428ce04dd11e696e0da29fc08a7d00e4c2da6b8"
+      "patch_sha256": "184181741e66f772e69960aadde3dc767946f15d8d93c5032cb77189f85599f2"
     },
     {
       "path": "omlx/process_memory_enforcer.py",
-      "input_sha256": "597ab73186116966848cb9480b66f3e70b1d7d71ba20bd2a8990fa27abc6f047",
-      "output_sha256": "1b7480ff7b37851d5859f93ccb25a436c76301717c1a96c266d5997337338f8e",
+      "input_sha256": "7c20c6125ab11e2886f2ddfb794f8f11e83704531630238d490b54c19e9cc38c",
+      "output_sha256": "e841b52c1f9845c76a73fca2c1f77aa06f7195ceaa80fd100c2b1730063f9f47",
       "patch": "process_memory_enforcer.py.patch.json",
-      "patch_sha256": "3588612a59aa462182a3bc7a1411ee05a86a6151716cda35677425133179c552"
+      "patch_sha256": "f7fe1cd6c549cb37400f09e40b3d693d293d3a3bdf557f3fda34bed02db14e89"
     },
     {
       "path": "omlx/server.py",
-      "input_sha256": "eaba1c75a06cb681b64b60823405c1bcf37c56ab9cf051f7bfff2fe414dfa0aa",
-      "output_sha256": "8352ab9d64ffdb1d823fae5f02af32d1bb7a688b764636260430f8bb5a0f39ac",
+      "input_sha256": "9c235a1e5945b25e3504c12f00e67779b54329fe0f0778fb0f05ea7af56949ad",
+      "output_sha256": "c720135d768b8d305b93d697250e5e2a755064d943f5270973f8d9888894dcc8",
       "patch": "server.py.patch.json",
-      "patch_sha256": "395f6c19ad5d1b8cc49cefd1ff25f234052c54675b26274c3e2956f4d2cbece3"
+      "patch_sha256": "75194de7e485ae3db9095f316581d6be7fc9490620954ace452089df9f89ab1e"
     }
   ],
   "additions": [

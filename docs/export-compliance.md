@@ -27,7 +27,7 @@ Last reviewed: 5 December 2026, on `main` after commit `fb0b938`. The iPhone app
 | --- | --- | --- | --- | --- |
 | HTTPS from the Mac app's Swift code | `URLSession` throughout `app/` | TLS | Network | macOS |
 | HTTPS from Harbor's Python service | `service/inference/attributed_transport.py` (`ssl.create_default_context` with certifi's CA list), httpx | TLS | Cloud providers, Google, Hugging Face, web lookups | OpenSSL inside the bundled CPython 3.13 (third-party, standard) |
-| HTTPS inside the engine | oMLX 0.8.5 and its packages (CPython 3.11, huggingface-hub; primp is listed in the engine's notices) | TLS | Model downloads | Third-party, standard. Which TLS libraries the engine binaries link was not inspected |
+| HTTPS inside the engine | oMLX 0.8.6rc1 and its packages (CPython 3.11, huggingface-hub; primp is listed in the engine's notices) | TLS | Model downloads | Third-party, standard. Which TLS libraries the engine binaries link was not inspected |
 | Encrypted vault (optional, off by default) | `app/Sources/HarborApp/HarborVault.swift`, `service/vault.py` | AES-256 (`hdiutil create -encryption AES-256`) | Encrypts Harbor's data folder at rest | macOS |
 | Keychain items | `BrowserBridgeCredentials.swift`, `StudyCredentialStore.swift`, `PlatformCredentialStore.swift`, `ios/App/Keychain.swift` | OS key storage, `SecRandomCopyBytes` | Keys and tokens | macOS / iOS |
 | Browser-bridge frame MAC | `app/Sources/HarborApp/BrowserBridge.swift` | HMAC-SHA256 | Authentication | CryptoKit |
