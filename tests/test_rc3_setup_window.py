@@ -263,9 +263,15 @@ def test_calendar_set_to_add_events_only_is_not_called_denied():
     assert "only add events" in note and "Options next to Harbor" in note and "Full Access" in note
 
     # Still not allowed, and still System Settings: no state, button or request changed.
-    state = _body(setup, "private static func eventKitState(_ entity: EKEntityType) -> State")
+    # Its default `raw` closure has braces of its own: the body starts after the return type.
+    after = setup[setup.index("static func eventKitState(\n        _ entity: EKEntityType,"):]
+    state = _body(after, ") -> State {")
     assert "case .fullAccess: return .allowed" in state and "default: return .notAllowed" in state
     assert "writeOnly" not in state
+    # The state's own read only reads macOS (or a check's stand-in); it never asks.
+    after = setup[setup.index("nonisolated static func eventKitStatus(\n        _ entity: EKEntityType,"):]
+    status = _body(after, ") -> EKAuthorizationStatus {")
+    assert "raw(entity)" in status and "request" not in status and "writeOnly" not in status
     click = _body(setup, "static func eventKitClick(_ status: EKAuthorizationStatus) -> EventKitClick")
     assert "default: return .openSettings" in click
     assert "case .notAllowed: return .openSettings" in _body(
