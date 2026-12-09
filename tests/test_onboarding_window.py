@@ -894,7 +894,9 @@ def test_a_yes_from_macos_counts_before_the_status_catches_up():
     # The rows' own read: macOS's status, then (only while it says not decided) a store's read.
     refresh = _body(setup, "func refresh() async")
     assert "let status = Self.eventKitStatus(entity)" in refresh
-    assert "Self.eventKitState(status: status, proof: proofs[entity], previous: states[item])" in refresh
+    # The row keeps its last answer only while no proof read has hung (eventKitPrevious).
+    assert "Self.eventKitState(status: status, proof: proofs[entity],\n" in refresh
+    assert "previous: Self.eventKitPrevious(states[item], probeHung: hung))" in refresh
     # This launch's yes feeds only the stale-grant line, never the row's state.
     assert "effectiveStatus" not in refresh
     request = _body(setup, "func request(_ item: Item) async")

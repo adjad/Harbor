@@ -444,6 +444,56 @@ struct FirstRunSetupChecks {
         check(FirstRunPermissions.eventKitGates[.event] !== FirstRunPermissions.eventKitGates[.reminder]
               && FirstRunPermissions.eventKitGates[.event] != nil && FirstRunPermissions.eventKitGates[.reminder] != nil,
               "Calendar and Reminders each have their own gate")
+        // Auditor note on build 180: a proof read that never returns must not hold the row
+        // until relaunch. The EventKit gates give such a read up after readAbandonAfter.
+        let abandon = RemindersWriter.Access.readAbandonAfter
+        check(FirstRunPermissions.eventKitGates[.event]?.abandonAfter == abandon
+              && FirstRunPermissions.eventKitGates[.reminder]?.abandonAfter == abandon
+              && FullDiskAccessProbeGate.shared.abandonAfter == nil,
+              "The EventKit gates give a hung read up; Full Disk Access's keeps one blocked thread")
+        let hungGate = FullDiskAccessProbeGate(abandonAfter: abandon)
+        let first = hungGate.claim(now: 1000)
+        check(first != nil && hungGate.claim(now: 1000 + abandon - 1) == nil && !hungGate.hung(now: 1000 + abandon - 1),
+              "Before the limit a running read holds the gate and is not hung")
+        check(hungGate.hung(now: 1000 + abandon), "At the limit the running read counts as hung")
+        let second = hungGate.claim(now: 1000 + abandon)
+        check(second != nil && second != first && hungGate.hung(now: 1000 + abandon),
+              "At the limit a new read may start, and the given-up one still counts as hung")
+        hungGate.leave(first!)
+        check(hungGate.inFlight && !hungGate.hung(now: 1000 + abandon + 1),
+              "The given-up read returning late leaves the new read's claim alone and ends the hang")
+        hungGate.leave(second!)
+        check(!hungGate.inFlight, "The new read's own return frees the gate")
+        let pile = FullDiskAccessProbeGate(abandonAfter: 1)
+        var t: TimeInterval = 0
+        var claims = 0
+        while pile.claim(now: t) != nil && claims < 10 { claims += 1; t += 1 }
+        check(claims == FullDiskAccessProbeGate.maxAbandoned + 1,
+              "Reads that all hang stop at \(FullDiskAccessProbeGate.maxAbandoned) given up (\(claims) claims)")
+        let fdaGate = FullDiskAccessProbeGate()
+        _ = fdaGate.claim(now: 0)
+        check(fdaGate.claim(now: 10_000) == nil && !fdaGate.hung(now: 10_000),
+              "Full Disk Access's gate never gives a read up")
+        // While a read has hung, the row keeps nothing from before: "not decided" shows
+        // Not set with Allow again, instead of an Allowed nothing can check.
+        check(FirstRunPermissions.eventKitPrevious(.allowed, probeHung: true) == nil
+              && FirstRunPermissions.eventKitPrevious(.allowed, probeHung: false) == .allowed,
+              "A hung read drops the kept answer")
+        check(FirstRunPermissions.eventKitState(status: .notDetermined, proof: nil,
+                                                previous: FirstRunPermissions.eventKitPrevious(.allowed, probeHung: true))
+                  == .notAsked
+              && FirstRunPermissions.eventKitState(status: .notDetermined, proof: nil,
+                                                   previous: FirstRunPermissions.eventKitPrevious(.allowed, probeHung: false))
+                  == .allowed,
+              "A hung Calendar read leaves the row at Not set, so Allow can be pressed again")
+        for status in [EKAuthorizationStatus.denied, .restricted, .writeOnly] {
+            for hung in [true, false] {
+                check(FirstRunPermissions.eventKitState(status: status, proof: nil,
+                                                        previous: FirstRunPermissions.eventKitPrevious(.allowed, probeHung: hung))
+                          == .notAllowed,
+                      "A kept Allowed never outlives a denied, restricted or add-only status (\(status.rawValue), hung \(hung))")
+            }
+        }
         FirstRunPermissions.forgetGranted(.calendar)
         FirstRunPermissions.forgetGranted(.reminders)
         // An Automation question nobody answers: "Asking…" while it is new, then Ask again.
