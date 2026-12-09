@@ -209,8 +209,11 @@ final class RemindersWriter {
             private struct Entry { var proof: Proof; var at: TimeInterval; var misses: Int }
             private let lock = NSLock()
             private var entries: [EKEntityType: Entry] = [:]
-            private var reading: Set<EKEntityType> = []
-            private var failed: Set<EKEntityType> = []
+            /// When the running read per kind began: a read that never returns is given up
+            /// after `Access.readAbandonAfter`, so readers don't keep an old proof for good.
+            private var reading: [EKEntityType: TimeInterval] = [:]
+            /// When a reader's fetch first failed in the current run of failures, per kind.
+            private var failingSince: [EKEntityType: TimeInterval] = [:]
             /// When a store last read, per kind: a lone miss soon after it doesn't count.
             private var lastHit: [EKEntityType: TimeInterval] = [:]
 
@@ -243,7 +246,7 @@ final class RemindersWriter {
                 entries[entity] = Entry(proof: proof, at: now, misses: misses)
                 if proof == .reads { lastHit[entity] = now }
                 let shownNow = shown(entity)
-                if shownNow == .readsNothing { failed.remove(entity) }
+                if shownNow == .readsNothing { failingSince[entity] = nil }
                 // A change is a change in what readers go by, not in the raw read.
                 return shownBefore != shownNow
             }
@@ -262,29 +265,44 @@ final class RemindersWriter {
                 lock.lock(); defer { lock.unlock() }
                 entries[entity] = nil
                 lastHit[entity] = nil
-                failed.remove(entity)
+                failingSince[entity] = nil
             }
 
-            /// One read per kind at a time; false while one runs.
-            func beginRead(_ entity: EKEntityType) -> Bool {
+            /// One read per kind at a time; false while one runs. A read running for
+            /// `Access.readAbandonAfter` or longer is given up on (EventKit can hang), so
+            /// the next one may start.
+            func beginRead(_ entity: EKEntityType, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
                 lock.lock(); defer { lock.unlock() }
-                return reading.insert(entity).inserted
+                if let began = reading[entity], now - began < Access.readAbandonAfter { return false }
+                reading[entity] = now
+                return true
+            }
+
+            /// Ends the read that began at `began`; a read given up on that returns later
+            /// leaves the newer one's claim alone.
+            func endRead(_ entity: EKEntityType, began: TimeInterval) {
+                lock.lock(); defer { lock.unlock() }
+                if reading[entity] == began { reading[entity] = nil }
             }
 
             func endRead(_ entity: EKEntityType) {
                 lock.lock(); defer { lock.unlock() }
-                reading.remove(entity)
+                reading[entity] = nil
             }
 
-            /// A reader's fetch came back empty or failed although the proof said it reads.
-            func noteFetch(_ entity: EKEntityType, failed didFail: Bool) {
+            /// A reader's fetch came back empty or failed although the proof said it reads,
+            /// or a good fetch ended such a run.
+            func noteFetch(_ entity: EKEntityType, failed didFail: Bool,
+                           now: TimeInterval = Date().timeIntervalSince1970) {
                 lock.lock(); defer { lock.unlock() }
-                if didFail { failed.insert(entity) } else { failed.remove(entity) }
+                if didFail { failingSince[entity] = failingSince[entity] ?? now } else { failingSince[entity] = nil }
             }
 
-            func fetchFailed(_ entity: EKEntityType) -> Bool {
+            /// Fetches have kept failing for `Access.missGrace` or longer: what "Quit and
+            /// reopen Harbor" is said for. One failure that a later fetch clears is not.
+            func fetchFailed(_ entity: EKEntityType, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
                 lock.lock(); defer { lock.unlock() }
-                return failed.contains(entity)
+                return Access.saysRelaunch(failingSince: failingSince[entity], now: now)
             }
         }
 
@@ -299,6 +317,20 @@ final class RemindersWriter {
         static func keepsReadsThrough(misses: Int, sinceHit: TimeInterval) -> Bool {
             misses == 1 && sinceHit >= 0 && sinceHit < missGrace
         }
+
+        /// Pure: "Quit and reopen Harbor" only once fetches have failed for the whole grace
+        /// window. A single failure just after a grant or a wake clears on the next good
+        /// fetch, and saying "quit" for it sent people to relaunch for nothing (Auditor
+        /// note on build 180).
+        static func saysRelaunch(failingSince: TimeInterval?, now: TimeInterval) -> Bool {
+            guard let since = failingSince else { return false }
+            return now - since >= missGrace
+        }
+
+        /// A proof read (a new store's list of calendars) that hasn't returned in this long
+        /// is given up on, so one hung EventKit call can't hold the readers' proof, or a
+        /// permission row, until Harbor is relaunched.
+        static let readAbandonAfter: TimeInterval = 20
 
         /// Whether Harbor may read right now, never blocking: macOS's status, and while
         /// it says not decided, the last proof. Readers gate every read on this.
@@ -321,13 +353,14 @@ final class RemindersWriter {
         /// last proof is due, one at a time. `changed` runs on the main thread when the
         /// answer moved, so the reader syncs again.
         static func refreshProofIfDue(_ entity: EKEntityType, changed: @escaping @MainActor () -> Void) {
+            let began = Date().timeIntervalSince1970
             guard EKEventStore.authorizationStatus(for: entity) == .notDetermined,
-                  proofs.fresh(entity, now: Date().timeIntervalSince1970) == nil,
-                  proofs.beginRead(entity) else { return }
+                  proofs.fresh(entity, now: began) == nil,
+                  proofs.beginRead(entity, now: began) else { return }
             DispatchQueue.global(qos: .utility).async {
                 let before = proofs.last(entity)
                 proveNow(entity)
-                proofs.endRead(entity)
+                proofs.endRead(entity, began: began)
                 guard before != proofs.last(entity) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated { changed() } }
             }
@@ -976,8 +1009,11 @@ final class RemindersWriter {
         }
         let calendars = store.calendars(for: .reminder)
         if byProof && calendars.isEmpty {
+            // Unavailable (never an empty set) either way; "Quit and reopen" only once
+            // this has lasted the grace window (Access.saysRelaunch).
             Access.proofs.noteFetch(.reminder, failed: true)
-            postUnavailable(Access.relaunchReason(.reminders))
+            postUnavailable(Access.proofs.fetchFailed(.reminder) ? Access.relaunchReason(.reminders)
+                                                                 : "EventKit reported no reminder lists")
             return
         }
         startCompletedHistoryScan()
@@ -1001,8 +1037,8 @@ final class RemindersWriter {
             guard let self else { return }
             guard let reminders else {
                 if byProof { Access.proofs.noteFetch(.reminder, failed: true) }
-                postUnavailable(byProof ? Access.relaunchReason(.reminders)
-                                        : "The Reminders store did not return a result")
+                postUnavailable(byProof && Access.proofs.fetchFailed(.reminder) ? Access.relaunchReason(.reminders)
+                                                                               : "The Reminders store did not return a result")
                 return
             }
             Access.proofs.noteFetch(.reminder, failed: false)

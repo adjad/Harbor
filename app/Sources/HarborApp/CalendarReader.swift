@@ -173,12 +173,17 @@ final class CalendarReader {
             let again = self.readGate.finish()
             // sync_source replaces the active set, so an older read never posts
             // after a newer report.
-            if snapshot == nil && byProof, self.readGate.accept(number) {
+            if snapshot == nil && byProof {
+                // A nil read posts nothing (that would drop the day's events). Only once
+                // reads have kept failing for the grace window does Day say to quit and
+                // reopen; one that a later read clears (a store still loading) says nothing.
                 Access.proofs.noteFetch(.event, failed: true)
-                let report = Access.Report(authorized: false, syncing: false, needsRequest: false,
-                                           reason: Access.relaunchReason(.calendar),
-                                           reasonKind: Access.Source.calendar.reasonKind)
-                self.post(events: [], diagnostics: Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt))
+                if Access.proofs.fetchFailed(.event), self.readGate.accept(number) {
+                    let report = Access.Report(authorized: false, syncing: false, needsRequest: false,
+                                               reason: Access.relaunchReason(.calendar),
+                                               reasonKind: Access.Source.calendar.reasonKind)
+                    self.post(events: [], diagnostics: Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt))
+                }
             } else if let snapshot, self.readGate.accept(number) {
                 Access.proofs.noteFetch(.event, failed: false)
                 self.post(events: snapshot.events, diagnostics: snapshot.diagnostics)

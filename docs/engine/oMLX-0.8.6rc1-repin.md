@@ -62,5 +62,12 @@ All 63 overlay edits apply unchanged, each with its pinned count, and every outp
    (they start the engine). The hosted Metal threadgroup check runs on the pull request.
 3. **Unload now waits up to 5 s** for active requests after asking them to abort. Harbor's Unload in
    Settings and the memory guard's evictions can take that much longer.
-4. **Pre-existing failure.** `tests/test_bundled_engine_startup.py::test_leftover_engine_is_not_probed_first`
+4. **New network features stay off.** 0.8.6rc1 adds an HTTPS listener (`settings.tls`, off by
+   default: `TLSSettings.enabled = False`) and multi-Mac inference (`distributed_inference_enabled`,
+   off by default, plus a separate `omlx cluster` command Harbor never runs). Harbor turns on
+   neither: it starts the engine with `serve --host 127.0.0.1` (`service/engine/manager.py`,
+   `EngineManager.command`) and writes `"server": {"host": "127.0.0.1", ...}` into the engine's own
+   `settings.json`, with no `tls` or `distributed_inference_enabled` key, so both keep oMLX's
+   defaults and the engine listens on this Mac only.
+5. **Pre-existing failure.** `tests/test_bundled_engine_startup.py::test_leftover_engine_is_not_probed_first`
    failed on 0.8.4 and 0.8.5 alike; it is unrelated to the pin.

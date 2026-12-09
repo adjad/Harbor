@@ -335,6 +335,17 @@ import Foundation
         check(misses.beginRead(.event) && !misses.beginRead(.event) && misses.beginRead(.reminder), "one read per kind")
         misses.endRead(.event)
         check(misses.beginRead(.event), "the next read starts once the last ends")
+        // Auditor note on build 180: a read that never returns is given up after
+        // readAbandonAfter, so readers don't keep an old proof until relaunch.
+        let hung = A.ProofCache()
+        check(hung.beginRead(.event, now: 500) && !hung.beginRead(.event, now: 500 + A.readAbandonAfter - 1),
+              "a running read holds the next one back until the limit")
+        check(hung.beginRead(.event, now: 500 + A.readAbandonAfter), "a read hung past the limit is given up on")
+        hung.endRead(.event, began: 500)
+        check(!hung.beginRead(.event, now: 500 + A.readAbandonAfter + 1),
+              "the given-up read returning late leaves the newer read's claim alone")
+        hung.endRead(.event, began: 500 + A.readAbandonAfter)
+        check(hung.beginRead(.event, now: 500 + A.readAbandonAfter + 2), "the newer read's own end frees it")
         // Auditor note on #110: one empty read just after wake must not turn access off,
         // empty Day and reset the store again. A reader across reads → one miss → reads resets once.
         let wake = A.ProofCache()
@@ -367,11 +378,23 @@ import Foundation
         check(A.keepsReadsThrough(misses: 1, sinceHit: 0) && !A.keepsReadsThrough(misses: 2, sinceHit: 1)
               && !A.keepsReadsThrough(misses: 1, sinceHit: 60) && !A.keepsReadsThrough(misses: 1, sinceHit: -1),
               "the grace rule")
-        // A fetch that fails after the proof let the reader in says to quit and reopen.
-        misses.noteFetch(.event, failed: true)
-        check(misses.fetchFailed(.event) && !misses.fetchFailed(.reminder), "a failed fetch is noted per kind")
-        misses.noteFetch(.event, failed: false)
-        check(!misses.fetchFailed(.event), "a good fetch clears it")
+        // A fetch that keeps failing after the proof let the reader in says to quit and
+        // reopen; one that a later fetch clears does not (Auditor note on build 180).
+        misses.noteFetch(.event, failed: true, now: 2000)
+        check(!misses.fetchFailed(.event, now: 2000) && !misses.fetchFailed(.event, now: 2000 + A.missGrace - 1),
+              "one failed fetch is not yet a reason to quit and reopen")
+        misses.noteFetch(.event, failed: true, now: 2030)
+        check(misses.fetchFailed(.event, now: 2000 + A.missGrace) && !misses.fetchFailed(.reminder, now: 2000 + A.missGrace),
+              "fetches failing for the whole grace window, counted from the first, are; per kind")
+        misses.noteFetch(.event, failed: false, now: 2070)
+        check(!misses.fetchFailed(.event, now: 2070), "a good fetch clears it")
+        misses.noteFetch(.event, failed: true, now: 2080)
+        check(!misses.fetchFailed(.event, now: 2080 + A.missGrace - 1),
+              "after a good fetch the window starts again")
+        misses.forget(.event)
+        check(!misses.fetchFailed(.event, now: 9999), "Allow or Start over clears it")
+        check(!A.saysRelaunch(failingSince: nil, now: 1e9) && !A.saysRelaunch(failingSince: 0, now: A.missGrace - 0.5)
+              && A.saysRelaunch(failingSince: 0, now: A.missGrace), "the relaunch rule")
         check(A.relaunchReason(.calendar) == "Quit and reopen Harbor so it can use your calendar."
               && A.relaunchReason(.reminders) == "Quit and reopen Harbor so it can use your reminders.",
               "the relaunch line names the source")

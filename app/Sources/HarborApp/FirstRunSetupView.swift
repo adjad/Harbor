@@ -750,18 +750,56 @@ final class FullDiskAccessProbeGate: @unchecked Sendable {
     static let shared = FullDiskAccessProbeGate()
     private let lock = NSLock()
     private var running = false
+    private var enteredAt: TimeInterval = 0
+    private var holder: UInt64 = 0
+    /// Probes given up on that have not returned yet.
+    private var abandoned: Set<UInt64> = []
+    /// nil: a probe that never returns holds the gate until it does (Full Disk Access,
+    /// one blocked thread at most). Set: after this long the probe is given up on and the
+    /// next one may start (Calendar and Reminders, so one hung EventKit call can't hold a
+    /// permission row until relaunch), at most `maxAbandoned` of them at once.
+    let abandonAfter: TimeInterval?
+    static let maxAbandoned = 3
+
+    init(abandonAfter: TimeInterval? = nil) { self.abandonAfter = abandonAfter }
 
     /// Claims the gate; false when a probe is still running.
-    func enter() -> Bool {
+    func enter() -> Bool { claim(now: Date().timeIntervalSince1970) != nil }
+
+    /// Claims the gate and returns the claim's token; nil while a probe runs that isn't
+    /// yet given up on, or when too many given-up probes are still out.
+    func claim(now: TimeInterval) -> UInt64? {
         lock.lock(); defer { lock.unlock() }
-        if running { return false }
+        if running {
+            guard let after = abandonAfter, now - enteredAt >= after,
+                  abandoned.count < Self.maxAbandoned else { return nil }
+            abandoned.insert(holder)
+        }
+        holder &+= 1
         running = true
-        return true
+        enteredAt = now
+        return holder
     }
 
     func leave() { lock.lock(); running = false; lock.unlock() }
 
+    /// Ends the claim `token`: a given-up probe that returns late leaves a newer claim alone.
+    func leave(_ token: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        abandoned.remove(token)
+        if token == holder { running = false }
+    }
+
     var inFlight: Bool { lock.lock(); defer { lock.unlock() }; return running }
+
+    /// A probe has hung: one given up on hasn't returned, or the running one is past
+    /// `abandonAfter`. Its row must not keep an answer it can no longer check.
+    func hung(now: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if !abandoned.isEmpty { return true }
+        guard running, let after = abandonAfter else { return false }
+        return now - enteredAt >= after
+    }
 }
 
 @MainActor
@@ -1015,7 +1053,9 @@ final class FirstRunPermissions: ObservableObject {
         var relaunch: Set<Item> = []
         for (item, entity) in [(Item.calendar, EKEntityType.event), (.reminders, .reminder)] {
             let status = Self.eventKitStatus(entity)
-            next[item] = Self.eventKitState(status: status, proof: proofs[entity], previous: states[item])
+            let hung = Self.eventKitGates[entity]?.hung(now: Date().timeIntervalSince1970) ?? false
+            next[item] = Self.eventKitState(status: status, proof: proofs[entity],
+                                            previous: Self.eventKitPrevious(states[item], probeHung: hung))
             if Self.eventKitNeedsRelaunch(status: status, state: next[item] ?? .checking,
                                           fetchFailed: RemindersWriter.Access.proofs.fetchFailed(entity)) {
                 relaunch.insert(item)
@@ -1413,12 +1453,12 @@ final class FirstRunPermissions: ObservableObject {
     /// answer in time or an earlier one under `gate` is still running.
     nonisolated static func offMain<Value: Sendable>(within seconds: Double, gate: FullDiskAccessProbeGate,
                                                      _ probe: @escaping @Sendable () -> Value) async -> Value? {
-        guard gate.enter() else { return nil }
+        guard let token = gate.claim(now: Date().timeIntervalSince1970) else { return nil }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Value?, Never>) in
             let once = ProbeOnce(continuation)
             DispatchQueue.global(qos: .userInitiated).async {
                 let value = probe()
-                gate.leave()
+                gate.leave(token)
                 once.resume(value)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { once.resume(nil) }
@@ -1434,7 +1474,16 @@ final class FirstRunPermissions: ObservableObject {
     typealias EventKitProof = RemindersWriter.Access.Proof
 
     nonisolated static let eventKitGates: [EKEntityType: FullDiskAccessProbeGate] =
-        [.event: FullDiskAccessProbeGate(), .reminder: FullDiskAccessProbeGate()]
+        [.event: FullDiskAccessProbeGate(abandonAfter: RemindersWriter.Access.readAbandonAfter),
+         .reminder: FullDiskAccessProbeGate(abandonAfter: RemindersWriter.Access.readAbandonAfter)]
+
+    /// Pure: what a Calendar or Reminders row may keep from its last answer. While the
+    /// proof read has hung (the gate gave up on one, or one runs past readAbandonAfter),
+    /// nothing: the row falls back to macOS's own status, so a "not decided" shows Allow
+    /// again instead of an answer nothing can check until Harbor is relaunched.
+    nonisolated static func eventKitPrevious(_ previous: State?, probeHung: Bool) -> State? {
+        probeHung ? nil : previous
+    }
 
     /// The proof off the main thread, bounded like the Full Disk Access probe: nil
     /// when it didn't answer within `seconds` or the last one is still running. A proof
