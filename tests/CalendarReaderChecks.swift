@@ -341,11 +341,15 @@ import Foundation
         check(hung.beginRead(.event, now: 500) && !hung.beginRead(.event, now: 500 + A.readAbandonAfter - 1),
               "a running read holds the next one back until the limit")
         check(hung.beginRead(.event, now: 500 + A.readAbandonAfter), "a read hung past the limit is given up on")
-        hung.endRead(.event, began: 500)
+        check(!hung.endRead(.event, began: 500, recording: .readsNothing, now: 500 + A.readAbandonAfter + 1)
+              && hung.last(.event) == nil,
+              "the given-up read returning late records nothing")
         check(!hung.beginRead(.event, now: 500 + A.readAbandonAfter + 1),
-              "the given-up read returning late leaves the newer read's claim alone")
-        hung.endRead(.event, began: 500 + A.readAbandonAfter)
-        check(hung.beginRead(.event, now: 500 + A.readAbandonAfter + 2), "the newer read's own end frees it")
+              "and leaves the newer read's claim alone")
+        check(hung.endRead(.event, began: 500 + A.readAbandonAfter, recording: .reads, now: 500 + A.readAbandonAfter + 2)
+              && hung.last(.event) == .reads,
+              "the newer read's own end records its answer")
+        check(hung.beginRead(.event, now: 500 + A.readAbandonAfter + 3), "and frees the claim")
         // Auditor note on #110: one empty read just after wake must not turn access off,
         // empty Day and reset the store again. A reader across reads → one miss → reads resets once.
         let wake = A.ProofCache()

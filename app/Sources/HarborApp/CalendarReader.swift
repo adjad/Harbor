@@ -178,11 +178,17 @@ final class CalendarReader {
                 // reads have kept failing for the grace window does Day say to quit and
                 // reopen; one that a later read clears (a store still loading) says nothing.
                 Access.proofs.noteFetch(.event, failed: true)
-                if Access.proofs.fetchFailed(.event), self.readGate.accept(number) {
-                    let report = Access.Report(authorized: false, syncing: false, needsRequest: false,
-                                               reason: Access.relaunchReason(.calendar),
-                                               reasonKind: Access.Source.calendar.reasonKind)
-                    self.post(events: [], diagnostics: Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt))
+                if Access.proofs.fetchFailed(.event) {
+                    if self.readGate.accept(number) {
+                        let report = Access.Report(authorized: false, syncing: false, needsRequest: false,
+                                                   reason: Access.relaunchReason(.calendar),
+                                                   reasonKind: Access.Source.calendar.reasonKind)
+                        self.post(events: [], diagnostics: Access.diagnostics(for: report, snapshotStartedAt: snapshotStartedAt))
+                    }
+                } else {
+                    // Look again once the window has passed, so a failure that lasts says so
+                    // then, not a heartbeat later.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Access.missGrace) { [weak self] in self?.sync() }
                 }
             } else if let snapshot, self.readGate.accept(number) {
                 Access.proofs.noteFetch(.event, failed: false)

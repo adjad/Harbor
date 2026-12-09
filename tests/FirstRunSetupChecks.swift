@@ -486,6 +486,14 @@ struct FirstRunSetupChecks {
                                                    previous: FirstRunPermissions.eventKitPrevious(.allowed, probeHung: false))
                   == .allowed,
               "A hung Calendar read leaves the row at Not set, so Allow can be pressed again")
+        for status in [EKAuthorizationStatus.denied, .restricted, .writeOnly] {
+            for hung in [true, false] {
+                check(FirstRunPermissions.eventKitState(status: status, proof: nil,
+                                                        previous: FirstRunPermissions.eventKitPrevious(.allowed, probeHung: hung))
+                          == .notAllowed,
+                      "A kept Allowed never outlives a denied, restricted or add-only status (\(status.rawValue), hung \(hung))")
+            }
+        }
         FirstRunPermissions.forgetGranted(.calendar)
         FirstRunPermissions.forgetGranted(.reminders)
         // An Automation question nobody answers: "Asking…" while it is new, then Ask again.

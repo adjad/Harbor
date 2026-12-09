@@ -278,11 +278,17 @@ final class RemindersWriter {
                 return true
             }
 
-            /// Ends the read that began at `began`; a read given up on that returns later
-            /// leaves the newer one's claim alone.
-            func endRead(_ entity: EKEntityType, began: TimeInterval) {
-                lock.lock(); defer { lock.unlock() }
-                if reading[entity] == began { reading[entity] = nil }
+            /// Ends the read that began at `began` and records what it found. A read given up
+            /// on that returns later records nothing and leaves the newer one's claim alone,
+            /// so an old answer can't overwrite a newer one. True when it was recorded.
+            @discardableResult
+            func endRead(_ entity: EKEntityType, began: TimeInterval, recording proof: Proof, now: TimeInterval) -> Bool {
+                lock.lock()
+                guard reading[entity] == began else { lock.unlock(); return false }
+                reading[entity] = nil
+                lock.unlock()
+                record(entity, proof, now: now)
+                return true
             }
 
             func endRead(_ entity: EKEntityType) {
@@ -359,8 +365,9 @@ final class RemindersWriter {
                   proofs.beginRead(entity, now: began) else { return }
             DispatchQueue.global(qos: .utility).async {
                 let before = proofs.last(entity)
-                proveNow(entity)
-                proofs.endRead(entity, began: began)
+                let proof = proofRead(entity)
+                guard proofs.endRead(entity, began: began, recording: proof,
+                                     now: Date().timeIntervalSince1970) else { return }
                 guard before != proofs.last(entity) else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated { changed() } }
             }
