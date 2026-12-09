@@ -1,6 +1,6 @@
 # Harbor privacy policy
 
-Last updated: 7 December 2026
+Last updated: 8 December 2026
 
 This policy covers Harbor for Mac, Harbor for iPhone, the Linux build and the source code in
 this repository. It describes the code on the `main` branch. Features that are on `main` but not

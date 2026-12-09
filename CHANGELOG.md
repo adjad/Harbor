@@ -2,7 +2,7 @@
 
 All notable changes to Harbor are documented here.
 
-## [0.2.1] - 2026-12-07
+## [0.2.1] - 2026-12-08
 
 See [docs/releases/0.2.1.md](docs/releases/0.2.1.md) for the release notes. 0.1.10's GitHub page was
 later titled "Harbor 0.2.0"; the app inside it says 0.1.10, so this version follows it as 0.2.1.
@@ -29,8 +29,8 @@ later titled "Harbor 0.2.0"; the app inside it says 0.1.10, so this version foll
 - **Ready splits its drafted cards into Today and Earlier:** a Today | Earlier switch beside the pager, Today in amber; the counter and arrows work within the group, and Next goes on from Today into Earlier (#94). The switch shows whenever there is more than one card, with an empty side greyed out, and every card is marked NEW or EARLIER. Cards made from a message now carry its arrival time, so they land in the right group (#97).
 - **Day keeps a block at the time it was given.** A block no longer moves to start a minute from now on every refresh. It stays put unless a calendar event, a pinned block, your working hours or its deadline now clash with it, and then it moves once. A block whose time passed without being started stays where it was, marked "Missed. This time passed." with a choice to move it or mark it done. Replan sets new times for the day (#99).
 - **Emails sections fold.** Tapping the open section's header or chevron folds it, so all three can be folded to one-line headers; tapping a folded one opens it and folds the rest. Folding the section that holds an opened email closes the email, as its ✕ would. Folding, opening and closing move together in one smooth motion, with the chevron turning (#107).
-- **Ready's Today | Earlier switch is one track** with a sliding pill on the chosen side, amber for Today (#107).
-- **An empty Brief has a labelled "✦ Analyze now" button,** and the header's sparkle says "Analyze your mail and texts now" on hover. While a Brief is being built neither is shown, so there is no second Analyze now beside it, and the building row reads "Building your Brief…" (#107, #109).
+- **Ready's Today | Earlier switch is one track** with a sliding pill on the chosen side, amber for Today (#107). An Earlier page has the same top row as a Today page, with the switch, pager and ✕ in the same places; a long line of details is shortened instead of pushing the switch onto a row of its own (#112).
+- **An empty Brief has a labelled "✦ Analyze now" button,** and the header's sparkle says "Analyze your mail and texts now" on hover. While a Brief is being built or Harbor is already reading your mail and texts, neither is shown, so there is no second Analyze now beside it, and the building row reads "Building your Brief…" (#107, #109).
 - **Full Disk Access is asked for under Contacts** in setup, the notch's permission page and Settings › Privacy: "Lets Harbor read Mail, Messages and Notes even when those apps are closed." Its button opens that page of System Settings, and the row checks again when you come back. A check of the disk that hangs holds back the next one instead of starting another (#105, #106).
 - **Setup's You step sets your tabs at once.** Picking a group with a follow-up question, such as Student, now switches the Study, Meet or Ideate tab right away instead of waiting for the follow-up answer. The step says "Skip it to keep the tabs you have." (#105, #106).
 - **The first Brief is built during setup.** When setup finishes and a model is ready, Harbor starts the Brief, so a finished one is waiting the first time you open it, instead of "Tap Analyze now." It loads only the model you chose, never a second one, and waits for anything you are asking (#104).
