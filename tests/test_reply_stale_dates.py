@@ -194,3 +194,11 @@ def test_no_usable_arrival_time_leaves_the_card_without_one():
     item["item"].pop("received_ts")
     cards = run([item])
     assert len(cards) == 1 and "received_ts" not in cards[0]
+
+
+@pytest.fixture(autouse=True)
+def _drafted_line_on(monkeypatch):
+    """The drafted-by-Harbor line is off by default since 0.2.2; these tests check where it
+    goes when the person has turned it on, so `mark_drafted_body` really adds it here."""
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)

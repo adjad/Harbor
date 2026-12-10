@@ -87,6 +87,9 @@ final class AskShortcutCenter: ObservableObject {
     @Published private(set) var paused = false
     /// False when voice has no key (the Ask key holds ⇧) or another app owns it.
     @Published private(set) var voiceRegistered = true
+    /// Why Harbor's default isn't ⌥ Space ("⌥ Space is taken by Raycast, so Harbor uses
+    /// ⌘ ⇧ Space"), set at launch; nil when it is, or the person picked their own key.
+    @Published var fallbackNote: String?
 
     /// Set by AppDelegate: unregister the old pair, register the new one live.
     var apply: ((AskShortcut) -> Outcome)?

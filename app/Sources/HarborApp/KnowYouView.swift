@@ -428,29 +428,7 @@ struct KnowYouView: View {
 
     private func choiceGroup(_ label: String, options: [(value: String, label: String, detail: String)],
                              selection: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(textFont(11, weight: .semibold)).foregroundStyle(Theme.textSecondary).textCase(.uppercase)
-            HStack(spacing: 8) {
-                ForEach(options, id: \.value) { option in
-                    let on = selection.wrappedValue == option.value
-                    Button { selection.wrappedValue = option.value } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(option.label).font(textFont(12.5, weight: .medium))
-                            Text(option.detail).font(textFont(10.5)).opacity(0.75)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .foregroundStyle(on ? Color.black : Theme.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10).padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Theme.chipFill))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? Color.clear : Theme.chipStroke, lineWidth: 1))
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-                }
-            }
-        }
+        KnowYouChoiceRow(label: label, options: options, selection: selection, font: textFont)
     }
 
     private var summary: some View {
@@ -497,7 +475,6 @@ struct KnowYouView: View {
                     .help(model.flow.isLastQuestion ? "Leave this one unanswered and finish" : "Leave this one unanswered")
                 primaryButton(model.flow.isLastQuestion ? "Finish" : "Continue") { Task { await model.saveAndContinue() } }
                     .disabled(!model.canContinue)
-                    .help("Each answer is saved when you continue")
             }
         }
         .disabled(model.busy)
@@ -576,5 +553,55 @@ struct KnowYouView: View {
             .opacity(breathe ? 1.0 : 0.85)
             .shadow(color: .white.opacity(0.12), radius: 5)
             .animation(reduceMotion ? nil : .easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathe)
+    }
+}
+
+/// One "How should I talk to you?" row (Tone, Length): its cards are one height and
+/// top-aligned, however many lines each description takes (0.2.2, owner screenshot: the
+/// one-line "Straight to the point" card was shorter and centred beside two-line ones).
+/// `cardHeights` reports each card's laid-out height, for FirstRunSetupChecks.
+struct KnowYouChoiceRow: View {
+    let label: String
+    let options: [(value: String, label: String, detail: String)]
+    @Binding var selection: String
+    let font: (CGFloat, Font.Weight) -> Font
+    var cardHeights: (([CGFloat]) -> Void)? = nil
+    @State private var heights: [String: CGFloat] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(font(11, .semibold)).foregroundStyle(Theme.textSecondary).textCase(.uppercase)
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(options, id: \.value) { option in
+                    let on = selection == option.value
+                    Button { selection = option.value } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(option.label).font(font(12.5, .medium))
+                            Text(option.detail).font(font(10.5, .regular)).opacity(0.75)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(on ? Color.black : Theme.textSecondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Theme.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? Color.clear : Theme.chipStroke, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                        .background(GeometryReader { proxy in
+                            Color.clear.onAppear { report(option.value, proxy.size.height) }
+                                .onChange(of: proxy.size.height) { _, height in report(option.value, height) }
+                        })
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func report(_ value: String, _ height: CGFloat) {
+        guard let cardHeights else { return }
+        heights[value] = height
+        if heights.count == options.count { cardHeights(options.compactMap { heights[$0.value] }) }
     }
 }

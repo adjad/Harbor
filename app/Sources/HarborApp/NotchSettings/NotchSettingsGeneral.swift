@@ -104,6 +104,9 @@ struct NotchSettingsGeneral: View {
                     Text("Press the new shortcut. Esc cancels.").foregroundStyle(Theme.textPrimary)
                 } else {
                     Text(askShortcutLine(current))
+                    if askKeyNote == nil, askKeys.askRegistered, let fallback = askKeys.fallbackNote {
+                        Text(fallback).foregroundStyle(Theme.textMuted)
+                    }
                     if let note = askKeyNote {
                         Text(note).foregroundStyle(Theme.warn)
                     } else if !askKeys.askRegistered {

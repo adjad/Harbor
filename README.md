@@ -218,8 +218,8 @@ More in [docs/build-release.md](docs/build-release.md), [TESTING.md](TESTING.md)
   leave personal data out) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) ·
   [Code of Conduct](CODE_OF_CONDUCT.md)
 
-Harbor is an AI assistant, so check anything important. Mail its model writes for you ends with
-"Drafted with Harbor, an AI assistant." unless you turn that off in Settings
+Harbor is an AI assistant, so check anything important. Mail its model writes for you can end with
+"Drafted with Harbor, an AI assistant." if you turn that on in Settings; it is off by default
 ([which mail](PRIVACY.md#mail-harbor-drafts)). Harbor is for people 18 and over and is not for
 emergencies or medical, legal or financial advice. See also
 [Harbor and the EU AI Act](docs/ai-act.md).

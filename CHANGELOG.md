@@ -15,6 +15,9 @@ See [docs/releases/0.2.2.md](docs/releases/0.2.2.md) for the release notes.
 - **A stuck Calendar or Reminders check no longer holds its row.** After 20 seconds Harbor stops waiting and the row shows Allow again, and "Quit and reopen Harbor" shows only after reading has failed for a full minute. [PRIVACY.md](PRIVACY.md) now says how long the Brief keeps its email summaries and gists (#114).
 - **A new README** with screenshots of Ask, Brief, Day and Ideate (#115, #122).
 
+### Changed
+- **The "Drafted with Harbor, an AI assistant." line is off by default.** Mail Harbor's model writes no longer ends with it unless you turn on Settings › Advanced › Replies › Mark mail drafted by Harbor. If you used 0.2.1 and never touched the switch, your mail no longer gets the line; turn the switch on to keep it. If you turned it on yourself it stays on, and turned on it works as before. [PRIVACY.md](PRIVACY.md#mail-harbor-drafts) lists which mail gets it.
+
 ### Fixed
 - **Promotions, newsletters and automated mail no longer ask for a reply.** Marketing mail, no-reply and automated senders (a survey reminder, an airline's do-not-reply address) get no drafted reply, no "Reply to…" to-do and no place in "Waiting on a reply from you", and promotions stay in Whenever instead of Act now. (#117)
 - **A notice whose date has passed is dropped, not shown as overdue.** An automated reminder about something that has closed leaves the Brief. Your own late work still shows as overdue. (#117)

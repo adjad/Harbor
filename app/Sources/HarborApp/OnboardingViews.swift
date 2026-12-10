@@ -45,15 +45,38 @@ struct VisualEffectBlur: NSViewRepresentable {
 struct OnboardingHeading: View {
     let title: String
     let subtitle: String
+    /// A chip beside the title ("Optional"), when the step can be skipped outright.
+    var badge: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 20, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.system(size: 20, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                if let badge {
+                    Text(badge).font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                        .overlay(Capsule().stroke(Theme.hairline))
+                }
+            }
             Text(subtitle).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.bottom, 18)
+    }
+}
+
+/// A shortcut on a keycap, as macOS draws keys ("⌥ Space").
+struct OnboardingKeycap: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 13, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.22)))
+            .accessibilityLabel("Shortcut \(text)")
     }
 }
 
@@ -111,7 +134,8 @@ struct OnboardingGoogleStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OnboardingHeading(title: "Connect Google",
-                              subtitle: OnboardingGoogleCopy.subtitle)
+                              subtitle: OnboardingGoogleCopy.optionalLine + " " + OnboardingGoogleCopy.subtitle,
+                              badge: OnboardingGoogleCopy.optionalBadge)
             ForEach(model.status.accounts) { account in accountCard(account) }
             if model.authorizing {
                 OnboardingCard(icon: "globe", title: "Waiting for Google…",
@@ -157,8 +181,9 @@ struct OnboardingGoogleStep: View {
                            detail: OnboardingGoogleCopy.connectDetail(model.status)) {
                 // Google's sign-in branding: the button says "Sign in with Google", for a
                 // first account and another one alike.
+                // The same weight as the footer's Skip: connecting is a choice, not the way on.
                 Button(OnboardingGoogleCopy.signInTitle) { model.connect() }
-                    .buttonStyle(FirstRunButtonStyle(primary: first))
+                    .buttonStyle(FirstRunButtonStyle())
                     .disabled(!model.loaded || model.authorizing)
                     .accessibilityHint(first ? "Opens Google's sign-in page in your browser"
                                              : "Adds another Google account. Opens Google's sign-in page in your browser")
@@ -234,7 +259,15 @@ enum OnboardingGoogleCopy {
 
     /// The step's heading line: what the sign-in lets Harbor do, as the scopes it
     /// asks for allow (NotchGoogleModel.consentText says the same in Settings).
-    static let subtitle = "Optional. Brief reads your Gmail and Google Calendar, and Ask can read Drive files, "
+    /// The step is optional, and says what happens without it (0.2.2, the owner's ask).
+    /// True to the code: Mail on this Mac is read with or without Google (MailReader through
+    /// Mail & Notes, MailDBReader through Full Disk Access), and both need that access, which
+    /// setup's last page offers.
+    static let optionalBadge = "Optional"
+    static let optionalLine = "Optional. Skip this and Harbor uses the Mail app on this Mac instead "
+        + "(needs Mail access, offered on the last page)."
+
+    static let subtitle = "With it, Brief reads your Gmail and Google Calendar, and Ask can read Drive files, "
         + "Docs, Sheets, Slides, Google Chat and Contacts. Harbor can also add, complete, edit and delete "
         + "your Google Tasks, the same way it changes your reminders."
 

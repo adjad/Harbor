@@ -74,8 +74,9 @@ person using it knows. In addition:
 - Study materials carry "AI-made from your course pages. Check it against your materials.";
 - the Meet tab says where audio and transcripts go;
 - the README and [TERMS.md](../TERMS.md) say Harbor uses AI and can be wrong;
-- mail Harbor's model wrote ends with "Drafted with Harbor, an AI assistant." (on by default; see
-  50(2) below), so the people who receive it are told too;
+- mail Harbor's model wrote can end with "Drafted with Harbor, an AI assistant." (off by default
+  since 0.2.2, the person turns it on; see 50(2) below); when it is on, the people who receive the
+  mail are told too, and when it is off they are not (see the open counsel question under 50(2));
 - the Slack and Discord bot ("People can ask Harbor") answers other people only with fixed
   sentences (`service/delegate/kinds.py`). Its help and fallback replies say "I'm Harbor, {name}'s
   automated assistant", people the owner has not allowed get "I'm an automated assistant …", and it
@@ -92,7 +93,7 @@ substantially alter what the person wrote. Feasibility record, path by path:
 
 | Output that leaves Harbor | How it is sent | Machine-readable marking feasible? | Today |
 | --- | --- | --- | --- |
-| Mail the model wrote in Ask (`send_email`, `reply_to_email`, `draft_email`, `schedule_send` to email), and the note the model writes above a forwarded mail (`forward_email`'s `note`); `service/mail_mark.py` `mail_field` decides which calls carry it | AppleScript `outgoing message` (`OutboundSender.swift`, `MailReplyScript.swift`) | No. Mail's scripting sets subject and content only; it cannot add headers. | Visible line "Drafted with Harbor, an AI assistant." under the body or forward note, added before the approval card (`service/agent/loop.py`, `service/mail_mark.py`); the forwarded original is never changed; on by default |
+| Mail the model wrote in Ask (`send_email`, `reply_to_email`, `draft_email`, `schedule_send` to email), and the note the model writes above a forwarded mail (`forward_email`'s `note`); `service/mail_mark.py` `mail_field` decides which calls carry it | AppleScript `outgoing message` (`OutboundSender.swift`, `MailReplyScript.swift`) | No. Mail's scripting sets subject and content only; it cannot add headers. | Visible line "Drafted with Harbor, an AI assistant." under the body or forward note, added before the approval card (`service/agent/loop.py`, `service/mail_mark.py`); the forwarded original is never changed; off by default since 0.2.2, added when the person turns it on |
 | The Brief reply composer's draft | Same as above, after the person edits it | No, as above | Visible line, added to the model's draft (`service/assistant/email_reply_api.py`); the person can delete it before Send. For a Gmail-only account the draft, with the line, is copied for the person to paste into Gmail |
 | Proactive "Reply drafted" cards | Same as above, after the person edits it | No, as above | Visible line on model-written drafts only, never on template drafts (`service/proactive/prepare.py`); the person can delete it |
 | Mail whose body or forward note is the person's own words: dictated in any of the person's messages in the Ask conversation (four words or longer found word for word, or a shorter body that is the whole of what follows "saying", a colon or a quotation mark; text the app fills in from "Ask about this" does not count), or sent by the typed task engine | Same as above | No, as above | Not marked, on purpose: the text is the person's |
@@ -113,9 +114,17 @@ Most of these are drafts the person reads, can edit and approves on a card befor
 may fall under the assistive-editing exception. That is not settled.
 
 **Decided (EU-01, owner, 5 December 2026):** option (c). Mail Harbor's model wrote gets a visible
-line, "Drafted with Harbor, an AI assistant.", after one blank line under the body. It is on by
-default; the person turns it off in Settings › Advanced › Replies › Mark mail drafted by Harbor
-(`mark_mail_drafts` in `~/.moe/mail/settings.json`; `GET`/`PUT /assistant/mail/drafted-line`).
+line, "Drafted with Harbor, an AI assistant.", after one blank line under the body.
+
+**Decided (owner, 10 December 2026, for 0.2.2):** the line is **off by default**. The Settings
+switch stays and provides the marking on request: the person turns it on in Settings › Advanced ›
+Replies › Mark mail drafted by Harbor (`mark_mail_drafts` in `~/.moe/mail/settings.json`;
+`GET`/`PUT /assistant/mail/drafted-line`). Only a stored `true`, which only that switch writes,
+turns it on, so a person who never touched the switch gets off and one who turned it on keeps it.
+With it on, the line works as described here; with it off, mail goes without it and a copy the
+model echoes is taken out. **Open (counsel):** whether an opt-in visible line meets 50(2) for the
+paths marked "No" above; with the default off, those paths carry no marking unless the person
+turns it on.
 It also goes under a note the model writes above a forwarded mail, never under the forwarded
 original. It is never added to words the person dictated in any of their messages
 in the conversation (four words or longer found word for word, or a shorter body that is the whole of what follows "saying", a colon or a quotation mark; text the app fills in from "Ask about this" does not count), to templates, to texts or chat messages, or twice. A reply that quotes an earlier Harbor mail can show the quoted line as well as its own. The line is visible,

@@ -18,8 +18,10 @@ IMPORTANT rules:
 - Never under words the person dictated in any of their messages in the conversation, never
   under templates, never in iMessage, SMS or a chat app, and never twice: any copy of the
   line is taken out before one is added.
-- The switch (`mark_mail_drafts` in ~/.moe/mail/settings.json) is ON by default. Only a real
-  JSON false turns it off; a missing, unreadable or odd file means on.
+- The switch (`mark_mail_drafts` in ~/.moe/mail/settings.json) is OFF by default (the
+  owner's decision for 0.2.2). Only a real JSON true, which only the Settings switch writes,
+  turns it on; a missing, unreadable or odd file means off, so a person who never touched
+  the switch gets off and one who turned it on keeps it.
 - The line is never learned as the person's style: `strip_mark` is used where sent mail
   becomes a writing sample.
 """
@@ -81,8 +83,8 @@ def _write(value: dict) -> None:
 
 
 def enabled() -> bool:
-    """On unless the file holds a real JSON false."""
-    return _read().get(_KEY) is not False
+    """Off unless the file holds a real JSON true."""
+    return _read().get(_KEY) is True
 
 
 def set_enabled(value: bool) -> bool:

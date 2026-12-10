@@ -204,14 +204,16 @@ struct OnboardingCustomizeStep: View {
 /// Ask is shown selected, as the notch opens on it.
 struct OnboardingTabStripPreview: View {
     let tabs: [NotchTab]
+    /// The tab drawn chosen (the tour's pictures pick their own).
+    var selected: Int = 0
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
-                Text(tab.title).font(.system(size: 11.5, weight: index == 0 ? .semibold : .regular))
-                    .foregroundStyle(index == 0 ? Color.black : Theme.textSecondary)
+                Text(tab.title).font(.system(size: 11.5, weight: index == selected ? .semibold : .regular))
+                    .foregroundStyle(index == selected ? Color.black : Theme.textSecondary)
                     .padding(.horizontal, 10).padding(.vertical, 3)
-                    .background(Capsule().fill(index == 0 ? Color.white : .clear))
+                    .background(Capsule().fill(index == selected ? Color.white : .clear))
             }
         }
         .padding(2)

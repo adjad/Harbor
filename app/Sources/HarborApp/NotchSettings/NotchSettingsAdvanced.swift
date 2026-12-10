@@ -145,7 +145,7 @@ struct NotchSettingsAdvanced: View {
         }
     }
 
-    /// The line under mail Harbor's model wrote (service/mail_mark.py). On by default; unknown
+    /// The line under mail Harbor's model wrote (service/mail_mark.py). Off by default; unknown
     /// shows Check, never a guessed on or off.
     private var mailDraftedLineRow: some View {
         NotchSettingsRow("Mark mail drafted by Harbor", help: QuickSettingsText.mailDraftedLineHelp,

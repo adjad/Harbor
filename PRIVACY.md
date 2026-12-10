@@ -250,7 +250,8 @@ What Harbor treats as Google). The general explanation of the log is not shown w
 
 ## Mail Harbor drafts
 
-Mail that Harbor's model wrote ends with this line, after one blank line (since Harbor 0.2.1):
+When you turn it on, mail that Harbor's model wrote ends with this line, after one blank line
+(since Harbor 0.2.1; off by default since 0.2.2):
 
 > Drafted with Harbor, an AI assistant.
 
@@ -272,9 +273,11 @@ Harbor can show that mail's line as well as its own.
 
 In the Brief's reply box and on a "Reply drafted" card you can delete the line before you send,
 and in a draft Harbor opens in Mail you can delete it there. The approval card in Ask cannot be
-edited, so to send an Ask mail without it, turn the line off. It is on by default; turn it off in
+edited, so to send an Ask mail without it, turn the line off. It is off by default; turn it on in
 Settings › Advanced › Replies › Mark mail drafted by Harbor. The choice is kept in
-`~/.moe/mail/settings.json`.
+`~/.moe/mail/settings.json`. If you used Harbor 0.2.1 and never touched this switch, your mail
+no longer gets the line from 0.2.2 on; turn the switch on to keep it. If you turned it on
+yourself, it stays on.
 
 ## What can leave your device
 

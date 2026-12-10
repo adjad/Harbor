@@ -313,3 +313,11 @@ def test_only_the_named_channels_send_is_offered(prompt, barred):
 def test_after_email_or_text_a_note_saying_is_the_message(prompt, barred):
     registry = {"create_note": None, "append_note": None, "send_email": None}
     assert ("create_note" in mo.ask_forbidden_tools(prompt, registry)) is barred
+
+
+@pytest.fixture(autouse=True)
+def _drafted_line_on(monkeypatch):
+    """The drafted-by-Harbor line is off by default since 0.2.2; these tests check where it
+    goes when the person has turned it on, so `mark_drafted_body` really adds it here."""
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)

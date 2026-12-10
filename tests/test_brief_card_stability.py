@@ -198,7 +198,9 @@ class LeavesBeforeADraft(Counting):
         return await super().__call__(system, material, abort, tokens)
 
 
-def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store):
+def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store, monkeypatch):
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)  # the drafted-by-Harbor line, turned on
     model = LeavesBeforeADraft()
     texts_to = lambda item: "+15551234567"  # noqa: E731
     run(store, model, items_for(), resolve=texts_to)
@@ -207,6 +209,7 @@ def test_the_model_leaving_before_a_draft_keeps_the_drafts_already_shown(store):
     # Mom's is a text and never does.
     from service.mail_mark import mark_drafted_body
     mail = mark_drafted_body(model.draft)
+    assert mail.endswith("\n\nDrafted with Harbor, an AI assistant.")
 
     def drafts():
         return {c["sources"][0]["who"]: (c["action"].get("draft_source"), c["action"]["draft"])

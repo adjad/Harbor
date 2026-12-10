@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // (FirstRunSetup.shouldShow); Settings › Privacy's Permissions… opens it at that step.
     private var firstRunWindow: NSWindow?
     private var firstRunCloseObserver: NSObjectProtocol?
+    /// Brings the setup window back after a macOS question or System Settings (SetupComesBack).
+    private var setupComesBack = SetupComesBack()
     private var firstRunFinishing = false
     private var firstRunPermissionStates: [FirstRunPermissions.Item: FirstRunPermissions.State] = [:]
     // The window's Getting to know you and Google steps keep their state while
@@ -540,8 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the overlay; the same key with ⇧ asks by voice.
         // The shortcut was read when the delegate was built, before a fresh start or a
         // committed Reset cleared the defaults: read it again.
-        askShortcut = AskShortcut.stored()
-        registerAskKeys(askShortcut)
+        registerAskKeysAtLaunch()
         AskShortcutCenter.shared.apply = { [weak self] shortcut in
             self?.changeAskShortcut(to: shortcut) ?? .unavailable
         }
@@ -611,6 +612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.model.onResize()
             }
         }
+        watchSetupComesBack()
         NotificationCenter.default.addObserver(
             forName: .harborStepAside, object: nil, queue: .main
         ) { [weak self] _ in
@@ -776,6 +778,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.isMovableByWindowBackground = true
         win.appearance = NSAppearance(named: .darkAqua)
         win.isReleasedWhenClosed = false
+        // Stays on screen while macOS's question or System Settings is in front; it comes
+        // back in front after them (watchSetupComesBack). Its level is left alone.
+        win.hidesOnDeactivate = false
         win.contentView = onboardingContent()
         win.center()
         firstRunWindow = win
@@ -796,6 +801,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // later (Permissions…, Change Setup…) nothing has read the status yet.
         if FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }), setupModel.status?.canAnswer != true { notifyWhenReady() }
         NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
+    /// Whether the setup window is the thing on screen to come back to: up, not put away in
+    /// the Dock, and not standing aside for the notch's setup guide.
+    private var setupWindowUp: Bool {
+        guard let win = firstRunWindow else { return false }
+        return win.isVisible && !win.isMiniaturized && !firstRunHiddenForGuide
+    }
+
+    /// Every permission row, and a question macOS asks on its own (a folder's), can send
+    /// the keyboard to another app; the setup window comes back in front after it.
+    private func watchSetupComesBack() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let isHarbor = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+                if self.setupComesBack.activated(app?.bundleIdentifier, isHarbor: isHarbor, setupUp: self.setupWindowUp) {
+                    self.bringSetupBack(activate: !isHarbor)
+                }
+            }
+        }
+        center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.setupComesBack.terminated(app?.bundleIdentifier, setupUp: self.setupWindowUp) {
+                    self.bringSetupBack(activate: true)
+                }
+            }
+        }
+    }
+
+    private func bringSetupBack(activate: Bool) {
+        guard let win = firstRunWindow, setupWindowUp else { return }
+        OnboardingTimeline.record("setup window brought back after a macOS question")
+        if activate { NSApp.activate(ignoringOtherApps: true) }
         win.makeKeyAndOrderFront(nil)
     }
 
@@ -1468,6 +1512,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var hotKeysPaused = false
 
+    /// The person's own key as it is (a clash is flagged in Settings, never re-picked).
+    /// Otherwise the first key of AskShortcut.defaultChain that macOS, a running launcher
+    /// (Claude, ChatGPT, Raycast…) and RegisterEventHotKey all leave free, kept for next
+    /// time, and one line saying why when it isn't ⌥ Space. Never takes a key from another app.
+    private func registerAskKeysAtLaunch() {
+        let defaults = UserDefaults.standard
+        guard !AskShortcut.chosenByPerson(defaults) else {
+            askShortcut = AskShortcut.stored(defaults)
+            registerAskKeys(askShortcut)
+            return
+        }
+        var taken = AskShortcut.takenByMacOS(
+            UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:])
+        taken.merge(AskShortcut.takenByLaunchers(
+            runningBundleIDs: NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))) { macOS, _ in macOS }
+        // ⌥ Space first on every launch (the owner prefers it): a fallback picked while a
+        // launcher was open lasts only while ⌥ Space is still taken.
+        let chain = AskShortcut.defaultChain
+        var picked = AskShortcut.pickDefault(chain: chain, taken: taken)
+        while let candidate = picked.pick {
+            askShortcut = candidate
+            registerAskKeys(candidate)
+            if hotKey?.registered == true { break }
+            hotKey?.unregister(); voiceHotKey?.unregister()
+            hotKey = nil; voiceHotKey = nil
+            taken[candidate] = "another app"
+            picked = AskShortcut.pickDefault(chain: chain, taken: taken)
+        }
+        if picked.pick == nil {
+            // Every default is held: ⌥ Space stays named (Ask shows it as taken) until one is picked.
+            askShortcut = .standard
+            registerAskKeys(.standard)
+        }
+        AskShortcut.saveAutoPicked(picked.pick, defaults)
+        AskShortcutCenter.shared.fallbackNote = AskShortcut.fallbackNote(pick: picked.pick, skipped: picked.skipped)
+        // Fixed words only: the note can name another app, which the unified log must not carry.
+        if picked.skipped.isEmpty == false { NSLog("Harbor: the Ask key default moved past a key that was taken") }
+    }
+
     private func reportAskKeys() {
         AskShortcutCenter.shared.report(current: askShortcut, askRegistered: hotKey?.registered ?? false,
                                         voiceRegistered: voiceHotKey?.registered ?? false, paused: hotKeysPaused)
@@ -1494,6 +1577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerAskKeys(shortcut)
         if hotKey?.registered == true {
             shortcut.save()
+            AskShortcutCenter.shared.fallbackNote = nil   // the person's own key now
             return .applied
         }
         hotKey?.unregister(); voiceHotKey?.unregister()
