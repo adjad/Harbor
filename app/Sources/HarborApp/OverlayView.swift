@@ -698,8 +698,11 @@ struct OverlayView: View {
 
     private var windowControls: some View {
         HStack(spacing: 4) {
-            if model.tab == .ask && (!model.turns.isEmpty || model.showingCorpus) {
-                ctrl("square.and.pencil", "New chat (⌘N)", label: "New chat", { model.newChat() })
+            // Always there on Ask (dimmed with nothing to clear), so the row
+            // doesn't gain a button when the first answer lands.
+            if model.tab == .ask {
+                ctrl("square.and.pencil", "New chat (⌘N)", label: "New chat",
+                     enabled: !model.turns.isEmpty || model.showingCorpus, { model.newChat() })
             }
             // Brief and Day: one column or two, one choice for both. The icon
             // shows the layout the click switches to.
@@ -711,8 +714,9 @@ struct OverlayView: View {
                      toggle: (label: "Two columns", isOn: wideChosen),
                      { setWide(!wideChosen) })
             }
-            // Brief and Day: ask about your day out loud; it opens Ask and listens.
-            if model.tab != .ask && model.tab != .research {
+            // Every tab but Ask (its mic is in the question box): ask out loud; it
+            // opens Ask and listens.
+            if NotchToolbar.showsMic(on: model.tab) {
                 AskShortcutReader { _, voice in
                     ctrl("mic", AskShortcut.voiceHelp(voice: voice), label: "Ask by voice", { model.toggleVoice() })
                 }
@@ -1094,8 +1098,18 @@ struct OverlayView: View {
                         if model.offersTryAnother { tryAnotherRow }
                         Color.clear.frame(height: 1).id("bottom")
                     }
+                    // Room for the fade below, so the last line clears it at the end.
+                    .padding(.bottom, AskTrace.transcriptFade)
                 }
                 .frame(maxHeight: askScrollCap)
+                // A line cut in half by the transcript's bottom edge read as garbled
+                // text under the panel: it fades into the surface instead.
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [Theme.surface.opacity(0), Theme.surface], startPoint: .top, endPoint: .bottom)
+                        .frame(height: AskTrace.transcriptFade)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .anchorPreference(key: AskTranscriptBounds.self, value: .bounds) { $0 }
                 // Back from another tab with the conversation unchanged: where it
                 // was left (PanelScrollMemory). Anything new since goes to the end.
@@ -1232,12 +1246,8 @@ struct OverlayView: View {
                     }
                     .foregroundStyle(Theme.bad)
                 }
-                if !turn.activity.isEmpty {
-                    ForEach(turn.activity.indices, id: \.self) { i in
-                        Text(turn.activity[i]).font(.harbor(.body, design: .monospaced))
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                }
+                // The tool trace ("get_my_day_plan — ok", "→ Day plan for…") is not part of
+                // the answer: it sits behind Details with the rest of the reply's record.
                 if turn.nodeResultID != nil {
                     // Remote titles and bodies are presentation only. Never parse
                     // links or create ScriptRunner controls from node content.
@@ -1254,7 +1264,7 @@ struct OverlayView: View {
                         .background(Capsule().fill(Theme.chipFill))
                         .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
                 }
-                let hasDetails = !debugHeadline(for: turn).isEmpty || !(turn.routeReason ?? "").isEmpty
+                let hasDetails = AskTrace.hasDetails(headline: debugHeadline(for: turn), reason: turn.routeReason, activity: turn.activity)
                 let showDetails = hasDetails && (model.debugMode != detailsToggled.contains(turn.id))
                 // Turns here are finished; the reply still streaming is liveTurn.
                 // The newest reply still holds an unsent draft card: Copy waits for
@@ -1311,7 +1321,15 @@ struct OverlayView: View {
                     .font(.harbor(.caption, design: .monospaced))
                     .foregroundStyle(Theme.textMuted)
             }
+            // The tool calls, one per line, each wrapped whole: never cut mid-word.
+            ForEach(Array(turn.activity.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.harbor(.caption, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.hairline, lineWidth: 1))
@@ -1343,10 +1361,13 @@ struct OverlayView: View {
         if model.isProcessing && (model.dailySyncProgress == nil || model.dailySyncProgress == 1) {
             ProcessingRow(label: model.processingLabel)
         }
-        if !model.activity.isEmpty {
+        // While it works the status row says so ("Running tools…"); the raw trace
+        // shows live only in Debug Mode, and behind Details once the reply is in.
+        if AskTrace.showsLive(debugMode: model.debugMode), !model.activity.isEmpty {
             ForEach(model.activity.indices, id: \.self) { i in
-                Text(model.activity[i]).font(.harbor(.body, design: .monospaced))
+                Text(model.activity[i]).font(.harbor(.caption, design: .monospaced))
                     .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         if let p = model.pending { confirmCard(p) }
@@ -2054,4 +2075,26 @@ extension AnyTransition {
             removal: .modifier(active: NotchPageShift(slide: slide, arriving: false, away: true),
                                identity: NotchPageShift(slide: slide, arriving: false, away: false)))
     }
+}
+
+
+/// Ask's tool trace: where it shows.
+enum AskTrace {
+    /// A finished reply has Details when there is anything to put behind it:
+    /// the model and timing line, the route's reason, or the tools it called.
+    static func hasDetails(headline: String, reason: String?, activity: [String]) -> Bool {
+        !headline.isEmpty || !(reason ?? "").isEmpty || !activity.isEmpty
+    }
+
+    /// The raw trace under a reply still being written: Debug Mode only.
+    static func showsLive(debugMode: Bool) -> Bool { debugMode }
+
+    /// The height the transcript's bottom edge fades over.
+    static let transcriptFade: CGFloat = 14
+}
+
+/// The header's buttons that depend on the tab.
+enum NotchToolbar {
+    /// "Ask by voice" is on every tab except Ask, whose question box has the mic.
+    static func showsMic(on tab: NotchTab) -> Bool { tab != .ask }
 }

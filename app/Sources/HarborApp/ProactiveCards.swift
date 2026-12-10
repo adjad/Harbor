@@ -1014,6 +1014,8 @@ struct ProactiveBriefSection: View, Equatable {
     @ViewBuilder private func metaBody(_ line: String, color: Color, group: BriefReady.PageGroup?) -> some View {
         let font: Font = .harbor(size: 10, weight: .medium, design: .monospaced)
         if let group {
+            // Not "NEW · NEW": the group's word stands in for the line's own (metaAfterGroup).
+            let line: String = BriefReady.metaAfterGroup(line)
             HStack(spacing: 0) {
                 Text(group.metaWord).foregroundStyle(group == .today ? Theme.warn : Theme.textMuted)
                     .font(font).tracking(0.6).lineLimit(1).fixedSize()
@@ -1030,6 +1032,7 @@ struct ProactiveBriefSection: View, Equatable {
     private func metaText(_ line: String, color: Color, group: BriefReady.PageGroup?) -> Text {
         guard let group else { return Text(line).foregroundStyle(color) }
         let word = Text(group.metaWord).foregroundStyle(group == .today ? Theme.warn : Theme.textMuted)
+        let line: String = BriefReady.metaAfterGroup(line)
         return line.isEmpty ? word : word + Text(" · " + line).foregroundStyle(color)
     }
 
@@ -2775,7 +2778,7 @@ struct ProactiveBriefSection: View, Equatable {
         guard today.isShowingCurrentDay, let plan = today.currentPlan else { return [] }
         let bounds = today.dayInterval
         let blocks = plan.displayBlocks.map {
-            DayBlockInput(id: $0.id, title: $0.title, start: $0.start, end: $0.end, kind: $0.kind,
+            DayBlockInput(id: $0.id, title: $0.title, shown: DayTitle.clean($0.display_title), start: $0.start, end: $0.end, kind: $0.kind,
                           taskID: $0.task_id, evidenceID: $0.evidence_id)
         }
         let completable: [String: DailyNeedsYou.Item] = Dictionary(

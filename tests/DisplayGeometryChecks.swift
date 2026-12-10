@@ -458,6 +458,34 @@ struct DisplayGeometryChecks {
             check(l.tabScrollCap(headerHeight: header + 10) == cap - 10, "\(name): header grows, scroll shrinks")
             check(l.tabScrollCap(headerHeight: 30.4) == l.tabScrollCap(headerHeight: 31), "\(name): header rounds up")
         }
+        // Every display Harbor opens on, smallest to largest: a 13" Air at its default and at
+        // More Space, larger-text modes down to 745 pt, a 16" Pro at More Space, a notchless
+        // Mac and external monitors. A panel holding a full cap always fits above the bottom edge,
+        // at the usual header and at a larger Text size's.
+        let everyDisplay: [(String, DisplayMetrics)] = [
+            ("Air 13 default", notched(1470, 956)), ("Air 13 More Space", notched(1710, 1112)),
+            ("Air 13 larger text", notched(1280, 832)), ("smallest scaled mode", notched(1147, 745, notch: 141)),
+            ("MBP 14 More Space", notched(1800, 1169)), ("MBP 16 default", notched(1728, 1117)),
+            ("MBP 16 More Space", notched(2056, 1329)), ("MBP 16 larger text", notched(1496, 967)),
+            ("notchless Air", notchless(1440, 900)), ("notchless 13 larger text", notchless(1280, 800)),
+            ("1080p monitor", monitor(1920, 1080)), ("small monitor", monitor(1280, 720)), ("5K monitor", monitor(2560, 1440)),
+        ]
+        for (name, d) in everyDisplay {
+            let l = SurfaceLayout.make(for: d)
+            check(l.maxPanelHeight > 0 && l.maxPanelHeight <= d.frame.height - SurfaceLayout.screenMargin,
+                  "\(name): the panel stops above the bottom edge (\(l.maxPanelHeight) of \(d.frame.height))")
+            check(l.expandedFrame(contentHeight: 5000).minY >= d.frame.minY + SurfaceLayout.screenMargin - 0.5,
+                  "\(name): an overflowing panel's bottom stays on screen")
+            check(l.expandedWidth <= d.frame.width && l.expandedFrame(contentHeight: 300).minX >= d.frame.minX
+                    && l.expandedFrame(contentHeight: 300).maxX <= d.frame.maxX, "\(name): the panel fits across")
+            for head in [30, 44] as [CGFloat] {
+                for cap in [l.tabScrollCap(headerHeight: head), l.pageContentCap(headerHeight: head), l.studyContentCap(headerHeight: head)] {
+                    check(cap >= SurfaceLayout.minTabScroll, "\(name): a tab keeps at least \(SurfaceLayout.minTabScroll) pt")
+                    check(l.contentTopInset + head + insets + cap <= l.maxPanelHeight,
+                          "\(name): header \(head) + cap \(cap) fits in \(l.maxPanelHeight)")
+                }
+            }
+        }
         check(SurfaceLayout.make(for: notched(1512, 982)).tabScrollCap(headerHeight: 30) == 872, "14in cap is 872 pt")
         check(SurfaceLayout.make(for: notched(1352, 878)).tabScrollCap(headerHeight: 30) == 768, "14in larger-text cap is 768 pt")
         // Cards hang under the menu bar and a gap.

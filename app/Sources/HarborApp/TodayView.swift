@@ -41,6 +41,8 @@ struct TodayBlockMember: Decodable {
 struct TodayBlock: Decodable, Identifiable {
     let id: String
     let title: String
+    /// The title tidied for display (absent from an older service). `title` stays raw for matching.
+    var display_title: String? = nil
     let start: Double
     let end: Double?
     let kind: String
@@ -1948,7 +1950,8 @@ extension TodayPlan {
     /// The workspace's "Needs you" items, for the timeline and the badge.
     var dayNeeds: [DayNeedInput] {
         (workspace?.attention ?? []).map {
-            DayNeedInput(id: $0.id, title: $0.title, source: $0.source, due: $0.due_ts, allDay: $0.all_day == true)
+            DayNeedInput(id: $0.id, title: $0.title, source: $0.source, due: $0.due_ts, allDay: $0.all_day == true,
+                         shown: DayTitle.clean($0.display_title), summary: DayTitle.clean($0.summary_title))
         }
     }
 

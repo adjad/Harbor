@@ -33,6 +33,7 @@ struct MarkdownChecks {
             case .table: return "table"
             case .list: return "list"
             case .code: return "code"
+            case .heading: return "heading"
             }
         }
     }
@@ -47,7 +48,7 @@ struct MarkdownChecks {
     static func visibleText(_ blocks: [MarkdownView.Block]) -> String {
         blocks.map { block in
             switch block.kind {
-            case .paragraph, .code:
+            case .paragraph, .code, .heading:
                 return block.body
             case .table:
                 return block.tableRows.flatMap { $0 }.joined(separator: " ")
@@ -655,6 +656,34 @@ struct MarkdownChecks {
         growingPrefixChecks()
         existingMarkdownChecks()
         streamingBoldChecks()
+        headingChecks()
         print("Markdown contract passed (\(assertions) assertions)")
+    }
+
+    /// "# Title" is a heading, never a literal "#" line (Ideate and Ask both use MarkdownView).
+    static func headingChecks() {
+        let doc = parse("# Trip plan\nPack light.\n\n## Day one ##\n- Museum\n- Dinner\n### Notes\nBring a charger.")
+        check(kindNames(doc) == ["heading", "paragraph", "heading", "list", "heading", "paragraph"], "headings split the prose: \(kindNames(doc))")
+        let heads = doc.filter { if case .heading = $0.kind { return true }; return false }
+        check(heads.map(\.body) == ["Trip plan", "Day one", "Notes"], "the title without its #s, closing ones too: \(heads.map(\.body))")
+        check(heads.map(\.level) == [1, 2, 3], "levels 1 to 3")
+        check(!visibleText(doc).contains("#"), "no literal # is shown")
+        check(kindNames(parse("#hashtag and #another")) == ["paragraph"], "a hashtag is not a heading")
+        check(kindNames(parse("#")) == ["paragraph"] && kindNames(parse("# ")) == ["paragraph"], "a bare # stays text")
+        check(kindNames(parse("Issue #12 is fixed")) == ["paragraph"], "a # inside a line is text")
+        check(kindNames(parse("```\n# a comment\n```")) == ["code"], "a # inside code stays code")
+        check(parse("####### seven").first?.kind == .paragraph, "seven #s is not a heading")
+        check(MarkdownView.headingStep(1) > MarkdownView.headingStep(2) && MarkdownView.headingStep(2) > MarkdownView.headingStep(3)
+                && MarkdownView.headingStep(3) == MarkdownView.headingStep(6) && MarkdownView.headingStep(3) > 0,
+              "three sizes, each larger than body text")
+        // A reply that streams in parses the same as the finished text at every length.
+        let answer = "# Plan\n\nFirst part.\n\n- one\n- two\n\n## Next\n\nSecond part with `code`.\n\n1. a\n2. b\n\n### Last\nDone."
+        MarkdownView.resetStreamingMemo()
+        var shown = "", mismatches = 0
+        for ch in answer {
+            shown.append(ch)
+            if !identical(MarkdownView.streamingBlocks(shown), parse(shown)) { mismatches += 1 }
+        }
+        check(mismatches == 0, "streaming with headings matches a whole parse at every length (\(mismatches) mismatches)")
     }
 }

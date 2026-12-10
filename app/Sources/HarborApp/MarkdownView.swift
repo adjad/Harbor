@@ -93,7 +93,7 @@ struct MarkdownView: View {
     let text: String
     @Environment(\.markdownPalette) private var palette
 
-    enum Kind { case code, table, list, paragraph }
+    enum Kind { case code, table, list, paragraph, heading }
 
     // NOT Identifiable via UUID on purpose: during streaming, `text` grows on
     // every token and `blocks()` re-parses the WHOLE thing from scratch each
@@ -114,6 +114,8 @@ struct MarkdownView: View {
         var tableRows: [[String]] = [] // table: first row is the header
         var listItems: [(marker: String, text: String)] = []
         var codeLang: String = ""
+        /// A heading's level, 1 to 6 (`# Title` is 1).
+        var level: Int = 0
     }
 
     var body: some View {
@@ -126,6 +128,17 @@ struct MarkdownView: View {
                     tableGrid(b.tableRows)
                 case .list:
                     listView(b.listItems)
+                case .heading:
+                    // "# Title" as a title, never as a literal "#". Three sizes are
+                    // enough in a panel this narrow; deeper levels read as the third.
+                    Text(inline(b.body))
+                        .font(.system(size: palette.bodySize + Self.headingStep(b.level), weight: .semibold, design: palette.design))
+                        .foregroundStyle(palette.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, b.level <= 2 ? 2 : 0)
+                        .accessibilityAddTraits(.isHeader)
                 case .paragraph:
                     Text(inline(b.body))
                         .font(.system(size: palette.bodySize, design: palette.design))
@@ -198,6 +211,18 @@ struct MarkdownView: View {
     private static let tableSepRE = try! NSRegularExpression(pattern: #"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$"#)
     private static let bulletRE = try! NSRegularExpression(pattern: #"^\s*[-*•]\s+(.*)$"#)
     private static let numberedRE = try! NSRegularExpression(pattern: #"^\s*(\d+)[.)]\s+(.*)$"#)
+    /// An ATX heading: up to three spaces, one to six "#", a space, the title,
+    /// and any closing "#"s. "#hashtag" and "#" alone are not headings.
+    private static let headingRE = try! NSRegularExpression(pattern: #"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$"#)
+
+    /// How much larger than body text a heading of `level` is.
+    static func headingStep(_ level: Int) -> CGFloat {
+        switch level {
+        case 1: return 5
+        case 2: return 3
+        default: return 1
+        }
+    }
 
     private func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
         re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
@@ -323,6 +348,14 @@ struct MarkdownView: View {
                 flushTable()
             }
 
+            if let h = firstMatchPair(Self.headingRE, line), !h.1.isEmpty {
+                flushPara(); flushList()
+                var b = Block(kind: .heading)
+                b.body = deHTML(h.1)
+                b.level = h.0.count
+                out.append(b)
+                continue
+            }
             if let m = firstMatch(Self.bulletRE, line) {
                 flushPara()
                 listItems.append(("•", m))

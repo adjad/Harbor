@@ -3,7 +3,12 @@ import SwiftUI
 struct DailyAttentionItem: Decodable, Identifiable {
     let id: String
     let source: String
+    /// As the person wrote it. Matching uses this, never the display fields.
     let title: String
+    /// The title tidied for display, and as it reads in Day's summary sentence.
+    /// Absent from an older service: the raw title shows.
+    var display_title: String? = nil
+    var summary_title: String? = nil
     let reason: String
     let quote: String
     let due_ts: Double?

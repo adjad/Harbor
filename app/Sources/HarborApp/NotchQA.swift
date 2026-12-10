@@ -120,6 +120,7 @@ enum NotchQADriver {
         let blocked = variantModel(.blocked)
         let blockedProactive = variantModel(.blockedProactive)
         let buildingBrief = variantModel(.building)
+        let tidyTitle = variantModel(.tidyTitle)
         let starting = variantModel(.starting)
         starting.retrySleep = { _ in try await Task.sleep(for: .seconds(3600)) }
         let startingModel = OverlayModel()
@@ -327,6 +328,19 @@ enum NotchQADriver {
             ("brief-head-earlier-todo", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "todo:todo-sam") })) }),
             ("brief-head-earlier-todo-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "todo:todo-sam") }, wide: true)) }),
         ] as [Scene]
+        // A reply with headings, as Ask and Ideate draw it (MarkdownView): titles, never a
+        // literal "#", at the panel's width and at half of it.
+        let headed = "# Weekend plan\nTwo days, one bag.\n\n## Saturday\n- Farmers market at 9\n- Lunch by the water\n\n"
+            + "### If it rains\nThe museum is open until 6, and the long title of this section wraps onto a second line cleanly.\n\n"
+            + "## Sunday\n1. Sleep in\n2. Pack for #teamday (a hashtag stays text)"
+        scenes += [
+            // Day shows the service's tidied titles: the sentence, the reminder's row, an event.
+            ("day-tidy-titles", .day, { AnyView(NotchDayView(model: model, today: tidyTitle)) }),
+            ("day-tidy-titles-wide", .day, { AnyView(NotchDayView(model: model, today: tidyTitle, wide: true)) }),
+            ("markdown-headings", .ask, { AnyView(MarkdownView(text: headed).frame(maxWidth: .infinity, alignment: .leading)) }),
+            ("markdown-headings-half", .ask, { AnyView(MarkdownView(text: headed).frame(width: 300, alignment: .leading)
+                                                          .frame(maxWidth: .infinity, alignment: .leading)) }),
+        ] as [Scene]
         scenes += NotchQASetup.scenes()
         scenes += panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
@@ -357,7 +371,7 @@ enum NotchQADriver {
             await working.refresh()
             await legacy.refresh()
             await legacy.refreshUpcoming()
-            for variant in [dayOne, blocked, blockedProactive, buildingBrief] {
+            for variant in [dayOne, blocked, blockedProactive, buildingBrief, tidyTitle] {
                 await variant.refresh()
                 await variant.refreshUpcoming()
                 await variant.refreshStoredBrief()
@@ -445,8 +459,9 @@ enum NotchQADriver {
                     precondition(scroll != nil, "\(name): Brief must sit in a scroll view")
                     if let scroll, let document = scroll.documentView {
                         let overflow = document.frame.height - scroll.contentView.bounds.height
-                        precondition(overflow > 0, "\(name): the fixture must overflow the cap (content \(Int(document.frame.height)) pt, cap \(Int(scroll.contentView.bounds.height)) pt)")
-                        if name.hasSuffix("-end") {
+                        // On the largest display the same Brief fits whole: nothing to scroll to.
+                        precondition(overflow > 0 || panelFitsWhole.contains(name), "\(name): the fixture must overflow the cap (content \(Int(document.frame.height)) pt, cap \(Int(scroll.contentView.bounds.height)) pt)")
+                        if name.hasSuffix("-end"), overflow > 0 {
                             scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? overflow : 0))
                             scroll.reflectScrolledClipView(scroll.contentView)
                             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -468,6 +483,8 @@ enum NotchQADriver {
     private static var windows: [String: NSWindow] = [:]
     /// The panel scenes' tallest allowed render, by scene name.
     private static var panelLimits: [String: CGFloat] = [:]
+    /// Panel scenes on a display tall enough to hold the fixture without scrolling.
+    private static var panelFitsWhole: Set<String> = []
     /// The Emails stress scenes' tab cap, by scene name: their content must fit under it.
     private static var emailFitCaps: [String: CGFloat] = [:]
     /// Panel scenes whose reply composer opens just before capture.
@@ -483,7 +500,9 @@ enum NotchQADriver {
         -> [(name: String, tab: NotchTab, view: () -> AnyView)] {
         let header: CGFloat = 30
         var scenes: [(name: String, tab: NotchTab, view: () -> AnyView)] = []
-        for (w, h) in [(1512, 982), (1352, 878)] as [(CGFloat, CGFloat)] {
+        // The 14" Pro's default and larger text, then the smallest scaled mode Harbor opens on
+        // and the largest (a 16" Pro at More Space).
+        for (w, h) in [(1512, 982), (1352, 878), (1147, 745), (2056, 1329)] as [(CGFloat, CGFloat)] {
             let side = (w - 185) / 2
             let layout = SurfaceLayout.make(for: DisplayMetrics(
                 frame: CGRect(x: 0, y: 0, width: w, height: h),
@@ -492,6 +511,7 @@ enum NotchQADriver {
             for suffix in ["", "-end", "-reveal"] {
                 let name = "brief-panel-\(Int(h))\(suffix)"
                 panelLimits[name] = layout.maxPanelHeight
+                if h >= 1300 { panelFitsWhole.insert(name) }
                 scenes.append((name, .brief, {
                     // "-reveal" opens the composer only once the panel is laid out,
                     // as a Reply tap does, and must scroll it fully into sight.
@@ -684,7 +704,7 @@ enum NotchQADriver {
     /// read; `blocked` is that day with Calendar and Reminders access off and
     /// Mail and Messages unreadable; `building` is the first Brief still being
     /// built (nothing read yet, its sources coming in); `starting` never answers (cold launch).
-    enum DayVariant { case dayOne, blocked, blockedProactive, building, starting }
+    enum DayVariant { case dayOne, blocked, blockedProactive, building, tidyTitle, starting }
 
     static func fixtureVariantPlan(_ variant: DayVariant, day: String, dayStart: Double) throws -> Data {
         func at(_ h: Double) -> Double { dayStart + h * 3600 }
@@ -727,6 +747,16 @@ enum NotchQADriver {
                 "building": true, "building_for": ["email", "messages", "calendar"], "late": [String](),
             ] as [String: Any]
         }
+        if variant == .tidyTitle {
+            // A reminder typed in a hurry, with the service's tidied forms beside the raw
+            // title (display_title on the row, summary_title in the sentence). Invented.
+            workspace["attention"] = [[
+                "id": "sam-call", "source": "reminders", "title": "call Sam after the flight lands at 2PM tmrow",
+                "display_title": "Call Sam after the flight lands", "summary_title": "Call Sam after the flight lands at 2:00 PM",
+                "reason": "", "quote": "", "due_ts": at(14), "priority": 1, "reference": "reminders:sam-call",
+                "suggested_minutes": 25, "needs_review": false,
+            ] as [String: Any]]
+        }
         func source(_ blockedKind: String) -> [String: Any] {
             isBlocked ? ["ready": false, "last_sync": at(10.4), "state": "unavailable", "blocked": blockedKind,
                          "reason": blockedKind == "calendar_access"
@@ -736,7 +766,12 @@ enum NotchQADriver {
         }
         let payload: [String: Any] = [
             "day": day, "timezone": zone.identifier, "generated_at": at(10.5), "revision": 0, "provisional": isBlocked,
-            "warnings": [], "tasks": [], "blocks": [], "deadlines": [], "all_day": [], "unscheduled": [],
+            "warnings": [], "tasks": [],
+            "blocks": variant == .tidyTitle ? [[
+                "id": "gym-raw", "title": "gym w/ priya 6pm??", "display_title": "Gym with Priya", "start": at(18), "end": at(19),
+                "kind": "calendar", "warnings": [String](),
+            ] as [String: Any]] : [],
+            "deadlines": [], "all_day": [], "unscheduled": [],
             "sources": ["calendar": source("calendar_access"), "reminders": source("reminders_access")],
             "preferences": ["start_minute": 540, "end_minute": 1080, "not_before": NSNull()],
             "workspace": workspace,

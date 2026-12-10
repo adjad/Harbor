@@ -1199,6 +1199,14 @@ struct ProactiveChecks {
             check(BriefReady.groupedMeta(.today, meta: "MAIL") == "NEW · MAIL"
                   && BriefReady.groupedMeta(.earlier, meta: "MAIL · 9:14 AM") == "EARLIER · MAIL · 9:14 AM"
                   && BriefReady.groupedMeta(.today, meta: "") == "NEW", "the meta line's leading word")
+            // The service starts a fresh item's line with "NEW": never "NEW · NEW", nor "EARLIER · NEW".
+            check(BriefReady.groupedMeta(.today, meta: "NEW · MAIL") == "NEW · MAIL"
+                  && BriefReady.groupedMeta(.earlier, meta: "NEW · TEXTS") == "EARLIER · TEXTS"
+                  && BriefReady.groupedMeta(.today, meta: "NEW") == "NEW" && BriefReady.groupedMeta(.today, meta: "new · Mail") == "NEW · Mail",
+                  "the line's own leading NEW gives way to the group's word")
+            check(BriefReady.metaAfterGroup("WAITING 1 DAY · MAIL") == "WAITING 1 DAY · MAIL"
+                  && BriefReady.metaAfterGroup("MAIL · NEW") == "MAIL · NEW" && BriefReady.metaAfterGroup("NEWSLETTER · MAIL") == "NEWSLETTER · MAIL",
+                  "only a leading NEW goes; anything else is kept")
         }
         print("Proactive checks: \(count) passed")
     }

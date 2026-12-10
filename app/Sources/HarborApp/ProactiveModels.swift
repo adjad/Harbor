@@ -1243,7 +1243,21 @@ extension BriefReady {
 
     /// "NEW · MAIL": the group's word ahead of a page's meta line.
     static func groupedMeta(_ group: PageGroup, meta: String) -> String {
-        meta.isEmpty ? group.metaWord : group.metaWord + " · " + meta
+        let rest = metaAfterGroup(meta)
+        return rest.isEmpty ? group.metaWord : group.metaWord + " · " + rest
+    }
+
+    /// A page's meta line as it reads after its group's word. The service
+    /// starts a fresh item's line with "NEW" (service/proactive/prepare.py
+    /// meta_line), which beside the group's word read "NEW · NEW · MAIL" on a
+    /// Today page and "EARLIER · NEW · MAIL" on an Earlier one. The group's
+    /// word already says which it is, so that leading "NEW" is dropped.
+    static func metaAfterGroup(_ meta: String) -> String {
+        var parts = meta.components(separatedBy: " · ")
+        if let first = parts.first, first.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("NEW") == .orderedSame {
+            parts.removeFirst()
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// Ready's large card's pages split into Today and Earlier, each in the
