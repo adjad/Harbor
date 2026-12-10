@@ -307,7 +307,10 @@ def test_agent_answer_has_no_blank_edges_and_keeps_the_middle(endpoint, prompt, 
     events, store = asyncio.run(request(prompt))
     text = shown(events)
     assert text and text == text.strip(), repr(text)
-    assert text == "".join(deltas).strip()
+    # The emoji in these deltas are stripped too (service/answer_emoji.py).
+    from service.text_emoji import strip_emoji
+    assert text == strip_emoji("".join(deltas).strip())
+    assert "✨" not in text and "🎉" not in text
     sent = [e["text"] for e in events if e["type"] == kind]
     assert sent and sent[0] == sent[0].lstrip()
     stored = [t for t in store.turns_from(events[0]["id"], 0) if t["role"] == "assistant"]
