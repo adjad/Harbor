@@ -762,8 +762,12 @@ async def _brief_synthesis(system: str, material: str, *, model: str | None = No
             **user_facing_summary_kwargs(model),
         )
 
-    response = await asyncio.wait_for(
-        request(), timeout=_USER_FACING_SUMMARY_TIMEOUT_SECONDS)
+    from service.inference import throughput
+    # 12 s on an M5 Pro; a slower chip gets the time this prompt and reply take on it.
+    timeout = throughput.local_timeout(
+        _USER_FACING_SUMMARY_TIMEOUT_SECONDS, prompt_chars=len(system) + len(material),
+        out_tokens=_USER_FACING_SUMMARY_MAX_TOKENS)
+    response = await asyncio.wait_for(request(), timeout=timeout)
     choice = response["choices"][0]
     if choice.get("finish_reason") != "stop":
         raise ValueError("summary response did not complete")

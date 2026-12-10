@@ -98,3 +98,42 @@ def test_every_supported_memory_size_gets_a_model_that_fits_and_a_ceiling_above_
     needed_gb = (model.size_gb * 1e9 / GIB * catalog.LOAD_OVERHEAD + catalog.LOAD_WORKING_GIB) * GIB / 1e9
     assert needed_gb < ceiling
     assert (model.id == E2B.id) == (gb < 16)
+
+
+# Deadlines that were fixed at M5 Pro speed now grow on a slower chip (never shrink).
+
+def _brief_timeout(monkeypatch, perf: str, material: str) -> float:
+    import asyncio
+
+    from service.assistant import brief
+    monkeypatch.setenv("HARBOR_PERF_CLASS", perf)
+    monkeypatch.setattr(tp, "_slowdown", 1.0)
+    seen: list[float] = []
+
+    async def fake_wait_for(coro, timeout):
+        coro.close()
+        seen.append(timeout)
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(brief.asyncio, "wait_for", fake_wait_for)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(brief._brief_synthesis("Summarize.", material, model="fixture-model"))
+    return seen[0]
+
+
+def test_brief_summaries_get_an_m1_its_time_and_an_m5_pro_its_12_seconds(monkeypatch):
+    material = "A message line from a group chat about Friday's plans.\n" * 200   # ~11k chars
+    assert _brief_timeout(monkeypatch, "m5_pro", "short") == 12.0
+    m1 = _brief_timeout(monkeypatch, "m1", material)
+    assert m1 > 30.0   # 512 tokens written at 22 tok/s alone is over 23 s
+
+
+def test_mail_memory_and_reply_drafts_take_their_deadline_from_the_chip():
+    import inspect
+
+    from service.assistant import email_reply_api
+    from service.mail_memory import runner
+    assert "throughput.local_timeout(" in inspect.getsource(runner._reply)
+    reply = inspect.getsource(email_reply_api._model_reply)
+    # Scaled, but never past the whole draft call, which the composer's 90 s wait allows for.
+    assert "throughput.local_timeout(" in reply and "min(_DRAFT_REPLY_S" in reply

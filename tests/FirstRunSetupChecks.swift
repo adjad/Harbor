@@ -1046,6 +1046,10 @@ struct FirstRunSetupChecks {
         }
         // Disk space is checked before Download, not discovered part-way.
         check(FirstRunBrain.spaceNeeded(sizeGb: 5.5) == 8, "Gemma needs about 8 GB")
+        check(FirstRunBrain.spaceNeeded(sizeGb: 3.9) == 6, "Gemma 4 E2B (8 GB Macs) needs about 6 GB")
+        check(FirstRunBrain.spaceNeeded(sizeGb: nil) == 8, "Unknown size: Gemma's")
+        check(FirstRunBrain.diskWarning(freeBytes: 7_000_000_000, sizeGb: 3.9) == nil,
+              "7 GB free is room for E2B: no warning")
         check(FirstRunBrain.diskWarning(freeBytes: 50_000_000_000, sizeGb: 5.5) == nil, "Plenty of room: nothing")
         check(FirstRunBrain.diskWarning(freeBytes: 6_200_000_000, sizeGb: 5.5)?.hasPrefix("This Mac has 6.2 GB free") == true,
               "Short of room: say so before Download")
