@@ -765,6 +765,9 @@ ADDITIONAL_FULL_TESTS = {
     # Chip-aware time budgets: forced speed classes, stubbed policy; one read-only
     # sysctl of the chip name when no class is forced. No engine, model or port.
     "tests/test_throughput.py",
+    # Any M-series Mac with 8 GB or more: a simulated 8 GB M1 (stubbed sysconf, sysctl and
+    # speed class), every chip generation and tier, newer and unreadable chips. No engine or port.
+    "tests/test_small_mac_compat.py",
     # Save memory: a fake client and clock, settings in tmp_path; one read-only
     # sysctl of macOS memory pressure (unknown when denied), no engine or model.
     "tests/test_memory_saver.py",
