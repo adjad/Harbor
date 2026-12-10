@@ -545,12 +545,12 @@ def build_swift(runner: Runner) -> Path:
 # Purpose strings must be true in every mode a user can turn on (cloud models, Let Harbor act
 # for me, Text me), because macOS shows the same text whatever the settings are. Change one
 # only together with the behaviour it describes.
-CALENDAR_PURPOSE = ("Harbor reads your calendar to plan your day, and adds, moves or cancels events when you ask. "
-                    "If you turn on Let Harbor act for me, it also adds events it finds in your mail and messages, "
-                    "then tells you and lets you undo them.")
-REMINDERS_PURPOSE = ("Harbor reads your reminders to show what is due, and adds, completes or removes ones you ask for. "
-                     "If you turn on Let Harbor act for me, it also adds deadlines it finds in your mail and messages, "
-                     "and reminders to reply to emails still waiting on you, then tells you and lets you undo them.")
+# Every purpose string is what macOS shows in its own alert, so each stays at two short
+# lines or so (0.2.2: the owner found the Automation alert an 11-line paragraph).
+CALENDAR_PURPOSE = ("Harbor reads your calendar to plan your day and changes events when you ask. With Let Harbor "
+                    "act for me on, it adds events it finds and lets you undo them.")
+REMINDERS_PURPOSE = ("Harbor reads your reminders to show what's due and changes them when you ask. With Let Harbor "
+                     "act for me on, it adds deadlines and reminders to reply to emails, which you can undo.")
 FOLDER_PURPOSE = ("When you ask, Harbor saves attachments and files it makes for you to {folder}, "
                   "and finds, reads or tidies files there.")
 
@@ -570,19 +570,14 @@ def plist(meta: dict) -> dict:
         "NSRemindersFullAccessUsageDescription": REMINDERS_PURPOSE,
         "NSRemindersUsageDescription": REMINDERS_PURPOSE,
         "NSAppleEventsUsageDescription": (
-            "Harbor reads Mail and Notes to find what needs your attention. When you ask, it drafts, archives, "
-            "flags or marks mail as read or unread, adds or changes notes, arranges windows, locks the screen "
-            "and changes settings through System Events and Finder, plays, pauses or skips music in Music or "
-            "Spotify, quits apps you name, and closes browser tabs it opened to find Study materials. It sends "
-            "emails and messages to other people, changes your contacts or runs an AppleScript only after you "
-            "approve each one, and texts your own phone only if you turn on Text me."),
+            "Harbor reads Mail and Notes to find what needs you, and acts in Mail, Notes, Messages, Contacts, "
+            "Finder, System Events, Music and Spotify when you ask. Sending or changing contacts waits for your OK."),
         "NSContactsUsageDescription": (
-            "Harbor reads your contacts to show names instead of phone numbers in messages, and to know "
-            "who people are, including their birthdays. It adds or changes a contact only when you approve."),
+            "Harbor reads your contacts to show names instead of numbers. It adds or changes a contact only "
+            "when you approve."),
         "NSMicrophoneUsageDescription": (
-            "Harbor listens only while you ask by voice (the mic or ⌥⇧Space) or while a meeting you started "
-            "in Meet is recording. Speech is turned into text on this Mac, or by the cloud model you "
-            "chose if you set Harbor to use one for everything. Harbor keeps no recording."),
+            "Harbor listens only while you ask by voice or record a meeting. Speech becomes text on this Mac, "
+            "or with the cloud model you chose if you use one. Harbor keeps no recording."),
         "NSDesktopFolderUsageDescription": FOLDER_PURPOSE.format(folder="your Desktop"),
         "NSDocumentsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Documents"),
         "NSDownloadsFolderUsageDescription": FOLDER_PURPOSE.format(folder="Downloads"),

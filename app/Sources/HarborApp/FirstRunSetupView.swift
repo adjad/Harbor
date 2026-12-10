@@ -2181,11 +2181,14 @@ struct FirstRunSetupView: View {
                     .buttonStyle(FirstRunButtonStyle(primary: true))
                     .keyboardShortcut(.defaultAction)
             case .google:
-                Text("Optional").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+                Text("Optional: Mail on this Mac works without it").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                 Spacer()
                 Button("Back") { go(step.previous) }.buttonStyle(FirstRunButtonStyle())
                 if google.status.accounts.isEmpty {
-                    Button("Skip for now") { go(step.next) }.buttonStyle(FirstRunButtonStyle())
+                    // As weighty as Sign in with Google (also not primary), and Return takes it.
+                    Button("Skip, use Mail on this Mac") { go(step.next) }
+                        .buttonStyle(FirstRunButtonStyle())
+                        .keyboardShortcut(.defaultAction)
                 } else {
                     Button("Continue") { go(step.next) }
                         .buttonStyle(FirstRunButtonStyle(primary: true))
@@ -2964,43 +2967,75 @@ struct FirstRunSetupView: View {
             // The download first: until it is done Harbor can't open, so how far along
             // it is matters more than anything else on this step.
             tourDownload
-            // Something to look at while it downloads: sample cards, never real data.
-            OnboardingTourView()
-            Text("What Harbor is for").font(.system(size: 13, weight: .medium)).padding(.top, 4).padding(.bottom, 4)
-            Text(Self.purposeLine).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-            Text(Self.fullAccessLine)
-                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-            Text(Self.useLogLine)
-                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
-            ForEach(Self.helpsYourDay, id: \.title) { item in
+            // Then how to open Harbor, its shortcut on a keycap, and how to use it, step by
+            // step, each step saying what that part does (0.2.2, the owner's ask: how to use
+            // first, not a list of what it does). The rest is below the steps.
+            openHarborHeader
+            Text("How to use").font(.system(size: 13, weight: .medium)).padding(.top, 12).padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(Self.howToSteps(askKeyRegistered: askKeyRegistered, voiceKeyRegistered: voiceKeyRegistered,
+                                          style: display.layout.style).enumerated()), id: \.offset) { index, step in
+                howToRow(number: index + 1, title: step.title, line: step.line)
+            }
+            ForEach(Self.helpsYourDay.filter { !Self.stepTitles.contains($0.title) }, id: \.title) { item in
                 OnboardingCard(icon: item.icon, title: item.title,
                                detail: Self.privacyLine(title: item.title, remoteOnly: setup.status?.remoteOnly == true)
                                    ?? Self.helpLine(title: item.title, line: item.line,
                                                     voiceKeyRegistered: voiceKeyRegistered)) { EmptyView() }
             }
+            .padding(.top, 4)
+            Text(Self.fullAccessLine)
+                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 6)
+            Text(Self.useLogLine)
+                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
             OnboardingHeading(title: "Harbor lives at the top of your screen",
                               subtitle: "No window to find. It's always one gesture away.")
                 .padding(.top, 12)
             NotchLocationIllustration(style: display.layout.style)
                 .padding(.bottom, 10)
-            OnboardingCard(icon: "hand.point.up.left", title: "Where to find it",
-                           detail: Self.findLine(display.layout.style)) { EmptyView() }
-            OnboardingCard(icon: "keyboard", title: "Keyboard",
-                           detail: Self.shortcutsLine(ask: askKeyRegistered, voice: voiceKeyRegistered)) { EmptyView() }
+            // Something to look at while it downloads: sample cards, never real data.
+            OnboardingTourView()
+                .padding(.bottom, 14)
+        }
+    }
+
+    /// The top of How to use: Harbor's shortcut on a keycap (the one set in Settings ›
+    /// General), or, when another app holds it, where to click instead.
+    private var openHarborHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("Open Harbor").font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                // Always the key in use: the person's, or the default Harbor picked at launch.
+                OnboardingKeycap(text: AskShortcut.stored().display)
+            }
+            if let note = AskShortcut.keycapNote(registered: askKeyRegistered, fallback: AskShortcutCenter.shared.fallbackNote) {
+                Text(note).font(.system(size: 12)).foregroundStyle(askKeyRegistered ? Theme.textSecondary : Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(Self.findLine(display.layout.style)).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             if let tryIt = Self.shortcutTry(registered: askKeyRegistered, pressed: askKeyPressed) {
                 Label(tryIt, systemImage: askKeyPressed ? "checkmark.circle.fill" : "keyboard")
                     .font(.system(size: 12))
                     .foregroundStyle(askKeyPressed ? OnboardingPalette.ok : Theme.textSecondary)
-                    .padding(.leading, 4).padding(.bottom, 9)
                     .accessibilityElement(children: .combine)
             }
-            Text("Open, it has \(Self.tabCountWord(Self.tabLines.count)) tabs").font(.system(size: 13, weight: .medium)).padding(.top, 6).padding(.bottom, 8)
-            OpenNotchIllustration(tabs: Self.tabLines)
-                .padding(.bottom, 14)
         }
+        .padding(.top, 6)
+    }
+
+    private func howToRow(number: Int, title: String, line: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(number)").font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.lilac)
+                .frame(width: 16, alignment: .trailing)
+            (Text(title).font(.system(size: 12.5, weight: .medium)) + Text("  " + line).font(.system(size: 12))
+                .foregroundColor(Theme.textSecondary))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.bottom, 7)
+        .accessibilityElement(children: .combine)
     }
 
     /// Why the window just came forward, for a short while after a held-back click.
@@ -3085,6 +3120,27 @@ struct FirstRunSetupView: View {
     /// The line under the download card's heading on How to use.
     nonisolated static let purposeLine = "Harbor is a quiet helper that lives on your Mac. It looks over your mail, calendar, "
         + "reminders and notes, and helps you see what matters today, so less slips through the cracks."
+
+    /// How to use, in order: open it, then each tab on this Mac's strip (Ask, Brief, Day,
+    /// then any wildcard such as Ideate), each saying what it does. Pure.
+    static func howToSteps(askKeyRegistered: Bool, voiceKeyRegistered: Bool, style: SurfaceLayout.Style,
+                           strip: [NotchTab] = NotchTab.strip, keys: AskShortcut = .stored()) -> [(title: String, line: String)] {
+        let place = style == .notch ? "hover or click the notch" : "hover the top centre of your screen"
+        let open = askKeyRegistered ? "Press \(keys.display), or \(place)." : place.prefix(1).uppercased() + place.dropFirst() + "."
+        var steps: [(title: String, line: String)] = [("Open Harbor", String(open))]
+        for (tab, line) in tabLines(for: strip) {
+            if tab == "Ask" {
+                let voice = voiceKeyRegistered ? keys.voice.map { " (or \($0.display) to talk)" } ?? "" : ""
+                steps.append((tab, "Type or speak\(voice). Harbor answers, and acts for you when you ask."))
+            } else {
+                steps.append((tab, line))
+            }
+        }
+        return steps
+    }
+
+    /// The cards the steps already cover.
+    static let stepTitles: Set<String> = ["Brief", "Day", "Ask"]
 
     /// How Harbor helps a day, one card each, in the order a morning meets them.
     nonisolated static let helpsYourDay: [(icon: String, title: String, line: String)] = [

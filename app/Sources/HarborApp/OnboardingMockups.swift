@@ -19,6 +19,30 @@ enum OnboardingMockups {
         action: ProactiveCard.Action(method: "email_reply", button: OnboardingTour.briefButton,
                                      draft: "Yes, 7 works. See you there."))
 
+    /// The strip the pictures draw: Ask, Brief, Day and one wildcard, as most people have it.
+    static let strip: [NotchTab] = NotchTab.strip(wildcards: [.ideate])
+
+    /// The Emails board's columns, one invented sender each, with counts.
+    static let board: [(column: BriefReady.EmailColumn, count: Int, sender: String, gist: String)] = [
+        (.actNow, 2, "Sam Rivera", "Is 7 still good for Friday?"),
+        (.thisWeek, 2, "Bookshop", "Your order ships Thursday"),
+        (.whenever, 1, "Running club", "Spring schedule is out"),
+    ]
+
+    /// A week row around an invented Wednesday, Wednesday shown.
+    static let week: [DayWeekCard] = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let monday = calendar.date(from: DateComponents(year: 2026, month: 3, day: 9))!
+        let short = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+        let long = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        return (0..<7).map { i in
+            DayWeekCard(day: "2026-03-\(String(format: "%02d", 9 + i))",
+                        date: calendar.date(byAdding: .day, value: i, to: monday)!,
+                        weekday: short[i], weekdayName: long[i], number: 9 + i, isToday: i == 2, isShown: i == 2)
+        }
+    }()
+
     struct DayRow: Equatable {
         let top: String
         let bottom: String
@@ -40,10 +64,26 @@ enum OnboardingMockups {
 /// "Example" mark inside it. Never takes a click.
 struct OnboardingNotchFrame<Content: View>: View {
     let label: String
+    /// The strip's tab this picture is of.
+    var tab: NotchTab = .ask
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8, content: content)
+        VStack(alignment: .leading, spacing: 8) {
+            // The notch's header: Harbor's name and the tab strip, this picture's tab chosen.
+            HStack(spacing: 8) {
+                Text("Harbor").font(.harbor(size: 12, weight: .semibold)).foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 4)
+                OnboardingTabStripPreview(tabs: OnboardingMockups.strip,
+                                          selected: OnboardingMockups.strip.firstIndex(of: tab) ?? 0)
+                Spacer(minLength: 4)
+                Color.clear.frame(width: 64, height: 1)   // room for the EXAMPLE mark
+            }
+            .padding(.bottom, 2)
+            content()
+        }
+        // In the tour every picture is given the tallest one's height: the frame fills it.
+        .frame(maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(UnevenRoundedRectangle(bottomLeadingRadius: 18, bottomTrailingRadius: 18).fill(Color.black))
@@ -62,16 +102,56 @@ struct OnboardingNotchFrame<Content: View>: View {
     }
 }
 
-/// The Brief: a large free-time card with its one button, then a compact mail row.
+/// The Brief: the Ready and Emails tabs, the large free-time card, and the Emails board's
+/// three columns (Act now, This week, Whenever), small.
 struct OnboardingBriefMock: View {
     private let hero = OnboardingMockups.freeTimeCard
-    private let mail = OnboardingMockups.mailCard
 
     var body: some View {
-        OnboardingNotchFrame(label: "Example Brief") {
+        OnboardingNotchFrame(label: "Example Brief", tab: .brief) {
+            HStack(spacing: 4) {
+                readyTab("Ready", count: 2, on: true)
+                readyTab("Emails", count: 5, on: false)
+                Spacer(minLength: 0)
+            }
             heroCard
-            mailRow
+            board
         }
+    }
+
+    /// The Brief's Ready and Emails tabs, drawn as ProactiveCards' ReadyTabButton draws them.
+    private func readyTab(_ title: String, count: Int, on: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.harbor(size: 12.5, weight: .semibold))
+            Text(String(count)).font(.harbor(size: 10, weight: .bold)).monospacedDigit()
+                .foregroundStyle(on ? Color.white : Color.black)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(Capsule().fill(on ? Color.black : Color.white.opacity(0.85)))
+        }
+        .foregroundStyle(on ? Color.black : Theme.textSecondary)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 26)
+        .background(Capsule().fill(on ? Color.white.opacity(0.92) : Color.white.opacity(0.06)))
+    }
+
+    /// The Emails board, small: Act now, This week, Whenever, one email each.
+    private var board: some View {
+        HStack(alignment: .top, spacing: 6) {
+            ForEach(OnboardingMockups.board, id: \.column) { item in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(item.column.title) \(item.count)").font(.harbor(size: 9, weight: .semibold, design: .monospaced))
+                        .tracking(0.5).foregroundStyle(item.column == .actNow ? Theme.warn : Theme.textMuted)
+                        .lineLimit(1)
+                    Text(item.sender).font(.harbor(size: 11, weight: .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    Text(item.gist).font(.harbor(size: 10.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.hairline))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func tag(_ text: String) -> some View {
@@ -111,30 +191,14 @@ struct OnboardingBriefMock: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.13), lineWidth: 1))
     }
 
-    private var mailRow: some View {
-        HStack(alignment: .center, spacing: 8) {
-            tag(BriefReady.cardTag(method: mail.action?.method ?? "", hasDraft: true))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(mail.chipTitle).font(.harbor(size: 13, weight: .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                Text(mail.body).font(.harbor(size: 11.5)).foregroundStyle(Theme.textMuted).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(mail.action?.label ?? "").font(.harbor(size: 10.5, weight: .medium)).foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Color.black.opacity(0.35)))
-                .overlay(Capsule().stroke(Theme.chipStroke, lineWidth: 1))
-                .fixedSize()
-        }
-        .padding(.vertical, 5)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-    }
 }
 
 /// The Day's agenda rows: time column, ink bar, title and one muted line.
 struct OnboardingDayMock: View {
     var body: some View {
-        OnboardingNotchFrame(label: "Example Day") {
+        OnboardingNotchFrame(label: "Example Day", tab: .day) {
+            DayWeekRow(cards: OnboardingMockups.week, full: false)
+                .padding(.bottom, 2)
             ForEach(OnboardingMockups.dayRows, id: \.title) { row in
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -164,7 +228,7 @@ struct OnboardingDayMock: View {
 /// (MarkdownView), a plain sentence.
 struct OnboardingAskMock: View {
     var body: some View {
-        OnboardingNotchFrame(label: "Example Ask") {
+        OnboardingNotchFrame(label: "Example Ask", tab: .ask) {
             HStack {
                 Spacer(minLength: 40)
                 Text(OnboardingTour.askQuestion)
@@ -175,6 +239,19 @@ struct OnboardingAskMock: View {
             }
             MarkdownView(text: OnboardingTour.askAnswer)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // The steps Harbor took, folded under Details as the notch shows them.
+            Label("Details", systemImage: "chevron.right")
+                .font(.harbor(size: 11, weight: .medium)).foregroundStyle(Theme.textMuted)
+            // Ask's box, as it waits for the next question.
+            HStack(spacing: 8) {
+                Text("Ask anything…").font(.harbor(.reading)).foregroundStyle(Theme.textMuted)
+                Spacer(minLength: 4)
+                Image(systemName: "mic").font(.harbor(size: 12, weight: .medium)).foregroundStyle(Theme.textMuted)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.chipFill))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.chipStroke, lineWidth: 1))
+            .padding(.top, 2)
         }
     }
 }
