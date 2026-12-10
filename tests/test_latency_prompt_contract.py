@@ -346,3 +346,11 @@ def test_retrieval_override_is_optional_and_register_preserves_it(monkeypatch):
     frozen = registry.REGISTRY["frozen"]
     assert frozen.effective_retrieval_description == "stable search document"
     assert frozen.schema()["function"]["description"] == "compact model description"
+
+
+@pytest.fixture(autouse=True)
+def _drafted_line_on(monkeypatch):
+    """The drafted-by-Harbor line is off by default since 0.2.2; these tests check where it
+    goes when the person has turned it on, so `mark_drafted_body` really adds it here."""
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)

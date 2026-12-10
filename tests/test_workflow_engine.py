@@ -471,6 +471,8 @@ def test_news_reference_keeps_provenance_through_channel_and_cancel(tmp_path):
 
 
 def test_news_draft_and_schedule_keep_exact_approved_payload(tmp_path, monkeypatch):
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, 'enabled', lambda: True)  # the line, turned on
     import asyncio
     from datetime import datetime
     from service.tools import timeranges
@@ -743,6 +745,8 @@ def test_news_preflight_proof_and_precedence(tmp_path, monkeypatch):
 
 
 def test_real_outbound_tools_preserve_normalized_approved_news_bytes(tmp_path, monkeypatch):
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, 'enabled', lambda: True)  # the line, turned on
     import asyncio
     from datetime import datetime
     from service.tools import action_tools, timeranges, web_tools
@@ -805,6 +809,8 @@ def test_real_outbound_tools_preserve_normalized_approved_news_bytes(tmp_path, m
 
 
 def test_whole_news_references_keep_exact_body_through_endpoint(tmp_path, monkeypatch):
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, 'enabled', lambda: True)  # the line, turned on
     import asyncio
     import json
     from service import main
@@ -999,8 +1005,8 @@ def _run_report(monkeypatch, tmp_path, *, body, channel='email', delivery='send'
     from tests.test_direct_dispatch_exec import Approver
     tmp_path.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv('HARBOR_HOME', str(tmp_path / 'home'))
-    if not on:
-        mail_mark.set_enabled(False)
+    # The line is off by default (owner, 0.2.2); these reports are about it turned on.
+    mail_mark.set_enabled(on)
     monkeypatch.setattr(executor, 'resolve_destination', lambda r, c: ('fixture@example.com', ''))
     monkeypatch.setattr(timeranges, 'resolve_when', lambda _: (datetime(2099, 1, 1).astimezone(), ''))
     sent = []
