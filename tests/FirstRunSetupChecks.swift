@@ -1759,6 +1759,9 @@ struct FirstRunSetupChecks {
         // one height whichever picture shows, at every width the setup window gives it.
         check((2.5...3.5).contains(OnboardingTour.hold) && (0.35...0.5).contains(OnboardingTour.fade), "Hold about 3 s, fade 0.35-0.5 s")
         check(OnboardingTour.next(0) == 1 && OnboardingTour.next(2) == 0, "Turns wrap round to the first picture")
+        check(OnboardingTour.opacity(1, page: 1, leaving: 0) == 1 && OnboardingTour.opacity(0, page: 1, leaving: 0) == 1
+              && OnboardingTour.opacity(2, page: 1, leaving: 0) == 0 && OnboardingTour.opacity(0, page: 1, leaving: nil) == 0,
+              "Mid-fade the outgoing picture stays drawn under the incoming one, so nothing dims")
         check(OnboardingTour.advances(hovering: false, reduceMotion: false)
               && !OnboardingTour.advances(hovering: true, reduceMotion: false)
               && !OnboardingTour.advances(hovering: false, reduceMotion: true), "Hover and Reduce Motion stop the turning")

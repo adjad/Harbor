@@ -35,6 +35,12 @@ enum OnboardingTour {
     /// The page after `page`, back to the first after the last. Pure.
     static func next(_ page: Int) -> Int { (page + 1) % pages.count }
 
+    /// A page's opacity: the shown one 1, the one fading out 1 underneath it until the fade
+    /// ends, the rest 0. Pure.
+    static func opacity(_ index: Int, page: Int, leaving: Int?) -> Double {
+        index == page || index == leaving ? 1 : 0
+    }
+
     /// Whether the pictures turn by themselves right now. Pure.
     static func advances(hovering: Bool, reduceMotion: Bool) -> Bool { !hovering && !reduceMotion }
 
@@ -61,6 +67,9 @@ enum OnboardingTour {
 struct OnboardingTourView: View {
     @State private var page: Int
     @State private var hovering = false
+    /// The page fading out: it stays fully drawn under the incoming one until the fade
+    /// ends, so the frame never dims halfway (two half-clear black frames did).
+    @State private var leaving: Int?
     /// Bumped by every turn, so a click restarts the hold instead of cutting it short.
     @State private var turns = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -76,12 +85,14 @@ struct OnboardingTourView: View {
                 Spacer()
                 dots
             }
-            // Every page's words and picture are laid out at once, one over another, and
-            // only the shown one is opaque: the frame is the tallest page's, always.
-            ZStack(alignment: .topLeading) {
+            // Every page's words and picture are laid out at once, one over another, each
+            // as tall as the tallest (so their frames line up exactly), and only the shown
+            // one is opaque: the frame never changes size.
+            EqualHeightStack {
                 ForEach(OnboardingTour.pages.indices, id: \.self) { index in
                     pageView(index)
-                        .opacity(index == page ? 1 : 0)
+                        .opacity(OnboardingTour.opacity(index, page: page, leaving: leaving))
+                        .zIndex(index == page ? 2 : index == leaving ? 1 : 0)
                         .accessibilityHidden(index != page)
                 }
             }
@@ -127,7 +138,7 @@ struct OnboardingTourView: View {
                 default: OnboardingAskMock()
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Example \(current.tab)")
         }
@@ -135,7 +146,10 @@ struct OnboardingTourView: View {
 
     private func turn(to target: Int) {
         guard target != page else { return }
-        withAnimation(.easeInOut(duration: OnboardingTour.fade)) { page = target }
+        leaving = page
+        withAnimation(.easeInOut(duration: OnboardingTour.fade)) { page = target } completion: {
+            if leaving != nil, page == target { leaving = nil }
+        }
         turns += 1
     }
 
@@ -152,5 +166,22 @@ struct OnboardingTourView: View {
         .accessibilityElement()
         .accessibilityLabel("Page")
         .accessibilityValue(OnboardingTour.position(page))
+    }
+}
+
+/// Lays its children over one another, each given the tallest child's height at the
+/// width offered: the tour's pages share one frame whose size never changes.
+struct EqualHeightStack: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+        return CGSize(width: width ?? sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            subview.place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+        }
     }
 }

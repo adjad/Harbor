@@ -211,7 +211,7 @@ struct AskShortcutChecks {
         pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain, taken: [standard: "Raycast"])
         check(pick.pick == cmdShiftSpace, "⌥ Space taken: ⌘ ⇧ Space")
         check(AskShortcut.fallbackNote(pick: pick.pick, skipped: pick.skipped)
-              == "⌥ Space is taken by Raycast, so Harbor uses ⌘ ⇧ Space.", "Said in one line")
+              == "⌥ Space is taken by Raycast, so Harbor uses ⇧ ⌘ Space.", "Said in one line")
         pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain, taken: [standard: "Claude", cmdShiftSpace: "another app"])
         check(pick.pick == hyperSpace && pick.skipped.count == 2, "Both taken: ⌃ ⌥ ⌘ Space")
         pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain,
@@ -234,9 +234,9 @@ struct AskShortcutChecks {
         check(macOS[AskShortcut(keyCode: 0x31, modifiers: AskShortcut.control | AskShortcut.option)] == nil, "A switched-off macOS key holds nothing")
         check(macOS[cmdShiftSpace] == "a macOS shortcut", "A macOS key set on ⌘ ⇧ Space is passed over")
         // Kept: the person's own key is never re-picked; a picked default stays, and is replaced by any saved key.
-        let suite = "harbor.askShortcutChecks.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let chainSuite = "harbor.askShortcutChecks.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: chainSuite)!
+        defer { defaults.removePersistentDomain(forName: chainSuite) }
         check(!AskShortcut.chosenByPerson(defaults) && AskShortcut.stored(defaults) == standard, "Fresh: ⌥ Space, not the person's")
         AskShortcut.saveAutoPicked(cmdShiftSpace, defaults)
         check(AskShortcut.stored(defaults) == cmdShiftSpace && !AskShortcut.chosenByPerson(defaults), "A picked default is the key in use")

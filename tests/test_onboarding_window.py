@@ -1173,7 +1173,7 @@ def test_tour_pictures_share_one_frame_and_crossfade():
     stops under Reduce Motion (OnboardingTour.advances). FirstRunSetupChecks measures it."""
     tour = _sources()["OnboardingTour.swift"]
     view = _body(tour, "struct OnboardingTourView: View")
-    assert "ZStack(alignment: .topLeading)" in view and ".opacity(index == page ? 1 : 0)" in view
+    assert "EqualHeightStack {" in view and ".opacity(OnboardingTour.opacity(index, page: page, leaving: leaving))" in view
     assert ".id(page)" not in view and ".transition(" not in view
     assert ".onHover { hovering = $0 }" in view
     assert "OnboardingTour.advances(hovering: hovering, reduceMotion: reduceMotion)" in view

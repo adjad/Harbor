@@ -42,8 +42,9 @@ enum OnboardingTourRender {
             // opacities eased over OnboardingTour.fade.
             for (i, t) in [0.0, 0.25, 0.5, 0.75, 1.0].enumerated() {
                 let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
-                let frame = ZStack(alignment: .topLeading) {
-                    OnboardingBriefMock().opacity(1 - eased)
+                // As the tour draws it: one frame size, Brief fully drawn underneath, Day over it.
+                let frame = EqualHeightStack {
+                    OnboardingBriefMock()
                     OnboardingDayMock().opacity(eased)
                 }
                 png(frame, width: 560, to: out.appendingPathComponent("fade-\(i + 1)-t\(Int(t * 100)).png"))

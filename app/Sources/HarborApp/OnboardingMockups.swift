@@ -82,6 +82,8 @@ struct OnboardingNotchFrame<Content: View>: View {
             .padding(.bottom, 2)
             content()
         }
+        // In the tour every picture is given the tallest one's height: the frame fills it.
+        .frame(maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(UnevenRoundedRectangle(bottomLeadingRadius: 18, bottomTrailingRadius: 18).fill(Color.black))
