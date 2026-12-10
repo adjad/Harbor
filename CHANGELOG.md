@@ -5,7 +5,7 @@ All notable changes to Harbor are documented here.
 ## [Unreleased]
 
 ### Changed
-- **The "Drafted with Harbor, an AI assistant." line is off by default.** Mail Harbor's model writes no longer ends with it unless you turn on Settings › Advanced › Replies › Mark mail drafted by Harbor. If you turned it on yourself it stays on; turned on, it works as before. [PRIVACY.md](PRIVACY.md#mail-harbor-drafts) lists which mail gets it.
+- **The "Drafted with Harbor, an AI assistant." line is off by default.** Mail Harbor's model writes no longer ends with it unless you turn on Settings › Advanced › Replies › Mark mail drafted by Harbor. If you used 0.2.1 and never touched the switch, your mail no longer gets the line; turn the switch on to keep it. If you turned it on yourself it stays on, and turned on it works as before. [PRIVACY.md](PRIVACY.md#mail-harbor-drafts) lists which mail gets it.
 
 ### Fixed
 - **Promotions, newsletters and automated mail no longer ask for a reply.** Marketing mail, no-reply and automated senders (a survey reminder, an airline's do-not-reply address) get no drafted reply, no "Reply to…" to-do and no place in "Waiting on a reply from you", and promotions stay in Whenever instead of Act now.

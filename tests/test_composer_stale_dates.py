@@ -123,3 +123,11 @@ def test_the_second_try_gets_only_the_time_that_is_left(mail, monkeypatch):
     out = asyncio.run(api.draft_reply({"message_id": "m1@example.org", "account": "Home", "account_id": ""}))
     assert out["draft"] == _marked(NAMED) and len(model.prompts) == 2
     assert waits == [api._DRAFT_REPLY_S - 50.0]
+
+
+@pytest.fixture(autouse=True)
+def _drafted_line_on(monkeypatch):
+    """The drafted-by-Harbor line is off by default since 0.2.2; these tests check where it
+    goes when the person has turned it on, so `mark_drafted_body` really adds it here."""
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)

@@ -29,12 +29,17 @@ LINE = "\n\n" + MAIL_DRAFT_MARK
 BODY = "Hi Sam,\n\nThe fixture report is ready for Thursday.\n\nBest,\nAlex"
 
 
+@pytest.fixture
+def line_default():
+    """Ask for this to keep the switch at its default (off), untouched. Without it, `home`
+    turns the line on, because most tests here are about what it does when it is on."""
+    return True
+
+
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch, request):
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
-    # The line is off by default; these tests are about what it does when the person has
-    # turned it on. The switch, its default and its routes have their own tests below.
-    if not any(w in request.node.name for w in ("default", "switch", "routes")):
+    if "line_default" not in request.fixturenames:
         mail_mark.set_enabled(True)
     return tmp_path / "home"
 
@@ -262,7 +267,7 @@ def test_unmarked_mail_gives_the_models_own_words_back():
 
 # --- the switch and its routes ----------------------------------------------------------
 
-def test_the_switch_is_off_by_default_and_any_unreadable_file_means_off(home):
+def test_the_switch_is_off_by_default_and_any_unreadable_file_means_off(home, line_default):
     assert mail_mark.enabled() is False
     path = home / "mail" / "settings.json"
     path.parent.mkdir(parents=True)
@@ -276,7 +281,7 @@ def test_the_switch_is_off_by_default_and_any_unreadable_file_means_off(home):
     assert mail_mark.enabled() is False
 
 
-def test_by_default_no_line_and_turned_on_adds_it_once(home):
+def test_by_default_no_line_and_turned_on_adds_it_once(home, line_default):
     # Off by default: model-written mail goes without the line, and an echoed copy goes too.
     assert mark_drafted_body(BODY) == BODY
     out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": BODY + LINE}, said=["email Sam"])
@@ -289,7 +294,7 @@ def test_by_default_no_line_and_turned_on_adds_it_once(home):
     assert again["body"].count(MAIL_DRAFT_MARK) == 1
 
 
-def test_the_switch_file_is_private_and_keeps_other_keys(home):
+def test_the_switch_file_is_private_and_keeps_other_keys(home, line_default):
     path = home / "mail" / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text('{"other": 1}')
@@ -307,7 +312,7 @@ def _client():
     return TestClient(app)
 
 
-def test_routes_read_and_change_the_switch():
+def test_routes_read_and_change_the_switch(line_default):
     client = _client()
     assert client.get("/assistant/mail/drafted-line").json() == {"enabled": False}
     r = client.put("/assistant/mail/drafted-line", json={"enabled": True})
@@ -325,7 +330,7 @@ def test_routes_read_and_change_the_switch():
     ({"json": {"enabled": False}, "headers": {"Origin": "https://page.example"}}, 403),
     ({"content": "enabled=false", "headers": {"Content-Type": "application/x-www-form-urlencoded"}}, 415),
 ])
-def test_a_page_or_a_bad_body_cannot_change_the_switch(kwargs, status):
+def test_a_page_or_a_bad_body_cannot_change_the_switch(kwargs, status, line_default):
     assert _client().put("/assistant/mail/drafted-line", **kwargs).status_code == status
     assert mail_mark.enabled() is False  # still the default
 
@@ -635,6 +640,24 @@ def test_the_composer_draft_has_the_line_and_an_empty_draft_does_not(mail, monke
     assert empty["draft"] == "" and empty["draft_error"]
 
 
+def test_the_composer_by_default_has_no_line_and_switched_on_ends_with_it_once(
+        mail, monkeypatch, line_default):
+    # A draft that already carries the line in the middle, as a model might echo it.
+    echoed = "Hi Dana,\n\n" + MAIL_DRAFT_MARK + "\n\nThursday at 2 works.\n\nBest,\nAlex"
+    clean = "Hi Dana,\n\nThursday at 2 works.\n\nBest,\nAlex"
+
+    async def model(system, material):
+        return echoed
+    monkeypatch.setattr(api, "_model_reply", model)
+    monkeypatch.setattr(api, "_native_accounts", lambda: [])
+    ref = {"message_id": NEWEST["message_id"], "account": "School", "account_id": ""}
+    assert asyncio.run(api.draft_reply(ref))["draft"] == clean
+    mail_mark.set_enabled(True)
+    draft = asyncio.run(api.draft_reply(ref))["draft"]
+    assert draft.count(MAIL_DRAFT_MARK) == 1
+    assert draft == clean + "\n\n" + MAIL_DRAFT_MARK  # last, after one blank line
+
+
 def test_the_composer_with_the_switch_off_has_no_line(mail, monkeypatch):
     _off()
 
@@ -683,6 +706,21 @@ def test_a_model_reply_card_is_marked_a_template_is_not_and_reuse_keeps_one_line
     assert reused[0]["action"]["draft"].count(MAIL_DRAFT_MARK) == 1
     _off()
     assert _cards(item, Model(), stable.reusable_drafts(first))[0]["action"]["draft"] == GOOD
+
+
+def test_a_reply_card_by_default_has_no_line_and_switched_on_ends_with_it_once(
+        mail, monkeypatch, line_default):
+    monkeypatch.setattr(prepare, "_user_names", lambda: [])
+    item = _reply_item()
+    off = _cards(item, Model(GOOD))
+    assert off[0]["action"]["draft_source"] == "model"
+    assert off[0]["action"]["draft"] == GOOD
+    mail_mark.set_enabled(True)
+    on = _cards(item, Model(GOOD))[0]["action"]["draft"]
+    assert on.count(MAIL_DRAFT_MARK) == 1
+    assert on == GOOD.rstrip() + "\n\n" + MAIL_DRAFT_MARK  # last, after one blank line
+    template = _cards(item, Model(""))[0]["action"]["draft"]
+    assert MAIL_DRAFT_MARK not in template
 
 
 # --- never learned as the person's style ----------------------------------------------------

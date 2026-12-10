@@ -75,7 +75,8 @@ person using it knows. In addition:
 - the Meet tab says where audio and transcripts go;
 - the README and [TERMS.md](../TERMS.md) say Harbor uses AI and can be wrong;
 - mail Harbor's model wrote can end with "Drafted with Harbor, an AI assistant." (off by default
-  since 0.2.2, the person turns it on; see 50(2) below), so the people who receive it are told too;
+  since 0.2.2, the person turns it on; see 50(2) below); when it is on, the people who receive the
+  mail are told too, and when it is off they are not (see the open counsel question under 50(2));
 - the Slack and Discord bot ("People can ask Harbor") answers other people only with fixed
   sentences (`service/delegate/kinds.py`). Its help and fallback replies say "I'm Harbor, {name}'s
   automated assistant", people the owner has not allowed get "I'm an automated assistant …", and it

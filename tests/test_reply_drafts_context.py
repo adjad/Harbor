@@ -292,3 +292,11 @@ def test_the_composer_off_this_mac_keeps_sent_mail_home(mail, monkeypatch):
 
 def test_the_composer_refuses_a_draft_with_an_address():
     assert api.clean_draft("Write to kim@example.org.") == ""
+
+
+@pytest.fixture(autouse=True)
+def _drafted_line_on(monkeypatch):
+    """The drafted-by-Harbor line is off by default since 0.2.2; these tests check where it
+    goes when the person has turned it on, so `mark_drafted_body` really adds it here."""
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)

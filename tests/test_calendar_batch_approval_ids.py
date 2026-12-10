@@ -407,6 +407,8 @@ class SendTwiceClient:
 
 @pytest.mark.asyncio
 async def test_a_reworded_second_email_to_a_contact_name_is_refused(inert_calendar, monkeypatch):
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)  # the drafted-by-Harbor line, turned on
     sent = []
 
     async def fake_send_email(to, subject, body, cc="", confirmed_self_send=False):
@@ -440,6 +442,6 @@ async def test_a_reworded_second_email_to_a_contact_name_is_refused(inert_calend
         await _finish([task])
     # The model worded it, so it goes with the drafted-by-Harbor line (service/mail_mark.py).
     from service.mail_mark import mark_drafted_body
-    assert sent == [("sam@example.com", mark_drafted_body("Hi Sam, lunch at noon?"))]
+    assert sent == [("sam@example.com", "Hi Sam, lunch at noon?\n\nDrafted with Harbor, an AI assistant.")]
     assert queue.empty()
     assert [a for a, _ in audits if a == "reject_duplicate_effect"] == ["reject_duplicate_effect"]

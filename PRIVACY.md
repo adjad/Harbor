@@ -275,7 +275,9 @@ In the Brief's reply box and on a "Reply drafted" card you can delete the line b
 and in a draft Harbor opens in Mail you can delete it there. The approval card in Ask cannot be
 edited, so to send an Ask mail without it, turn the line off. It is off by default; turn it on in
 Settings › Advanced › Replies › Mark mail drafted by Harbor. The choice is kept in
-`~/.moe/mail/settings.json`. If you turned it on before 0.2.2 it stays on; otherwise it is off.
+`~/.moe/mail/settings.json`. If you used Harbor 0.2.1 and never touched this switch, your mail
+no longer gets the line from 0.2.2 on; turn the switch on to keep it. If you turned it on
+yourself, it stays on.
 
 ## What can leave your device
 

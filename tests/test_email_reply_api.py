@@ -524,3 +524,11 @@ def test_a_draft_greeting_the_user_greets_the_sender(monkeypatch):
     assert api._fix_greeting("Hi Hollis,\n\nSounds good.", row) == "Hi Ferris,\n\nSounds good."
     assert api._fix_greeting("Hi Sam, sounds good.", row) == "Hi Sam, sounds good."
     assert api._fix_greeting("Hi Hollis, sounds good.", {"sender": "x@y.z"}) == "sounds good."
+
+
+@pytest.fixture(autouse=True)
+def _drafted_line_on(monkeypatch):
+    """The drafted-by-Harbor line is off by default since 0.2.2; these tests check where it
+    goes when the person has turned it on, so `mark_drafted_body` really adds it here."""
+    from service import mail_mark
+    monkeypatch.setattr(mail_mark, "enabled", lambda: True)
