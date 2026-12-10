@@ -380,6 +380,18 @@ final class OverlayModel: ObservableObject {
             voice.$state.removeDuplicates().sink { [weak self] _ in
                 DispatchQueue.main.async { self?.onResize() }
             },
+            // Meet's notes opening or closing, a recording starting or ending
+            // and its message change the panel's height too. Asked for here,
+            // when the state changes, the fit measures the new page itself;
+            // left to the page's own height changing, with Reduce Motion the
+            // window followed a frame after the content. No turn of its own
+            // first: onResize already waits one, by when the change (told
+            // here just before it lands) is in, and a second let other work
+            // in between, which was that frame again.
+            MeetingModel.shared.$current.map { _ in () }
+                .merge(with: MeetingModel.shared.$phase.removeDuplicates().map { _ in () },
+                       MeetingModel.shared.$message.removeDuplicates().map { _ in () })
+                .sink { [weak self] _ in self?.onResize() },
         ]
         voice.onTranscript = { [weak self] text in self?.askByVoice(text) }
         startFailureObserver = NotificationCenter.default.addObserver(
@@ -492,7 +504,10 @@ final class OverlayModel: ObservableObject {
     // Behavior-engine nudges shown as cards at the top of the panel (newest
     // first, see NudgeViews.swift). Each also arrives as a notification.
     @Published var nudges: [BehaviorNudge] = []
-    @Published var transientNotice: String?
+    // The line adds to the panel's height, so its change asks for a fit at
+    // once (as setupCard does) instead of waiting for the page to measure:
+    // with Reduce Motion that left one frame with the line cut off.
+    @Published var transientNotice: String? { didSet { if transientNotice != oldValue { onResize() } } }
     @Published private(set) var transientNoticeIsInfo = false
     // Getting to know you (KnowYouView.swift), replacing the tab content while
     // it runs. Nil when the flow is not on screen.
