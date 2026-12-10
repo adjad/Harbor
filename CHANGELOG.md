@@ -2,18 +2,28 @@
 
 All notable changes to Harbor are documented here.
 
-## [Unreleased]
+## [0.2.2] - 2026-12-09
+
+See [docs/releases/0.2.2.md](docs/releases/0.2.2.md) for the release notes.
+
+### Changed
+- **Ask follows a conversation.** "Add time to finish it as well" after adding an event makes another of the same kind, right after the last one, instead of searching notes or asking a question. Answers lead with what you asked, with no emoji, opening filler or "Let me know if…", and a reminder or event title no longer repeats the date and time it was set for ("text mom at 2PM tmrow" becomes "text mom") (#119, #121).
+- **Ask and Ideate look cleaner.** The tools Ask ran are behind each answer's Details instead of above it, `# Heading` lines show as headings, New chat is always on Ask's toolbar, the mic is on every other tab including Ideate, and a card's tag no longer reads "NEW · NEW". The panel fits every Mac display, from a 13" Air at larger text to a 5K monitor (#120).
+- **Any M-series Mac with 8 GB or more.** On slower chips the Brief's message summaries, mail memory and email reply drafts wait as long as the chip needs instead of a deadline set for an M5 Pro, and setup asks only for the free space its model needs (6 GB for Gemma 4 E2B) (#116).
+- **Permissions open the right page.** Every permission row opens its own page of System Settings, and Notifications opens Harbor's own entry. Only a click on the row, or the first use that needs it, shows macOS's question, and Notifications' first ask is a quiet one. Setup's window is never taller than the screen, and Meet with the microphone turned off names the switch to turn on (#118).
+- **A stuck Calendar or Reminders check no longer holds its row.** After 20 seconds Harbor stops waiting and the row shows Allow again, and "Quit and reopen Harbor" shows only after reading has failed for a full minute. [PRIVACY.md](PRIVACY.md) now says how long the Brief keeps its email summaries and gists (#114).
+- **A new README** with screenshots of Ask, Brief, Day and Ideate (#115, #122).
 
 ### Fixed
-- **Promotions, newsletters and automated mail no longer ask for a reply.** Marketing mail, no-reply and automated senders (a survey reminder, an airline's do-not-reply address) get no drafted reply, no "Reply to…" to-do and no place in "Waiting on a reply from you", and promotions stay in Whenever instead of Act now.
-- **A notice whose date has passed is dropped, not shown as overdue.** An automated reminder about something that has closed leaves the Brief. Your own late work still shows as overdue.
-- **Texts from short codes are never listed as needing a reply**, even after you have answered one.
-- **Ready cards say what the email is about.** The "I checked the email… (0 events). Open it when you have a minute." filler is gone, and the tag row no longer reads "NEW · NEW".
-- **"Reply to…" uses a sender's full name** when it is a company or organisation ("One Tap Away", not "One").
-- **Quoted email text keeps the space after a full stop** where the mail's own text had run two sentences together.
-- **Day honours a time written in a reminder's title.** "…at 2PM tmrow" is placed at 2:00 PM tomorrow, and "by 5pm" ends by then. A reminder that already has its own time never also gets a suggested block.
-- **"Review emails" on Day names senders readably**, never an address or an id.
-- **Ask's "what's up tomorrow" gives the times Day shows.** A reminder Day has placed is listed once, at Day's time.
+- **Promotions, newsletters and automated mail no longer ask for a reply.** Marketing mail, no-reply and automated senders (a survey reminder, an airline's do-not-reply address) get no drafted reply, no "Reply to…" to-do and no place in "Waiting on a reply from you", and promotions stay in Whenever instead of Act now. (#117)
+- **A notice whose date has passed is dropped, not shown as overdue.** An automated reminder about something that has closed leaves the Brief. Your own late work still shows as overdue. (#117)
+- **Texts from short codes are never listed as needing a reply**, even after you have answered one. (#117)
+- **Ready cards say what the email is about.** The "I checked the email… (0 events). Open it when you have a minute." filler is gone, and the tag row no longer reads "NEW · NEW". (#117)
+- **"Reply to…" uses a sender's full name** when it is a company or organisation ("One Tap Away", not "One"). (#117)
+- **Quoted email text keeps the space after a full stop** where the mail's own text had run two sentences together. (#117)
+- **Day honours a time written in a reminder's title.** "…at 2PM tmrow" is placed at 2:00 PM tomorrow, and "by 5pm" ends by then. A reminder that already has its own time never also gets a suggested block. (#117)
+- **"Review emails" on Day names senders readably**, never an address or an id. (#117)
+- **Ask's "what's up tomorrow" gives the times Day shows.** A reminder Day has placed is listed once, at Day's time. (#117)
 
 ## [0.2.1] - 2026-12-08
 
@@ -710,7 +720,9 @@ First public release. See [docs/releases/0.1.0.md](docs/releases/0.1.0.md) for t
 ### Fixed
 - **Study's Coming up list no longer flashes when a row expands.**
 
-[Unreleased]: https://github.com/adjad/Harbor/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/adjad/Harbor/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/adjad/Harbor/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/adjad/Harbor/compare/v0.1.10...v0.2.1
 [0.1.10]: https://github.com/adjad/Harbor/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/adjad/Harbor/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/adjad/Harbor/compare/v0.1.7...v0.1.8
