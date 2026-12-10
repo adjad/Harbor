@@ -248,3 +248,59 @@ def test_overdue_date_only_reminder_with_title_time_still_gets_catch_up_time():
                                             all_day=True, due_date="2026-10-13")]))
     [block] = suggestions(result)
     assert block["start"] >= NOW and block["evidence_id"] == key("reminders", "r5")
+
+
+# --- 0.2.2 review repairs: which day a title-only time anchors on ----------------------
+
+BANK = "Call bank at 2pm"
+OLD = at(10) - 21 * 86400          # written three weeks ago
+
+
+def test_undated_title_time_with_old_created_ts_lands_today_not_overdue():
+    record = dict(id="u2", title=BANK, due_ts=None, undated=True, created_ts=OLD)
+    result = run(e=evidence(reminders=[record]))
+    item = next(i for i in result["attention"] if i["id"] == key("reminders", "u2"))
+    assert item["due_ts"] == at(14) and item["due_ts"] > NOW          # today 2:00 PM, not overdue
+    assert item["priority"] != 1 and "Past due" not in item["reason"]
+    [block] = suggestions(result)
+    assert (block["start"], block["end"]) == (at(14), at(14, 25))
+
+
+def test_undated_title_time_checked_after_it_passed_is_not_overdue():
+    evening = at(18)
+    record = dict(id="u2", title=BANK, due_ts=None, undated=True, created_ts=OLD)
+    result = assess(DAY, ZONE, state(), evidence(reminders=[record]), now=evening)
+    item = next(i for i in result["attention"] if i["id"] == key("reminders", "u2"))
+    assert item["due_ts"] is None and item["priority"] != 1           # left undated, as before
+    assert "Past due" not in item["reason"] and "summary_title" not in item
+    assert item["display_title"] == "Call bank"
+    assert not suggestions(result)
+
+
+def test_anchored_title_time_reads_day_words_against_creation_and_no_day_as_today():
+    from service.assistant.day_titles import anchored_title_time
+    yesterday = at(20, day=13)
+    assert anchored_title_time(MESSY, now=NOW, created=yesterday, timezone=ZONE).date == date(2026, 10, 14)
+    assert anchored_title_time(MESSY, now=NOW, created=None, timezone=ZONE).date == date(2026, 10, 15)
+    assert anchored_title_time(BANK, now=NOW, created=OLD, timezone=ZONE).date == date(2026, 10, 14)
+
+
+def test_reminder_written_yesterday_saying_tmrow_is_placed_today():
+    record = dict(id="u3", title=MESSY, due_ts=None, undated=True, created_ts=at(20, day=13))
+    [block] = suggestions(run(e=evidence(reminders=[record])))
+    assert block["start"] == at(14)
+
+
+def _task(**values):
+    return dict(id="t3", title=MESSY, day=DAY, kind="task", duration_minutes=30, priority=2,
+                status="active", due_ts=None, pinned_start=None, revision=1) | values
+
+
+def test_authored_task_day_word_uses_created_ts_when_known_else_now():
+    s = state()
+    written_yesterday = build_plan(DAY, ZONE, [_task(created_ts=at(20, day=13))], [], s["preferences"],
+                                   s["sources"], now=NOW)
+    assert next(b for b in written_yesterday["blocks"] if b["task_id"] == "t3")["start"] == at(14)
+    unknown = build_plan(DAY, ZONE, [_task()], [], s["preferences"], s["sources"], now=NOW)
+    # Read against now, "tmrow" is tomorrow: not pinned today, placed at the first free slot.
+    assert next(b for b in unknown["blocks"] if b["task_id"] == "t3")["start"] == at(9)

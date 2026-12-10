@@ -541,6 +541,10 @@ _PROMO_WORDS = re.compile(
 _SYSTEM_NOTICE = re.compile(r"^\s*(?:reminder|final reminder|last chance|action required)\s*:|"
                             r"\b(?:course (?:feedback|evaluation)|feedback survey|evaluation survey|survey closes)\b",
                             re.I)
+# What an office's SYSTEM sends, never a person in that office: a survey, an evaluation, a
+# feedback form. "Reminder: bring your signed form Thursday" from an advising office is a person.
+_SURVEY_WORDS = re.compile(r"\b(?:survey|questionnaire|course (?:feedback|evaluation)|evaluations?|feedback form|"
+                           r"poll)\b", re.I)
 
 
 def _mail_parts(address: str) -> tuple[str, str]:
@@ -556,15 +560,22 @@ def unanswered_mailbox(address: str) -> bool:
                            or (domain and (_LIST_PLATFORM.search(domain) or _BULK_DOMAIN.search(domain)))))
 
 
-def promotional(who: str, address: str, text: str = "") -> bool:
-    """Marketing or a newsletter: a list footer ("Unsubscribe", "View in browser"),
-    or sales wording ("20% off your first wash"). Read from the sender and the
-    message's own words; never the whole mailbox."""
+def promotional(who: str, address: str, text: str = "", *, list_header: bool = False) -> bool:
+    """Marketing or a newsletter: a list footer ("Unsubscribe", "View in browser") or
+    sales wording ("20% off your first wash"), counted only with a second sign: the
+    sender reads as an organization's or a list's (sender_signs: a role mailbox, a
+    brand's or a platform's domain, a list's name), the mail carries a List-Unsubscribe
+    header (`list_header`), or two distinct footer or sales phrases. One phrase alone
+    is a person's mail with a footer, or "20% off at the bakery, want to go?"."""
     text = str(text or "")
-    return bool(_BULK_FOOTER.search(text) or _PROMO_WORDS.search(text))
+    phrases = {re.sub(r"\s+", " ", m.group(0).casefold()) for m in _BULK_FOOTER.finditer(text)} | \
+        {re.sub(r"\s+", " ", m.group(0).casefold()) for m in _PROMO_WORDS.finditer(text)}
+    if not phrases:
+        return False
+    return bool(list_header or len(phrases) >= 2 or sender_signs(str(who or ""), str(address or "")))
 
 
-def automated_sender(who: str, address: str, text: str = "") -> bool:
+def automated_sender(who: str, address: str, text: str = "", *, list_header: bool = False) -> bool:
     """Mail no reply should go to: an unanswered mailbox (unanswered_mailbox), a
     newsletter's or a campaign's mail (promotional), a sales mailbox's mass mail
     (hello@, offers@ with a list's name), or an office system's survey or reminder
@@ -572,13 +583,17 @@ def automated_sender(who: str, address: str, text: str = "") -> bool:
     and the message's own words. Pure: the one check every reply path uses."""
     address = str(address or "")
     who = str(who or "")
-    if unanswered_mailbox(address) or promotional(who, address, text):
+    if unanswered_mailbox(address) or promotional(who, address, text, list_header=list_header):
         return True
+    text = str(text or "")
     local, _domain = _mail_parts(address)
     role = bool(local and (_SALES_LOCAL.match(local) or _ROLE_LOCAL.match(local)))
-    if role and (bulk_sender(who, "") or _SYSTEM_NOTICE.search(str(text or ""))):
+    # An office's reminder is a person's unless something marks it as a system's: a
+    # list's name on a role mailbox, or a survey's or an evaluation's own wording.
+    survey = bool(_SYSTEM_NOTICE.search(text) and _SURVEY_WORDS.search(text))
+    if role and (bulk_sender(who, "") or survey):
         return True
-    return bool(_SYSTEM_NOTICE.search(str(text or "")) and _ROLE_NAME.search(who))
+    return bool(survey and (_ROLE_NAME.search(who) or list_header))
 
 
 # A text sender that is no person: a short code (3–8 digits, no "+"), or an
@@ -620,8 +635,10 @@ def _item_address(item: dict) -> str:
     return str(item.get("sender_address") or ref.get("to") or "")
 
 
-_ANSWER_BLOCKING_SIGNS = frozenset({"list_header", "no_reply", "list_mailbox", "list_platform", "notice", "footer",
-                                    "promo", "esp"})
+# Signs that settle it alone. A footer or sales wording ("footer", "promo") counts only
+# beside another sign of mass mail (promotional): a mentor's mail can carry a footer.
+_ANSWER_BLOCKING_SIGNS = frozenset({"list_header", "no_reply", "list_mailbox", "list_platform", "notice", "esp"})
+_CONTENT_SIGNS = frozenset({"footer", "promo"})
 
 
 def no_reply_expected(item: dict) -> bool:
@@ -654,10 +671,15 @@ def no_reply_expected(item: dict) -> bool:
         return True
     if item.get("user_wrote"):
         return False                     # the user is in this conversation with them
-    if set(item.get("bulk_signs") or ()) & _ANSWER_BLOCKING_SIGNS:
+    signs = set(item.get("bulk_signs") or ())
+    if signs & _ANSWER_BLOCKING_SIGNS:
         return True
+    if signs & _CONTENT_SIGNS and signs - _CONTENT_SIGNS - {"not_addressed"}:
+        return True                      # a footer or sales words, and the sender reads as a list's or a brand's
+    if _CONTENT_SIGNS <= signs:
+        return True                      # a list footer and sales wording together
     words = "\n".join(str(item.get(k) or "") for k in ("title", "text"))
-    return automated_sender(str(item.get("who") or ""), address, words)
+    return automated_sender(str(item.get("who") or ""), address, words, list_header="list_header" in signs)
 
 
 # A display name that is clearly a person's: two or three capitalised name words.

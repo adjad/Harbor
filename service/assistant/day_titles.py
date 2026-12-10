@@ -132,6 +132,21 @@ def parse_title_time(title: str, now: float, timezone: str) -> TitleTime | None:
     return None
 
 
+def anchored_title_time(title: str, *, now: float, created: float | None, timezone: str) -> TitleTime | None:
+    """`parse_title_time` with the right reference day. A day word ("tmrow", "fri") is
+    read against when the to-do was written (``created``) when that is known, else
+    ``now``: a reminder written yesterday saying "tmrow" means today. A title that names
+    NO day is always today's (``now``), never its creation day: "Call bank at 2pm"
+    written three weeks ago is 2:00 PM today, not three weeks overdue."""
+    known = isinstance(created, (int, float)) and not isinstance(created, bool) and created == created \
+        and abs(created) != float("inf")
+    found = parse_title_time(title, created if known else now, timezone)
+    if found is None or found.has_day or not known:
+        return found
+    today = datetime.fromtimestamp(float(now), ZoneInfo(timezone)).date()
+    return found._replace(date=today)
+
+
 def display_title(title: str, now: float = 0.0, timezone: str = "UTC") -> str:
     """The title as the Day shows it: without a stated time and day word, spaces
     collapsed, first letter capitalised. Unchanged words otherwise (never invented)."""

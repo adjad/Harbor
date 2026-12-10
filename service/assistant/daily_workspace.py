@@ -457,16 +457,20 @@ def _reminder_time(item, record, *, lo, hi, now, timezone) -> bool:
     - A real due time from Reminders wins: the item is ``fixed_due`` when it falls on
       this day, and gets no suggested block (its due row is its one place on the Day).
     - A date-only due date keeps its date; a time in the title ("at 2PM") refines it.
-    - An undated reminder takes the day its title names (read against when it was
-      created, if the record says, else now); due another day, it is not this day's.
+    - An undated reminder takes the day its title names (a day word is read against
+      ``created_ts`` when the record carries one, else now; Reminders rows from
+      collect_evidence carry none today). A title naming NO day is today's, never its
+      creation day's; and once that time has passed today it stays undated as before
+      (no block, never an overdue row made from a title-only time).
     The item's ``title`` is untouched (ids and matching); ``display_title`` drops the
     time phrase, ``summary_title`` adds the time back as a clock ("Text mom at 2:00 PM")."""
-    from service.assistant.day_titles import clock_label, display_title, parse_title_time, title_timestamp
+    from service.assistant.day_titles import anchored_title_time, clock_label, display_title, title_timestamp
     due, title = item.get("due_ts"), item.get("title") or ""
     timed = finite(due) and not item.get("all_day")
     created = record.get("created_ts")
     try:
-        found = parse_title_time(title, created if finite(created) else now, timezone)
+        found = anchored_title_time(title, now=now, created=created if finite(created) else None,
+                                    timezone=timezone)
     except Exception:  # noqa: BLE001 - an unreadable title plans as before
         found = None
     if found:
@@ -487,6 +491,10 @@ def _reminder_time(item, record, *, lo, hi, now, timezone) -> bool:
             return True
     stamp = title_timestamp(found, timezone)
     if stamp is None:
+        return True
+    if not finite(due) and not found.has_day and stamp <= now:
+        # "Call bank at 2pm" read at 6 PM: today's 2:00 PM has gone. Not overdue, not
+        # moved to tomorrow (the title doesn't say): left undated, as before 0.2.2.
         return True
     item.update(source_due_ts=due, due_ts=stamp, title_time_kind=found.kind,
                 summary_title=f"{shown} {found.kind} {clock_label(stamp, timezone)}")

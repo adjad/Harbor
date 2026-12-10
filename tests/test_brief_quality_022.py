@@ -279,3 +279,68 @@ def test_reply_title_keeps_a_brands_full_name():
                 text="Hi Pat, could you send the signed form back?", lines=[], received_ts=NOW - 3600,
                 replied=False, person=True, ref={"to": "jo@onetapaway.example"})
     assert judge.reply_title(item, {"title": ""}, NAMES) == "Reply to One Tap Away"
+
+
+# --- review repairs: one footer or one sales phrase is not mass mail ---------------------------
+
+def _mail_item(who, address, title, text, **extra):
+    return dict(id="mail:" + title, source="mail", account="me", who=who, title=title, text=text, lines=[],
+                received_ts=NOW - 3600, replied=False, person=True, ref={"to": address},
+                reply_ref={"message_id": "m-" + title}, hash="h") | extra
+
+
+def test_a_mentors_mail_with_one_footer_line_still_needs_a_reply():
+    text = ("Hi Pat, could you send me the signed internship form by Friday? Thanks!\n"
+            "Sent from the Mentor Hub app. To unsubscribe from Mentor Hub digests, visit your settings.")
+    item = _mail_item("Morgan Ellis", "morgan.ellis@example.net", "Internship form", text, bulk_signs=["footer"])
+    assert not guard.promotional(item["who"], "morgan.ellis@example.net", text)
+    assert not guard.no_reply_expected(item)
+    assert cycle.needs_reply(item, {"asks_of_me": "Send the signed form by Friday?"}, NOW)
+
+
+def test_a_role_mailbox_newsletter_with_unsubscribe_is_still_promotional():
+    text = "Our autumn issue is here: five stories from the studio.\nUnsubscribe"
+    assert guard.promotional("Fernwood Studio", "news@fernwood.example", text)
+    item = _mail_item("Fernwood Studio", "news@fernwood.example", "Autumn issue", text,
+                      bulk_signs=["footer", "sender_local"])
+    assert guard.no_reply_expected(item)
+
+
+def test_a_person_mentioning_a_sale_still_needs_a_reply():
+    text = "The bakery on Elm has 20% off croissants today, want to go at 4?"
+    item = _mail_item("Jamie Fox", "jamie.fox@example.net", "Bakery?", text)
+    assert not guard.promotional("Jamie Fox", "jamie.fox@example.net", text)
+    assert not guard.no_reply_expected(item)
+    assert cycle.needs_reply(item, {"asks_of_me": "Want to go to the bakery at 4?"}, NOW)
+
+
+def test_an_advising_office_reminder_is_a_person_but_an_automated_survey_is_not():
+    text = "Reminder: bring your signed form Thursday.\nHi Pat, can you confirm your 2 PM slot?"
+    office = _mail_item("Advising Office", "advising@uni.example.edu",
+                        "Reminder: bring your signed form Thursday", text)
+    assert not guard.automated_sender("Advising Office", "advising@uni.example.edu", text)
+    assert not guard.no_reply_expected(office)
+    assert cycle.needs_reply(office, {"asks_of_me": "Confirm your 2 PM slot?"}, NOW)
+    survey = "Reminder: the course evaluation survey closes Friday."
+    for address in ("noreply@uni.example.edu", "evaluations@lists.uni.example.edu"):
+        assert guard.automated_sender("Course Evaluations Office", address, survey), address
+
+
+def _notice_todo(title, due_ts):
+    item = _mail_item("Notices", "notifications@service.example", title, title, person=False)
+    ranked = {"source": "mail", "kind": "task", "item": item, "title": title, "primary": item["id"],
+              "due_ts": due_ts, "fingerprints": ["f"], "account": "me", "who": "Notices"}
+    return cycle.todo_from_item(ranked, {})
+
+
+def test_a_passed_pickup_or_library_notice_stays_but_a_closed_survey_or_sale_drops():
+    past = NOW - 86400
+    for title in ("Prescription ready, pick up by Friday", "Library book overdue: return by Friday"):
+        todo = _notice_todo(title, past)
+        assert not todo.get("notice"), title
+        assert cycle.without_passed_notices({todo["id"]: todo}, NOW) == {todo["id"]: todo}, title
+        assert not judge._informational({"title": title}, title)
+    for title in ("Course feedback survey closes Friday", "Flash sale ends tonight", "Early bird registration"):
+        todo = _notice_todo(title, past)
+        assert todo.get("notice") is True, title
+        assert cycle.without_passed_notices({todo["id"]: todo}, NOW) == {}, title

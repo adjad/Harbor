@@ -6,7 +6,7 @@ import math
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from service.assistant.day_titles import display_title, parse_title_time, title_timestamp
+from service.assistant.day_titles import anchored_title_time, display_title, title_timestamp
 
 
 class RevisionConflict(ValueError):
@@ -325,13 +325,15 @@ def held_slot(held, item_id, duration, *, now, floor, limit, occupied):
 
 def title_timed(task, day, timezone, lo, hi, now):
     """``task`` with the time its title states applied, when it is an unpinned authored
-    task of ``day`` and the title's day (read against now) is ``day``: "at" pins it at
+    task of ``day`` and the title's day is ``day`` (a day word read against the task's
+    ``created_ts`` when known, else now; no day word: today): "at" pins it at
     that time, "by" makes that time its deadline. Day suggestions ("daily:") are timed
     by daily_workspace.assess from their source, so are left alone. A copy; never fatal."""
     if task.get("pinned_start") is not None or task.get("day") != day or str(task.get("id", "")).startswith("daily:"):
         return task
     try:
-        found = parse_title_time(task.get("title") or "", now, timezone)
+        found = anchored_title_time(task.get("title") or "", now=now, created=task.get("created_ts"),
+                                    timezone=timezone)
         stamp = title_timestamp(found, timezone) if found and found.date.isoformat() == day else None
     except Exception:  # noqa: BLE001 - an unreadable title plans as before
         return task

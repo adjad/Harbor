@@ -192,19 +192,21 @@ def _first(who: str) -> str:
     return guard.reply_name(who)
 
 
-# The user's own work that stays on the list, late, after its due time passes
-# (homework, a form they must still file). Anything else an automated notice dates
-# (a survey that closed, a sale that ended, an event's RSVP) is moot once it passes.
-_OWN_WORK = re.compile(r"\b(?:assignment|homework|hw ?\d*|problem set|pset|project|essay|paper|lab|worksheet|quiz|"
-                       r"exam|midterm|final|reading|discussion post|submission|tuition|bill|payment|rent|invoice|"
-                       r"balance|fee|tax(?:es)?|renew(?:al)?|application|form)\b", re.I)
+# A window that simply closes: once its date passes there is nothing left to do (a survey,
+# an offer or a sale, a registration, an RSVP, a webinar). Anything else an automated
+# notice dates stays, and may show as overdue: a prescription to pick up, a library book,
+# homework, a bill.
+_WINDOW_CLOSES = re.compile(
+    r"\b(?:surveys?|questionnaires?|polls?|feedback|evaluations?|offers?|sales?|deals?|discounts?|coupons?|"
+    r"promo(?:tion)?s?|registration|register|sign[- ]?ups?|enrol(?:l)?ment|rsvps?|webinars?|giveaways?|"
+    r"sweepstakes|early[- ]bird|last chance|ends? (?:tonight|today|soon|at midnight)|doors close)\b", re.I)
 
 
 def _informational(item: dict, title: str) -> bool:
-    """An automated notice whose date is a window that closes (a survey, an offer, a
-    registration), not the user's own late work."""
+    """An automated notice whose date is a window that closes (_WINDOW_CLOSES): dropped
+    once it passes. Everything else is kept after its date."""
     words = " ".join([title or "", str(item.get("title") or "")])
-    return not _OWN_WORK.search(words)
+    return bool(_WINDOW_CLOSES.search(words))
 
 
 _TOWARD_SOMEONE = r"(?i)(?:reply|respond|answer|text|email|write back|send|forward|share|call|meet)\b"
