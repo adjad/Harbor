@@ -563,8 +563,8 @@ def unanswered_mailbox(address: str) -> bool:
 def promotional(who: str, address: str, text: str = "", *, list_header: bool = False) -> bool:
     """Marketing or a newsletter: a list footer ("Unsubscribe", "View in browser") or
     sales wording ("20% off your first wash"), counted only with a second sign: the
-    sender reads as an organization's or a list's (sender_signs: a role mailbox, a
-    brand's or a platform's domain, a list's name), the mail carries a List-Unsubscribe
+    sender reads as a role's or a list's (sender_signs: a role or list mailbox, a
+    list's or a role's display name; never the domain alone), the mail carries a List-Unsubscribe
     header (`list_header`), or two distinct footer or sales phrases. One phrase alone
     is a person's mail with a footer, or "20% off at the bakery, want to go?"."""
     text = str(text or "")
@@ -572,7 +572,10 @@ def promotional(who: str, address: str, text: str = "", *, list_header: bool = F
         {re.sub(r"\s+", " ", m.group(0).casefold()) for m in _PROMO_WORDS.finditer(text)}
     if not phrases:
         return False
-    return bool(list_header or len(phrases) >= 2 or sender_signs(str(who or ""), str(address or "")))
+    # "sender_domain" is left out: a brand's or an agency's (.gov) domain is where people
+    # write from too, so with one footer line it is not enough.
+    return bool(list_header or len(phrases) >= 2
+                or sender_signs(str(who or ""), str(address or "")) - {"sender_domain"})
 
 
 def automated_sender(who: str, address: str, text: str = "", *, list_header: bool = False) -> bool:
@@ -674,8 +677,10 @@ def no_reply_expected(item: dict) -> bool:
     signs = set(item.get("bulk_signs") or ())
     if signs & _ANSWER_BLOCKING_SIGNS:
         return True
-    if signs & _CONTENT_SIGNS and signs - _CONTENT_SIGNS - {"not_addressed"}:
-        return True                      # a footer or sales words, and the sender reads as a list's or a brand's
+    # The domain alone is no second sign: a person at an agency's or a big brand's address
+    # whose mail carries one footer line is still a person.
+    if signs & _CONTENT_SIGNS and signs - _CONTENT_SIGNS - {"not_addressed", "sender_domain"}:
+        return True                      # a footer or sales words, and the sender reads as a list's or a role's
     if _CONTENT_SIGNS <= signs:
         return True                      # a list footer and sales wording together
     words = "\n".join(str(item.get(k) or "") for k in ("title", "text"))

@@ -344,3 +344,30 @@ def test_a_passed_pickup_or_library_notice_stays_but_a_closed_survey_or_sale_dro
         todo = _notice_todo(title, past)
         assert todo.get("notice") is True, title
         assert cycle.without_passed_notices({todo["id"]: todo}, NOW) == {}, title
+
+
+def test_a_passed_thing_to_do_with_a_window_word_in_it_stays():
+    """Bare "register", "offer", "feedback" or "sale" is not a closing window."""
+    past = NOW - 86400
+    for title in ("Register your vehicle by Dec 1", "Offer letter: sign by Friday",
+                  "Feedback requested on your pull request", "Sale deed documents due",
+                  "Registration form for the field trip", "Enrollment paperwork due Monday"):
+        assert not judge._informational({"title": title}, title), title
+        todo = _notice_todo(title, past)
+        assert not todo.get("notice"), title
+        assert cycle.without_passed_notices({todo["id"]: todo}, NOW) == {todo["id"]: todo}, title
+    for title in ("Welcome offer ends Sunday", "Winter sale ends tonight", "RSVP by Thursday for the mixer",
+                  "Registration closes Friday", "Early bird tickets", "Webinar: tide tables for beginners",
+                  "Course evaluation survey", "Last chance to enter the giveaway"):
+        assert judge._informational({"title": title}, title), title
+
+
+def test_a_person_at_an_agency_or_brand_address_with_one_footer_line_still_needs_a_reply():
+    """The sender's domain alone is no second sign for promotional()."""
+    text = "Hi Pat, can you send the signed permit form by Friday?\nUnsubscribe from these notices"
+    for who, address in (("Dana Reyes", "dana.reyes@harborworks.gov"), ("Lee Moran", "lee.moran@apple.com")):
+        assert not guard.promotional(who, address, text), address
+        item = _mail_item(who, address, "Permit form", text, bulk_signs=["footer", "sender_domain"])
+        assert not guard.no_reply_expected(item), address
+    # A role mailbox or a list's display name is still a second sign.
+    assert guard.promotional("Harborworks News", "news@harborworks.gov", text)

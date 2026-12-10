@@ -192,14 +192,19 @@ def _first(who: str) -> str:
     return guard.reply_name(who)
 
 
-# A window that simply closes: once its date passes there is nothing left to do (a survey,
-# an offer or a sale, a registration, an RSVP, a webinar). Anything else an automated
-# notice dates stays, and may show as overdue: a prescription to pick up, a library book,
-# homework, a bill.
+# A window that simply closes: once its date passes there is nothing left to do. Only
+# passive window wording counts (a survey, "offer ends", "sale ends", "RSVP by", an early
+# bird, a webinar, a giveaway). A bare "register", "offer", "sale" or "feedback" does not:
+# "Register your vehicle by Dec 1", "Offer letter: sign by Friday", "Feedback requested on
+# your pull request" and "Sale deed documents due" are things to do, and stay (they may
+# show as overdue), like a prescription to pick up, a library book, homework or a bill.
+_CLOSING = r"(?:ends?|ending|closes?|closing|expires?|expiring)"
+_WINDOW_NOUN = (r"(?:offers?|sales?|deals?|discounts?|coupons?|promo(?:tion)?s?|registration|sign[- ]?ups?|"
+                r"enrol(?:l)?ment|feedback|evaluations?)")
 _WINDOW_CLOSES = re.compile(
-    r"\b(?:surveys?|questionnaires?|polls?|feedback|evaluations?|offers?|sales?|deals?|discounts?|coupons?|"
-    r"promo(?:tion)?s?|registration|register|sign[- ]?ups?|enrol(?:l)?ment|rsvps?|webinars?|giveaways?|"
-    r"sweepstakes|early[- ]bird|last chance|ends? (?:tonight|today|soon|at midnight)|doors close)\b", re.I)
+    r"\b(?:surveys?|questionnaires?|polls?|course (?:feedback|evaluations?)|feedback (?:survey|form)|"
+    r"rsvp by|webinars?|giveaways?|sweepstakes|early[- ]bird|last chance|doors close|"
+    + _WINDOW_NOUN + r"(?: \w+){0,2} " + _CLOSING + r"|" + _CLOSING + r" (?:tonight|today|soon|at midnight))\b", re.I)
 
 
 def _informational(item: dict, title: str) -> bool:
