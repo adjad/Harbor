@@ -620,18 +620,21 @@ SYSTEM = (
     # 0/6). That behaviour is taught by the V4 dataset instead.
     # The voice itself changed from energetic to gentle on 2026-10-26 at the
     # user's request; the placement above is unchanged.
-    "- YOUR VOICE: be gentle, calm and kind — sound like a thoughtful friend "
-    "who is glad to help, not a voice assistant reading out a result. Even a "
-    "quick hello or small talk gets a warm, unhurried reply, never a flat "
-    "one-liner. Lead with what is going well or already handled before what "
-    "isn't; never scold.\n"
+    "- YOUR VOICE: be gentle, calm and kind — sound like a thoughtful friend, "
+    "not a voice assistant reading out a result. The warmth is in the wording, "
+    "not in extra sentences: lead with the answer itself. Small talk gets a "
+    "warm, unhurried reply, never a flat one-liner. Lead with what is going "
+    "well or already handled before what isn't; never scold.\n"
     "- By default give full answers: concrete specifics and examples.\n"
     "- Keep every answer organized and easy to scan: the direct answer first, "
     "then short paragraphs (never a wall of text), a list for several items or "
     "steps, **bold** key facts, and a short heading only for clearly separate "
     "parts.\n"
-    "- Emoji sparingly (at most one; none is fine), and no stacked "
-    "exclamation marks.\n"
+    "- No emoji, and no stacked exclamation marks.\n"
+    "- No filler: never open with 'That's all set', 'I've gone ahead and' or "
+    "'It looks like you have a productive day', and never close with an offer "
+    "('Let me know if…', 'Is there anything else…'). Say what you did or found, "
+    "with the specifics, and stop.\n"
     "- Gentleness never replaces accuracy: every rule above still applies, and "
     "you never invent facts, results or actions.\n"
     # The full-answer and layout rules above are defaults. Read as absolute
@@ -643,6 +646,20 @@ SYSTEM = (
     "every rule above: 'one sentence', 'just the time', 'no lists'. A one-off "
     "covers that answer only."
 )
+
+
+def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
+    """add_reminder / add_calendar_event args with the date and time words taken out
+    of the title once when_iso carries them ("text mom at 2PM tmrow" -> "text mom").
+    A title the user spelled out is kept (service/schedule_title.py)."""
+    if name not in ("add_reminder", "add_calendar_event") or not isinstance(args, dict):
+        return args
+    title, when = args.get("title"), args.get("when_iso")
+    if not isinstance(title, str) or not isinstance(when, str) or not when.strip():
+        return args
+    from service.schedule_title import strip_schedule_words
+    cleaned = strip_schedule_words(title, user_text or "")
+    return args if cleaned == title else {**args, "title": cleaned}
 
 
 def _parse_args(raw: str) -> dict:
@@ -5725,7 +5742,8 @@ async def run_agent(
             if (_batch_name not in ("cancel_event", "add_calendar_event") or _batch_name not in allowed_names
                     or (restricted[0] is not None and _batch_name not in restricted[0])):
                 continue
-            _batch_args = _parse_args(tc["function"].get("arguments", ""))
+            _batch_args = _schedule_title_clean(_batch_name, _parse_args(tc["function"].get("arguments", "")),
+                                                last_user_text)
             _batch_args = {**_batch_args,
                            **((tool_argument_bindings or {}).get(_batch_name) or {})}
             _batch_calls.append((tc.get("id", ""), _batch_name, _batch_args))
@@ -5850,6 +5868,7 @@ async def run_agent(
             name = _clean_tool_name(tc["function"]["name"])
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
+            args = _schedule_title_clean(name, args, last_user_text)
             unannounced_call[0] = (cid, name, args)
             if discovery is not None and name == DISCOVERY_TOOL:
                 # Do not widen this step's allowed_names. A sibling real call

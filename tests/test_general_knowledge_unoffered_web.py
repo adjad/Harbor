@@ -135,14 +135,16 @@ def test_default_voice_is_gentle_and_last():
     s = loop.SYSTEM
     voice = s.index("- YOUR VOICE: be gentle, calm and kind")
     assert "energetic" not in s[voice:] and "upbeat" not in s[voice:].lower()
-    assert "emoji sparingly" in s[voice:].lower()
+    # 0.2.2: no emoji at all, and no filler openers or closing offers.
+    assert "- No emoji" in s[voice:] and "emoji sparingly" not in s[voice:].lower()
+    assert "No filler" in s[voice:]
     assert "Gentleness never replaces accuracy" in s[voice:]
     # Answers stay organized: the direct answer first, no wall of text.
     assert "organized and easy to scan" in s[voice:] and "wall of text" in s[voice:]
     # Nothing but the voice rules, then the user's-own-instructions rules that
     # override them, follows the voice header.
     own = s.index("IMPORTANT rules about the user's own instructions:")
-    assert own > voice and s[voice:own].count("\n- ") == 4
+    assert own > voice and s[voice:own].count("\n- ") == 5
     assert s[own:].count("\n- ") == 1 and "`" not in s[voice:]
 
 

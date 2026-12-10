@@ -619,6 +619,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_ask_tool_pair_descriptions.py",
     "tests/test_harbor_self_reference.py",
     "tests/test_followup_subject.py",
+    # 0.2.2 multi-turn Ask: schedule words out of titles, the "as well" follow-up hint,
+    # voice rules, and the multi-turn eval's scorer; pure, no model.
+    "tests/test_ask_multiturn_022.py",
     "tests/test_intent_guard.py",
     # Ask eval fixes: spoken periods, tool-call markup, tool wording and head start;
     # fake model client, stubbed tools, private HARBOR_HOME.

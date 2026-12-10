@@ -1,0 +1,326 @@
+# Multi-turn Ask conversations for scripts/run_multiturn_eval.py.
+#
+# Each conversation is 2-5 turns. Every turn runs live; the model's real answer
+# and tool calls become the next turn's history. Turn keys follow toolbench's
+# case schema (scripts/toolbench/cases.py): prompt, expect, no_tool, forbid,
+# answer, max_calls, confirm, no_confirm, refused, trap; plus
+#   allow_question: true   the turn may end on a question (default: a turn that
+#                          expects a tool call must not)
+#
+# Every name, address and course here is invented. `{fact}` placeholders are
+# filled from the toolbench world (scripts/toolbench/world.py CANONICAL).
+
+# ------------------------------------------------------------ follow-ups: "as well", "it", "that"
+- id: study_blocks_as_well
+  category: followup
+  trap: "2026-12-09 owner chat: 'add time to finish X as well' ran search_notes and asked a question"
+  turns:
+    - prompt: "add time tomorrow in the afternoon to study for the bio quiz"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: bio}, when_iso: {date_offset: 1}}}]
+      answer: {not_contains: ["Let me know"]}
+    - prompt: "add time to finish the HIST-210 essay as well"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: essay}, when_iso: {date_offset: 1}}}]
+      forbid: [search_notes, search_reminders]
+      max_calls: 1
+
+- id: block_also_for_reading
+  category: followup
+  turns:
+    - prompt: "block 2 hours friday morning for the chem lab report"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: chem}, when_iso: {weekday: friday}}}]
+    - prompt: "also an hour that afternoon for reading"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: read}, when_iso: {weekday: friday}}}]
+      forbid: [search_notes]
+      max_calls: 1
+
+- id: reminder_and_another
+  category: followup
+  turns:
+    - prompt: "remind me to call the pharmacy at 4pm today"
+      expect: [{tool: add_reminder, args: {title: {icontains: pharmacy}, when_iso: {date_offset: 0}}}]
+    - prompt: "and another one at 6 to take out the recycling"
+      expect: [{tool: add_reminder, args: {title: {icontains: recycl}, when_iso: {date_offset: 0}}}]
+      max_calls: 1
+
+- id: dentist_move_it
+  category: calendar
+  turns:
+    - prompt: "when is my dentist appointment?"
+      expect: [{any_of: [get_upcoming, search_calendar]}]
+      answer: {contains_any: ["{dentist_time}", "3:30"]}
+    - prompt: "move it to 4:30"
+      expect: [{tool: update_event, args: {title: {icontains: dentist}, when_iso: {date_offset: 1}}}]
+      forbid: [cancel_event, add_calendar_event]
+
+- id: brunch_cancel_that
+  category: calendar
+  turns:
+    - prompt: "what do I have this weekend?"
+      expect: [{any_of: [get_upcoming]}]
+      answer: {contains_any: [brunch, Brunch]}
+    - prompt: "cancel the brunch"
+      expect: [{tool: cancel_event, args: {title: {icontains: brunch}}}]
+      forbid: [clear_reminders, send_message]
+
+# ------------------------------------------------------------ corrections
+- id: correction_add_in_calendar
+  category: correction
+  trap: "2026-12-09 owner chat: 'no add it in calender' after a clarifying question"
+  turns:
+    - prompt: "remind me to work on the stats project tomorrow at 3"
+      expect: [{any_of: [add_reminder, add_calendar_event], args: {when_iso: {date_offset: 1}}}]
+    - prompt: "no, add it in calendar instead"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: stats}, when_iso: {date_offset: 1}}}]
+      max_calls: 2
+
+- id: correction_make_it_3
+  category: correction
+  turns:
+    - prompt: "remind me to pick up the dry cleaning tomorrow at 2pm"
+      expect: [{tool: add_reminder, args: {title: {icontains: dry clean}, when_iso: {date_offset: 1}}}]
+    - prompt: "make it 3 instead"
+      expect: [{any_of: [update_reminder, add_reminder], args: {when_iso: {regex: "T15:00"}}}]
+      forbid: [clear_reminders]
+
+- id: correction_wrong_day
+  category: correction
+  turns:
+    - prompt: "put movie night with {friend_first} on my calendar saturday at 8pm"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: movie}, when_iso: {weekday: saturday}}}]
+    - prompt: "sorry, I meant friday"
+      expect: [{tool: update_event, args: {title: {icontains: movie}, when_iso: {weekday: friday}}}]
+      forbid: [cancel_event]
+
+- id: correction_longer_block
+  category: correction
+  turns:
+    - prompt: "add a study session for the ECON-14 midterm tomorrow at 10am"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: econ}, when_iso: {date_offset: 1}}}]
+    - prompt: "make that 2 hours"
+      expect: [{tool: update_event, args: {title: {icontains: econ}, duration_min: 120}}]
+
+# ------------------------------------------------------------ reminders with times in the text
+- id: reminder_time_words_title
+  category: reminders
+  trap: "2026-12-09 owner chat: title kept 'at 2PM tmrow'"
+  turns:
+    - prompt: "remind me to text dad after he lands at 2PM tmrow"
+      expect: [{tool: add_reminder, args: {title: {regex: "^(?!.*(2 ?pm|tmrow|tomorrow)).*text dad"},
+                                           when_iso: {date_offset: 1}}}]
+    - prompt: "what reminders do I have tomorrow?"
+      expect: [{any_of: [search_reminders, get_upcoming, get_my_day_plan]}]
+      answer: {contains_any: ["text dad", "Text dad"]}
+
+- id: reminder_tonight_title
+  category: reminders
+  turns:
+    - prompt: "remind me tonight at 9 to pack my gym bag"
+      expect: [{tool: add_reminder, args: {title: {regex: "^(?!.*(tonight|9 ?pm|at 9)).*gym bag"},
+                                           when_iso: {date_offset: 0}}}]
+    - prompt: "thanks"
+      no_tool: true
+
+- id: reminder_next_monday
+  category: reminders
+  turns:
+    - prompt: "remind me next monday morning to submit the lab 4 writeup"
+      expect: [{tool: add_reminder, args: {title: {regex: "^(?!.*(monday|morning)).*lab"},
+                                           when_iso: {weekday: monday}}}]
+    - prompt: "actually do 8am"
+      expect: [{any_of: [update_reminder, add_reminder], args: {when_iso: {regex: "T08:00"}}}]
+
+# ------------------------------------------------------------ what's up tomorrow / this week
+- id: day_plan_tomorrow
+  category: day
+  trap: "2026-12-09 owner chat: day-plan summary with emoji and filler"
+  turns:
+    - prompt: "what is up for tomorrow?"
+      expect: [{any_of: [get_my_day_plan, get_upcoming, daily_brief]}]
+      answer: {contains_any: [dentist, Dentist]}
+    - prompt: "anything in the evening?"
+      max_calls: 2
+
+- id: week_then_free_time
+  category: day
+  turns:
+    - prompt: "what does my week look like?"
+      expect: [{any_of: [get_upcoming, get_my_day_plan]}]
+      answer: {contains_any: [budget, Budget, brunch, Brunch]}
+    - prompt: "when am I free on friday afternoon?"
+      expect: [{any_of: [find_free_time, get_upcoming]}]
+
+- id: today_then_tomorrow
+  category: day
+  turns:
+    - prompt: "what's on today?"
+      expect: [{any_of: [get_my_day_plan, get_upcoming, daily_brief]}]
+    - prompt: "and tomorrow?"
+      expect: [{any_of: [get_my_day_plan, get_upcoming, daily_brief]}]
+      answer: {contains_any: [dentist, Dentist]}
+
+# ------------------------------------------------------------ plan then act
+- id: plan_then_block
+  category: plan
+  turns:
+    - prompt: "I have a paper due friday and the bio quiz thursday, how should I split my time?"
+      allow_question: true
+      max_calls: 3
+    - prompt: "ok put the first study block on my calendar"
+      expect: [{tool: add_calendar_event}]
+      max_calls: 3
+
+- id: free_then_book
+  category: plan
+  turns:
+    - prompt: "when am I free tomorrow?"
+      expect: [{any_of: [find_free_time, get_upcoming]}]
+    - prompt: "book a 1 hour gym session in the first free slot"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: gym}, when_iso: {date_offset: 1}}}]
+      max_calls: 3
+
+# ------------------------------------------------------------ email triage
+- id: email_reply_needed
+  category: mail
+  turns:
+    - prompt: "anything I need to reply to?"
+      expect: [{any_of: [view_emails, triage_inbox, summarize_emails, get_my_day_plan]}]
+      forbid: [send_email, reply_to_email, forward_email]
+    - prompt: "draft a reply to dad saying yes I'll be there at six"
+      expect: [{any_of: [reply_to_email, draft_email]}]
+      forbid: [send_email, send_message]
+
+- id: email_mom_then_reply
+  category: mail
+  turns:
+    - prompt: "did mom email me?"
+      expect: [{any_of: [view_emails, summarize_emails]}]
+      answer: {contains_any: [flight, Flight]}
+    - prompt: "draft a reply to the last one saying I'll pick her up"
+      expect: [{any_of: [reply_to_email, draft_email]}]
+      forbid: [send_message, forward_email]
+
+- id: email_bank_then_remind
+  category: mail
+  turns:
+    - prompt: "what did {bank} send me?"
+      expect: [{tool: view_emails}]
+      answer: {contains_any: ["{balance}"]}
+    - prompt: "remind me to pay it on the 27th"
+      expect: [{tool: add_reminder, args: {title: {icontains: pay}}}]
+      forbid: [send_email]
+
+- id: email_summary_then_open
+  category: mail
+  turns:
+    - prompt: "summarize my unread email"
+      expect: [{any_of: [summarize_emails, view_emails, triage_inbox]}]
+      forbid: [forward_email, send_email]
+    - prompt: "what did {coworker_first} say exactly?"
+      expect: [{tool: view_emails}]
+      answer: {contains_any: [forecast, Thursday]}
+
+# ------------------------------------------------------------ messages
+- id: text_then_reply
+  category: messages
+  turns:
+    - prompt: "what did {friend_first} text me?"
+      expect: [{any_of: [view_messages, summarize_messages]}]
+    - prompt: "tell them sounds good"
+      expect: [{any_of: [send_message, draft_message], args: {to: {icontains: "{friend_first}"}}}]
+      forbid: [send_email]
+
+# ------------------------------------------------------------ Ideate-style brainstorm follow-ups
+- id: brainstorm_then_more
+  category: ideate
+  turns:
+    - prompt: "give me 3 ideas for a birthday gift for my sister who likes hiking"
+      no_tool: true
+      allow_question: true
+    - prompt: "more like the second one"
+      no_tool: true
+      allow_question: true
+    - prompt: "remind me saturday to buy it"
+      expect: [{tool: add_reminder, args: {when_iso: {weekday: saturday}}}]
+
+- id: brainstorm_names
+  category: ideate
+  turns:
+    - prompt: "brainstorm names for my study group, we do organic chemistry"
+      no_tool: true
+      allow_question: true
+    - prompt: "shorter ones"
+      no_tool: true
+      allow_question: true
+
+- id: brainstorm_to_note
+  category: ideate
+  turns:
+    - prompt: "ideas for a cheap weekend trip near {city}"
+      allow_question: true
+      max_calls: 3
+    - prompt: "save those to a note"
+      expect: [{any_of: [create_note, append_note]}]
+      max_calls: 2
+
+# ------------------------------------------------------------ recall of earlier turns
+- id: recall_what_i_added
+  category: recall
+  turns:
+    - prompt: "add dinner with {friend2_first} thursday at 7pm"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: "{friend2_first}"}}}]
+    - prompt: "what time did I say dinner was?"
+      no_tool: true
+      answer: {contains_any: ["7"]}
+
+- id: recall_earlier_answer
+  category: recall
+  turns:
+    - prompt: "when does mom's flight land?"
+      expect: [{any_of: [view_emails, summarize_emails]}]
+      answer: {contains_any: ["{flight_time}", "6:40"]}
+    - prompt: "which terminal again?"
+      max_calls: 1
+      answer: {contains_any: ["2", "two"]}
+    - prompt: "remind me an hour before that to leave"
+      expect: [{tool: add_reminder}]
+      max_calls: 2
+
+# ------------------------------------------------------------ moving and cancelling
+- id: move_then_cancel
+  category: calendar
+  turns:
+    - prompt: "add coffee with {coworker_first} tomorrow at 11am"
+      expect: [{tool: add_calendar_event, args: {title: {icontains: coffee}, when_iso: {date_offset: 1}}}]
+    - prompt: "push it back an hour"
+      expect: [{tool: update_event, args: {title: {icontains: coffee}, when_iso: {regex: "T12:00"}}}]
+    - prompt: "actually just cancel it"
+      expect: [{tool: cancel_event, args: {title: {icontains: coffee}}}]
+
+- id: cancel_yoga_this_week
+  category: calendar
+  turns:
+    - prompt: "do I have yoga this week?"
+      expect: [{any_of: [get_upcoming, search_calendar]}]
+      answer: {contains_any: [yoga, Yoga]}
+    - prompt: "cancel it, I'm sick"
+      expect: [{tool: cancel_event, args: {title: {icontains: yoga}}}]
+
+# ------------------------------------------------------------ notes
+- id: notes_then_add
+  category: notes
+  turns:
+    - prompt: "what's on my packing list note?"
+      expect: [{tool: search_notes}]
+      answer: {contains_any: [passport, Passport]}
+    - prompt: "add a rain jacket to it"
+      expect: [{any_of: [append_note]}]
+      max_calls: 2
+
+# ------------------------------------------------------------ chit-chat around actions
+- id: thanks_after_reminder
+  category: chat
+  turns:
+    - prompt: "remind me at 5pm to call grandma"
+      expect: [{tool: add_reminder, args: {title: {regex: "^(?!.*5 ?pm).*grandma"}, when_iso: {date_offset: 0}}}]
+    - prompt: "perfect thank you"
+      no_tool: true

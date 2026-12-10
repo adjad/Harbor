@@ -350,6 +350,11 @@ ASK_DAY_PLAN_HINT = (
     "lead line, then 3-6 bullets — time-bound items first (with times), then "
     "overdue items, then people waiting on a reply, then suggestions and tasks, "
     "unless the user asked for another length or format. "
+    "Name each item once: when the plan lists the same task twice (a suggested slot and "
+    "its own reminder or event), give it once, at its own time. Lines marked 'suggested "
+    "time, not kept yet' or (Harbor's plan) are suggestions, not commitments: never list "
+    "them with the user's calendar events and reminders; mention them, if at all, as "
+    "suggestions after those. "
     "No digests, no data-freshness caveats, no source labels."
 )
 
@@ -525,6 +530,11 @@ ASK_STYLE_HINT = (
     "- If the user said how long or in what format to answer, in this message "
     "or earlier in this chat, do exactly that; it overrides this list.\n"
     "- Lead with the answer itself. Do not restate or rephrase the question.\n"
+    "- No emoji. No filler openers ('That's all set', 'I've gone ahead and') and "
+    "no closing offers ('Let me know if…', 'Anything else…'); end on the answer.\n"
+    "- When the user asked you to add, move or remind, do it with sensible "
+    "defaults and say what you chose; ask a question only when the action "
+    "cannot be done without the answer.\n"
     "- Warm, natural and concise: at most 4 sentences unless the user asks for "
     "more detail or a list.\n"
     "- Use a short bullet list only when there are several items (events, "

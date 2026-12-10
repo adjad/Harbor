@@ -668,10 +668,17 @@ def _strict_miss(shown: str, receipt: dict | None, total: int, scope: str = "",
                 "confirm no such note exists; one created since may be missing.")
     why = receipt.get("reason") or "Notes could not be re-read just now"
     when = f"about {_human_age(age)} old" if age is not None else "of unknown age"
+    # The app keeps reading after this lookup gives up (an AppleScript read of
+    # a large Notes library can outlast the wait), so the next lookup is likely
+    # current. Telling the model to "offer to try again" made it end the turn
+    # on a question even when the note was only background for another request
+    # (2026-12-09 owner export: "add time to finish <assignment> as well").
     return (f"I found nothing matching {shown}{scope} in the last Notes snapshot ({when}), but "
             f"{why.rstrip('.')}, so I can't confirm no such note exists; one created "
-            "since that snapshot may be missing. Say so plainly rather than claiming it "
-            "does not exist, and offer to try again.")
+            "since that snapshot may be missing. If the user asked about their notes, say that in "
+            "one sentence (Notes is still being re-read, so asking again shortly should work); "
+            "if the note was only background for another request, carry on with that request "
+            "without it and do not ask about the note.")
 
 
 async def search_notes_impl(query: str | None = None, count: int | None = None,
