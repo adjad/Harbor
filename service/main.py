@@ -3282,31 +3282,41 @@ async def agent(body: dict[str, Any]):
 
     from service.answer_text import AnswerEdgeTrimmer, HeadingFixer
     from service.tools.registry import DisplayOnlyToolResult as _DisplayOnly
+    from service.answer_emoji import EmojiStream
+    from service.text_emoji import strip_emoji
     answer_edges = AnswerEdgeTrimmer()
     answer_headings = HeadingFixer()
+    # Ask's own answer carries no emoji (the style rule is the first line, this
+    # is the backstop). message_draft events and send payloads are the user's
+    # words and never pass through it.
+    answer_emoji = EmojiStream()
 
     async def emit(ev: dict):
         # No blank lines above or below the answer, however it is produced
         # (streamed deltas, a final text event, or any path in between).
         # Whitespace inside the answer is left exactly as written.
         t = ev.get("type")
-        if t == "delta" and isinstance(ev.get("text"), str):
-            piece = answer_headings.feed(answer_edges.delta(ev["text"]))
+        if t == "delta" and ev.get("_settled"):
+            ev = {k: v for k, v in ev.items() if k != "_settled"}
+        elif t == "delta" and isinstance(ev.get("text"), str):
+            piece = answer_emoji.feed(answer_headings.feed(answer_edges.delta(ev["text"])))
             if not piece:
                 return
             ev = {**ev, "text": piece}
         elif t == "text" and isinstance(ev.get("text"), str) and not isinstance(
                 ev["text"], _DisplayOnly):
             # Ask shows lists and bold labels only: "### Title" becomes "**Title**".
-            ev = {**ev, "text": HeadingFixer.whole(AnswerEdgeTrimmer.whole(ev["text"]))}
+            ev = {**ev, "text": strip_emoji(HeadingFixer.whole(AnswerEdgeTrimmer.whole(ev["text"])))}
             answer_headings.reset()
+            answer_emoji.reset()
         elif t == "clear_answer":
             answer_edges.reset()
             answer_headings.reset()
+            answer_emoji.reset()
         elif t == "done":
-            tail = answer_headings.flush()
+            tail = answer_emoji.feed(answer_headings.flush()) + answer_emoji.flush()
             if tail:
-                await emit({"type": "delta", "text": tail})
+                await emit({"type": "delta", "text": tail, "_settled": True})
         if trace is not None:
             diagnostic_event = ({**ev, "name": tool_names_by_id.get(str(ev.get("id", "")), "")}
                                 if ev.get("type") == "tool_result" else ev)
@@ -4492,7 +4502,10 @@ async def agent(body: dict[str, Any]):
                                         act_first=planner_act_first if planner_turn else frozenset())
                 from service.tools.registry import DisplayOnlyToolResult
                 if not isinstance(captured["text"], DisplayOnlyToolResult):
-                    captured["text"] = final or captured["text"]
+                    # The stored turn is what was shown: no emoji either.
+                    captured["text"] = (strip_emoji(final) if isinstance(final, str) and final
+                                        and not isinstance(final, DisplayOnlyToolResult)
+                                        else final) or captured["text"]
             else:
                 # This is the MOST-USED path (every general/fast/coding/
                 # reasoning reply — a "reasoning" role runs here too, at the
