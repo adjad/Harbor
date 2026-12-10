@@ -56,7 +56,12 @@ def test_getting_to_know_you_scales_in_the_notch_and_not_in_the_window():
     assert source.count(RAW_FONT) == 1
     helper = _between(source, "private func textFont(", "\n    }\n")
     assert "inWindow ? Font.system(size: size, weight: weight) : Font.harbor(size: size, weight: weight)" in helper
-    assert source.count(".font(textFont(") >= 25
+    # The Tone and Length rows live in KnowYouChoiceRow (0.2.2, equal-height cards), which
+    # is handed textFont itself and draws its three texts with it: they count too.
+    row = _between(source, "struct KnowYouChoiceRow: View {", "\n}\n")
+    assert "KnowYouChoiceRow(label: label, options: options, selection: selection, font: textFont)" in source
+    assert RAW_FONT not in row and ".font(.system(" not in row and ".font(.harbor(" not in row
+    assert source.count(".font(textFont(") + row.count(".font(font(") >= 25
 
 
 def test_research_in_the_notch_follows_text_size():
