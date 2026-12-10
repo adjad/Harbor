@@ -7,7 +7,7 @@ separate, optional input; this module does not collect or learn behavior.
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import json
 import math
@@ -15,6 +15,7 @@ import re
 import threading
 from zoneinfo import ZoneInfo
 
+from service.assistant.day_titles import readable_sender
 from service.assistant.stale_reminders import passed_date
 from service.assistant.today import MISSED_SUGGESTION_WARNING, MISSED_WARNING, build_plan, day_bounds
 
@@ -449,6 +450,54 @@ def _behavior_demand(demand, timezone, now, checked_at):
     return item
 
 
+def _reminder_time(item, record, *, lo, hi, now, timezone) -> bool:
+    """Read a reminder's time (service/assistant/day_titles.py) onto its item. False when
+    the item belongs on another day than the one planned.
+
+    - A real due time from Reminders wins: the item is ``fixed_due`` when it falls on
+      this day, and gets no suggested block (its due row is its one place on the Day).
+    - A date-only due date keeps its date; a time in the title ("at 2PM") refines it.
+    - An undated reminder takes the day its title names (read against when it was
+      created, if the record says, else now); due another day, it is not this day's.
+    The item's ``title`` is untouched (ids and matching); ``display_title`` drops the
+    time phrase, ``summary_title`` adds the time back as a clock ("Text mom at 2:00 PM")."""
+    from service.assistant.day_titles import clock_label, display_title, parse_title_time, title_timestamp
+    due, title = item.get("due_ts"), item.get("title") or ""
+    timed = finite(due) and not item.get("all_day")
+    created = record.get("created_ts")
+    try:
+        found = parse_title_time(title, created if finite(created) else now, timezone)
+    except Exception:  # noqa: BLE001 - an unreadable title plans as before
+        found = None
+    if found:
+        item["display_title"] = found.cleaned
+    shown = item.get("display_title") or display_title(title)
+    if timed:
+        if lo <= due < hi:
+            item["fixed_due"] = True
+            item["summary_title"] = f"{shown} at {clock_label(due, timezone)}"
+        return True
+    if not found:
+        return True
+    if finite(due):
+        day = item.get("due_date") or datetime.fromtimestamp(due, ZoneInfo(timezone)).date().isoformat()
+        try:
+            found = found._replace(date=date.fromisoformat(str(day)))
+        except ValueError:
+            return True
+    stamp = title_timestamp(found, timezone)
+    if stamp is None:
+        return True
+    item.update(source_due_ts=due, due_ts=stamp, title_time_kind=found.kind,
+                summary_title=f"{shown} {found.kind} {clock_label(stamp, timezone)}")
+    item.pop("all_day", None)
+    item.pop("due_date", None)
+    if found.kind == "at" and lo <= stamp:
+        # Placed at that time on its own day; an earlier day's is overdue work as before.
+        item["title_at"] = stamp
+    return stamp < hi
+
+
 def _remaining(start, end, occupied):
     """Keep only unlisted time; calendar commitments and explicit pins win."""
     parts = [(start, end)]
@@ -541,8 +590,9 @@ def _group_reviews(suggestions, by_id):
     noun = _GROUPED_SOURCES[sources.pop()][1] if len(sources) == 1 else "items"
     names = []
     for s in picked:
-        name = by_id[s["evidence_id"]].get("sender") or ""
-        if name and name not in names:
+        # A name a person reads: never an address or a handle like "mailroom-id".
+        name = readable_sender(by_id[s["evidence_id"]].get("sender") or "")
+        if name and name.casefold() not in {n.casefold() for n in names}:
             names.append(name)
     title = f"Review {len(picked)} {noun}"
     if names:
@@ -553,7 +603,7 @@ def _group_reviews(suggestions, by_id):
                  priority=min(s["priority"] for s in picked))
     # A withheld subject is listed by its class and sender, as its own block would be.
     listed = [dict(title=_member_title(by_id[s["evidence_id"]]), evidence_id=s["evidence_id"],
-                   sender=by_id[s["evidence_id"]].get("sender") or None) for s in picked]
+                   sender=readable_sender(by_id[s["evidence_id"]].get("sender") or "") or None) for s in picked]
     ids = {s["id"] for s in picked}
     out, placed = [], False
     for s in suggestions:
@@ -879,6 +929,8 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
                     # Where it lives, for the Day's Cancel ("Delete from Google Tasks?"):
                     # the profile may put "From <name>, …" in front of the reason.
                     item["backend"] = "google_tasks"
+                if not _reminder_time(item, record, lo=lo, hi=hi, now=now, timezone=timezone):
+                    continue
             else:
                 # The source adapter supplies an existing grounded relevance rule.
                 # Unknown ownership remains explicit; receipt time never becomes due time.
@@ -964,6 +1016,13 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
         # not an invented assignment or a fabricated deadline.
         if item["source"] == "reminders" and item["due_ts"] is None:
             continue
+        # A to-do with a fixed time of its own (its Reminders due time, or "at 2PM" in its
+        # title) gets at most one block, at that time: never a free-slot suggestion too.
+        fixed_at = item.get("title_at")
+        if item.get("fixed_due") and fixed_at is None:
+            continue
+        if fixed_at is not None and not lo <= fixed_at < hi:
+            continue
         planned_title = item.get("planning_title") or (review_title(title, item.get("sender") or "")
                                                        if item["needs_review"] else title)
         # A kept block is titled as the suggestion was: "Review: <subject>".
@@ -972,8 +1031,9 @@ def assess(day, timezone, state, evidence, *, now, behavior=None, ignored_window
         suggested_titles.add(title_key)
         suggestions.append(dict(id="daily:" + item["id"], title=planned_title, day=day,
             timezone=timezone, kind=item.get("task_kind", "task"), duration_minutes=item["suggested_minutes"],
-            priority=item["priority"], due_ts=item["due_ts"] if item["due_ts"] and item["due_ts"] > max(now, lo) else None,
-            pinned_start=None, status="active", revision=0, evidence_id=item["id"]))
+            priority=item["priority"],
+            due_ts=None if fixed_at is not None else item["due_ts"] if item["due_ts"] and item["due_ts"] > max(now, lo) else None,
+            pinned_start=fixed_at, status="active", revision=0, evidence_id=item["id"]))
 
     suggestions, members = _group_reviews(suggestions, {i["id"]: i for i in items})
 

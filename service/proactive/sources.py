@@ -971,8 +971,10 @@ def _excerpt(row: dict, *, strict: bool = True) -> str:
     text for triage, the judge and drafts) masks only secret values
     (imessage_tools.redact_secret_values)."""
     from service.tools.imessage_tools import redact_secret_values, redact_summary_codes
+    from service.proactive.guard import mend_run_on
     body, _recovered = own_words(str(row.get("body") or ""))
-    text = clean((redact_summary_codes if strict else redact_secret_values)(body), 4000)
+    # Mail's cached text can lose a paragraph break ("instructors.You can"): put the space back.
+    text = mend_run_on(clean((redact_summary_codes if strict else redact_secret_values)(body), 4000))
     return _bounded(text, MAX_EXCERPT)
 
 
@@ -1341,6 +1343,15 @@ def mail_items(rows: list[dict], *, mine: set[str], now: float, tz: str,
                           **({"bulk_signs": sorted(signs_of[id(people[-1])])}
                              if people and signs_of[id(people[-1])] else {}),
                           hash=_digest(text, replied)))
+        made = items[-1]
+        if made["person"] and reason != "doc_comment":
+            # Read as a person, but a no-reply, promotional or automated sender
+            # (guard.no_reply_expected): shown, never answered, never a person.
+            from service.proactive.guard import no_reply_expected
+            probe = {**made, "sender_address": _address(last_in),
+                     "text": made["text"] + "\n" + own_words(str(last_in.get("body") or ""))[0]}
+            if no_reply_expected(probe):
+                made.update(person=False, automated=True)
     # The cap is per account: a busy linked inbox never pushes out the owner's mail.
     # Open threads are kept before answered ones, so twenty answered threads never
     # push out the one still waiting; what is kept is listed newest first. What the
@@ -1687,6 +1698,10 @@ def text_items(records: list[tuple], *, now: float, own: str | None = None,
         kind, importance = "person", None
         if (_LITERAL_LABEL.match(bare) or re.fullmatch(r"\d{3,8}", bare)) and context not in ever_sent:
             kind, importance = unknown_sender_kind(bare, raw_rows)
+        elif re.fullmatch(r"\d{3,8}", bare):
+            # A short code the user texted ("STOP", "Y" to confirm) is still a
+            # service: kept, never a person to answer.
+            kind = "service"
         if kind == "drop":
             if counts is not None:
                 tally(counts, own, filtered=1)

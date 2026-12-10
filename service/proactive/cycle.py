@@ -213,7 +213,23 @@ def todo_from_item(item: dict, card_ids: dict[str, str]) -> dict:
             "done": False, "card_id": card_ids.get(item["primary"]),
             # The email or conversation it was made from: its thread is "thread:" + ref, its card's source ref.
             "ref": item["primary"],
-            "fingerprints": list(item.get("fingerprints") or []), "asks": list(item.get("asks") or [])}
+            "fingerprints": list(item.get("fingerprints") or []), "asks": list(item.get("asks") or []),
+            # From an automated notice (no person wrote it): once its date passes it is
+            # dropped, never "overdue" (without_passed_notices). Only the user's own work is late.
+            **({"notice": True} if _notice_todo(item) else {})}
+
+
+def _notice_todo(item: dict) -> bool:
+    raw = item.get("item") or {}
+    return (item.get("source") == "mail" and bool(raw) and guard.no_reply_expected(raw)
+            and judge_mod._informational(raw, str(item.get("title") or "")))
+
+
+def without_passed_notices(todos: dict[str, dict], now: float) -> dict[str, dict]:
+    """A to-do from an automated notice (a survey that closes, an offer that ends) whose
+    due time has passed is gone, not overdue: overdue is for what the user owns."""
+    return {key: todo for key, todo in todos.items()
+            if not (todo.get("notice") and type(todo.get("due_ts")) in (int, float) and todo["due_ts"] < now)}
 
 
 def item_fingerprint(text, ts) -> str:
@@ -569,7 +585,8 @@ def with_waiting_people(ranked: list[dict], pool: list[dict], sched: dict, *, no
         item = candidate["item"]
         reason = ("group chat" if item.get("group") and not group_direct(item)
                   else "you answered last" if item.get("replied")
-                  else "not a person" if not item.get("person") else "already judged" if item["id"] in have
+                  else "not a person" if not item.get("person") or guard.no_reply_expected(item)
+                  else "already judged" if item["id"] in have
                   else "older than 7 days" if now - (item.get("received_ts") or 0) > WAITING_S
                   else "announcement" if item.get("source") == "mail" and announce.to_crowd_unnamed(item)
                   else "no action item" if not _asks_something(candidate) else "")
@@ -644,6 +661,8 @@ def needs_reply(item: dict, result: dict, now: float) -> bool:
     text, or an email from a person that asks the user something."""
     if item.get("replied") or not item.get("person", True) or (item.get("group") and not group_direct(item)):
         return False
+    if guard.no_reply_expected(item):
+        return False                      # an automated or promotional sender, a short code: nobody to answer
     age = now - float(item.get("received_ts") or 0)
     if item["source"] == "messages":
         # Like mail, a text must ask something (_text_asks), and one the user
@@ -655,6 +674,13 @@ def needs_reply(item: dict, result: dict, now: float) -> bool:
         return False                      # written to a crowd: something to read or a to-do, never a reply
     return (item["source"] == "mail" and bool(asks) and age <= _WAITING_MAIL_S
             and ("?" in (item.get("text") or "") or bool(_ANSWER.search(asks))))
+
+
+def _promotion(item: dict) -> bool:
+    """Automated mail no rescue rule kept (sources marked it `automated`, with no
+    `recall` and not `critical`): a newsletter's or a sale's date is not the user's."""
+    return (item.get("source") == "mail" and bool(item.get("automated")) and not item.get("recall")
+            and not item.get("critical"))
 
 
 def mentioned_deadline(item: dict, now: float, tz: str) -> dict | None:
@@ -690,7 +716,7 @@ def _when_words(due_ts: float, now: float, tz: str) -> str:
 
 def attention(thread: dict, now: float, tz: str) -> tuple[str, str]:
     """("reply"|"deadline"|"fyi", a short reason), by code, as of `now`."""
-    if thread.get("needs_reply"):
+    if thread.get("needs_reply") and not thread.get("automated"):
         days = int((now - float(thread.get("received_ts") or now)) // 86400)
         if days >= 1:
             return "reply", f"waiting {days} day{'s' if days != 1 else ''}"
@@ -743,11 +769,17 @@ def _threads(survivors: list[dict], now: float | None = None, tz: str = "UTC") -
                                            or (item.get("title") if item["source"] == "mail" else ""), 400),
                     "user_wrote": bool(item.get("user_wrote")),
                     "needs_reply": needs_reply(item, result, now),
+                    # Nobody to answer (guard.no_reply_expected): never "reply" attention, even
+                    # from a stored needs_reply an older build wrote.
+                    **({"automated": True} if guard.no_reply_expected(item) else {}),
                     "asked": "?" in (item.get("text") or "") and bool(result.get("asks_of_me")),
                     "replied": bool(item.get("replied")), "group": bool(item.get("group")),
                     # True, False, or None when the cache doesn't say (read_fyi_expired).
                     "unread": item.get("unread"),
-                    "deadline": mentioned_deadline(item, now, tz),
+                    # A promotion's "offer ends Friday" is no deadline of the user's: it stays in
+                    # Whenever. Mail a rescue rule kept (a school's or an office's notice, a
+                    # critical alert) keeps its date.
+                    "deadline": None if _promotion(item) else mentioned_deadline(item, now, tz),
                     "received_ts": item.get("received_ts"), "reply_ref": item.get("reply_ref", ""),
                     "asks": [a] if (a := stable.ask_key(item)) else []})
         if item["source"] == "mail":
@@ -1836,7 +1868,12 @@ def request_first_analyze() -> str:
 
 
 def _public(record: dict) -> dict:
-    return {k: v for k, v in record.items() if k not in ("fingerprints", "asks", "seen_at")}
+    out = {k: v for k, v in record.items() if k not in ("fingerprints", "asks", "seen_at")}
+    if isinstance(out.get("meta"), str) and out["meta"]:
+        out["meta"] = prepare_mod.clean_meta(out["meta"])       # "NEW · NEW · MAIL" from an older build
+    if isinstance(out.get("body"), str) and out.get("body") and not out.get("members"):
+        out["body"] = prepare_mod.plain_body(out["body"])       # "I checked … (0 events)" from an older build
+    return out
 
 
 def _public_todo(todo: dict) -> dict:
@@ -2041,7 +2078,7 @@ def snapshot(*, account: str | None = None, now: float | None = None, tz: str | 
         else:
             merged[todo["id"]] = dict(todo)
     done = store.done_todos(now)
-    merged = without_passed_events(merged, now, tz)
+    merged = without_passed_notices(without_passed_events(merged, now, tz), now)
     for todo_id_, entry in done.items():
         if todo_id_ in merged:
             if not stable.done_covers(entry, merged[todo_id_].get("asks")):

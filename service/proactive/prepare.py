@@ -118,7 +118,9 @@ def choose(item: dict, *, now: float, tz: str, linked: set[str], handle: str | N
     """(method, plan) for one judged item, decided by code."""
     source, kind = item["source"], item["kind"]
     raw = item.get("item") or {}
-    replied = bool(raw.get("replied"))
+    # Nobody to answer (a no-reply, promotional or automated sender, a short code):
+    # never a reply or a draft, whatever the judge called it.
+    replied = bool(raw.get("replied")) or guard.no_reply_expected(raw)
     future_clock = item.get("has_clock") and item.get("due_ts") and item["due_ts"] > now + 300
     event = None
     if kind in ("meet", "call") and future_clock:
@@ -181,8 +183,9 @@ def _user_names() -> list[str]:
 
 
 def _first_name(who: str) -> str:
-    word = re.split(r"[\s,]+", (who or "").strip())[0] if who else ""
-    return word if re.fullmatch(r"[A-Za-z][A-Za-z'-]{0,30}", word or "") else ""
+    """A person's first name; a brand's or an organization's whole name ("One Tap Away")."""
+    name = guard.reply_name(who)
+    return name if re.fullmatch(r"[A-Za-z][A-Za-z'’ &.-]{0,40}", name or "") else ""
 
 
 _TEMPLATE_TAIL = "Thanks for reaching out. Sounds good — let me check my schedule and get back to you shortly."
@@ -387,9 +390,23 @@ def meta_line(item: dict, now: float, tz: str) -> str:
         if received is not None and now - received >= 86400 and item["kind"] == "reply":
             days = int((now - received) // 86400)
             parts += ["WAITING", f"{days} DAY{'S' if days != 1 else ''}"]
-        else:
-            parts.append("NEW")
+        # No "NEW": the app leads every Ready page's meta line with its group's word
+        # ("NEW" / "EARLIER", BriefReady.groupedMeta), so ours read "NEW · NEW · MAIL".
     parts.append(_LABEL.get(item["source"], item["source"].upper()))
+    return clean_meta(" · ".join(parts))
+
+
+def clean_meta(meta: str) -> str:
+    """A card's meta line with each part once (order kept, case ignored) and without a
+    leading "NEW", which the app adds itself (a card stored by an older build has one)."""
+    parts, seen = [], set()
+    for part in str(meta or "").split("·"):
+        part = part.strip()
+        if part and part.casefold() not in seen:
+            seen.add(part.casefold())
+            parts.append(part)
+    while len(parts) > 1 and parts[0].casefold() == "new":
+        parts.pop(0)
     return " · ".join(parts)
 
 
@@ -462,23 +479,53 @@ def _listed(parts: list[str]) -> str:
     return " and ".join(parts) if len(parts) < 3 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
+# Self-narration and filler a card body never carries, whoever wrote it: "I checked…"
+# (the work is the card itself), an event count ("(0 events)"), "Open it when you have
+# a minute".
+_NARRATION = re.compile(r"^\s*I(?:'ve| have)? (?:checked|looked (?:at|over|through)|reviewed|read|scanned|went through)\b",
+                        re.I)
+_EVENT_COUNT = re.compile(r"\s*\(\s*\d+\s+events?\s*\)", re.I)
+_FILLER = re.compile(r"^\s*(?:open it when you have a (?:minute|moment)|nothing to send\W+just worth knowing)\W*$", re.I)
+
+
+def plain_body(text: str) -> str:
+    """A card body without self-narration, event counts or filler: what is left of
+    each sentence that says something, else ""."""
+    original = str(text or "")
+    text = _EVENT_COUNT.sub("", original)
+    parts = [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+    kept = [s for s in parts if not _NARRATION.match(s) and not _FILLER.match(s)]
+    if text == original and len(kept) == len(parts):
+        return original.strip()          # nothing to take out: the body as written
+    return " ".join(kept).strip()
+
+
+def _what_it_is(item: dict) -> str:
+    """One plain sentence on what the email or text is or asks: the judge's reason,
+    the triage summary, else the thread's one-line gist. "" when none says anything."""
+    for text in (item.get("why"), (item.get("result") or {}).get("summary")):
+        line = plain_body(guard.clean(text, 220))
+        if line:
+            return line
+    raw = item.get("item") or {}
+    if item.get("source") == "mail" and raw:
+        try:
+            from service.proactive import gist as gist_mod
+            line = plain_body(guard.clean(gist_mod.thread_gist(raw, item.get("result") or {}), 220))
+        except Exception:  # noqa: BLE001 — no gist: the body stays empty rather than filler
+            line = ""
+        if line and line.casefold() != guard.clean_title(item.get("title") or "").casefold():
+            return line
+    return ""
+
+
 def body(item: dict, method: str, plan: dict, sched: dict, now: float, tz: str) -> str:
-    """Shows the work: what was read, what was checked, what is ready."""
-    zone = ZoneInfo(tz)
-    lead = guard.clean(item.get("why") or (item.get("result") or {}).get("summary"), 220)
+    """What the email or text is or asks, in one plain sentence, then what is ready.
+    Never self-narration ("I checked…"), an event count or filler: a card with
+    nothing ready to fire says only what the message is, or nothing."""
+    lead = _what_it_is(item)
     who = guard.clean(item.get("who"), 40)
-    noun = _NOUN.get(item["source"], "message")
-    checked = [f"the {noun} from {who}" if who and item["source"] in ("mail", "messages") else f"your {noun}"]
-    if item.get("sent_checked"):
-        checked.append("your sent mail")
-    target_day = datetime.fromtimestamp(item["due_ts"], zone).date() if item.get("due_ts") else \
-        datetime.fromtimestamp(now, zone).date()
-    events = [e for e in sched.get("calendar", []) if datetime.fromtimestamp(e["when_ts"], zone).date() == target_day]
-    day_word = "today" if target_day == datetime.fromtimestamp(now, zone).date() else \
-        "tomorrow" if target_day == datetime.fromtimestamp(now, zone).date() + timedelta(days=1) else \
-        target_day.strftime("%A")
-    if target_day <= datetime.fromtimestamp(now, zone).date() + timedelta(days=1):
-        checked.append(f"your calendar for {day_word} ({len(events)} event{'s' if len(events) != 1 else ''})")
+    day_word = guard.when_words(item["due_ts"], tz, has_clock=False) if item.get("due_ts") else "today"
     work = {
         "email_reply": f"I've drafted a reply to {who or 'them'}",
         "text_reply": f"I've drafted a text to {who or 'them'}",
@@ -486,11 +533,11 @@ def body(item: dict, method: str, plan: dict, sched: dict, now: float, tz: str) 
         "reminder": f"I can remind you {_plan_when(method, plan, tz) or 'later'}",
         "calendar_event": f"I can add a calendar hold for {_plan_when(method, plan, tz) or day_word}",
         "add_to_day": "I can add it to today's plan",
-        "read": "Open it when you have a minute" if plan.get("open_url") else "Nothing to send — just worth knowing",
+        "read": "",
     }[method]
     if method in ("email_reply", "text_reply") and plan.get("event"):
         work += " and a calendar hold"
-    sentences = ([lead.rstrip(".") + "."] if lead else []) + [f"I checked {_listed(checked)}.", work + "."]
+    sentences = ([lead.rstrip(".") + "."] if lead else []) + ([work + "."] if work else [])
     return " ".join(sentences)
 
 

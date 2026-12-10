@@ -6,6 +6,8 @@ import math
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from service.assistant.day_titles import display_title, parse_title_time, title_timestamp
+
 
 class RevisionConflict(ValueError):
     pass
@@ -321,6 +323,26 @@ def held_slot(held, item_id, duration, *, now, floor, limit, occupied):
     return ("keep", s)
 
 
+def title_timed(task, day, timezone, lo, hi, now):
+    """``task`` with the time its title states applied, when it is an unpinned authored
+    task of ``day`` and the title's day (read against now) is ``day``: "at" pins it at
+    that time, "by" makes that time its deadline. Day suggestions ("daily:") are timed
+    by daily_workspace.assess from their source, so are left alone. A copy; never fatal."""
+    if task.get("pinned_start") is not None or task.get("day") != day or str(task.get("id", "")).startswith("daily:"):
+        return task
+    try:
+        found = parse_title_time(task.get("title") or "", now, timezone)
+        stamp = title_timestamp(found, timezone) if found and found.date.isoformat() == day else None
+    except Exception:  # noqa: BLE001 - an unreadable title plans as before
+        return task
+    if stamp is None or not lo <= stamp < hi:
+        return task
+    if found.kind == "by":
+        due = task.get("due_ts")
+        return dict(task, due_ts=stamp if due is None else min(due, stamp))
+    return dict(task, pinned_start=stamp)
+
+
 def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, held=None):
     """``held``: {flexible task id: start} from earlier plans of this day
     (day_placements). A held start is kept on every later plan until something real
@@ -383,6 +405,9 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, h
     active = [t for t in tasks if t["status"] == "active" and
               (t["day"] == day or (t.get("pinned_start") is not None and t["pinned_start"] < hi
                                   and t["pinned_start"] + t["duration_minutes"] * 60 > lo))]
+    # A time written in an authored to-do's title ("call the bank at 2pm") is honoured:
+    # "at" places it then, "by" makes it end by then (service/assistant/day_titles.py).
+    active = [title_timed(t, day, timezone, lo, hi, now) for t in active]
     for t in active:
         if t.get("pinned_start") is None:
             continue
@@ -472,6 +497,13 @@ def build_plan(day, timezone, tasks, commitments, preferences, status, *, now, h
             blocks.append(dict(id="task:" + t["id"], task_id=t["id"], title=t["title"], kind=t["kind"],
                                start=cursor, end=cursor + t["duration_minutes"] * 60, warnings=[],
                                **({"harbor_hold": True} if t.get("harbor_hold") is True else {})))
+    # The Day shows a to-do without the time phrase its title carries; "title" stays the
+    # raw title, the identity every match (kept tasks, Reminders, calendar sync) uses.
+    for entry in (*blocks, *unscheduled):
+        if entry.get("task_id") is not None:
+            shown = display_title(entry["title"], now, timezone)
+            if shown and shown != entry["title"]:
+                entry["display_title"] = shown
     return dict(day=day, timezone=timezone, generated_at=now, preferences=preferences, sources=sources,
                 provisional=bool(warnings), warnings=warnings, tasks=tasks,
                 blocks=sorted(blocks, key=lambda b: (b["start"], b["id"])),

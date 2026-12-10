@@ -93,7 +93,7 @@ def run(s=None, e=None, windows=None, **kw):
 def test_source_tasks_precede_behavior_and_fit_around_two_unlisted_classes():
     s = state()
     s["preferences"]["start_minute"] = 13 * 60 + 45
-    result = run(s, evidence(reminders=[dict(id="r", title="Submit assignment", due_ts=at(18))]),
+    result = run(s, evidence(reminders=[dict(id="r", title="Submit assignment", due_ts=at(18), all_day=True)]),
                  [busy(), busy("class2", at(18), at(19))])
     plan = result["proposed_plan"]
     proposed = next(b for b in plan["blocks"] if b["kind"] == "suggestion")
@@ -176,7 +176,7 @@ def test_undated_is_attention_without_fabricated_due_and_overdue_can_fit_today()
 def test_calendar_freshness_and_unknown_end_gates_still_hold():
     s = state()
     s["sources"]["calendar"]["last_sync"] = NOW - 181
-    e = evidence(reminders=[dict(id="r", title="Work", due_ts=at(18))])
+    e = evidence(reminders=[dict(id="r", title="Work", due_ts=at(18), all_day=True)])
     result = run(s, e)
     assert not [b for b in result["proposed_plan"]["blocks"] if b["kind"] == "suggestion"]
     assert result["proposed_plan"]["unscheduled"]
@@ -194,7 +194,7 @@ def test_render_explains_provenance_uncertainty_and_missing_coverage():
 
 
 def test_attention_and_suggestion_bounds_are_disclosed():
-    result = run(e=evidence(reminders=[dict(id=str(i), title="Task " + str(i), due_ts=at(17)) for i in range(90)]))
+    result = run(e=evidence(reminders=[dict(id=str(i), title="Task " + str(i), due_ts=at(17), all_day=True) for i in range(90)]))
     assert len(result["attention"]) == 80 and result["attention_omitted"] == 10
     assert result["suggested_count"] == 8
 
@@ -218,7 +218,7 @@ def test_partial_calendar_receipt_cannot_schedule_flexible_work(receipt):
 
 
 def test_distinct_native_reminders_with_same_title_keep_distinct_work():
-    result = run(e=evidence(reminders=[dict(id="one", title="Review", due_ts=at(17)), dict(id="two", title="Review", due_ts=at(17))]))
+    result = run(e=evidence(reminders=[dict(id="one", title="Review", due_ts=at(17), all_day=True), dict(id="two", title="Review", due_ts=at(17), all_day=True)]))
     assert result["suggested_count"] == 2
 
 
@@ -791,7 +791,7 @@ def test_today_and_direct_workspace_share_calendar_admission(cached_sources, mon
     monkeypatch.setattr(api, "email_store", lambda: SimpleNamespace(ignored=lambda *args: []))
     monkeypatch.setattr(api, "availability", lambda *args: None)
     db.execute("INSERT INTO commitments VALUES(?,?,?,?,?,?,?)",
-               ("work", "reminders", "native:work", "Synthetic work", at(17), "reminder", "active"))
+               ("work", "reminders", "native:work", "Synthetic work", at(17) - 86400, "reminder", "active"))
     today = today_api.snapshot(DAY, ZONE, debug=True)
     direct = daily.workspace(store, DAY, ZONE, now=NOW)
     assert {k: v for k, v in today["workspace"].items() if k != "proactive"} == direct
@@ -1029,7 +1029,7 @@ def test_actual_calendar_route_persists_admission_through_today_workspace_and_em
                        coverage_start=at(0), coverage_end=at(23, 59) + 60,
                        event_ids=["private diagnostic never retained"])
     try:
-        actual.sync_source("reminders", [dict(source_id="r", kind="reminder", title="Synthetic work", when_ts=at(17))],
+        actual.sync_source("reminders", [dict(source_id="r", kind="reminder", title="Synthetic work", when_ts=at(17), all_day=True, due_date=DAY)],
                            diagnostics=diagnostics)
         # A newer incomplete/malformed declaration must supersede a successful receipt.
         if case not in {"missing_start", "future_start", "stale_start", "short_coverage", "unavailable", "syncing"}:

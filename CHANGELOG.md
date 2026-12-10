@@ -2,6 +2,19 @@
 
 All notable changes to Harbor are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Promotions, newsletters and automated mail no longer ask for a reply.** Marketing mail, no-reply and automated senders (a survey reminder, an airline's do-not-reply address) get no drafted reply, no "Reply to…" to-do and no place in "Waiting on a reply from you", and promotions stay in Whenever instead of Act now.
+- **A notice whose date has passed is dropped, not shown as overdue.** An automated reminder about something that has closed leaves the Brief. Your own late work still shows as overdue.
+- **Texts from short codes are never listed as needing a reply**, even after you have answered one.
+- **Ready cards say what the email is about.** The "I checked the email… (0 events). Open it when you have a minute." filler is gone, and the tag row no longer reads "NEW · NEW".
+- **"Reply to…" uses a sender's full name** when it is a company or organisation ("One Tap Away", not "One").
+- **Quoted email text keeps the space after a full stop** where the mail's own text had run two sentences together.
+- **Day honours a time written in a reminder's title.** "…at 2PM tmrow" is placed at 2:00 PM tomorrow, and "by 5pm" ends by then. A reminder that already has its own time never also gets a suggested block.
+- **"Review emails" on Day names senders readably**, never an address or an id.
+- **Ask's "what's up tomorrow" gives the times Day shows.** A reminder Day has placed is listed once, at Day's time.
+
 ## [0.2.1] - 2026-12-08
 
 See [docs/releases/0.2.1.md](docs/releases/0.2.1.md) for the release notes. 0.1.10's GitHub page was

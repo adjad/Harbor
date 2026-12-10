@@ -47,7 +47,8 @@ def email(identity, title, sender):
 
 
 def reminder(identity, title, due):
-    return dict(id=identity, title=title, due_ts=due)
+    # Date-only: a reminder with its own due time gets no suggested block (0.2.2, owner rule 8).
+    return dict(id=identity, title=title, due_ts=due, all_day=True)
 
 
 EVIDENCE = dict(

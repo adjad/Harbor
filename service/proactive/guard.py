@@ -504,3 +504,203 @@ def bulk_sender_hint(name: str, address: str) -> bool:
     if domain and (_BRAND_DOMAIN.search(domain) or _ROLE_PLATFORM.search(domain)):
         return True
     return bool(name and _ROLE_NAME.search(name))
+
+
+# --- who can be answered --------------------------------------------------------------
+# One deterministic backstop for every place a reply is implied (a thread's
+# needs_reply and "reply" attention, a "Reply to …" to-do, a reply card or draft,
+# the waiting list): the local model is small and will keep proposing replies to
+# newsletters, no-reply mail and short codes, so code decides. Pure: no I/O.
+
+# A mailbox nobody reads, by its own name: no-reply in any spelling (also as a prefix,
+# "donotreply-flights@", "noreplyalerts@"), a bounce or system mailbox, or a list's or a
+# machine's sending mailbox.
+_UNANSWERED_LOCAL = re.compile(
+    r"^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply|mailer[-_.]?daemon|postmaster|bounces?)|"
+    r"(?:^|[-_.+])(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply)(?:$|[-_.+])|"
+    r"^(?:notifications?|notify|alerts?|newsletters?|marketing|digest|announce(?:ments?)?|promo(?:tions?)?|"
+    r"campaigns?|mailer|automated|auto[-_.]?(?:mail|reply|confirm)|system)(?:$|[-_.+0-9])", re.I)
+# A sales or welcome mailbox: answered by nobody when the mail is a promotion.
+_SALES_LOCAL = re.compile(r"^(?:hello|hi|info|news|offers?|deals?|team|updates?|welcome|store|shop|members?|"
+                          r"community|founders?|marketing|rewards?|events?)(?:$|[-_.+0-9])", re.I)
+# A list's or a campaign's own footer, or a machine saying it is one.
+_BULK_FOOTER = re.compile(
+    r"\bunsubscribe\b|\bview (?:this (?:e-?mail|message) )?in (?:your |a |the )?browser\b|"
+    r"\bmanage (?:your )?(?:e-?mail |subscription |notification )?preferences\b|\bupdate your preferences\b|"
+    r"\byou(?:'|’)re receiving this\b|\byou are receiving this\b|"
+    r"\bthis (?:is an |was an )?automated (?:message|e-?mail|reminder|notification)\b|"
+    r"\b(?:an )?automated (?:message|e-?mail|reminder|notification)\b|"
+    r"\bplease do not (?:reply|respond)\b|\bdo not reply to this\b|\bthis (?:mailbox|inbox|address) is not monitored\b|"
+    r"\breplies to this (?:e-?mail|message|address) (?:are|will) not\b", re.I)
+# Sales wording: a promotion or a welcome offer, whoever signs it.
+_PROMO_WORDS = re.compile(
+    r"\b\d{1,2}\s?% off\b|\bshop now\b|\bnew arrivals\b|\blimited[- ]time (?:offer|deal|only)\b|"
+    r"\bpromo(?:tion(?:al)?)? code\b|\bcoupon code\b|\bwelcome offer\b|\bexclusive (?:offer|deal)\b|\bflash sale\b|"
+    r"\bsale ends\b|\bclaim your (?:offer|discount|reward|deal)\b|\bspecial offer\b", re.I)
+# A survey or reminder an office's system sends: "Reminder: course feedback survey closes Friday".
+_SYSTEM_NOTICE = re.compile(r"^\s*(?:reminder|final reminder|last chance|action required)\s*:|"
+                            r"\b(?:course (?:feedback|evaluation)|feedback survey|evaluation survey|survey closes)\b",
+                            re.I)
+
+
+def _mail_parts(address: str) -> tuple[str, str]:
+    local, sep, domain = (address or "").strip().strip("<>").casefold().rpartition("@")
+    return (local, domain) if sep else ("", "")
+
+
+def unanswered_mailbox(address: str) -> bool:
+    """The address is one nobody answers from: no-reply in any spelling, a bounce
+    or system mailbox, or a list's or a machine's own (notifications@, newsletter@)."""
+    local, domain = _mail_parts(address)
+    return bool(local and (_UNANSWERED_LOCAL.search(local) or _NO_REPLY_LOCAL.search(local)
+                           or (domain and (_LIST_PLATFORM.search(domain) or _BULK_DOMAIN.search(domain)))))
+
+
+def promotional(who: str, address: str, text: str = "") -> bool:
+    """Marketing or a newsletter: a list footer ("Unsubscribe", "View in browser"),
+    or sales wording ("20% off your first wash"). Read from the sender and the
+    message's own words; never the whole mailbox."""
+    text = str(text or "")
+    return bool(_BULK_FOOTER.search(text) or _PROMO_WORDS.search(text))
+
+
+def automated_sender(who: str, address: str, text: str = "") -> bool:
+    """Mail no reply should go to: an unanswered mailbox (unanswered_mailbox), a
+    newsletter's or a campaign's mail (promotional), a sales mailbox's mass mail
+    (hello@, offers@ with a list's name), or an office system's survey or reminder
+    ("Reminder: … survey closes Friday" from a role mailbox). `text` is the subject
+    and the message's own words. Pure: the one check every reply path uses."""
+    address = str(address or "")
+    who = str(who or "")
+    if unanswered_mailbox(address) or promotional(who, address, text):
+        return True
+    local, _domain = _mail_parts(address)
+    role = bool(local and (_SALES_LOCAL.match(local) or _ROLE_LOCAL.match(local)))
+    if role and (bulk_sender(who, "") or _SYSTEM_NOTICE.search(str(text or ""))):
+        return True
+    return bool(_SYSTEM_NOTICE.search(str(text or "")) and _ROLE_NAME.search(who))
+
+
+# A text sender that is no person: a short code (3–8 digits, no "+"), or an
+# alphanumeric sender id ("BANKCO", "VERIFY") with no phone number or address.
+_SHORT_CODE = re.compile(r"^\s*\d{3,8}\s*$")
+_SENDER_ID = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9 ._&-]{1,10}$")
+_PHONE_HANDLE = re.compile(r"^\+?[\d() .-]{9,}$")
+# A service's own text: a code, an opt-out line, a delivery or an account notice.
+_AUTOMATED_TEXT = re.compile(
+    r"\breply\s+(?:stop|help|y(?:es)?\s*(?:or|/)\s*n(?:o)?)\b|\btext\s+stop\b|\bstop to (?:end|opt|cancel|unsubscribe)\b|"
+    r"\bopt[ -]?out\b|\bunsubscribe\b|\bmsg\s*&\s*data\b|\bmsg & data rates\b|"
+    r"\b(?:verification|security|confirmation|login|sign[- ]in|one[- ]time|access|auth(?:entication)?) (?:code|passcode)\b|"
+    r"\bis your (?:\w+ )?(?:code|passcode|otp)\b|\bdo not share (?:this|your) code\b|\botp\b|"
+    r"\b(?:your )?(?:package|parcel|order|shipment|delivery)\b[^.!?\n]{0,40}\b(?:shipped|delivered|out for delivery|"
+    r"on its way|arriving|is ready|was cancell?ed)\b|\btrack(?:ing)? (?:your|number|it)\b|"
+    r"\b(?:your )?(?:card|account) ending (?:in )?\d{2,4}\b|\bavailable balance\b|\bpayment (?:of|received|due)\b|"
+    r"\bthis is an automated\b|\bdo not reply\b", re.I)
+
+
+def short_code(handle: str) -> bool:
+    """A sender that is no person's phone: a 3–8 digit short code, or an
+    alphanumeric sender id with no phone number or address in it."""
+    handle = str(handle or "").strip()
+    if not handle or "@" in handle or _PHONE_HANDLE.match(handle):
+        return False
+    if _SHORT_CODE.match(handle):
+        return True
+    return bool(_SENDER_ID.match(handle) and not re.search(r"\s", handle) and handle.upper() == handle
+                and any(c.isalpha() for c in handle))
+
+
+def automated_text(text: str) -> bool:
+    """A text a service sent: a code, a "Reply STOP" line, a delivery, card or account notice."""
+    return bool(_AUTOMATED_TEXT.search(str(text or "")))
+
+
+def _item_address(item: dict) -> str:
+    ref = item.get("ref") if isinstance(item.get("ref"), dict) else {}
+    return str(item.get("sender_address") or ref.get("to") or "")
+
+
+_ANSWER_BLOCKING_SIGNS = frozenset({"list_header", "no_reply", "list_mailbox", "list_platform", "notice", "footer",
+                                    "promo", "esp"})
+
+
+def no_reply_expected(item: dict) -> bool:
+    """Nothing in this mail or text item may be answered by Harbor: no needs_reply,
+    no "reply" attention, no "Reply to …" to-do, no reply card or draft. True for an
+    automated or promotional sender, a short code, a service's text, a critical alert,
+    and any item marked not a person. A real person's mail or text (a contact, a full
+    phone number, a person's address) is untouched."""
+    if not isinstance(item, dict):
+        return False
+    source = item.get("source")
+    if source not in ("mail", "messages"):
+        return False
+    if item.get("automated") or item.get("critical") or item.get("person") is False:
+        return True
+    if source == "messages":
+        if item.get("group"):
+            return False
+        ref = item.get("ref") if isinstance(item.get("ref"), dict) else {}
+        # The chat's literal handle may be a sender id ("BANKCO"); a label (a contact's
+        # name, which may be "MOM") counts only as digits.
+        if short_code(str(item.get("handle") or "")):
+            return True
+        if any(_SHORT_CODE.match(str(h or "")) for h in (ref.get("conversation"), item.get("title")) if h):
+            return True
+        lines = [str(line) for line in (item.get("pending") or item.get("lines") or [])[-3:]]
+        return bool(lines) and all(automated_text(line) for line in lines)
+    address = _item_address(item)
+    if unanswered_mailbox(address):
+        return True
+    if item.get("user_wrote"):
+        return False                     # the user is in this conversation with them
+    if set(item.get("bulk_signs") or ()) & _ANSWER_BLOCKING_SIGNS:
+        return True
+    words = "\n".join(str(item.get(k) or "") for k in ("title", "text"))
+    return automated_sender(str(item.get("who") or ""), address, words)
+
+
+# A display name that is clearly a person's: two or three capitalised name words.
+_PERSON_NAME = re.compile(r"^[A-Z][a-z][A-Za-z'’-]*(?: [A-Z]\.?)?(?: [A-Z][a-z][A-Za-z'’-]*){1,2}$")
+_NOT_A_FIRST_NAME = frozenset(
+    "one the a an my your our their this that team get go hello hi hey new best top all daily weekly monthly "
+    "good great happy smart quick easy fresh green blue red first next just only free shop store club "
+    "campus city state united american national global open little big tap two three".split())
+
+
+def reply_name(who: str) -> str:
+    """The name a "Reply to …" title or button uses: a person's first name when the
+    display name is clearly a person's ("Dana Reyes" -> "Dana"), else the whole name
+    ("One Tap Away", "Acme Rewards Team"), so a brand is never cut to its first word."""
+    who = " ".join(str(who or "").split())
+    if not who:
+        return ""
+    first = who.split(" ", 1)[0]
+    if " " not in who:
+        return who
+    if _PERSON_NAME.match(who) and first.casefold() not in _NOT_A_FIRST_NAME and not _ROLE_NAME.search(who) \
+            and not _BULK_NAME.search(who):
+        return first
+    return who
+
+
+# Two sentences run together where a reader dropped a paragraph break ("instructors.You
+# can"): a lowercase word of two or more letters, a full stop (or ! ?), then a capitalised
+# word. Never inside a link, an address or a path (the token is checked), and never an
+# abbreviation ("e.g.", "Mr.Smith"), a decimal ("3.5") or a file name ("report.pdf").
+_RUN_ON = re.compile(r"(?<=[a-z]{2})([.!?])(?=[A-Z][a-z])")
+_LINKISH = re.compile(r"://|@|^www\.|/", re.I)
+
+
+def mend_run_on(text: str) -> str:
+    """`text` with a space put back between sentences a mail reader joined. Upstream
+    (Mail's cached text) drops the break between two paragraphs; this repairs only
+    that shape, at display time, token by token."""
+    text = str(text or "")
+    if not _RUN_ON.search(text):
+        return text
+    out = []
+    for token in re.split(r"(\s+)", text):
+        out.append(token if not token or token.isspace() or _LINKISH.search(token)
+                   else _RUN_ON.sub(r"\1 ", token))
+    return "".join(out)

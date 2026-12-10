@@ -660,6 +660,8 @@ def plan_for(item: dict, *, now: float, tz: str, history: dict | None = None, se
         screened = "unscreened"
     if screened:
         return None, f"screened: {screened}"
+    if guard.no_reply_expected(item):
+        return None, "not a person"      # a no-reply or promotional sender, a short code: nobody to answer
     ask, why = find_ask(lines)
     if not ask:
         return None, why

@@ -1123,6 +1123,11 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_startup_privacy_prompt.py",
     # The Emails tab's one-line gist: invented mail, a fake model, a tmp proactive store.
     "tests/test_email_gist.py",
+    # 0.2.2 quality fixes from the owner's build-181 shots: invented mail, texts, reminders and
+    # Day plans over fakes and a tmp store; no model, native reader or network.
+    "tests/test_brief_quality_022.py",
+    "tests/test_day_quality_022.py",
+    "tests/test_ask_quality_022.py",
 }
 # Integrated runtime contracts are mandatory; missing files fail selection.
 MINI_RUNTIME_INTEGRATION_TESTS = {
