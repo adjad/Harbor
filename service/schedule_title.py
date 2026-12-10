@@ -154,7 +154,10 @@ def strip_schedule_words(title: str, user_text: str = "", when_iso: str = "",
                 and not _capitalised_name(m[1]) and _agrees(m[1], when, today):
             out = out[:m.start(1)].rstrip(" ,;:-–—")
         m = _LEADING.match(out)
-        if m and m.end() < len(out) and not _capitalised_name(m[1]) and _agrees(m[1], when, today):
+        # "Sunday Service", "Monday Motivation": a capitalised word right after
+        # a leading day or time makes the whole title a name.
+        if m and m.end() < len(out) and not _capitalised_name(m[1]) and not out[m.end()].isupper() \
+                and _agrees(m[1], when, today):
             out = out[m.end():].lstrip()
         out = _DANGLING.sub("", out).strip()
         if out == before:

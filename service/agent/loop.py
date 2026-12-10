@@ -661,14 +661,16 @@ def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
     title = args.get("title")
     if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip()) and not args.get("all_day"):
         # A date with no time. "Call dentist at 3pm" must not lose its 3 pm to an
-        # all-day reminder: one explicit clock time in the title or the request
-        # goes into when_iso; several (or an unclear one) leave everything as is.
-        clocks = explicit_clocks(title if isinstance(title, str) else "", user_text or "")
+        # all-day reminder: one explicit clock time in the title goes into
+        # when_iso. A clock only in the request may belong to something else
+        # ("the office closes at 5pm"), so it is not guessed into when_iso, and
+        # the reminder is not made all-day either: the args stay as they are.
+        clocks = explicit_clocks(title if isinstance(title, str) else "")
         if len(clocks) == 1:
             (hour, minute), = clocks
             args = {**args, "when_iso": f"{when.strip()}T{hour:02d}:{minute:02d}"}
             when = args["when_iso"]
-        elif clocks:
+        elif clocks or explicit_clocks(user_text or ""):
             return args
         elif name == "add_reminder" and "all_day" not in args:
             # "remind me to pay it on the 27th": a date with no time is an all-day
@@ -694,6 +696,10 @@ _DRAFT_ASK_RE = re.compile(
     r"before (?:i|you) send)\b", re.I)
 # Send intent wins over a draft word: "send the draft I made to Sam", "send my
 # first draft to Bob", "draft it, then send", "don't send it late, send now".
+# "draft the reply, I'll send it myself": the user sends, not Harbor.
+_SELF_SEND_RE = re.compile(
+    r"\bi(?:'ll|ll| will| can| am going to|'m going to|'d rather)\s+(?:send|text|email)\s+"
+    r"(?:it|that|this|them)(?:\s+(?:myself|later|on my own))?\b|\bsend it myself\b", re.I)
 _SEND_ASK_RE = re.compile(
     r"\bsend\s+(?:the|my|this|that|our)\s+(?:\w+\s+)?drafts?\b"
     r"|\b(?:then|and)\s+send\b"
@@ -718,7 +724,9 @@ def _draft_instead_of_send(name: str, args: dict, user_text: str):
     if name not in _SEND_TOOLS_WITH_DRAFT or not isinstance(args, dict):
         return None
     text = (user_text or "").replace("’", "'")
-    if not _DRAFT_ASK_RE.search(text) or _SEND_ASK_RE.search(text):
+    self_send = bool(_SELF_SEND_RE.search(text))
+    text = _SELF_SEND_RE.sub(" ", text)
+    if not (self_send or _DRAFT_ASK_RE.search(text)) or _SEND_ASK_RE.search(text):
         return None
     draft, keys = _SEND_TOOLS_WITH_DRAFT[name]
     if draft:

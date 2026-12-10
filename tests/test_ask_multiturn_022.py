@@ -45,6 +45,8 @@ def test_schedule_words_leave_the_title(title, when, want):
     ("Midnight Mass", "2026-12-25T00:00"),
     ("Team sync every Monday", "2026-12-14T10:00"),
     ("Standup each friday", "2026-12-11T09:00"),
+    ("Sunday Service", "2026-12-13T10:00"),
+    ("Monday Motivation", "2026-12-14T08:00"),
     # A phrase that names another moment than when_iso stays.
     ("call grandma at 5pm", "2026-12-09T09:00"),
     ("pay rent friday", "2026-12-12T09:00"),
@@ -98,11 +100,16 @@ def test_a_date_only_when_iso_keeps_the_clock_time_from_the_title_or_request():
     got = _schedule_title_clean("add_reminder", {"title": "Call dentist at 3pm", "when_iso": "2026-12-10"},
                                 "remind me to call the dentist thursday")
     assert got["when_iso"] == "2026-12-10T15:00" and "all_day" not in got
-    got = _schedule_title_clean("add_calendar_event", {"title": "Dentist", "when_iso": "2026-12-10"},
-                                "dentist on the 10th at 9:30 am")
-    assert got["when_iso"] == "2026-12-10T09:30"
+    # A clock only in the request may belong to something else: no guess, no all-day.
+    rent = {"title": "Pay rent", "when_iso": "2026-12-27"}
+    assert _schedule_title_clean("add_reminder", dict(rent),
+                                 "remind me on the 27th to pay rent, the office closes at 5pm") == rent
+    # The title's clock wins over another one in the request.
+    got = _schedule_title_clean("add_reminder", {"title": "Call dentist at 3pm", "when_iso": "2026-12-10"},
+                                "remind me to call the dentist at 3pm, they close at 5pm")
+    assert got["when_iso"] == "2026-12-10T15:00"
     # Two different times: neither guess, nor all-day, nor a stripped title.
-    two = {"title": "Gym at 6pm", "when_iso": "2026-12-10"}
+    two = {"title": "Gym at 6pm or 7pm", "when_iso": "2026-12-10"}
     assert _schedule_title_clean("add_reminder", dict(two), "gym at 6pm or 7pm") == two
 
 
@@ -217,6 +224,11 @@ def test_style_hint_gives_part_of_day_defaults():
     ("draft it, then send", None),
     ("don't send it late, send now", None),
     ("don’t send it late, send now", None),
+    # The user sends it themselves: a draft.
+    ("draft the reply, I'll send it myself", "draft_message"),
+    ("draft the reply, I’ll send it myself", "draft_message"),
+    ("write the text to Owen, I will send it", "draft_message"),
+    ("reply to Mira, I can send it later", "draft_message"),
 ])
 def test_draft_request_turns_a_send_into_its_draft(prompt, want):
     from service.agent.loop import _draft_instead_of_send
