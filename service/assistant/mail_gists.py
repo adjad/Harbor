@@ -388,8 +388,10 @@ def _excerpt(row: dict) -> str:
         text = re.sub(r"[ \t]+", " ", _shown(str(row.get("body") or "")) or "").strip()
         text = text[:CLOUD_BODY_CHARS] + "…" if len(text) > CLOUD_BODY_CHARS else text
         return re.sub(r"\s*\n\s*", "\n    | ", text)
+    from service.proactive.guard import mend_run_on
     body = _QUOTED_HISTORY.split(str(row.get("body") or ""))[0]
-    text = re.sub(r"\s+", " ", _shown(body) or "").strip()
+    # Mail's cached text can lose a paragraph break ("instructors.You can"): put the space back.
+    text = mend_run_on(re.sub(r"\s+", " ", _shown(body) or "").strip())
     return text[:_EXCERPT_CHARS].rsplit(" ", 1)[0] + "…" if len(text) > _EXCERPT_CHARS else text
 
 

@@ -80,7 +80,9 @@ def block_rows(snap: dict) -> list[dict]:
         rows.append({"id": "day:" + ident, "source": "day", "kind": "block", "title": _title(block["title"]),
                      "when_ts": float(start), "end_ts": float(end) if _finite(end) and end >= start else None,
                      "all_day": False, "state": "suggested" if suggested else "planned",
-                     "block_id": ident, "event_source_id": block.get("event_source_id") or None})
+                     "block_id": ident, "event_source_id": block.get("event_source_id") or None,
+                     # The title as Day shows it (no "at 2PM tmrow"); "title" stays the match key.
+                     **({"display_title": _title(block["display_title"])} if _title(block.get("display_title")) else {})})
     for item in snap.get("deadlines") or []:
         if not isinstance(item, dict) or not _title(item.get("title")) or not _finite(item.get("due_ts")):
             continue

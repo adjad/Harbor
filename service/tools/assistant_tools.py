@@ -671,7 +671,12 @@ async def get_upcoming(days: int = 7, account: str | None = None,
                                          end, now=now)
         if query:
             day_rows = _match_schedule_query(day_rows, query)
-        items = day_agenda.merge(items, day_rows)
+        # Day's time wins for a reminder Day placed as a block that day: the raw Reminders row
+        # (and Day's own "due" line for it) would list it a second time, at a time Day does not show.
+        from service.tools import day_plan_view
+        day_rows = day_plan_view.own_rows(day_rows)
+        items = [{**item, "title": day_plan_view.shown_title(item)} if item.get("source") == "day" else item
+                 for item in day_agenda.merge(day_plan_view.drop_superseded(items, day_rows), day_rows)]
     # The owner's Google Tasks with a due date in the window: reminders from the second
     # back end of the one to-do list (service/google_tasks_source.py).
     if not calendar_only and boundary != "end" and not account:

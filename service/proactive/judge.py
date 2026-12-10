@@ -187,8 +187,31 @@ _MISCREDIT = re.compile(r"\byour (?:own )?(?:email|message|text|reply|note)s? (?
 
 
 def _first(who: str) -> str:
-    word = re.split(r"[\s,]+", (who or "").strip())[0] if who else ""
-    return word if re.fullmatch(r"[A-Za-z][A-Za-z'.-]{0,30}", word or "") else (who or "").strip()
+    """A person's first name ("Dana Reyes" -> "Dana"); a brand or an organization
+    keeps its whole name ("One Tap Away", never "One"): guard.reply_name."""
+    return guard.reply_name(who)
+
+
+# A window that simply closes: once its date passes there is nothing left to do. Only
+# passive window wording counts (a survey, "offer ends", "sale ends", "RSVP by", an early
+# bird, a webinar, a giveaway). A bare "register", "offer", "sale" or "feedback" does not:
+# "Register your vehicle by Dec 1", "Offer letter: sign by Friday", "Feedback requested on
+# your pull request" and "Sale deed documents due" are things to do, and stay (they may
+# show as overdue), like a prescription to pick up, a library book, homework or a bill.
+_CLOSING = r"(?:ends?|ending|closes?|closing|expires?|expiring)"
+_WINDOW_NOUN = (r"(?:offers?|sales?|deals?|discounts?|coupons?|promo(?:tion)?s?|registration|sign[- ]?ups?|"
+                r"enrol(?:l)?ment|feedback|evaluations?)")
+_WINDOW_CLOSES = re.compile(
+    r"\b(?:surveys?|questionnaires?|polls?|course (?:feedback|evaluations?)|feedback (?:survey|form)|"
+    r"rsvp by|webinars?|giveaways?|sweepstakes|early[- ]bird|last chance|doors close|"
+    + _WINDOW_NOUN + r"(?: \w+){0,2} " + _CLOSING + r"|" + _CLOSING + r" (?:tonight|today|soon|at midnight))\b", re.I)
+
+
+def _informational(item: dict, title: str) -> bool:
+    """An automated notice whose date is a window that closes (_WINDOW_CLOSES): dropped
+    once it passes. Everything else is kept after its date."""
+    words = " ".join([title or "", str(item.get("title") or "")])
+    return bool(_WINDOW_CLOSES.search(words))
 
 
 _TOWARD_SOMEONE = r"(?i)(?:reply|respond|answer|text|email|write back|send|forward|share|call|meet)\b"
@@ -376,7 +399,7 @@ def _finalize_item(raw: dict, primary: dict, extra: list[dict], *, item: dict, r
         return _digest_item(raw, item, result, fingerprints, extra, now=now, tz=tz, sched=sched)
     kind = raw.get("action") if raw.get("action") in KINDS else _infer_kind(
         result.get("asks_of_me") or raw.get("title", ""), item["source"])
-    if kind in ("reply", "meet", "call") and not item.get("person", True):
+    if kind in ("reply", "meet", "call") and (not item.get("person", True) or guard.no_reply_expected(item)):
         kind = "task"                             # nobody to answer: an organization's notice
     if kind == "reply" and item.get("replied") and item["source"] in ("mail", "messages"):
         return None                               # they already answered
@@ -386,10 +409,10 @@ def _finalize_item(raw: dict, primary: dict, extra: list[dict], *, item: dict, r
         kind = "task"                             # it asks the user for something, but to everyone: a to-do
     names = _user_names()
     title = guard.clean_title(raw.get("title"))
-    if not _good_title(title, source_text, allowed, names) or (
-            not item.get("person", True) and re.match(_TOWARD_SOMEONE, title)):
+    nobody = not item.get("person", True) or guard.no_reply_expected(item)
+    if not _good_title(title, source_text, allowed, names) or (nobody and re.match(_TOWARD_SOMEONE, title)):
         title = action_title(kind, item, result, names)
-    if kind == "reply" and item.get("person", True) and item["source"] in ("mail", "messages"):
+    if kind == "reply" and not nobody and item["source"] in ("mail", "messages"):
         # Who to answer comes from the source, never from model text.
         title = reply_title(item, result, names) or title
     if not title:
@@ -419,8 +442,10 @@ def _finalize_item(raw: dict, primary: dict, extra: list[dict], *, item: dict, r
                 break
     if kind != "reply" and _schedule_duplicate(" ".join([title, result.get("asks_of_me", "")]), sched, due_ts, tz):
         return None                               # already on the calendar or a reminder
-    if not item.get("person", True) and (due_ts is None or due_ts < now - 86400):
+    if nobody and (due_ts is None or due_ts < now - 86400):
         return None                               # an organization's mail needs a live deadline
+    if nobody and item["source"] == "mail" and due_ts < now and _informational(item, title):
+        return None                               # an automated notice whose deadline passed: nothing left to do
     return dict(title=title, kind=kind, why=why, due_ts=due_ts, has_clock=has_clock,
                 due_label=guard.due_label(due_ts, now, tz, has_clock=has_clock, fixed=fixed),
                 urgency=raw.get("urgency") if raw.get("urgency") in _URGENCY else "medium",

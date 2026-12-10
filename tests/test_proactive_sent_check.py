@@ -382,7 +382,8 @@ def test_unrelated_sent_mail_keeps_it_and_the_card_says_sent_was_checked(tmp_pat
     store = _cycle(tmp_path, monkeypatch, [row("Dana <dana@school.edu>", "Lunch on Friday?")])
     cards = store.state()["cards"]
     assert [c["title"] for c in cards] == [LONG]
-    assert "your sent mail" in cards[0]["body"]
+    # 0.2.2: the body no longer narrates what was checked ("I checked … your sent mail").
+    assert "I checked" not in cards[0]["body"] and "your sent mail" not in cards[0]["body"]
 
 
 def test_a_failed_check_keeps_the_suggestion(tmp_path, monkeypatch):

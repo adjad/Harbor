@@ -167,7 +167,8 @@ def test_the_three_examples_become_todos_and_cards(store):
     sam = next(c for c in cards if c["sources"][0]["who"] == "Sam Lee")
     assert sam["action"]["recipient"] == "sam@example.com"
     assert sam["meta"] == "THIS WEEK · MAIL"
-    assert sam["body"].startswith("Sam wants to meet this week.") and "I checked" in sam["body"] \
+    # 0.2.2: no self-narration ("I checked…") in a card body, only what it is and what is ready.
+    assert sam["body"].startswith("Sam wants to meet this week.") and "I checked" not in sam["body"] \
         and "I've drafted a reply" in sam["body"]
     assert sam["action"]["button"].endswith("?")
     mom_card = next(c for c in cards if c["sources"][0]["who"] == "Mom")

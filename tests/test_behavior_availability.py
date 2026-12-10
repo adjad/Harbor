@@ -1124,6 +1124,8 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/assistant/daily_workspace.py',
     # Held Day times (the start each flexible block was given): the Store's own table only.
     'service/assistant/day_placements.py',
+    # Times written in to-do titles and readable sender names: pure text, no I/O (0.2.2).
+    'service/assistant/day_titles.py',
     'service/assistant/recovery.py',
     'service/assistant/reminders.py',
     'service/assistant/scheduler.py',
