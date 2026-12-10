@@ -561,8 +561,9 @@ enum FirstRunBrain: Equatable {
     }
 
     /// Space a download needs while it runs: the model, plus room for the engine
-    /// to unpack it. About 8 GB for Gemma 4 E4B.
-    static func spaceNeeded(sizeGb: Double?) -> Double { max(8, (sizeGb ?? 5.5) * 1.45) }
+    /// to unpack it, in whole GB: about 8 GB for Gemma Harbor (5.5 GB), 6 GB for Gemma 4 E2B
+    /// (3.9 GB, the 8 GB Macs' model), so a small Mac isn't told to free space it doesn't need.
+    static func spaceNeeded(sizeGb: Double?) -> Double { ((sizeGb ?? 5.5) * 1.45).rounded(.up) }
 
     /// Said before Download when the Mac is short of space, instead of failing
     /// part-way through with a generic message.

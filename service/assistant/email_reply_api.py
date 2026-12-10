@@ -194,7 +194,12 @@ async def _model_reply(system: str, material: str) -> str | None:
     from service.assistant.brief import _c
     from service.config import role_to_model, thinking_kwargs
     model = role_to_model("fast")
-    deadline = time.monotonic() + _DRAFT_TIMEOUT_S      # the styled try and the usual call share it
+    from service.inference import throughput
+    # 45 s on an M5 Pro; a slower chip gets what this thread takes on it, up to the whole
+    # draft call's _DRAFT_REPLY_S, which the composer's 90 s wait already allows for.
+    budget = min(_DRAFT_REPLY_S, throughput.local_timeout(
+        _DRAFT_TIMEOUT_S, prompt_chars=len(system) + len(material), out_tokens=_DRAFT_TOKENS))
+    deadline = time.monotonic() + budget      # the styled try and the usual call share it
     idle.begin_foreground()
     try:
         # Your writing style (service/personal_style.py): when the person trained an

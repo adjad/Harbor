@@ -372,7 +372,11 @@ async def _reply(msgs: list[dict]) -> str | None:
     with power_tier(BACKGROUND):
         request = asyncio.ensure_future(client.chat(model, msgs, max_tokens=MAX_TOKENS,
                                                     **thinking_kwargs(model, on=False)))
-    deadline = time.monotonic() + CALL_TIMEOUT_S
+    from service.inference import throughput
+    # 30 s on an M5 Pro; a slower chip gets what this mail and reply take on it.
+    deadline = time.monotonic() + throughput.local_timeout(
+        CALL_TIMEOUT_S, prompt_chars=sum(len(str(m.get("content") or "")) for m in msgs),
+        out_tokens=MAX_TOKENS)
     try:
         while not request.done():
             # Ours counts as one; anything more is a turn or another background caller.
