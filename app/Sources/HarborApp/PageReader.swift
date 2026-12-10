@@ -62,14 +62,8 @@ enum PageReader {
         AXIsProcessTrusted()
     }
 
-    /// Ask for Accessibility, showing the system prompt. Returns immediately;
-    /// the grant lands out of band (macOS requires a relaunch for some apps).
-    @MainActor
-    static func requestAccessibility() {
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        PrivacyRelaunch.notePaneOpened()
-        _ = AXIsProcessTrustedWithOptions(opts as CFDictionary)
-    }
+    // Asking for Accessibility is Permissions.requestAccessibility's alone (once, then its
+    // Settings page): an unused prompt here showed macOS's question on every call.
 
     /// Read the frontmost app's focused window. Falls back down the chain until
     /// something yields usable text.

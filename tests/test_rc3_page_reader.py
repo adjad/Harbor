@@ -66,12 +66,13 @@ def test_the_window_is_read_off_the_main_actor():
     assert "@MainActor" not in before, "PageReader as a whole is not on the main actor"
     reader = _reader()
     # Only these touch the app's own state; each says so itself.
-    for signature in ("static var hasAccessibility: Bool", "static func requestAccessibility()",
+    # (Its own requestAccessibility is gone: Permissions asks, once.)
+    for signature in ("static var hasAccessibility: Bool",
                       "static func read() async -> PageText",
                       "static func reveal(_ page: PageText, offset: Int, length: Int) -> Bool"):
         lead = reader[:reader.index(signature)].rstrip().splitlines()[-2:]
         assert any(line.strip() == "@MainActor" for line in lead), signature
-    assert len(re.findall(r"^\s*@MainActor\s*$", reader, re.M)) == 4
+    assert len(re.findall(r"^\s*@MainActor\s*$", reader, re.M)) == 3
     read = _body(reader, "static func read() async -> PageText")
     assert re.search(r"await Task\.detached\(priority: \.userInitiated\) \{\s*"
                      r"PageReader\.readWindow\(pid: pid, appName: appName, trusted: trusted\)\s*\}\.value", read)

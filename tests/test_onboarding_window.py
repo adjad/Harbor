@@ -46,9 +46,14 @@ def test_prompts_only_follow_a_click():
     for name, text in _sources().items():
         for match in PROMPTING.finditer(text):
             hits.setdefault(name, []).append(text.count("\n", 0, match.start()) + 1)
+    # PageReader's own Accessibility prompt (one on every call) now goes through Permissions'
+    # once-then-Settings rule, so it no longer prompts by itself (0.2.2 permissions audit).
     assert set(hits) == {"FirstRunSetupView.swift", "ContactsReader.swift", "VoiceInput.swift",
-                         "Permissions.swift", "PageReader.swift", "Notifications.swift",
+                         "Permissions.swift", "Notifications.swift",
                          "DayCalendarWriter.swift"}, hits
+    assert "func requestAccessibility" not in _sources()["PageReader.swift"]
+    # A ContactsReader made anywhere else never asks unless its maker says so.
+    assert "mayAsk: @escaping () -> Bool = { false })" in _sources()["ContactsReader.swift"]
     # The calendar sync asks for full Calendar access only when the person says Yes: the setup
     # card's Yes and the switch in the notch's Settings › Brief are the only callers.
     callers = {name for name, text in _sources().items() if "DayCalendarWriter.ensureFullAccess()" in text}
@@ -111,7 +116,7 @@ def test_screen_recording_and_accessibility_prompt_only_from_a_click():
         assert PROMPTING.search(prompt) and f"defaults.set(true, forKey: {key})" in prompt
         assert not PROMPTING.search(body[:body.index("case .prompt:")] + body[body.index("case .settings:"):])
     reader = sources["PageReader.swift"]
-    assert len(PROMPTING.findall(reader)) == len(PROMPTING.findall(_body(reader, "static func requestAccessibility()")))
+    assert not PROMPTING.search(reader)   # PageReader never prompts (its unused ask was removed)
     for name, text in sources.items():
         assert "PageReader.requestAccessibility(" not in text, name
     # Who may call Permissions' two requests (or request(_ extra), which wraps them).
@@ -536,8 +541,9 @@ def test_quit_and_reopen_from_system_settings_reopens_harbor_itself():
                 continue   # constants: opened through Permissions.openFix / openSettingsPane
             opened = text[match.end():match.end() + 200]
             assert "PrivacyRelaunch.notePaneOpened()" in opened, name
-    reader = _body(sources["PageReader.swift"], "static func requestAccessibility()")
-    assert reader.index("PrivacyRelaunch.notePaneOpened()") < reader.index("AXIsProcessTrustedWithOptions(")
+    # PageReader no longer asks for Accessibility itself (0.2.2 audit): Permissions does.
+    access = _body(sources["Permissions.swift"], "static func requestAccessibility()")
+    assert "PrivacyRelaunch.notePaneOpened()" in access
     brief_fda = sources["OverlayView.swift"]
     at = brief_fda.index("URL(string: BriefDetail.fullDiskAccess.url)")
     assert "Permissions.openFix(url)" in brief_fda[at:at + 200]
@@ -1071,3 +1077,16 @@ def test_permission_rows_show_allowed_only_from_macos_current_status():
     setup = _sources()["FirstRunSetupView.swift"]
     assert setup.count("effectiveStatus(") == 2  # its definition and the ask loop's one use
     assert "effectiveStatus" not in _sources()["Permissions.swift"]
+
+
+def test_every_privacy_link_uses_the_current_anchor_and_falls_back():
+    """0.2.2 permissions audit: every System Settings privacy link uses
+    com.apple.settings.PrivacySecurity.extension, and a link macOS won't open falls back
+    to the page above it instead of a button that does nothing."""
+    for name, text in _sources().items():
+        assert "com.apple.preference.security?" not in text, name
+        assert "com.apple.preference.notifications" not in text, name
+    perms = _sources()["Permissions.swift"]
+    assert "if !NSWorkspace.shared.open(url) { openFallback(for: path) }" in _body(perms, "static func openSettingsPane(_ path: String)")
+    mic = _body(_sources()["VoiceInput.swift"], "func openMicrophoneSettings()")
+    assert "if !NSWorkspace.shared.open(url) { Permissions.openFallback(for: path) }" in mic

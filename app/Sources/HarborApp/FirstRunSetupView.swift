@@ -118,11 +118,16 @@ enum FirstRunSetup {
     }
 
     /// The window's size: 600 pt tall where it fits, else what the screen has
-    /// under the menu bar and above the Dock (less a margin), never under the
-    /// minimum. The steps scroll; the footer stays pinned.
+    /// under the menu bar and above the Dock (less a margin), and never taller than
+    /// that room: a 420 pt floor on a short screen (a 13-inch at Larger Text with a big
+    /// Dock) put the footer's buttons off the bottom. `floorHeight` is the least it gets.
+    /// The steps scroll; the footer stays pinned.
     static let width: CGFloat = 640
     static let minimumHeight: CGFloat = 420
-    static func windowHeight(room: CGFloat) -> CGFloat { max(minimumHeight, min(600, room - 60)) }
+    static let floorHeight: CGFloat = 160
+    static func windowHeight(room: CGFloat) -> CGFloat {
+        max(floorHeight, min(room - 16, max(minimumHeight, min(600, room - 60))))
+    }
 
     /// Started and not finished: Continue setup opens this window again.
     static func isUnfinished(_ flag: (String) -> Bool) -> Bool { flag(startedKey) && !flag(doneKey) }
@@ -1939,7 +1944,7 @@ struct FirstRunSetupView: View {
             footer
         }
         .frame(width: FirstRunSetup.width)
-        .frame(minHeight: FirstRunSetup.minimumHeight, maxHeight: .infinity)
+        .frame(minHeight: FirstRunSetup.floorHeight, maxHeight: .infinity)
         .background(OnboardingBackdrop())
         .foregroundStyle(Theme.textPrimary)
         .preferredColorScheme(.dark)
@@ -2813,15 +2818,18 @@ struct FirstRunSetupView: View {
     }
 
     /// Where to change a permission that was turned down.
+    /// Each row's own page, by the current System Settings anchors (the ones the Brief's
+    /// fix links and Full Disk Access already used); Notifications opens Harbor's own entry.
     static func settingsPane(_ item: FirstRunPermissions.Item) -> String {
-        let base = "com.apple.preference.security?"
+        let base = "com.apple.settings.PrivacySecurity.extension?"
         switch item {
         case .calendar: return base + "Privacy_Calendars"
         case .reminders: return base + "Privacy_Reminders"
         case .mail, .messages: return base + "Privacy_Automation"
         case .fullDiskAccess: return Permissions.fullDiskAccessPane
         case .contacts: return base + "Privacy_Contacts"
-        case .notifications: return "com.apple.preference.notifications"
+        case .notifications:
+            return "com.apple.Notifications-Settings.extension?id=" + (Bundle.main.bundleIdentifier ?? "com.harbor.assistant")
         case .screenRecording: return base + "Privacy_ScreenCapture"
         case .accessibility: return PrivacyNames.accessibilityPane
         }

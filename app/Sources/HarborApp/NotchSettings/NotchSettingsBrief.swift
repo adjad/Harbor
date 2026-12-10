@@ -635,7 +635,7 @@ struct NotchSettingsBrief: View {
             calendarTurning = false
             guard case .enable(let id) = decision else {
                 calendarOn = false
-                if !access { Permissions.openSettingsPane("com.apple.preference.security?Privacy_Calendars") }
+                if !access { Permissions.openSettingsPane(FirstRunSetupView.settingsPane(.calendar)) }
                 return
             }
             calendarSelection = id
