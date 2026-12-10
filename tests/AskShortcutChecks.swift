@@ -244,6 +244,12 @@ struct AskShortcutChecks {
         own.save(defaults)
         check(AskShortcut.stored(defaults) == own && AskShortcut.chosenByPerson(defaults) && AskShortcut.autoPicked(defaults) == nil,
               "The person's key replaces it and is theirs")
+        // ⌥ Space picked (or put back) by the person is theirs too, though it stores no key.
+        AskShortcut.saveAutoPicked(cmdShiftSpace, defaults)
+        standard.save(defaults)
+        check(AskShortcut.chosenByPerson(defaults) && AskShortcut.stored(defaults) == standard
+              && defaults.object(forKey: AskShortcut.keyCodeKey) == nil,
+              "The person's ⌥ Space is recorded as theirs, and never re-picked")
         defaults.set("49:9999999", forKey: AskShortcut.autoKey)
         check(AskShortcut.autoPicked(defaults) == nil, "A bad saved default is ignored")
         check(AskShortcut.keycapNote(registered: false, fallback: nil, current: own)?.contains("⌃ ⌥ K") == true

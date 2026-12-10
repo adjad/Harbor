@@ -570,8 +570,8 @@ def plist(meta: dict) -> dict:
         "NSRemindersFullAccessUsageDescription": REMINDERS_PURPOSE,
         "NSRemindersUsageDescription": REMINDERS_PURPOSE,
         "NSAppleEventsUsageDescription": (
-            "Harbor reads Mail, Notes and Messages to find what needs you, and acts in your apps when you ask. "
-            "Sending to someone or changing your contacts always waits for your OK."),
+            "Harbor reads Mail and Notes to find what needs you, and acts in Mail, Notes, Messages, Contacts, "
+            "Finder, System Events, Music and Spotify when you ask. Sending or changing contacts waits for your OK."),
         "NSContactsUsageDescription": (
             "Harbor reads your contacts to show names instead of numbers. It adds or changes a contact only "
             "when you approve."),

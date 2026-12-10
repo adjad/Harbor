@@ -1161,6 +1161,12 @@ def test_how_to_use_opens_with_the_shortcut_then_the_steps():
     assert launch.index("guard !AskShortcut.chosenByPerson(defaults)") < launch.index("AskShortcut.pickDefault(")
     assert "com.apple.symbolichotkeys" in launch and "runningApplications" in launch
     assert 'taken[candidate] = "another app"' in launch and "AskShortcut.saveAutoPicked(picked.pick, defaults)" in launch
+    # Auditor notes on dd279ae: ⌥ Space is tried first on every launch (no sticky pick), and
+    # the log never carries the note, which can name another app.
+    assert "let chain = AskShortcut.defaultChain" in launch and "autoPicked(defaults)" not in launch
+    assert 'NSLog("Harbor: the Ask key default moved past a key that was taken")' in launch
+    assert "\\(note)" not in launch
+    assert "defaults.bool(forKey: chosenKey)" in _sources()["AskShortcut.swift"]
     assert header.index('Text("Open Harbor")') < header.index("OnboardingKeycap(")
     assert "struct OnboardingKeycap: View" in _sources()["OnboardingViews.swift"]
 

@@ -1527,9 +1527,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:])
         taken.merge(AskShortcut.takenByLaunchers(
             runningBundleIDs: NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))) { macOS, _ in macOS }
-        // A key picked before stays first while it is still free, so it doesn't change launch to launch.
-        let chain = ([AskShortcut.autoPicked(defaults)].compactMap { $0 } + AskShortcut.defaultChain)
-            .reduce(into: [AskShortcut]()) { if !$0.contains($1) { $0.append($1) } }
+        // ⌥ Space first on every launch (the owner prefers it): a fallback picked while a
+        // launcher was open lasts only while ⌥ Space is still taken.
+        let chain = AskShortcut.defaultChain
         var picked = AskShortcut.pickDefault(chain: chain, taken: taken)
         while let candidate = picked.pick {
             askShortcut = candidate
@@ -1547,7 +1547,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         AskShortcut.saveAutoPicked(picked.pick, defaults)
         AskShortcutCenter.shared.fallbackNote = AskShortcut.fallbackNote(pick: picked.pick, skipped: picked.skipped)
-        if let note = AskShortcutCenter.shared.fallbackNote { NSLog("Harbor: \(note)") }
+        // Fixed words only: the note can name another app, which the unified log must not carry.
+        if picked.skipped.isEmpty == false { NSLog("Harbor: the Ask key default moved past a key that was taken") }
     }
 
     private func reportAskKeys() {

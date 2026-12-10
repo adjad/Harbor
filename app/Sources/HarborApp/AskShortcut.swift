@@ -217,12 +217,17 @@ struct AskShortcut: Equatable, Hashable {
 
     // MARK: The default, when the person hasn't picked one (0.2.2, the owner's ask)
 
-    /// Whether the key in use is the person's own (Settings › General): never re-picked.
+    /// Set by every key the person saves, ⌥ Space included (which stores no key of its own).
+    static let chosenKey = "harbor.askShortcut.chosen"
+
+    /// Whether the key in use is the person's own (Settings › General): never re-picked,
+    /// ⌥ Space as much as any other.
     static func chosenByPerson(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: keyCodeKey) != nil
+        defaults.object(forKey: keyCodeKey) != nil || defaults.bool(forKey: chosenKey)
     }
 
-    /// Where Harbor keeps a fallback default it picked, as "keyCode:modifiers".
+    /// Where Harbor notes the fallback default it picked this launch, as "keyCode:modifiers",
+    /// so views read the key in use. Never tried ahead of ⌥ Space: each launch starts over.
     static let autoKey = "harbor.askShortcut.autoPicked"
 
     static func autoPicked(_ defaults: UserDefaults = .standard) -> AskShortcut? {
@@ -310,10 +315,11 @@ struct AskShortcut: Equatable, Hashable {
         return out
     }
 
-    /// ⌥ Space is saved as nothing, so a later default could still reach it. Any key the
-    /// person saves replaces a default Harbor picked.
+    /// ⌥ Space stores no key, but is still marked as the person's own (chosenKey), so Harbor
+    /// never moves them off it. Any key the person saves replaces a default Harbor picked.
     func save(_ defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: Self.autoKey)
+        defaults.set(true, forKey: Self.chosenKey)
         if isStandard {
             defaults.removeObject(forKey: Self.keyCodeKey)
             defaults.removeObject(forKey: Self.modifiersKey)

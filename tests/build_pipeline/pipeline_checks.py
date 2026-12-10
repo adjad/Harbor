@@ -1490,8 +1490,9 @@ print('external venv readable; private home and writes denied')
         for key, text in info.items():
             if key.endswith("UsageDescription"):
                 self.assertLessEqual(len(text), 200, key)
-        self.assertIn("always waits for your OK", info["NSAppleEventsUsageDescription"])
-        for app in ("Mail", "Notes", "Messages"):
+        # Every app Harbor scripts, named (Messages only to send: it is read from its database).
+        self.assertIn("waits for your OK", info["NSAppleEventsUsageDescription"])
+        for app in ("Mail", "Notes", "Messages", "Contacts", "Finder", "System Events", "Music", "Spotify"):
             self.assertIn(app, info["NSAppleEventsUsageDescription"])
 
     def test_licence_files_are_required_in_release_and_recorded_in_previews(self):
