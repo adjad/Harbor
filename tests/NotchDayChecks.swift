@@ -333,6 +333,30 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     let blurb = DayTimeline.blurb(timeline, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock)
     check(blurb == "PA 2 is the main thing today. I've given it one block, around when you're usually away. Clear after 20:00.",
           "blurb: \(blurb)")
+    // The service's tidied titles are shown; the raw title still does the matching.
+    let rawTitle = "call Sam after the flight lands at 2PM tmrow"
+    let tidyNeed = DayNeedInput(id: "sam-call", title: rawTitle, source: "reminders", due: at(14),
+                                shown: "Call Sam after the flight lands", summary: "Call Sam after the flight lands at 2:00 PM")
+    let tidyDay = DayTimeline.build(blocks: [DayBlockInput(id: "gym", title: "gym w/ priya 6pm??", shown: "Gym with Priya",
+                                                           start: at(18), end: at(19), kind: "calendar")],
+                                    allDay: [], needs: [tidyNeed], caught: [], now: at(9), dayStart: dayStart,
+                                    dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true,
+                                    clock: clock, dayClock: dayClock)
+    let tidyBlurb = DayTimeline.blurb(tidyDay, needs: [tidyNeed], isToday: true, endOfDay: dayEnd, clock: clock)
+    check(tidyBlurb.hasPrefix("Call Sam after the flight lands at 2:00 PM is the main thing today.") && !tidyBlurb.contains("tmrow"),
+          "the summary sentence uses summary_title: \(tidyBlurb)")
+    let tidyRow = tidyDay.items.first { $0.needID == "sam-call" }
+    check(tidyRow?.label == "Call Sam after the flight lands" && tidyRow?.title == rawTitle,
+          "the row shows display_title and keeps the raw title for actions")
+    let tidyEvent = tidyDay.items.first { $0.blockID == "gym" }
+    check(tidyEvent?.label == "Gym with Priya" && tidyEvent?.title == "gym w/ priya 6pm??", "a block shows display_title, matches on title")
+    var olderNeed = tidyNeed
+    olderNeed.shown = nil; olderNeed.summary = nil
+    check(olderNeed.label == rawTitle && olderNeed.summaryLabel == rawTitle, "an older service: the raw title shows")
+    olderNeed.shown = "Call Sam"
+    check(olderNeed.summaryLabel == "Call Sam" && olderNeed.label == "Call Sam", "no summary_title: display_title in the sentence")
+    check(DayTitle.clean("  ") == nil && DayTitle.clean(nil) == nil && DayTitle.pick("  ", nil, "raw") == "raw", "a blank display field falls back")
+
     let empty = DayTimeline.build(blocks: [], allDay: [], needs: [], caught: [], now: now, dayStart: dayStart,
                                   dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true,
                                   clock: clock, dayClock: dayClock)

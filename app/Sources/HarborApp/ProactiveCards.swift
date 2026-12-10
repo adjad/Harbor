@@ -2778,7 +2778,7 @@ struct ProactiveBriefSection: View, Equatable {
         guard today.isShowingCurrentDay, let plan = today.currentPlan else { return [] }
         let bounds = today.dayInterval
         let blocks = plan.displayBlocks.map {
-            DayBlockInput(id: $0.id, title: $0.title, start: $0.start, end: $0.end, kind: $0.kind,
+            DayBlockInput(id: $0.id, title: $0.title, shown: DayTitle.clean($0.display_title), start: $0.start, end: $0.end, kind: $0.kind,
                           taskID: $0.task_id, evidenceID: $0.evidence_id)
         }
         let completable: [String: DailyNeedsYou.Item] = Dictionary(

@@ -36,6 +36,8 @@ enum DayStyle: Int, CaseIterable, Comparable {
 struct DayBlockInput: Equatable {
     var id: String
     var title: String
+    /// The service's tidied title, shown instead of `title`; matching stays on `title`.
+    var shown: String? = nil
     var start: Double
     var end: Double?
     var kind: String
@@ -61,6 +63,30 @@ struct DayNeedInput: Equatable {
     /// A date-only reminder: `due` is that day's last minute, the Reminders
     /// reader's stand-in, not a time the person chose.
     var allDay = false
+    /// The service's tidied title (`display_title`), shown instead of `title`.
+    var shown: String? = nil
+    /// As it reads in Day's summary sentence (`summary_title`).
+    var summary: String? = nil
+    /// What a row shows.
+    var label: String { DayTitle.pick(shown, title) }
+    /// What the summary sentence says: the summary form, else the row's.
+    var summaryLabel: String { DayTitle.pick(summary, shown, title) }
+}
+
+/// A title for display: the service's tidied form when it sent one. Everything
+/// that matches (the same reminder in two lists, a to-do already planned, an
+/// action sent back) keeps using the raw title.
+enum DayTitle {
+    /// A display field as sent: nil when missing or blank.
+    static func clean(_ text: String?) -> String? {
+        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The first that says something; the last is the raw title.
+    static func pick(_ choices: String?...) -> String {
+        choices.compactMap(clean).first ?? ""
+    }
 }
 
 /// One item of the Brief's Needs you line, as the service phrased it.
@@ -256,7 +282,12 @@ struct DayCaughtInput: Equatable {
 /// A block on the timeline.
 struct DayItem: Identifiable, Equatable {
     let id: String
+    /// As the source wrote it: what actions and matching use.
     let title: String
+    /// The service's tidied title, when it sent one.
+    var shown: String? = nil
+    /// What the row, the Next card and VoiceOver say.
+    var label: String { DayTitle.pick(shown, title) }
     let detail: String
     var start: Double
     var end: Double
@@ -945,7 +976,8 @@ struct DayTimeline: Equatable {
                 style = block.taskID == nil ? .calendar : .task
                 detail = style == .task ? "Your plan · \(duration(minutes))" : clock(block.start) + " – " + clock(end)
             }
-            items.append(DayItem(id: "block:" + block.id, title: fromCalendar ? eventTitle(block.title) : block.title, detail: detail,
+            items.append(DayItem(id: "block:" + block.id, title: fromCalendar ? eventTitle(block.title) : block.title,
+                                 shown: block.shown.map { fromCalendar ? eventTitle($0) : $0 }, detail: detail,
                                  start: block.start, end: end, style: style, blockID: block.id,
                                  taskID: block.taskID, patternID: block.patternID,
                                  evidenceID: block.evidenceID, kind: block.kind, members: block.members,
@@ -965,12 +997,12 @@ struct DayTimeline: Equatable {
                 // A date-only reminder names its day, never the stand-in last minute.
                 let since = need.allDay ? overdueDay(due, dayStart: dayStart, dayClock: dayClock)
                     : overdueLabel(due, dayStart: dayStart, clock: clock, dayClock: dayClock)
-                items.append(DayItem(id: "need:" + need.id, title: need.title, detail: "Overdue since " + since,
+                items.append(DayItem(id: "need:" + need.id, title: need.title, shown: need.shown, detail: "Overdue since " + since,
                                      start: start, end: start + 30 * 60, style: .overdue, needID: need.id))
             } else if due >= dayStart, due <= dayEnd, due > earliest {
                 let start = max(earliest, due - 30 * 60)
                 let when = need.allDay ? (isToday ? "today" : "that day") : clock(due)
-                items.append(DayItem(id: "need:" + need.id, title: need.title, detail: "Due " + when + " · Needs you",
+                items.append(DayItem(id: "need:" + need.id, title: need.title, shown: need.shown, detail: "Due " + when + " · Needs you",
                                      start: start, end: max(due, start + 15 * 60), style: .needsYou, needID: need.id,
                                      due: due, allDay: need.allDay))
             }
@@ -1509,7 +1541,7 @@ struct DayTimeline: Equatable {
         }
         if let main = dueToday.first {
             let forMain = suggestions.filter { $0.evidenceID == main.id }.count
-            first = "\(main.title) is the main thing \(isToday ? "today" : "that day")."
+            first = "\(main.summaryLabel) is the main thing \(isToday ? "today" : "that day")."
             if forMain > 0 {
                 first += " I've given it \(count(forMain)) block\(forMain == 1 ? "" : "s")"
                 if let window = usual.first {
@@ -1518,7 +1550,7 @@ struct DayTimeline: Equatable {
                     first += "."
                 }
             } else if !suggestions.isEmpty {
-                first += " I've suggested time for \(list(suggestions.map(\.title)))."
+                first += " I've suggested time for \(list(suggestions.map(\.label)))."
             }
         } else if backlog > 0 {
             first = "\(count(backlog).capitalizedFirst) overdue reminder\(backlog == 1 ? "" : "s") to look at"

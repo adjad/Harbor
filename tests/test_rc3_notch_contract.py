@@ -501,3 +501,25 @@ def test_asks_tool_trace_sits_behind_details_and_the_toolbar_is_steady():
     assert "static func showsMic(on tab: NotchTab) -> Bool { tab != .ask }" in view
     # The transcript's bottom edge fades; a half-cut line never shows.
     assert ".padding(.bottom, AskTrace.transcriptFade)" in view and ".frame(height: AskTrace.transcriptFade)" in view
+
+
+def test_day_shows_the_services_tidied_titles_and_matches_on_the_raw_one():
+    src = ROOT / "app" / "Sources" / "HarborApp"
+    workspace = (src / "DailyWorkspaceView.swift").read_text(encoding="utf-8")
+    item = workspace[workspace.index("struct DailyAttentionItem"):workspace.index("let reason: String")]
+    # Optional with a default: an older service that sends neither still decodes.
+    assert "var display_title: String? = nil" in item and "var summary_title: String? = nil" in item
+    today = (src / "TodayView.swift").read_text(encoding="utf-8")
+    block = today[today.index("struct TodayBlock: Decodable"):today.index("let start: Double", today.index("struct TodayBlock: Decodable"))]
+    assert "var display_title: String? = nil" in block
+    assert "shown: DayTitle.clean($0.display_title), summary: DayTitle.clean($0.summary_title))" in today
+    day = (src / "NotchDay.swift").read_text(encoding="utf-8")
+    assert '"\\(main.summaryLabel) is the main thing ' in day
+    assert "var summaryLabel: String { DayTitle.pick(summary, shown, title) }" in day
+    # Matching inside the timeline still reads the raw titles.
+    assert "!planned.contains(todoKey(need.title))" in day and "Set(needs.map { $0.title.lowercased() })" in day
+    view = (src / "NotchDayView.swift").read_text(encoding="utf-8")
+    assert view.count("shown: DayTitle.clean($0.display_title)") == 3
+    assert "Text(item.label).font(.harbor(size: 18, weight: .semibold))" in view
+    # What an action sends back is the raw title.
+    assert "today.add(title: item.title" in view and "model.askAbout(item.title" in view

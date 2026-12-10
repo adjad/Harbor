@@ -552,7 +552,7 @@ struct NotchDayView: View {
     }
 
     private func blockInputs(_ plan: TodayPlan) -> [DayBlockInput] {
-        plan.displayBlocks.map { DayBlockInput(id: $0.id, title: $0.title, start: $0.start, end: $0.end, kind: $0.kind,
+        plan.displayBlocks.map { DayBlockInput(id: $0.id, title: $0.title, shown: DayTitle.clean($0.display_title), start: $0.start, end: $0.end, kind: $0.kind,
                                                taskID: $0.task_id, evidenceID: $0.evidence_id) }
     }
 
@@ -713,7 +713,7 @@ struct NotchDayView: View {
         let bounds = today.dayInterval
         let dayStart = bounds.start.timeIntervalSince1970
         let blocks = plan.displayBlocks.map {
-            DayBlockInput(id: $0.id, title: $0.title, start: $0.start, end: $0.end, kind: $0.kind,
+            DayBlockInput(id: $0.id, title: $0.title, shown: DayTitle.clean($0.display_title), start: $0.start, end: $0.end, kind: $0.kind,
                           taskID: $0.task_id, patternID: $0.pattern_id, evidenceID: $0.evidence_id,
                           members: ($0.members ?? []).map { DayMember(title: $0.title, evidenceID: $0.evidence_id) })
         }
@@ -743,7 +743,7 @@ struct NotchDayView: View {
 
     private func stillToFit(_ plan: TodayPlan) -> [DayFitRow] {
         let bounds = today.dayInterval
-        let blocks = plan.displayBlocks.map { DayBlockInput(id: $0.id, title: $0.title, start: $0.start, end: $0.end, kind: $0.kind,
+        let blocks = plan.displayBlocks.map { DayBlockInput(id: $0.id, title: $0.title, shown: DayTitle.clean($0.display_title), start: $0.start, end: $0.end, kind: $0.kind,
                                                             evidenceID: $0.evidence_id) }
         return DayTimeline.stillToFit(
             todos: dayTodos(plan),
@@ -1078,10 +1078,10 @@ struct NotchDayView: View {
 
     private func nextTitle(_ item: DayItem, lines: Int) -> some View {
         let struck: Bool = cancelStatus(item).map { !$0.failed } ?? false
-        return Text(item.title).font(.harbor(size: 18, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+        return Text(item.label).font(.harbor(size: 18, weight: .semibold)).foregroundStyle(Theme.textPrimary)
             .lineLimit(lines).fixedSize(horizontal: false, vertical: true)
             .strikethrough(struck)
-            .help(item.title)
+            .help(item.label)
     }
 
     /// Open in Calendar and Move… for a Calendar event the service described
@@ -1101,7 +1101,7 @@ struct NotchDayView: View {
             }
             if let event, buttons.contains(.move) {
                 NotchChrome.chip("Move…", icon: nil, help: "Pick another time; Harbor finds free ones") { openMove(event) }
-                    .accessibilityLabel("Move \(item.title)")
+                    .accessibilityLabel("Move \(item.label)")
             }
             trailing(item)
         }
@@ -1221,7 +1221,7 @@ struct NotchDayView: View {
             }
             .animation(Theme.Motion.panel(reduceMotion: reduceMotion), value: calendarShow(item))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help(item.title)
+            .help(item.label)
         }
         .padding(.vertical, 4)
         .opacity(over ? 0.45 : 1)
@@ -1283,7 +1283,7 @@ struct NotchDayView: View {
 
     private func laterTitle(_ item: DayItem) -> Text {
         let struck: Bool = cancelStatus(item).map { !$0.failed } ?? false
-        return Text(item.title).font(.harbor(.callout, weight: .semibold))
+        return Text(item.label).font(.harbor(.callout, weight: .semibold))
             .foregroundColor(item.style == .usual ? Theme.textSecondary : Theme.textPrimary)
             .strikethrough(struck)
     }
@@ -1461,7 +1461,7 @@ struct NotchDayView: View {
                     Image(systemName: DayTimeline.sourceSymbol(item.source)).font(.harbor(size: 10))
                         .foregroundStyle(Theme.textSecondary)
                 }
-                Text(item.title).font(.harbor(.callout, weight: .semibold))
+                Text(item.label).font(.harbor(.callout, weight: .semibold))
                     .foregroundStyle(titleInk)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     .strikethrough(struck)
@@ -1498,7 +1498,7 @@ struct NotchDayView: View {
     /// covers it and its calendar line, then what it covers and whether it's over.
     private func spokenRow(_ item: DayItem) -> String {
         var parts: [String] = []
-        if !item.title.isEmpty { parts.append(item.title) }
+        if !item.label.isEmpty { parts.append(item.label) }
         let time: String = spokenTime(item)
         if !time.isEmpty { parts.append(time) }
         let what: String = detail(item)
@@ -1700,7 +1700,7 @@ struct NotchDayView: View {
                         }
                         .help(need(for: item).map { DayReminderCancel.doneHelp(reason: $0.reason, backend: $0.backend) }
                               ?? "Check it off in Reminders")
-                        .accessibilityLabel("Check off \(item.title)")
+                        .accessibilityLabel("Check off \(item.label)")
                     }
                 }
                 if let reminder = cancellableReminder(item) {
@@ -1792,7 +1792,7 @@ struct NotchDayView: View {
         .padding(.horizontal, -2).padding(.vertical, -4)
         .disabled(today.busy)
         .help("More")
-        .accessibilityLabel("More actions for \(item.title)")
+        .accessibilityLabel("More actions for \(item.label)")
     }
 
     /// Cancel, Move and their stand-ins for a Calendar block, by the check-in
