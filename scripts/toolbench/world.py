@@ -1329,6 +1329,10 @@ def make_fakes(w: World) -> dict:
 
     def get_my_day_plan(day=None, **_):
         _service_ready()
+        if "week" in str(day or "").lower():
+            # The real tool renders a range plan for this_week / this weekend /
+            # next week; the fake world stands in with the same range's events.
+            return get_upcoming(period=str(day).replace("_", " "))
         from service.tools.proactive_tools import render_day_plan
         tomorrow = str(day or "today").strip().lower() == "tomorrow"
         now = w.now.timestamp()

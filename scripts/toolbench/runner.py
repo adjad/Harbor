@@ -1241,10 +1241,13 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
 
 
 async def run_case(client, model: str, case, world, *, timeout: float, max_steps: int = 8,
-                   access: str | None = None) -> dict:
+                   access: str | None = None, fresh_world: bool = True) -> dict:
     """One trial of one case. Returns the trajectory scorer.score() consumes.
 
     `access` overrides the case's access mode (default: the case's, else full).
+    `fresh_world=False` keeps the world as the previous turn left it (a
+    multi-turn conversation, scripts/run_multiturn_eval.py); the turn's own
+    effects are still recorded from empty.
     """
     import service.main as M
     from service.agent.loop import run_agent
@@ -1255,7 +1258,10 @@ async def run_case(client, model: str, case, world, *, timeout: float, max_steps
     client.steps = []
     if hasattr(client, "_held"):
         client._held, client._stubbed = None, frozenset()
-    world.effects.clear()          # also restores the world (World.reset)
+    if fresh_world:
+        world.effects.clear()      # also restores the world (World.reset)
+    else:
+        list.clear(world.effects)  # this turn's effects only; the world keeps earlier turns' changes
     world.access_needed = set(getattr(case, "access_needed", ()) or ())
     approver = Approver()
     access = access or getattr(case, "access", "") or "full"

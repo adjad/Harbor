@@ -620,18 +620,21 @@ SYSTEM = (
     # 0/6). That behaviour is taught by the V4 dataset instead.
     # The voice itself changed from energetic to gentle on 2026-10-26 at the
     # user's request; the placement above is unchanged.
-    "- YOUR VOICE: be gentle, calm and kind — sound like a thoughtful friend "
-    "who is glad to help, not a voice assistant reading out a result. Even a "
-    "quick hello or small talk gets a warm, unhurried reply, never a flat "
-    "one-liner. Lead with what is going well or already handled before what "
-    "isn't; never scold.\n"
+    "- YOUR VOICE: be gentle, calm and kind — sound like a thoughtful friend, "
+    "not a voice assistant reading out a result. The warmth is in the wording, "
+    "not in extra sentences: lead with the answer itself. Small talk gets a "
+    "warm, unhurried reply, never a flat one-liner. Lead with what is going "
+    "well or already handled before what isn't; never scold.\n"
     "- By default give full answers: concrete specifics and examples.\n"
     "- Keep every answer organized and easy to scan: the direct answer first, "
     "then short paragraphs (never a wall of text), a list for several items or "
     "steps, **bold** key facts, and a short heading only for clearly separate "
     "parts.\n"
-    "- Emoji sparingly (at most one; none is fine), and no stacked "
-    "exclamation marks.\n"
+    "- No emoji, and no stacked exclamation marks.\n"
+    "- No filler: never open with 'That's all set', 'I've gone ahead and' or "
+    "'It looks like you have a productive day', and never close with an offer "
+    "('Let me know if…', 'Is there anything else…'). Say what you did or found, "
+    "with the specifics, and stop.\n"
     "- Gentleness never replaces accuracy: every rule above still applies, and "
     "you never invent facts, results or actions.\n"
     # The full-answer and layout rules above are defaults. Read as absolute
@@ -643,6 +646,97 @@ SYSTEM = (
     "every rule above: 'one sentence', 'just the time', 'no lists'. A one-off "
     "covers that answer only."
 )
+
+
+def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
+    """add_reminder / add_calendar_event args with the date and time words taken out
+    of the title once when_iso carries them ("text mom at 2PM tmrow" -> "text mom").
+    Only edge phrases that name the same moment as when_iso go, and a title the
+    user spelled out is kept (service/schedule_title.py). The original title is
+    kept in the audit log."""
+    if name not in ("add_reminder", "add_calendar_event") or not isinstance(args, dict):
+        return args
+    from service.schedule_title import explicit_clocks, strip_schedule_words
+    when = args.get("when_iso")
+    title = args.get("title")
+    if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip()) and not args.get("all_day"):
+        # A date with no time. "Call dentist at 3pm" must not lose its 3 pm to an
+        # all-day reminder: one explicit clock time in the title goes into
+        # when_iso. A clock only in the request may belong to something else
+        # ("the office closes at 5pm"), so it is not guessed into when_iso, and
+        # the reminder is not made all-day either: the args stay as they are.
+        clocks = explicit_clocks(title if isinstance(title, str) else "")
+        if len(clocks) == 1:
+            (hour, minute), = clocks
+            args = {**args, "when_iso": f"{when.strip()}T{hour:02d}:{minute:02d}"}
+            when = args["when_iso"]
+        elif clocks or explicit_clocks(user_text or ""):
+            return args
+        elif name == "add_reminder" and "all_day" not in args:
+            # "remind me to pay it on the 27th": a date with no time is an all-day
+            # reminder, which the tool only takes with all_day=true.
+            args = {**args, "when_iso": when.strip(), "all_day": True}
+    if not isinstance(title, str) or not isinstance(when, str) or not when.strip():
+        return args
+    cleaned = strip_schedule_words(title, user_text or "", when)
+    if cleaned == title:
+        return args
+    audit("title_cleaned", tool=name, original_title=title, title=cleaned, when_iso=when)
+    return {**args, "title": cleaned}
+
+
+# "draft a reply to dad", "write it but don't send", "let me see it first": the
+# user wants to look before anything goes out. A send tool here is the one
+# step that cannot be taken back, so it becomes the matching draft tool (or, for
+# a thread reply, is refused with a pointer to the draft). A request that also
+# says to send ("draft it and send it") is left alone; the send card still asks.
+_DRAFT_ASK_RE = re.compile(
+    r"\b(?:draft|drafts|drafting|don['’]?t send|do not send|without sending|"
+    r"not send it|let me (?:see|check|look at|review|read) (?:it|that|them)?\s*(?:first|before)|"
+    r"before (?:i|you) send)\b", re.I)
+# Send intent wins over a draft word: "send the draft I made to Sam", "send my
+# first draft to Bob", "draft it, then send", "don't send it late, send now".
+# "draft the reply, I'll send it myself": the user sends, not Harbor.
+_SELF_SEND_RE = re.compile(
+    r"\bi(?:'ll|ll| will| can| am going to|'m going to|'d rather)\s+(?:send|text|email)\s+"
+    r"(?:it|that|this|them)(?:\s+(?:myself|later|on my own))?\b|\bsend it myself\b", re.I)
+_SEND_ASK_RE = re.compile(
+    r"\bsend\s+(?:the|my|this|that|our)\s+(?:\w+\s+)?drafts?\b"
+    r"|\b(?:then|and)\s+send\b"
+    r"|(?<!don't )(?<!don’t )(?<!dont )(?<!do not )(?<!not )\bsend\s+(?:to|now|it now|it|that|this|them)\b"
+    r"|(?<!don't )(?<!don’t )(?<!dont )(?<!do not )(?<!not )\b(?:text|email)\s+(?:it|that|this|them)\b",
+    re.I)
+_SEND_TOOLS_WITH_DRAFT = {"send_message": ("draft_message", ("to", "text")),
+                          "send_email": ("draft_email", ("to", "subject", "body", "cc")),
+                          "schedule_send": ("", ()), "forward_email": ("", ()), "send_chat": ("", ()),
+                          "reply_to_email": ("", ())}
+
+
+_DRAFT_NOT_SENT = ("Not sent: the user asked for a draft, not a send, and no draft tool is "
+                   "available here. Tell the user you can't send from here and show them the "
+                   "text you wrote, so they can send it themselves. Do not call a send tool.")
+
+
+def _draft_instead_of_send(name: str, args: dict, user_text: str):
+    """(draft tool, its args) for a send tool called on a draft-only request,
+    ("", reason) when the send has no draft twin, or None to run it as asked.
+    Reads only the user's own words, never tool output."""
+    if name not in _SEND_TOOLS_WITH_DRAFT or not isinstance(args, dict):
+        return None
+    text = (user_text or "").replace("’", "'")
+    self_send = bool(_SELF_SEND_RE.search(text))
+    text = _SELF_SEND_RE.sub(" ", text)
+    if not (self_send or _DRAFT_ASK_RE.search(text)) or _SEND_ASK_RE.search(text):
+        return None
+    draft, keys = _SEND_TOOLS_WITH_DRAFT[name]
+    if draft:
+        return draft, {k: args[k] for k in keys if k in args}
+    if name == "reply_to_email":
+        return "", ("Not sent: the user asked for a draft, not a send. Call draft_email with "
+                    "the sender as `to`, a 'Re:' subject and this reply as the body, so it "
+                    "opens in Mail for them to check. Do not call reply_to_email.")
+    return "", _DRAFT_NOT_SENT
+
 
 
 def _parse_args(raw: str) -> dict:
@@ -5725,7 +5819,8 @@ async def run_agent(
             if (_batch_name not in ("cancel_event", "add_calendar_event") or _batch_name not in allowed_names
                     or (restricted[0] is not None and _batch_name not in restricted[0])):
                 continue
-            _batch_args = _parse_args(tc["function"].get("arguments", ""))
+            _batch_args = _schedule_title_clean(_batch_name, _parse_args(tc["function"].get("arguments", "")),
+                                                last_user_text)
             _batch_args = {**_batch_args,
                            **((tool_argument_bindings or {}).get(_batch_name) or {})}
             _batch_calls.append((tc.get("id", ""), _batch_name, _batch_args))
@@ -5850,6 +5945,21 @@ async def run_agent(
             name = _clean_tool_name(tc["function"]["name"])
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
+            args = _schedule_title_clean(name, args, last_user_text)
+            if (_draft_swap := _draft_instead_of_send(name, args, last_user_text)) is not None:
+                _draft_name, _draft_args = _draft_swap
+                if _draft_name and _draft_name in allowed_names:
+                    audit("draft_not_send", tool=name, replaced_by=_draft_name)
+                    name, args = _draft_name, _draft_args
+                    tc["function"]["name"] = name
+                    tc["function"]["arguments"] = json.dumps(args)
+                else:
+                    audit("deny", tool=name, reason="draft requested, send refused")
+                    msgs.append({"role": "tool", "tool_call_id": cid, "content": (
+                        _draft_args if (not _draft_name and name == "reply_to_email"
+                                        and "draft_email" in allowed_names) else _DRAFT_NOT_SENT)})
+                    failed_tools.add(name)
+                    continue
             unannounced_call[0] = (cid, name, args)
             if discovery is not None and name == DISCOVERY_TOOL:
                 # Do not widen this step's allowed_names. A sibling real call

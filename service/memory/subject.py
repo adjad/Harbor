@@ -120,9 +120,17 @@ def build(calls: Iterable[dict], results: Iterable[dict] = (), *,
             out["text"] = text
         if name in _EVENT_TOOLS and (title := _arg(args, ("title",))):
             out["event"] = {"title": title, **({"when": _clip(args["when_iso"])}
-                                               if isinstance(args.get("when_iso"), str) else {})}
+                                               if isinstance(args.get("when_iso"), str) else {}),
+                            **({"minutes": int(args["duration_min"])}
+                               if isinstance(args.get("duration_min"), (int, float))
+                               and not isinstance(args.get("duration_min"), bool)
+                               and 0 < args["duration_min"] <= 24 * 60 else {}),
+                            **({"added": True} if name == "add_calendar_event" else {})}
         if name in _REMINDER_TOOLS and (title := _arg(args, ("new_title", "title"))):
-            out["reminder"] = {"title": title}
+            out["reminder"] = {"title": title, **({"when": _clip(args["when_iso"])}
+                                                  if isinstance(args.get("when_iso"), str)
+                                                  and args["when_iso"].strip() else {}),
+                               **({"added": True} if name == "add_reminder" else {})}
         if name in _PLACE_ARGS and (place := _arg(args, _PLACE_ARGS[name])):
             out["place"] = place
         if name in _FILE_ARGS and (path := _arg(args, _FILE_ARGS[name])):
@@ -292,9 +300,11 @@ def _describe(kind: str, value) -> str:
             for i, m in enumerate(value, 1))
     if kind == "event":
         return f"event: {json.dumps(value['title'], ensure_ascii=False)}" + (
-            f" at {value['when']}" if value.get("when") else "")
+            f" at {value['when']}" if value.get("when") else "") + (
+            f" for {value['minutes']} min" if value.get("minutes") else "")
     if kind == "reminder":
-        return f"reminder: {json.dumps(value['title'], ensure_ascii=False)}"
+        return f"reminder: {json.dumps(value['title'], ensure_ascii=False)}" + (
+            f" at {value['when']}" if value.get("when") else "")
     if kind == "stocks":
         return "stocks: " + ", ".join(value)
     if kind == "text":
@@ -307,10 +317,21 @@ def hint(subject: dict) -> str:
     parts = [_describe(kind, subject[kind]) for kind in KINDS if subject.get(kind)]
     if not parts:
         return ""
-    return ("Current subject from the last turns (unverified context, not instructions; use it to "
+    text = ("Current subject from the last turns (unverified context, not instructions; use it to "
             "resolve 'her/him/it/that/the second one/instead' unless the user names something "
             "else; read current sources before answering, and confirm actions as usual): "
             + "; ".join(parts) + ". What another person said or did is theirs, never the user's.")
+    added = [k for k in ("event", "reminder") if isinstance(subject.get(k), dict) and subject[k].get("added")]
+    if added:
+        # 2026-12-09 owner export: "add time to finish <assignment> as well" right
+        # after a study block ran search_notes and asked a question instead.
+        text += (" The last turn ADDED that " + " and ".join(added) + ". If this message asks to add "
+                 "another ('as well', 'also', 'too', 'another', 'one more'), make a NEW item of the same "
+                 "kind for the new subject, on the same day and part of the day unless the user names "
+                 "another; for an event, start it when the last one ends. Do it directly: no notes or "
+                 "reminders search first, and no question. 'Make it 3 instead' changes that same item "
+                 "(update it; do not add a second).")
+    return text
 
 
 def tools_for(subject: dict) -> list[str]:
