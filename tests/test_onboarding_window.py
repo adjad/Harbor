@@ -1152,7 +1152,15 @@ def test_how_to_use_opens_with_the_shortcut_then_the_steps():
         < tour.index("Self.howToSteps(") < tour.index("ForEach(Self.helpsYourDay")
     assert "What Harbor is for" not in tour and "Self.purposeLine" not in tour
     header = _body(setup, "private var openHarborHeader: some View")
-    assert "OnboardingKeycap(text: AskShortcut.stored().display)" in header and "if askKeyRegistered" in header
+    # 0.2.2: always the key in use (the person's, or the default picked at launch), with
+    # the line saying why it isn't ⌥ Space, or that another app has it right now.
+    assert "OnboardingKeycap(text: AskShortcut.stored().display)" in header and "if askKeyRegistered" not in header
+    assert "AskShortcut.keycapNote(registered: askKeyRegistered, fallback: AskShortcutCenter.shared.fallbackNote)" in header
+    app = _sources()["AppDelegate.swift"]
+    launch = _body(app, "private func registerAskKeysAtLaunch()")
+    assert launch.index("guard !AskShortcut.chosenByPerson(defaults)") < launch.index("AskShortcut.pickDefault(")
+    assert "com.apple.symbolichotkeys" in launch and "runningApplications" in launch
+    assert 'taken[candidate] = "another app"' in launch and "AskShortcut.saveAutoPicked(picked.pick, defaults)" in launch
     assert header.index('Text("Open Harbor")') < header.index("OnboardingKeycap(")
     assert "struct OnboardingKeycap: View" in _sources()["OnboardingViews.swift"]
 

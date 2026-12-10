@@ -205,13 +205,115 @@ struct AskShortcut: Equatable, Hashable {
         return shortcut
     }
 
+    /// The key in use: the person's own, else the default Harbor picked at launch (a fallback,
+    /// when ⌥ Space was taken), else ⌥ Space.
     static func stored(_ defaults: UserDefaults = .standard) -> AskShortcut {
-        decode(keyCode: defaults.object(forKey: keyCodeKey), modifiers: defaults.object(forKey: modifiersKey),
-               label: defaults.object(forKey: labelKey))
+        if chosenByPerson(defaults) {
+            return decode(keyCode: defaults.object(forKey: keyCodeKey), modifiers: defaults.object(forKey: modifiersKey),
+                          label: defaults.object(forKey: labelKey))
+        }
+        return autoPicked(defaults) ?? .standard
     }
 
-    /// ⌥ Space is saved as nothing, so a later default could still reach it.
+    // MARK: The default, when the person hasn't picked one (0.2.2, the owner's ask)
+
+    /// Whether the key in use is the person's own (Settings › General): never re-picked.
+    static func chosenByPerson(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: keyCodeKey) != nil
+    }
+
+    /// Where Harbor keeps a fallback default it picked, as "keyCode:modifiers".
+    static let autoKey = "harbor.askShortcut.autoPicked"
+
+    static func autoPicked(_ defaults: UserDefaults = .standard) -> AskShortcut? {
+        guard let text = defaults.string(forKey: autoKey) else { return nil }
+        let parts = text.split(separator: ":").compactMap { UInt32($0) }
+        guard parts.count == 2, case .success(let shortcut) = validate(keyCode: parts[0], modifiers: parts[1]),
+              defaultChain.contains(shortcut) else { return nil }
+        return shortcut
+    }
+
+    static func saveAutoPicked(_ shortcut: AskShortcut?, _ defaults: UserDefaults = .standard) {
+        if let shortcut, !shortcut.isStandard { defaults.set("\(shortcut.keyCode):\(shortcut.modifiers)", forKey: autoKey) }
+        else { defaults.removeObject(forKey: autoKey) }
+    }
+
+    /// ⌘ ⇧ Space and ⌃ ⌥ ⌘ Space: free in macOS and in the launchers people run beside
+    /// Harbor (Claude, ChatGPT, Raycast and Alfred all start on ⌥ Space; Spotlight holds
+    /// ⌘ Space, Finder search ⌥ ⌘ Space, Emoji ⌃ ⌘ Space, input sources ⌃ Space and ⌃ ⌥ Space).
+    static let commandShiftSpace = AskShortcut(keyCode: spaceKey, modifiers: command | shift)
+    static let controlOptionCommandSpace = AskShortcut(keyCode: spaceKey, modifiers: control | option | command)
+    /// Tried in order when the person hasn't picked a key: ⌥ Space as always, then ⌘-based keys.
+    static let defaultChain: [AskShortcut] = [.standard, commandShiftSpace, controlOptionCommandSpace]
+
+    /// The default to use: the first in `chain` nobody else holds, with what was passed
+    /// over and who holds it. Nil when all are taken. Pure.
+    static func pickDefault(chain: [AskShortcut], taken: [AskShortcut: String])
+        -> (pick: AskShortcut?, skipped: [(shortcut: AskShortcut, holder: String)]) {
+        var skipped: [(shortcut: AskShortcut, holder: String)] = []
+        for candidate in chain {
+            if let holder = taken[candidate] { skipped.append((candidate, holder)); continue }
+            return (candidate, skipped)
+        }
+        return (nil, skipped)
+    }
+
+    /// The one line saying why Harbor's key isn't ⌥ Space; nil when nothing was passed over. Pure.
+    static func fallbackNote(pick: AskShortcut?, skipped: [(shortcut: AskShortcut, holder: String)]) -> String? {
+        guard let first = skipped.first else { return nil }
+        guard let pick else {
+            return "\(first.shortcut.display) is taken by \(first.holder), and so are Harbor's other keys. Pick one in Settings."
+        }
+        return "\(first.shortcut.display) is taken by \(first.holder), so Harbor uses \(pick.display)."
+    }
+
+    /// The line under How to use's keycap: why it isn't ⌥ Space, or that another app holds
+    /// the key now (the person's own, which Harbor never re-picks). Pure.
+    static func keycapNote(registered: Bool, fallback: String?, current: AskShortcut = .stored()) -> String? {
+        if !registered { return "Another app is using \(current.display) right now. Pick another in Settings \u{203A} General." }
+        return fallback
+    }
+
+    /// Apps that start on ⌥ Space themselves, by bundle id: while one runs, Harbor's default
+    /// passes ⌥ Space over rather than take it from them. Only what is running is looked at;
+    /// no other app's files are read.
+    static let launchers: [String: String] = [
+        "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT",
+        "com.raycast.macos": "Raycast", "com.runningwithcrayons.Alfred": "Alfred",
+        "ai.perplexity.mac": "Perplexity",
+    ]
+
+    static func takenByLaunchers(runningBundleIDs: [String]) -> [AskShortcut: String] {
+        guard let name = runningBundleIDs.lazy.compactMap({ launchers[$0] }).first else { return [:] }
+        return [.standard: name]
+    }
+
+    /// macOS's own keys (com.apple.symbolichotkeys' AppleSymbolicHotKeys), turned on,
+    /// with who holds each. Modifiers there are NSEvent flags. Pure.
+    static func takenByMacOS(_ symbolic: [String: Any]) -> [AskShortcut: String] {
+        let names: [String: String] = ["64": "Spotlight", "65": "Finder search", "60": "the input menu",
+                                       "61": "the input menu", "160": "Launchpad"]
+        var out: [AskShortcut: String] = [:]
+        for (id, raw) in symbolic {
+            guard let entry = raw as? [String: Any], (entry["enabled"] as? NSNumber)?.boolValue == true,
+                  let value = entry["value"] as? [String: Any], let parameters = value["parameters"] as? [NSNumber],
+                  parameters.count >= 3 else { continue }
+            let flags = parameters[2].uint32Value
+            var modifiers: UInt32 = 0
+            if flags & (1 << 17) != 0 { modifiers |= shift }
+            if flags & (1 << 18) != 0 { modifiers |= control }
+            if flags & (1 << 19) != 0 { modifiers |= option }
+            if flags & (1 << 20) != 0 { modifiers |= command }
+            let shortcut = AskShortcut(keyCode: parameters[1].uint32Value, modifiers: modifiers)
+            out[shortcut] = names[id] ?? "a macOS shortcut"
+        }
+        return out
+    }
+
+    /// ⌥ Space is saved as nothing, so a later default could still reach it. Any key the
+    /// person saves replaces a default Harbor picked.
     func save(_ defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: Self.autoKey)
         if isStandard {
             defaults.removeObject(forKey: Self.keyCodeKey)
             defaults.removeObject(forKey: Self.modifiersKey)

@@ -3007,9 +3007,12 @@ struct FirstRunSetupView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 Text("Open Harbor").font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                if askKeyRegistered {
-                    OnboardingKeycap(text: AskShortcut.stored().display)
-                }
+                // Always the key in use: the person's, or the default Harbor picked at launch.
+                OnboardingKeycap(text: AskShortcut.stored().display)
+            }
+            if let note = AskShortcut.keycapNote(registered: askKeyRegistered, fallback: AskShortcutCenter.shared.fallbackNote) {
+                Text(note).font(.system(size: 12)).foregroundStyle(askKeyRegistered ? Theme.textSecondary : Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(Self.findLine(display.layout.style)).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

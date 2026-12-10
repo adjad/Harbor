@@ -290,10 +290,14 @@ def test_the_ask_shortcut_is_read_again_after_a_reset_clears_the_defaults():
     read after those clears, or the first run holds the old custom key and says another."""
     launch = _body(_read("AppDelegate.swift"), "private func launch() {")
     clear = launch.index("HarborResetLaunch.run(")
-    again = launch.index("askShortcut = AskShortcut.stored()")
-    register = launch.index("registerAskKeys(askShortcut)")
-    assert clear < again < register
+    # 0.2.2: read (and the default picked) in registerAskKeysAtLaunch, after the clears.
+    again = launch.index("registerAskKeysAtLaunch()")
+    assert clear < again
     assert launch.index("FreshStart.run()") < again
+    picker = _body(_read("AppDelegate.swift"), "private func registerAskKeysAtLaunch()")
+    assert "askShortcut = AskShortcut.stored(defaults)" in picker and "registerAskKeys(askShortcut)" in picker
+    # Harbor's picked default is a harbor.* key, so a reset clears it too.
+    assert 'static let autoKey = "harbor.askShortcut.autoPicked"' in _read("AskShortcut.swift")
 
 
 def test_permissions_opened_after_setup_never_promises_harbor_is_ready():

@@ -198,6 +198,58 @@ struct AskShortcutChecks {
         check(!AskShortcut.retriesOnOpen(registered: true, paused: false), "A held key isn't touched")
         check(!AskShortcut.retriesOnOpen(registered: false, paused: true), "Nor one let go for recording")
 
+        // 0.2.2 (the owner's ask): the default when the person hasn't picked one is the first
+        // of ⌥ Space, ⌘ ⇧ Space, ⌃ ⌥ ⌘ Space that nothing else holds; never a key someone else has.
+        let cmdShiftSpace = AskShortcut.commandShiftSpace, hyperSpace = AskShortcut.controlOptionCommandSpace
+        check(AskShortcut.defaultChain == [standard, cmdShiftSpace, hyperSpace], "The chain: ⌥ Space, then ⌘-based keys")
+        for key in AskShortcut.defaultChain {
+            check((try? AskShortcut.validate(keyCode: key.keyCode, modifiers: key.modifiers).get()) == key, "\(key.display) is a valid Ask key")
+        }
+        var pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain, taken: [:])
+        check(pick.pick == standard && pick.skipped.isEmpty && AskShortcut.fallbackNote(pick: pick.pick, skipped: pick.skipped) == nil,
+              "Nothing taken: ⌥ Space, and no line")
+        pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain, taken: [standard: "Raycast"])
+        check(pick.pick == cmdShiftSpace, "⌥ Space taken: ⌘ ⇧ Space")
+        check(AskShortcut.fallbackNote(pick: pick.pick, skipped: pick.skipped)
+              == "⌥ Space is taken by Raycast, so Harbor uses ⌘ ⇧ Space.", "Said in one line")
+        pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain, taken: [standard: "Claude", cmdShiftSpace: "another app"])
+        check(pick.pick == hyperSpace && pick.skipped.count == 2, "Both taken: ⌃ ⌥ ⌘ Space")
+        pick = AskShortcut.pickDefault(chain: AskShortcut.defaultChain,
+                                       taken: Dictionary(uniqueKeysWithValues: AskShortcut.defaultChain.map { ($0, "an app") }))
+        check(pick.pick == nil && AskShortcut.fallbackNote(pick: nil, skipped: pick.skipped)?.hasSuffix("Pick one in Settings.") == true,
+              "All taken: none picked, and Settings named")
+        // Who holds what: a running launcher holds ⌥ Space; macOS's own keys come from its plist.
+        check(AskShortcut.takenByLaunchers(runningBundleIDs: ["com.example.editor", "com.openai.chat"]) == [standard: "ChatGPT"],
+              "A running launcher holds ⌥ Space")
+        check(AskShortcut.takenByLaunchers(runningBundleIDs: ["com.example.editor"]).isEmpty, "Other apps hold nothing")
+        let symbolic: [String: Any] = [
+            "64": ["enabled": NSNumber(value: true), "value": ["parameters": [NSNumber(value: 32), NSNumber(value: 49), NSNumber(value: 1 << 20)]]],
+            "65": ["enabled": NSNumber(value: true), "value": ["parameters": [NSNumber(value: 32), NSNumber(value: 49), NSNumber(value: (1 << 20) | (1 << 19))]]],
+            "61": ["enabled": NSNumber(value: false), "value": ["parameters": [NSNumber(value: 32), NSNumber(value: 49), NSNumber(value: (1 << 18) | (1 << 19))]]],
+            "99": ["enabled": NSNumber(value: true), "value": ["parameters": [NSNumber(value: 32), NSNumber(value: 49), NSNumber(value: (1 << 20) | (1 << 17))]]],
+        ]
+        let macOS = AskShortcut.takenByMacOS(symbolic)
+        check(macOS[AskShortcut(keyCode: 0x31, modifiers: AskShortcut.command)] == "Spotlight", "⌘ Space: Spotlight")
+        check(macOS[AskShortcut(keyCode: 0x31, modifiers: AskShortcut.command | AskShortcut.option)] == "Finder search", "⌥ ⌘ Space: Finder search")
+        check(macOS[AskShortcut(keyCode: 0x31, modifiers: AskShortcut.control | AskShortcut.option)] == nil, "A switched-off macOS key holds nothing")
+        check(macOS[cmdShiftSpace] == "a macOS shortcut", "A macOS key set on ⌘ ⇧ Space is passed over")
+        // Kept: the person's own key is never re-picked; a picked default stays, and is replaced by any saved key.
+        let suite = "harbor.askShortcutChecks.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        check(!AskShortcut.chosenByPerson(defaults) && AskShortcut.stored(defaults) == standard, "Fresh: ⌥ Space, not the person's")
+        AskShortcut.saveAutoPicked(cmdShiftSpace, defaults)
+        check(AskShortcut.stored(defaults) == cmdShiftSpace && !AskShortcut.chosenByPerson(defaults), "A picked default is the key in use")
+        let own = shortcut(kVK_ANSI_K, controlKey | optionKey)
+        own.save(defaults)
+        check(AskShortcut.stored(defaults) == own && AskShortcut.chosenByPerson(defaults) && AskShortcut.autoPicked(defaults) == nil,
+              "The person's key replaces it and is theirs")
+        defaults.set("49:9999999", forKey: AskShortcut.autoKey)
+        check(AskShortcut.autoPicked(defaults) == nil, "A bad saved default is ignored")
+        check(AskShortcut.keycapNote(registered: false, fallback: nil, current: own)?.contains("⌃ ⌥ K") == true
+              && AskShortcut.keycapNote(registered: true, fallback: "x", current: own) == "x"
+              && AskShortcut.keycapNote(registered: true, fallback: nil, current: own) == nil, "The keycap's line")
+
         print("AskShortcutChecks passed")
     }
 }

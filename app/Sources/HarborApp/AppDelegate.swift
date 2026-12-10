@@ -542,8 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the overlay; the same key with ⇧ asks by voice.
         // The shortcut was read when the delegate was built, before a fresh start or a
         // committed Reset cleared the defaults: read it again.
-        askShortcut = AskShortcut.stored()
-        registerAskKeys(askShortcut)
+        registerAskKeysAtLaunch()
         AskShortcutCenter.shared.apply = { [weak self] shortcut in
             self?.changeAskShortcut(to: shortcut) ?? .unavailable
         }
@@ -1513,6 +1512,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var hotKeysPaused = false
 
+    /// The person's own key as it is (a clash is flagged in Settings, never re-picked).
+    /// Otherwise the first key of AskShortcut.defaultChain that macOS, a running launcher
+    /// (Claude, ChatGPT, Raycast…) and RegisterEventHotKey all leave free, kept for next
+    /// time, and one line saying why when it isn't ⌥ Space. Never takes a key from another app.
+    private func registerAskKeysAtLaunch() {
+        let defaults = UserDefaults.standard
+        guard !AskShortcut.chosenByPerson(defaults) else {
+            askShortcut = AskShortcut.stored(defaults)
+            registerAskKeys(askShortcut)
+            return
+        }
+        var taken = AskShortcut.takenByMacOS(
+            UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:])
+        taken.merge(AskShortcut.takenByLaunchers(
+            runningBundleIDs: NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))) { macOS, _ in macOS }
+        // A key picked before stays first while it is still free, so it doesn't change launch to launch.
+        let chain = ([AskShortcut.autoPicked(defaults)].compactMap { $0 } + AskShortcut.defaultChain)
+            .reduce(into: [AskShortcut]()) { if !$0.contains($1) { $0.append($1) } }
+        var picked = AskShortcut.pickDefault(chain: chain, taken: taken)
+        while let candidate = picked.pick {
+            askShortcut = candidate
+            registerAskKeys(candidate)
+            if hotKey?.registered == true { break }
+            hotKey?.unregister(); voiceHotKey?.unregister()
+            hotKey = nil; voiceHotKey = nil
+            taken[candidate] = "another app"
+            picked = AskShortcut.pickDefault(chain: chain, taken: taken)
+        }
+        if picked.pick == nil {
+            // Every default is held: ⌥ Space stays named (Ask shows it as taken) until one is picked.
+            askShortcut = .standard
+            registerAskKeys(.standard)
+        }
+        AskShortcut.saveAutoPicked(picked.pick, defaults)
+        AskShortcutCenter.shared.fallbackNote = AskShortcut.fallbackNote(pick: picked.pick, skipped: picked.skipped)
+        if let note = AskShortcutCenter.shared.fallbackNote { NSLog("Harbor: \(note)") }
+    }
+
     private func reportAskKeys() {
         AskShortcutCenter.shared.report(current: askShortcut, askRegistered: hotKey?.registered ?? false,
                                         voiceRegistered: voiceHotKey?.registered ?? false, paused: hotKeysPaused)
@@ -1539,6 +1576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerAskKeys(shortcut)
         if hotKey?.registered == true {
             shortcut.save()
+            AskShortcutCenter.shared.fallbackNote = nil   // the person's own key now
             return .applied
         }
         hotKey?.unregister(); voiceHotKey?.unregister()
