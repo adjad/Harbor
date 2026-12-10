@@ -830,7 +830,7 @@ def _reminder_due_time(when_iso: str) -> tuple[float, str]:
     "This creates a Harbor notification and requests an Apple Reminders mirror, "
     "not a ringing Clock alarm. A calendar appointment (add_calendar_event), a "
     "note (create_note) or a saved fact (remember) is not a reminder. Use all_day=true with a YYYY-MM-DD date for an explicitly "
-    "all-day reminder; it has no timed alarm. Otherwise ask for an unspecified alert time.",
+    "all-day reminder; it has no timed alarm. A part of the day is a time (morning 09:00).",
     {"type": "object",
      "properties": {
          "title": {"type": "string", "description": "what to remind about"},

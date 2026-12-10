@@ -101,7 +101,8 @@ def test_writes_leave_their_titles_places_and_tickers():
                          {"name": "update_event", "args": {"title": "Dentist", "when_iso": "2026-11-02T16:00"}},
                          {"name": "get_weather", "args": {"location": "Oakland"}},
                          {"name": "get_stock_price", "args": {"symbols": ["NVDA", "AAPL"]}}])
-    assert got["reminder"] == {"title": "Water the plants"}
+    # add_reminder marks it as just added (the "as well" follow-up hint, test_ask_multiturn_022).
+    assert got["reminder"] == {"title": "Water the plants", "added": True}
     assert got["event"] == {"title": "Dentist", "when": "2026-11-02T16:00"}
     assert got["place"] == "Oakland" and got["stocks"] == ["NVDA", "AAPL"]
 
