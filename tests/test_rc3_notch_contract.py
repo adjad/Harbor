@@ -532,6 +532,7 @@ def test_a_notice_and_meets_notes_ask_for_the_window_fit_when_they_change():
     assert ("@Published var transientNotice: String? "
             "{ didSet { if transientNotice != oldValue { onResize() } } }") in model
     meet = model[model.index("MeetingModel.shared.$current"):]
-    meet = meet[:meet.index("},") + 2]
+    meet = meet[:meet.index(".sink")]
     assert "MeetingModel.shared.$phase" in meet and "MeetingModel.shared.$message" in meet
-    assert "self?.onResize()" in meet
+    # Asked at once: a turn of its own first let other work in ahead of the fit.
+    assert meet + ".sink { [weak self] _ in self?.onResize() }," in model
