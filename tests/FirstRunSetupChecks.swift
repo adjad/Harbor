@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import EventKit
 import Foundation
+import SwiftUI
 import UserNotifications
 
 // Pure checks for the first-run window: when it shows, and what step 1 says for
@@ -1144,6 +1145,74 @@ struct FirstRunSetupChecks {
         check(Permissions.surface(granted: false, promptedBefore: false) == .prompt, "First time: the system prompt only")
         check(Permissions.surface(granted: false, promptedBefore: true) == .settings, "After that: the Settings page only")
 
+        // 0.2.2 (found live): the setup window comes back after a macOS question or System
+        // Settings, and stays put for anything the person does on their own.
+        do {
+            let alert = "com.apple.UserNotificationCenter", settings = "com.apple.systempreferences"
+            let other = "com.example.editor", harbor = "com.harbor.assistant"
+            var w = SetupComesBack()
+            check(!w.activated(alert, isHarbor: false, setupUp: true) && w.waiting == .question, "A macOS question comes forward: noted")
+            check(w.activated(other, isHarbor: false, setupUp: true) && w.waiting == nil,
+                  "Answered, the keyboard went elsewhere: setup comes back in front")
+            check(!w.activated(other, isHarbor: false, setupUp: true), "Another app with no question before it: left alone")
+            w = SetupComesBack()
+            _ = w.activated(alert, isHarbor: false, setupUp: true)
+            check(w.activated(harbor, isHarbor: true, setupUp: true) && w.waiting == nil,
+                  "Answered and Harbor came forward: the window is put in front too")
+            check(!w.activated(harbor, isHarbor: true, setupUp: true), "Harbor coming forward on its own: nothing extra")
+            w = SetupComesBack()
+            _ = w.activated(alert, isHarbor: false, setupUp: false)
+            check(!w.activated(other, isHarbor: false, setupUp: false) && w.waiting == nil, "No setup window: never brought up")
+            w = SetupComesBack()
+            check(!w.activated(settings, isHarbor: false, setupUp: true) && w.waiting == .settings, "System Settings: noted")
+            check(!w.activated(other, isHarbor: false, setupUp: true) && w.waiting == .settings,
+                  "Switching from Settings to another app is the person's own move")
+            check(!w.activated(alert, isHarbor: false, setupUp: true) && w.waiting == .settings,
+                  "A question asked from Settings still waits for Settings")
+            check(!w.terminated(other, setupUp: true), "Another app quitting: nothing")
+            check(w.terminated(settings, setupUp: true) && w.waiting == nil, "System Settings closed: setup comes back")
+            w = SetupComesBack()
+            _ = w.activated(settings, isHarbor: false, setupUp: true)
+            check(w.activated(harbor, isHarbor: true, setupUp: true), "Back to Harbor from Settings: the window in front")
+            check(!w.terminated(settings, setupUp: true), "Settings quitting later: already back, nothing more")
+            for app in ["com.apple.UserNotificationCenter", "com.apple.coreservices.uiagent",
+                        "com.apple.accessibility.universalAccessAuthWarn"] {
+                check(SetupComesBack.questionApps.contains(app), "A macOS question app: \(app)")
+            }
+        }
+
+        // 0.2.2 (owner screenshot): a Tone or Length row's cards are one height, whatever the
+        // width the row gets (the setup window from a 13-inch at Larger Text to a 16-inch, and
+        // the notch's narrower page), the font (window or notch) and the answer chosen.
+        MainActor.assumeIsolated {
+            for (name, options) in [("Tone", KnowYouChips.tones), ("Length", KnowYouChips.details)] {
+                for width in stride(from: CGFloat(320), through: 600, by: 40) {
+                    for window in [true, false] {
+                        var seen: [CGFloat] = []
+                        let row = KnowYouChoiceRow(label: name, options: options, selection: .constant(options[0].value),
+                                                   font: { size, weight in window ? .system(size: size, weight: weight)
+                                                                                  : .harbor(size: size, weight: weight) },
+                                                   cardHeights: { seen = $0 })
+                            .frame(width: width).environment(\.colorScheme, .dark)
+                        let host = NSHostingView(rootView: row)
+                        let win = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 300),
+                                           styleMask: [.borderless], backing: .buffered, defer: false)
+                        win.isReleasedWhenClosed = false
+                        win.contentView = host
+                        win.setContentSize(host.fittingSize)
+                        win.orderFrontRegardless()
+                        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+                        host.layoutSubtreeIfNeeded()
+                        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                        win.close()
+                        check(seen.count == options.count, "\(name) at \(Int(width)) pt: every card measured")
+                        let spread = (seen.max() ?? 0) - (seen.min() ?? 0)
+                        check(spread < 0.5, "\(name) at \(Int(width)) pt (\(window ? "window" : "notch")): cards one height \(seen)")
+                    }
+                }
+            }
+        }
+
         // The window fits a small display; its footer is never off screen.
         check(FirstRunSetup.windowHeight(room: 1000) == 600, "Room to spare: 600 pt")
         check(FirstRunSetup.windowHeight(room: 600) == 540, "A 13-inch at Larger Text: what fits")
@@ -1606,6 +1675,20 @@ struct FirstRunSetupChecks {
         check(FirstRunSetup.notDownloadingTitle(.download) == "The model hasn't started downloading"
               && FirstRunSetup.notDownloadingTitle(.working("Starting Harbor…")) == "Starting Harbor…",
               "How to use names what the model is doing when it isn't downloading")
+        // 0.2.2: How to use is steps: open Harbor (the shortcut first), then each tab in the
+        // strip's order, each saying what it does.
+        do {
+            let steps = FirstRunSetupView.howToSteps(askKeyRegistered: true, voiceKeyRegistered: true, style: .notch,
+                                                     strip: NotchTab.strip(wildcards: [.ideate]))
+            check(steps.map(\.title) == ["Open Harbor", "Ask", "Brief", "Day", "Ideate"], "Open, then the tabs in order: \(steps.map(\.title))")
+            check(steps[0].line.hasPrefix("Press ") && steps[0].line.contains("notch"), "Step 1: the shortcut, then the notch")
+            check(steps[1].line.hasPrefix("Type or speak") && steps[1].line.contains("acts"), "Ask: type or speak; it answers and acts")
+            let noKey = FirstRunSetupView.howToSteps(askKeyRegistered: false, voiceKeyRegistered: false, style: .menuBar,
+                                                     strip: NotchTab.strip(wildcards: []))
+            check(!noKey[0].line.contains("Press") && !noKey[0].line.contains("notch") && !noKey[1].line.contains("to talk"),
+                  "No key Harbor holds: no key taught; no notch on a Mac without one")
+            check(steps.allSatisfy { !$0.line.isEmpty && $0.line.count <= 110 }, "Each step is one short line")
+        }
         check(FirstRunSetupView.helpsYourDay.map(\.title).prefix(3) == ["Brief", "Day", "Ask"],
               "What Harbor is for starts with the three tabs")
         check(!FirstRunSetupView.helpsYourDay.contains { $0.line.contains("never leave") },

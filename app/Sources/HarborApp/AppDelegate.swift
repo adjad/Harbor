@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // (FirstRunSetup.shouldShow); Settings › Privacy's Permissions… opens it at that step.
     private var firstRunWindow: NSWindow?
     private var firstRunCloseObserver: NSObjectProtocol?
+    /// Brings the setup window back after a macOS question or System Settings (SetupComesBack).
+    private var setupComesBack = SetupComesBack()
     private var firstRunFinishing = false
     private var firstRunPermissionStates: [FirstRunPermissions.Item: FirstRunPermissions.State] = [:]
     // The window's Getting to know you and Google steps keep their state while
@@ -611,6 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.model.onResize()
             }
         }
+        watchSetupComesBack()
         NotificationCenter.default.addObserver(
             forName: .harborStepAside, object: nil, queue: .main
         ) { [weak self] _ in
@@ -776,6 +779,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.isMovableByWindowBackground = true
         win.appearance = NSAppearance(named: .darkAqua)
         win.isReleasedWhenClosed = false
+        // Stays on screen while macOS's question or System Settings is in front; it comes
+        // back in front after them (watchSetupComesBack). Its level is left alone.
+        win.hidesOnDeactivate = false
         win.contentView = onboardingContent()
         win.center()
         firstRunWindow = win
@@ -796,6 +802,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // later (Permissions…, Change Setup…) nothing has read the status yet.
         if FirstRunSetup.isUnfinished({ defaults.bool(forKey: $0) }), setupModel.status?.canAnswer != true { notifyWhenReady() }
         NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
+    /// Whether the setup window is the thing on screen to come back to: up, not put away in
+    /// the Dock, and not standing aside for the notch's setup guide.
+    private var setupWindowUp: Bool {
+        guard let win = firstRunWindow else { return false }
+        return win.isVisible && !win.isMiniaturized && !firstRunHiddenForGuide
+    }
+
+    /// Every permission row, and a question macOS asks on its own (a folder's), can send
+    /// the keyboard to another app; the setup window comes back in front after it.
+    private func watchSetupComesBack() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let isHarbor = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+                if self.setupComesBack.activated(app?.bundleIdentifier, isHarbor: isHarbor, setupUp: self.setupWindowUp) {
+                    self.bringSetupBack(activate: !isHarbor)
+                }
+            }
+        }
+        center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.setupComesBack.terminated(app?.bundleIdentifier, setupUp: self.setupWindowUp) {
+                    self.bringSetupBack(activate: true)
+                }
+            }
+        }
+    }
+
+    private func bringSetupBack(activate: Bool) {
+        guard let win = firstRunWindow, setupWindowUp else { return }
+        OnboardingTimeline.record("setup window brought back after a macOS question")
+        if activate { NSApp.activate(ignoringOtherApps: true) }
         win.makeKeyAndOrderFront(nil)
     }
 

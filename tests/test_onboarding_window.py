@@ -825,7 +825,8 @@ def test_waiting_out_the_download_keeps_people_close():
     watch = _body(app, "private func watchSetupReadiness()")
     assert "harborFrontmost: NSApp.isActive" in watch and "onPermissions: onPermissions" in watch
     tour = _body(sources["FirstRunSetupView.swift"], "private var tourStep: some View")
-    assert tour.index("tourDownload") < tour.index("OnboardingTourView()") < tour.index("Self.helpsYourDay")
+    # 0.2.2: how to use first; the sample tour waits until after the steps.
+    assert tour.index("tourDownload") < tour.index("Self.howToSteps(") < tour.index("Self.helpsYourDay") < tour.index("OnboardingTourView()")
     sample = sources["OnboardingTour.swift"]
     mockups = sources["OnboardingMockups.swift"]
     # Sample cards only: nothing reads data, asks the service, or acts.
@@ -1090,3 +1091,67 @@ def test_every_privacy_link_uses_the_current_anchor_and_falls_back():
     assert "if !NSWorkspace.shared.open(url) { openFallback(for: path) }" in _body(perms, "static func openSettingsPane(_ path: String)")
     mic = _body(_sources()["VoiceInput.swift"], "func openMicrophoneSettings()")
     assert "if !NSWorkspace.shared.open(url) { Permissions.openFallback(for: path) }" in mic
+
+
+def test_setup_window_comes_back_after_a_macos_question_or_settings():
+    """0.2.2, found live: answering macOS's Downloads-folder alert left the setup window
+    behind the next app. AppDelegate watches NSWorkspace's activations and quits once, at
+    launch, and SetupComesBack decides; the window is only brought forward, never reopened
+    or rebuilt, and only while it is up (not minimized, not aside for the guide)."""
+    app = _sources()["AppDelegate.swift"]
+    assert "watchSetupComesBack()" in _body(app, "private func launch()")
+    watch = _body(app, "private func watchSetupComesBack()")
+    for needed in ("NSWorkspace.didActivateApplicationNotification", "NSWorkspace.didTerminateApplicationNotification",
+                   "self.setupComesBack.activated(", "self.setupComesBack.terminated("):
+        assert needed in watch, needed
+    back = _body(app, "private func bringSetupBack(activate: Bool)")
+    assert "setupWindowUp" in back and "makeKeyAndOrderFront" in back
+    assert "openFirstRunSetup" not in back and "contentView" not in back
+    up = _body(app, "private var setupWindowUp: Bool")
+    assert "isMiniaturized" in up and "firstRunHiddenForGuide" in up
+    assert "struct SetupComesBack" in _sources()["SetupComesBack.swift"]
+
+
+def test_google_step_is_plainly_optional_and_names_the_mail_app():
+    """0.2.2, the owner's ask: the Google step says Optional, says Mail on this Mac is
+    used without it (and that it needs Mail access), and Skip weighs the same as Sign in."""
+    views = _sources()["OnboardingViews.swift"]
+    assert 'static let optionalBadge = "Optional"' in views
+    assert '"Optional. Skip this and Harbor uses the Mail app on this Mac instead "' in views
+    assert '"(needs Mail access, offered on the last page)."' in views
+    step = _body(views, "struct OnboardingGoogleStep: View")
+    assert "badge: OnboardingGoogleCopy.optionalBadge" in step
+    assert "OnboardingGoogleCopy.optionalLine" in step
+    assert "FirstRunButtonStyle(primary:" not in step
+    setup = _sources()["FirstRunSetupView.swift"]
+    footer = setup[setup.index("case .google:\n                Text("):setup.index("case .knowYou:\n                // The questions")]
+    assert 'Button("Skip, use Mail on this Mac")' in footer and "FirstRunButtonStyle(primary" not in footer.split("} else {")[0]
+    app = _sources()["AppDelegate.swift"]
+    assert "win.hidesOnDeactivate = false" in _body(app, "private func openFirstRunSetup(")
+    assert "win.level" not in _body(app, "private func openFirstRunSetup(")
+
+
+def test_know_you_choice_cards_are_one_height_and_continue_has_no_clipped_tip():
+    """0.2.2 (owner screenshot): Tone and Length cards were uneven and centred, and
+    Continue's tooltip ran off the window. FirstRunSetupChecks measures the heights."""
+    view = _sources()["KnowYouView.swift"]
+    row = _body(view, "struct KnowYouChoiceRow: View")
+    assert "HStack(alignment: .top, spacing: 8)" in row
+    assert ".frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)" in row
+    assert ".fixedSize(horizontal: false, vertical: true)\n        }" in row
+    assert "Each answer is saved when you continue\")" not in view
+
+
+def test_how_to_use_opens_with_the_shortcut_then_the_steps():
+    """0.2.2, the owner's ask: the open-Harbor shortcut at the top on a keycap (the one in
+    Settings, never a literal), then How to use as steps, each saying what that part does;
+    no "What Harbor is for" block before them."""
+    setup = _sources()["FirstRunSetupView.swift"]
+    tour = _body(setup, "private var tourStep: some View")
+    assert tour.index("tourDownload") < tour.index("openHarborHeader") < tour.index('Text("How to use")') \
+        < tour.index("Self.howToSteps(") < tour.index("ForEach(Self.helpsYourDay")
+    assert "What Harbor is for" not in tour and "Self.purposeLine" not in tour
+    header = _body(setup, "private var openHarborHeader: some View")
+    assert "OnboardingKeycap(text: AskShortcut.stored().display)" in header and "if askKeyRegistered" in header
+    assert header.index('Text("Open Harbor")') < header.index("OnboardingKeycap(")
+    assert "struct OnboardingKeycap: View" in _sources()["OnboardingViews.swift"]

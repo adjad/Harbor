@@ -1485,8 +1485,14 @@ print('external venv readable; private home and writes denied')
         self.assertIn("Contacts", info["NSAppleEventsUsageDescription"].replace("contacts", "Contacts"))
         self.assertIn("reminders to reply to emails", info["NSRemindersUsageDescription"])
         self.assertIn("files it makes for you", info["NSDesktopFolderUsageDescription"])
-        for action in ("flags or marks mail as read or unread", "locks the screen", "skips music"):
-            self.assertIn(action, info["NSAppleEventsUsageDescription"])
+        # macOS shows each in its own alert: short (0.2.2, the owner's ask), and the Automation one
+        # still says what waits for approval.
+        for key, text in info.items():
+            if key.endswith("UsageDescription"):
+                self.assertLessEqual(len(text), 200, key)
+        self.assertIn("always waits for your OK", info["NSAppleEventsUsageDescription"])
+        for app in ("Mail", "Notes", "Messages"):
+            self.assertIn(app, info["NSAppleEventsUsageDescription"])
 
     def test_licence_files_are_required_in_release_and_recorded_in_previews(self):
         bundle = self.fixture()
