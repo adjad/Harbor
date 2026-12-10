@@ -25,6 +25,19 @@ enum OnboardingTour {
     /// "2 of 3", for the dots' accessibility value. Pure.
     static func position(_ page: Int) -> String { "\(page + 1) of \(pages.count)" }
 
+    /// The pictures' motion (0.2.2, the owner: "looks a bit weird"). Each picture holds
+    /// `hold` seconds, then crossfades to the next over `fade`, in one fixed frame as tall
+    /// as the tallest picture, so nothing below moves. Hovering pauses it; Reduce Motion
+    /// stops it (Back and Next still turn, with a plain fade).
+    static let hold: Double = 3.0
+    static let fade: Double = 0.4
+
+    /// The page after `page`, back to the first after the last. Pure.
+    static func next(_ page: Int) -> Int { (page + 1) % pages.count }
+
+    /// Whether the pictures turn by themselves right now. Pure.
+    static func advances(hovering: Bool, reduceMotion: Bool) -> Bool { !hovering && !reduceMotion }
+
     /// On every sample card, not only the header.
     static let cardMark = "EXAMPLE"
 
@@ -46,11 +59,16 @@ enum OnboardingTour {
 }
 
 struct OnboardingTourView: View {
-    @State private var page = 0
+    @State private var page: Int
+    @State private var hovering = false
+    /// Bumped by every turn, so a click restarts the hold instead of cutting it short.
+    @State private var turns = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// `page`: where it starts (0 in setup; the checks and renders start on each).
+    init(page: Int = 0) { _page = State(initialValue: page) }
+
     var body: some View {
-        let current = OnboardingTour.pages[page]
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("A quick look").font(.system(size: 13, weight: .medium))
@@ -58,52 +76,79 @@ struct OnboardingTourView: View {
                 Spacer()
                 dots
             }
-            Text(current.tab).font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.lilac)
-                .accessibilityAddTraits(.isHeader)
-            Text(current.line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Group {
-                switch page {
-                case 0: OnboardingBriefMock()
-                case 1: OnboardingDayMock()
-                default: OnboardingAskMock()
+            // Every page's words and picture are laid out at once, one over another, and
+            // only the shown one is opaque: the frame is the tallest page's, always.
+            ZStack(alignment: .topLeading) {
+                ForEach(OnboardingTour.pages.indices, id: \.self) { index in
+                    pageView(index)
+                        .opacity(index == page ? 1 : 0)
+                        .accessibilityHidden(index != page)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
-            .id(page)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Example \(current.tab)")
+            .frame(maxWidth: .infinity, alignment: .topLeading)
             HStack {
-                Button("Back") { turn(-1) }
+                Button("Back") { turn(to: OnboardingTour.step(page, by: -1)) }
                     .buttonStyle(FirstRunButtonStyle())
                     .disabled(page == 0)
                     .accessibilityHint("Example pages only; nothing is changed")
                 Spacer()
-                // On the last page: back to the first example page. The hint below says setup is untouched.
-                Button(page == OnboardingTour.pages.count - 1 ? "Start over" : "Next") {
-                    turn(page == OnboardingTour.pages.count - 1 ? -page : 1)
-                }
-                .buttonStyle(FirstRunButtonStyle())
-                .accessibilityHint("Example pages only; nothing is changed")
+                // On the last page it goes back to the first: said plainly.
+                Button(page == OnboardingTour.pages.count - 1 ? "Start over" : "Next") { turn(to: OnboardingTour.next(page)) }
+                    .buttonStyle(FirstRunButtonStyle())
+                    .accessibilityHint("Example pages only; nothing is changed")
             }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.03)))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline))
         .padding(.bottom, 14)
+        .onHover { hovering = $0 }
+        .task(id: TurnClock(turns: turns, runs: OnboardingTour.advances(hovering: hovering, reduceMotion: reduceMotion))) {
+            guard OnboardingTour.advances(hovering: hovering, reduceMotion: reduceMotion) else { return }
+            try? await Task.sleep(nanoseconds: UInt64(OnboardingTour.hold * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            turn(to: OnboardingTour.next(page))
+        }
     }
 
-    private func turn(_ delta: Int) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { page = OnboardingTour.step(page, by: delta) }
+    private struct TurnClock: Equatable { let turns: Int; let runs: Bool }
+
+    private func pageView(_ index: Int) -> some View {
+        let current = OnboardingTour.pages[index]
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(current.tab).font(.system(size: 12, weight: .semibold)).foregroundStyle(OnboardingPalette.lilac)
+                .accessibilityAddTraits(.isHeader)
+            Text(current.line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                switch index {
+                case 0: OnboardingBriefMock()
+                case 1: OnboardingDayMock()
+                default: OnboardingAskMock()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Example \(current.tab)")
+        }
+    }
+
+    private func turn(to target: Int) {
+        guard target != page else { return }
+        withAnimation(.easeInOut(duration: OnboardingTour.fade)) { page = target }
+        turns += 1
     }
 
     private var dots: some View {
         HStack(spacing: 5) {
             ForEach(OnboardingTour.pages.indices, id: \.self) { i in
-                Circle().fill(i == page ? Theme.textPrimary : Theme.textMuted.opacity(0.5)).frame(width: 6, height: 6)
+                Capsule().fill(i == page ? Theme.textPrimary : Theme.textMuted.opacity(0.5))
+                    .frame(width: i == page ? 14 : 6, height: 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture { turn(to: i) }
             }
         }
+        .animation(.easeInOut(duration: OnboardingTour.fade), value: page)
         .accessibilityElement()
         .accessibilityLabel("Page")
         .accessibilityValue(OnboardingTour.position(page))

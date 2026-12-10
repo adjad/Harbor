@@ -1155,3 +1155,22 @@ def test_how_to_use_opens_with_the_shortcut_then_the_steps():
     assert "OnboardingKeycap(text: AskShortcut.stored().display)" in header and "if askKeyRegistered" in header
     assert header.index('Text("Open Harbor")') < header.index("OnboardingKeycap(")
     assert "struct OnboardingKeycap: View" in _sources()["OnboardingViews.swift"]
+
+
+def test_tour_pictures_share_one_frame_and_crossfade():
+    """0.2.2 (the owner: the switching pictures "look a bit weird"): the pages used to be
+    swapped with .id + a slide-in transition, so two pictures of different heights shared
+    the stack mid-turn and everything below jumped. Now every page is laid out at once in
+    one ZStack and only opacity changes; it turns itself on a hold, pauses on hover, and
+    stops under Reduce Motion (OnboardingTour.advances). FirstRunSetupChecks measures it."""
+    tour = _sources()["OnboardingTour.swift"]
+    view = _body(tour, "struct OnboardingTourView: View")
+    assert "ZStack(alignment: .topLeading)" in view and ".opacity(index == page ? 1 : 0)" in view
+    assert ".id(page)" not in view and ".transition(" not in view
+    assert ".onHover { hovering = $0 }" in view
+    assert "OnboardingTour.advances(hovering: hovering, reduceMotion: reduceMotion)" in view
+    assert "withAnimation(.easeInOut(duration: OnboardingTour.fade))" in view
+    mocks = _sources()["OnboardingMockups.swift"]
+    assert "DayWeekRow(cards: OnboardingMockups.week" in mocks
+    assert "OnboardingTabStripPreview(tabs: OnboardingMockups.strip" in mocks
+    assert 'Label("Details", systemImage: "chevron.right")' in mocks

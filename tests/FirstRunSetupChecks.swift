@@ -1754,6 +1754,29 @@ struct FirstRunSetupChecks {
               && OnboardingAccessPage.footnote.contains("Screen Recording") && OnboardingAccessPage.footnote.contains("microphone")
               && !OnboardingAccessPage.order.map(\.title).joined().contains("Screen"),
               "Nothing is required, and Screen Recording and the microphone are left for first use")
+        // 0.2.2 (the owner: "looks a bit weird"): each picture holds about 3 s and crossfades
+        // in 0.35-0.5 s, wraps round, pauses on hover and under Reduce Motion, and the tour is
+        // one height whichever picture shows, at every width the setup window gives it.
+        check((2.5...3.5).contains(OnboardingTour.hold) && (0.35...0.5).contains(OnboardingTour.fade), "Hold about 3 s, fade 0.35-0.5 s")
+        check(OnboardingTour.next(0) == 1 && OnboardingTour.next(2) == 0, "Turns wrap round to the first picture")
+        check(OnboardingTour.advances(hovering: false, reduceMotion: false)
+              && !OnboardingTour.advances(hovering: true, reduceMotion: false)
+              && !OnboardingTour.advances(hovering: false, reduceMotion: true), "Hover and Reduce Motion stop the turning")
+        MainActor.assumeIsolated {
+            for width in [CGFloat(520), 560, 600] {
+                var heights: [CGFloat] = []
+                for page in OnboardingTour.pages.indices {
+                    let host = NSHostingView(rootView: OnboardingTourView(page: page).frame(width: width)
+                        .environment(\.colorScheme, .dark))
+                    host.layoutSubtreeIfNeeded()
+                    heights.append(host.fittingSize.height)
+                }
+                check(Set(heights.map { Int($0.rounded()) }).count == 1, "Tour at \(Int(width)) pt: one height on every picture \(heights)")
+            }
+        }
+        check(OnboardingMockups.strip.map(\.title).prefix(3) == ["Ask", "Brief", "Day"], "The pictures draw the real strip")
+        check(OnboardingMockups.board.map(\.column) == BriefReady.EmailColumn.allCases, "The board's three columns, in order")
+        check(OnboardingMockups.week.count == 7 && OnboardingMockups.week.filter(\.isShown).count == 1, "A week, one day shown")
         check(OnboardingTour.step(0, by: -1) == 0 && OnboardingTour.step(2, by: 1) == 2
               && OnboardingTour.step(2, by: -2) == 0 && OnboardingTour.position(1) == "2 of 3",
               "Back and Next stay on the pages; Start over goes to the first")
