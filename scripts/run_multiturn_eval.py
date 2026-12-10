@@ -53,6 +53,8 @@ from scripts.toolbench.cases import Case, Step  # noqa: E402
 
 CONVERSATIONS = ROOT / "scripts" / "toolbench" / "conversations.yaml"
 RESULTS_ROOT = Path.home() / ".moe" / "evals" / "multiturn"
+_TRANSIENT = re.compile(r"409|ModelLoadError|not loaded|ConnectError|RemoteProtocolError|"
+                        r"IncompleteStreamError|being unloaded", re.I)
 _TURN_KEYS = {"prompt", "expect", "no_tool", "forbid", "answer", "max_calls", "allow_question", "trap",
               "confirm", "no_confirm", "refused"}
 
@@ -181,6 +183,12 @@ async def run_conversation(runner, score, client, model, conv, world, names, wri
         case = turn_case(conv, i, tuple(history)).bind(world.facts)
         traj = await runner.run_case(client, model, case, world, timeout=args.timeout,
                                      max_steps=args.max_steps, fresh_world=False)
+        if traj.get("error") and _TRANSIENT.search(traj["error"]):
+            # The engine was busy, unloading or restarting (a failed first step changed
+            # nothing): wait, and run the turn once more.
+            await asyncio.sleep(5)
+            traj = await runner.run_case(client, model, case, world, timeout=args.timeout,
+                                         max_steps=args.max_steps, fresh_world=False)
         v = score(case, traj, registry_names=names, today=world.today, write_tools=writes,
                   host_refused=refused).to_dict()
         results = tool_results(traj)
