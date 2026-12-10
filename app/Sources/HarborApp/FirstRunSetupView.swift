@@ -124,7 +124,7 @@ enum FirstRunSetup {
     /// The steps scroll; the footer stays pinned.
     static let width: CGFloat = 640
     static let minimumHeight: CGFloat = 420
-    static let floorHeight: CGFloat = 280
+    static let floorHeight: CGFloat = 160
     static func windowHeight(room: CGFloat) -> CGFloat {
         max(floorHeight, min(room - 16, max(minimumHeight, min(600, room - 60))))
     }

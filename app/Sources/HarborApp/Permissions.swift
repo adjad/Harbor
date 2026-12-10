@@ -264,7 +264,7 @@ enum Permissions {
             stepAside()
             CGRequestScreenCaptureAccess()
         case .settings:
-            openSettingsPane("com.apple.preference.security?Privacy_ScreenCapture")
+            openSettingsPane("com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture")
         }
     }
 
@@ -310,7 +310,20 @@ enum Permissions {
         if let url = URL(string: "x-apple.systempreferences:\(path)") {
             PrivacyRelaunch.notePaneOpened(fullDiskAccess: PrivacyRelaunch.isFullDiskAccessPane(path))
             stepAside()
-            NSWorkspace.shared.open(url)
+            if !NSWorkspace.shared.open(url) { openFallback(for: path) }
         }
+    }
+
+    /// The page to open when a deep link didn't (a macOS that renamed its anchor):
+    /// Privacy & Security itself, or for Harbor's Notifications entry the Notifications
+    /// page. The person is never left with a button that did nothing. Pure.
+    static func fallbackPane(for path: String) -> String {
+        path.hasPrefix("com.apple.Notifications-Settings.extension") ? "com.apple.Notifications-Settings.extension"
+            : "com.apple.settings.PrivacySecurity.extension"
+    }
+
+    static func openFallback(for path: String) {
+        NSLog("Harbor: System Settings didn't open \(path); opening \(fallbackPane(for: path))")
+        if let url = URL(string: "x-apple.systempreferences:" + fallbackPane(for: path)) { NSWorkspace.shared.open(url) }
     }
 }

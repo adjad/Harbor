@@ -106,10 +106,11 @@ final class VoiceInput: ObservableObject {
     }
 
     func openMicrophoneSettings() {
+        let path = "com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
         if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone") {
             PrivacyRelaunch.notePaneOpened()
             Permissions.stepAside()
-            NSWorkspace.shared.open(url)
+            if !NSWorkspace.shared.open(url) { Permissions.openFallback(for: path) }
         }
     }
 

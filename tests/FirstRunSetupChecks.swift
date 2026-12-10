@@ -1171,10 +1171,17 @@ struct FirstRunSetupChecks {
         // 13-inch Air: More Space leaves ~1040 pt (600), Larger Text ~560-610 with the Dock.
         check(FirstRunSetup.windowHeight(room: 1040) == 600, "13-inch at More Space: 600 pt")
         check(FirstRunSetup.windowHeight(room: 450) == FirstRunSetup.minimumHeight, "A short screen: the minimum, which fits")
-        for room in stride(from: CGFloat(300), through: 1200, by: 10) {
+        for room in stride(from: CGFloat(180), through: 1200, by: 10) {
             check(FirstRunSetup.windowHeight(room: room) <= room - 16, "Never taller than the room (\(room))")
         }
-        check(FirstRunSetup.windowHeight(room: 200) == FirstRunSetup.floorHeight, "A tiny screen: the floor")
+        check(FirstRunSetup.windowHeight(room: 100) == FirstRunSetup.floorHeight, "Smaller than any Mac screen: the floor")
+        // A System Settings link that doesn't open falls back to the page above it.
+        check(Permissions.fallbackPane(for: FirstRunSetupView.settingsPane(.calendar)) == "com.apple.settings.PrivacySecurity.extension"
+              && Permissions.fallbackPane(for: "com.apple.settings.PrivacySecurity.extension?Privacy_Microphone")
+                  == "com.apple.settings.PrivacySecurity.extension"
+              && Permissions.fallbackPane(for: FirstRunSetupView.settingsPane(.notifications))
+                  == "com.apple.Notifications-Settings.extension",
+              "A link that fails opens Privacy & Security, or Notifications for Harbor's notifications entry")
 
         // A cold start says how long it has taken, once that is worth saying.
         check(FirstRunBrain.waited(5) == nil && FirstRunBrain.waited(19) == nil, "A few seconds: nothing")

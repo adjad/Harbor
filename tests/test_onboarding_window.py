@@ -1077,3 +1077,16 @@ def test_permission_rows_show_allowed_only_from_macos_current_status():
     setup = _sources()["FirstRunSetupView.swift"]
     assert setup.count("effectiveStatus(") == 2  # its definition and the ask loop's one use
     assert "effectiveStatus" not in _sources()["Permissions.swift"]
+
+
+def test_every_privacy_link_uses_the_current_anchor_and_falls_back():
+    """0.2.2 permissions audit: every System Settings privacy link uses
+    com.apple.settings.PrivacySecurity.extension, and a link macOS won't open falls back
+    to the page above it instead of a button that does nothing."""
+    for name, text in _sources().items():
+        assert "com.apple.preference.security?" not in text, name
+        assert "com.apple.preference.notifications" not in text, name
+    perms = _sources()["Permissions.swift"]
+    assert "if !NSWorkspace.shared.open(url) { openFallback(for: path) }" in _body(perms, "static func openSettingsPane(_ path: String)")
+    mic = _body(_sources()["VoiceInput.swift"], "func openMicrophoneSettings()")
+    assert "if !NSWorkspace.shared.open(url) { Permissions.openFallback(for: path) }" in mic
