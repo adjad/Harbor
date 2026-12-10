@@ -4,6 +4,9 @@ All notable changes to Harbor are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **The "Drafted with Harbor, an AI assistant." line is off by default.** Mail Harbor's model writes no longer ends with it unless you turn on Settings › Advanced › Replies › Mark mail drafted by Harbor. If you turned it on yourself it stays on; turned on, it works as before. [PRIVACY.md](PRIVACY.md#mail-harbor-drafts) lists which mail gets it.
+
 ### Fixed
 - **Promotions, newsletters and automated mail no longer ask for a reply.** Marketing mail, no-reply and automated senders (a survey reminder, an airline's do-not-reply address) get no drafted reply, no "Reply to…" to-do and no place in "Waiting on a reply from you", and promotions stay in Whenever instead of Act now.
 - **A notice whose date has passed is dropped, not shown as overdue.** An automated reminder about something that has closed leaves the Brief. Your own late work still shows as overdue.

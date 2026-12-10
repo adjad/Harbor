@@ -30,8 +30,12 @@ BODY = "Hi Sam,\n\nThe fixture report is ready for Thursday.\n\nBest,\nAlex"
 
 
 @pytest.fixture(autouse=True)
-def home(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, request):
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
+    # The line is off by default; these tests are about what it does when the person has
+    # turned it on. The switch, its default and its routes have their own tests below.
+    if not any(w in request.node.name for w in ("default", "switch", "routes")):
+        mail_mark.set_enabled(True)
     return tmp_path / "home"
 
 
@@ -258,15 +262,31 @@ def test_unmarked_mail_gives_the_models_own_words_back():
 
 # --- the switch and its routes ----------------------------------------------------------
 
-def test_the_switch_is_on_by_default_and_any_unreadable_file_means_on(home):
-    assert mail_mark.enabled() is True
+def test_the_switch_is_off_by_default_and_any_unreadable_file_means_off(home):
+    assert mail_mark.enabled() is False
     path = home / "mail" / "settings.json"
     path.parent.mkdir(parents=True)
-    for text in ("{not json", "[]", '{"mark_mail_drafts": 0}', '{"mark_mail_drafts": "no"}'):
+    for text in ("{not json", "[]", '{"mark_mail_drafts": 1}', '{"mark_mail_drafts": "yes"}',
+                 '{"other": 1}'):
         path.write_text(text)
-        assert mail_mark.enabled() is True, text
+        assert mail_mark.enabled() is False, text
+    path.write_text('{"mark_mail_drafts": true}')
+    assert mail_mark.enabled() is True
     path.write_text('{"mark_mail_drafts": false}')
     assert mail_mark.enabled() is False
+
+
+def test_by_default_no_line_and_turned_on_adds_it_once(home):
+    # Off by default: model-written mail goes without the line, and an echoed copy goes too.
+    assert mark_drafted_body(BODY) == BODY
+    out = mark_drafted_mail("send_email", {"to": ADDRESS, "body": BODY + LINE}, said=["email Sam"])
+    assert out["body"] == BODY
+    # Turned on in Settings: the line is added exactly once, even to a copy already marked.
+    mail_mark.set_enabled(True)
+    once = mark_drafted_mail("send_email", {"to": ADDRESS, "body": BODY}, said=["email Sam"])
+    assert once["body"] == BODY + LINE
+    again = mark_drafted_mail("send_email", dict(once), said=["email Sam"])
+    assert again["body"].count(MAIL_DRAFT_MARK) == 1
 
 
 def test_the_switch_file_is_private_and_keeps_other_keys(home):
@@ -289,7 +309,10 @@ def _client():
 
 def test_routes_read_and_change_the_switch():
     client = _client()
-    assert client.get("/assistant/mail/drafted-line").json() == {"enabled": True}
+    assert client.get("/assistant/mail/drafted-line").json() == {"enabled": False}
+    r = client.put("/assistant/mail/drafted-line", json={"enabled": True})
+    assert r.status_code == 200 and r.json() == {"enabled": True}
+    assert mail_mark.enabled() is True
     r = client.put("/assistant/mail/drafted-line", json={"enabled": False})
     assert r.status_code == 200 and r.json() == {"enabled": False}
     assert mail_mark.enabled() is False
@@ -304,7 +327,7 @@ def test_routes_read_and_change_the_switch():
 ])
 def test_a_page_or_a_bad_body_cannot_change_the_switch(kwargs, status):
     assert _client().put("/assistant/mail/drafted-line", **kwargs).status_code == status
-    assert mail_mark.enabled() is True
+    assert mail_mark.enabled() is False  # still the default
 
 
 def test_the_service_serves_the_routes():

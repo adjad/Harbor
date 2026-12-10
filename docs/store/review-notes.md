@@ -78,7 +78,7 @@ Hugging Face) and that no other engine app is required; which actions ask first 
 without asking under Full access, "Let Harbor act for me" and the meeting bot (as listed in
 [PRIVACY.md](../../PRIVACY.md#security)); which features were left out of the store edition
 and why (App Sandbox); and the line "Drafted with Harbor, an AI assistant." that Harbor adds under
-mail its model wrote (on by default, Settings › Advanced › Replies). Rate it per
+mail its model wrote when the person turns it on (off by default, Settings › Advanced › Replies). Rate it per
 [age-rating.md](age-rating.md) and answer encryption per [export-compliance.md](export-compliance.md).
 
 ## Age

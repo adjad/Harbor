@@ -7,7 +7,8 @@ review's findings. Order within each group is roughly the order to do them in.
 **Decisions of 5 December 2026.** The owner decided: Full access and "Learn from my use" stay on by
 default; WhatsApp is left out of release builds; Google verification is being prepared, and Google
 data is kept out of the use log (it pauses once Google is linked); Harbor is for people 18 and over; mail Harbor's model writes gets
-a visible "Drafted with Harbor, an AI assistant." line; the bundle ids stay `com.harbor.assistant`
+a visible "Drafted with Harbor, an AI assistant." line (off by default since 10 December 2026, the
+person turns it on in Settings); the bundle ids stay `com.harbor.assistant`
 and `app.harbor.iphone`; the copyright holder is Adi Jain. The Apple Developer account and the
 store name are to be done soon by the owner. Each decision is recorded under its item below.
 
@@ -237,7 +238,8 @@ marked **counsel** need a lawyer's answer.
   and whether approved, edited drafts fall under the assistive-editing exception. **Decided
   2026-12-05:** the visible line. Mail Harbor's model writes (Ask sends, replies, drafts and forward
   notes, the Brief reply composer, "Reply drafted" cards) ends with "Drafted with Harbor, an AI assistant.",
-  on by default, switch in Settings › Advanced › Replies › Mark mail drafted by Harbor. Since 2026-12-06 the line also goes under Gmail the model writes through
+  switch in Settings › Advanced › Replies › Mark mail drafted by Harbor; **off by default since
+  2026-12-10** (owner), the switch provides it on request. Since 2026-12-06 the line also goes under Gmail the model writes through
   the Google tools helper and under workflow reports sent by email. Left: the two counsel
   questions; machine-readable marking where feasible. The unmarked paths are listed in
   [docs/ai-act.md](../ai-act.md).
