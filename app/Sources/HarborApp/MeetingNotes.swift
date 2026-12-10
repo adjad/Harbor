@@ -451,11 +451,24 @@ final class MeetingModel: ObservableObject {
     /// Asks the user to tell the people in the meeting. Shown before and while recording.
     static let consentLine = "Tell everyone in the meeting that Harbor is taking notes. Some places require their consent."
 
+    /// Why a meeting can't start without the microphone. After a Don't Allow macOS never
+    /// asks again, so pressing the mic would do nothing: that case names the switch. Pure.
+    nonisolated static func microphoneLine(_ status: AVAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined:
+            return "Harbor needs the microphone first. Press the mic in Ask once and allow it, then start the meeting."
+        default:
+            return "Harbor can't use the microphone. In System Settings, open Privacy & Security > Microphone "
+                + "and switch Harbor on, then start the meeting."
+        }
+    }
+
     func start() {
         guard phase == .idle else { return }
         message = nil
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            message = "Harbor needs the microphone first. Press the mic in Ask once and allow it, then start the meeting."
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard microphone == .authorized else {
+            message = Self.microphoneLine(microphone)
             return
         }
         phase = .recording

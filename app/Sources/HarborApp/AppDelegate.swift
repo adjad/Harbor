@@ -765,10 +765,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 600 pt tall where it fits; on a small or scaled display, the room under
         // the menu bar and above the Dock, so the footer's buttons stay reachable.
         let room = NSScreen.main?.visibleFrame.height ?? 800
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: FirstRunSetup.width,
-                                               height: FirstRunSetup.windowHeight(room: room)),
+        let height = FirstRunSetup.windowHeight(room: room)
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: FirstRunSetup.width, height: height),
                            styleMask: Self.onboardingStyle, backing: .buffered, defer: false)
-        win.contentMinSize = NSSize(width: FirstRunSetup.width, height: FirstRunSetup.minimumHeight)
+        win.contentMinSize = NSSize(width: FirstRunSetup.width, height: min(FirstRunSetup.minimumHeight, height))
         win.contentMaxSize = NSSize(width: FirstRunSetup.width, height: 900)
         win.title = "Welcome to Harbor"
         win.titlebarAppearsTransparent = true

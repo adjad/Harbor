@@ -50,7 +50,7 @@ final class ContactsReader {
          authorization: @escaping () -> CNAuthorizationStatus = {
              CNContactStore.authorizationStatus(for: .contacts)
          }, snapshot: (() throws -> Snapshot)? = nil,
-         mayAsk: @escaping () -> Bool = { true }) {
+         mayAsk: @escaping () -> Bool = { false }) {   // asking is the Contacts row's click
         self.channel = channel
         self.mayAsk = mayAsk
         self.enabled = enabled

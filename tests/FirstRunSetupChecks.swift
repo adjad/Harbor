@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import EventKit
 import Foundation
 import UserNotifications
@@ -1142,7 +1143,38 @@ struct FirstRunSetupChecks {
         // The window fits a small display; its footer is never off screen.
         check(FirstRunSetup.windowHeight(room: 1000) == 600, "Room to spare: 600 pt")
         check(FirstRunSetup.windowHeight(room: 600) == 540, "A 13-inch at Larger Text: what fits")
-        check(FirstRunSetup.windowHeight(room: 300) == FirstRunSetup.minimumHeight, "Never below the minimum")
+        // 0.2.2 permissions audit: every row opens its own page by the current anchors, and
+        // Notifications opens Harbor's own entry, not the list of every app.
+        let panes: [FirstRunPermissions.Item: String] = [
+            .calendar: "Privacy_Calendars", .reminders: "Privacy_Reminders", .mail: "Privacy_Automation",
+            .messages: "Privacy_Automation", .fullDiskAccess: "Privacy_AllFiles", .contacts: "Privacy_Contacts",
+            .screenRecording: "Privacy_ScreenCapture", .accessibility: "Privacy_Accessibility"]
+        for item in FirstRunPermissions.Item.allCases where item != .notifications {
+            let pane = FirstRunSetupView.settingsPane(item)
+            check(pane.hasPrefix("com.apple.settings.PrivacySecurity.extension?") && pane.hasSuffix(panes[item] ?? "?"),
+                  "\(item.rawValue) opens Privacy & Security > \(panes[item] ?? "?"): \(pane)")
+            check(NotchPermissionPage.item(forFix: "x-apple.systempreferences:" + pane) == (item == .messages ? .mail : item),
+                  "\(item.rawValue)'s page is recognised as its own fix link")
+        }
+        check(FirstRunSetupView.settingsPane(.notifications).hasPrefix("com.apple.Notifications-Settings.extension?id=")
+              && !FirstRunSetupView.settingsPane(.notifications).hasSuffix("="),
+              "Notifications opens Harbor's own entry")
+        check(!PrivacyRelaunch.isFullDiskAccessPane(FirstRunSetupView.settingsPane(.calendar))
+              && PrivacyRelaunch.isFullDiskAccessPane(FirstRunSetupView.settingsPane(.fullDiskAccess)),
+              "Only Full Disk Access's page arms its reopen prompt")
+        // A meeting with the microphone turned down names the switch; pressing the mic can't ask again.
+        check(MeetingModel.microphoneLine(.notDetermined).contains("Press the mic in Ask")
+              && MeetingModel.microphoneLine(.denied).contains("Privacy & Security > Microphone")
+              && !MeetingModel.microphoneLine(.denied).contains("Press the mic")
+              && MeetingModel.microphoneLine(.restricted) == MeetingModel.microphoneLine(.denied),
+              "Meet: undecided says press the mic; denied says where the switch is")
+        // 13-inch Air: More Space leaves ~1040 pt (600), Larger Text ~560-610 with the Dock.
+        check(FirstRunSetup.windowHeight(room: 1040) == 600, "13-inch at More Space: 600 pt")
+        check(FirstRunSetup.windowHeight(room: 450) == FirstRunSetup.minimumHeight, "A short screen: the minimum, which fits")
+        for room in stride(from: CGFloat(300), through: 1200, by: 10) {
+            check(FirstRunSetup.windowHeight(room: room) <= room - 16, "Never taller than the room (\(room))")
+        }
+        check(FirstRunSetup.windowHeight(room: 200) == FirstRunSetup.floorHeight, "A tiny screen: the floor")
 
         // A cold start says how long it has taken, once that is worth saying.
         check(FirstRunBrain.waited(5) == nil && FirstRunBrain.waited(19) == nil, "A few seconds: nothing")
