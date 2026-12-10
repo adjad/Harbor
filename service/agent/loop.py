@@ -651,21 +651,36 @@ SYSTEM = (
 def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
     """add_reminder / add_calendar_event args with the date and time words taken out
     of the title once when_iso carries them ("text mom at 2PM tmrow" -> "text mom").
-    A title the user spelled out is kept (service/schedule_title.py)."""
+    Only edge phrases that name the same moment as when_iso go, and a title the
+    user spelled out is kept (service/schedule_title.py). The original title is
+    kept in the audit log."""
     if name not in ("add_reminder", "add_calendar_event") or not isinstance(args, dict):
         return args
+    from service.schedule_title import explicit_clocks, strip_schedule_words
     when = args.get("when_iso")
-    if (name == "add_reminder" and isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip())
-            and "all_day" not in args):
-        # "remind me to pay it on the 27th": a date with no time is an all-day
-        # reminder, which the tool only takes with all_day=true.
-        args = {**args, "when_iso": when.strip(), "all_day": True}
     title = args.get("title")
+    if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip()) and not args.get("all_day"):
+        # A date with no time. "Call dentist at 3pm" must not lose its 3 pm to an
+        # all-day reminder: one explicit clock time in the title or the request
+        # goes into when_iso; several (or an unclear one) leave everything as is.
+        clocks = explicit_clocks(title if isinstance(title, str) else "", user_text or "")
+        if len(clocks) == 1:
+            (hour, minute), = clocks
+            args = {**args, "when_iso": f"{when.strip()}T{hour:02d}:{minute:02d}"}
+            when = args["when_iso"]
+        elif clocks:
+            return args
+        elif name == "add_reminder" and "all_day" not in args:
+            # "remind me to pay it on the 27th": a date with no time is an all-day
+            # reminder, which the tool only takes with all_day=true.
+            args = {**args, "when_iso": when.strip(), "all_day": True}
     if not isinstance(title, str) or not isinstance(when, str) or not when.strip():
         return args
-    from service.schedule_title import strip_schedule_words
-    cleaned = strip_schedule_words(title, user_text or "")
-    return args if cleaned == title else {**args, "title": cleaned}
+    cleaned = strip_schedule_words(title, user_text or "", when)
+    if cleaned == title:
+        return args
+    audit("title_cleaned", tool=name, original_title=title, title=cleaned, when_iso=when)
+    return {**args, "title": cleaned}
 
 
 # "draft a reply to dad", "write it but don't send", "let me see it first": the
@@ -674,28 +689,46 @@ def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
 # a thread reply, is refused with a pointer to the draft). A request that also
 # says to send ("draft it and send it") is left alone; the send card still asks.
 _DRAFT_ASK_RE = re.compile(
-    r"\b(?:draft|drafts|drafting|don'?t send|do not send|dont send|without sending|"
+    r"\b(?:draft|drafts|drafting|don['’]?t send|do not send|without sending|"
     r"not send it|let me (?:see|check|look at|review|read) (?:it|that|them)?\s*(?:first|before)|"
     r"before (?:i|you) send)\b", re.I)
-_SEND_ASK_RE = re.compile(r"(?<!don't )(?<!dont )(?<!do not )(?<!not )\b(?:send|text|email)\s+(?:it|that|this|them)\b"
-                          r"|\band send\b", re.I)
+# Send intent wins over a draft word: "send the draft I made to Sam", "send my
+# first draft to Bob", "draft it, then send", "don't send it late, send now".
+_SEND_ASK_RE = re.compile(
+    r"\bsend\s+(?:the|my|this|that|our)\s+(?:\w+\s+)?drafts?\b"
+    r"|\b(?:then|and)\s+send\b"
+    r"|(?<!don't )(?<!don’t )(?<!dont )(?<!do not )(?<!not )\bsend\s+(?:to|now|it now|it|that|this|them)\b"
+    r"|(?<!don't )(?<!don’t )(?<!dont )(?<!do not )(?<!not )\b(?:text|email)\s+(?:it|that|this|them)\b",
+    re.I)
+_SEND_TOOLS_WITH_DRAFT = {"send_message": ("draft_message", ("to", "text")),
+                          "send_email": ("draft_email", ("to", "subject", "body", "cc")),
+                          "schedule_send": ("", ()), "forward_email": ("", ()), "send_chat": ("", ()),
+                          "reply_to_email": ("", ())}
+
+
+_DRAFT_NOT_SENT = ("Not sent: the user asked for a draft, not a send, and no draft tool is "
+                   "available here. Tell the user you can't send from here and show them the "
+                   "text you wrote, so they can send it themselves. Do not call a send tool.")
 
 
 def _draft_instead_of_send(name: str, args: dict, user_text: str):
     """(draft tool, its args) for a send tool called on a draft-only request,
-    ("", reason) when the send has no draft twin, or None to run it as asked."""
-    if name not in ("send_message", "send_email", "reply_to_email") or not isinstance(args, dict):
+    ("", reason) when the send has no draft twin, or None to run it as asked.
+    Reads only the user's own words, never tool output."""
+    if name not in _SEND_TOOLS_WITH_DRAFT or not isinstance(args, dict):
         return None
-    text = user_text or ""
-    if not _DRAFT_ASK_RE.search(text) or _SEND_ASK_RE.search(_DRAFT_ASK_RE.sub(" ", text)):
+    text = (user_text or "").replace("’", "'")
+    if not _DRAFT_ASK_RE.search(text) or _SEND_ASK_RE.search(text):
         return None
-    if name == "send_message":
-        return "draft_message", {k: args[k] for k in ("to", "text") if k in args}
-    if name == "send_email":
-        return "draft_email", {k: args[k] for k in ("to", "subject", "body", "cc") if k in args}
-    return "", ("Not sent: the user asked for a draft, not a send. Call draft_email with "
-                "the sender as `to`, a 'Re:' subject and this reply as the body, so it "
-                "opens in Mail for them to check. Do not call reply_to_email.")
+    draft, keys = _SEND_TOOLS_WITH_DRAFT[name]
+    if draft:
+        return draft, {k: args[k] for k in keys if k in args}
+    if name == "reply_to_email":
+        return "", ("Not sent: the user asked for a draft, not a send. Call draft_email with "
+                    "the sender as `to`, a 'Re:' subject and this reply as the body, so it "
+                    "opens in Mail for them to check. Do not call reply_to_email.")
+    return "", _DRAFT_NOT_SENT
+
 
 
 def _parse_args(raw: str) -> dict:
@@ -5915,9 +5948,8 @@ async def run_agent(
                 else:
                     audit("deny", tool=name, reason="draft requested, send refused")
                     msgs.append({"role": "tool", "tool_call_id": cid, "content": (
-                        _draft_args if not _draft_name else
-                        f"Not sent: the user asked for a draft, not a send. Call {_draft_name} "
-                        "with the same recipient and text so it opens for them to check.")})
+                        _draft_args if (not _draft_name and name == "reply_to_email"
+                                        and "draft_email" in allowed_names) else _DRAFT_NOT_SENT)})
                     failed_tools.add(name)
                     continue
             unannounced_call[0] = (cid, name, args)
