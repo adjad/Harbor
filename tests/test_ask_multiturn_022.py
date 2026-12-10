@@ -9,6 +9,7 @@ import pytest
 
 from service.memory import subject
 from service.schedule_title import strip_schedule_words
+from tests.test_model_led_integration import synthetic  # noqa: F401  (fixture)
 
 
 @pytest.mark.parametrize("title,want", [
@@ -146,3 +147,80 @@ def test_date_only_reminder_becomes_all_day():
 def test_style_hint_gives_part_of_day_defaults():
     from service.model_only import ASK_STYLE_HINT
     assert "afternoon 2 PM" in ASK_STYLE_HINT and "60 minutes" in ASK_STYLE_HINT
+
+
+# --- a draft request never reaches a send (eval: "draft a reply to dad" -> send_message)
+
+@pytest.mark.parametrize("prompt,want", [
+    ("draft a reply to dad saying yes, I'll be there at six", "draft_message"),
+    ("can you draft a text to Mira about tonight", "draft_message"),
+    ("write it but don't send it", "draft_message"),
+    ("reply to Owen, let me see it first", "draft_message"),
+    ("text Mira I'm running late", None),
+    ("draft it and send it to Owen", None),
+    ("draft an email to Priya and send it", None),
+])
+def test_draft_request_turns_a_send_into_its_draft(prompt, want):
+    from service.agent.loop import _draft_instead_of_send
+    got = _draft_instead_of_send("send_message", {"to": "Dad", "text": "Yes"}, prompt)
+    assert (got[0] if got else None) == want
+    if want:
+        assert got[1] == {"to": "Dad", "text": "Yes"}
+
+
+def test_draft_request_maps_email_sends_and_refuses_thread_replies():
+    from service.agent.loop import _draft_instead_of_send
+    name, args = _draft_instead_of_send("send_email", {"to": "a@example.com", "subject": "Hi", "body": "B"},
+                                        "draft an email to the landlord")
+    assert name == "draft_email" and args == {"to": "a@example.com", "subject": "Hi", "body": "B"}
+    name, reason = _draft_instead_of_send("reply_to_email", {"message_id": "m1", "body": "B"},
+                                          "draft a reply to the landlord")
+    assert name == "" and "Not sent" in reason and "draft_email" in reason
+
+
+def test_a_draft_turn_runs_the_draft_and_never_the_send(synthetic):
+    from tests.test_model_led_integration import Approval, call, run
+    effects, register = synthetic
+    params = {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
+              "required": ["to", "text"], "additionalProperties": False}
+    register("send_message", "action_tools", "messages_send", parameters=params)
+    register("draft_message", "action_tools", "messages_draft", parameters=params)
+    client, events, _ = run([[call("send_message", to="Dad", text="Yes, I'll be there at six.")],
+                             "Drafted it for you to check."],
+                            prompt="draft a reply to dad saying yes I'll be there at six",
+                            approval=(approval := Approval(allowed=True)),
+                            model_led_preload=["send_message", "draft_message"],
+                            claim_effect=lambda tool, args: {"admitted": True},
+                            finish_effect=lambda claim, ok: True)
+    assert [n for n, _ in effects] == ["draft_message"]
+    assert [c["tool"] for c in approval.calls] == ["draft_message"]
+    assert [e["name"] for e in events if e["type"] == "tool_call"] == ["draft_message"]
+    assert effects[0][1] == {"to": "Dad", "text": "Yes, I'll be there at six."}
+
+
+def test_a_draft_turn_with_no_draft_tool_offered_sends_nothing(synthetic):
+    from tests.test_model_led_integration import Approval, call, run
+    effects, register = synthetic
+    register("send_message", "action_tools", "messages_send", parameters={
+        "type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["to", "text"], "additionalProperties": False})
+    client, _, _ = run([[call("send_message", to="Dad", text="Yes")], "ok"],
+                       prompt="draft a reply to dad saying yes", approval=Approval(allowed=True),
+                       model_led_preload=["send_message"],
+                       claim_effect=lambda tool, args: {"admitted": True},
+                       finish_effect=lambda claim, ok: True)
+    assert effects == []
+    tool_msgs = [m for m in client.requests[-1]["messages"] if m.get("role") == "tool"]
+    assert any("Not sent" in m["content"] for m in tool_msgs)
+
+
+def test_reminder_description_treats_part_of_day_as_a_time():
+    from service.tools.registry import REGISTRY
+    import service.tools.assistant_tools  # noqa: F401  (registers add_reminder)
+    desc = REGISTRY["add_reminder"].description
+    assert "morning 09:00" in desc and "ask for an unspecified alert time" not in desc
+
+
+def test_style_hint_keeps_brainstorming_off_tools():
+    from service.model_only import ASK_STYLE_HINT
+    assert "Brainstorming" in ASK_STYLE_HINT and "no web_search" in ASK_STYLE_HINT

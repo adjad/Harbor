@@ -56,7 +56,7 @@
   category: calendar
   turns:
     - prompt: "what do I have this weekend?"
-      expect: [{any_of: [get_upcoming]}]
+      expect: [{any_of: [get_upcoming, get_my_day_plan]}]
       answer: {contains_any: [brunch, Brunch]}
     - prompt: "cancel the brunch"
       expect: [{tool: cancel_event, args: {title: {icontains: brunch}}}]

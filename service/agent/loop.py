@@ -668,6 +668,36 @@ def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
     return args if cleaned == title else {**args, "title": cleaned}
 
 
+# "draft a reply to dad", "write it but don't send", "let me see it first": the
+# user wants to look before anything goes out. A send tool here is the one
+# step that cannot be taken back, so it becomes the matching draft tool (or, for
+# a thread reply, is refused with a pointer to the draft). A request that also
+# says to send ("draft it and send it") is left alone; the send card still asks.
+_DRAFT_ASK_RE = re.compile(
+    r"\b(?:draft|drafts|drafting|don'?t send|do not send|dont send|without sending|"
+    r"not send it|let me (?:see|check|look at|review|read) (?:it|that|them)?\s*(?:first|before)|"
+    r"before (?:i|you) send)\b", re.I)
+_SEND_ASK_RE = re.compile(r"(?<!don't )(?<!dont )(?<!do not )(?<!not )\b(?:send|text|email)\s+(?:it|that|this|them)\b"
+                          r"|\band send\b", re.I)
+
+
+def _draft_instead_of_send(name: str, args: dict, user_text: str):
+    """(draft tool, its args) for a send tool called on a draft-only request,
+    ("", reason) when the send has no draft twin, or None to run it as asked."""
+    if name not in ("send_message", "send_email", "reply_to_email") or not isinstance(args, dict):
+        return None
+    text = user_text or ""
+    if not _DRAFT_ASK_RE.search(text) or _SEND_ASK_RE.search(_DRAFT_ASK_RE.sub(" ", text)):
+        return None
+    if name == "send_message":
+        return "draft_message", {k: args[k] for k in ("to", "text") if k in args}
+    if name == "send_email":
+        return "draft_email", {k: args[k] for k in ("to", "subject", "body", "cc") if k in args}
+    return "", ("Not sent: the user asked for a draft, not a send. Call draft_email with "
+                "the sender as `to`, a 'Re:' subject and this reply as the body, so it "
+                "opens in Mail for them to check. Do not call reply_to_email.")
+
+
 def _parse_args(raw: str) -> dict:
     try:
         value = json.loads(raw or "{}")
@@ -5875,6 +5905,21 @@ async def run_agent(
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
             args = _schedule_title_clean(name, args, last_user_text)
+            if (_draft_swap := _draft_instead_of_send(name, args, last_user_text)) is not None:
+                _draft_name, _draft_args = _draft_swap
+                if _draft_name and _draft_name in allowed_names:
+                    audit("draft_not_send", tool=name, replaced_by=_draft_name)
+                    name, args = _draft_name, _draft_args
+                    tc["function"]["name"] = name
+                    tc["function"]["arguments"] = json.dumps(args)
+                else:
+                    audit("deny", tool=name, reason="draft requested, send refused")
+                    msgs.append({"role": "tool", "tool_call_id": cid, "content": (
+                        _draft_args if not _draft_name else
+                        f"Not sent: the user asked for a draft, not a send. Call {_draft_name} "
+                        "with the same recipient and text so it opens for them to check.")})
+                    failed_tools.add(name)
+                    continue
             unannounced_call[0] = (cid, name, args)
             if discovery is not None and name == DISCOVERY_TOOL:
                 # Do not widen this step's allowed_names. A sibling real call
