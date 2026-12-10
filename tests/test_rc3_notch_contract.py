@@ -481,3 +481,23 @@ def test_the_brief_draws_the_kept_cards_the_plan_dropped():
     assert "!actions.hidden.contains(card.id)" in live
     models = swift("ProactiveModels.swift")
     assert "struct BriefKeptCard: Equatable {" in models
+
+
+def test_asks_tool_trace_sits_behind_details_and_the_toolbar_is_steady():
+    view = (ROOT / "app" / "Sources" / "HarborApp" / "OverlayView.swift").read_text(encoding="utf-8")
+    turn = view[view.index("private func turnView("):view.index("private func debugLine(")]
+    # A finished reply never draws the raw trace above its answer.
+    assert "turn.activity[i]" not in turn and "ForEach(turn.activity" not in turn
+    assert "AskTrace.hasDetails(headline: debugHeadline(for: turn), reason: turn.routeReason, activity: turn.activity)" in turn
+    details = view[view.index("private func debugLine("):view.index("private func debugHeadline(")]
+    assert "ForEach(Array(turn.activity.enumerated())" in details and ".fixedSize(horizontal: false, vertical: true)" in details
+    live = view[view.index("private var liveTurn"):]
+    assert "if AskTrace.showsLive(debugMode: model.debugMode), !model.activity.isEmpty" in live
+    assert "static func showsLive(debugMode: Bool) -> Bool { debugMode }" in view
+    # New chat is always on Ask's toolbar (dimmed when empty); the mic on every other tab.
+    controls = view[view.index("private var windowControls"):view.index("private func ctrl(")]
+    assert "if model.tab == .ask {" in controls and "enabled: !model.turns.isEmpty || model.showingCorpus" in controls
+    assert "if NotchToolbar.showsMic(on: model.tab)" in controls
+    assert "static func showsMic(on tab: NotchTab) -> Bool { tab != .ask }" in view
+    # The transcript's bottom edge fades; a half-cut line never shows.
+    assert ".padding(.bottom, AskTrace.transcriptFade)" in view and ".frame(height: AskTrace.transcriptFade)" in view

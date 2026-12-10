@@ -327,6 +327,16 @@ enum NotchQADriver {
             ("brief-head-earlier-todo", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "todo:todo-sam") })) }),
             ("brief-head-earlier-todo-wide", .brief, { AnyView(NotchBriefView(model: model, today: danaToday, actions: state { $0.qaReset(hero: "todo:todo-sam") }, wide: true)) }),
         ] as [Scene]
+        // A reply with headings, as Ask and Ideate draw it (MarkdownView): titles, never a
+        // literal "#", at the panel's width and at half of it.
+        let headed = "# Weekend plan\nTwo days, one bag.\n\n## Saturday\n- Farmers market at 9\n- Lunch by the water\n\n"
+            + "### If it rains\nThe museum is open until 6, and the long title of this section wraps onto a second line cleanly.\n\n"
+            + "## Sunday\n1. Sleep in\n2. Pack for #teamday (a hashtag stays text)"
+        scenes += [
+            ("markdown-headings", .ask, { AnyView(MarkdownView(text: headed).frame(maxWidth: .infinity, alignment: .leading)) }),
+            ("markdown-headings-half", .ask, { AnyView(MarkdownView(text: headed).frame(width: 300, alignment: .leading)
+                                                          .frame(maxWidth: .infinity, alignment: .leading)) }),
+        ] as [Scene]
         scenes += NotchQASetup.scenes()
         scenes += panelScenes(model: model, manyEmails: manyEmails, state: state)
             + studyScenes(model: model)
@@ -445,8 +455,9 @@ enum NotchQADriver {
                     precondition(scroll != nil, "\(name): Brief must sit in a scroll view")
                     if let scroll, let document = scroll.documentView {
                         let overflow = document.frame.height - scroll.contentView.bounds.height
-                        precondition(overflow > 0, "\(name): the fixture must overflow the cap (content \(Int(document.frame.height)) pt, cap \(Int(scroll.contentView.bounds.height)) pt)")
-                        if name.hasSuffix("-end") {
+                        // On the largest display the same Brief fits whole: nothing to scroll to.
+                        precondition(overflow > 0 || panelFitsWhole.contains(name), "\(name): the fixture must overflow the cap (content \(Int(document.frame.height)) pt, cap \(Int(scroll.contentView.bounds.height)) pt)")
+                        if name.hasSuffix("-end"), overflow > 0 {
                             scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? overflow : 0))
                             scroll.reflectScrolledClipView(scroll.contentView)
                             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -468,6 +479,8 @@ enum NotchQADriver {
     private static var windows: [String: NSWindow] = [:]
     /// The panel scenes' tallest allowed render, by scene name.
     private static var panelLimits: [String: CGFloat] = [:]
+    /// Panel scenes on a display tall enough to hold the fixture without scrolling.
+    private static var panelFitsWhole: Set<String> = []
     /// The Emails stress scenes' tab cap, by scene name: their content must fit under it.
     private static var emailFitCaps: [String: CGFloat] = [:]
     /// Panel scenes whose reply composer opens just before capture.
@@ -483,7 +496,9 @@ enum NotchQADriver {
         -> [(name: String, tab: NotchTab, view: () -> AnyView)] {
         let header: CGFloat = 30
         var scenes: [(name: String, tab: NotchTab, view: () -> AnyView)] = []
-        for (w, h) in [(1512, 982), (1352, 878)] as [(CGFloat, CGFloat)] {
+        // The 14" Pro's default and larger text, then the smallest scaled mode Harbor opens on
+        // and the largest (a 16" Pro at More Space).
+        for (w, h) in [(1512, 982), (1352, 878), (1147, 745), (2056, 1329)] as [(CGFloat, CGFloat)] {
             let side = (w - 185) / 2
             let layout = SurfaceLayout.make(for: DisplayMetrics(
                 frame: CGRect(x: 0, y: 0, width: w, height: h),
@@ -492,6 +507,7 @@ enum NotchQADriver {
             for suffix in ["", "-end", "-reveal"] {
                 let name = "brief-panel-\(Int(h))\(suffix)"
                 panelLimits[name] = layout.maxPanelHeight
+                if h >= 1300 { panelFitsWhole.insert(name) }
                 scenes.append((name, .brief, {
                     // "-reveal" opens the composer only once the panel is laid out,
                     // as a Reply tap does, and must scroll it fully into sight.
