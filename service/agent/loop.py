@@ -654,7 +654,13 @@ def _schedule_title_clean(name: str, args: dict, user_text: str) -> dict:
     A title the user spelled out is kept (service/schedule_title.py)."""
     if name not in ("add_reminder", "add_calendar_event") or not isinstance(args, dict):
         return args
-    title, when = args.get("title"), args.get("when_iso")
+    when = args.get("when_iso")
+    if (name == "add_reminder" and isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip())
+            and "all_day" not in args):
+        # "remind me to pay it on the 27th": a date with no time is an all-day
+        # reminder, which the tool only takes with all_day=true.
+        args = {**args, "when_iso": when.strip(), "all_day": True}
+    title = args.get("title")
     if not isinstance(title, str) or not isinstance(when, str) or not when.strip():
         return args
     from service.schedule_title import strip_schedule_words

@@ -132,3 +132,17 @@ def test_eval_conversations_load_and_history_carries_calls():
     case = turn_case(conv, 1, (turn,))
     assert case.history == (turn,) and case.expect[0].tools == ("add_calendar_event",)
     assert "search_notes" in case.forbid
+
+
+def test_date_only_reminder_becomes_all_day():
+    from service.agent.loop import _schedule_title_clean
+    got = _schedule_title_clean("add_reminder", {"title": "Pay the Chase bill", "when_iso": "2026-12-27"},
+                                "remind me to pay it on the 27th")
+    assert got["all_day"] is True and got["when_iso"] == "2026-12-27"
+    timed = _schedule_title_clean("add_reminder", {"title": "Pay", "when_iso": "2026-12-27T09:00"}, "")
+    assert "all_day" not in timed
+
+
+def test_style_hint_gives_part_of_day_defaults():
+    from service.model_only import ASK_STYLE_HINT
+    assert "afternoon 2 PM" in ASK_STYLE_HINT and "60 minutes" in ASK_STYLE_HINT
