@@ -1350,9 +1350,8 @@ async def _stop_background(app, problems: list[dict]) -> None:
     if hostplatform.IS_LINUX:
         # First, while whoever asked for it can still record the outcome.
         from service.linux import executors
-        if await executors.finish(ACTIONS_TIMEOUT):
-            problems.append({"part": "actions", "detail": "Something Harbor was sending or changing didn't finish in "
-                                                          "time. Check whether it went through."})
+        if cut_off := await executors.finish(ACTIONS_TIMEOUT):
+            problems.append({"part": "actions", "detail": executors.unfinished(cut_off)})
     tasks = [t for t in getattr(app.state, "harbor_background_tasks", ()) or () if not t.done()]
     # The scheduler's own runs: a Daily Summary (or its day-one recompose) and a behavior tick.
     tasks += [t for t in (getattr(scheduler, "_brief_task", None), getattr(scheduler, "_behavior_task", None))
