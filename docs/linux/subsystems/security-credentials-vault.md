@@ -292,11 +292,13 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
 - An empty file, `keyring-used`, marks that Harbor has saved something in a keyring here. If that
   keyring is gone, the person is told what the file would hide, and that the old values stay in the
   keyring and would be used again if the file were deleted. `DELETE /linux/secrets/keyring` removes
-  them once the file is the store, except the vault's key when the file has no copy of it.
+  an old item only when the file opens and holds one of the same name; any other is kept, so the
+  only copy of something is never deleted. It needs `agreed: true`, which Harbor's window sends after
+  asking. The route needs the launch's app key, and the phone and web pages are refused.
 - If the mark is there and an open keyring holds nothing of Harbor's, the person is told their
   passwords are gone, not that none were ever saved.
 
-**Accepted gaps**
+**Accepted gaps.** The first four are limits of the design:
 
 1. Any program running as the person can read any item in a Linux keyring. Harbor's own commands are
    kept off the session bus by the sandbox.
@@ -305,6 +307,14 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
 3. The check on commands reads the names in them. A name that a command builds as it runs is not
    worked out. The sandbox is what stops those.
 4. Putting back a whole older `secrets.v1` is not detected: each copy is sound by itself.
+
+The other four were accepted when this store was added, to be closed later:
+
+5. The passphrase can't be changed yet.
+6. Reset Harbor on Linux. `erase_all()` here clears both stores. This closes once the reset calls it
+   (`capabilities.forget()`).
+7. A `gmail.json` copied from a Mac that still holds a token is neither moved nor refused.
+8. A wildcard in a command is not worked out when `XDG_DATA_HOME` points somewhere else.
 
 What the user is told, in setup and on the permissions page: the Linux keyring has no per-program
 access rule and no prompt per read. Any program running as the user can ask for any item. That is

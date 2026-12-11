@@ -892,37 +892,76 @@ def test_the_warning_says_the_old_values_stay_and_come_back(ring, crypto, client
     assert S.get("com.harbor.assistant.mail", "a") == "invented-mail"
 
 
-def test_the_old_values_can_be_removed_once_the_file_is_the_store(ring, crypto, client):
+def _forget(client, **body):
+    return client.request("DELETE", "/linux/secrets/keyring", json=body or {"agreed": True})
+
+
+def _in_ring(ring):
+    return sorted(item.attributes["service"] for item in ring.items)
+
+
+def test_old_values_are_removed_only_where_the_file_has_its_own(ring, crypto, client):
     _switch_to_the_file(ring)
-    theirs = ring.Item({"xdg:schema": "org.example.Other", "application": "other"}, b"theirs", "Other", 9)
-    ring.items.append(theirs)
+    every = _in_ring(ring)
+    theirs = ring.Item({"xdg:schema": "org.example.Other", "application": "other", "service": "theirs"}, b"x", "Other", 9)
+    unnamed = ring.Item({"xdg:schema": S.SCHEMA, "application": S.APP, "service": "unnamed"}, b"x", "Harbor", 9)
+    ring.items += [theirs, unnamed]
+    # The file holds nothing yet, so every one of them is the only copy.
+    now = _forget(client).json()
+    assert now["kept"] == S.KEPT_OLD and now["old"] == "keyring" and _in_ring(ring) == sorted([*every, "theirs", "unnamed"])
     S.set("com.harbor.assistant.mail", "a", "a newer one")
-    now = client.delete("/linux/secrets/keyring").json()
-    assert now["kept"] == "" and "old" not in now and ring.items == [theirs]
-    assert not S._keyring_used() and S.get("com.harbor.assistant.mail", "a") == "a newer one"
-    S.file_path().unlink()
-    assert S.get("com.harbor.assistant.mail", "a") is None
+    S.set("com.harbor.assistant.mail", "another", "not the same account")
+    assert _forget(client).json()["kept"] == S.KEPT_OLD
+    every.remove("com.harbor.assistant.mail")
+    assert _in_ring(ring) == sorted([*every, "theirs", "unnamed"])
+    ring.items.remove(unnamed)
+    for item in list(ring.items):
+        if item is not theirs:
+            S.set(item.attributes["service"], item.attributes["account"], "invented-new")
+    now = _forget(client).json()
+    assert now["kept"] == "" and "old" not in now and ring.items == [theirs] and not S._keyring_used()
+    assert S.get("com.harbor.assistant.mail", "a") == "a newer one"
 
 
-def test_removing_them_never_costs_the_key_of_the_encrypted_folder(ring, crypto, client):
+@pytest.mark.parametrize("spoil, code", [
+    (lambda ring: S.lock(), 423),                                                   # no passphrase this run
+    (lambda ring: S.file_path().write_bytes(b"{}"), 409),
+    (lambda ring: S.file_path().write_bytes(S.file_path().read_bytes()[:-40] + b"A" * 38 + b'"}'), 409),
+    (lambda ring: S.file_path().unlink(), 409),                                     # the keyring is the store
+    (lambda ring: setattr(ring, "present", False), 409),
+    (lambda ring: (setattr(ring, "locked", True), setattr(ring, "dismiss", True)), 423)])
+def test_nothing_is_removed_when_either_store_does_not_open(ring, crypto, client, spoil, code):
     _switch_to_the_file(ring)
-    _vault_folder()
-    now = client.delete("/linux/secrets/keyring").json()
-    assert now["kept"] == S.KEPT_FOR_VAULT and now["old"] == "keyring"
-    assert [item.attributes["service"] for item in ring.items] == [S.VAULT_SERVICE]
-    S.set(S.VAULT_SERVICE, S.VAULT_ACCOUNT, "invented-vault")      # the file has it now
-    assert client.delete("/linux/secrets/keyring").json()["kept"] == "" and not ring.items
+    for item in list(ring.items):
+        S.set(item.attributes["service"], item.attributes["account"], "invented-new")
+    spoil(ring)
+    assert _forget(client).status_code == code and len(ring.items) == 3 and S._keyring_used()
 
 
-def test_they_are_not_removed_while_the_keyring_is_the_store_or_gone(ring, crypto, client):
-    _save_three()
-    assert client.delete("/linux/secrets/keyring").status_code == 409 and len(ring.items) == 3
-    ring.present = False
-    S.create_file(PASSPHRASE, leave_keyring=True)
-    gone = client.delete("/linux/secrets/keyring")
-    assert gone.status_code == 409 and gone.json()["detail"] == S.KEYRING_GONE and len(ring.items) == 3
-    ring.present = ring.locked = ring.dismiss = True
-    assert client.delete("/linux/secrets/keyring").status_code == 423 and len(ring.items) == 3
+def test_removal_reads_the_file_again_once_nobody_else_can_write_it(ring, crypto, client, monkeypatch):
+    """A value that leaves the file while the person is at the keyring's dialog is not removed."""
+    _switch_to_the_file(ring)
+    S.set("com.harbor.assistant.mail", "a", "a newer one")
+    real = S._KEYRING.open
+    monkeypatch.setattr(S._KEYRING, "open", lambda **k: (real(**k), S.delete("com.harbor.assistant.mail", "a")))
+    assert _forget(client).json()["kept"] == S.KEPT_OLD and len(ring.items) == 3
+
+
+@pytest.mark.parametrize("body", [{"agreed": False}, {"agreed": "true"}, {"agreed": 1}, {"other": True}])
+def test_removal_needs_the_yes_from_the_window(ring, crypto, client, body):
+    _switch_to_the_file(ring)
+    S.set("com.harbor.assistant.mail", "a", "a newer one")
+    assert _forget(client, **body).status_code == 400 and len(ring.items) == 3
+    assert client.delete("/linux/secrets/keyring").status_code == 400 and len(ring.items) == 3
+
+
+def test_no_tool_or_other_part_can_remove_old_values():
+    """Only the route calls it. The route itself refuses the phone, a web page and a missing key:
+    test_only_harbor_s_own_window_reaches_these_routes."""
+    root = Path(S.__file__).resolve().parents[1]
+    names = {str(path.relative_to(root)) for path in root.rglob("*.py")
+             if "forget_keyring" in (text := path.read_text(encoding="utf-8")) or "secrets/keyring" in text}
+    assert names == {"linux/secrets.py", "linux/features/security.py"}
 
 
 def test_a_keyring_made_anew_is_not_taken_for_one_that_never_held_anything(ring, client):
