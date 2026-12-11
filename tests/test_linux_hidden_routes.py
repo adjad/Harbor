@@ -798,10 +798,10 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "desktop": set(),
     # secrets, vault and sandbox. Each needs this launch's app key, and no answer holds a password.
     "security": {
-        "POST /linux/secrets/unlock",        # opens the person's own password store, with their passphrase or dialog
-        "POST /linux/secrets/file",          # makes the encrypted file; refused while there is a keyring
-        "POST /linux/secrets/key",           # saves a cloud provider's or Study key, and no other password
-        "DELETE /linux/secrets/key",         # removes one of those, and no other password
+        "POST /linux/secrets/unlock": "Opens the person's own password store, with their passphrase or dialog.",
+        "POST /linux/secrets/file": "Makes the encrypted file, and is refused while there is a keyring.",
+        "POST /linux/secrets/key": "Saves a cloud provider's or Study key, and no other password.",
+        "DELETE /linux/secrets/key": "Removes a cloud provider's or Study key, and no other password.",
     },
     # voice and meetings
     "voice": set(),

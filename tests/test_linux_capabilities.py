@@ -1665,6 +1665,7 @@ def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch)
 
     use(accounts=Feature({}, forget=slowly), broken=Feature({}, forget=broken),
         keys=Feature({}, forget=lambda: ["One saved key is still in the keyring."]), plain=Feature({}))
+    monkeypatch.setattr(harbor_reset, "_password_store", lambda: None)      # it has a test of its own
     problems = []
     asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
     assert asked == ["accounts", "broken"]
