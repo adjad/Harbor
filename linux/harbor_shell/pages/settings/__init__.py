@@ -10,4 +10,4 @@ def build(ctx):
     return mount(ctx, SettingsModel(ctx))
 
 
-PAGE = PageSpec(id="settings", title="Settings", order=90, tab=False, max_height=0.6, scrolls=False, build=build)
+PAGE = PageSpec(id="settings", title="Settings", order=91, tab=False, max_height=0.6, scrolls=False, build=build)
