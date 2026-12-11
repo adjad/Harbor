@@ -333,3 +333,16 @@ def test_the_speech_model_fits_the_computers_language(monkeypatch, computer, pac
     asked = models.ears()
     assert asked["kind"] == kind and {name for name in ("encoder", "decoder", "tokens")} <= asked.keys()
     assert ("joiner" in asked) is (kind == "nemo")
+
+
+def test_the_european_model_is_credited_where_it_is_offered(monkeypatch):
+    from service.linux.voice import downloads
+    offered = {}
+    page = type(sys)("service.setup.extras")
+    page.Extra = lambda **entry: offered.__setitem__(entry["id"], entry)
+    page.Status, page.register = None, lambda _entry: None
+    monkeypatch.setitem(sys.modules, "service.setup.extras", page)
+    for pack, credited in ((models.EUROPEAN, True), (models.ENGLISH, False)):
+        monkeypatch.setattr(models, "ears_pack", lambda: pack)
+        downloads.register()
+        assert ("NVIDIA" in offered["speech"]["detail"] and "CC BY 4.0" in offered["speech"]["detail"]) is credited
