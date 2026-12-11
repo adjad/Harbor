@@ -71,7 +71,7 @@ def _model(name, label, size, **more):
             "recommended": False, "reads_pictures": True, **more}
 
 
-def _models(ctx, cloud, **engine):
+def _models(ctx, cloud, secrets=KEYRING, **engine):
     ctx.save_setting("harbor.quickSettings.section", "models")
     ctx.api.reply("GET", "/engine/linux", {
         "local": True, "no_local_reason": "", "recommended": {"model": "m1", "why": ""},
@@ -83,7 +83,7 @@ def _models(ctx, cloud, **engine):
                    _model("m2", "Small example model", 2.5)], **engine})
     ctx.api.reply("GET", "/inference/local-provider", {"enabled": False, "model_id": "", "roles": []})
     ctx.api.reply("GET", "/inference/cloud", cloud)
-    ctx.api.reply("GET", "/linux/secrets", KEYRING)
+    ctx.api.reply("GET", "/linux/secrets", secrets)
 
 
 def models(ctx):
@@ -99,8 +99,8 @@ def models_new(ctx):
                         "total_bytes": 5.5e9, "error": ""}])
 
 
-def models_none(ctx):
-    _models(ctx, NO_CLOUD, local=False, recommended=None, models=[], no_local_reason=(
+def models_none(ctx, secrets=KEYRING):
+    _models(ctx, NO_CLOUD, secrets, local=False, recommended=None, models=[], no_local_reason=(
         "This computer doesn't have enough memory to run a model well. Connect a cloud provider instead."))
 
 
@@ -171,8 +171,7 @@ GONE = {"backend": "none", "state": "setup", "leaves": "keyring", "detail": (
 
 
 def keyring_gone(ctx):
-    _models(ctx, NO_CLOUD, local=False, recommended=None, models=[], no_local_reason="This computer can't run a model.")
-    ctx.api.reply("GET", "/linux/secrets", GONE)
+    models_none(ctx, GONE)
 
 
 def keyring_leave(ctx):

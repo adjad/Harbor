@@ -34,3 +34,19 @@ def test_scene(page, scene):
     assert missing == []
     assert said(model).strip()
     check_words(model)
+
+
+def test_the_keyring_pictures_show_the_keyring_question():
+    from harbor_shell.pages.settings import preview
+    from harbor_shell.pages.settings.model import SettingsModel
+    shown = []
+    for scene in ("keyring-gone", "keyring-leave"):
+        ctx = FakeContext()
+        after = preview.SCENES[scene](ctx)
+        model = SettingsModel(ctx)
+        ctx.show()
+        if callable(after):
+            after(type("Page", (), {"model": model}))
+        shown.append(said(model))
+    assert "that keyring isn't there now" in shown[0]
+    assert shown[0] != shown[1]
