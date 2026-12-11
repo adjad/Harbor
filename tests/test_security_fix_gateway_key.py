@@ -69,6 +69,7 @@ def test_serve_rotates_and_cleans_up(home, monkeypatch):
     from service.phone_gateway import app as gateway_app
     monkeypatch.setattr(gateway_app, "create_app", lambda **kwargs: object())
     bound = _fake_bind(monkeypatch)
+    monkeypatch.setattr(cli, "_port_not_opened", lambda: False)     # a phone is paired
     assert cli.main(["serve", "--host", "127.0.0.1"]) == 0
     assert seen["during"] not in (None, stale)
     assert not gateway_link.secret_path().exists()

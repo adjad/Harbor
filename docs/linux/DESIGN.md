@@ -186,6 +186,9 @@ on GNOME, a portal dialog, opening a link, reading another app's window through 
   service applies the same rule to `llama-server`. This is new security code with its own review.
 - If `XDG_RUNTIME_DIR` is unset, runtime files go to `$XDG_STATE_HOME/harbor/run` (0700, owner and
   mode checked on every start). Never `/tmp`.
+- One Harbor per data folder: a lock beside the folder (`~/.moe.harbor-lock`) is held by the shell
+  and the service until both have ended. The runtime folder's own lock is not enough, because cron
+  and `su` start Harbor without `XDG_RUNTIME_DIR`.
 
 ### Lifecycle
 
