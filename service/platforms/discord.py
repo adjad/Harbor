@@ -34,7 +34,7 @@ from typing import Any, Callable
 
 from service.platforms import credentials, selection, store
 from service.platforms.base import (AdapterStatus, Capabilities, Channel, CredentialField,
-                                    PlatformAdapter, SendResult, Setup)
+                                    PlatformAdapter, SendResult, Setup, words)
 from service.platforms.discord_bot import FloodGuard
 from service.platforms.discord_channels import server_name
 from service.platforms.names import clean_name
@@ -67,7 +67,7 @@ NO_INTENT = (f"Turn on the Message Content intent in {INTENT_PLACE}, save, then 
 BAD_TOKEN = ("Discord didn't accept the bot token. In the Discord Developer Portal › your "
              "application › Bot, reset the token and paste the new one here.")
 NO_TOKEN = "No Discord bot token is saved. Paste the bot's token here first."
-UNREACHABLE = "Couldn't reach Discord. Check the Mac's internet connection and try again."
+UNREACHABLE = words("Couldn't reach Discord. Check the Mac's internet connection and try again.")
 SCOPE_NOTE = ("Harbor sees the server channels the bot can see, not your own DMs, and anything "
               "it sends is posted by the bot, not as you.")
 NO_SERVER = ("The bot isn't in any server yet. Invite it with the bot and applications.commands "
@@ -603,8 +603,8 @@ class DiscordAdapter(PlatformAdapter):
             options = "; ".join(f"{c.label} in {c.group_label}" if c.group_label else c.label
                                 for c in matches[:5])
             return f"More than one Discord channel you picked is called {to!r} ({options}). Which one?"
-        return ("Harbor can only post to Discord channels you picked in Settings › Apps, and "
-                f"none is called {to!r}.")
+        return (words("Harbor can only post to Discord channels you picked in Settings › Apps, and ")
+                + f"none is called {to!r}.")
 
     async def send(self, target: str, text: str) -> SendResult:
         rest = self._rest

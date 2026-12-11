@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from service.platforms import registry as platforms
-from service.platforms.base import PLATFORM_IDS, chat_app_names
+from service.platforms.base import NO_WHATSAPP, PLATFORM_IDS, chat_app_names, words
 from service.tools.registry import register
 from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_span
 
@@ -74,7 +74,7 @@ def _unavailable(adapter) -> str | None:
     from service.platforms import store
     status = platforms.status(adapter.id)
     if not status.connected:
-        return f"({adapter.label} isn't connected. Connect it in Harbor's notch › Settings › Apps.)"
+        return words(f"({adapter.label} isn't connected. Connect it in Harbor's notch › Settings › Apps.)")
     state = store.sync_state(adapter.id)
     if state == "syncing":
         return (f"Harbor is still syncing your {adapter.label} chats after launch, so I'm holding "
@@ -105,7 +105,7 @@ async def view_chats_impl(app: str | None = None, channel: str | None = None, qu
         return await _view_all_chats(channel, query, period, day, count, unread)
     adapter = platforms.resolve_app(app)
     if adapter is None and str(app).strip().casefold() == "whatsapp":
-        return (f"(WhatsApp isn't part of this build of Harbor, so it can't be read. Use one of "
+        return (f"({NO_WHATSAPP}, so it can't be read. Use one of "
                 f"{', '.join(PLATFORM_IDS)}, or leave it out to search them all.)")
     if adapter is None:
         return f"(Unknown app {app!r}: use one of {', '.join(PLATFORM_IDS)}, or leave it out to search them all.)"
@@ -118,8 +118,8 @@ async def _view_all_chats(channel, query, period, day, count, unread) -> str:
     now says so in a note; it never hides what the others hold."""
     apps = _search_apps()
     if not apps:
-        return (f"(No {chat_app_names()} chats are connected and picked for Harbor to read. "
-                "Pick them in Harbor's notch › Settings › Apps.)")
+        return words(f"(No {chat_app_names()} chats are connected and picked for Harbor to read. "
+                     "Pick them in Harbor's notch › Settings › Apps.)")
     # A period or day it can't read is the same for every app: say it once,
     # as the one-app read does, not once per app above a "nothing found".
     if period:
@@ -145,8 +145,8 @@ async def _view_all_chats(channel, query, period, day, count, unread) -> str:
     head = "\n".join(n for n in notes if n)
     if not read:
         # Nothing was read, so nothing can be said to be missing from it.
-        return head or (f"(No {chat_app_names()} chats are connected and picked for Harbor to "
-                        "read. Pick them in Harbor's notch › Settings › Apps.)")
+        return head or words(f"(No {chat_app_names()} chats are connected and picked for Harbor to "
+                             "read. Pick them in Harbor's notch › Settings › Apps.)")
     head = head + "\n\n" if head else ""
     names = " or ".join(a.label for a in read)
     if not rows:
@@ -231,8 +231,8 @@ async def _view_one_app(adapter, channel, query, period, day, count, unread) -> 
     if (problem := _unavailable(adapter)):
         return problem
     if not selection.selected(adapter.id):
-        return (f"(No {adapter.label} chats are picked for Harbor to read. Pick them in "
-                "Harbor's notch › Settings › Apps.)")
+        return words(f"(No {adapter.label} chats are picked for Harbor to read. Pick them in "
+                     "Harbor's notch › Settings › Apps.)")
     rows = store.messages(adapter.id)
     label = f"your recent {adapter.label} chats"
     if channel:

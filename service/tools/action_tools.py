@@ -32,7 +32,8 @@ from contextvars import ContextVar
 from typing import Iterator
 
 from service.assistant.outbox import request as app_request
-from service.platforms.base import PLATFORM_IDS, chat_app_names
+from service.platforms.base import NO_WHATSAPP, PLATFORM_IDS, chat_app_names
+from service.platforms.base import words as chat_words
 from service.tools.registry import not_done, register
 from service.tools.timeranges import WHEN_ARG
 
@@ -1111,11 +1112,12 @@ def _prepare_chat(args: dict) -> tuple[dict, str | None]:
     channel_id = target[0]
     if not selection.is_selected(adapter.id, channel_id):
         reason = (f"{to!r} isn't one of the {adapter.label} chats picked for Harbor. "
-                  "Pick it in Harbor's notch › Settings › Apps first.")
+                  + chat_words("Pick it in Harbor's notch › Settings › Apps first."))
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     if selection.is_missing(adapter.id, channel_id):
-        reason = (f"{adapter.label} no longer lists {to!r} (shown as not found in Harbor's notch › "
-                  "Settings › Apps), so Harbor won't send to it.")
+        reason = (f"{adapter.label} no longer lists {to!r} "
+                  + chat_words("(shown as not found in Harbor's notch › Settings › Apps), "
+                               "so Harbor won't send to it."))
         return args, _not_sent(f"(NOT sent — {reason})", question=reason)
     from service.tools.registry import host_bound_arg
     args["resolved_to"] = host_bound_arg(channel_id)
@@ -2130,23 +2132,23 @@ def _chat_preview(args: dict) -> str:
     aliases=[*(["whatsapp Sam I'm running late"] if "whatsapp" in PLATFORM_IDS else []),
              "post in the team slack channel that the build is fixed",
              "tell the discord server the game starts at eight"],
-    unavailable_reason=f"No chat app is connected. Connect {chat_app_names()} in "
-                       "Harbor's notch › Settings › Apps.",
+    unavailable_reason=chat_words(f"No chat app is connected. Connect {chat_app_names()} in "
+                                  "Harbor's notch › Settings › Apps."),
 )
 @_tracked_send("send_chat")
 async def send_chat(app: str, to: str, text: str, resolved_to: str = "") -> str:
     from service.platforms import registry as platforms
     adapter = platforms.resolve_app(app)
     if adapter is None and str(app or "").strip().casefold() == "whatsapp":
-        return _not_sent("(NOT sent — WhatsApp isn't part of this build of Harbor, so Harbor can't "
+        return _not_sent(f"(NOT sent — {NO_WHATSAPP}, so Harbor can't "
                          "send there. Nothing was sent.)")
     if adapter is None:
         return _not_sent(f"(NOT sent — unknown app {app!r}: use {chat_app_names().lower()}.)")
     if not adapter.capabilities.can_send:
         return _not_sent(f"(NOT sent — Harbor can't send on {adapter.label}.)")
     if not platforms.status(adapter.id).connected:
-        return _not_sent(f"(NOT sent — {adapter.label} isn't connected. Connect it in Harbor's "
-                         "notch › Settings › Apps.)")
+        return _not_sent(chat_words(f"(NOT sent — {adapter.label} isn't connected. Connect it in "
+                                    "Harbor's notch › Settings › Apps.)"))
     if not (to or "").strip():
         return _not_sent("(no recipient — ask the user who to send it to)",
                          question="Who should I send it to?", needs_recipient=True)

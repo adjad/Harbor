@@ -2,6 +2,7 @@
 
   GET  /platforms                      every platform: setup, status, store state, counts
   POST /platforms/{id}/connect         "the token is now in the Keychain: go read it"
+  POST /platforms/{id}/tokens          Linux only: save tokens in the keyring, then connect
   POST /platforms/{id}/disconnect      disconnect & erase: messages, selection, Keychain items
   GET  /platforms/{id}/channels        discovered channels + selection + not-found ids (read only)
   POST /platforms/{id}/channels        {"selected": [ids], "revision": n}
@@ -11,9 +12,11 @@
 IMPORTANT rules:
 - Every write is the app's own JSON request, never a browser page's (as
   /settings/advanced): no Origin header, Content-Type application/json.
-- No token ever travels here. A body that carries anything shaped like a
-  credential is refused before it is read further, and no response carries one
-  (only whether a Keychain item exists).
+- No token ever travels here, except to POST .../tokens, which only Linux has: there is
+  no app there to write the keyring, and the request comes over Harbor's own socket. It
+  is read by hand, so no validation error can quote it, and no reply repeats it. Any
+  other body that carries anything shaped like a credential is refused before it is read
+  further, and no response carries one (only whether a Keychain item exists).
 - Nothing about a message's text is returned; the API reports counts.
 - Every GET is read only: it changes nothing, starts no request to a platform,
   and returns no message text (anything with an effect is a native-only POST).
@@ -26,14 +29,17 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from service import hostplatform
 from service.platforms import credentials, registry, selection, store
-from service.platforms.base import Channel, Discovery
+from service.platforms.base import Channel, Discovery, words
 
 router = APIRouter()
 
 MAX_SYNC_RECORDS = 20_000
 _TOKENS_REFUSED = ("Tokens are saved in your Keychain from Harbor's notch. They are never "
                    "sent to Harbor's service.")
+_LINUX_TOKENS_REFUSED = "Add tokens in Harbor's Settings. Nothing was changed."
+MAX_TOKENS_BODY = 32 * 1024
 
 
 async def _native_only(request: Request) -> None:
@@ -48,7 +54,7 @@ async def _native_push(request: Request) -> None:
 
 async def _native_request(request: Request, *, values: bool) -> None:
     if "origin" in request.headers:
-        raise HTTPException(403, "Change this from Harbor's notch.")
+        raise HTTPException(403, words("Change this from Harbor's notch."))
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
@@ -62,7 +68,7 @@ async def _native_request(request: Request, *, values: bool) -> None:
             body = None
         keys = body.keys() if isinstance(body, dict) else ()
         if found or any(isinstance(k, str) and _CREDENTIAL_FIELD.fullmatch(k) for k in keys):
-            raise HTTPException(400, _TOKENS_REFUSED)
+            raise HTTPException(400, _LINUX_TOKENS_REFUSED if hostplatform.IS_LINUX else _TOKENS_REFUSED)
 
 
 def _adapter(platform: str):
@@ -113,6 +119,60 @@ async def connect(platform: str) -> dict[str, Any]:
         await registry.start_listener(platform)
     return {"ok": bool(result and result.connected),
             **(await asyncio.to_thread(platform_state, platform))}
+
+
+async def _tokens_body(request: Request, adapter) -> dict[str, str]:
+    """{"tokens": {account: value}} for this app's own accounts, checked whole before any is
+    saved. An error names the field, never what was typed."""
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_TOKENS_BODY:
+            raise HTTPException(413, "That is too long to be a token.")
+    try:
+        body = json.loads(bytes(raw))
+    except ValueError:
+        body = None
+    tokens = body.get("tokens") if isinstance(body, dict) and set(body) == {"tokens"} else None
+    if not isinstance(tokens, dict) or not tokens:
+        raise HTTPException(422, "Nothing to save.")
+    fields = {f.account: f for f in adapter.setup.fields}
+    checked: dict[str, str] = {}
+    for account, value in tokens.items():
+        field = fields.get(account)
+        if field is None or account not in credentials.accounts_for(adapter.id):
+            raise HTTPException(422, f"{adapter.label} doesn't use that token.")
+        token = credentials.clean(value)
+        if token is None:
+            raise HTTPException(422, f"The {field.label.lower()} doesn't look right. Copy it again.")
+        if field.prefix and not token.startswith(field.prefix):
+            raise HTTPException(422, f"The {field.label.lower()} starts with {field.prefix}. Copy it again.")
+        checked[account] = token
+    return checked
+
+
+@router.post("/platforms/{platform}/tokens")
+async def save_tokens(platform: str, request: Request) -> dict[str, Any]:
+    """Linux only: keep the typed tokens in the keyring, then connect. The same answer as
+    /connect. A token the app then refuses stays saved, as on a Mac."""
+    if not hostplatform.IS_LINUX:
+        raise HTTPException(404, "Not Found")
+    if "origin" in request.headers:
+        raise HTTPException(403, words("Change this from Harbor's notch."))
+    media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if media != "application/json":
+        raise HTTPException(415, "Content-Type must be application/json.")
+    tokens = await _tokens_body(request, _adapter(platform))
+    from service.linux import secrets
+
+    def save() -> None:
+        for account, token in tokens.items():
+            credentials.save(account, token)
+    try:
+        await asyncio.to_thread(save)
+    except secrets.SecretsError as error:
+        raise HTTPException(409, str(error)) from None
+    return await connect(platform)
 
 
 @router.post("/platforms/{platform}/disconnect", dependencies=[Depends(_native_only)])
