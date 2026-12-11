@@ -159,10 +159,31 @@ def test_a_model_harbor_wouldnt_choose_still_runs_when_it_is_the_only_one_here()
         assert choose.system_need_mb(LARGEST, plan) <= choose.system_room_mb(ram(16))
 
 
+def _card_mib(mib: int) -> devices.Device:
+    return devices.parse(listing([("Vulkan", *VENDORS["amd-radv"][1:], mib, False)]))[0]
+
+
 def test_a_card_with_room_for_too_few_layers_is_left_to_the_processor():
-    tiny = card("amd-radv", 1)
-    assert choose._split(SMALLEST, tiny, ram(16)) is None
-    assert choose.recommend(MODELS, [tiny], ram(16)).device is CPU
+    share = choose.CARD_SHARE_MIN * SMALLEST.shape.layers
+    holds = lambda mib: int((mib - choose.CARD_RESERVE_MB - choose._SCRATCH_MB)  # noqa: E731
+                            // choose.layer_mb(SMALLEST, CONTEXT))
+    few = next(mib for mib in range(1300, 4000, 16) if 0 < holds(mib) < share)
+    enough = next(mib for mib in range(few, 4000, 16) if holds(mib) >= share)
+    assert choose._split(SMALLEST, _card_mib(few), ram(16)) is None
+    assert choose.recommend(MODELS, [_card_mib(few)], ram(16)).device is CPU
+    # Unless the person chose that model there: then a few layers are better than none.
+    assert choose._split(SMALLEST, _card_mib(few), ram(16), chosen=True).layers == str(holds(few))
+    assert choose.recommend(MODELS, [_card_mib(enough)], ram(16)).layers == str(holds(enough))
+
+
+@pytest.mark.parametrize("gb", [16, 64])
+def test_a_reader_kept_in_system_memory_costs_the_card_no_context(gb):
+    """On a card with no room for the picture reader, keeping it loaded in system memory leaves
+    the card's context as it is without it."""
+    found = card("amd-radv", 4)
+    plan = choose.recommend(MODELS, [found], ram(gb))
+    assert plan.projector and not plan.projector_on_device
+    assert plan.context == choose._context(model(plan.model), MODELS, found, ram(gb), None, 0)
 
 
 # -- shared memory -------------------------------------------------------------------------------
@@ -288,6 +309,27 @@ def test_the_config_file_wins_over_settings_and_bad_values_are_ignored(tmp_path)
     # Settings are kept across a restart; the file is read each time.
     again = state.State(tmp_path / "linux.json", tmp_path / "absent.json")
     assert again.choice() == Choice(model=SMALLEST.id, layers="10", context=32768)
+
+
+def _lock_module():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
+    from harbor_shell import lock
+    return lock
+
+
+@pytest.mark.parametrize("change", [
+    lambda entry: entry.pop("shape"), lambda entry: entry["shape"].pop("layers"),
+    lambda entry: entry["shape"].update(layers=0), lambda entry: entry["shape"].update(kv_mb_per_1k="6"),
+    lambda entry: entry["shape"].update(context_max=8192), lambda entry: entry["shape"].update(lookup_mb=10**6),
+    lambda entry: entry["shape"].update(extra=1)],
+    ids=["missing", "no-layers", "no-layers-at-all", "text", "shorter-than-default", "table-larger-than-file", "extra"])
+def test_the_lock_refuses_a_chat_model_without_a_sound_shape(change):
+    lock = _lock_module()
+    doc = json.loads((Path(__file__).resolve().parents[1] / "linux" / "engine.lock.json").read_text())
+    lock.validate(json.loads(json.dumps(doc)))
+    change(doc["models"][-1])
+    with pytest.raises(lock.LockError):
+        lock.validate(doc)
 
 
 def test_the_config_file_is_under_the_persons_config_folder(tmp_path):
