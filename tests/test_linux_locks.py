@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "build-support"
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.MULTILINE)
 APPLE_ONLY = {"laya-coreml", "coremltools"}
+# The Linux keyring and encrypted password file (service/linux/secrets.py); a Mac uses Keychain.
+LINUX_ONLY = {"secretstorage", "jeepney", "cryptography"}
 PAIRS = [("requirements-linux-runtime.lock", "requirements-runtime.lock"),
          ("requirements-linux-test.lock", "requirements-test.lock")]
 
@@ -50,4 +52,11 @@ def test_linux_locks_are_hash_pinned_registry_requirements(linux, _mac):
     ("requirements-linux-test.in", SUPPORT / "requirements-test.in")])
 def test_linux_inputs_are_the_macos_inputs_without_laya(source, direct):
     linux, mac = pins(SUPPORT / source), pins(direct)
-    assert linux == {name: version for name, version in mac.items() if name not in APPLE_ONLY}
+    assert ({name: version for name, version in linux.items() if name not in LINUX_ONLY}
+            == {name: version for name, version in mac.items() if name not in APPLE_ONLY})
+
+
+@pytest.mark.parametrize("linux,mac", PAIRS)
+def test_linux_only_packages_are_pinned_on_linux_and_absent_on_macos(linux, mac):
+    assert LINUX_ONLY <= pins(SUPPORT / linux).keys()
+    assert not LINUX_ONLY & pins(SUPPORT / mac).keys()
