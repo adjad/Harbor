@@ -1129,6 +1129,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_capabilities.py",
     # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
     "tests/test_linux_secrets.py",
+    # The real keyring library against a scripted session bus on a socket in /tmp.
+    "tests/test_linux_secrets_bus.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
