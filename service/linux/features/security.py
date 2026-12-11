@@ -239,18 +239,6 @@ async def remove_key(request: Request) -> None:
 
 # --- the encrypted folder ---------------------------------------------------------------
 
-def _from_the_card(request: Request) -> None:
-    """Proven by the kernel, on a connection the card itself opened. Not being able to tell
-    is a refusal: the recovery key opens everything."""
-    try:
-        from service.harbor_reset import caller_is_shell
-        proven = caller_is_shell(request) is True
-    except Exception:  # noqa: BLE001 - unproven is refused
-        proven = False
-    if not proven or "origin" in request.headers:
-        raise HTTPException(status_code=403, detail=_NOT_THE_CARD)
-
-
 def _vault_status() -> dict[str, Any]:
     from service.linux import vault
     offered, detail = vault.availability()
