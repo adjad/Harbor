@@ -263,6 +263,12 @@ def client_secret_ref() -> str:
     return str(_entry().get(SECRET_REF) or "")
 
 
+def plain_tokens() -> set[str]:
+    """Refresh tokens an older build's credential files hold in the clear. Changes nothing."""
+    found = ((_read_private(path) or {}).get("refresh_token") for path in CREDENTIALS_DIR.glob("*.json"))
+    return {str(token) for token in found if token}
+
+
 def settle_linux() -> None:
     """Take the client secret out of mcp.json, and remove the credential files an older build
     left, each only once what is still needed from it is in the password store and has been

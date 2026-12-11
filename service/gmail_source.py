@@ -2193,6 +2193,10 @@ def _plain_secrets(data: dict) -> bool:
     return any(item.get("refresh_token") or item.get("client_secret") for item in _entries(data))
 
 
+def _plain_tokens(data: dict) -> set[str]:
+    return {str(item["refresh_token"]) for item in _entries(data) if item.get("refresh_token")}
+
+
 def _secret_refs(data: dict) -> set[str]:
     return {str(item[CLIENT_SECRET_REF]) for item in _entries(data) if item.get(CLIENT_SECRET_REF)}
 
@@ -2445,9 +2449,10 @@ async def _revoke(token: str) -> str:
 
 
 def empty_store() -> tuple[int, int, bool]:
-    """Reset Harbor: end and delete every Google sign-in and client secret still in the store;
-    the files that name them are deleted next. (sign-ins that couldn't be deleted, sign-ins
-    deleted without Google ending them, whether a client secret is left.) Worker only."""
+    """Reset Harbor: end and delete every Google sign-in and client secret still in the store,
+    and end each one an older file still holds in the clear; the files are deleted next.
+    (sign-ins that couldn't be deleted, sign-ins deleted without Google ending them, whether a
+    client secret is left.) Worker only."""
     from service import google_workspace
     from service.config.google_tokens import SERVICE, forget_item
     with _sync_lock:
@@ -2471,6 +2476,12 @@ def empty_store() -> tuple[int, int, bool]:
             unended += signin and _ended.get(name, "ended") not in ENDED
             forget_item(name)
             _client_secrets.pop(name, None)
+        # Never moved into the store, because it was locked or isn't there.
+        answer = ""
+        for token in sorted(_plain_tokens(raw) | google_workspace.plain_tokens()):
+            if answer != "offline":            # asking again for each one would outlast the reset's wait
+                answer = asyncio.run(_revoke(token))
+            unended += answer not in ENDED
     return kept, unended, secret_kept
 
 

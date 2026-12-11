@@ -1439,6 +1439,9 @@ def _signins(count: int) -> str:
     return f"{count} Google sign-in{'' if count == 1 else 's'}"
 
 
+GOOGLE_TIMEOUT = 30           # for each half of signing out of Google on Linux
+
+
 async def _disconnect_google_linux(problems: list[dict]) -> int:
     """_disconnect_google where tokens and client secrets are in the password store: what an
     earlier disconnect left there goes too. Says only what is known to have happened."""
@@ -1450,13 +1453,17 @@ async def _disconnect_google_linux(problems: list[dict]) -> int:
         accounts = 0
     unended = 0
     try:
-        result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=30)
+        result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=GOOGLE_TIMEOUT)
         # "unreadable": still in the store, so empty_store tries it and counts it.
         unended = sum(answer not in (*gmail_source.ENDED, "unreadable") for answer in result["revoked"].values())
     except Exception as exc:  # noqa: BLE001 — the files below still go
+        # What it had done by then is lost, and empty_store can't see it any more.
         _log(f"Google sign-out didn't finish: {type(exc).__name__}")
+        problems.append({"part": "google", "detail": "Google sign-out didn't finish, so Google may still list Harbor as "
+                                                     f"connected. {remove}"})
     try:
-        kept, more, secret = await asyncio.wait_for(asyncio.to_thread(gmail_source.empty_store), timeout=30)
+        kept, more, secret = await asyncio.wait_for(asyncio.to_thread(gmail_source.empty_store),
+                                                    timeout=GOOGLE_TIMEOUT)
     except Exception as exc:  # noqa: BLE001
         _log(f"Google sign-ins weren't cleared: {type(exc).__name__}")
         problems.append({"part": "google", "detail": "Harbor couldn't check whether your Google sign-ins were ended and "

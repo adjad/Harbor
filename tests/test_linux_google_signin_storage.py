@@ -1026,6 +1026,63 @@ def test_reset_says_when_google_did_not_confirm(world):
     assert world.store.token() is None
 
 
+def reset_google():
+    """Reset's Google part: (accounts it counted, everything it reports)."""
+    from service import harbor_reset
+    problems = []
+    count = asyncio.run(harbor_reset._disconnect_google(problems))
+    said = " ".join(problem["detail"] for problem in problems)
+    assert not [value for value in VALUES if value in said]
+    return count, said
+
+
+@pytest.mark.parametrize("why", ["locked", "none"])
+@pytest.mark.parametrize("online", [True, False])
+def test_reset_ends_a_plain_sign_in_the_store_never_took_and_says_so(world, why, online):
+    """A ~/.moe copied from a Mac, and a store that is locked or missing: the disconnect is
+    refused, and the file with the tokens is deleted right after this."""
+    plain(world, {ME: entry(), OTHER: entry(OLDER, SECRET_2)})
+    if why == "none" and world.store.kind == "keyring":
+        world.store.fake.present = False
+    else:
+        world.store.lock()
+    if not online:
+        world.google.revoke = unreachable
+    count, said = reset_google()
+    assert count == 2 and "sign-out didn't finish" in said and "myaccount.google.com/permissions" in said
+    assert sorted(world.google.asked_to_end) == (sorted([OLD, OLDER]) if online else sorted([OLD, OLDER])[:1])
+    assert ("didn't confirm that 2 Google sign-ins ended" in said) is not online
+
+
+def test_reset_also_ends_the_newer_plain_token_of_the_workspace_server(world):
+    plain(world)
+    credentials(world, NEW, OLD)
+    world.store.lock()
+    reset_google()
+    assert sorted(world.google.asked_to_end) == sorted([OLD, NEW])
+
+
+@pytest.mark.parametrize("how", ["slow", "raises"])
+def test_reset_says_so_when_the_disconnect_never_reported_back(world, monkeypatch, how):
+    """Google is offline and the disconnect outlasts Reset's wait: by then it has deleted the
+    sign-in, so nothing is left in the store that could show it."""
+    from service import harbor_reset
+    sign_in(world)
+    world.google.revoke = unreachable
+    real = G.disconnect
+
+    async def lost(account):
+        await real(account)
+        if how == "raises":
+            raise RuntimeError("invented")
+        await asyncio.sleep(30)
+    monkeypatch.setattr(G, "disconnect", lost)
+    monkeypatch.setattr(harbor_reset, "GOOGLE_TIMEOUT", 2)
+    _, said = reset_google()
+    assert world.store.token() is None and set(world.google.asked_to_end) == {NEW}
+    assert "sign-out didn't finish" in said and "myaccount.google.com/permissions" in said
+
+
 # --- mcp.json and the Workspace server ------------------------------------------------------------
 
 def test_the_disconnect_route_says_why_nothing_was_disconnected(world, monkeypatch):
