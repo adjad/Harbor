@@ -555,6 +555,21 @@ def test_a_bus_that_never_answers_gets_one_question_at_a_time(monkeypatch):
     assert signals.screen_locked() is False                 # asked again once it has answered
 
 
+def test_a_source_that_has_answered_is_not_still_out(monkeypatch):
+    """Its thread may still be ending when the next reading starts, on a slow computer."""
+    lock_bus(monkeypatch, False, {GNOME: False})
+    real = signals.queue.SimpleQueue
+
+    class Slow(real):
+        def put(self, item, *args, **kwargs):
+            super().put(item, *args, **kwargs)
+            time.sleep(0.2)                                 # the thread lingers after answering
+    monkeypatch.setattr(signals.queue, "SimpleQueue", Slow)
+    for _ in range(3):
+        signals.drop_caches()
+        assert signals.screen_locked() is False
+
+
 def test_no_thread_to_ask_with_counts_as_locked(monkeypatch):
     lock_bus(monkeypatch, False, {GNOME: False})
 
