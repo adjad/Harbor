@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from service.linux import secrets
 
 AREA = "security"
+TOOLS = {}
 _BODY_LIMIT = 16 * 1024
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
