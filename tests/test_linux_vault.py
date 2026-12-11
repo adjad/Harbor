@@ -1034,3 +1034,15 @@ def test_importing_it_loads_nothing_heavy():
             "print([m for m in ('fastapi', 'httpx', 'sqlite3', 'service.linux.secrets', 'service.main') if m in sys.modules])")
     done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     assert done.stdout.strip() == "[]", done.stderr
+
+
+def test_a_reset_keeps_the_key_this_vault_uses(monkeypatch, tmp_path):
+    """secrets.erase_all must know the vault's own key and place, or a reset would lock
+    Harbor out of its folder."""
+    from service.linux import secrets
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert secrets.VAULT_SERVICE == V.SERVICE
+    assert not secrets._vault_here()
+    V.Layout.standard(tmp_path).cipher.mkdir(parents=True)
+    assert secrets._vault_here()
