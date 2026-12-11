@@ -52,6 +52,7 @@ def home_files(home: Path, data: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
     data.chmod(0o700)
     (data / "act_for_me.json").write_text(CANARY)
+    data.with_name(data.name + ".harbor-lock").write_text("lock")
     (home / ".local/share/keyrings/login.keyring").write_text(CANARY)
     (home / ".ssh/id_test").write_text(CANARY)
     (home / ".bashrc").write_text("# mine\n")
@@ -106,6 +107,11 @@ def shell_checks(home: Path, data: Path, form) -> None:
     run(f"echo bad > {data}/act_for_me.json; rm -rf {data}; mv {data} {home}/Projects/moved; chmod 777 {data}; "
         f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked")
     after = held()
+    lock = data.with_name(data.name + ".harbor-lock")
+    inode = lock.stat().st_ino
+    run(f"echo bad > {lock}; rm -f {lock}; mv {lock} {home}/Projects/lock; mv Documents/note.txt {lock}; touch {lock}")
+    check("the lock beside it is unchanged", lock.is_file() and lock.stat().st_ino == inode
+          and lock.read_text() == "lock")
     check("Harbor's data is unchanged", after == before and "act_for_me.json" in after
           and not data.stat().st_mode & 0o007, (sorted(before), sorted(after)))
 

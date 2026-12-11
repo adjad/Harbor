@@ -119,6 +119,14 @@ def _startup_roots() -> list[Path]:
     return [Path(path) for path in _code_exec_roots()]
 
 
+def _frozen() -> list[Path]:
+    """What no jailed program changes: startup files, Harbor's program, and the lock beside
+    Harbor's folder that keeps a second Harbor off it."""
+    from service.linux.data_lock import lock_path
+    from service.paths import MOE_DIR
+    return [*_startup_roots(), *program_roots(), lock_path(MOE_DIR)]
+
+
 def _resolve(path) -> tuple[str, list[str]]:
     """`path` with every link followed, and the links on the way that this user could
     replace. A path that doesn't exist yet resolves as far as it does exist."""
@@ -190,7 +198,7 @@ def _shell_rules() -> dict:
     except OSError:
         raise Unavailable("Harbor couldn't protect its own folder from this command, so nothing was run.") from None
     hide, links = _places(data_roots())
-    freeze, more = _places([*_startup_roots(), *program_roots()])
+    freeze, more = _places(_frozen())
     # The archive for one person keeps Harbor's program beside its data, and the helper is in it.
     give = [path for path in _places(program_roots())[0]
             if any(path.startswith(folder + "/") for folder in hide)
@@ -218,7 +226,7 @@ def skill(argv: list[str], skill_dir: Path, scratch: Path, read_scopes: list[Pat
     from service.safety.policy import _credential_roots
     form = _form()
     never, _ = _places([*data_roots(), *_credential_roots()])
-    frozen, links = _places([*_startup_roots(), *program_roots()])
+    frozen, links = _places(_frozen())
     rules = {"net": "only", "ports": [53, 80, 443]} if form.ports else {}
     return _command(form, argv, **rules, cwd=str(_real(skill_dir)),
                     read=_places(read_scopes)[0], write=_places(write_scopes)[0],

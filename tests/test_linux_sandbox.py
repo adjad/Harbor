@@ -272,6 +272,9 @@ def test_a_shell_command_is_kept_from_harbors_data_and_the_keyring(ready):
         assert str(ready / place) in policy["hide"]
     assert str(ready / ".bashrc") in policy["freeze"] and str(ready / ".local/bin") in policy["freeze"]
     assert str(ROOT / "service") in policy["freeze"]
+    lock = str(ready / ".moe.harbor-lock")              # without it a second Harbor could start on this data
+    assert lock in policy["freeze"]
+    assert lock in policy_of(S.skill(["true"], ready / "s", ready / "w", [], []))[0]["freeze"]
     assert policy["net"] == "except" and 8765 in policy["ports"] and 8000 in policy["ports"]
     assert not policy["names"] and (ready / ".moe").is_dir()
     looking, _ = policy_of(S.shell(["/bin/ls"], read_only=True))

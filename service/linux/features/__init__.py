@@ -13,6 +13,7 @@ tool, or one that changes hands, is a line there.
     def doctor() -> list[tuple[str, str, str]]:    # (name, "ok"|"limited"|"missing", sentence)
     def start(app) -> None:                    # optional: once, on the service's event loop
     def routers() -> list:                     # optional: FastAPI routers
+    def forget() -> list[str]:                 # optional: Reset Harbor (may block or be async)
 
 TOOLS is written out as plain text (no names, calls or * in it): it is read without running
 the file, so the tools of a file that breaks can still be hidden. Include the Linux-only tools
@@ -29,4 +30,8 @@ tools() and doctor() answer from what is already known: no network, no D-Bus cal
 waiting (a slow one is logged). When an answer changes, call capabilities.changed(AREA). The module is imported
 before the service starts, so import heavy or optional packages inside functions.
 A file whose name starts with "_" is a helper, not an area.
+
+forget() removes what the area keeps outside Harbor's own folder, such as a saved sign-in in
+the keyring. It returns one sentence for each thing it could not remove. An area with nothing
+to offer the model can still have one: its tools() returns {}.
 """

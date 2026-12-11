@@ -1,0 +1,21 @@
+# Installed in the live job for every part. A part's own extras go in its folder's apt.txt.
+python3-pytest
+python3-gi
+python3-gi-cairo
+python3-dbusmock
+gir1.2-gtk-4.0
+gir1.2-adw-1
+libgl1-mesa-dri
+libglib2.0-bin
+dbus
+sway
+grim
+xvfb
+xauth
+openbox
+imagemagick
+xdotool
+fonts-dejavu-core
+adwaita-icon-theme
+dovecot-imapd
+radicale
