@@ -1,0 +1,109 @@
+"""Desktop notifications asked of Harbor's card (service/linux/notify.py), and the work a Mac
+leaves until the app is connected. A stand-in card, invented text, no D-Bus and no account."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from starlette.testclient import TestClient
+
+from service import hostplatform
+from service.assistant import outbox
+from service.assistant.hub import Hub
+from service.assistant.store import AssistantStore
+from service.linux import api, executors, notify, peers
+
+
+@pytest.fixture(autouse=True)
+def hub(tmp_path, monkeypatch):
+    made = Hub(AssistantStore(tmp_path / "assistant.db"))
+    monkeypatch.setattr(outbox, "hub", made)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(hostplatform, "IS_MACOS", False)
+    monkeypatch.setattr(executors, "_handlers", {})
+    notify._notices.clear()
+    yield made
+    notify._notices.clear()
+
+
+async def shown(hub, answer, *args, **more):
+    """send() with a card connected that answers `answer`: (what send said, the event)."""
+    queue = hub.subscribe()
+    asked = asyncio.create_task(notify.send(*args, **more))
+    event = await asyncio.wait_for(queue.get(), 5)
+    outbox.complete(event["action_id"], answer)
+    said = await asked
+    hub.unsubscribe(queue)
+    return said, event
+
+
+def test_with_no_card_nothing_is_claimed_to_be_shown():
+    assert asyncio.run(notify.send("Invented", "Text", key="k")) is False
+    assert not notify._notices
+
+
+@pytest.mark.parametrize("answer, said", [({"ok": True}, True), ({"ok": False, "error": "none"}, False)])
+def test_the_card_is_asked_and_its_answer_is_the_result(hub, answer, said):
+    result, event = asyncio.run(shown(hub, answer, "Invented", "Text", key="k", sound="alarm",
+                                      urgency="critical", actions=[("go", "Go")], on_action=print))
+    assert result is said
+    assert {name: event[name] for name in ("type", "key", "title", "body", "urgency", "sound", "actions")} == {
+        "type": "ui_notify", "key": "k", "title": "Invented", "body": "Text", "urgency": "critical",
+        "sound": "alarm", "actions": [["go", "Go"]]}
+    assert hub.store.pending_events() == []                  # never replayed later
+
+
+def test_a_button_works_once_and_only_for_the_notice_on_screen(hub):
+    heard = []
+
+    async def later(action):
+        heard.append(action)
+
+    async def scenario():
+        offer = {"key": "k", "actions": [("go", "Go")]}
+        _, old = await shown(hub, {"ok": True}, "One", "", on_action=heard.append, **offer)
+        _, new = await shown(hub, {"ok": True}, "Two", "", on_action=later, **offer)
+        assert not notify.pressed(old["notice"], "go")       # replaced
+        assert not notify.pressed(new["notice"], "other")
+        assert notify.pressed(new["notice"], "go") and not notify.pressed(new["notice"], "go")
+        await asyncio.sleep(0.01)
+        assert heard == ["go"]
+        _, closed = await shown(hub, {"ok": True}, "Three", "", on_action=heard.append, **offer)
+        await notify.close("k")
+        assert not notify.pressed(closed["notice"], "go")
+
+        def breaks(_action):
+            raise SystemExit(1)
+        _, bad = await shown(hub, {"ok": True}, "Four", "", on_action=breaks, **offer)
+        assert notify.pressed(bad["notice"], "go")           # and the service goes on
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("wrong", [{"urgency": "loud"}, {"sound": "bang"}, {"key": ""}, {"actions": [("a", "A")]}])
+def test_a_malformed_notification_is_refused(wrong):
+    with pytest.raises(ValueError):
+        asyncio.run(notify.send("Invented", "Text", **{"key": "k", **wrong}))
+
+
+@pytest.mark.parametrize("card, status", [(False, 403), (True, 200)])
+def test_only_the_card_may_press_a_button(monkeypatch, card, status):
+    heard = []
+    notify._notices["invented"] = notify._Notice("k", frozenset({"go"}), heard.append)
+    monkeypatch.setattr(peers, "is_shell", lambda request: card)
+    app = FastAPI()
+    app.include_router(api.router)
+    reply = TestClient(app).post("/linux/notify", json={"notice": "invented", "action": "go"})
+    assert reply.status_code == status and heard == (["go"] if card else [])
+
+
+@pytest.mark.parametrize("linux", [True, False])
+def test_work_waits_for_the_app_only_on_a_mac(monkeypatch, linux):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", linux)
+    away, here = SimpleNamespace(has_subscribers=False), SimpleNamespace(has_subscribers=True)
+    assert executors.ready(away) is linux and executors.ready(here) is True
+    assert executors.ready(away, "send_email") is False
+    assert executors.ready(here, "send_email") is not linux  # a window can't send
+    executors.register("send_email", lambda event: {})
+    assert executors.ready(away, "send_email") is linux

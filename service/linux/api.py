@@ -4,9 +4,9 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from service.linux import capabilities, local_port, peers
+from service.linux import capabilities, local_port, notify, peers
 
 router = APIRouter(prefix="/linux")
 
@@ -49,3 +49,18 @@ async def local_port_developer(request: Request, body: LocalPort) -> dict:
     if body.on and not peers.is_shell(request):
         raise HTTPException(403, "Only the Harbor app can turn this on.")
     return await local_port.set_wanted("developer", body.on)
+
+
+class Pressed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    notice: str = Field(max_length=64)
+    action: str = Field(max_length=64)
+
+
+@router.post("/notify")
+async def notification_pressed(request: Request, body: Pressed) -> dict:
+    """A button on one of Harbor's notifications. Only the card shows them, so only the card
+    may say one was pressed."""
+    if not peers.is_shell(request):
+        raise HTTPException(403, "Only the Harbor app can answer a notification.")
+    return {"ok": notify.pressed(body.notice, body.action)}
