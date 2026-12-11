@@ -1,6 +1,7 @@
 """What every window backend offers, whatever the compositor."""
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from service.linux.desktop.session import APP_ID
@@ -11,6 +12,12 @@ ACTIONS = ("close", "minimize", "zoom", "fullscreen", "exit_fullscreen", "left",
 
 class WindowError(Exception):
     """A window action that could not be done; the message is a whole sentence."""
+
+
+def clean(text, limit: int = 200) -> str:
+    """Text an app or program wrote, made safe to show: no control or direction marks."""
+    text = text if isinstance(text, str) else ""
+    return "".join(" " if unicodedata.category(c).startswith("C") else c for c in text)[:limit].strip()
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,8 @@ class Backend:
     # What this compositor can do; the rest is answered with `limits[action]`.
     actions: frozenset[str] = frozenset()
     limits: dict[str, str] = {}
+    # A sentence added to an action's receipt, where it does less than the word promises.
+    notes: dict[str, str] = {}
 
     def list(self) -> list[Window]:
         """Open app windows, most recently used first. WindowError when it can't be read."""

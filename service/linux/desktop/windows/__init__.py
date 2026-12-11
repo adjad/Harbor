@@ -105,4 +105,5 @@ def control(action: str, app: str = "", *, use: Backend | None = None) -> str:
         return f"({exc})"
     if action in ("left", "right"):
         return f"Tiled the window to the {action} half."
-    return f"{_DONE[action]} the {wanted or 'front'} window."
+    note = found.notes.get(action, "")
+    return f"{_DONE[action]} the {wanted or 'front'} window." + (f" {note}" if note else "")
