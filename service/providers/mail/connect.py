@@ -1,5 +1,6 @@
 """Connecting and removing an ordinary mailbox (IMAP and SMTP with a password), and the
-email and Google rows in Settings. A Google sign-in itself is service/gmail_source.py's.
+email, Google and Microsoft rows in Settings. A Google sign-in itself is service/gmail_source.py's,
+a Microsoft one service/providers/microsoft.py's.
 
 Both servers must accept the sign-in before anything is saved, so an account that is listed
 works. The password is held only while that runs, and then only in the keyring: it is never
@@ -11,6 +12,7 @@ import asyncio
 import re
 
 from service import gmail_source as G
+from service.providers import microsoft
 from service.providers.mail import accounts, autoconfig, imap, publish, reader, smtp, tls
 from service.providers.mail.base import MODIFY, PARTS, READ, SEND, Account, AuthError, MailError
 
@@ -129,13 +131,18 @@ async def connect(values: dict[str, str], expected: str | None = None) -> str:
             raise ConnectError(str(exc)) from None
     finally:
         _working.discard(address)
+    await added(address)
+    return address
+
+
+async def added(address: str) -> None:
+    """Start using an account that was just saved."""
     reader.errors.pop(address, None)
     from service.tools import email_tools
     async with email_tools.persistence_off_loop():
         email_tools.configure_external_accounts(G.connected_accounts())
     _changed()
     _background(reader.refresh(PARTS, timeout=reader.SYNC_TIMEOUT_S))
-    return address
 
 
 async def disconnect(address: str) -> dict:
@@ -148,6 +155,7 @@ async def disconnect(address: str) -> dict:
         await asyncio.to_thread(accounts.remove, address)
     except MailError as exc:
         problem = exc                           # already off the list; its mail still goes
+    microsoft.forget_access(address)
     reader.errors.pop(address, None)
     erased = G.erase_account_data(address, attachment_text=False)
     erased["attachment_text"] = await asyncio.to_thread(G._erase_attachment_text, address)
@@ -160,6 +168,8 @@ async def disconnect(address: str) -> dict:
 def state(address: str, account: Account) -> tuple[str, str]:
     """(ok | working | reconnect | error, sentence) for a row in Settings."""
     if account.auth_expired:
+        if account.kind == "graph":
+            return "reconnect", "Microsoft sign-in expired. Reconnect to go on."
         return "reconnect", "The mail server no longer accepts the saved password."
     if error := reader.errors.get(address):
         return "error", error
@@ -251,6 +261,59 @@ def _register_google(c, sender_option, set_option) -> None:
             c.Field("client_secret", "Client secret", "password", optional=True, advanced=True))))
 
 
+# The same for Microsoft (microsoft.ACCESS_SCOPES). Its calendar isn't offered: Harbor can't read one yet.
+_MS_READS = "Harbor reads your mail and contacts."
+MICROSOFT_ACCESS = (
+    ("read", "Read", f"{_MS_READS} It can't send email or change anything."),
+    ("send", "Send email", f"{_MS_READS} It can also send email from this account, and archive, flag and mark its "
+                           "mail."),
+    ("contacts", "Add to contacts", f"{_MS_READS} It can also add to your contacts. It can't send email."),
+    ("full", "All of these", f"{_MS_READS} It can also send email from this account, archive, flag and mark its "
+                             "mail, and add to your contacts."))
+
+
+def microsoft_state(address: str, account: Account) -> tuple[str, str]:
+    """(state, sentence) for a connected Microsoft account. The sentence says what it may do."""
+    status, detail = state(address, account)
+    if status != "ok":
+        return status, detail
+    may = [*(["send email"] if SEND in account.capabilities else []),
+           *(["add to your contacts"] if microsoft.CONTACTS_WRITE in microsoft.scopes_of(account) else [])]
+    return "ok", f"Can {' and '.join(may)}." if may else "Can't send email or change your contacts."
+
+
+def _register_microsoft(c, sender_option, set_option, remove) -> None:
+    """Nothing at all without a client id: a kind that says it is unavailable still shows in `doctor`."""
+    if not microsoft.client_id():
+        return
+
+    def rows() -> list:
+        return [c.Account(address, address, *microsoft_state(address, account), sender_option(address))
+                for address, account in accounts.own().items() if account.kind == "graph"]
+
+    async def start(values: dict[str, str], account_id: str | None):
+        typed = accounts.clean_address(values.get("address"))
+        if values.get("address") and not typed:
+            return c.Result("retry", "That isn't an email address.")
+        address = account_id or typed
+        if address in G.connected_accounts():
+            return c.Result("retry", "This address is already connected through Google.")
+        try:
+            return c.Result("open", "", await microsoft.begin(values.get("access") or "read", address))
+        except MailError as exc:
+            return c.Result("retry", str(exc))
+
+    c.register(c.Kind(
+        id="microsoft", title="Microsoft", detail="Outlook.com and Microsoft 365 mail and contacts.", order=20,
+        connect="browser", many=True, accounts=rows, start=start, remove=remove, set_option=set_option,
+        fields=(
+            c.Field("access", "What Harbor may do", "choice", default="read",
+                    choices=tuple(c.Choice(*choice) for choice in MICROSOFT_ACCESS)),
+            c.Field("address", "Microsoft address", "email", optional=True,
+                    help="For an account that is already connected: it keeps what it can do, and adds your choice. "
+                         "To allow less, remove the account and connect it again."))))
+
+
 def register() -> None:
     from service.setup import connections as c
     security = (c.Choice("", "Automatic"), c.Choice("tls", "TLS"), c.Choice("starttls", "STARTTLS"))
@@ -289,6 +352,7 @@ def register() -> None:
             await asyncio.to_thread(accounts.set_default_sender, account_id if value else "")
 
     _register_google(c, sender_option, set_option)
+    _register_microsoft(c, sender_option, set_option, remove)
     c.register(c.Kind(
         id="imap", title="Email (IMAP)", detail="Any address, with its password or an app password.", order=30,
         connect="form", many=True, accounts=rows, start=start, remove=remove, set_option=set_option,

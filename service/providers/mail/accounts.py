@@ -23,6 +23,10 @@ GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 
 _ADDRESS = re.compile(r"[^\s@<>,;:\"()\[\]\\\x00-\x1f\x7f]{1,64}@[^\s@<>,;:\"()\[\]\\/\x00-\x1f\x7f]{1,255}")
 _lock = threading.RLock()
+# Held across a change to a saved secret and the list entry it belongs to, so a token renewed in
+# the background can't replace a newer sign-in or come back after its account is removed. Always
+# taken before `_lock`, and never on the event loop: the keyring can be slow.
+_secret_lock = threading.RLock()
 _generations: dict[str, int] = {}
 _providers: dict[str, tuple[int, Provider]] = {}
 
@@ -63,9 +67,14 @@ def _account(address: str, item: dict) -> Account:
 
 
 def own() -> dict[str, Account]:
-    """The accounts listed here (IMAP and Graph), without Google's."""
+    """The accounts listed here (IMAP and Graph), without Google's. Microsoft's are left out
+    while this build can't sign in to Microsoft."""
+    from service.providers import microsoft
     with _lock:
-        return {address: _account(address, item) for address, item in _read()["accounts"].items()}
+        found = {address: _account(address, item) for address, item in _read()["accounts"].items()}
+    if any(account.kind == "graph" for account in found.values()) and not microsoft.client_id():
+        found = {address: account for address, account in found.items() if account.kind != "graph"}
+    return found
 
 
 def google() -> dict[str, Account]:
@@ -124,8 +133,26 @@ def secret(address: str, kind: str) -> str:
         kind_ = "secret_store_locked" if isinstance(exc, secrets.SecretsLocked) else "secret_store_unavailable"
         raise MailError(str(exc), kind_) from None
     if not value:
-        raise MailError("The saved password for this account is missing. Connect it again.", "signin_expired")
+        what = "sign-in" if kind == "graph" else "password"
+        raise MailError(f"The saved {what} for this account is missing. Connect it again.", "signin_expired")
     return value
+
+
+def renew_secret(address: str, kind: str, secret_value: str, expected_generation: int) -> None:
+    """Replace the saved token of a connected account with the one the provider just issued, read
+    back. The account stays as it is. MailError, and nothing new may be used, when the store
+    refuses or the account was removed or signed in again since `expected_generation`. Blocks."""
+    from service.linux import secrets
+    with _secret_lock:
+        with _lock:
+            item = _read()["accounts"].get(address)
+            if item is None or item.get("kind") != kind or generation(address) != expected_generation:
+                raise MailError("That account was just disconnected or signed in again.", "not_connected")
+        try:
+            secrets.set(SECRET_SERVICE, secret_account(kind, address), secret_value, label=f"Harbor mail: {address}")
+        except secrets.SecretsError as exc:
+            kind_ = "secret_store_locked" if isinstance(exc, secrets.SecretsLocked) else "secret_store_unavailable"
+            raise MailError(str(exc), kind_) from None
 
 
 def save(account: Account, secret_value: str | None) -> None:
@@ -137,7 +164,7 @@ def save(account: Account, secret_value: str | None) -> None:
         raise ValueError("not a saveable mail account")
     if address in google():
         raise MailError("This address is already connected through Google.", "already_connected")
-    with _lock:
+    with _secret_lock, _lock:
         if secret_value is not None:
             try:
                 secrets.set(SECRET_SERVICE, secret_account(account.kind, address), secret_value,
@@ -186,22 +213,25 @@ def update(address: str, *, name: str | None = None, aliases: list[str] | None =
 def remove(address: str) -> bool:
     """Forget an account listed here: off the list first, then its secret. Blocks."""
     from service.linux import secrets
-    with _lock:
-        data = _read()
-        item = data["accounts"].pop(address, None)
-        if data["default_sender"] == address:
-            data["default_sender"] = ""
-        data["google"].pop(address, None)
-        if item is None and not PATH.exists():
-            return False
-        _write(data)
-        _changed(address)
-    if item is not None:
-        try:
-            secrets.delete(SECRET_SERVICE, secret_account(str(item.get("kind") or ""), address))
-        except secrets.SecretsError as exc:
-            raise MailError("Harbor disconnected this account, but couldn't delete its saved password. "
-                            f"{exc}", "secret_store_unavailable") from None
+    with _secret_lock:
+        with _lock:
+            data = _read()
+            item = data["accounts"].pop(address, None)
+            if data["default_sender"] == address:
+                data["default_sender"] = ""
+            data["google"].pop(address, None)
+            if item is None and not PATH.exists():
+                return False
+            _write(data)
+            _changed(address)
+        if item is not None:
+            kind = str(item.get("kind") or "")
+            try:
+                secrets.delete(SECRET_SERVICE, secret_account(kind, address))
+            except secrets.SecretsError as exc:
+                what = "sign-in" if kind == "graph" else "password"
+                raise MailError(f"Harbor disconnected this account, but couldn't delete its saved {what}. "
+                                f"{exc}", "secret_store_unavailable") from None
     return item is not None
 
 

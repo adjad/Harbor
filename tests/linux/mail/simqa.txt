@@ -17,3 +17,7 @@ tests/test_linux_mail_draft.py
 tests/test_linux_gmail_send.py
 tests/test_linux_mail_every_account.py
 tests/test_linux_mail_recipients.py
+tests/test_linux_microsoft_signin.py
+tests/test_linux_graph_provider.py
+tests/test_linux_graph_send.py
+tests/test_linux_contacts_microsoft.py

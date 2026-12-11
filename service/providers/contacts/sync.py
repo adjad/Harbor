@@ -61,7 +61,7 @@ def _read_config() -> dict:
     clean = {}
     for key, item in (items if isinstance(items, dict) else {}).items():
         if isinstance(key, str) and isinstance(item, dict) and item.get("kind") in ("carddav", "folder", "harbor",
-                                                                                     "google"):
+                                                                                     "google", "microsoft"):
             clean[key] = {k: v for k, v in item.items() if isinstance(v, (str, bool))}
     return clean
 
@@ -77,9 +77,9 @@ def _enabled(items: dict, source_id: str, default: bool = True) -> bool:
 
 
 def sources(*, only_enabled: bool = True) -> list[ContactSource]:
-    """Every source that can be read now: Harbor's own, what was added, and each Google account
-    that allowed contacts. Instances are kept, so a source keeps what it learned between reads."""
-    from service.providers.contacts import carddav, google
+    """Every source that can be read now: Harbor's own, what was added, and each Google or
+    Microsoft account that allowed contacts. Instances are kept, so a source keeps what it learned between reads."""
+    from service.providers.contacts import carddav, google, microsoft
     with _cfg_lock:
         items = _read_config()
     found: list[tuple[tuple, ContactSource]] = [(("harbor",), store.StoreSource())]
@@ -103,6 +103,10 @@ def sources(*, only_enabled: bool = True) -> list[ContactSource]:
             if candidate.can_read():
                 found.append((("google", address), candidate))
     except Exception:  # noqa: BLE001 - no Google accounts is not an error here
+        pass
+    try:
+        found += [(("microsoft", source.address), source) for source in microsoft.sources()]
+    except Exception:  # noqa: BLE001 - nor is no Microsoft account
         pass
     out, live = [], set()
     for fingerprint, fresh in found:
@@ -180,7 +184,8 @@ def add_folder(path: str, title: str = "") -> str:
 def set_enabled(source_id: str, enabled: bool) -> None:
     with _cfg_lock:
         items = _read_config()
-        items.setdefault(source_id, {"kind": "google" if source_id.startswith("google:") else "harbor"})
+        prefix = source_id.partition(":")[0]
+        items.setdefault(source_id, {"kind": prefix if prefix in ("google", "microsoft") else "harbor"})
         items[source_id]["enabled"] = bool(enabled)
         _write_config(items)
     notify_changed()
