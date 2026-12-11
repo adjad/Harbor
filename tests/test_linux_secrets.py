@@ -232,6 +232,16 @@ def test_no_session_bus_is_no_keyring(ring, monkeypatch):
         S.set("s", "a", VALUE)
 
 
+def test_a_passing_failure_never_offers_the_file(ring, monkeypatch):
+    def busy():
+        raise OSError(24, "too many open files")
+    monkeypatch.setattr(S, "CONNECT", busy)
+    assert S.status(fresh=True)["state"] == "unavailable"
+    with pytest.raises(S.SecretsError):
+        S.create_file(PASSPHRASE)
+    assert not S.file_path().exists()
+
+
 def test_a_real_session_bus_is_refused_under_tests(monkeypatch):
     with pytest.raises(S.RealKeyringRefused):
         S._real_connect()
