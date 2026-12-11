@@ -8,3 +8,6 @@ tests/test_linux_contacts_google.py
 tests/test_linux_contacts_sync.py
 tests/test_linux_contacts_tools.py
 tests/test_linux_contacts_vcard.py
+tests/linux/mail/test_carddav_radicale.py
+tests/linux/mail/test_imap_dovecot.py
+tests/test_linux_contacts_connect.py

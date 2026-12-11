@@ -143,14 +143,20 @@ async def connect_carddav(url: str, username: str, password: str, title: str = "
     source = carddav.CardDavSource(address, str(username).strip(), title=clean_text(title, 80))
     account = secrets.account_for("carddav", f"{source.username}@{source.host}")
     try:
+        before = await secrets.aget(carddav.SECRET_SERVICE, account)
         await secrets.aset(carddav.SECRET_SERVICE, account, password, label=f"Harbor contacts: {source.username}")
     except secrets.SecretsError as exc:
         raise ContactsError(str(exc), "secret_store_unavailable") from None
     try:
         await source.read()
     except ContactsError:
+        # A mistyped password must not cost the one that worked.
         try:
-            await secrets.adelete(carddav.SECRET_SERVICE, account)
+            if before:
+                await secrets.aset(carddav.SECRET_SERVICE, account, before,
+                                   label=f"Harbor contacts: {source.username}")
+            else:
+                await secrets.adelete(carddav.SECRET_SERVICE, account)
         except secrets.SecretsError:
             pass
         raise
@@ -189,6 +195,27 @@ def remove(source_id: str) -> bool:
     _instances.pop(source_id, None)
     notify_changed()
     return gone is not None
+
+
+async def disconnect(source_id: str) -> None:
+    """Remove a CardDAV account with its password, or stop reading a folder. The people go
+    from Harbor first; ContactsError when the password could not be deleted."""
+    entry = _read_config().get(source_id)
+    if entry is None:
+        raise ContactsError("That isn't connected.", "not_found")
+    remove(source_id)
+    instance().forget(source_id)
+    if entry.get("kind") != "carddav":
+        return
+    from service.linux import secrets
+    from service.providers.contacts import carddav
+    host = carddav.CardDavSource(str(entry["url"]), str(entry["username"])).host
+    who = f"{entry['username']}@{host}"
+    try:
+        await secrets.adelete(carddav.SECRET_SERVICE, secrets.account_for("carddav", who))
+    except secrets.SecretsError:
+        raise ContactsError("The contacts were removed, but their saved password couldn't be deleted. "
+                            "Unlock your saved passwords, then delete it there.", "secret_store_unavailable") from None
 
 
 # --- the snapshot -------------------------------------------------------------------------
@@ -410,6 +437,13 @@ class Sync:
 
     def _summary(self, pushed: bool) -> dict:
         return {"pushed": pushed, "sources": self.status()}
+
+    def forget(self, source_id: str) -> None:
+        """Drop what was read from a removed source now, not at the next read."""
+        with self._guard:
+            self._good.pop(source_id, None)
+            self._status.pop(source_id, None)
+            self._wait_until.pop(source_id, None)
 
     def status(self) -> list[dict]:
         with self._guard:
