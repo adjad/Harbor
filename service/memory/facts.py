@@ -422,6 +422,17 @@ class FactStore:
                 self._db.execute("UPDATE facts SET text='',explanation='',subject='',predicate='',object='',status='forgotten',pinned=0 WHERE id=?", (current,))
             return True
 
+    def delete_only_match(self, query):
+        """`forget`'s rule: delete when exactly ONE memory has every word of the query (with its
+        correction history); when none or several do, delete nothing. Returns the matches."""
+        if not terms(query):
+            return []
+        with self._write():
+            targets = [r for r in self.search(query, 1000) if names_all_terms(query, r['text'])]
+            if len(targets) == 1:
+                self.delete(targets[0]['id'])
+            return targets
+
     def delete_matching(self, query):
         tokens = terms(query)
         if not tokens:

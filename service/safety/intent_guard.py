@@ -579,12 +579,15 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
             return stop(FORGET_NOT_ASKED,
                         "Answer what they said, and tell them how to ask if they seem to want something forgotten.")
         query = str(args.get("query") or "")
-        from service.utterance_shape import mask_quoted
-        if any(_BROAD_FORGET.search(t) for t in (query, named, mask_quoted(prompt))):
-            return stop("forget removes one fact the user names; it cannot forget a whole source, topic "
-                        "or everything",
-                        "Tell the user that broad scope is not supported here, and offer to forget "
-                        "specific facts one by one (they can review memories with /memory).")
+        from service.utterance_shape import mask_quoted, quoted_spans
+        # "all" in quoted words ('forget the note "all hands at 9"') names the fact, not its scope.
+        reply = last_assistant if reply_before is None else reply_before
+        quoted = " ".join(t[a:b] for t in (prompt, reply) for a, b in quoted_spans(t)).casefold()
+        broad = [m.group(0) for t in (query, mask_quoted(named), mask_quoted(prompt)) for m in _BROAD_FORGET.finditer(t)]
+        if any(word.casefold() not in quoted for word in broad):
+            return stop("forget removes one fact at a time; it cannot forget a whole source, topic or everything",
+                        "Tell the user Harbor can forget one fact at a time, and offer to forget specific "
+                        "facts one by one (they can review memories with /memory).")
         if why := forget_query_problem(query, named):
             return stop(why, f"Call forget again with the words that name the fact in {named!r}, leaving out "
                              "words like my, old or appointment and adding nothing, or ask which fact they mean.")

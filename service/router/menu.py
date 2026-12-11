@@ -147,11 +147,10 @@ _FORGET_OFFER_RE = re.compile(
 _ASSENT_RE = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please(?:\s+do)?|do\s+it|go\s+ahead)"
                         r"(?:[\s,]+(?:please|thanks|thank\s+you|do\s+it|go\s+ahead))*\s*[.!]*\s*", re.I)
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|\n+")
-# Words that don't name the fact itself: "my OLD gate code", "HER phone number", "my dentist
-# APPOINTMENT", "your gate code INSTEAD". Dropped from both what was asked and the query, on top of the
+# Words that don't name the fact itself: "my OLD gate code", "your gate code INSTEAD". Never a
+# pronoun: "her phone number" must not become every phone number. Dropped from both what was asked and the query, on top of the
 # memory store's own stop words (service/memory/facts.terms), which forget itself matches with.
-FORGET_FILLER = frozenset("her his their our its them they he she him old former previous current instead "
-                          "appointment memory memories just".split())
+FORGET_FILLER = frozenset("old former previous current instead memory memories just".split())
 # Harbor's own things, not memories: "forget the reminder, I'll do it myself", "forget about the email".
 _OWN_THINGS = frozenset("email emails mail mails reminder reminders timer timers alarm alarms draft drafts "
                         "message messages text texts event events meeting meetings task tasks call calls "
@@ -195,7 +194,7 @@ def forget_request(text: str, reply_before: str = "") -> str | None:
         obj = _FROM_MEMORY_RE.sub("", _FORGET_LEAD_RE.sub("", first, count=1)).strip()
         if not obj or _DISMISSAL_RE.fullmatch(obj):
             return None
-        obj = _unmask(obj, first, text or "")
+        obj = _unmask(obj, text or "")
         named = forget_words(obj)
         if named and named <= _OWN_THINGS and not _MEMORY_WORD_RE.search(said):
             return None
@@ -205,19 +204,42 @@ def forget_request(text: str, reply_before: str = "") -> str | None:
         offer = _FORGET_OFFER_RE.fullmatch(last)
         # "…your gate code and your birthday?" names two things: a yes cannot say which.
         if offer and not re.search(r"\b(?:or|and)\b", last, re.I):
-            return (offer.group("forget") or offer.group("delete")).strip()
+            return _unmask((offer.group("forget") or offer.group("delete")).strip(), reply_before, last=True)
+    if reply_before:
+        return _picked(said, reply_before)
     return None
 
 
-def _unmask(obj: str, first: str, text: str) -> str:
-    """Put the person's own quoted words back into the object, so "forget the note "call me later""
-    names the note and not every note."""
+# "Which one should I forget?" after a list of memories: "the gate code one", "Ana's".
+_LISTED_RE = re.compile(r"^\s*(?:[-•*]|\d+[.)])\s+(.+?)\s*$", re.M)
+_LIST_TAG_RE = re.compile(r"^\[memory [^\]]*\]\s*")
+_PICK_EXTRA = frozenset("one ones mean yes ok okay sure the".split())
+
+
+def _picked(said: str, reply_before: str) -> str | None:
+    """The one memory the person names from the list in Harbor's reply right before, when that
+    reply is about forgetting: every word they use is in exactly one listed memory."""
+    if "?" in said or not re.search(r"\bforget", reply_before, re.I):
+        return None
+    items = [_LIST_TAG_RE.sub("", m.group(1)).strip().strip('"“”') for m in _LISTED_RE.finditer(reply_before)]
+    items = [item for item in items if item]
+    named = forget_words(said) - _PICK_EXTRA
+    if len(items) < 2 or not named:
+        return None
+    hits = [item for item in items if named <= forget_words(item)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _unmask(obj: str, original: str, *, last: bool = False) -> str:
+    """Put the person's (or Harbor's offer's) quoted words back into the object, so "forget the
+    note "call me later"" names that note and not every note. `last`: the object is in the last
+    sentence of `original`, not the first clause."""
     from service.utterance_shape import mask_quoted, quoted_spans
     if '"…"' not in obj:
         return obj
-    said = mask_quoted(text).strip()
-    before = said[:said.find(first) + max(first.find(obj), 0)].count('"…"')
-    quotes = [text[a:b] for a, b in quoted_spans(text)][before:]
+    masked = mask_quoted(original)
+    at = masked.rfind(obj) if last else masked.find(obj)
+    quotes = [original[a:b] for a, b in quoted_spans(original)][masked[:max(at, 0)].count('"…"'):]
     parts = obj.split('"…"')
     return parts[0] + "".join(q + rest for q, rest in zip(quotes, parts[1:]))
 

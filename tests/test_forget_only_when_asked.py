@@ -199,9 +199,9 @@ def test_a_broad_forget_never_runs(forget_tool, prompt):
 
 @pytest.mark.parametrize("prompt, query", [
     ("forget my old gate code", "gate code"),
-    ("forget her phone number", "phone number"),
+    ("forget her phone number", "her phone number"),
     ("forget my work address", "work address"),
-    ("forget my dentist appointment", "dentist"),
+    ("forget my dentist appointment", "dentist appointment"),
     ("forget about my ex", "ex"),
     ("forget my gate code and my birthday", "birthday"),
     ('forget what I said about the note "call me later"', "note call me later"),
@@ -216,6 +216,8 @@ def test_an_ordinary_request_forgets_the_fact_in_its_own_words(forget_tool, prom
     ("forget my old gate code", "gate code 4417"),
     ("forget my gate code and my birthday", "gate code birthday"),
     ('forget what I said about the note "call me later"', "note"),
+    ("forget her phone number", "phone number"),          # a pronoun names whose: every number otherwise
+    ("forget my dentist appointment", "dentist"),         # every dentist memory otherwise
 ])
 def test_a_query_with_a_word_missing_or_added_never_runs(forget_tool, prompt, query):
     _turn(prompt, query)
@@ -278,3 +280,105 @@ def test_the_fact_asked_for_is_really_forgotten(real_memory):
     _, events, _ = _turn("forget my old gate code", "gate code")
     assert _results(events)[0].startswith("Forgot 1")
     assert real_memory.search("gate code") == []
+
+
+def _store(monkeypatch, tmp_path, *texts):
+    from service.memory.facts import FactStore
+    from service.tools import memory_tools, registry
+    facts = FactStore(tmp_path / "many.db")
+    for text in texts:
+        facts.add(text)
+    monkeypatch.setattr(memory_tools, "store", facts)
+    real = getattr(memory_tools.forget, "__wrapped__", memory_tools.forget)
+    registry.REGISTRY["forget"] = registry.Tool(
+        "forget", "Forget the named memory.", {"type": "object", "properties": {"query": {"type": "string"}},
+                                               "required": ["query"]}, "fs_delete", real)
+    return facts
+
+
+def _left(facts):
+    return sorted(r["text"] for r in facts.search("phone number dentist code ana mom sam wi fi door", 100))
+
+
+PHONES = ("Ana's phone number is 555-0101", "Mom's phone number is 555-0102", "Sam's number is 555-0103")
+
+
+@pytest.mark.parametrize("prompt, query", [
+    ("forget her phone number", "her phone number"),
+    ("forget the phone number", "phone number"),
+])
+def test_several_matches_forget_nothing_and_list_them(synthetic, monkeypatch, tmp_path, prompt, query):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, events, _ = _turn(prompt, query)
+    [result] = _results(events)
+    assert result.startswith("Nothing was forgotten")
+    assert _left(facts) == sorted(PHONES)
+    if query == "phone number":
+        assert PHONES[0] in result and PHONES[1] in result and PHONES[2] not in result
+
+
+def test_several_dentist_memories_forget_nothing(synthetic, monkeypatch, tmp_path):
+    kept = ("Dentist appointment on Friday at 3pm", "Dentist appointment moved to Monday", "Dentist is Dr. Rao")
+    facts = _store(monkeypatch, tmp_path, *kept)
+    _, events, _ = _turn("forget my dentist appointment", "dentist appointment")
+    assert _results(events)[0].startswith("Nothing was forgotten: 2 memories")
+    assert _left(facts) == sorted(kept)
+
+
+def test_exactly_one_match_is_forgotten_at_once(synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, events, _ = _turn("forget Sam's number", "Sam's number")
+    assert _results(events)[0].startswith("Forgot 1")
+    assert _left(facts) == sorted(PHONES[:2])
+
+
+def test_nothing_forgotten_shows_only_memories_with_every_word(synthetic, monkeypatch, tmp_path):
+    _store(monkeypatch, tmp_path, "Door code is 1234", "Wi-Fi code is abcd")
+    _, events, _ = _turn("forget my old door code", "old door code")
+    [result] = _results(events)
+    assert result.startswith("Nothing was forgotten") and "Door code is 1234" in result
+    assert "Wi-Fi" not in result
+
+
+LISTED = ("Nothing was forgotten: two memories match. Which one should I forget?\n"
+          f"- {PHONES[0]}\n- {PHONES[1]}")
+
+
+@pytest.mark.parametrize("pick, query", [("Ana's one", PHONES[0]), ("the one with 555-0102", PHONES[1])])
+def test_which_one_names_one_listed_memory(synthetic, monkeypatch, tmp_path, pick, query):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _turn(pick, query, history=_said(("user", "forget the phone number"), ("assistant", LISTED)))
+    assert query not in _left(facts) and len(_left(facts)) == 2
+
+
+@pytest.mark.parametrize("pick", ["the phone one", "Sam's one", "which is newer?", "remind me to call Ana"])
+def test_a_reply_naming_no_single_listed_memory_forgets_nothing(synthetic, monkeypatch, tmp_path, pick):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    client, _, _ = _turn(pick, PHONES[0], history=_said(("user", "forget the phone number"), ("assistant", LISTED)))
+    assert "forget" not in names(client.requests[0])
+    assert _left(facts) == sorted(PHONES)
+
+
+@pytest.mark.parametrize("offer", [f"Shall I forget {PHONES[0]}?", f'Shall I forget "{PHONES[0]}"?'])
+def test_a_yes_to_an_offer_naming_the_memory_forgets_it(synthetic, monkeypatch, tmp_path, offer):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _turn("yes", PHONES[0], history=_said(("user", "forget the phone number"), ("assistant", offer)))
+    assert _left(facts) == sorted(PHONES[1:])
+
+
+def test_all_inside_quotes_is_not_broad(forget_tool):
+    _turn('forget the note "all hands at 9"', "note all hands at 9")
+    assert _forgot(forget_tool) == [{"query": "note all hands at 9"}]
+
+
+def test_the_broad_refusal_says_one_fact_at_a_time(forget_tool):
+    _, events, _ = _turn("forget all my memories of Dana", "Dana")
+    assert "one fact at a time" in _results(events)[0]
+
+
+def test_a_pick_from_a_list_that_is_not_about_forgetting_forgets_nothing(synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    listed = f"Here are the numbers I have:\n- {PHONES[0]}\n- {PHONES[1]}"
+    client, _, _ = _turn("Ana's one", PHONES[0], history=_said(("user", "what numbers do you have"), ("assistant", listed)))
+    assert "forget" not in names(client.requests[0])
+    assert _left(facts) == sorted(PHONES)
