@@ -589,6 +589,8 @@ def speech_output_path(save_to: str) -> Path:
     Shared by the tools of both systems and the floor, so the card names the file they write."""
     raw = save_to.strip()
     target = Path(raw).expanduser()
+    if _on_linux():
+        target = Path(os.path.abspath(target))      # the card names the whole place
     suffix, folder_ends = (".wav", "/") if _on_linux() else (".aiff", ("/", "\\"))
     if raw.endswith(folder_ends) or target.is_dir():
         target = target / ("Speech" + suffix)
@@ -989,6 +991,12 @@ def choose_mode(chosen: dict[str, bool]) -> None:
 
 def _rules(key: str, default: list[str]) -> list[str]:
     return _CFG.get(key, default)
+
+
+def _matched_words(pattern: str, text: str) -> str:
+    """What of `text` a rule matched, for a sentence: never the rule itself."""
+    found = re.search(pattern, text, re.IGNORECASE)
+    return _card_text(found.group(0).strip(" ;&|(\n") if found else "", 60) or "part of it"
 
 
 def _any(patterns: list[str], text: str) -> str | None:
@@ -2527,6 +2535,9 @@ def _hard_deny(category: str, args: dict, tool: str | None = None) -> Decision |
             rules = [rule for rule in rules if rule != _SHELL_BROAD_RM]
         for cmd in _floor_forms(args):
             if (hit := _any(rules, cmd)):
+                if _on_linux():
+                    return Decision(Tier.DENY, f"Harbor won't run this command, because of "
+                                    f"“{_matched_words(hit, cmd)}”. {_never_run_tail()}")
                 return Decision(Tier.DENY, "Harbor won't run this command (it matches a blocked "
                                 f"pattern: {hit}). {_never_run_tail()}")
     if tool in ALWAYS_CONFIRM_FILE_TOOLS and (problem := _save_folder_problem(args.get("folder"))):
@@ -2558,6 +2569,9 @@ def _hard_deny(category: str, args: dict, tool: str | None = None) -> Decision |
                 forms = _path_forms(operand)
                 for form in forms:
                     if (hit := _any(rules, form)):
+                        if _on_linux():
+                            return Decision(Tier.DENY, f"Harbor won't change {_card_text(operand, 120)}: "
+                                            "it is one of this computer's protected places.")
                         return Decision(Tier.DENY, f"protected path in {key}: {hit}")
         except (ValueError, OSError, RuntimeError):
             return Decision(Tier.DENY, "filesystem output path could not be safely resolved")
@@ -3259,8 +3273,11 @@ def _linux_link_hit(cmd: str) -> str | None:
 
 
 def _linux_secret_hit(form: str) -> str | None:
+    after = _linux_after_cd(form)
     return (_first_match(_LINUX_SHELL_SECRET, form) or _linux_names_a(form, _credential_roots())
-            or _linux_moved_data(form))
+            or _linux_moved_data(form) or bool(after) and (_first_match(_LINUX_SHELL_SECRET, after)
+                                                           or _linux_names_a(after, _credential_roots())
+                                                           or _linux_moved_data(after)) or None)
 
 
 # What the folders that hold passwords have in them: a wildcard is judged by whether it can name one.
@@ -3326,8 +3343,25 @@ def _linux_pattern_names(path: str, share: str, dotglob: bool) -> bool:
     return False
 
 
+def _linux_after_cd(form: str) -> str:
+    """Each relative word of a command written out from the folder a `cd` (pushd, `-C`) went to
+    before it: `cd ~/.config && cp a autostart/b.desktop` names `~/.config/autostart/b.desktop`.
+    Later `cd`s add to the folder; it is never taken back, so this errs toward asking."""
+    import posixpath
+    words = [word for word in _SHELL_WORD_BREAK.split(form) if word]
+    folder, written = "", []
+    for before, word in zip(["", *words], words):
+        if before in ("cd", "pushd", "-C", "--directory"):
+            folder = word if not folder or word.startswith(("/", "~", "$")) else posixpath.join(folder, word)
+        elif folder and not word.startswith(("/", "~", "$", "-")):
+            written.append(posixpath.normpath(posixpath.join(folder, word)))
+    return " ".join(written)
+
+
 def _linux_code_run_hit(form: str) -> str | None:
     if (hit := _first_match(_LINUX_SHELL_CODE_RUN, form)):
+        return hit
+    if (after := _linux_after_cd(form)) and (hit := _first_match(_LINUX_SHELL_CODE_RUN, after)):
         return hit
     runs_from = set(_linux_path_dirs())
     return (_linux_names_a(form, [root for root in _code_exec_roots() if root not in runs_from])
@@ -3345,7 +3379,7 @@ _LINUX_ACTING_APPS = frozenset({
     "blackbox", "black box", "com.raggesilver.blackbox", "warp-terminal", "dev.warp.warp", "tabby"})
 _LINUX_ACTIVE_FILE = re.compile(
     r"\.(?:desktop|sh|bash|zsh|fish|run|bin|appimage|deb|rpm|flatpak|flatpakref|flatpakrepo|snap|jar|jnlp|py|pyw"
-    r"|pyc|pl|rb|exe|msi|bat|url|service)/?[\"']?\s*$", re.IGNORECASE)
+    r"|pyc|pl|rb|exe|msi|bat|cmd|com|scr|pif|kdesktop|url|service)/?[\"']?\s*$", re.IGNORECASE)
 
 
 def _linux_runs_what_it_is_given(name: str) -> bool:
@@ -3386,6 +3420,11 @@ def _linux_active_path(raw: str) -> str | None:
                 return unknown
             if info.st_mode & 0o111:
                 return runs
+            with open(real, "rb") as file:            # a launcher or a program by any name
+                start = file.read(64)
+            if start.startswith((b"\x7fELF", b"MZ", b"#!")) or start.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(
+                    (b"[Desktop Entry]", b"[KDE Desktop Entry]", b"[InternetShortcut]")):
+                return runs
     except (OSError, RuntimeError, ValueError):
         return unknown
     return None if seen else unknown
@@ -3424,6 +3463,11 @@ def _this_request() -> object:
     except RuntimeError:
         task = None
     return weakref.ref(task) if task is not None else threading.get_ident()
+
+
+def forget_lock_asked() -> None:
+    """A turn ended (agent/loop.py): what its message asked for is not asked in the next."""
+    _LOCK_ASKED.set(None)
 
 
 def note_lock_asked(action: str | None) -> None:

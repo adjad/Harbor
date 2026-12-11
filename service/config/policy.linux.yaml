@@ -99,7 +99,8 @@ shell_deny:
   - '(?<![\w.-])(?:nixos-rebuild|nix-collect-garbage|add-apt-repository|apt-key)(?![\w.-])'
   - '(?<![\w.-])(?:apk\s+(?:add|del)|emerge\s|xbps-(?:install|remove)|eopkg\s+(?:install|remove))\b'
   # Accounts, and the protections only the administrator manages.
-  - '(?<![\w.-])(?:useradd|adduser|userdel|deluser|usermod|groupadd|groupdel|groupmod|gpasswd|chpasswd|passwd)(?![\w./-])'
+  # As a command, after a wrapper or a path, never as a file's name: `cat /etc/passwd` reads.
+  - '(?:^|[;&|({\n`]|\$\(|\b(?:then|do|else)\b|(?<![\w.-])(?:sudo|doas|run0|pkexec|env|exec|command|builtin|nohup|nice|time|timeout|setsid|stdbuf|xargs|busybox|toybox|watch|flatpak-spawn|host-spawn|systemd-run|unshare|nsenter|fakeroot)\b[^;&|\n]{0,200}?\s)\s*(?:[\w./~-]*/)?(?:useradd|adduser|userdel|deluser|usermod|groupadd|groupdel|groupmod|gpasswd|chpasswd|passwd)(?![\w./-])'
   - '\bsetenforce\b'
   - '\bufw\s+(?:disable|reset)\b'
   - '(?<![\w.-])(?:aa-teardown|aa-disable|insmod|rmmod|modprobe)(?![\w.-])'

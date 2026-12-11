@@ -5,6 +5,7 @@ here reads the real home folder: HOME and Harbor's folder are in tmp_path.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import time
@@ -595,3 +596,79 @@ def test_names_other_people_choose_count_as_outside_text(linux, monkeypatch, nam
     assert after.tier is policy.Tier.CONFIRM          # what the loop does once such a read is in the turn
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert policy.turn_reads_untrusted(name, category, {}) is False    # the Mac's choice, kept
+
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd ~/.config && cp a autostart/b.desktop", "cd ~/.config; mkdir -p systemd/user; cp x systemd/user/y.service",
+    "cd ~ && cd .config && cp a autostart/x.desktop", "cd ~/.local/share && cp a applications/x.desktop",
+    "cd ~/.local && cat share/keyrings/login.keyring", "git -C ~/.config cp a autostart/b.desktop"])
+def test_a_startup_or_password_folder_reached_through_cd_asks_in_full_access(linux, monkeypatch, cmd):
+    mode(monkeypatch, "full")
+    monkeypatch.setattr(policy, "_linux_link_hit", lambda cmd: None)   # a Mac's /var is a link: judged by name
+    assert shell(cmd).tier is policy.Tier.CONFIRM, shell(cmd).reason
+
+
+@pytest.mark.parametrize("cmd", ["cd ~/Projects && cp a b", "cd ~/.config && ls", "cat /etc/passwd"])
+def test_what_cd_reaches_elsewhere_still_runs_in_full_access(linux, monkeypatch, cmd):
+    mode(monkeypatch, "full")
+    assert shell(cmd).tier is policy.Tier.ALLOW, shell(cmd).reason
+
+
+@pytest.mark.parametrize("cmd, words", [("passwd", "passwd"), ("ls; passwd", "passwd"),
+                                        ("/usr/bin/passwd", "/usr/bin/passwd"), ("sudo passwd root", "sudo")])
+def test_passwd_as_a_command_is_refused_in_plain_words(linux, monkeypatch, cmd, words):
+    for name in MODES:
+        mode(monkeypatch, name)
+        said = shell(cmd)
+        assert said.tier is policy.Tier.DENY and f"because of “{words}”" in said.reason
+        assert not any(mark in said.reason for mark in ("(?", "\\", "[^", "pattern"))
+
+
+def test_a_protected_place_is_named_in_plain_words(linux, monkeypatch):
+    mode(monkeypatch, "full")
+    said = policy.decide("fs_write", {"path": "/etc/hosts", "content": "x"}, "write_file")
+    assert said.tier is policy.Tier.DENY and said.reason == (
+        "Harbor won't change /etc/hosts: it is one of this computer's protected places.")
+
+
+def test_the_speech_card_names_the_whole_place(linux, monkeypatch):
+    mode(monkeypatch, "normal")
+    said = policy.decide("app_control", {"text": "invented", "save_to": "a"}, "text_to_speech")
+    assert said.reason == f"saving spoken audio to {linux}/a.wav"
+
+
+@pytest.mark.parametrize("name", ["setup.cmd", "x.com", "y.scr", "z.pif", "old.kdesktop", "a.jar", "b.exe",
+                                  "c.msi", "d.AppImage"])
+def test_a_file_that_runs_is_not_given_to_the_default_opener(linux, monkeypatch, name):
+    (linux / name).write_text("invented")
+    assert policy._linux_app_open_hit("", str(linux / name)), name
+
+
+@pytest.mark.parametrize("start", [b"[Desktop Entry]\nExec=x", b"\n [KDE Desktop Entry]", b"\x7fELF\x02", b"MZ\x90",
+                                   b"#!/bin/sh\n", b"[InternetShortcut]\nURL=file:///x"])
+def test_a_launcher_or_program_by_another_name_is_not_given_to_the_default_opener(linux, start):
+    (linux / "notes.txt").write_bytes(start)
+    assert policy._linux_app_open_hit("", str(linux / "notes.txt"))
+
+
+def test_a_plain_file_is_given_to_the_default_opener(linux):
+    (linux / "notes.txt").write_text("[Desktop Entry] is only mentioned here")
+    assert policy._linux_app_open_hit("", str(linux / "notes.txt")) is None
+
+
+def test_a_request_to_lock_ends_with_its_turn():
+    from service.agent import loop
+    assert getattr(loop.run_agent, "forgets_lock_request", False)
+
+    async def turn():
+        assert policy._LOCK_ASKED.get() is None         # nothing carried in from before the turn
+        policy.note_lock_asked("lock")
+        assert policy._LOCK_ASKED.get() is not None
+
+    async def scenario():
+        wrapped = loop._lock_request_scoped(turn)
+        policy.note_lock_asked("sleep")                 # left by something earlier in this task
+        await wrapped()
+        return policy._LOCK_ASKED.get()
+    assert asyncio.run(scenario()) is None
