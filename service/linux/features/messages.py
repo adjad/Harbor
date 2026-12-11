@@ -47,5 +47,5 @@ def start(app) -> None:
         setup.register()
         connection.register()
     from service.linux import capabilities
-    from service.phone_gateway.connection import keep_port
-    capabilities.background(keep_port(), "phone-port")      # a phone may have been paired in a terminal
+    from service.phone_gateway.connection import watch_port
+    capabilities.background(watch_port(), "phone-port")

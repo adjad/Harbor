@@ -150,3 +150,19 @@ def test_the_services_port_is_wanted_only_while_a_phone_is_paired(monkeypatch):
     asyncio.run(connection.keep_port())
     asyncio.run(connection.remove("a"))
     assert asked == [("phone", True), ("phone", False)]
+
+    # A code that ran out with no phone closes it too, and nothing is asked while nothing changed.
+    asked.clear()
+    phones.append({"id": "b"})
+    looks = []
+
+    async def look(seconds):
+        looks.append(seconds)
+        if len(looks) == 2:
+            phones.clear()
+        if len(looks) == 4:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(connection.asyncio, "sleep", look)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(connection.watch_port())
+    assert asked == [("phone", True), ("phone", False)]

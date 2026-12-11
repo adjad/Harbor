@@ -1945,7 +1945,9 @@ def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
     assert set(named) == set(waited) | set(_THREADS_THE_GUARD_LEAVES), named
     assert not set(waited) & set(_THREADS_THE_GUARD_LEAVES)
     # The Linux keyring's timer only closes a connection that went quiet; it writes nothing.
-    assert timers == {"service/linux/secrets.py", "service/platforms/store.py"}
+    # The phone pairing's timer is ten minutes long and every test replaces it.
+    assert timers == {"service/linux/secrets.py", "service/phone_gateway/linux_setup.py",
+                      "service/platforms/store.py"}
 
 
 # -- the latch blanks the lines written before it, at once --

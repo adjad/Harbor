@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import logging
 import time
 from typing import Any
 
 from . import linux_setup, qr
 
 KIND = "harbor_phone"
+_PORT_LOOK_S = 60
+log = logging.getLogger(__name__)
 _DAY = 86400
 
 
@@ -39,6 +42,21 @@ async def keep_port() -> None:
         return
     from service.linux import local_port
     await local_port.set_wanted("phone", bool(await asyncio.to_thread(linux_setup.saved_devices)))
+
+
+async def watch_port() -> None:
+    """keep_port whenever the answer changes by itself: a code that ran out with no phone, or
+    a phone paired or removed in a terminal."""
+    before = None
+    while True:
+        try:
+            now = bool(await asyncio.to_thread(linux_setup.saved_devices))
+            if now != before:
+                await keep_port()
+                before = now
+        except Exception as error:  # noqa: BLE001 - try again at the next look
+            log.warning("the phone's port could not be checked (%s)", type(error).__name__)
+        await asyncio.sleep(_PORT_LOOK_S)
 
 
 async def start(values: dict[str, str], account_id: str | None = None) -> Any:
