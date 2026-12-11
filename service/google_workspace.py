@@ -399,7 +399,7 @@ async def disable() -> dict:
     if isinstance(data.get("servers"), dict) and SERVER in data["servers"]:
         if _linux():
             from service import gmail_source
-            gmail_source._secret_deletes.update({client_secret_ref()} - {""})
+            gmail_source.note_left({client_secret_ref()} - {""})
         del data["servers"][SERVER]
         _write_file(data)
     _prepare.update(state="idle", detail="")

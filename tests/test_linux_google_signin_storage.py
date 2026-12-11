@@ -127,16 +127,20 @@ class Store:
             S._FILE._key = S._FILE._salt = None
         self.fake.locked = True
         S._status = None
-        with T._lock:
-            T._read_failed.clear()
 
     def unlock(self):
-        if self.kind == "file":
-            S._FILE.unlock(PASSPHRASE)
-        self.fake.locked = False
-        G._linux_hold_until, S._status = 0.0, None
-        with T._lock:
-            T._read_failed.clear()
+        """As Settings does it: the real route, and nothing reset by hand."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from service.linux.features import security
+        app = FastAPI()
+        for router in security.routers():
+            app.include_router(router)
+        answer = TestClient(app).post(f"{security.router.prefix}/unlock",
+                                      json={"passphrase": PASSPHRASE} if self.kind == "file" else {})
+        assert answer.status_code == 200 and answer.json()["state"] == "ready", answer.text
+        wait()                                 # what the unlock set off
 
     @property
     def locked(self):
@@ -152,19 +156,29 @@ class Store:
 class Google:
     def __init__(self, monkeypatch):
         self.email, self.token, self.during, self.posts = ME, NEW, lambda: None, []
+        self.revoke = lambda: httpx.Response(200)
+        self.profile = lambda: httpx.Response(200, json={"emailAddress": self.email})
         real = httpx.AsyncClient
         monkeypatch.setattr(G.httpx, "AsyncClient",
                             lambda **kw: real(transport=httpx.MockTransport(self.answer), **kw))
 
     def answer(self, request):
         if request.url.path.endswith("/profile"):
-            return httpx.Response(200, json={"emailAddress": self.email})
+            return self.profile()
         self.posts.append({k: v[0] for k, v in parse_qs(request.content.decode()).items()})
         if "revoke" in str(request.url):
-            return httpx.Response(200)
+            return self.revoke()
         self.during()
         return httpx.Response(200, json={"refresh_token": self.token, "access_token": ACCESS,
                                          "expires_in": 3600, "scope": " ".join(G._consent_scopes())})
+
+    @property
+    def asked_to_end(self):
+        return [post["token"] for post in self.posts if set(post) == {"token"}]
+
+
+def unreachable():
+    raise httpx.ConnectError("no network")
 
 
 def restart():
@@ -172,9 +186,11 @@ def restart():
     wait()
     T.forget_cache()
     G._pending_deletes.clear()
-    for name in ("_client_secrets", "_secret_deletes"):
-        getattr(G, name, set()).clear()
+    for name in ("_client_secrets", "_ended", "_tokens_gone", "_answered"):
+        getattr(G, name).clear()
     G._linux_problem, G._linux_hold_until, G._unsaved_signin = "", 0.0, None
+    G._revoke_hold_until, G._signin_note = 0.0, ""
+    S._listeners.clear()
     G._signin_lock = asyncio.Lock()
 
 
@@ -187,6 +203,8 @@ def wait():
 @pytest.fixture(params=["keyring", "file"])
 def world(request, ring, monkeypatch, tmp_path, capsys, caplog):  # noqa: F811
     if request.param == "file":
+        if sys.platform.startswith("linux"):
+            import cryptography  # noqa: F401 - Linux CI installs it: there these tests never skip
         pytest.importorskip("cryptography")
         ring.present = False
         S._FILE.create(PASSPHRASE)
@@ -255,6 +273,11 @@ def saved():
     return json.loads(G.CONFIG_PATH.read_text())
 
 
+def only_left(email, secret):
+    """gmail.json holds nothing but the names of what may still be in the store."""
+    return saved() == {G.LEFT_KEY: sorted([T.account_name(email), G._secret_ref(secret)])}
+
+
 def tokens():
     return {email: (item["refresh_token"], item["client_secret"]) for email, item in G.connected_accounts().items()}
 
@@ -312,7 +335,7 @@ def test_a_new_sign_in_a_second_account_and_a_reconnect(world):
 # Written out, so a scope added or dropped anywhere is seen here: Google's review is of this list.
 AUTH = "https://www.googleapis.com/auth/"
 LINUX_ASKS = [AUTH + name for name in (
-    "gmail.readonly", "calendar.readonly", "drive.readonly", "contacts.readonly", "tasks.readonly", "tasks")]
+    "gmail.readonly", "calendar.readonly", "drive.readonly", "tasks.readonly", "tasks")]
 MAC_ASKS = [AUTH + name for name in (
     "gmail.readonly", "calendar.readonly", "drive.readonly", "documents.readonly", "spreadsheets.readonly",
     "presentations.readonly", "chat.messages.readonly", "chat.spaces.readonly", "tasks.readonly",
@@ -444,7 +467,10 @@ def test_with_a_locked_store_the_sign_in_stops_before_google(world):
 def test_a_store_that_fails_while_saving_fails_the_sign_in_in_its_own_words(world):
     world.google.during = world.store.lock
     assert sign_in(world) == world.store.locked
-    assert not G.CONFIG_PATH.exists() and G.connected_accounts() == {}
+    assert only_left(ME, SECRET) and G.connected_accounts() == {} and world.google.asked_to_end == [NEW]
+    world.store.unlock()
+    G.load_config()
+    assert not G.CONFIG_PATH.exists() and world.store.token() is None and world.store.secret() is None
 
 
 def test_a_failed_reconnect_keeps_the_sign_in_that_was_there(world):
@@ -507,16 +533,169 @@ def test_a_crash_between_storing_and_writing(world, monkeypatch):
     real = G._write_file
 
     def crash(data):
-        raise Crash
+        if data.get("accounts"):
+            raise Crash
+        real(data)
     monkeypatch.setattr(G, "_write_file", crash)
-    monkeypatch.setattr(G, "_undo_unsaved_signin", lambda: None)      # nothing runs after a crash
-    with pytest.raises(Crash):
-        sign_in(world)
+    with monkeypatch.context() as dead:        # nothing runs after a crash
+        dead.setattr(G, "_undo_unsaved_signin", lambda: None)
+        dead.setattr(G, "_end_unused_signin", lambda client: asyncio.sleep(0))
+        with pytest.raises(Crash):
+            sign_in(world)
     monkeypatch.setattr(G, "_write_file", real)
     restart()
-    assert not G.CONFIG_PATH.exists() and G.connected_accounts() == {}
+    assert only_left(ME, SECRET) and world.store.token() == NEW and not world.google.asked_to_end
+    assert G.connected_accounts() == {}        # the next start ends it, there and here
+    assert world.google.asked_to_end == [NEW] and world.store.token() is None and world.store.secret() is None
+    assert not G.CONFIG_PATH.exists()
     assert sign_in(world) == "" and tokens() == {ME: (NEW, SECRET)}
     world.disk.clean()
+
+
+# --- a sign-in that comes to nothing -----------------------------------------------------
+
+def declined():
+    return httpx.Response(403, json={"error": {"message": "The Gmail API is off."}})
+
+
+def test_a_failed_sign_in_is_ended_at_google(world):
+    world.google.profile = declined
+    assert "Gmail API is off" in sign_in(world)
+    assert world.google.asked_to_end == [NEW] and not G.CONFIG_PATH.exists()
+    assert G.status()["last_error"] == ""
+
+
+def test_a_failed_sign_in_google_cannot_be_told_about_says_so(world):
+    world.google.profile, world.google.revoke = declined, unreachable
+    assert G.GRANT_LEFT in sign_in(world) and G.status()["last_error"] == G.GRANT_LEFT
+    world.google.profile, world.google.revoke = (
+        lambda: httpx.Response(200, json={"emailAddress": ME})), (lambda: httpx.Response(200))
+    assert sign_in(world) == "" and G.GRANT_LEFT not in G.status()["last_error"]
+
+
+def test_a_failed_sign_in_never_ends_one_that_is_in_use(world, monkeypatch):
+    """Google keeps one consent for an account and an app: ending the new one ends both."""
+    sign_in(world, ME, OLD)
+    with monkeypatch.context() as broken:
+        broken.setattr(G, "_save_config", lambda *a, **k: (_ for _ in ()).throw(OSError("no space")))
+        assert sign_in(world, ME, NEW) != ""
+    world.google.profile = declined            # whose it was is not known
+    assert G.GRANT_LEFT in sign_in(world, OTHER, OLDER)
+    assert world.google.asked_to_end == [] and tokens() == {ME: (OLD, SECRET)}
+
+
+def test_a_disconnect_while_google_answers_ends_that_sign_in_too(world):
+    def stopped():
+        G._flow_generation += 1
+        G._authorization.update(state="cancelled", error="Sign-in cancelled by disconnect")
+    world.google.during, world.google.revoke = stopped, unreachable
+    assert sign_in(world) == f"Sign-in cancelled by disconnect. {G.GRANT_LEFT}"
+    assert world.google.asked_to_end == [NEW] and G.connected_accounts() == {}
+
+
+def test_a_disconnect_during_the_store_check_stops_the_sign_in(world, monkeypatch):
+    real = G._prepare_signin
+
+    async def go():
+        loop = asyncio.get_running_loop()
+
+        def slow(*args):
+            asyncio.run_coroutine_threadsafe(G.disconnect(""), loop).result(20)
+            return real(*args)
+        monkeypatch.setattr(G, "_prepare_signin", slow)
+        with pytest.raises(G.GmailError, match="stopped"):
+            await G.begin_authorization(CLIENT, SECRET)
+    asyncio.run(go())
+    assert G._pending_flow is None and G._authorization["state"] == "cancelled"
+
+
+def test_no_stray_connection_ends_the_sign_in(world, monkeypatch):
+    """Silent, cut off, malformed or too long: closed, and the real answer still works."""
+    class Page:
+        text, closed = b"", False
+
+        def write(self, data):
+            self.text += data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+    real = asyncio.wait_for
+
+    async def go():
+        url = await G.begin_authorization(CLIENT, SECRET)
+        state = parse_qs(urlparse(url).query)["state"][0]
+        before = (dict(G._authorization), G._flow_generation)
+
+        async def send(line, *, end=True):
+            reader, page = asyncio.StreamReader(limit=4096), Page()
+            reader.feed_data(line)
+            if end:
+                reader.feed_eof()
+            await world.handler(reader, page)
+            return page
+        monkeypatch.setattr(asyncio, "wait_for", lambda what, seconds: real(what, 0.05 if seconds == 10 else seconds))
+        for line, end in ((b"", False), (b"", True), (b" \r\n", True), (b"GET", True), (b"GET http://[ HTTP/1.1\r\n", True),
+                          (b"\xff\xfe \xff\r\n", True), (b"a" * 9000, True), (b"GET /?error=access_denied HTTP/1.1\r\n", True)):
+            page = await send(line, end=end)
+            assert page.closed and page.text == b"" and (dict(G._authorization), G._flow_generation) == before, line
+        monkeypatch.setattr(asyncio, "wait_for", real)
+        assert b"Google connected" in (await send(f"GET /?state={state}&code=c HTTP/1.1\r\n".encode())).text
+    asyncio.run(go())
+    wait()
+    assert tokens() == {ME: (NEW, SECRET)}
+
+
+def test_a_reconnect_keeps_the_linked_mail_account(world):
+    sign_in(world, ME, OLD, mail_account_id="invented-mail-1")
+    assert sign_in(world, ME, NEW, login_hint=ME) == ""
+    assert saved()["accounts"][ME]["mail_account_id"] == "invented-mail-1"
+    assert "already linked" in sign_in(world, OTHER, OLDER, mail_account_id="invented-mail-1")
+
+
+# --- can't tell is not "none" -----------------------------------------------------------
+
+def test_a_locked_account_is_still_shown_as_connected_everywhere(world, monkeypatch):
+    from service import main
+    from service.study import drive
+    from service.tools import misc_t1
+    sign_in(world)
+    assert "Gmail, Calendar, Drive, Google Tasks" in misc_t1._accounts_report()
+    world.store.lock()
+    restart()
+    why = world.store.locked
+    G.load_config()
+    status = G.status()
+    [row] = status["accounts"]
+    assert (row["email"], row["state"], row["message"]) == (ME, "attention", why) and not status["connected"]
+    assert asyncio.run(main.gmail_connect({"reconnect": ME})) == {"ok": False, "error": why}
+    assert G.set_workspace(ME, True) == {"ok": False, "error": why}
+    assert drive.status()["message"] == why
+    with pytest.raises(drive.DriveError) as caught:
+        drive._drive_account()
+    assert caught.value.message == why
+    report = misc_t1._accounts_report()
+    assert ME in report and why in report and "No Google account" not in report
+    assert G.not_connected(OTHER) == "That Google account isn't connected"
+    world.store.unlock()
+    assert G.status()["connected"] and drive.status()["connected"]
+
+
+def test_a_token_the_store_no_longer_has_is_said_to_be_gone(world):
+    sign_in(world)
+    S.delete(T.SERVICE, T.account_name(ME))
+    restart()
+    G.load_config()
+    assert G.status()["accounts"][0]["message"] == G.TOKEN_GONE
+
+
+def test_linux_names_only_what_it_asks_for(world, monkeypatch):
+    sign_in(world)
+    monkeypatch.setattr(W, "has_full_scopes", lambda *a: False)
+    said = G.set_workspace(ME, True)["message"]
+    assert "Drive" in said and not any(word in said for word in ("Docs", "Sheets", "Slides", "Chat", "Contacts"))
 
 
 # --- an older file ------------------------------------------------------------------------
@@ -685,11 +864,115 @@ def test_a_disconnect_the_store_could_not_finish_says_so_and_is_finished_later(w
     result = asyncio.run(G.disconnect(ME))
     assert not result["complete"] and result["erased"][ME]["saved_signin"].startswith("failed")
     assert result["revoked"] == {ME: "unreadable"} and set(saved()["accounts"]) == {OTHER}
-    wait()                                     # a try that is still being refused ends first
+    assert ME in result["detail"] and "Google hasn't ended it" in result["detail"]
+    restart()                                  # what is left to do is not only in memory
+    assert saved()[G.LEFT_KEY] == [T.account_name(ME)] and not world.google.asked_to_end
+    assert G.status()["accounts"][0]["email"] == OTHER and len(G.status()["accounts"]) == 1
     world.store.unlock()
-    assert world.store.token() == NEW
     G.load_config()
-    assert world.store.token() is None and tokens() == {OTHER: (OLDER, SECRET)}
+    assert world.google.asked_to_end == [NEW] and world.store.token() is None
+    assert tokens() == {OTHER: (OLDER, SECRET)} and G.LEFT_KEY not in saved()
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_a_disconnect_soon_after_unlocking_reads_the_sign_in_and_ends_it(world, reachable):
+    """The audit's case: a status poll while locked starts the holds, and both outlast the unlock."""
+    sign_in(world)
+    restart()
+    world.store.lock()
+    G.load_config()
+    assert G._linux_hold_until and T.read_failed(ME)
+    if world.store.kind == "file":             # unlocked elsewhere, so nothing told Harbor
+        S._FILE.unlock(PASSPHRASE)
+    world.store.fake.locked = False
+    if not reachable:                          # read in time, so it is deleted and the person told
+        world.google.revoke = unreachable
+    result = asyncio.run(G.disconnect(ME))
+    assert result["complete"] is reachable and result["revoked"] == {ME: "revoked" if reachable else "offline"}
+    assert NEW in world.google.asked_to_end and world.store.token() is None
+
+
+def test_unlocking_in_settings_waits_out_no_hold(world):
+    sign_in(world)
+    restart()
+    world.store.lock()
+    assert G.connected_accounts() == {} and G._linux_hold_until and T.read_failed(ME)
+    world.store.unlock()
+    assert tokens() == {ME: (NEW, SECRET)}
+
+
+def test_a_name_still_in_use_is_never_deleted(world):
+    """An older copy of the file put back, say: what it uses wins over what it lists as left."""
+    sign_in(world)
+    data = saved()
+    data[G.LEFT_KEY] = [T.account_name(ME), G._secret_ref(SECRET)]
+    G.CONFIG_PATH.write_text(json.dumps(data))
+    G.keychain_sync()
+    restart()
+    assert tokens() == {ME: (NEW, SECRET)} and world.google.asked_to_end == [] and G.LEFT_KEY not in saved()
+
+
+@pytest.mark.parametrize("answer, said, complete", [
+    (lambda: httpx.Response(200), "revoked", True),
+    (lambda: httpx.Response(400, json={"error": "invalid_token"}), "ended", True),
+    (lambda: httpx.Response(400, json={"error": "invalid_request"}), "rejected", False),
+    (lambda: httpx.Response(400, text="no"), "rejected", False),
+    (lambda: httpx.Response(503), "offline", False),
+    (unreachable, "offline", False)])
+def test_a_disconnect_is_complete_only_when_google_ended_the_sign_in(world, monkeypatch, answer, said, complete):
+    from service import main
+    monkeypatch.setattr(main, "_require_native_google_removal", lambda request: None)
+    sign_in(world)
+    world.google.revoke = answer
+    result = asyncio.run(main.gmail_disconnect(None, {"account": ME}))
+    assert result["ok"] is complete and result["partial"] is not complete and result["revoked"] == {ME: said}
+    assert bool(result["detail"]) is not complete and ("myaccount.google.com" in result["detail"]) is not complete
+    assert world.store.token() is None and "accounts" not in saved() or saved()["accounts"] == {}
+
+
+def test_a_sign_in_whose_token_is_gone_is_not_called_ended(world):
+    sign_in(world)
+    S.delete(T.SERVICE, T.account_name(ME))
+    restart()
+    result = asyncio.run(G.disconnect(ME))
+    assert not result["complete"] and result["revoked"] == {ME: "missing"} and "already gone" in result["detail"]
+
+
+def test_a_left_token_waits_for_google_and_is_ended_before_it_is_deleted(world):
+    sign_in(world)
+    restart()
+    world.store.lock()
+    asyncio.run(G.disconnect(ME))
+    wait()
+    world.google.revoke = unreachable
+    world.store.unlock()
+    G.load_config()
+    assert world.store.token() == NEW          # deleted now, nobody could end it any more
+    tries = len(world.google.posts)
+    G._linux_hold_until = 0.0
+    G.load_config()
+    assert len(world.google.posts) == tries    # and Google isn't asked every half minute
+    world.google.revoke = lambda: httpx.Response(200)
+    G._linux_hold_until = G._revoke_hold_until = 0.0
+    G.load_config()
+    assert world.store.token() is None and G.LEFT_KEY not in saved()
+
+
+def test_an_account_signed_in_again_keeps_its_new_token(world):
+    """The same item: a delete left from before must not take the new sign-in with it."""
+    sign_in(world, ME, OLD)
+    restart()
+    world.store.lock()
+    asyncio.run(G.disconnect(ME))
+    wait()
+    world.google.revoke = unreachable          # so it is still left when the person signs in again
+    world.store.unlock()
+    assert sign_in(world, ME, NEW) == ""
+    world.google.revoke = lambda: httpx.Response(200)
+    G._linux_hold_until = G._revoke_hold_until = 0.0
+    G.keychain_sync()
+    assert tokens() == {ME: (NEW, SECRET)} and world.store.token() == NEW and G.LEFT_KEY not in saved()
+    assert NEW not in world.google.asked_to_end
 
 
 def test_a_store_that_cannot_tell_is_never_taken_for_an_empty_one(world, monkeypatch):
@@ -703,7 +986,44 @@ def test_a_store_that_cannot_tell_is_never_taken_for_an_empty_one(world, monkeyp
     restart()
     assert G.connected_accounts() == {} and G.status()["last_error"] == "The keyring can't say."
     assert set(saved()["accounts"]) == {ME}
-    assert not asyncio.run(G.disconnect(ME))["complete"] and G._pending_deletes == {ME}
+    assert not asyncio.run(G.disconnect(ME))["complete"] and T.account_name(ME) in saved()[G.LEFT_KEY]
+
+
+def test_reset_after_a_locked_disconnect_and_a_restart(world, monkeypatch):
+    """The audit's case: what the disconnect couldn't delete is found again and finished, or reported."""
+    from service import harbor_reset
+    sign_in(world)
+    for locked in (True, False):
+        world.store.lock()
+        restart()
+        asyncio.run(G.disconnect(ME))
+        restart()
+        assert harbor_reset._google_still_connected(world.home)
+        if not locked:
+            world.store.unlock()
+            wait()
+            world.google.posts.clear()
+            S.set(T.SERVICE, T.account_name(ME), NEW)          # as if nothing had finished it yet
+            G.note_left({T.account_name(ME)})
+        problems = []
+        asyncio.run(harbor_reset._disconnect_google(problems))
+        said = " ".join(p["detail"] for p in problems)
+        if locked:
+            assert "1 Google sign-in may be left" in said and "is deleted" not in said
+        else:
+            assert problems == [] and world.store.token() is None and world.store.secret() is None
+            assert world.google.asked_to_end == [NEW]
+
+
+def test_reset_says_when_google_did_not_confirm(world):
+    from service import harbor_reset
+    sign_in(world)
+    world.google.revoke = unreachable
+    problems = []
+    assert asyncio.run(harbor_reset._disconnect_google(problems)) == 1
+    [problem] = problems
+    assert "didn't confirm that 1 Google sign-in ended" in problem["detail"] and "is deleted" in problem["detail"]
+    assert world.store.token() is None
 
 
 # --- mcp.json and the Workspace server ------------------------------------------------------------
@@ -731,8 +1051,9 @@ def test_reset_leaves_no_google_secret_in_the_store_or_says_so(world, monkeypatc
     said = " ".join(p["detail"] for p in problems)
     assert "Keychain" not in said
     if locked:
-        assert "keyring under Harbor" in said
-        world.store.unlock()
+        # Nothing was deleted, so nothing may say that it was.
+        assert "may be left" in said and "is deleted" not in said and "app's secret may be left" in said
+        assert world.google.asked_to_end == []
     else:
         assert world.store.secret() is None and world.store.token() is None and not problems
 

@@ -1083,6 +1083,10 @@ def _google_still_connected(home: Path) -> bool:
     except (OSError, ValueError):
         return False
     accounts = doc.get("accounts") if isinstance(doc, dict) else None
+    # Linux: a disconnect the password store couldn't finish (gmail_source.LEFT_KEY).
+    left = doc.get("left_in_store") if isinstance(doc, dict) else None
+    if isinstance(left, list) and any(str(name).startswith("google:") for name in left):
+        return True
     # A token is in the file, or in the login Keychain with the file's marker
     # (gmail_source.TOKEN_STORE_KEY).
     return isinstance(accounts, dict) and any(
@@ -1399,23 +1403,49 @@ async def _stop_background(app, problems: list[dict]) -> None:
         problems.append({"part": "learned", "detail": "Learning didn't stop in time; the next start erases again."})
 
 
-async def _forget_google_clients(problems: list[dict]) -> None:
-    """Linux: disconnecting keeps the person's own Google client for the next sign-in, and its
-    secret is in the password store, which deleting Harbor's files doesn't reach."""
-    from service import gmail_source, hostplatform
-    if not hostplatform.IS_LINUX:
-        return
+def _signins(count: int) -> str:
+    return f"{count} Google sign-in{'' if count == 1 else 's'}"
+
+
+async def _disconnect_google_linux(problems: list[dict]) -> int:
+    """_disconnect_google where tokens and client secrets are in the password store: what an
+    earlier disconnect left there goes too. Says only what is known to have happened."""
+    from service import gmail_source
+    remove = "Remove Harbor at myaccount.google.com/permissions."
     try:
-        await asyncio.wait_for(asyncio.to_thread(gmail_source.forget_clients), timeout=30)
-    except Exception:  # noqa: BLE001 - reported; the files below still go
-        problems.append({"part": "google", "detail": "Your Google app's secret may be left in your keyring "
-                                                     "under Harbor."})
+        accounts = len(gmail_source.named_accounts())
+    except Exception:  # noqa: BLE001
+        accounts = 0
+    unended = 0
+    try:
+        result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=30)
+        # "unreadable": still in the store, so empty_store tries it and counts it.
+        unended = sum(answer not in (*gmail_source.ENDED, "unreadable") for answer in result["revoked"].values())
+    except Exception as exc:  # noqa: BLE001 — the files below still go
+        _log(f"Google sign-out didn't finish: {type(exc).__name__}")
+    try:
+        kept, more, secret = await asyncio.wait_for(asyncio.to_thread(gmail_source.empty_store), timeout=30)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"Google sign-ins weren't cleared: {type(exc).__name__}")
+        problems.append({"part": "google", "detail": "Harbor couldn't check whether your Google sign-ins were ended and "
+                                                     f"deleted from your saved passwords. {remove}"})
+        return accounts
+    if kept:
+        problems.append({"part": "google", "detail": f"Harbor couldn't open your saved passwords, so {_signins(kept)} may "
+                                                     f"be left there, and Google may not have ended "
+                                                     f"{'it' if kept == 1 else 'them'}. {remove}"})
+    if secret:
+        problems.append({"part": "google", "detail": "Your Google app's secret may be left in your saved passwords."})
+    if unended + more:
+        problems.append({"part": "google_revoke", "detail": f"Google didn't confirm that {_signins(unended + more)} ended. "
+                                                            f"Harbor's copy is deleted. {remove}"})
+    return accounts
 
 
 async def _disconnect_google(problems: list[dict]) -> int:
     from service import gmail_source, hostplatform
-    left = ("Keychain Access under com.harbor.google" if not hostplatform.IS_LINUX
-            else "your keyring under Harbor")
+    if hostplatform.IS_LINUX:
+        return await _disconnect_google_linux(problems)
     try:
         accounts = len(gmail_source.connected_accounts())
     except Exception:  # noqa: BLE001
@@ -1425,13 +1455,8 @@ async def _disconnect_google(problems: list[dict]) -> int:
     except Exception:  # noqa: BLE001 — the files below still go
         problems.append({"part": "google", "detail": "Google sign-out didn't finish. Google may still list Harbor "
                                                      "as connected (myaccount.google.com/permissions), and a sign-in "
-                                                     f"may be left in {left}."})
-        await _forget_google_clients(problems)
+                                                     "may be left in Keychain Access under com.harbor.google."})
         return accounts
-    await _forget_google_clients(problems)
-    if hostplatform.IS_LINUX and any(str(parts.get("saved_signin", "")).startswith("failed")
-                                     for parts in ((result or {}).get("erased") or {}).values()):
-        problems.append({"part": "google", "detail": f"A Google sign-in may be left in {left}."})
     revoked = (result or {}).get("revoked") or {}
     # "unreadable": its Keychain item couldn't be read, so Google was never asked.
     offline = sum(1 for v in revoked.values() if v in ("offline", "unreadable"))

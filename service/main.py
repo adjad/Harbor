@@ -5419,7 +5419,7 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)
         if resolved is None:
-            return {"ok": False, "error": "That Google account isn't connected"}
+            return {"ok": False, "error": gmail_source.not_connected(reconnect)}
         client_id, secret, source = resolved
     else:
         client_id, secret, source = gmail_source.resolve_client(
@@ -5465,8 +5465,11 @@ async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, 
     # "unavailable" (that part isn't in this build) or "failed: ...". The
     # account itself is always removed; `partial` means something remains.
     erased = result.get("erased") or {}
-    return {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
-            "removed": result.get("removed") or [], "erased": erased}
+    answer = {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
+              "removed": result.get("removed") or [], "erased": erased}
+    if "detail" in result:      # Linux: what Google said about ending each sign-in, and what is left to do
+        answer |= {"revoked": result["revoked"], "detail": result["detail"]}
+    return answer
 
 
 def _require_native_google_removal(request: Request) -> None:
