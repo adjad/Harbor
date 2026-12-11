@@ -131,7 +131,7 @@ class LocalModelPart(Part):
         self._do("Starting…", "test", "post", "test", {})
 
     def do_model_remove(self, model: str) -> None:
-        self._do("Removing…", model, "delete", f"models/{quote(model, safe='')}", None)
+        self._do("Removing…", model, "delete", f"models/{quote(model, safe='')}", {})
 
     # --- drawing
 
@@ -347,7 +347,7 @@ class LocalAppPart(Part):
         self._do("Testing the model…", "post", "/inference/local-provider", body, self._changed_over)
 
     def do_local_disconnect(self) -> None:
-        self._do("Disconnecting…", "delete", "/inference/local-provider", None, self._changed_over)
+        self._do("Disconnecting…", "delete", "/inference/local-provider", {}, self._changed_over)
 
     def _changed_over(self, data: dict) -> None:
         self.models, self.model = [], ""

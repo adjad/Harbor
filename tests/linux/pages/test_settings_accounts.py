@@ -222,7 +222,7 @@ def test_removing_asks_first():
     assert "Remove sam@example.test?" in said(part) and not sent(ctx, "DELETE", path)
     check_words(part)
     press(part, "account_remove", "imap", "sam@example.test")
-    assert sent(ctx, "DELETE", path) == [None] and "sam@example.test" not in said(part)
+    assert sent(ctx, "DELETE", path) == [{}] and "sam@example.test" not in said(part)
 
 
 def test_an_account_to_reconnect_opens_its_form():

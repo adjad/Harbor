@@ -91,7 +91,7 @@ def test_pin_and_delete_asks_first():
     assert "can't be undone" not in said(model)
     press(model, "ask", "delete:a")
     press(model, "delete", "a")
-    assert ("DELETE", "/research/jobs/a", None) in ctx.sent
+    assert ("DELETE", "/research/jobs/a", {}) in ctx.sent
     assert "Tea" not in said(model)
 
 

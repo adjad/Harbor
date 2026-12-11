@@ -259,7 +259,7 @@ class StudyModel(Part):
         def failed(status: int, data: Any) -> None:
             self.busy = ""
             self.say(spec.problem(status, data), "warn")
-        self.call("post", f"/browser/link/study?timezone={quote(self.zone)}", None, done, failed)
+        self.call("post", f"/browser/link/study?timezone={quote(self.zone)}", {}, done, failed)
         self.changed()
 
     def imported(self, data: dict, host: str) -> bool:
@@ -300,11 +300,11 @@ class StudyModel(Part):
 
     def do_clear_data(self) -> None:
         self.study_blocks.found = []
-        self._change("Removing your school data…", "delete", "/study/data", None,
+        self._change("Removing your school data…", "delete", "/study/data", {},
                      said="School data removed from this computer.")
 
     def do_source_remove(self, source_id: str) -> None:
-        self._change("Removing it…", "delete", f"/study/sources/{study.segment(source_id)}", None, "state")
+        self._change("Removing it…", "delete", f"/study/sources/{study.segment(source_id)}", {}, "state")
 
     def do_source_again(self, source_id: str) -> None:
         """Adds the same Drive file again, which reads its slides again."""
@@ -331,7 +331,7 @@ class StudyModel(Part):
             self.busy = ""
             self.failed(status, data)
             self.load(quiet=True)
-        self.call("delete", f"/study/materials/{study.segment(material_id)}", None, done, failed)
+        self.call("delete", f"/study/materials/{study.segment(material_id)}", {}, done, failed)
         self.changed()
 
     def do_auto_prepare(self, on: bool) -> None:

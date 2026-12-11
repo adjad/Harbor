@@ -228,7 +228,7 @@ def test_past_meetings_open_and_delete_asks_first():
     press(m, "ask", "delete:aaa")
     ctx.routes["GET /meetings"] = {"meetings": [], "audio_destination": None}
     press(m, "delete", "aaa")
-    assert ("DELETE", "/meetings/aaa", None) in ctx.sent
+    assert ("DELETE", "/meetings/aaa", {}) in ctx.sent
     assert "Earlier meetings" not in said(m)
 
 

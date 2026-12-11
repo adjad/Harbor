@@ -363,7 +363,7 @@ class Model:
 
     def delete(self, path: str, done: Callable[[dict], None] | None = None,
                failed: Callable[[str], None] | None = None) -> None:
-        self.ctx.api.delete(path, None, self._answer(done, failed))
+        self.ctx.api.delete(path, {}, self._answer(done, failed))    # {}: some routes refuse a change that isn't JSON
 
     def _answer(self, done, failed):
         def answer(status: int, data: Any) -> None:

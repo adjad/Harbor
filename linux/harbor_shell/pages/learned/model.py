@@ -290,7 +290,7 @@ class LearnedModel(spec.Model):
             self.changed()
 
         self.busy = True
-        self.ctx.api.delete("/profile", None, done)
+        self.ctx.api.delete("/profile", {}, done)
 
     def _where_it_lives(self) -> str:
         if self.pstatus.get("local_only", True):
@@ -376,7 +376,7 @@ class LearnedModel(spec.Model):
     def do_forget(self, fid: int) -> None:
         self.asking = ""
         self.details.pop(fid, None)
-        self._mutate("delete", f"/memory/facts/{fid}", None)
+        self._mutate("delete", f"/memory/facts/{fid}", {})
 
     def do_keep(self, fid: int) -> None:
         self._mutate("post", f"/memory/facts/{fid}/review", {"decision": "confirm"})

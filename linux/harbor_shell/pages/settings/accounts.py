@@ -643,7 +643,7 @@ class AccountsPart(Part):
         def finish(data: dict | None, why: str = "") -> None:
             self.removing = None
             self._listed(data) if data else self.problems.update({kind_id: why})
-        self.change("delete", f"/setup/accounts/{kind_id}/{in_path(account)}", None,
+        self.change("delete", f"/setup/accounts/{kind_id}/{in_path(account)}", {},
                     finish, lambda why: finish(None, why))
         self.changed()
 

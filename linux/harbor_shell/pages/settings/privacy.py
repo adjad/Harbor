@@ -112,7 +112,7 @@ class PrivacyPart(Nest, Part):
         def done(_data: dict) -> None:
             self._look("rules")
         self.change("rules", self.got.get("rules"), "delete", f"/permissions/{quote(tool, safe='')}"
-                    f"?scope={quote(scope, safe='')}", None, done, lambda _why: self._look("rules"))
+                    f"?scope={quote(scope, safe='')}", {}, done, lambda _why: self._look("rules"))
 
     # --- what it reads and learns
 

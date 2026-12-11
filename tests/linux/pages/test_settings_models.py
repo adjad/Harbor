@@ -413,7 +413,7 @@ def test_a_standing_answer_is_removed():
     assert "Add event" in said(part)
     ctx.routes["GET /permissions"] = {"grants": {}}
     press(part, "privacy_rule", "add_event", "*")
-    assert sent(ctx, "DELETE", "/permissions/add_event?scope=%2A") == [None]
+    assert sent(ctx, "DELETE", "/permissions/add_event?scope=%2A") == [{}]
     assert "Add event" not in said(part)
 
 

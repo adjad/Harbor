@@ -221,7 +221,7 @@ def test_a_connected_browser_offers_to_read_the_open_pages():
     ctx, model = page(EMPTY, **{**paired(), f"POST {READ}": read})
     check_words(model)
     press(model, "read_browser")
-    assert bodies(ctx, "POST", "/browser/link/study") == [None] and "Coming up" in said(model)
+    assert bodies(ctx, "POST", "/browser/link/study") == [{}] and "Coming up" in said(model)
     ctx.routes[f"POST {READ}"] = (409, {"detail": "no_pages", "message": "No school page is open."})
     press(model, "read_browser")
     assert "No school page is open." in said(model)

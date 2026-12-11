@@ -419,7 +419,7 @@ class CloudPart(Part):
             self._list_unused([*self._unused(), old])
             self._known(data)
             self._finish(data)
-        self.change("delete", "/inference/cloud", None, done, self._unsaved)
+        self.change("delete", "/inference/cloud", {}, done, self._unsaved)
         self.changed()
 
     # --- keys no connection uses

@@ -25,6 +25,8 @@ class FakeApi:
 
     def _call(self, method, path, body, done):
         self.ctx.sent.append((method, path, body))
+        # With no body the card sends no Content-Type, and many routes refuse a change that isn't JSON.
+        assert method == "GET" or isinstance(body, dict), f"{method} {path} must send a body, {{}} at least"
         route = self.ctx.routes.get(f"{method} {path}", self.ctx.routes.get(f"{method} {path.split('?')[0]}"))
         if route is None:
             answer = (404, {"detail": "Not Found"})
