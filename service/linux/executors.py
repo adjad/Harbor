@@ -8,12 +8,20 @@ through the handler a feature registered (service/assistant/outbox.py calls run(
         return {"ok": True, "status": "succeeded", "error": ""}
 
 `event` is what the Mac app is sent: type, action_id and the payload's own fields. The
-result has the same fields the Mac app reports for that kind.
+result has the same fields the Mac app reports for that kind. A tool that needs a kind is
+offered only while its executor is registered (service/linux/capabilities.py).
 
 - Raise NotAttempted("plain sentence") only when nothing can have been sent or changed.
 - Any other exception, or a result that isn't valid, is reported as unknown: it may have
   happened, so it is never tried again by itself.
-- A handler still working when the caller stops waiting is left to finish.
+- Raise it only before the first recipient is contacted. Once one of several has been,
+  nothing can be proved about the whole send any more: let the error out instead.
+- A handler still working when the caller stops waiting (a Stop, a timeout) is left to
+  finish. When Harbor quits or is reset, what is running gets a few seconds and nothing new
+  starts; what still isn't done is cut off and reported as unknown. finish() does that.
+- A change cut off between its claim and its saved receipt is never tried again: the next
+  request for it says unknown. Reading the item back to settle it is the calendar and
+  reminder parts' job (AssistantStore.complete_calendar_action(..., reconcile=True)).
 
 ask_shell() is the other direction: the few things only a program with a window can do
 (the clipboard on GNOME, a picture of the screen), asked of the Linux shell.
@@ -23,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable, Coroutine
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +39,10 @@ Handler = Callable[[dict], "dict | Awaitable[dict]"]
 
 _handlers: dict[str, Handler] = {}
 _service_loop: asyncio.AbstractEventLoop | None = None
+_running: set[asyncio.Task] = set()     # actions being carried out now
+_closing = False                        # Harbor is quitting or being reset: start nothing
 
+CLOSING = "Harbor was closing, so nothing was done."
 NOTHING_SET_UP = "Nothing on this computer is set up for Harbor to do that, so nothing was done."
 
 
@@ -47,10 +58,13 @@ def register(kind: str, handler: Handler) -> Callable[[], None]:
     if _handlers.get(kind, handler) is not handler:
         raise ValueError(f"{kind} already has an executor")
     _handlers[kind] = handler
+    from service.linux import capabilities
+    capabilities.executors_changed()
 
     def unregister() -> None:
         if _handlers.get(kind) is handler:
             del _handlers[kind]
+            capabilities.executors_changed()
     return unregister
 
 
@@ -73,21 +87,61 @@ def available(kind: str | None = None) -> bool:
 async def call(kind: str, event: dict) -> dict:
     """Run the handler for `event` and return its result dict. NotAttempted and every
     other exception come out; outbox.py decides what each one means."""
-    work = _handlers[kind]
-    result = work(dict(event)) if inspect.iscoroutinefunction(work) else await asyncio.to_thread(work, dict(event))
-    if inspect.isawaitable(result):
-        result = await result
+    work = _handlers.get(kind)
+    if _closing or work is None:
+        raise NotAttempted(CLOSING if _closing else NOTHING_SET_UP)
+    try:
+        result = (work(dict(event)) if inspect.iscoroutinefunction(work)
+                  else await asyncio.to_thread(work, dict(event)))
+        if inspect.isawaitable(result):
+            result = await result
+    except SystemExit as exc:               # it would end the whole service
+        raise RuntimeError(f"the {kind} executor tried to stop Harbor") from exc
     if not isinstance(result, dict):
         raise TypeError(f"the {kind} executor returned no result")
     return result
+
+
+def run(work: Coroutine, name: str) -> None:
+    """Carry out one action apart from the request waiting for it (outbox.py)."""
+    task = asyncio.get_running_loop().create_task(work, name=name)
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+
+
+async def finish(seconds: float) -> int:
+    """Harbor is quitting or being reset: start no more actions, give the running ones
+    `seconds` to finish, then cut off the rest, whose callers are told the outcome is
+    unknown. Returns how many were cut off. A plain function's thread can't be stopped."""
+    global _closing
+    _closing = True
+    if not _running:
+        return 0
+    _done, left = await asyncio.wait(set(_running), timeout=seconds)
+    for task in left:
+        task.cancel()
+    if left:
+        log.warning("%d action(s) didn't finish before Harbor stopped", len(left))
+        await asyncio.wait(left, timeout=0.5)
+    await asyncio.sleep(0)                  # the requests waiting for them hear first
+    return len(left)
+
+
+def where(error: BaseException) -> str:
+    """An action's error for the log: its type and place, never its text, which can hold
+    an address or a title."""
+    at = error.__traceback__
+    while at is not None and at.tb_next is not None:
+        at = at.tb_next
+    return type(error).__name__ + (f" at {at.tb_frame.f_code.co_filename}:{at.tb_lineno}" if at else "")
 
 
 # -- asking the shell ----------------------------------------------------------------
 
 def bind(loop: asyncio.AbstractEventLoop | None) -> None:
     """The service's event loop, set when it starts."""
-    global _service_loop
-    _service_loop = loop
+    global _service_loop, _closing
+    _service_loop, _closing = loop, False
 
 
 def ask_shell(kind: str, payload: dict, timeout: float) -> dict | None:
