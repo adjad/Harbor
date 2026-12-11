@@ -66,7 +66,9 @@ def models_dir() -> Path:
 
 def data_dir() -> Path:
     """The engine's own folder in Harbor's data: choices, measurements, the NVIDIA engine."""
-    return shell("paths").private_dir(shell("paths").data_root() / "engine")
+    paths = shell("paths")
+    paths.close_data_root()     # made here when `harbor doctor` is the first thing ever run
+    return paths.private_dir(paths.data_root() / "engine")
 
 
 def logs_dir() -> Path:
