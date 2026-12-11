@@ -96,6 +96,53 @@ def _build(inputs, out: Path, **overrides):
     return build_tarball.build(**values)
 
 
+def test_the_shell_package_tree_ships_with_its_data_files_and_without_development_ones(tmp_path):
+    shell = tmp_path / "harbor_shell"
+    ships = {"cli.py", "pages/__init__.py", "pages/day/__init__.py", "pages/day/view.py", "pages/day/look.css",
+             "kit/widgets.py", "kit/images/mark.svg", "card/preview.py",
+             "pages/day/parts/preview.py"}
+    stays = {"pages/day/preview.py", "pages/day/fixtures/day.json", "pages/day/tests/test_day.py",
+             "pages/day/__pycache__/view.cpython-312.pyc", "kit/fake.py", "kit/gallery.py", "kit/preview.py",
+             "kit/shot.py", "kit/notes.txt"}
+    for name in ships | stays:
+        (shell / name).parent.mkdir(parents=True, exist_ok=True)
+        (shell / name).write_text(name)
+    (shell / "kit" / "link.py").symlink_to(shell / "cli.py")
+    out = tmp_path / "out"
+    build_tarball.copy_shell(out, shell)
+    assert {str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()} == ships
+    assert (out / "pages/day/look.css").read_text() == "pages/day/look.css"
+
+
+def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path):
+    import ast
+
+    out = tmp_path / "harbor_shell"
+    build_tarball.copy_shell(out)
+    here = {(".".join(p.relative_to(tmp_path).with_suffix("").parts)).removesuffix(".__init__")
+            for p in out.rglob("*.py")}
+    names = {}
+    for path in out.rglob("*.py"):
+        inside = path.relative_to(tmp_path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                wanted = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join(inside.parts[:-node.level]) if node.level else ""
+                module = ".".join(part for part in (base, node.module) if part)
+                # "from .kit import tokens" names a module; "from .client import Client" does not.
+                folder = ROOT / "linux" / module.replace(".", "/")
+                wanted = [module] + [f"{module}.{a.name}" for a in node.names
+                                     if (folder / f"{a.name}.py").is_file() or (folder / a.name).is_dir()]
+            else:
+                continue
+            for name in wanted:
+                if name.split(".")[0] == "harbor_shell" and name not in here:
+                    names.setdefault(str(inside), set()).add(name)
+    assert names == {}
+
+
 def test_layout_and_metadata(inputs, tmp_path):
     tarball, digest = _build(inputs, tmp_path / "dist")
     assert tarball.name == "harbor-linux-9.8.7-x86_64.tar.xz"
@@ -114,6 +161,10 @@ def test_layout_and_metadata(inputs, tmp_path):
                      "share/doc/harbor/LICENSE", "share/doc/harbor/THIRD-PARTY-NOTICES.md",
                      "share/doc/harbor/requirements-linux-runtime.lock", "share/doc/harbor/README.md"):
             assert f"{top}/{path}" in members, path
+        shell = f"{top}/lib/harbor/shell/harbor_shell"
+        for path in ("kit/__init__.py", "kit/widgets.py", "pages/__init__.py"):
+            assert f"{shell}/{path}" in members, path
+        assert not {f"{shell}/kit/{name}.py" for name in ("fake", "gallery", "preview", "shot")} & set(members)
         assert members[f"{top}/bin/harbor"].mode == 0o755
         assert members[f"{top}/lib/harbor/engine/llama-server"].mode == 0o755
         assert members[f"{top}/lib/harbor/backend/service/main.py"].mode == 0o644
@@ -720,12 +771,12 @@ def test_smoke_tool_question_needs_the_calculator_call_and_the_product():
 
 
 def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():
-    from service import hostplatform
     from service.agent import loop
+    from service.linux import wording
     phrase_list = _smoke_job()["env"]["HARBOR_FALLBACK_PHRASES"]
     for reply in (loop._ASK_GUARD_MESSAGE, loop._ASK_NOTHING_MESSAGE, loop._ASK_TOO_LONG_MESSAGE,
                   loop._EMPTY_MESSAGE, loop._TRUNCATED_MESSAGE, loop._STUCK_MESSAGE,
-                  hostplatform.LINUX_ABOUT, loop._ask_too_long_text("m", 8192, True),
+                  wording.about(), loop._ask_too_long_text("m", 8192, True),
                   loop._ask_too_long_text("m", 8192, False),
                   # What Linux says: its engine's window has no setting to raise.
                   loop._ask_too_long_text("m", 8192, True, ""), loop._ask_too_long_text("m", 8192, False, "")):

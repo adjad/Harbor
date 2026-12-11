@@ -518,3 +518,173 @@ def test_the_feature_says_what_works(linux, monkeypatch):
     assert set(security.tools().values()) == {""} and security.doctor()[1][1] == "ok"
     monkeypatch.setattr(S, "_found", LANDLOCK)
     assert security.doctor()[1][1] == "limited" and "home folder" in security.doctor()[1][2]
+
+
+# -- no sandbox, no command and no document -------------------------------------------------------
+
+MODES = {"view-only": (True, False), "normal": (False, False), "full": (False, True)}
+# The first two name no password file in so many words: only the sandbox stops them.
+COMMANDS = ["find ~ -name 'secrets*' -exec cat {} +", "cat /h*/*/.local/share/*/secrets*", "echo hi",
+            "touch ran", "pwd", "ls", "cat notes.txt", "secret-tool lookup application harbor", "rm {home}/notes.txt"]
+
+
+def _nothing_proven(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (0, False, []))
+
+
+def _proof_breaks(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: 1 / 0)
+
+
+def _every_form_fails(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    monkeypatch.setattr(S, "_try", lambda form: "a command in it could still read a hidden file")
+
+
+def _check_breaks(S, monkeypatch):
+    monkeypatch.setattr(S, "check", lambda **_: 1 / 0)
+
+
+def _rules_break(S, monkeypatch):
+    monkeypatch.setattr(S, "_found", S.Form("bwrap", "/usr/bin/bwrap", True, True))
+    monkeypatch.setattr(S, "_shell_rules", lambda: 1 / 0)
+
+
+def _no_module(S, monkeypatch):
+    import service.linux as package
+    monkeypatch.setitem(sys.modules, "service.linux.sandbox", None)
+    monkeypatch.delattr(package, "sandbox", raising=False)
+
+
+def _as(monkeypatch, name):
+    """An access mode; "full, forced" is Full access that nothing has taken back, and "approved"
+    a decision that let the command through for whatever reason."""
+    from service.safety import policy
+    from service.safety.policy import Tier
+    if name == "approved":
+        monkeypatch.setattr(policy, "decide", lambda *a, **k: SimpleNamespace(
+            tier=Tier.ALLOW, reason="", shell_argv=None, delete_targets=None))
+        return
+    read_only, full = MODES["full" if name == "full, forced" else name]
+    monkeypatch.setattr(policy, "_READ_ONLY", read_only)
+    monkeypatch.setattr(policy, "_FULL_ACCESS", full)
+    if name == "full, forced":
+        monkeypatch.setattr(policy, "full_access", lambda: True)
+
+
+@pytest.mark.parametrize("name", [*MODES, "full, forced", "approved"])
+@pytest.mark.parametrize("broken", [_nothing_proven, _proof_breaks, _every_form_fails, _check_breaks, _rules_break,
+                                    _no_module])
+def test_no_command_runs_at_all_without_a_sandbox(linux, monkeypatch, name, broken):
+    """Every way to start a program is watched, below run_shell and whatever it calls."""
+    from service.tools import builtin
+    (linux / "notes.txt").write_text("invented")
+    broken(S, monkeypatch)
+    _as(monkeypatch, name)
+    started = []
+
+    def start(*args, **kwargs):
+        started.append(args)
+        raise PermissionError("started")
+    monkeypatch.setattr(subprocess.Popen, "__init__", start)
+    for each in ("system", "popen", "execv", "execve", "execvp", "execvpe", "posix_spawn", "posix_spawnp", "fork"):
+        if hasattr(os, each):
+            monkeypatch.setattr(os, each, start)
+    for cmd in COMMANDS:
+        cmd = cmd.replace("{home}", str(linux))
+        for run in (builtin.run_shell, builtin._run_private_shell_read):
+            said = str(run(cmd))
+            assert started == [] and said.startswith("(error"), (cmd, said)
+    assert (linux / "notes.txt").read_text() == "invented" and not (linux / "ran").exists()
+
+
+@pytest.mark.parametrize("name", [*MODES, "full, forced", "approved"])
+def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
+    """Proven once, and broken since: the real helper is started, and can't start bubblewrap."""
+    from service.tools import builtin
+    (linux / "notes.txt").write_text("invented")
+    _as(monkeypatch, name)
+    real_run = builtin.subprocess.run
+    seen = []
+
+    def run(argv, **kwargs):
+        done = real_run(argv, **kwargs)
+        seen.append((argv[3].endswith("harbor_jail.py"), done.returncode))
+        return done
+    monkeypatch.setattr(builtin.subprocess, "run", run)
+    for cmd in (f"touch {linux}/ran", "pwd", "cat notes.txt", f"rm {linux}/notes.txt"):
+        monkeypatch.setattr(S, "_found", S.Form("bwrap", "/nowhere/bwrap", True, False))
+        said = str(builtin.run_shell(cmd))
+        assert "invented" not in said and str(linux) + "\n" not in said
+        if not said.startswith("(error: blocked by safety policy"):
+            assert seen.pop() == (True, S.REFUSED), (cmd, said)
+            assert S._found is None or cmd in ("pwd", "cat notes.txt")        # and the proof is dropped
+    assert seen == [] and (linux / "notes.txt").exists() and not (linux / "ran").exists()
+
+
+def _office_files(home):
+    import docx
+    import openpyxl
+    import pptx
+    word, book, deck = docx.Document(), openpyxl.Workbook(), pptx.Presentation()
+    word.add_paragraph("invented")
+    book.active.append(["invented"])
+    deck.slides.add_slide(deck.slide_layouts[0]).shapes.title.text = "invented"
+    for made, name in ((word, "a.docx"), (book, "a.xlsx"), (deck, "a.pptx")):
+        made.save(home / name)
+    (home / "a.pdf").write_bytes(b"%PDF-1.4 invented")
+    (home / "pdf-by-its-bytes").write_bytes(b"%PDF-1.4 invented")
+    return ["a.docx", "a.xlsx", "a.pptx", "a.pdf", "pdf-by-its-bytes"]
+
+
+def _no_parsing_here(monkeypatch):
+    """Every library that takes a document apart fails if Harbor's own process calls it."""
+    import docx
+    import openpyxl
+    import pptx
+    import pypdf
+    from service.research import web
+
+    def parse(*_, **__):
+        raise AssertionError("parsed in Harbor's own process")
+    for where, name in ((docx, "Document"), (openpyxl, "load_workbook"), (pptx, "Presentation"),
+                        (pypdf, "PdfReader"), (web, "PdfReader")):
+        monkeypatch.setattr(where, name, parse)
+
+
+def test_read_file_and_web_pdfs_are_refused_without_a_sandbox(none_works, monkeypatch):
+    from service import documents
+    from service.research import web
+    from service.tools import builtin
+    names = _office_files(none_works)
+    _no_parsing_here(monkeypatch)
+    for name in names:
+        assert documents.LINUX_NO_SANDBOX in builtin.read_file(str(none_works / name)), name
+    with pytest.raises(web.WebError, match="only inside a sandbox"):
+        web._extract_pdf(b"%PDF-1.4 invented")
+
+
+def test_read_file_and_web_pdfs_are_read_by_a_child_in_the_sandbox(ready, monkeypatch):
+    from service import documents
+    from service.research import web
+    from service.tools import builtin
+    names, seen = _office_files(ready), []
+    _no_parsing_here(monkeypatch)
+
+    def reader(argv, workdir, **rest):
+        seen.append((argv[-2], workdir))
+        return argv                           # what the sandbox would start, without it
+    monkeypatch.setattr(S, "reader", reader)
+    for name in names[:3]:
+        assert "invented" in builtin.read_file(str(ready / name)), name
+    for name in names[3:]:
+        assert "damaged" in builtin.read_file(str(ready / name)), name
+    with pytest.raises(web.WebError, match="damaged"):
+        web._extract_pdf(b"%PDF-1.4 invented")
+    assert seen == [(name, None) for name in (*names[:3], "document.pdf", "document.pdf", "page.pdf")]
+
+    monkeypatch.setattr(S, "reader", lambda *a, **k: [sys.executable, "-c", f"raise SystemExit({S.REFUSED})"])
+    assert documents.LINUX_NO_SANDBOX in builtin.read_file(str(ready / "a.docx"))
+    monkeypatch.setattr(S, "reader", lambda *a, **k: [sys.executable, "-c", "import time; time.sleep(60)"])
+    with pytest.raises(ValueError, match="too long"):
+        documents.read_contained("a.docx", b"x", timeout=0.5)

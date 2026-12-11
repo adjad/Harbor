@@ -1270,6 +1270,7 @@ class ResetGate:
 router = APIRouter()
 # How long background work gets to stop before the reset goes on without it.
 STOP_TIMEOUT = 10.0
+ACTIONS_TIMEOUT = 5.0       # Linux: for a send or calendar change under way
 
 
 def _cancel_requests() -> None:
@@ -1321,7 +1322,13 @@ def _summary_folds() -> list:
 
 
 async def _stop_background(app, problems: list[dict]) -> None:
+    from service import hostplatform
     from service.assistant import scheduler
+    if hostplatform.IS_LINUX:
+        # First, while whoever asked for it can still record the outcome.
+        from service.linux import executors
+        if cut_off := await executors.finish(ACTIONS_TIMEOUT):
+            problems.append({"part": "actions", "detail": executors.unfinished(cut_off)})
     tasks = [t for t in getattr(app.state, "harbor_background_tasks", ()) or () if not t.done()]
     # The scheduler's own runs: a Daily Summary (or its day-one recompose) and a behavior tick.
     tasks += [t for t in (getattr(scheduler, "_brief_task", None), getattr(scheduler, "_behavior_task", None))

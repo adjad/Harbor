@@ -501,6 +501,22 @@ def _too_large_message(p: Path, size: int) -> str:
             "as a document. Tell the user this plainly; do not retry.)")
 
 
+def _read_in_the_sandbox(p: Path, size: int, *, pdf: bool) -> str:
+    """Linux: no document is taken apart in Harbor's own process, whoever it is from."""
+    from service import document_extract, documents
+    if size > document_extract.LARGE_DOCUMENT_BYTES:
+        return _too_large_message(p, size)
+    try:
+        with p.open("rb") as handle:
+            data = handle.read(document_extract.LARGE_DOCUMENT_BYTES + 1)
+        text, cut = documents.read_contained("document.pdf" if pdf else p.name, data)
+    except ValueError as error:
+        return f"(couldn't read {p}: {error})"
+    except OSError as error:
+        return f"(error reading {p}: {error})"
+    return _clip(text + ("\n\n[the rest of this document was too long to read]" if cut else ""))
+
+
 _STRUCTURED_READERS = {
     ".docx": _read_docx,
     ".xlsx": _read_xlsx,
@@ -585,6 +601,9 @@ def _read_file_page(path: str, offset: int, limit: int) -> str:
         return f"(error reading {p}: {e})"
     head = raw[:8192]
 
+    from service import hostplatform
+    if hostplatform.IS_LINUX and (p.suffix.lower() in (".pdf", *_STRUCTURED_READERS) or head.startswith(b"%PDF-")):
+        return _read_in_the_sandbox(p, size, pdf=head.startswith(b"%PDF-"))
     if p.suffix.lower() == ".pdf" or head.startswith(b"%PDF-"):
         if size > _MAX_DOCUMENT_BYTES:
             return _too_large_message(p, size)

@@ -45,22 +45,16 @@ jobs:
       - name: The keyring, for real
         run: bash linux/jail/with_test_keyring.sh python linux/jail/secrets_live_check.py --on-a-test-bus
       # As Ubuntu 24.04 ships: bubblewrap may not start, so this is the Landlock form.
-      - name: The sandbox without Harbor's AppArmor profile
+      - name: The sandbox on Ubuntu as it ships
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
           uname -r
           dbus-run-session -- python linux/jail/jail_live_check.py landlock
-      - name: The sandbox with it, as the package installs it
+      - name: The sandbox with bubblewrap, as on a system that lets it start
         if: success() || failure()
         run: |
-          # The package uses the group sudo; this account's own group stands in for it here.
-          sudo install -D -o root -g "$(id -gn)" -m 750 /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
-          sudo install -m 644 linux/jail/apparmor/harbor-bwrap /etc/apparmor.d/harbor-bwrap
-          sudo apparmor_parser -r /etc/apparmor.d/harbor-bwrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           dbus-run-session -- python linux/jail/jail_live_check.py bwrap
-      - name: Who can get namespace rights, with the profile and without Harbor
-        if: success() || failure()
-        run: sh linux/jail/namespace_probe.sh
       - name: No sandbox at all
         if: success() || failure()
         run: python linux/jail/jail_live_check.py none

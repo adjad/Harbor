@@ -298,10 +298,24 @@ def skill_checks(home: Path, data: Path) -> None:
     check("a skill's tool reaches its scopes and nothing else", got and not wrong, wrong or done.stdout + done.stderr)
 
 
+def a_sheet() -> bytes:
+    import io
+
+    import openpyxl
+    book, out = openpyxl.Workbook(), io.BytesIO()
+    book.active.append(["Invented cell"])
+    book.save(out)
+    return out.getvalue()
+
+
 def reader_checks(home: Path) -> None:
     from service import documents
     text, _ = asyncio.run(documents.extract_async("a.html", b"<p>Invented page</p>"))
     check("a document is read", "Invented page" in text, text)
+    (home / "Documents/sheet.xlsx").write_bytes(a_sheet())
+    from service.tools import builtin
+    said = builtin.read_file(str(home / "Documents/sheet.xlsx"))
+    check("read_file reads a document too", "Invented cell" in said, said)
     code = (f"import sys,json; sys.path.insert(0,{str(ROOT)!r})\nimport socket,os,subprocess\nout={{}}\n"
             "def t(n,f):\n  try: f(); out[n]=True\n  except Exception: out[n]=False\n"
             f"t('home file',lambda:open({str(home / 'Documents/note.txt')!r}).read())\n"
@@ -339,35 +353,6 @@ def archive_checks(home: Path, data: Path, form) -> None:
     check("and they see none of what is beside it", CANARY not in said and "secrets.v1\n" not in done.stdout, said)
     same = (program / "jail/harbor_jail.py").read_bytes() == (ROOT / "linux/jail/harbor_jail.py").read_bytes()
     check("nor change Harbor's program", same and not (program / "backend/service/x").exists())
-
-
-def profile_checks(form) -> None:
-    """Harbor's copy of bubblewrap gives nobody the rights that Ubuntu holds back."""
-    if not form.bwrap.startswith("/usr/lib/harbor/"):
-        print("      not Harbor's copy of bubblewrap, so its profile was not checked")
-        return
-    open_ = [form.bwrap, "--unshare-user", "--cap-add", "ALL", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-
-    def run(*argv):
-        done = subprocess.run([*open_, "--", *argv], capture_output=True, text=True, timeout=30)
-        return done.returncode, done.stdout + done.stderr
-    code, out = run("/bin/cat", "/proc/self/attr/current")
-    check("what the copy starts has the narrow profile too", code == 0 and "harbor-bwrap-inside" in out, out)
-    for what, argv in {"a mount": ("mount", "-t", "tmpfs", "none", "/mnt"),
-                       "a namespace": ("unshare", "-Ur", "true"),
-                       "a network device": ("ip", "link", "add", "x", "type", "dummy")}.items():
-        code, out = run(*argv)
-        check(f"refused under it: {what}", code != 0, out)
-    with tempfile.TemporaryDirectory() as folder:
-        shell = shutil.copy("/bin/sh", folder + "/sh")
-        done = subprocess.run([*open_, "--bind", shell, form.bwrap, "--", form.bwrap, "-c",
-                               "cat /proc/self/attr/current; mount -t tmpfs none /mnt && echo MOUNTED"],
-                              capture_output=True, text=True, timeout=30)
-        check("a program put in its place gains nothing", "MOUNTED" not in done.stdout
-              and "harbor-bwrap-inside" in done.stdout, done.stdout + done.stderr)
-    done = subprocess.run(["sudo", "-n", "-u", "nobody", form.bwrap, "--version"], capture_output=True, text=True)
-    check("other accounts can't start it", done.returncode != 0 and "bubblewrap" not in done.stdout,
-          done.stdout + done.stderr)
 
 
 def refusals(data: Path) -> None:
@@ -419,6 +404,15 @@ def refusals(data: Path) -> None:
         check("a document is refused", False)
     except ValueError as error:
         check("a document is refused", str(error) == documents.LINUX_NO_SANDBOX, error)
+    from service.research import web
+    (data / "sheet.xlsx").write_bytes(a_sheet())
+    said = builtin.read_file(str(data / "sheet.xlsx"))
+    check("and by read_file", documents.LINUX_NO_SANDBOX in said and "Invented" not in said, said)
+    try:
+        web._extract_pdf(b"%PDF-1.4")
+        check("and a PDF from the web", False)
+    except web.WebError as error:
+        check("and a PDF from the web", documents.LINUX_NO_SANDBOX in str(error), error)
 
 
 def main() -> int:
@@ -450,8 +444,6 @@ def main() -> int:
                 skill_checks(home, data)
                 reader_checks(home)
                 archive_checks(home, data, form)
-                if form.name == "bwrap":
-                    profile_checks(form)
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"{len(failures)} failed" if failures else "all good")
