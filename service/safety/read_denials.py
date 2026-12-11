@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from service import hostplatform
 from service.safety import shell_sandbox
 from service.skills.sandbox import _q
 
@@ -35,6 +36,11 @@ def denied_read_roots() -> list[Path]:
                                       "Keychains", "Suggestions", "HomeKit", "Accounts")]
     roots += [lib / "Application Support" / name for name in ("AddressBook", "Google", "Firefox",
                                                               "com.apple.sharedfilelist", "Claude")]
+    if hostplatform.IS_LINUX:
+        # The Linux places for the same things: every key and sign-in the policy names, Harbor's
+        # own folders, and the sockets in the runtime folder.
+        from service.safety.policy import _credential_roots
+        roots += _credential_roots()
     return list(dict.fromkeys(roots))
 
 

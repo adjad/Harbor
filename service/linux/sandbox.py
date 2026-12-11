@@ -473,6 +473,11 @@ def full_access_allowed() -> bool:
     return works()
 
 
+def full_access_pending() -> bool:
+    """Whether the answer above is only "not proven yet"."""
+    return known()[0] == "checking"
+
+
 def failed(returncode: int | None) -> bool:
     """Whether a finished command is one the jail refused to start. The next one checks
     again rather than trust a proof that no longer holds."""
