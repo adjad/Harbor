@@ -308,9 +308,10 @@ class GnomeExtension:
     def set_status(self, kind: str, count: int, progress: float, label: str) -> None:
         self._call("SetStatus", "(sids)", kind, int(count), float(progress), label)
 
-    def set_menu(self, rows: list[tuple[str, str]]) -> None:
-        """(id, title) for each row of the button's menu; ("", "") is a line between two."""
-        self._call("SetMenu", "(a(ss))", rows)
+    def set_menu(self, rows: list[tuple[str, str]], done: Callable[[bool], Any] = lambda _ok: None) -> None:
+        """(id, title) for each row of the button's menu; ("", "") is a line between two. `done(True)`
+        when the button is there and has them; an older extension has no menu."""
+        self._call("SetMenu", "(a(ss))", rows, done=lambda answer: done(answer is not None))
 
     def grab_keys(self, on: bool) -> None:
         self._keys_wanted = bool(on)

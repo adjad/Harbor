@@ -128,6 +128,8 @@ class AskModel:
         self.ctx, self.changed, self._now = ctx, changed, now
         self.say: Callable[[str], Any] = lambda words: None
         """Tells a screen reader, for what appears without the person moving there. The view sets it."""
+        self.unlocked: Callable[[Callable[[], Any]], Any] = lambda then: then()
+        """Runs something unless the screen is locked. The view sets it."""
         self.box = ""
         self.attachment: Attachment | None = None
         self.reading = False
@@ -501,12 +503,14 @@ class AskModel:
         words = ("Harbor couldn't answer: " if reply.error else "Harbor: ") + read_out(text)
 
         def spoken(status: int, answer: Any) -> None:
-            if not (status == 200 and isinstance(answer, dict) and answer.get("speaking") is True):
+            speaking = status == 200 and isinstance(answer, dict) and answer.get("speaking") is True
+            if not speaking and any(turn is reply for turn in self.turns):      # the chat may be gone by now
                 self.say(words)
 
         if not reply.error and self.ctx.can("voice"):
             # The service knows whether the person wants answers read aloud.
-            self.ctx.api.post("/voice/speak", {"text": text, "asked_by_voice": self._spoken}, spoken)
+            ask = {"text": text, "asked_by_voice": self._spoken}
+            self.unlocked(lambda: self.ctx.api.post("/voice/speak", ask, spoken))
         else:
             self.say(words)
 

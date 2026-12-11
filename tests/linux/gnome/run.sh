@@ -51,7 +51,11 @@ inner() {
 }
 # The uninstaller's command: GNOME stops the extension at once, and nothing of it stays behind.
 removal() {
-  PYTHONPATH="$repo/linux" python3 -m harbor_shell.surface.gnome --remove || { echo "FAIL removing the extension"; return 1; }
+  other="$(dirname "$dest")/other@example.com"
+  mkdir -p "$other"
+  for _ in first second; do
+    PYTHONPATH="$repo/linux" python3 -m harbor_shell.surface.gnome --remove || { echo "FAIL removing the extension"; return 1; }
+  done
   for _ in $(seq 1 20); do
     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
       --method org.freedesktop.DBus.NameHasOwner com.harbor.assistant.Shell | grep -q false && break
@@ -59,6 +63,7 @@ removal() {
   done
   gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
     --method org.freedesktop.DBus.NameHasOwner com.harbor.assistant.Shell | grep -q false || { echo "FAIL it still runs"; return 1; }
+  [ -d "$other" ] || { echo "FAIL another extension went too"; return 1; }
   [ ! -e "$dest" ] || { echo "FAIL its folder is still there"; return 1; }
   if gsettings list-recursively org.gnome.shell | grep -F "$uuid"; then echo "FAIL GNOME still lists it"; return 1; fi
   echo "PASS removing the extension leaves nothing"

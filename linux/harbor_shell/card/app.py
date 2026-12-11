@@ -19,6 +19,8 @@ from ..surface import layer, placement as places, portal_bus  # noqa: E402
 from ..surface.gnome import GnomeExtension, refresh_seen  # noqa: E402
 from ..surface.hotkeys import Hotkeys, own_connection  # noqa: E402
 from . import notices  # noqa: E402
+from ..kit import widgets  # noqa: E402
+from .aloud import Aloud  # noqa: E402
 from .backend import Service  # noqa: E402
 from .card import Card  # noqa: E402
 from .clipboard import READ, WRITE, Clipboard  # noqa: E402
@@ -108,6 +110,13 @@ class App:
         self._choose_place()
         self._listen_for_keys()
         if self.bus is not None:
+            try:
+                system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+                system.set_exit_on_close(False)
+            except GLib.Error:
+                system = None
+            aloud = Aloud(self.bus, system)
+            widgets.unlocked, widgets.heard = aloud.unlocked, aloud.heard
             self.notifier = Notifier(self.bus, act=self._pressed, remember=KeyStore(state_dir() / "notified.json"))
             self.tray = Tray(self.bus, activate=lambda x, y: self._icon(), secondary=lambda: self.act("voice"),
                              items=self._menu, chosen=self._chosen, menu_opening=lambda: None, hosted=self._hosted)
@@ -224,16 +233,13 @@ class App:
         if was_open:
             self.card.placement.open(None, "exclusive")
         self._share_keys()
+        self._one_icon(False)       # until the extension says that its button has the menu
         self._show_status()
-        if present:
-            self.extension.version(self._one_icon)
-        elif self.tray:
-            self.tray.set_shown(True)
 
-    def _one_icon(self, version: int) -> None:
-        """GNOME's own button stands in for the status icon once it has the icon's menu too."""
-        if self.tray and self.extension.present:
-            self.tray.set_shown(version < 2)
+    def _one_icon(self, has_menu: bool) -> None:
+        """GNOME's own button stands in for the status icon, but only while it can do what the icon can."""
+        if self.tray:
+            self.tray.set_shown(not (has_menu and self.extension.present))
 
     def _share_keys(self) -> None:
         """The extension takes the keys only where the desktop has no other way to give them."""
@@ -374,7 +380,8 @@ class App:
         if self.tray:
             self.tray.refresh_menu()
         if self.extension:
-            self.extension.set_menu([("", "") if row.separator else (row.id, row.title) for row in self._menu()])
+            self.extension.set_menu([("", "") if row.separator else (row.id, row.title) for row in self._menu()],
+                                    self._one_icon)
 
     def _count(self, page: str, count: int) -> None:
         self._counts[page] = max(0, count)

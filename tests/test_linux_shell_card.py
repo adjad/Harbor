@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 
-from harbor_shell.card import autostart, backend, notices  # noqa: E402
+from harbor_shell.card import aloud, autostart, backend, notices  # noqa: E402
 from harbor_shell.card.backend import Api, Service  # noqa: E402
 from harbor_shell.card.clipboard import READ, WRITE, Clipboard  # noqa: E402
 from harbor_shell.card.settings import Settings  # noqa: E402
@@ -836,3 +836,13 @@ def test_the_edge_arms_and_opens_exactly_as_on_the_mac():
             assert edge.should_open(zone, s["down"], s["collapsed"]) == s["opens"], history
             if n == 0 and not s["collapsed"]:
                 edge.did_collapse(s["zone"])
+
+
+# ---- what may be said aloud
+
+@pytest.mark.parametrize("asked, wanted", [
+    ("object:announcement", True), ("Object:Announcement:", True), ("object:announcement:polite", True),
+    ("object", True), ("object:", True), ("", True), ("object:state-changed:focused", False), ("window:activate", False)])
+def test_only_a_program_that_asked_for_announcements_counts_as_listening(asked, wanted):
+    assert aloud.wants_announcements([asked]) is wanted
+    assert aloud.wants_announcements([]) is False

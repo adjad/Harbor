@@ -690,6 +690,22 @@ def test_an_answer_is_never_said_by_harbors_voice_and_the_screen_reader_both(ask
     assert heard == ([] if quiet else ["Harbor: Two things:\nBoat\noars"])
 
 
+def test_nothing_is_read_out_behind_a_locked_screen(ask, heard):
+    ask.ctx.abilities |= {"voice"}
+    ask.unlocked = lambda then: None
+    send(ask, "What is due?").send(ANSWER, {"type": "done"})
+    assert ask.ctx.api.sent("POST", "/voice/speak") == [] and heard == []
+
+
+def test_an_answer_is_not_said_once_its_chat_was_left(ask, heard):
+    ask.ctx.abilities |= {"voice"}
+    ask.ctx.api.hold = True
+    send(ask, "What is due?").send(ANSWER, {"type": "done"})
+    ask.new_chat()
+    ask.ctx.api.flush()
+    assert ask.ctx.api.sent("POST", "/voice/speak") and heard == []
+
+
 def test_a_screen_reader_is_told_what_went_wrong_but_not_that_the_person_pressed_stop(ask, heard):
     send(ask, "What is due?").send({"type": "error", "message": "It broke."})
     assert heard == ["Harbor couldn't answer: It broke."]

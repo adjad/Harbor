@@ -104,6 +104,7 @@ class Core {
         this._rows = 0;
         this._shownRows = '';
         this._hold = 0;
+        this._ownId = 0;
     }
 
     start() {
@@ -116,7 +117,6 @@ class Core {
             exported.export(bus, path);
             return exported;
         });
-        this._ownId = Gio.bus_own_name_on_connection(bus, OWN_NAME, Gio.BusNameOwnerFlags.NONE, null, null);
         this._nocId = bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
             '/org/freedesktop/DBus', null, Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _n, params) => {
                 const [name, , next] = params.deepUnpack();
@@ -131,6 +131,12 @@ class Core {
             this._watchWindow(actor.meta_window);
         this._watchId = Gio.bus_watch_name(Gio.BusType.SESSION, HARBOR_NAME, Gio.BusNameWatcherFlags.NONE,
             (_c, _n, owner) => this._ownerAppeared(owner), () => this._ownerVanished());
+    }
+
+    // Last, once it is known who Harbor is: from here on Harbor calls, and hides its own icon.
+    _ready() {
+        if (!this._ownId && this._button)
+            this._ownId = Gio.bus_own_name_on_connection(Gio.DBus.session, OWN_NAME, Gio.BusNameOwnerFlags.NONE, null, null);
     }
 
     stop() {
@@ -277,6 +283,7 @@ class Core {
         if (this._button)
             this._button.visible = true;
         this._buildSensors();
+        this._ready();
     }
 
     _ownerVanished() {
@@ -292,6 +299,7 @@ class Core {
         this._setMenu([]);
         if (this._button)
             this._button.visible = false;
+        this._ready();
     }
 
     // The bus objects
@@ -314,6 +322,8 @@ class Core {
                 reply(invocation);
             }),
             SetMenuAsync: ([rows], invocation) => this._guard(invocation, () => {
+                if (!this._menu)
+                    throw new Error('There is no button to hold a menu.');
                 this._setMenu(rows);
                 reply(invocation);
             }),

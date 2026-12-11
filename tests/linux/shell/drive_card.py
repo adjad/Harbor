@@ -44,7 +44,7 @@ from harbor_shell.surface import layer  # noqa: E402
 layer.preload(options.library or None)
 
 from fake_service import FakeService  # noqa: E402
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
@@ -273,6 +273,63 @@ def elsewhere(view):
     check("then a press counts again", view.model._settled(view.model.pending))
 
 
+def in_private():
+    """A locked screen and a closed card: the answer arrives, and a screen reader is told nothing."""
+    locked = [False]
+    saver = Gio.DBusNodeInfo.new_for_xml(
+        '<node><interface name="org.freedesktop.ScreenSaver"><method name="GetActive"><arg type="b" direction="out"/>'
+        "</method></interface></node>").lookup_interface("org.freedesktop.ScreenSaver")
+    app.bus.register_object("/ScreenSaver", saver, lambda *call: call[-1].return_value(GLib.Variant("(b)", (locked[0],))),
+                            None, None)
+    Gio.bus_own_name_on_connection(app.bus, "org.freedesktop.ScreenSaver", Gio.BusNameOwnerFlags.NONE, None, None)
+    yield Until(lambda: _owned("org.freedesktop.ScreenSaver"), 5)
+    model = app.card.widget("ask").model
+
+    def ask():
+        turns = len(model.turns)
+        model.box = "What's on today?"
+        model.submit()
+        yield Until(lambda: len(model.turns) == turns + 2 and not model.busy)
+        check("the answer came", len(model.turns) == turns + 2)
+        yield Until(seconds=1.5)
+
+    def card(shown: bool):
+        if shown:
+            app.card.open("key")
+        else:
+            app.card.close()
+        yield Until(lambda: app.card.window.get_mapped() == shown and not app.card.reveal.moving, 5)
+
+    for name, lock, shown in (("behind a locked screen", True, True), ("from a closed card", False, False)):
+        yield from card(shown)
+        locked[0], before = lock, len(told())
+        yield from ask()
+        check(f"nothing is read out {name}", len(told()) == before, told()[before:])
+    yield from card(True)
+    before = len(told())
+    yield from ask()
+    check("with the card open and unlocked it is read again",
+          len([x for x in told()[before:] if x.startswith("Harbor: ")]) == 1, told()[before:])
+    yield from card(False)
+
+
+def icon_comes_back():
+    """GNOME's button stands in for the status icon only while it is there."""
+    def rows() -> list[str]:
+        return [row.id for row in app._menu() if not row.separator]
+
+    for turn in ("first", "second"):
+        yield Until(lambda: app.extension.present and not app.tray._shown, 10)
+        check(f"with GNOME's button there is one icon ({turn} time)", app.extension.present and not app.tray._shown)
+        subprocess.Popen(["gnome-extensions", "disable", "harbor@adjad.github.io"])
+        yield Until(lambda: not app.extension.present, 10)
+        check(f"without the extension the status icon is back, with Quit ({turn} time)",
+              not app.extension.present and app.tray._shown and "quit" in rows(), rows())
+        subprocess.Popen(["gnome-extensions", "enable", "harbor@adjad.github.io"])
+    yield Until(lambda: app.extension.present and not app.tray._shown, 10)
+    check("and steps aside again", not app.tray._shown)
+
+
 def steps():
     card, state = app.card, app.card.state
     yield Until(lambda: app.service.state()["state"] == "ready")
@@ -388,6 +445,10 @@ def steps():
     check("the card shrinks when its page does", card.window.get_height() < tall, (tall, card.window.get_height()))
     yield from one_question()
     yield Until(lambda: not card.window.get_visible(), 5)
+    if options.aloud:
+        yield from in_private()
+    if options.rung == "gnome":
+        yield from icon_comes_back()
 
     if options.point:
         yield from push()
