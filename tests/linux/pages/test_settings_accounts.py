@@ -6,7 +6,7 @@ import pytest
 
 from tests.linux.pages.fakes import FakeContext, check_words, press, said, type_in
 from harbor_shell.pages.settings import accounts, spec
-from harbor_shell.pages.settings.accounts import AccountsPart, countdown
+from harbor_shell.pages.settings.accounts import AccountsPart, KeyringPart, countdown
 from harbor_shell.pages.settings.extras import ExtrasPart, size_words
 
 SECRET = "pw-Invented-42"
@@ -306,6 +306,90 @@ def test_a_store_that_needs_a_passphrase_warns_before_it_is_made():
     press(part, "account_store_make_file")
     assert sent(ctx, "POST", "/linux/secrets/file") == [{"passphrase": PASSPHRASE}]
     nowhere(part, PASSPHRASE)
+
+
+GONE = {"backend": "none", "state": "setup", "leaves": "keyring",
+        "detail": "That keyring isn't there now. Harbor no longer sees those passwords if you go on."}
+BOXES = ("store_passphrase", "store_passphrase_again")
+FILE = "/linux/secrets/file"
+
+
+def keyring_gone(**routes):
+    ctx = FakeContext({"GET /linux/secrets": GONE, f"POST {FILE}": {**READY, "backend": "file"}, **routes})
+    part = KeyringPart(ctx, "store")
+    ctx.on_show(part.load)
+    ctx.on_hide(part.leave)
+    ctx.show()
+    return ctx, part
+
+
+def fill(part):
+    for box in BOXES:
+        type_in(part, box, PASSPHRASE)
+
+
+def asked_first(part):
+    """The default: what would be lost is on screen, and nothing to type a passphrase in."""
+    shown = spec.words(part.view())
+    return GONE["detail"] in shown and spec.find(part.view(), "store_make_file") is None
+
+
+def test_a_keyring_that_went_away_is_not_left_by_default():
+    ctx, part = keyring_gone()
+    assert asked_first(part)
+    check_words(part)
+    part.act(("store_make_file",))                      # not even when something asks for it anyway
+    part.drafts.update(dict.fromkeys(BOXES, PASSPHRASE))
+    part.act(("store_make_file",))
+    assert not sent(ctx, "POST", FILE)
+    nowhere(part, PASSPHRASE)
+
+
+def test_leaving_the_keyring_is_said_only_after_a_clear_yes():
+    ctx, part = keyring_gone()
+    press(part, "store_leave_keyring")
+    assert GONE["detail"] in said(part) and "can't recover it" in said(part) and "Leave the keyring" in said(part)
+    check_words(part)
+    assert repr(part.view()).count("store_make_file") == 1      # only its button: Enter is no yes
+    assert not sent(ctx, "POST", FILE)
+    fill(part)
+    press(part, "store_make_file")
+    assert sent(ctx, "POST", FILE) == [{"passphrase": PASSPHRASE, "leave_keyring": True}]
+    nowhere(part, PASSPHRASE)
+
+
+@pytest.mark.parametrize("way", ["cancel", "close"])
+def test_backing_out_of_leaving_the_keyring_is_a_no(way):
+    ctx, part = keyring_gone()
+    press(part, "store_leave_keyring")
+    fill(part)
+    if way == "cancel":
+        press(part, "store_keyring_check")
+    else:
+        ctx.hide()
+        ctx.show()
+    assert asked_first(part) and not sent(ctx, "POST", FILE)
+    nowhere(part, PASSPHRASE)
+
+
+@pytest.mark.parametrize("answer", [(0, None), (400, {"detail": "Choose a passphrase of at least 10 characters."}),
+                                    (409, {"detail": GONE["detail"]}), (500, None)])
+def test_any_error_while_leaving_the_keyring_is_a_no(answer):
+    ctx, part = keyring_gone(**{f"POST {FILE}": answer})
+    press(part, "store_leave_keyring")
+    fill(part)
+    press(part, "store_make_file")
+    assert asked_first(part) and said(part).count(GONE["detail"]) == 1
+    nowhere(part, PASSPHRASE)
+
+
+def test_a_keyring_learned_of_only_when_saving_is_asked_about():
+    plain = {"backend": "none", "state": "setup", "detail": "This computer has no keyring."}
+    ctx, part = keyring_gone(**{"GET /linux/secrets": plain, f"POST {FILE}": (400, {"detail": GONE["detail"]})})
+    ctx.routes["GET /linux/secrets"] = GONE
+    fill(part)
+    press(part, "store_make_file")
+    assert sent(ctx, "POST", FILE) == [{"passphrase": PASSPHRASE}] and asked_first(part)
 
 
 # --- which calendar Harbor writes to

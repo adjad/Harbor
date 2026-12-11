@@ -165,6 +165,22 @@ def accounts_pair(ctx):
     return lambda page: page.model.act(("account_connect", "harbor_phone"))
 
 
-SCENES = {**whole({"general": general, "general-gnome": general_gnome, "brief": brief, "brief-act": brief_act,
+GONE = {"backend": "none", "state": "setup", "leaves": "keyring", "detail": (
+    "Harbor kept passwords in a keyring on this computer, and that keyring isn't there now. If you set a passphrase "
+    "instead, Harbor no longer sees those passwords, and you will have to sign in and enter your keys again.")}
+
+
+def keyring_gone(ctx):
+    _models(ctx, NO_CLOUD, local=False, recommended=None, models=[], no_local_reason="This computer can't run a model.")
+    ctx.api.reply("GET", "/linux/secrets", GONE)
+
+
+def keyring_leave(ctx):
+    keyring_gone(ctx)
+    return lambda page: page.model.act(("cloud_leave_keyring",))
+
+
+SCENES = {**whole({"keyring-gone": keyring_gone, "keyring-leave": keyring_leave,
+                   "general": general, "general-gnome": general_gnome, "brief": brief, "brief-act": brief_act,
                    "advanced": advanced, "models": models, "models-new": models_new, "models-none": models_none,
                    "privacy": privacy, "accounts": accounts, "accounts-pair": accounts_pair}), "brief-short": short(brief)}

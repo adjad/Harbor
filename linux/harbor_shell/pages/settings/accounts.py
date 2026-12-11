@@ -146,13 +146,15 @@ class KeyringPart(Part):
     def __init__(self, ctx: Any, owner: str):
         super().__init__(ctx)
         self.owner = owner
-        self.state: dict | None = None              # {"backend", "state", "detail"}
+        self.state: dict | None = None              # {"backend", "state", "detail"[, "leaves"]}
+        self.leaving = False                        # the person asked to go on without their old keyring
         self.busy, self.problem, self.resets = False, "", 0
         self.opened: Callable[[], None] = lambda: None      # the owner's follow-up once it is ready
         self.boxes = (f"{owner}_passphrase", f"{owner}_passphrase_again")
         setattr(self, f"do_{owner}_unlock", self.unlock)
         setattr(self, f"do_{owner}_make_file", self._make_file)
         setattr(self, f"do_{owner}_keyring_check", self._check)
+        setattr(self, f"do_{owner}_leave_keyring", self._leave_keyring)
 
     def load(self) -> None:
         super().load()
@@ -160,14 +162,22 @@ class KeyringPart(Part):
 
     def leave(self) -> None:
         super().leave()
+        self.leaving = False
         self._take_boxes()
 
     def look(self) -> None:
+        self.leaving = False                        # whatever is found, the person is asked again
         self.read("/linux/secrets", self.known, lambda _why, _status: None)
 
     def known(self, data: dict) -> None:
         if "state" in data:
             self.state = data
+            self.leaving = self.leaving and self.leaves
+
+    @property
+    def leaves(self) -> bool:
+        """Harbor kept passwords in a keyring that isn't there now; its own file would hide them."""
+        return bool(self.state) and self.state["state"] == "setup" and bool(self.state.get("leaves"))
 
     @property
     def ready(self) -> bool:
@@ -202,6 +212,8 @@ class KeyringPart(Part):
 
         def failed(why: str) -> None:
             self.busy, self.problem = False, why
+            if path.endswith("/file"):
+                self.look()                         # the keyring may be back, or be one to warn about
         self.change("post", path, body, done, failed)
         self.changed()
 
@@ -216,15 +228,23 @@ class KeyringPart(Part):
         self.problem = "Type your passphrase first."
         self.changed()
 
+    def _leave_keyring(self) -> None:
+        self.leaving, self.problem = self.leaves, ""
+        self.changed()
+
     def _make_file(self) -> None:
         first, again = self._take_boxes()
+        if self.busy or (self.leaves and not self.leaving):
+            return
         if first and first == again:
-            return self._send("/linux/secrets/file", {"passphrase": first})
+            agreed = {"leave_keyring": True} if self.leaves else {}
+            return self._send("/linux/secrets/file", {"passphrase": first, **agreed})
         self.problem = "Those don't match. Type the same passphrase twice." if first else "Choose a passphrase."
         self.changed()
 
     def _check(self) -> None:
         self.problem = ""
+        self._take_boxes()
         self.look()
         self.changed()
 
@@ -235,6 +255,8 @@ class KeyringPart(Part):
         state, detail = self.state["state"], self.state["detail"]
         if state == "locked":
             rows = [spec.Row("Your saved passwords are locked", detail, "warn"), *self.unlock_rows()]
+        elif self.leaves:
+            rows = self._leaving_rows(detail)
         elif state == "setup":
             rows = [spec.Row("Choose a passphrase", detail or "Harbor keeps your passwords in a locked file."),
                     self._box(0, "Passphrase", "make_file"), self._box(1, "The same passphrase again", "make_file"),
@@ -244,6 +266,21 @@ class KeyringPart(Part):
             rows = [spec.Row("Harbor can't keep passwords on this computer", detail, "bad",
                              (button("Check again", f"{self.owner}_keyring_check"),))]
         return (spec.Card(tuple(rows), key=f"{self.owner}-keyring"),)
+
+    def _leaving_rows(self, detail: str) -> list[Any]:
+        """Staying with the keyring is the default: the boxes are there only once the person asks."""
+        check = f"{self.owner}_keyring_check"
+        rows: list[Any] = [spec.Row("Your keyring isn't there", detail, "warn")]
+        if not self.leaving:
+            problem = [spec.Note(self.problem, "bad")] if self.problem and self.problem != detail else []
+            return [*rows, *problem, spec.Controls((
+                button("Check again", check, style="primary"),
+                button("Use a passphrase instead", f"{self.owner}_leave_keyring")))]
+        # No Enter here: only pressing the button that says it leaves the keyring.
+        rows += [self._box(0, "Passphrase"), self._box(1, "The same passphrase again"),
+                 spec.Note("Harbor can't recover it. If you forget it, you connect your accounts again."),
+                 *self._send_rows("Leave the keyring", "make_file")]
+        return rows if self.busy else [*rows, spec.Controls((button("Cancel", check),))]
 
     def unlock_rows(self) -> list[Any]:
         field = (spec.Field(self.boxes[0], "Passphrase", "Passphrase", secret=True, submit=(f"{self.owner}_unlock",),
@@ -255,8 +292,8 @@ class KeyringPart(Part):
             else button(label, f"{self.owner}_{verb}", style="primary")
         return [spec.Controls((*field, control)), *([spec.Note(self.problem, "bad")] if self.problem else [])]
 
-    def _box(self, which: int, label: str, verb: str) -> spec.Field:
-        return spec.Field(self.boxes[which], label, secret=True, submit=(f"{self.owner}_{verb}",),
+    def _box(self, which: int, label: str, verb: str = "") -> spec.Field:
+        return spec.Field(self.boxes[which], label, secret=True, submit=(f"{self.owner}_{verb}",) if verb else None,
                           reset=self.resets, wide=True, show_label=True)
 
 
