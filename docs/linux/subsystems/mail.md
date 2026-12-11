@@ -162,9 +162,11 @@ person granted to the Google project, for all of its clients, so it also signs t
 on a Mac that uses the same project. Nothing Google answers shows whether there is such a sign-in.
 So Harbor asks Google to end one only when the person disconnects or resets Harbor. A sign-in that
 fails half-way is not ended: its token is dropped, and the person is told that Google may list
-Harbor and that removing it there disconnects their other computers too. One case remains: Harbor
-stops, or the store fails, after the token was stored and before `gmail.json` names the account.
-The token is then listed as left over and ended at Google on the next start.
+Harbor and that removing it there disconnects their other computers too. If Harbor stops, or the
+store fails, after the token was stored and before `gmail.json` names the account, the token is
+listed under `unused_in_store` and deleted on the next start, again without asking Google. The
+confirmations before Disconnect and Reset say that the other computers are signed out too
+(`disconnect_note` and `reset_note` in the status, with Harbor's built-in Google app).
 
 | Choice | Gmail scopes | Other scopes |
 |---|---|---|
