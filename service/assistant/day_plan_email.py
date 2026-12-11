@@ -344,6 +344,7 @@ async def _approved_native_submission(operation, payload):
     from service.assistant.daily_workspace_api import email_store, self_identity
     from service.assistant.hub import hub
     from service.assistant.outbox import request
+    from service.linux import executors
     store, now = email_store(), time.time()
     config, own = store.settings(), self_identity()
     day = datetime.fromtimestamp(now, ZoneInfo(config["timezone"])).date().isoformat()
