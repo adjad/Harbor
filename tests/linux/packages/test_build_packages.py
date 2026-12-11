@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 
@@ -98,3 +99,15 @@ def test_an_archive_with_two_folders_is_refused(tmp_path):
         tar.add(tmp_path / "two", "two")
     with pytest.raises(packages.PackageError):
         packages.unpack(path, tmp_path / "into")
+
+
+@pytest.mark.parametrize("word", ["upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "1"])
+def test_an_upgrade_never_runs_the_removal(word, tmp_path):
+    """dpkg and rpm call the removal script for upgrades too; only "remove", "purge" and 0 are one."""
+    fake = tmp_path / "rm"
+    fake.write_text("#!/bin/sh\necho removed\n")
+    fake.chmod(0o755)
+    script = ROOT / "linux" / "packaging" / "scripts" / "postremove.sh"
+    env = {"PATH": str(tmp_path)}
+    assert subprocess.run(["/bin/sh", script, word], env=env, capture_output=True, text=True).stdout == ""
+    assert subprocess.run(["/bin/sh", script, "remove"], env=env, capture_output=True, text=True).stdout == "removed\n"
