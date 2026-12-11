@@ -617,7 +617,9 @@ class _LaTeX:
             # An accent goes after each non-space character and the marks already on it.
             # Done in C by a regex: nested accents would otherwise re-walk the rest of a
             # long input at every level.
-            return _ACCENT_TARGET.sub("\\g<0>" + accent, self._argument())
+            arg = self._argument()
+            # Over a very long argument (a model stuck in a loop) the accent is skipped.
+            return arg if len(arg) > 200 else _ACCENT_TARGET.sub("\\g<0>" + accent, arg)
         if name in ("frac", "dfrac", "tfrac", "cfrac"):
             top = self._argument()
             bottom = self._argument()
@@ -666,12 +668,14 @@ class _LaTeX:
 
 def _script(arg: str, glyphs: dict[str, str], mark: str) -> str:
     """Script characters when every one has a glyph, else plain notation."""
-    body = [x for x in _clusters(arg) if not _is_ws(x)]
+    if arg.isascii():
+        body = [x for x in arg if x not in _WS]
+    else:
+        body = [x for x in _clusters(arg) if not _is_ws(x)]
     if not body:
         return ""
-    mapped = [glyphs[x] for x in body if x in glyphs]
-    if len(mapped) == len(body):
-        return "".join(mapped)
+    if all(x in glyphs for x in body):
+        return "".join(glyphs[x] for x in body)
     text = "".join(body)
     return mark + text if len(body) == 1 else mark + "(" + text + ")"
 
@@ -679,11 +683,12 @@ def _script(arg: str, glyphs: dict[str, str], mark: str) -> str:
 def _atom(s: str) -> str:
     """A fraction part or radicand, in parentheses unless it is one unbroken token."""
     t = s.strip(SPACES)
-    if all(_is_letter(x) or _is_number(x) or x == "." for x in _clusters(t)):
+    if _ATOM_RE.fullmatch(t):
         return t
     return "(" + t + ")"
 
 
+_ATOM_RE = re.compile(r"(?:[^\W_]|[.\u0300-\u036f])*")
 _ACCENT_TARGET = re.compile(r"[^\s][\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff]*")
 _WRAPPERS = frozenset((
     "text", "mbox", "textrm", "textbf", "textit", "mathrm", "mathbf", "mathit", "mathsf",

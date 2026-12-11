@@ -126,38 +126,40 @@ def scroll(child: Gtk.Widget, max_height: int = 0) -> Gtk.ScrolledWindow:
     return view
 
 
-class Pinned(Gtk.Widget):
+class _PinnedLayout(Gtk.LayoutManager):
+    __gtype_name__ = "HarborPinnedLayout"
+    width = 0
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, widget, orientation, _for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return self.width, self.width, -1, -1
+        minimum, natural, _, _ = widget.get_first_child().measure(orientation, self.width)
+        return minimum, natural, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        widget.get_first_child().allocate(width, height, baseline, None)
+
+
+class Pinned(Gtk.Box):
     """Holds its child at one width, so long text wraps instead of widening the card."""
 
     __gtype_name__ = "HarborPinned"
 
     def __init__(self, child: Gtk.Widget, width: int):
         super().__init__()
-        self.width = width
         self.child = child
-        child.set_parent(self)
+        self._layout = _PinnedLayout()
+        self._layout.width = width
+        self.set_layout_manager(self._layout)
+        self.append(child)
 
     def set_width(self, width: int) -> None:
-        if width != self.width:
-            self.width = width
+        if width != self._layout.width:
+            self._layout.width = width
             self.queue_resize()
-
-    def do_get_request_mode(self):
-        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
-
-    def do_measure(self, orientation, _for_size):
-        if orientation == Gtk.Orientation.HORIZONTAL:
-            return self.width, self.width, -1, -1
-        minimum, natural, _, _ = self.child.measure(orientation, self.width)
-        return minimum, natural, -1, -1
-
-    def do_size_allocate(self, width, height, baseline):
-        self.child.allocate(width, height, baseline, None)
-
-    def do_dispose(self):
-        if self.child is not None:
-            self.child.unparent()
-            self.child = None
 
 
 # ---- text and icons
@@ -648,6 +650,44 @@ def empty_state(title: str, detail: str = "", *, icon_name: str = "", action: Gt
 
 # ---- typing
 
+class _GrowingLayout(Gtk.LayoutManager):
+    __gtype_name__ = "HarborGrowingLayout"
+    view: Gtk.TextView
+    limit = 0
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return widget.get_first_child().measure(orientation, -1)
+        buffer = self.view.get_buffer()
+        # The zero-width space gives an empty last line its height.
+        layout = self.view.create_pango_layout(buffer.get_text(*buffer.get_bounds(), False) + "\u200b")
+        if for_size > 0:
+            layout.set_width(for_size * Pango.SCALE)
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        height = min(layout.get_pixel_size()[1] + 1, self.limit)
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        widget.get_first_child().allocate(width, height, baseline, None)
+
+
+def _growing(view: Gtk.TextView, limit: int) -> Gtk.Box:
+    """Holds a text view as tall as its text up to `limit`, then it scrolls.
+
+    Measured with Pango: a text view works its own height out later, when idle, and the field
+    would show its last line cut off until then."""
+    layout = _GrowingLayout()
+    layout.view, layout.limit = view, limit
+    box = Gtk.Box(hexpand=True, layout_manager=layout)
+    # EXTERNAL: it scrolls, but there is no scrollbar to set a minimum height.
+    box.append(Gtk.ScrolledWindow(child=view, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                  vscrollbar_policy=Gtk.PolicyType.EXTERNAL))
+    return box
+
+
 class Field(Gtk.Box):
     """A text field. Return submits; with `multiline`, Shift+Return starts a new line and the
     field grows to `max_lines` before it scrolls.
@@ -675,9 +715,8 @@ class Field(Gtk.Box):
                                   can_target=False, halign=Gtk.Align.START, valign=Gtk.Align.START,
                                   ellipsize=Pango.EllipsizeMode.END)
             line = tokens.TEXT[role] * 1.36 * theme.current().scale
-            holder = scroll(self.view, round(line * max_lines))
-            holder.set_hexpand(True)
-            over = Gtk.Overlay(child=holder, hexpand=True)
+            self._fit = _growing(self.view, round(line * max_lines))
+            over = Gtk.Overlay(child=self._fit, hexpand=True)
             over.add_overlay(self.hint)
             margins(over, pad_y, pad_x, pad_y, pad_x)
             self.append(over)
@@ -735,6 +774,7 @@ class Field(Gtk.Box):
     def _edited(self, *_args) -> None:
         if self.multiline:
             self._hint()
+            self._fit.queue_resize()
         if not self._quiet and self._changed:
             self._changed(self.text)
 

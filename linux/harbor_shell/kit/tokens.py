@@ -183,12 +183,12 @@ def css(t: Tokens = Tokens()) -> str:
 .h-tag.bad {{ color: {t.bad}; box-shadow: inset 0 0 0 1px rgba(255,138,128,0.4); }}
 .h-tag.strong {{ color: {t.primary}; box-shadow: inset 0 0 0 1px {t.secondary}; }}
 
-.h-switch {{ all: unset; min-width: 34px; min-height: 20px; border-radius: 999px; padding: 2px;
+.h-switch {{ all: unset; min-width: 36px; min-height: 18px; border-radius: 999px; padding: 2px;
   background-color: {t.control_fill}; {move} }}
 .h-switch:checked {{ background-color: {t.primary}; }}
 .h-switch:disabled {{ opacity: 0.4; }}
 .h-switch > image {{ opacity: 0; -gtk-icon-size: 1px; min-width: 0; min-height: 0; margin: 0; padding: 0; }}
-.h-switch > slider {{ all: unset; min-width: 16px; min-height: 16px; border-radius: 999px;
+.h-switch > slider {{ all: unset; min-width: 18px; min-height: 18px; border-radius: 999px;
   background-color: {_grey(0.85)}; }}
 .h-switch:checked > slider {{ background-color: rgb(0,0,0); }}
 
