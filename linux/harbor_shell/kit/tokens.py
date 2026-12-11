@@ -128,7 +128,7 @@ window.h-sensor {{ background: {_white(0.01)}; box-shadow: none; border-radius: 
     out.append(f"""
 .h-button {{ all: unset; {move} }}
 .h-button:focus-visible, .h-row:focus-visible, .h-seg:focus-visible, .h-switch:focus-visible {{ {ring} }}
-.h-button:disabled {{ opacity: 0.4; }}
+.h-button:disabled, .h-button.waiting {{ opacity: 0.4; }}
 
 .h-button.quiet, .h-button.primary, .h-button.danger {{ border-radius: 999px; padding: 5px 14px;
   font-size: {t.px(TEXT['body'])}; font-weight: 500; }}

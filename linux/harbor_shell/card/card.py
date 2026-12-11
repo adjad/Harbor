@@ -11,7 +11,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 from ..kit import tokens, widgets as w
 from ..kit.markdown_text import exact
-from ..pages import Answer, ConfirmCard, PageSpec
+from ..pages import SETTLE_SECONDS, Answer, ConfirmCard, PageSpec
 from ..surface.placement import TITLE
 from .context import Context
 from .reveal import Reveal
@@ -303,7 +303,8 @@ class Card:
         self._questions.unseen()
         if self._questions.first and self._question:
             number = self._questions.first[0]
-            self._unseen = w.when_painted(self._question, lambda: self._questions.shown(number))
+            self._unseen = w.when_settled(self._question, self._question.yes, SETTLE_SECONDS,
+                                          lambda: self._questions.shown(number))
 
     def aside(self) -> Callable[[], None]:
         """Out of the way of another window, with everything as it was. Call the result to come back."""
@@ -553,6 +554,7 @@ class Card:
             w.label(card.always, "footnote", tone="muted") if card.always else None,
             w.hbox(w.spacer(), deny, always, allow), style="ready")
         self.slot.append(question)
+        question.yes = [b for b in (always, allow) if b]
         self._question = question
         self.slot.set_visible(True)
         self.stack.set_sensitive(False)

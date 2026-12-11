@@ -498,6 +498,8 @@ class AskModel:
         self.details.finished = self._now()
         reply.details, reply.trace = self.details, self.trace
         self.turns.append(reply)
+        if self._drafted and not reply.draft:       # the answer had words of its own
+            self.turns.append(Turn("assistant", self._drafted.line, draft=self._drafted.id))
         self._settle()
         following = self.queue.complete(turn)
         if following:
@@ -641,12 +643,23 @@ class AskModel:
                 "session_id": card.session, "action_id": card.action, "approved": False, "scope": "once",
                 **({"request_id": card.request} if card.request else {})})
 
-    def edit_draft(self) -> None:
+    def _outdated(self, pressed: Draft | None) -> bool:
+        """`of` is the draft whose card was pressed: a late press on an old one never acts on the next."""
+        if pressed is None or pressed is self.draft:
+            return False
+        self.ctx.notice("That draft isn't here any more. Nothing was done.")
+        return True
+
+    def edit_draft(self, *, of: Draft | None = None) -> None:
+        if self._outdated(of):
+            return
         if self.draft and self.draft.state in ("draft", "failed"):
             self.draft.editing = not self.draft.editing
             self.changed()
 
-    def discard_draft(self) -> None:
+    def discard_draft(self, *, of: Draft | None = None) -> None:
+        if self._outdated(of):
+            return
         if self.draft and self.draft.state != "sending":
             self._put_away_draft()
             self.changed()
@@ -663,7 +676,9 @@ class AskModel:
             if turn.draft == draft.id:
                 turn.text = draft.line
 
-    def send_draft(self) -> None:
+    def send_draft(self, *, of: Draft | None = None) -> None:
+        if self._outdated(of):
+            return
         draft = self.draft
         if draft is None or not draft.can_send or not self._settled(draft):
             return

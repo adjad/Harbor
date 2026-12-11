@@ -7,7 +7,7 @@ from typing import Any
 from ...kit import markdown_text, widgets as w
 from ...kit.chat import Composer, Transcript, bubble, question_leads
 from ...kit.markdown import Markdown, RollingMarkdown
-from .. import ConfirmCard
+from .. import SETTLE_SECONDS, ConfirmCard
 from . import attachments, rules
 from .cards import DraftCard, announcement, confirm_card, report_card
 from .model import AskModel, Chat, Turn
@@ -34,7 +34,7 @@ class AskView(Gtk.Box):
         self._answer_seen = False
         self._card: Any = None
         self._waits: dict[str, Any] = {}
-        self._above = (0, False)
+        self._above: tuple = ()
         self._listed: list[str] = []
         self._offered: list[str] = []
         self._again: list[str] = []
@@ -143,7 +143,8 @@ class AskView(Gtk.Box):
         if card is not None:
             self.model.drawn(card, in_sight=False)
             if widget is not None:
-                self._waits[which] = w.when_painted(widget, lambda: self.model.drawn(card))
+                self._waits[which] = w.when_settled(
+                    widget, widget.yes, SETTLE_SECONDS, lambda: self.model.drawn(card))
 
     def _hide(self) -> None:
         self.voice.cancel()
@@ -496,7 +497,7 @@ class AskView(Gtk.Box):
 
     def _draw_live(self) -> None:
         m = self.model
-        above = (len(m.turns), m.busy and not m.pending and not m.answer)
+        above = (len(m.turns), m.busy and not m.pending and not m.answer, m.pending and m.pending.action)
         if above != self._above:        # what stands above a draft has changed, so the draft moves
             self._above = above
             self._in_sight("draft", m.draft, self.draft_slot)

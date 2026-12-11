@@ -73,6 +73,41 @@ def when_painted(widget: Gtk.Widget, done: Action) -> Action:
     return cancel
 
 
+def set_waiting(button: Gtk.Widget, on: bool) -> None:
+    """A button whose press does not count yet: dimmed, and "unavailable" to a screen reader. It
+    keeps its place and the keyboard, and takes the press itself, so nothing under it gets one."""
+    toggle_class(button, "waiting", on)
+    button.update_state([Gtk.AccessibleState.DISABLED], [on or not button.get_sensitive()])
+
+
+def when_settled(widget: Gtk.Widget, buttons: Iterable[Gtk.Widget], seconds: float, painted: Action) -> Action:
+    """`buttons` show that they wait until `widget` has been in sight for `seconds`. `painted` runs
+    when that time starts, for whoever decides whether a press counts. Returns what cancels it."""
+    buttons, timer = list(buttons), [0]
+    for button in buttons:
+        set_waiting(button, True)
+
+    def over() -> bool:
+        timer[0] = 0
+        for button in buttons:
+            set_waiting(button, False)
+        return GLib.SOURCE_REMOVE
+
+    def seen() -> None:
+        painted()
+        timer[0] = GLib.timeout_add(int(seconds * 1000) + 5, over)      # never before a press counts
+
+    stop = when_painted(widget, seen)
+
+    def cancel() -> None:
+        stop()
+        if timer[0]:
+            GLib.source_remove(timer[0])
+            timer[0] = 0
+
+    return cancel
+
+
 def classes(widget: Gtk.Widget, *names: str) -> Gtk.Widget:
     for name in " ".join(names).split():
         widget.add_css_class(name)

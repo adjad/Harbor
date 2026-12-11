@@ -120,8 +120,8 @@ class Events(Protocol):
         sent when it changes; `shell.service()` has the state now. "abilities" follows a change in
         what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says. "moved": the page has
         just moved, or come back from behind another window or a question, so a press may have been
-        meant for what was there before. A button that does something for good should wait again for
-        `kit.widgets.when_painted` and SETTLE_SECONDS."""
+        meant for what was there before. A button that does something for good should wait again:
+        `kit.widgets.when_settled` with SETTLE_SECONDS."""
 
 
 class Shell(Protocol):

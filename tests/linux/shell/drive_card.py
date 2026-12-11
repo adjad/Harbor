@@ -142,13 +142,13 @@ def picture(name: str):
         check(f"a picture of {name}", path.is_file())
 
 
-def read_aloud(where: str, *expected: str):
+def read_aloud(where: str, *expected: str, ready: tuple = (), waiting: tuple = ()):
     """Every control on screen has a name a screen reader can say."""
     if options.aloud:
         check("a screen reader hears what the card announces", widgets.can_announce(app.card.window))
         app.card.hold("test")       # nobody touches it for longer than it would wait
         reader = subprocess.Popen([sys.executable, str(Path(__file__).with_name("read_aloud.py")), "com.harbor.assistant",
-                                   "--expect", *expected])
+                                   "--expect", *expected, "--ready", *ready, "--waiting", *waiting])
         yield Until(lambda: reader.poll() is not None, 25)
         app.card.release("test")
         check(f"a screen reader can name every control: {where}", reader.poll() == 0)
@@ -198,9 +198,11 @@ def one_question():
     ask("And this?")
     yes.emit("clicked")
     check("a press before the question can be read does nothing", heard == [])
+    check("and its button shows that it waits", yes.has_css_class("waiting"))
     yield from picture("question")
     yield Until(lambda: card._questions._shown[0], 5)
     yield Until(seconds=0.4)
+    check("its buttons look ready once they count", not yes.has_css_class("waiting"))
     yes.emit("clicked")
     yes.emit("clicked")
     check("a second press never answers the next question", heard == [Answer(True)], heard)
@@ -305,8 +307,14 @@ def steps():
     yield from picture("approval")
     check("the whole card is on the screen", *on_screen())
     yield from elsewhere(view)
-    yield from read_aloud("a question", "Deny", "Always allow", "Allow once")
     yield Until(lambda: view.model._settled(view.model.pending), 5)
+    yield Until(seconds=0.1)
+    yield from read_aloud("a question", "Deny", "Always allow", "Allow once", ready=("Deny", "Always allow", "Allow once"))
+    for yes in view.card_slot.get_first_child().yes:       # held there, for the reader is slower than 0.3 seconds
+        widgets.set_waiting(yes, True)
+    yield from read_aloud("a question that does not count yet", ready=("Deny",), waiting=("Always allow", "Allow once"))
+    for yes in view.card_slot.get_first_child().yes:
+        widgets.set_waiting(yes, False)
     button(view, "Allow once").emit("clicked")
     yield Until(lambda: not view.model.busy)
     approved = service.sent("/agent/approve")
