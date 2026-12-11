@@ -779,9 +779,12 @@ def test_every_route_that_changes_something_is_gated_or_checked():
 # The same, for the routes a Mac's service doesn't have: part -> its checked routes. Each part
 # fills in its own line in the change that adds the routes. A route a Mac also serves, even one that always
 # refuses there, goes in UNGATED_CHANGES.
-LINUX_ONLY_CHANGES: dict[str, set[str]] = {
+LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # service/linux/api.py
-    "foundation": set(),
+    "foundation": {
+        "POST /linux/local_port": "Only the card may open the port (peers.is_shell). Anything with the app key may "
+                                  "close it, which is always safe.",
+    },
     # calendar, reminders, notes and timers
     "calendar": set(),
     # mail and contacts

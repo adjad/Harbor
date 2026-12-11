@@ -116,7 +116,7 @@ def test_ensure_model_says_when_another_harbor_is_downloading(monkeypatch, tmp_p
 # -- a child that dies during `harbor chat` or `harbor ask` --------------------------------------
 
 class _FakeLauncher:
-    service_port, app_key = 1, "invented-key"
+    service_address, app_key = 1, "invented-key"
 
     def __init__(self, stopped: list):
         self.stopped = list(stopped)     # what exited() returns, call by call
@@ -262,7 +262,7 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
         return "settings"
 
     class _Launcher:
-        service_port, app_key = 1, "invented-key"
+        service_address, app_key = 1, "invented-key"
 
         def __init__(self, settings, say):
             seen["settings"] = settings

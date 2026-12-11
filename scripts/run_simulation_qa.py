@@ -1148,6 +1148,10 @@ ADDITIONAL_FULL_TESTS = {
     # The Linux vault, against a stand-in gocryptfs and a stand-in password store.
     "tests/test_linux_vault.py",
     "tests/test_linux_vault_crashes.py",
+    "tests/test_linux_dirs.py",
+    "tests/test_linux_hardware.py",
+    "tests/test_linux_signals.py",
+    "tests/test_linux_transport.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
