@@ -7,6 +7,12 @@ from service.linux.desktop.watch import Found, Watch
 
 log = logging.getLogger(__name__)
 AREA = "system"
+TOOLS = {
+    "open_app": (), "quit_app": (), "list_running_apps": (), "window_control": (),
+    "clipboard_read": (), "clipboard_write": (), "toggle_setting": (), "system_status": (),
+    # These three exist only on Linux.
+    "set_level": (), "media_control": (), "lock_or_sleep": (),
+}
 
 _BROKEN = "Harbor couldn't check whether this works on this computer. `harbor doctor` shows why."
 
@@ -93,7 +99,7 @@ def _look() -> Found:
               for title, reason in rows])
 
 
-watch = Watch(AREA, (*_TITLES, "toggle_setting", "set_level", "lock_or_sleep", "system_status"), _look)
+watch = Watch(AREA, tuple(TOOLS), _look)
 tools, doctor = watch.tools, watch.rows
 
 

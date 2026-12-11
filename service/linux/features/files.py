@@ -7,6 +7,7 @@ from service.linux.desktop.watch import Found, Watch
 
 log = logging.getLogger(__name__)
 AREA = "files"
+TOOLS = {"find_files": (), "organize_files": ()}
 
 
 def _look() -> Found:
@@ -19,16 +20,15 @@ def _look() -> Found:
         log.exception("the file search probe failed")
         finding = ("Finding files", "limited",
                    "Harbor couldn't check for a file index. It will look through your folders itself.")
-    return Found(dict(ALWAYS), [finding, ("Organizing files", "ok", "Works on this desktop.")])
+    return Found(tools(), [finding, ("Organizing files", "ok", "Works on this desktop.")])
 
 
-ALWAYS = {"find_files": "", "organize_files": ""}
-watch = Watch(AREA, tuple(ALWAYS), _look)
+watch = Watch(AREA, tuple(TOOLS), _look)
 doctor = watch.rows
 
 
 def tools() -> dict[str, str]:
-    return dict(ALWAYS)
+    return dict.fromkeys(TOOLS, "")
 
 
 def start(app) -> None:

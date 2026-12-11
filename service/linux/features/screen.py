@@ -15,6 +15,7 @@ from service.linux.desktop.watch import Found, Watch
 
 log = logging.getLogger(__name__)
 AREA = "screen"
+TOOLS = {"screen_capture": ()}
 
 # image_id -> (path, expires). The id is the only way to a picture, and it expires with it.
 _pictures: dict[str, tuple[str, float]] = {}
@@ -43,7 +44,7 @@ def _look_for() -> Found:
                   for key, title in titles.items()])
 
 
-watch = Watch(AREA, ("screen_capture",), _look_for)
+watch = Watch(AREA, tuple(TOOLS), _look_for)
 tools, doctor = watch.tools, watch.rows
 
 

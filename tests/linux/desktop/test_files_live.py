@@ -7,7 +7,11 @@ adds a "Searched ..." sentence, so a test that sees none knows the index answere
 from __future__ import annotations
 
 import glob
+import os
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +27,10 @@ DEPOSIT = "The security deposit is due in March."
 def profile(tmp_path, monkeypatch):
     """A home folder with Documents, and the environment an indexer started from here sees.
     Request it before session_bus: the bus, and what it starts, inherit this environment."""
-    home = tmp_path / "home"
+    need("dbus-daemon")                     # before a folder is made outside the test's own
+    # Not below /tmp: indexers leave that out. A folder of its own in the real home instead.
+    base = Path(tempfile.mkdtemp(prefix="harbor-index-", dir=Path.home()))
+    home = base / "home"
     for sub in (".config", ".cache", ".local/share", ".local/state"):
         (home / sub).mkdir(parents=True)
     run = tmp_path / "run"
@@ -39,7 +46,8 @@ def profile(tmp_path, monkeypatch):
                         "GSETTINGS_BACKEND": "keyfile"}.items():
         monkeypatch.setenv(name, str(value))
     monkeypatch.setattr(files, "_known", {})
-    return SimpleNamespace(home=home, docs=docs, papers=docs / "Papers (old)")
+    yield SimpleNamespace(home=home, docs=docs, papers=docs / "Papers (old)")
+    shutil.rmtree(base, ignore_errors=True)
 
 
 def program(name: str, *places: str) -> str:
@@ -58,6 +66,20 @@ def answered(profile) -> bool:
     inside = files.find_files("security deposit", content=True)
     return ("Searched" not in named and LEASE in named
             and "Searched" not in inside and LEASE in inside)
+
+
+def wait_until_answered(profile, what: str, child: Child, *questions: list[str]) -> None:
+    """Wait for the index; when it never answers, show what Harbor and the index each said."""
+    try:
+        wait_for(lambda: answered(profile), what, child.process, child.log, timeout=90)
+    except RuntimeError as error:
+        files._known.clear()
+        told = [f"backend: {files.search_backend()}", f"name: {files.find_files('lease')}",
+                f"content: {files.find_files('security deposit', content=True)}"]
+        for argv in questions:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
+            told.append(f"$ {' '.join(argv)}\n[{done.returncode}] {done.stdout[-1500:]}{done.stderr[-1500:]}")
+        raise AssertionError("\n".join([str(error), *told])) from None
 
 
 def check(profile, backend: str) -> None:
@@ -88,25 +110,33 @@ def test_localsearch_finds_a_file_by_name_content_kind_and_folder(profile, sessi
         subprocess.run(["gsettings", "set", schema, key, value], check=True, timeout=20)
     for name, path in (("miner", miner), ("extract", extract)):
         child = Child([path] + (["--initial-sleep=0"] if name == "miner" else []),
-                      log=tmp_path / f"{name}.log")
+                      log=tmp_path / f"{name}.log", env={**os.environ, "G_MESSAGES_DEBUG": "all"})
         request.addfinalizer(child.stop)
         if name == "miner":
             started = child
-    wait_for(lambda: answered(profile), "LocalSearch indexing the test folder", started.process,
-             started.log, timeout=120)
+    ask = ["tracker3", "sparql", "--dbus-service=org.freedesktop.Tracker3.Miner.Files", "--query"]
+    wait_until_answered(
+        profile, "LocalSearch indexing the test folder", started,
+        ["gsettings", "list-recursively", schema], ["tracker3", "daemon"],
+        [*ask, "SELECT ?f ?n { ?f a nfo:FileDataObject ; nfo:fileName ?n }"],
+        [*ask, "SELECT ?ie ?f { ?ie nie:isStoredAs ?f }"],
+        [*ask, "SELECT ?ie ?t { ?ie nie:plainTextContent ?t }"],
+        ["tail", "-n", "40", str(tmp_path / "extract.log")])
     check(profile, "localsearch")
 
 
-def test_baloo_finds_a_file_by_name_content_kind_and_folder(profile, session_bus, tmp_path, request):
+def test_baloo_finds_a_file_by_name_content_kind_and_folder(profile, session_bus, tmp_path, request,
+                                                            monkeypatch):
     need("balooctl", "baloosearch")
     indexer = program("baloo_file", "/usr/bin/baloo_file", "/usr/lib/*/libexec/baloo_file")
     (profile.home / ".config" / "baloofilerc").write_text("[Basic Settings]\nIndexing-Enabled=true\n")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")      # its extractor is a program with a screen
     child = Child([indexer], log=tmp_path / "baloo.log")
 
     def stop():
         subprocess.run(["balooctl", "stop"], capture_output=True, timeout=15, check=False)
         child.stop()
     request.addfinalizer(stop)
-    wait_for(lambda: answered(profile), "Baloo indexing the test folder", child.process, child.log,
-             timeout=120)
+    wait_until_answered(profile, "Baloo indexing the test folder", child,
+                        ["balooctl", "status"], ["baloosearch", "lease"], ["baloosearch", "deposit"])
     check(profile, "baloo")

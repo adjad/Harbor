@@ -40,6 +40,9 @@ def test_battery_section(system_bus):
     system_bus.mock("upower")
     system_bus.call("org.freedesktop.UPower", "/org/freedesktop/UPower",
            f"{MOCK}.AddDischargingBattery", "'BAT0'", "'Test battery'", "64.0", "7200")
+    # kind, state, percent, energy, full, rate, to empty, to full, present, icon, warning
+    system_bus.call("org.freedesktop.UPower", "/org/freedesktop/UPower", f"{MOCK}.SetupDisplayDevice",
+                    "2", "2", "64.0", "64.0", "100.0", "0.0", "7200", "0", "true", "''", "1")
     said = status.system_status("battery")
     assert said.startswith("charge: 64%") and "on battery power" in said
 
