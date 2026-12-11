@@ -43,9 +43,9 @@ def seconds(pcm: bytes) -> float:
     return len(pcm) / BYTES_PER_SECOND
 
 
-def wav(pcm: bytes) -> bytes:
+def wav(pcm: bytes, rate: int = RATE) -> bytes:
     return (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt "
-            + struct.pack("<IHHIIHH", 16, 1, 1, RATE, BYTES_PER_SECOND, 2, 16)
+            + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
             + b"data" + struct.pack("<I", len(pcm)) + pcm)
 
 

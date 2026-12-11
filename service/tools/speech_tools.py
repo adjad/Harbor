@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 
+from service import hostplatform
 from service.tools.registry import register
 
 _TIMEOUT = 60
@@ -19,14 +20,18 @@ def _timeout_for(txt: str, saving: bool) -> float:
 
 @register(
     "text_to_speech",
+    ("Speak text out loud through the computer's speakers, or save it as a .wav audio file. "
+     "Use for 'read this to me', 'say this out loud'.") if hostplatform.IS_LINUX else
     "Speak text out loud through the Mac's speakers, or save it as an audio "
     "file. Use for 'read this to me', 'say this out loud'.",
     {
         "type": "object",
         "properties": {
             "text": {"type": "string", "description": "What to say."},
-            "voice": {"type": "string", "description": "Optional voice name, e.g. 'Samantha'. Defaults to system voice."},
-            "save_to": {"type": "string", "description": "Optional file path to save as audio (.aiff) instead of speaking aloud."},
+            "voice": {"type": "string", "description": "Optional voice name, e.g. 'Samantha'. Defaults to system voice."
+                      if not hostplatform.IS_LINUX else "Optional voice name, e.g. 'Michael' or 'Emma'."},
+            "save_to": {"type": "string", "description": "Optional file path to save as audio (.aiff) instead of speaking aloud."
+                        if not hostplatform.IS_LINUX else "Optional file path to save as audio (.wav) instead of speaking aloud."},
         },
         "required": ["text"]},
     category="app_control",
@@ -37,6 +42,9 @@ def text_to_speech(text: str, voice: str = "", save_to: str = "") -> str:
     txt = (text or "").strip()
     if not txt:
         return "(error: text_to_speech needs `text`.)"
+    if hostplatform.IS_LINUX:
+        from service.linux.voice import tool
+        return tool.text_to_speech(txt, voice, save_to)
     argv = ["say"]
     if voice.strip():
         argv += ["-v", voice.strip()]

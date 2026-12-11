@@ -14,6 +14,8 @@ Eight jobs, picked by argv[1]:
 - `structured`: an invite (.ics) or contact card (.vcf) read as plain data. Pure Python, never executed.
 - `ocr_images`: a picture, or the page pictures of a scanned PDF, re-encoded as JPEGs for text recognition.
 - `audio`: a recording converted by macOS's afconvert (ffmpeg on Linux) to 16 kHz mono WAV windows of at most 29.5 s.
+- `ocr` (Linux only): the words in one re-encoded JPEG, by Tesseract. argv[2] is the languages ("eng+deu") and
+  argv[3] the folder of their data, the one place outside the process it reads.
 - `video` (Linux only): a short clip as sampled frames and its sound, by service/linux/voice/readers.
 - `eml` / `eml_part`: an attached email read in memory (headers, body, file list), and one file from it by index.
 
@@ -1297,6 +1299,58 @@ def video(data: bytes, workdir: str = "") -> dict:
     return readers.video_sample(str(source), workdir, timeout=_VIDEO_TIMEOUT_S)
 
 
+# --- text in a picture (Linux; the Mac app does this with Apple Vision) -----------------
+
+_OCR_LANGUAGES = re.compile(r"[a-z_]{3,8}(\+[a-z_]{3,8}){0,3}")
+_OCR_MAX_SIDE, _OCR_MAX_PIXELS = 8192, 40_000_000
+_OCR_ENLARGE_BELOW = 1600           # Tesseract wants letters about 30 pixels tall
+_OCR_MIN_WORD_CONFIDENCE = 30       # below this it is usually a stain read as a letter
+
+
+def ocr(languages: str, data: bytes, folder: str) -> dict:
+    """{text, confidence 0..1} of a JPEG that `ocr_images` or `tiles` made."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX or not _OCR_LANGUAGES.fullmatch(languages) or not os.path.isdir(folder):
+        raise ValueError("Unknown job.")
+    import tesserocr
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = _OCR_MAX_PIXELS
+    unreadable = ValueError("That picture couldn't be read.")
+    try:
+        picture = Image.open(io.BytesIO(data), formats=("JPEG",))
+        if max(picture.size) > _OCR_MAX_SIDE or picture.width * picture.height > _OCR_MAX_PIXELS:
+            raise unreadable
+        picture = picture.convert("L")
+    except (OSError, SyntaxError, Image.DecompressionBombError):
+        raise unreadable from None
+    if max(picture.size) < _OCR_ENLARGE_BELOW:
+        picture = picture.resize((picture.width * 2, picture.height * 2), Image.LANCZOS)
+    lines: list[str] = []
+    sure: list[tuple[float, int]] = []
+    with tesserocr.PyTessBaseAPI(path=folder, lang=languages, psm=tesserocr.PSM.AUTO) as reader:
+        reader.SetImage(picture)
+        reader.SetSourceResolution(300)
+        block = line = None
+        for row in reader.GetTSVText(0).splitlines():
+            cells = row.split("\t", 11)
+            if len(cells) < 12 or cells[0] != "5" or not cells[11].strip():
+                continue
+            confidence = float(cells[10])
+            if confidence < _OCR_MIN_WORD_CONFIDENCE:
+                continue
+            if cells[2:5] != line:
+                if block is not None and cells[2:4] != block:
+                    lines.append("")
+                lines.append(cells[11].strip())
+                block, line = cells[2:4], cells[2:5]
+            else:
+                lines[-1] += " " + cells[11].strip()
+            sure.append((confidence, len(cells[11].strip())))
+    letters = sum(count for _, count in sure)
+    return {"text": "\n".join(lines),
+            "confidence": round(sum(c * n for c, n in sure) / letters / 100, 3) if letters else 0.0}
+
+
 # --- attached emails ------------------------------------------------------------------
 
 EML_UNREADABLE = "That email file couldn't be read."
@@ -1652,7 +1706,7 @@ def main() -> None:
     try:
         if len(data) > MAX_INPUT_BYTES:
             raise ValueError("That file is too large for Harbor to read.")
-        if job in ("tiles", "ocr_images", "pdf_pages"):     # the jobs that decode pictures
+        if job in ("tiles", "ocr_images", "pdf_pages", "ocr"):     # the jobs that decode pictures
             _common_decoders_only()
         if job == "inspect":
             result = inspect(name, data)
@@ -1666,6 +1720,8 @@ def main() -> None:
             result = pdf_pages(data)
         elif job == "audio":
             result = audio(name, data, workdir)
+        elif job == "ocr":
+            result = ocr(name, data, workdir)
         elif job == "video":
             result = video(data, workdir)
         elif job == "eml":

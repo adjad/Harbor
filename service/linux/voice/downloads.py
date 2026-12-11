@@ -1,0 +1,22 @@
+"""Voice's entries on the "Voice and extras" page (service/setup/extras.py)."""
+from __future__ import annotations
+
+from service.linux.voice import models, ocr, packs
+
+
+def register() -> None:
+    from service.setup.extras import Extra, Status, register as add
+
+    def entry(extra_id: str, title: str, detail: str, order: int, download: packs.Download) -> None:
+        def status() -> Status:
+            return Status(download.state, download.progress, download.problem)
+        add(Extra(id=extra_id, title=title, detail=detail, order=order, status=status, get=download.get,
+                  stop=download.stop, remove=download.remove,
+                  size_mb=lambda: round(download.pack.size / 1_000_000)))
+    entry("speech", "Ask by voice and meeting notes",
+          "A speech model that turns what is said into words on this computer.", 10, models.EARS_DOWNLOAD)
+    entry("voices", "Natural voices",
+          "Six English voices for reading answers aloud. Without them Harbor uses the system voice.", 20,
+          models.MOUTH_DOWNLOAD)
+    entry("ocr", "Read text in pictures",
+          "Lets Harbor read scans and photos of text, in English.", 30, ocr.DOWNLOAD)

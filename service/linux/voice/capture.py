@@ -131,8 +131,8 @@ def problem(*, fresh: bool = False) -> CaptureError | None:
 _raw_option: dict[str, bool] = {}
 
 
-def _records_raw(program: str) -> bool:
-    """Whether this pw-record can write bare samples; older ones only write a sound file."""
+def _takes_raw(program: str) -> bool:
+    """Whether this pw-record or pw-play handles bare samples; older ones want a sound file."""
     if program not in _raw_option:
         _raw_option[program] = "--raw" in (_run(program, "--help") or "")
     return _raw_option[program]
@@ -141,7 +141,7 @@ def _records_raw(program: str) -> bool:
 def command(*, system: bool) -> list[str]:
     """The recorder for the microphone, or for what the computer plays. Blocks briefly."""
     recorder = shutil.which("pw-record")
-    if recorder and _records_raw(recorder):
+    if recorder and _takes_raw(recorder):
         argv = [recorder, "--raw", "--rate", str(audio.RATE), "--channels", "1", "--format", "s16",
                 "--latency", "20ms"]
         if system:
@@ -153,6 +153,18 @@ def command(*, system: bool) -> list[str]:
                 "--client-name=Harbor"]
         return [*argv, "--device=@DEFAULT_MONITOR@"] if system else argv
     raise CaptureError(NO_RECORDER, "install_recorder")
+
+
+def player(rate: int) -> list[str] | None:
+    """The program that plays 16-bit mono samples from its input, or None. Blocks briefly."""
+    program = shutil.which("pw-play")
+    if program and _takes_raw(program):
+        return [program, "--raw", "--rate", str(rate), "--channels", "1", "--format", "s16", "-"]
+    program = shutil.which("pacat")
+    if program:
+        return [program, "--playback", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le",
+                "--client-name=Harbor"]
+    return None
 
 
 class Recorder:

@@ -50,7 +50,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from service import idle, paths, vision, voice
+from service import hostplatform, idle, paths, vision, voice
 from service.inference import throughput
 from service.inference.throughput import EngineBusy, LocalTooSlow
 from service.tools import untrusted
@@ -89,7 +89,8 @@ _reminding: set[tuple[str, int]] = set()   # action items whose reminder is bein
 _INTERRUPTED = "Harbor was interrupted while writing the notes. The transcript is saved; try again."
 _BUSY = ("Harbor was busy with something else and couldn't write the notes. "
          "The transcript is saved; try again in a moment.")
-_TOO_SLOW = "This Mac couldn't finish the notes in time. The transcript is saved"
+_TOO_SLOW = (("This computer" if hostplatform.IS_LINUX else "This Mac")
+             + " couldn't finish the notes in time. The transcript is saved")
 _TOO_SLOW_RESUME = ", and Write again continues from where it stopped."
 _TOO_SLOW_NONE = " and can be read in full."
 _CLOUD_TOO_SLOW = ("The cloud model took too long to write the notes. "
@@ -212,6 +213,20 @@ def _prune() -> None:
             _path(old["id"]).unlink()
         except (OSError, KeyError, MeetingError):
             pass
+
+
+async def add_missed(meeting_id: str, seq: int, seconds: float) -> dict[str, Any]:
+    """Count a window nothing could hear in time (Linux's recorder, too far behind)."""
+    async with _lock:
+        meeting = _load(meeting_id)
+        if meeting.get("status") != "recording":
+            raise MeetingError("That meeting has already ended.")
+        if not any(s.get("seq") == seq for s in meeting["segments"]):
+            meeting["segments"].append({"seq": seq, "seconds": seconds, "text": "", "heard": False})
+            meeting["missed_s"] += seconds
+            meeting["touched_at"] = time.time()
+            _save(meeting)
+        return _progress(meeting, "", False)
 
 
 async def add_window(meeting_id: str, seq: int, data: bytes) -> dict[str, Any]:
@@ -505,7 +520,7 @@ async def _write_up(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
         error = "Harbor heard no speech in that meeting, so there are no notes."
     else:
         try:
-            client, model = voice._resolve()
+            client, model = voice.writer()
             timeout = (_CLOUD_NOTES_TIMEOUT_S if _cloud_notes(client)
                        else local_notes_budget(text, set(saved)))
             notes = await write_notes(text, client=client, model=model,

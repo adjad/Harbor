@@ -108,6 +108,8 @@ PROFILE_TESTS = {
         "tests/test_linux_voice_g2p.py",
         "tests/test_linux_voice_audio.py",
         "tests/test_linux_voice_engine.py",
+        "tests/test_linux_voice_talk.py",
+        "tests/test_linux_voice_ocr.py",
         # Documents, recordings and clips on Linux: synthetic files, stand-in converter programs.
         "tests/test_linux_readers.py",
         # Meeting notes: windows to transcript to notes, text only on disk, fenced transcript,
