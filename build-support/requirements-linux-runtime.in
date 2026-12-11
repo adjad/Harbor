@@ -22,3 +22,9 @@ websockets==17.1
 # (filelock is left out: nothing on Linux pulls it in).
 pillow>=13.0.0
 certifi>=2026.10.18
+# Linux only: the desktop's keyring over the Secret Service (service/linux/secrets.py).
+# SecretStorage and jeepney are pure Python; cryptography also seals the encrypted
+# password file used where there is no keyring.
+SecretStorage==3.5.0
+jeepney==0.9.0
+cryptography==51.0.1
