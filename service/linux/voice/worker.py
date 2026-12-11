@@ -183,7 +183,7 @@ class Worker:
         write_frame(self._out, b"J", json.dumps(message).encode())
 
     def run(self) -> None:
-        threading.Thread(target=self._pump, daemon=True).start()
+        threading.Thread(target=self._pump, name="voice-worker-input", daemon=True).start()
         while (message := self._frames.get()) is not None:
             if not isinstance(message, dict) or message.get("op") in ("stop", "end"):
                 continue                                # left over from something already over

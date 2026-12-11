@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Measure candidate speech models on this computer's CPU, for choosing Harbor's Linux voices.
 
-Run by hand or by the "bench" job of .github/workflows/linux-voice.yml; it is not part of
-Harbor. Every sentence is invented and every recording is generated here by a speech model,
+Run by .github/workflows/linux-voice.yml, one job per model; it is not part of Harbor. Every sentence is invented and every recording is generated here by a speech model,
 so a word error rate below compares recognisers on the same clean, synthetic speech. It says
 nothing about how well one hears a real person in a real room.
 
 Each measurement runs in a process of its own, so its peak memory is that model's alone.
-Needs: sherpa-onnx and numpy. Models are pinned by SHA-256 and deleted after use.
+Needs: sherpa-onnx. Models are pinned by SHA-256 and deleted after use.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -23,10 +24,11 @@ import tarfile
 import time
 import urllib.request
 import wave
+from array import array
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from service.linux.voice import spoken  # noqa: E402
+from service.linux.voice import spoken, worker  # noqa: E402
 
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 ASR = {
@@ -50,13 +52,14 @@ ASR = {
                           "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d"),
 }
 TTS = {
-    "kokoro": ("kokoro-int8-multi-lang-v1_0",
-               "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653", (16, 21, 3)),
+    "kokoro-int8": ("kokoro-int8-multi-lang-v1_0",
+                    "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653", "model.int8.onnx"),
+    "kokoro-full": ("kokoro-multi-lang-v1_0",
+                    "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4", "model.onnx"),
     "supertonic": ("sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
-                   "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427", (0, 6)),
-    "kitten": ("kitten-mini-en-v0_8",
-               "518f9b130320f690d5b5476df77bde4215fca67773cda16710318e5081234b9d", (0, 1)),
+                   "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427", ""),
 }
+VOICES = (("michael", 16, "us"), ("heart", 3, "us"), ("emma", 21, "gb"), ("george", 26, "gb"))
 SENTENCES = [
     "What is on my calendar tomorrow afternoon?",
     "Remind me to call the dentist at 2:30 PM on Friday.",
@@ -114,113 +117,92 @@ def peak_mb() -> float:
     return round(int(re.search(r"VmHWM:\s+(\d+)", status).group(1)) / 1024, 1)
 
 
+def middle(values: list[float]) -> float:
+    return round(sorted(values)[len(values) // 2], 2)
+
+
 # --- one model in this process ------------------------------------------------------
 
-def make_tts(kind: str, folder: Path, threads: int):
-    import sherpa_onnx as so
-    f = {p.name: str(p) for p in folder.iterdir()}
-    model = so.OfflineTtsModelConfig(num_threads=threads, provider="cpu")
-    if kind == "kokoro":
-        model.kokoro = so.OfflineTtsKokoroModelConfig(
-            model=f["model.int8.onnx"], voices=f["voices.bin"], tokens=f["tokens.txt"],
-            lexicon=f["lexicon-us-en.txt"])
-    elif kind == "supertonic":
-        model.supertonic = so.OfflineTtsSupertonicModelConfig(
+class Supertonic:
+    def __init__(self, folder: Path, threads: int) -> None:
+        import sherpa_onnx as so
+        self.runtime = so
+        f = {p.name: str(p) for p in folder.iterdir()}
+        config = so.OfflineTtsModelConfig(num_threads=threads, provider="cpu")
+        config.supertonic = so.OfflineTtsSupertonicModelConfig(
             duration_predictor=f["duration_predictor.int8.onnx"], text_encoder=f["text_encoder.int8.onnx"],
             vector_estimator=f["vector_estimator.int8.onnx"], vocoder=f["vocoder.int8.onnx"],
             tts_json=f["tts.json"], unicode_indexer=f["unicode_indexer.bin"], voice_style=f["voice.bin"])
-    else:
-        onnx = next(path for name, path in f.items() if name.endswith(".onnx"))
-        lexicon = next((path for name, path in f.items() if name.startswith("lexicon")), "")
-        model.kitten = so.OfflineTtsKittenModelConfig(
-            model=onnx, voices=f["voices.bin"], tokens=f["tokens.txt"], lexicon=lexicon)
-    return so.OfflineTts(so.OfflineTtsConfig(model=model))
+        self.tts = so.OfflineTts(so.OfflineTtsConfig(model=config))
+        self.rate = self.tts.sample_rate
+
+    def say(self, sentence: str, voice: dict, speed: float) -> bytes:
+        options = self.runtime.GenerationConfig()
+        options.sid, options.speed, options.num_steps = voice["sid"] % 2 * 6, speed, 5
+        options.extra["lang"] = "en"
+        return worker._pcm(self.tts.generate(sentence, options).samples)
 
 
-def run_tts(kind: str, folder: Path, threads: int, out: Path) -> dict:
-    import numpy as np
-    import sherpa_onnx as so
+def run_tts(name: str, folder: Path, threads: int, out: Path, few: bool) -> dict:
     began = time.perf_counter()
-    tts = make_tts(kind, folder, threads)
+    if name == "supertonic":
+        mouth = Supertonic(folder, threads)
+    else:
+        mouth = worker.Kokoro({
+            "threads": threads, "model": str(folder / TTS[name][2]), "voices": str(folder / "voices.bin"),
+            "tokens": str(folder / "tokens.txt"),
+            "lexicons": {"us": str(folder / "lexicon-us-en.txt"), "gb": str(folder / "lexicon-gb-en.txt")}})
     load = time.perf_counter() - began
-    took = heard = 0.0
-    first = []
-    for sid in TTS[kind][2]:
-        for i, text in enumerate(SENTENCES):
-            config = so.GenerationConfig()
-            config.sid, config.speed = sid, 1.0
-            if kind == "supertonic":
-                config.num_steps = 8
-                config.extra["lang"] = "en"
+    spent, length = [], 0.0
+    for voice, sid, accent in VOICES[:1] if few else VOICES:
+        for i, text in enumerate(SENTENCES[:8] if few else SENTENCES):
             began = time.perf_counter()
-            audio = tts.generate(spoken.english(text), config)
-            spent = time.perf_counter() - began
-            samples = np.asarray(audio.samples, dtype=np.float32)
-            if not len(samples):
-                raise SystemExit(f"{kind}: nothing said for {text!r}")
-            took += spent
-            heard += len(samples) / audio.sample_rate
-            first.append(spent)
-            save(out / f"{kind}-{sid}-{i:02d}.wav", resample(samples, audio.sample_rate))
-    return {"load_s": round(load, 2), "rtf": round(took / heard, 3), "sentence_s": round(sorted(first)[len(first) // 2], 2),
+            pcm = mouth.say(spoken.english(text), {"sid": sid, "accent": accent}, 1.0)
+            spent.append(time.perf_counter() - began)
+            if not pcm:
+                raise SystemExit(f"{name}: nothing said for {text!r}")
+            length += len(pcm) / 2 / mouth.rate
+            if not few:
+                with wave.open(str(out / f"{name}-{voice}-{i:02d}.wav"), "wb") as file:
+                    file.setparams((1, 2, mouth.rate, 0, "NONE", ""))
+                    file.writeframes(pcm)
+    return {"load_s": round(load, 2), "rtf": round(sum(spent) / length, 3), "sentence_s": middle(spent),
             "peak_mb": peak_mb()}
 
 
-def resample(samples, rate: int):
-    """To 16 kHz by cutting the spectrum: exact for these short clips."""
-    import numpy as np
-    size = int(len(samples) * 16000 / rate)
-    spectrum = np.fft.rfft(samples)[:size // 2 + 1]
-    return np.fft.irfft(spectrum, size) * (size / len(samples))
-
-
-def save(path: Path, samples) -> None:
-    import numpy as np
-    with wave.open(str(path), "wb") as file:
-        file.setnchannels(1)
-        file.setsampwidth(2)
-        file.setframerate(16000)
-        file.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
-
-
-def load_wav(path: Path):
-    import numpy as np
+def load_wav(path: Path) -> tuple[int, list[float]]:
     with wave.open(str(path)) as file:
-        return np.frombuffer(file.readframes(file.getnframes()), "<i2").astype(np.float32) / 32768
+        values = array("h")
+        values.frombytes(file.readframes(file.getnframes()))
+        return file.getframerate(), [v / 32768 for v in values]
 
 
 def make_asr(kind: str, folder: Path, threads: int):
-    import sherpa_onnx as so
     f = {p.name: str(p) for p in folder.iterdir()}
 
     def pick(part: str) -> str:
-        return next(path for name, path in sorted(f.items()) if part in name and name.endswith((".onnx", ".ort")))
-    if kind == "moonshine":
-        return so.OfflineRecognizer.from_moonshine_v2(
-            encoder=pick("encoder"), decoder=pick("decoder"), tokens=f["tokens.txt"], num_threads=threads)
-    parts = dict(encoder=pick("encoder"), decoder=pick("decoder"), joiner=pick("joiner"), tokens=f["tokens.txt"],
-                 num_threads=threads)
-    if kind == "online":
-        return so.OnlineRecognizer.from_transducer(**parts)
-    return so.OfflineRecognizer.from_transducer(**parts, model_type="nemo_transducer")
+        return next((path for name, path in sorted(f.items())
+                     if part in name and name.endswith((".onnx", ".ort"))), "")
+    model = {"kind": kind, "threads": threads, "tokens": f["tokens.txt"],
+             "encoder": pick("encoder"), "decoder": pick("decoder"), "joiner": pick("joiner")}
+    return worker.BUILDERS[kind](model)._recognizer
 
 
-def hear(recognizer, online: bool, samples) -> tuple[str, float, float]:
+def hear(recognizer, online: bool, rate: int, samples: list[float]) -> tuple[str, float, float]:
     """(text, seconds of work, seconds of work left after the last sound)."""
-    import numpy as np
     began = time.perf_counter()
     stream = recognizer.create_stream()
     if not online:
-        stream.accept_waveform(16000, samples)
+        stream.accept_waveform(rate, samples)
         recognizer.decode_stream(stream)
         spent = time.perf_counter() - began
         return stream.result.text.strip(), spent, spent
-    for start in range(0, len(samples), 1600):
-        stream.accept_waveform(16000, samples[start:start + 1600])
+    for start in range(0, len(samples), rate // 10):
+        stream.accept_waveform(rate, samples[start:start + rate // 10])
         while recognizer.is_ready(stream):
             recognizer.decode_stream(stream)
     last = time.perf_counter()
-    stream.accept_waveform(16000, np.zeros(16000, dtype=np.float32))     # the model looks ahead of the last word
+    stream.accept_waveform(rate, [0.0] * int(rate * worker._TAIL_S))
     stream.input_finished()
     while recognizer.is_ready(stream):
         recognizer.decode_stream(stream)
@@ -242,30 +224,30 @@ def errors(said: list[str], heard: list[str]) -> int:
     return row[-1]
 
 
-def run_asr(name: str, folder: Path, threads: int, clips: Path) -> dict:
-    import numpy as np
+def run_asr(name: str, folder: Path, threads: int, clips: Path, few: bool) -> dict:
     kind = ASR[name][0]
     online = kind == "online"
     began = time.perf_counter()
     recognizer = make_asr(kind, folder, threads)
-    load = time.perf_counter() - began
-    rng = np.random.default_rng(7)
-    out: dict = {"load_s": round(load, 2)}
-    took = length = 0.0
+    out: dict = {"load_s": round(time.perf_counter() - began, 2)}
+    noise = random.Random(7)
+    work = length = 0.0
     tails, misses = [], []
+    files = sorted(clips.glob("*.wav"))
+    files = [f for f in files if "michael" in f.name][:8] if few else files
     by_voice: dict[str, list[int]] = {}
-    for condition in ("clean", "noisy", "quiet"):
+    for condition in ("clean",) if few else ("clean", "noisy", "quiet"):
         wrong = total = 0
-        for path in sorted(clips.glob("*.wav")):
-            samples = load_wav(path)
-            level = float(np.sqrt(np.mean(samples ** 2)))
+        # Every voice clean; one American and one British voice under the worse conditions.
+        for path in files if condition == "clean" else [f for f in files if re.search("michael|emma", f.name)]:
+            rate, samples = load_wav(path)
             if condition == "noisy":                        # 10 dB below the voice
-                samples = samples + rng.normal(0, level * 10 ** (-10 / 20), len(samples))
+                loud = math.sqrt(sum(v * v for v in samples) / len(samples)) * 10 ** (-10 / 20)
+                samples = [v + noise.gauss(0, loud) for v in samples]
             elif condition == "quiet":
-                samples = np.round(samples * 0.02 * 32768) / 32768 + rng.normal(0, 1 / 32768, len(samples))
-            samples = samples.astype(np.float32)
-            text, spent, tail = hear(recognizer, online, samples)
-            took, length = took + spent, length + len(samples) / 16000
+                samples = [round(v * 0.02 * 32768) / 32768 + noise.gauss(0, 1 / 32768) for v in samples]
+            text, spent, tail = hear(recognizer, online, rate, samples)
+            work, length = work + spent, length + len(samples) / rate
             tails.append(tail)
             said = words(SENTENCES[int(path.stem[-2:])])
             count = errors(said, words(text))
@@ -276,83 +258,70 @@ def run_asr(name: str, folder: Path, threads: int, clips: Path) -> dict:
                 if count and len(misses) < 12:
                     misses.append([path.stem, SENTENCES[int(path.stem[-2:])], text])
         out[f"wer_{condition}"] = round(100 * wrong / total, 1)
+    out.update(rtf=round(work / length, 3), wait_after_speech_s=middle(tails))
+    if few:
+        return out | {"peak_mb": peak_mb()}
     # What it makes of no speech at all.
-    silent = {"silence": np.zeros(16000 * 6, np.float32),
-              "hiss": rng.normal(0, 0.01, 16000 * 6).astype(np.float32),
-              "hum": (0.05 * np.sin(2 * np.pi * 60 * np.arange(16000 * 6) / 16000)).astype(np.float32)}
-    out["invented"] = {k: text for k, v in silent.items() if (text := hear(recognizer, online, v)[0])}
+    silent = {"silence": [0.0] * 96000, "hiss": [noise.gauss(0, 0.01) for _ in range(96000)],
+              "hum": [0.05 * math.sin(2 * math.pi * 60 * i / 16000) for i in range(96000)]}
+    out["invented"] = {k: text for k, v in silent.items() if (text := hear(recognizer, online, 16000, v)[0])}
     # A meeting window: sentences back to back, 25 s at a time.
-    joined = np.concatenate([np.concatenate([load_wav(p), np.zeros(6400, np.float32)])
-                             for p in sorted(clips.glob("kokoro-16-*.wav"))])
+    joined: list[float] = []
+    for path in files:
+        if "michael" in path.name:
+            rate, samples = load_wav(path)
+            joined += samples + [0.0] * (rate * 2 // 5)
     began = time.perf_counter()
-    text = " ".join(hear(recognizer, online, joined[i:i + 400000])[0] for i in range(0, len(joined), 400000))
-    out["rtf_25s_windows"] = round((time.perf_counter() - began) / (len(joined) / 16000), 3)
+    text = " ".join(hear(recognizer, online, rate, joined[i:i + 25 * rate])[0] for i in range(0, len(joined), 25 * rate))
+    out["rtf_25s_windows"] = round((time.perf_counter() - began) / (len(joined) / rate), 3)
     said = words(" ".join(SENTENCES))
     out["wer_25s_windows"] = round(100 * errors(said, words(text)) / len(said), 1)
-    out.update(rtf=round(took / length, 3), wait_after_speech_s=round(sorted(tails)[len(tails) // 2], 2),
-               peak_mb=peak_mb(), by_voice={k: round(100 * a / b, 1) for k, (a, b) in by_voice.items()}, misses=misses)
+    out.update(peak_mb=peak_mb(), by_voice={k: round(100 * a / b, 1) for k, (a, b) in by_voice.items()}, misses=misses)
     return out
 
 
-# --- all of them ----------------------------------------------------------------------
+# --- one model, at two thread counts ------------------------------------------------------
 
 def child(*argv: str) -> dict:
-    done = subprocess.run([sys.executable, __file__, *argv], capture_output=True, text=True, timeout=1800)
     try:
+        done = subprocess.run([sys.executable, __file__, *argv], capture_output=True, text=True, timeout=1500)
         return json.loads(done.stdout.strip().splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        return {"failed": "not finished in 25 minutes"}
     except (IndexError, ValueError):
         return {"failed": (done.stderr or done.stdout)[-600:]}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work", type=Path, default=Path("voice-bench"))
-    parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 2))
-    parser.add_argument("--only", nargs="*", default=[])
-    parser.add_argument("--one", nargs=2, metavar=("KIND", "NAME"), help=argparse.SUPPRESS)
-    parser.add_argument("--folder", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("name", choices=[*TTS, *ASR])
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--clips", type=Path, required=True)
+    parser.add_argument("--threads", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--few", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    clips = args.work / "clips"
-    clips.mkdir(parents=True, exist_ok=True)
-    if args.one:
-        kind, name = args.one
-        run = run_tts if kind == "tts" else run_asr
-        print(json.dumps(run(name, args.folder, args.threads, clips)))
+    group, tag = ("tts", "tts-models") if args.name in TTS else ("asr", "asr-models")
+    archive, digest = TTS[args.name][:2] if group == "tts" else ASR[args.name][1:]
+    args.clips.mkdir(parents=True, exist_ok=True)
+    if args.threads:
+        run = run_tts if group == "tts" else run_asr
+        print(json.dumps(run(args.name, args.work / archive, args.threads, args.clips, args.few)))
         return
-    results: dict = {"cpu": cpu_name(), "threads": args.threads, "tts": {}, "asr": {}}
-    for group, tag, table in (("tts", "tts-models", TTS), ("asr", "asr-models", ASR)):
-        for name, entry in table.items():
-            if group == "asr" and args.only and name not in args.only:
-                continue
-            archive, digest = entry[:2] if group == "tts" else entry[1:]
-            folder = fetch(args.work, tag, archive, digest)
-            row = {"download_mb": megabytes(folder), "files": sorted(p.name for p in folder.iterdir())}
-            row.update(child("--one", group, name, "--folder", str(folder), "--work", str(args.work),
-                             "--threads", str(args.threads)))
-            results[group][name] = row
-            print(name, json.dumps(row), flush=True)
-            shutil.rmtree(folder)
-    (args.work / "results.json").write_text(json.dumps(results, indent=1))
-    (args.work / "results.md").write_text(table_of(results))
+    args.work.mkdir(parents=True, exist_ok=True)
+    folder = fetch(args.work, tag, archive, digest)
+    fixed = (args.name, "--work", str(args.work), "--clips", str(args.clips))
+    speeds = {n: child(*fixed, "--threads", str(n), "--few") for n in (1, 2, 4)}
+    best = min(speeds, key=lambda n: speeds[n].get("rtf", 99))
+    result = {"name": args.name, "cpu": cpu_name(), "download_mb": megabytes(folder),
+              "rtf_by_threads": {n: row.get("rtf", row.get("failed")) for n, row in speeds.items()},
+              "threads": best, **child(*fixed, "--threads", str(best))}
+    (args.work / f"{args.name}.json").write_text(json.dumps(result, indent=1))
+    print(json.dumps(result, indent=1))
 
 
 def cpu_name() -> str:
     match = re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text())
     return f"{match.group(1) if match else 'unknown CPU'}, {os.cpu_count()} threads"
-
-
-def table_of(results: dict) -> str:
-    lines = [f"CPU: {results['cpu']}; {results['threads']} threads used. Generated speech only.", ""]
-    for group, columns in (
-            ("tts", ("download_mb", "load_s", "rtf", "sentence_s", "peak_mb")),
-            ("asr", ("download_mb", "load_s", "rtf", "wait_after_speech_s", "peak_mb", "wer_clean", "wer_noisy",
-                     "wer_quiet", "rtf_25s_windows", "wer_25s_windows", "by_voice", "invented"))):
-        lines += [f"| {group} | " + " | ".join(columns) + " |", "|---" * (len(columns) + 1) + "|"]
-        for name, row in results[group].items():
-            cells = [str(row.get(c, "-")) for c in columns] if "failed" not in row else ["failed"]
-            lines.append(f"| {name} | " + " | ".join(cells) + " |")
-        lines.append("")
-    return "\n".join(lines)
 
 
 if __name__ == "__main__":

@@ -1912,6 +1912,7 @@ _THREADS_THE_GUARD_LEAVES = {
     "harbor-parent-watch": "watches the parent process; writes no file",
     "browser-bridge-control": "a socket client; writes no file",
     "google-token-read": "reads the Keychain into memory; writes no file",
+    "voice-worker-input": "reads the speech process's stdin, in that process only; writes no file",
     "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
 }
 
