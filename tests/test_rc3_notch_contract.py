@@ -523,3 +523,16 @@ def test_day_shows_the_services_tidied_titles_and_matches_on_the_raw_one():
     assert "Text(item.label).font(.harbor(size: 18, weight: .semibold))" in view
     # What an action sends back is the raw title.
     assert "today.add(title: item.title" in view and "model.askAbout(item.title" in view
+
+
+def test_a_notice_and_meets_notes_ask_for_the_window_fit_when_they_change():
+    # With Reduce Motion nothing glides, so the window must be asked to fit at
+    # the change itself; waiting for the page to measure left a frame cut off.
+    model = (SWIFT / "OverlayModel.swift").read_text(encoding="utf-8")
+    assert ("@Published var transientNotice: String? "
+            "{ didSet { if transientNotice != oldValue { onResize() } } }") in model
+    meet = model[model.index("MeetingModel.shared.$current"):]
+    meet = meet[:meet.index(".sink")]
+    assert "MeetingModel.shared.$phase" in meet and "MeetingModel.shared.$message" in meet
+    # Asked at once: a turn of its own first let other work in ahead of the fit.
+    assert meet + ".sink { [weak self] _ in self?.onResize() }," in model
