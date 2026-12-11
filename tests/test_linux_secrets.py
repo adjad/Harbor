@@ -127,10 +127,11 @@ def ring(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     fake = FakeRing()
     monkeypatch.setitem(sys.modules, "secretstorage", fake.module)
-    errors = types.ModuleType("jeepney")
-    errors.DBusErrorResponse = type("DBusErrorResponse", (Exception,), {})
-    monkeypatch.setitem(sys.modules, "jeepney", errors)
-    monkeypatch.setattr(S, "CONNECT", lambda: types.SimpleNamespace(sock=Sock(fake), close=lambda: None))
+
+    def connect(watch):
+        watch(Sock(fake))
+        return types.SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(S, "CONNECT", connect)
     # The file's cost is for a person's passphrase; a test needs only the same shape.
     monkeypatch.setattr(S, "_SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1})
     monkeypatch.setattr(S, "_KEYRING", S._Keyring())
@@ -224,16 +225,78 @@ def test_no_keyring_is_a_refusal_and_writes_no_file(no_ring, tmp_path):
 
 
 def test_no_session_bus_is_no_keyring(ring, monkeypatch):
-    def gone():
-        raise FileNotFoundError(2, "no bus")
+    def gone(watch):
+        raise S.NoKeyring
     monkeypatch.setattr(S, "CONNECT", gone)
     assert S.status(fresh=True) == {"backend": "none", "state": "setup", "detail": S.NO_STORE}
     with pytest.raises(S.SecretsUnavailable):
         S.set("s", "a", VALUE)
 
 
+def test_any_other_error_is_not_a_missing_keyring(ring, monkeypatch):
+    def broken(watch):
+        raise ZeroDivisionError
+    monkeypatch.setattr(S, "CONNECT", broken)
+    assert S.status(fresh=True)["state"] == "unavailable"
+    with pytest.raises(S.SecretsUnavailable):
+        S.get("s", "a")
+
+
+# --- a keyring Harbor has used ---------------------------------------------------------------
+
+def test_the_file_never_hides_a_used_keyring_without_a_yes(ring, crypto):
+    S.set("s", "a", VALUE)
+    ring.present = False
+    assert S.status(fresh=True) == {"backend": "none", "state": "setup", "detail": S.LEAVES_KEYRING,
+                                    "leaves": "keyring"}
+    with pytest.raises(S.SecretsError) as caught:
+        S.create_file(PASSPHRASE)
+    assert str(caught.value) == S.LEAVES_KEYRING and not S.file_path().exists()
+    assert S.create_file(PASSPHRASE, leave_keyring=True)["state"] == "ready"
+
+
+def test_a_used_keyring_with_no_default_collection_answers_unknown(ring):
+    S.set("s", "a", VALUE)
+    ring.has_default = False
+    for call in (lambda: S.get("s", "a"), lambda: S.exists("s", "a"), lambda: S.delete("s", "a"),
+                 lambda: S.delete("s", "a", prompt=True), lambda: S.set("s", "b", VALUE, prompt=True)):
+        with pytest.raises(S.SecretsUnavailable) as caught:
+            call()
+        assert str(caught.value) == S.KEYRING_GONE
+    assert not ring.has_default                     # and none was made in passing
+    find = ["find-generic-password", "-s", "s", "-a", "a"]
+    assert S.security_command(find).returncode == 51
+    assert S.security_command(["delete-generic-password", *find[1:]]).returncode == 51
+
+
+def test_the_mark_comes_before_the_first_save_and_back_with_a_read(ring, monkeypatch):
+    real = ring.module.Collection.create_item
+
+    def create(self, *args, **kwargs):
+        assert S._used_mark().exists()
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(ring.module.Collection, "create_item", create)
+    S.set("s", "a", VALUE)
+    S._used_mark().unlink()
+    assert S.get("s", "a") == VALUE and S._used_mark().exists()
+    assert S._used_mark().read_bytes() == b""
+
+
+def test_a_save_that_cannot_be_marked_is_refused(ring, tmp_path):
+    (tmp_path / "data").write_text("a file where the folder should be")
+    with pytest.raises(S.SecretsUnavailable):
+        S.set("s", "a", VALUE)
+    assert ring.items == []
+
+
+def test_a_locked_keyring_that_finds_nothing_has_not_said_no(ring):
+    ring.locked = True
+    with pytest.raises(S.SecretsLocked):
+        S.exists("s", "a")
+
+
 def test_a_passing_failure_never_offers_the_file(ring, monkeypatch):
-    def busy():
+    def busy(watch):
         raise OSError(24, "too many open files")
     monkeypatch.setattr(S, "CONNECT", busy)
     assert S.status(fresh=True)["state"] == "unavailable"
@@ -244,7 +307,7 @@ def test_a_passing_failure_never_offers_the_file(ring, monkeypatch):
 
 def test_a_real_session_bus_is_refused_under_tests(monkeypatch):
     with pytest.raises(S.RealKeyringRefused):
-        S._real_connect()
+        S._real_connect(lambda sock: None)
 
 
 @pytest.mark.parametrize("bad", ["", "a\0b", "x" * 4097, None, 7])
@@ -275,6 +338,7 @@ def test_the_file_round_trips_and_shows_nothing(no_ring, crypto, tmp_path):
     S.set("com.harbor.mail", "imap:recognisable", "pässwörd with spaces")
     assert S.get("com.harbor.mail", "imap:recognisable") == "pässwörd with spaces"
     raw = all_bytes(tmp_path)
+    assert not S._used_mark().exists()
     for hidden in ("pässwörd", "recognisable", "com.harbor.mail", PASSPHRASE):
         assert hidden.encode() not in raw
     path = S.file_path()
@@ -321,6 +385,109 @@ def test_short_passphrases_and_a_second_create_are_refused(no_ring, crypto):
     with pytest.raises(S.SecretsError):
         S.create_file(PASSPHRASE + "2")
     assert S.get("s", "a") == VALUE
+
+
+@pytest.mark.parametrize("weak", [" " * 10, "a" * 20, "ab" * 10, " " * 8 + "abcde", "half \ud800 character", None])
+def test_weak_or_unusable_passphrases_are_refused(no_ring, crypto, weak):
+    with pytest.raises(S.SecretsError):
+        S.create_file(weak)
+    assert not S.file_path().exists()
+    S.create_file(PASSPHRASE)
+    with pytest.raises(S.SecretsError):
+        S.unlock(weak)
+
+
+def test_a_full_file_refuses_one_more_and_keeps_the_rest(no_ring, crypto, monkeypatch):
+    S.create_file(PASSPHRASE)
+    S.set("s", "kept", VALUE)
+    before = S.file_path().read_bytes()
+    monkeypatch.setattr(S, "_FILE_LIMIT", len(before) + 500)
+    with pytest.raises(S.SecretsError) as caught:
+        S.set("s", "big", "x" * 4000)
+    assert str(caught.value) == S.FULL and S.file_path().read_bytes() == before
+    assert S.get("s", "kept") == VALUE
+
+
+def test_the_largest_file_that_is_written_can_be_read(no_ring, crypto, monkeypatch):
+    monkeypatch.setattr(S, "_FILE_LIMIT", 20_000)
+    S.create_file(PASSPHRASE)
+    saved = 0
+    with pytest.raises(S.SecretsError):
+        for saved in range(1000):
+            S.set("s", str(saved), "x" * 100)
+    assert saved > 10 and all(S.get("s", str(n)) == "x" * 100 for n in range(saved))
+
+
+def test_another_writer_is_not_waited_for_for_ever(no_ring, crypto, monkeypatch):
+    import fcntl
+    S.create_file(PASSPHRASE)
+    monkeypatch.setattr(S, "CALL_S", 0.1)
+    monkeypatch.setattr(S, "LOOP_S", 0.1)
+    with open(S.data_dir() / ".secrets.lock") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        for call in (lambda: S.set("s", "a", VALUE), lambda: S.delete("s", "a")):
+            with pytest.raises(S.SecretsUnavailable) as caught:
+                call()
+            assert str(caught.value) == S.BUSY
+
+        async def on_loop():
+            with pytest.raises(S.SecretsUnavailable):
+                S.set("s", "a", VALUE)
+        asyncio.run(asyncio.wait_for(on_loop(), 5))
+    S.set("s", "a", VALUE)
+
+
+def test_a_thread_that_keeps_the_file_is_not_waited_for_for_ever(no_ring, crypto, monkeypatch):
+    S.create_file(PASSPHRASE)
+    monkeypatch.setattr(S, "CALL_S", 0.1)
+    said = []
+
+    def ask():
+        for call in (lambda: S.get("s", "a"), lambda: S.exists("s", "a")):
+            try:
+                call()
+            except S.SecretsUnavailable as error:
+                said.append(str(error))
+    with S._FILE._held(1):
+        thread = threading.Thread(target=ask)
+        thread.start()
+        thread.join(5)
+    assert said == [S.BUSY, S.BUSY]
+
+
+def test_a_lock_file_that_cannot_be_opened_is_a_plain_refusal(no_ring, crypto):
+    S.create_file(PASSPHRASE)
+    lock = S.data_dir() / ".secrets.lock"
+    lock.unlink()
+    lock.symlink_to("elsewhere")
+    with pytest.raises(S.SecretsUnavailable):
+        S.set("s", "a", VALUE)
+
+
+def test_a_file_that_cannot_be_seen_is_not_a_missing_one(ring, monkeypatch):
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if Path(path) == S.file_path():
+            raise PermissionError(13, "invented")
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(S.os, "lstat", lstat)
+    for call in (lambda: S.set("s", "a", VALUE), lambda: S.get("s", "a"), lambda: S.create_file(PASSPHRASE)):
+        with pytest.raises(S.SecretsUnavailable):
+            call()
+    assert ring.items == [] and S.status(fresh=True)["state"] == "unavailable"
+
+
+def test_a_test_never_opens_the_persons_own_file(ring, monkeypatch):
+    monkeypatch.setattr(S, "_REAL_DATA_DIRS", (S.data_dir(),))
+    for call in (lambda: S.get("s", "a"), lambda: S.set("s", "a", VALUE), lambda: S.create_file(PASSPHRASE)):
+        with pytest.raises(S.RealKeyringRefused):
+            call()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setenv("HARBOR_KEYCHAIN_LEGACY", "off")
+    with pytest.raises(S.RealKeyringRefused):
+        S.get("s", "a")
+    assert S.security_command(["find-generic-password", "-s", "s", "-a", "a"]).returncode == 51
 
 
 @pytest.mark.parametrize("field", ["salt", "wrapped", "nonce", "box", "wrap_nonce"])
@@ -467,10 +634,48 @@ def test_a_saved_cloud_key_is_the_one_the_provider_reads(client, monkeypatch):
     {"kind": "cloud", "name": "cloud", "base_url": "http://a.example", "key": "k"},
     {"kind": "cloud", "name": "cloud", "base_url": "https://u:p@a.example", "key": "k"},
     {"kind": "study", "provider": ["openrouter"], "key": "k"}, {**CLOUD, "key": "two words"},
+    {**CLOUD, "base_url": "https://a\ud800.example", "key": "k"},
     {**CLOUD, "key": 7}, {**CLOUD}, [VALUE]])
 def test_bad_key_requests_are_refused_without_an_echo(client, ring, body):
-    answer = client.post("/linux/secrets/key", json=body)
+    answer = client.post("/linux/secrets/key", content=json.dumps(body))
     assert answer.status_code == 400 and ring.items == [] and VALUE not in answer.text
+
+
+def test_the_file_route_needs_a_yes_to_hide_a_used_keyring(client, ring, crypto):
+    S.set("s", "a", VALUE)
+    ring.present = False
+    assert client.get("/linux/secrets").json()["leaves"] == "keyring"
+    for body in ({"passphrase": PASSPHRASE}, {"passphrase": PASSPHRASE, "leave_keyring": "true"}):
+        refused = client.post("/linux/secrets/file", json=body)
+        assert refused.status_code == 409 and refused.json()["detail"] == S.LEAVES_KEYRING
+    agreed = client.post("/linux/secrets/file", json={"passphrase": PASSPHRASE, "leave_keyring": True})
+    assert agreed.json()["state"] == "ready"
+
+
+def test_half_a_character_in_a_passphrase_is_a_refusal_not_a_crash(client, ring, crypto):
+    ring.present = False
+    for place in ("file", "unlock"):
+        answer = client.post(f"/linux/secrets/{place}", content=b'{"passphrase": "half \\ud800 a character"}')
+        assert answer.status_code == 409
+
+
+def test_google_sign_in_is_refused_on_linux(monkeypatch):
+    from service import gmail_source, main
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+
+    async def never(*args, **kwargs):
+        raise AssertionError("a sign-in was started")
+    monkeypatch.setattr(gmail_source, "begin_authorization", never)
+    for body in ({}, {"client_id": "invented"}, {"reconnect": "ann.fixture@example.test"}):
+        answer = asyncio.run(main.gmail_connect(body))
+        assert answer["ok"] is False and "Google" in answer["error"]
+
+
+def test_only_that_route_starts_a_google_sign_in():
+    """Another caller would need the same refusal."""
+    root = Path(S.__file__).resolve().parents[1]
+    callers = {str(p.relative_to(root)) for p in root.rglob("*.py") if "begin_authorization(" in p.read_text()}
+    assert callers == {"gmail_source.py", "main.py"}
 
 
 def test_the_file_routes(client, ring, crypto):
