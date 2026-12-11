@@ -217,10 +217,12 @@ def test_the_guard_opens_the_turn_around_the_whole_streamed_answer(monkeypatch, 
     assert not allowed or seen[0].open is False         # it ended with the answer
 
 
-def test_the_policy_always_asks_and_view_only_refuses(browser, monkeypatch):
+@pytest.mark.parametrize("full", [False, True])
+def test_the_policy_always_asks_and_view_only_refuses(browser, monkeypatch, full):
     from service.safety import policy
+    monkeypatch.setattr(policy, "full_access", lambda: full)
     assert decide("browser_action", {"action": "open"}, "browser_action").tier is Tier.CONFIRM
-    assert decide("read_browser_page", {}, "browser_read").tier is Tier.ALLOW
+    assert decide("browser_read", {}, "read_browser_page").tier is Tier.ALLOW
     assert "browser_action" in policy.ALWAYS_CONFIRM_CATEGORIES         # so no grant can lift it
     assert policy.turn_reads_untrusted("read_browser_page", "browser_read", {})
     from service.skills.contracts import _FORBIDDEN_CATEGORIES
@@ -229,6 +231,7 @@ def test_the_policy_always_asks_and_view_only_refuses(browser, monkeypatch):
     assert "url" not in REGISTRY["read_browser_page"].parameters["properties"]      # reading opens nothing
     monkeypatch.setattr(policy, "read_only", lambda: True)
     assert decide("browser_action", {"action": "open"}, "browser_action").tier is Tier.DENY
+    assert decide("browser_read", {}, "read_browser_page").tier is Tier.ALLOW
 
 
 # -- reading --------------------------------------------------------------------------------
