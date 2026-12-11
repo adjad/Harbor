@@ -27,7 +27,7 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 def entry(monkeypatch):
     """cli.main without touching the real signal handlers or finding a real install."""
     monkeypatch.setattr(signal, "signal", lambda *a: None)
-    monkeypatch.setattr(cli.paths, "layout", lambda: object())
+    monkeypatch.setattr(cli.paths, "layout", lambda: types.SimpleNamespace(packaged=False))
     monkeypatch.setattr(os, "umask", lambda mask: 0o022)
 
 
@@ -251,7 +251,7 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     """main() sets 077 for the launcher's own files; the mask it replaced goes to the
     service, which saves files for the user."""
     monkeypatch.setattr(signal, "signal", lambda *a: None)
-    monkeypatch.setattr(cli.paths, "layout", lambda: object())
+    monkeypatch.setattr(cli.paths, "layout", lambda: types.SimpleNamespace(packaged=False))
     monkeypatch.setattr(cli, "_started_umask", None)
     masks = []
     monkeypatch.setattr(os, "umask", lambda mask: masks.append(mask) or 0o002)
@@ -286,6 +286,98 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     monkeypatch.setattr(os, "umask", lambda mask: 0o227)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
     assert seen["service_umask"] == 0o027
+
+
+# -- the window's own start, and `harbor ctl` ----------------------------------------------------
+
+@pytest.fixture
+def window_start(monkeypatch, tmp_path):
+    """cli.start_for_window with nothing real behind it: (start, what happened)."""
+    happened = []
+    asset = types.SimpleNamespace(name="m.gguf", size=3_300_000_000)
+    lock = types.SimpleNamespace(model_asset=lambda: asset, allowed_urls=lambda: [])
+    settings = types.SimpleNamespace(service_owns_engine=False)
+
+    class _Launcher:
+        def __init__(self, _settings, say):
+            pass
+
+        def start(self):
+            happened.append("started")
+
+    def fetched(_asset, _dest, *, allowed, progress, waiting):
+        happened.append("downloaded")
+        progress(1_000_000_000, asset.size)
+
+    monkeypatch.setattr(cli, "settings_from_layout", lambda *a, **kw: settings)
+    monkeypatch.setattr(cli, "Launcher", _Launcher)
+    monkeypatch.setattr(cli.paths, "model_path", lambda *a: tmp_path / "m.gguf")
+    monkeypatch.setattr(cli.fetch, "verified", lambda *a: False)
+    monkeypatch.setattr(cli.fetch, "fetch", fetched)
+    said = []
+
+    def start(agreed):
+        return cli.start_for_window(types.SimpleNamespace(lock=lambda: lock), lambda *a: said.append(a), agreed, {})
+    return types.SimpleNamespace(start=start, happened=happened, said=said, settings=settings)
+
+
+def test_opening_the_window_never_starts_the_download_by_itself(window_start):
+    with pytest.raises(cli.ModelMissing) as caught:
+        window_start.start(False)
+    assert window_start.happened == [] and caught.value.download_gb == 3.3
+    assert "no model yet" in str(caught.value) and "3.3 GB" in str(caught.value)
+
+
+def test_after_a_yes_the_window_hears_how_far_the_download_is(window_start):
+    window_start.start(True)
+    assert window_start.happened == ["downloaded", "started"]
+    assert ("Downloading the model, 30% of 3.3 GB", 0.3) in window_start.said
+
+
+def test_no_model_is_needed_where_the_service_runs_the_engine(window_start):
+    window_start.settings.service_owns_engine = True
+    window_start.start(False)
+    assert window_start.happened == ["started"]
+
+
+def test_the_layer_library_is_loaded_before_gtk_and_only_for_the_window(entry, monkeypatch):
+    from harbor_shell import window
+    order = []
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setattr(window, "prepare", lambda layout: order.append("prepare"))
+    monkeypatch.setattr(cli, "_has_gtk4", lambda: order.append("gtk") or True)
+    monkeypatch.setattr(cli, "_gtk4_load_error", lambda: None)
+    monkeypatch.setattr(window, "run", lambda layout, **kw: order.append(kw["hidden"]) or 0)
+    assert cli.main(["window", "--hidden"]) == 0
+    assert order == ["prepare", "gtk", True]
+    order.clear()
+    assert cli.main([]) == 0 and order[0] == "prepare"
+    for name in ("cmd_ask", "cmd_chat", "cmd_setup", "cmd_doctor", "cmd_ctl"):
+        monkeypatch.setattr(cli, name, lambda *a: 0)
+    monkeypatch.setattr(cli, "version", lambda layout: "x")
+    order.clear()
+    for command in (["ask", "q"], ["chat"], ["setup"], ["doctor"], ["version"], ["ctl", "open"]):
+        assert cli.main(command) == 0
+    assert order == []
+
+
+def test_ctl_takes_only_its_own_words_and_starts_this_harbor(entry, monkeypatch, capsys, tmp_path):
+    from harbor_shell.card import ctl
+    sent = []
+    monkeypatch.setattr(ctl, "send", lambda what, start: sent.append((what, start)) or 0)
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
+    own = tmp_path / "bin" / "harbor"
+    own.parent.mkdir()
+    own.write_text("")
+    monkeypatch.setattr(cli.paths, "layout", lambda: types.SimpleNamespace(packaged=True, root=tmp_path))
+    assert cli.main(["ctl", "look"]) == 0
+    assert sent == [("look", [str(own), "window"])]
+    for words in (["ctl", "what is due?"], ["ctl", "ask", "what is due?"], ["ctl"]):
+        with pytest.raises(SystemExit):
+            cli.main(words)
+    assert len(sent) == 1
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
+    assert cli.main(["ctl", "open"]) == 1 and "python3-gi" in capsys.readouterr().err
 
 
 # -- bin/harbor ---------------------------------------------------------------------------------

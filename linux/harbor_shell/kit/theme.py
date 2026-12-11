@@ -6,7 +6,7 @@ GTK's own settings.
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 import gi
 
@@ -33,7 +33,8 @@ class Theme:
         self._provider: Gtk.CssProvider | None = None
         self._portal: Gio.DBusProxy | None = None
 
-    def install(self, display: Gdk.Display | None = None, *, portal: bool = True) -> None:
+    def install(self, display: Gdk.Display | None = None, *, portal: bool = True, bus: Any = None) -> None:
+        """`bus` is a connection of this module's own to ask the portal on; the shared one if None."""
         display = display or Gdk.Display.get_default()
         if display is None:
             raise RuntimeError("no display to draw on")
@@ -49,7 +50,7 @@ class Theme:
             for name in ("gtk-xft-dpi", "gtk-enable-animations"):
                 settings.connect(f"notify::{name}", lambda *_: self.refresh())
             if portal:
-                self._watch_portal()
+                self._watch_portal(bus)
         self.refresh()
 
     css_errors: list[str] = []
@@ -96,10 +97,11 @@ class Theme:
         return lambda: self._listeners.remove(fn) if fn in self._listeners else None
 
     # The portal answers later, and may not exist; GTK's settings hold until it does.
-    def _watch_portal(self) -> None:
+    def _watch_portal(self, bus: Any) -> None:
         def ready(_source, result):
             try:
-                self._portal = Gio.DBusProxy.new_for_bus_finish(result)
+                self._portal = Gio.DBusProxy.new_for_bus_finish(result) if bus is None \
+                    else Gio.DBusProxy.new_finish(result)
             except GLib.Error:
                 return
             self._portal.connect("g-signal", self._portal_signal)
@@ -107,10 +109,11 @@ class Theme:
                 self._portal.call("ReadOne", GLib.Variant("(ss)", (APPEARANCE, key)),
                                   Gio.DBusCallFlags.NONE, 2000, None, self._portal_read, key)
 
-        Gio.DBusProxy.new_for_bus(
-            Gio.BusType.SESSION,
-            Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES | Gio.DBusProxyFlags.DO_NOT_AUTO_START_AT_CONSTRUCTION,
-            None, *PORTAL, None, ready)
+        flags = Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES | Gio.DBusProxyFlags.DO_NOT_AUTO_START_AT_CONSTRUCTION
+        if bus is None:
+            Gio.DBusProxy.new_for_bus(Gio.BusType.SESSION, flags, None, *PORTAL, None, ready)
+        else:
+            Gio.DBusProxy.new(bus, flags, None, *PORTAL, None, ready)
 
     def _portal_read(self, proxy, result, key) -> None:
         try:
@@ -141,8 +144,8 @@ def current() -> tokens.Tokens:
     return _theme.tokens
 
 
-def install(display: Gdk.Display | None = None, *, portal: bool = True) -> Theme:
-    _theme.install(display, portal=portal)
+def install(display: Gdk.Display | None = None, *, portal: bool = True, bus: Any = None) -> Theme:
+    _theme.install(display, portal=portal, bus=bus)
     return _theme
 
 

@@ -1,0 +1,6 @@
+tests/test_linux_pages_ask.py
+tests/test_linux_pages_search.py
+tests/test_linux_shell_card.py
+tests/test_linux_shell_tray.py
+tests/test_linux_surface_gnome.py
+tests/test_linux_surface_hotkeys.py
