@@ -426,7 +426,8 @@ class Runtime:
             raise NotDownloaded()
         with self._promise(EMBED, EMBED_WORKING_MB):
             now = self._read_memory()
-            if now.total_mb and now.usable_mb - self._promised_to(CHAT) < EMBED_WORKING_MB:
+            # The same live reserve as the chat model: no engine starts into the last free memory.
+            if now.total_mb and choose.system_room_mb(now, now=True) - self._promised_to(CHAT) < EMBED_WORKING_MB:
                 raise NotEnoughMemory("There isn't enough free memory to search by meaning right now.")
             child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
                                 log=layout.logs_dir() / "engine-search.log", label=model.label)
@@ -482,7 +483,10 @@ class Runtime:
         now = self._read_memory()
         if not now.total_mb:
             return plan             # it can't be read, so nothing is known against it
-        room = now.usable_mb + given_back - self._promised_to(EMBED)
+        if self._pressure() == memory.CRITICAL:
+            return None             # the kernel is already fighting for memory: no load now
+        # What is free less the live reserve, which a load always leaves for the desktop.
+        room = choose.system_room_mb(now, now=True) + given_back - self._promised_to(EMBED)
         for way in (plan, None if vision else choose.replace(plan, projector=False, projector_on_device=False)):
             if way is not None and (spare := room - self._need(way)) >= 0:
                 return choose.replace(way, cache_mb=min(choose.cache_mb(now), choose.CACHE_FLOOR_MB + spare))
@@ -507,9 +511,13 @@ class Runtime:
 
     def _too_little(self, plan: Plan) -> NotEnoughMemory:
         what = "for Harbor to look at pictures" if plan.projector else "to run Harbor's model"
+        now = self._read_memory()
+        # The need as the person can check it: the model and what is left free beside it.
+        need = self._need(plan) + choose.live_reserve_mb(now)
         return NotEnoughMemory(
-            f"There isn't enough free memory {what} right now. It needs about {self._need(plan) / 1024:.1f} GB, "
-            f"and {self._read_memory().available_mb / 1024:.1f} GB is free. Close some programs, then try again.")
+            f"There isn't enough free memory {what} right now. It needs about {need / 1024:.1f} GB free, "
+            f"with room left for your other programs, and {now.available_mb / 1024:.1f} GB is free. "
+            "Close some programs, then try again.")
 
     # -- failures ------------------------------------------------------------------------------
 

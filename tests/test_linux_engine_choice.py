@@ -30,13 +30,16 @@ def gb(total: int) -> Memory:
     ([], 32, {CPU.key: SLOW}, SMALL, "cpu"),
     ([], 64, {CPU.key: FAST}, LARGE, "cpu"),
     ([BUILT_IN], 16, {}, SMALL, "cpu"),                         # not trusted until measured
-    ([BUILT_IN], 16, {CPU.key: SLOW, BUILT_IN.key: FAST}, LARGE, "vulkan"),
+    ([BUILT_IN], 16, {CPU.key: SLOW, BUILT_IN.key: FAST}, SMALL, "vulkan"),     # 16 GB shared: the smaller one
+    ([BUILT_IN], 24, {CPU.key: SLOW, BUILT_IN.key: FAST}, LARGE, "vulkan"),
     ([BUILT_IN], 8, {CPU.key: SLOW, BUILT_IN.key: FAST}, SMALL, "vulkan"),
-    ([BUILT_IN], 16, {CPU.key: FAST, BUILT_IN.key: SLOW}, LARGE, "cpu"),
+    ([BUILT_IN], 16, {CPU.key: FAST, BUILT_IN.key: SLOW}, SMALL, "cpu"),
+    ([BUILT_IN], 24, {CPU.key: FAST, BUILT_IN.key: SLOW}, LARGE, "cpu"),
     ([card(8192)], 16, {}, LARGE, "vulkan"),
     ([card(4096)], 16, {}, SMALL, "vulkan"),
     ([card(2048)], 8, {}, SMALL, "vulkan"),                     # shared with the processor
-    ([card(8192)], 4, {}, LARGE, "vulkan"),                     # the card's own memory counts
+    ([card(8192)], 6, {}, LARGE, "vulkan"),                     # the card's own memory counts
+    ([card(8192)], 4, {}, None, None),                          # 4 GB leaves the desktop nothing beside it
 ])
 def test_recommended_model_and_device(found, total, speeds, model, device):
     plan = choose.recommend(MODELS, found, gb(total), speeds)
@@ -186,10 +189,12 @@ def test_a_picture_failing_says_nothing_about_text():
     assert choose.replace(plan, projector=True).key != plan.key
 
 
-def test_a_graphics_processor_too_small_for_a_model_leaves_the_processor():
-    tiny = Device("Vulkan0", "vulkan", "Invented Graphics", devices.INTEGRATED, 1024, 900)
+def test_a_built_in_graphics_processor_is_budgeted_from_system_memory_not_what_it_reports():
+    """An AMD APU with a 512 MB carve-out reports little; what it really uses is system memory."""
+    tiny = Device("Vulkan0", "vulkan", "Invented Graphics", devices.INTEGRATED, 512, 400)
     plan = choose.recommend(MODELS, [tiny], gb(16), {tiny.key: FAST, CPU.key: SLOW})
-    assert plan.model == SMALL and plan.device is CPU
+    assert plan.model == SMALL and plan.device == tiny and plan.layers == "all"
+    assert choose.room_mb(tiny, gb(16)) == choose.room_mb(CPU, gb(16))
 
 
 def test_the_data_folder_is_private_when_the_engine_makes_it(tmp_path, monkeypatch):
@@ -241,6 +246,6 @@ def test_what_is_offered_can_also_load_beside_a_desktop_with_a_browser():
                 offered.add(plan.model)
                 model = next(model for model in MODELS if model.id == plan.model)
                 text = choose.replace(plan, projector=False, projector_on_device=False)
-                assert choose.system_need_mb(model, text) <= now.usable_mb, (total, plan)
+                assert choose.system_need_mb(model, text) + choose.live_reserve_mb(now) <= now.usable_mb, (total, plan)
     assert offered == {SMALL, LARGE}
     assert choose.fits(MODELS[0], CPU, Memory(7100, 0)) and not choose.fits(MODELS[-1], CPU, Memory(7100, 0))

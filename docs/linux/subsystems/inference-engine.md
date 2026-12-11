@@ -361,6 +361,53 @@ The GB figures for KV cache, projector and CPU speed are estimates. Published fi
 Q4_K_M range from 2.5 to 10 GB total depending on context. A measured table from real machines
 replaces them before users see tiers (see Not yet proven).
 
+#### Tiers as built
+
+The table above was the plan. What `service/engine/linux/choose.py` does, with the two models
+pinned in `linux/engine.lock.json` (Gemma 4 E2B and E4B, QAT Q4_0), is below. Every row is a case
+in `tests/test_linux_engine_hardware.py`.
+
+| Machine | Device | Model | Context | Picture reader |
+|---|---|---|---|---|
+| AMD RX 7900 XT (20 GB) + 64 GB, an iGPU beside it | the 7900 XT (Vulkan, RADV), all layers | E4B | 32,768 | on the card |
+| RTX card, NVIDIA driver 570.26+ and the NVIDIA engine | CUDA, all layers | E4B (8 GB card and up) | 32,768 | on the card |
+| RTX card, no NVIDIA driver (nouveau with NVK) or no NVIDIA engine | Vulkan, all layers | E4B (8 GB card and up) | 32,768 | on the card |
+| Intel Arc (A, B series) | Vulkan (ANV), all layers | E4B on 8 GB and up | 32,768 | on the card |
+| 4 GB card + 16 GB | the card, all layers | E2B | 16,384 | loaded when a picture comes |
+| Intel iGPU or AMD APU + 16 GB | the processor until the iGPU is measured; then the faster one | E2B | 16,384 | loaded when a picture comes |
+| iGPU or processor, 24 GB and up | the faster, measured | E4B if a turn takes 15 s or less, else E2B | 16,384 | kept loaded |
+| No graphics, 8 to 16 GB, any x86-64 processor | the processor | E2B | 16,384 | loaded when a picture comes (16 GB) |
+| Under about 7 GB | none | cloud provider offered | | |
+
+The context and KV cache stay small on every row: both models use a 512-token sliding window in
+most layers, so 16,384 tokens of E2B take about 100 MB.
+
+Thresholds (`choose.py`):
+
+- `SYSTEM_RESERVE_MB` 3,500: what a desktop with a browser open is assumed to use when a model is
+  offered.
+- Live reserve: free memory every load leaves untouched, on top of that. It is a sixteenth of the
+  memory, at least 512 MB and at most 2 GB (about 1 GB on 16 GB). It is counted when a model is
+  offered and again right before each load, for the chat model and for the search model.
+- A load is refused while the kernel's memory pressure (PSI) is critical, however much is free.
+- `LARGE_SHARED_MB` 22,000: on shared memory (the processor or built-in graphics), E4B and a
+  picture reader kept loaded need a 24 GB computer. A 16 GB one keeps E2B, however fast.
+- `CARD_RESERVE_MB` 500: left free on a separate card for the desktop.
+- `LOCAL_FLOOR_MB` 7,000: below this, nothing local is offered.
+- Built-in graphics are budgeted from system memory only. For them, the engine reports the sum of
+  every memory heap the driver lists, which can be more than the computer has, and an APU with a
+  small BIOS carve-out reports only that.
+- One chat engine at a time. The search model is stopped before the chat model when memory is
+  short. An engine about to start promises its memory first, so two starting at once never count
+  the same free memory.
+
+Processors: the package ships every x86-64 variant of the ggml CPU library that the pinned build
+makes, from plain x86-64 (`x64`) through `sse42`, AVX (`sandybridge`, `ivybridge`, `piledriver`),
+AVX2 (`haswell`, `alderlake`) to AVX-512 (`skylakex` to `sapphirerapids`). The engine loads the one
+with the most instructions this processor has (`linux/packaging/engine_files.py`, `X86_NEEDS`), and
+the NVIDIA engine keeps the same set (`cuda.py`). An engine that still stops with SIGILL says that
+the processor lacks an instruction it used.
+
 ### Device self-test
 
 Defined in DESIGN section 7. Implementation points: `llama-server --list-devices` enumerates;

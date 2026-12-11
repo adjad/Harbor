@@ -24,6 +24,32 @@ PROCESSORS = {
     "aarch64": {f"libggml-cpu-{name}.so" for name in (
         "armv8.0_1", "armv8.2_1", "armv8.2_2", "armv8.2_3", "armv8.6_1", "armv8.6_2", "armv9.2_1", "armv9.2_2")},
 }
+# What each x86-64 variant needs of the processor, as the pinned build declares it
+# (ggml/src/CMakeLists.txt, ggml_add_cpu_backend_variant). As it starts, the engine loads the one
+# with the most of these that this processor has, so every processor from plain x86-64 up has one,
+# and none is ever given code with an instruction it lacks (it would stop with SIGILL).
+X86_NEEDS = {
+    "x64": set(), "sse42": {"SSE42"}, "sandybridge": {"SSE42", "AVX"},
+    "ivybridge": {"SSE42", "AVX", "F16C"}, "piledriver": {"SSE42", "AVX", "F16C", "FMA"},
+    "haswell": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2"},
+    "alderlake": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX_VNNI"},
+    "skylakex": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512"},
+    "cannonlake": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VBMI"},
+    "cascadelake": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VNNI"},
+    "icelake": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VBMI", "AVX512_VNNI"},
+    "cooperlake": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VNNI", "AVX512_BF16"},
+    "zen4": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VBMI", "AVX512_VNNI", "AVX512_BF16"},
+    "sapphirerapids": {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VBMI", "AVX512_VNNI",
+                       "AVX512_BF16", "AMX_TILE", "AMX_INT8"},
+}
+
+
+def x86_variant(features: set[str]) -> str:
+    """The variant the engine loads on a processor with `features`: of those it can run, the one
+    that uses the most."""
+    return max((name for name, needs in X86_NEEDS.items() if needs <= features), key=lambda name: len(X86_NEEDS[name]))
+
+
 GRAPHICS = {"libggml-vulkan.so"}        # in the archives built for Vulkan
 LEFT_OUT = {"llama-connect", "ggml-rpc-server", "libggml-rpc.so", "llama",
             *(f"llama-{name}" for name in (

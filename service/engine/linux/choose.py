@@ -34,10 +34,17 @@ CACHE_MB, CACHE_FLOOR_MB = ((24000, 1024), (12000, 512), (0, 256)), 256
 # memory. What is offered leaves this much, so that Harbor doesn't then refuse to load it.
 CARD_RESERVE_MB = 500
 SYSTEM_RESERVE_MB = 3500
+# Free system memory that a load must leave untouched, on top of what the desktop already uses:
+# what it opens next and the files it reads. A sixteenth of the memory, at least 512 MB and at most
+# 2 GB (1 GB on 16 GB). Counted in what is offered and again right before every load, so a model is
+# never started into the last free memory, which is how a computer freezes.
+LIVE_RESERVE_MIN_MB, LIVE_RESERVE_MAX_MB = 512, 2048
 # Computers sold as 8 GB report a little less; below this nothing local is offered.
 LOCAL_FLOOR_MB = 7000
-# The larger model on shared memory needs room for the person's other programs too.
-LARGE_SHARED_MB = 15000
+# The larger model on shared memory (a built-in graphics processor or the processor itself), and
+# keeping the picture reader loaded there, need room for the person's other programs too: from
+# 24 GB computers up, which report about 22 GB or more. A 16 GB one keeps the smaller model.
+LARGE_SHARED_MB = 22000
 CONTEXT, LONG_CONTEXT = 16384, 32768
 
 # A typical question once the tools are cached: new text read, then words written.
@@ -90,18 +97,25 @@ def cache_mb(memory: Memory) -> int:
     return next(most for total, most in CACHE_MB if memory.total_mb >= total)
 
 
+def live_reserve_mb(memory: Memory) -> int:
+    return max(LIVE_RESERVE_MIN_MB, min(LIVE_RESERVE_MAX_MB, memory.total_mb // 16))
+
+
 def system_room_mb(memory: Memory, *, now: bool = False) -> int:
     """System memory a model may use: what is free at this moment, or what a desktop with a
-    browser open can be expected to leave."""
-    return max(0, memory.usable_mb if now else memory.total_mb - SYSTEM_RESERVE_MB)
+    browser open can be expected to leave; less the live reserve either way."""
+    free = memory.usable_mb if now else memory.total_mb - SYSTEM_RESERVE_MB
+    return max(0, free - live_reserve_mb(memory))
 
 
 def room_mb(device: Device, memory: Memory, *, now: bool = False) -> int:
-    """What the model may use on `device`, which shares system memory unless it is a card."""
+    """What the model may use on `device`. A separate card: its own memory. Anything else shares
+    system memory, and is budgeted from that alone: for a built-in graphics processor the engine
+    reports the sum of every memory heap the driver lists, system memory included, which is no
+    limit and can be more than the computer has (ggml_backend_vk_get_device_memory)."""
     if device.kind == DISCRETE:
         return max(0, (device.free_mb if now else device.total_mb) - CARD_RESERVE_MB)
-    system = system_room_mb(memory, now=now)
-    return min(system, device.total_mb) if device.kind == INTEGRATED and device.total_mb else system
+    return system_room_mb(memory, now=now)
 
 
 def system_need_mb(model, plan: Plan) -> int:
@@ -133,8 +147,9 @@ def _plan(model, device: Device, memory: Memory, reason: str) -> Plan:
         context = LONG_CONTEXT
     spare = room - working_mb(model, context) - (0 if device.kind == DISCRETE else CACHE_FLOOR_MB)
     on_device = device.kind != CPU_KIND and spare >= projector_mb(model)
-    # Elsewhere the projector sits in system memory: kept loaded only where that is easy.
-    keep = bool(model.projector) and (on_device or memory.total_mb >= LARGE_SHARED_MB)
+    # On a card it costs system memory nothing. Anything else shares system memory with the desktop,
+    # built-in graphics included, so there it is kept loaded only where that is easy.
+    keep = bool(model.projector) and ((on_device and device.kind == DISCRETE) or memory.total_mb >= LARGE_SHARED_MB)
     return Plan(model.id, device, context, "0" if device.kind == CPU_KIND else "all", keep,
                 keep and on_device, reason)
 
