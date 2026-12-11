@@ -1,10 +1,7 @@
-"""The Harbor window (GTK 4): a transcript, an entry, Send and a status line.
+"""`harbor window`: what cli.py calls to open Harbor's card (`run`, at the end).
 
-The window itself is thin. `Controller` decides what the window shows and when it
-may send, and `Backend` owns the launcher and the service calls on one long-lived
-thread (PR_SET_PDEATHSIG is tied to the thread that started the children, so that
-thread must live as long as the window). Both are plain Python so they are tested
-without GTK; `gi` is imported only inside run().
+`Controller` and `Backend` belong to the first, plain window. Nothing but their own tests uses them
+any more; they go when those tests do.
 """
 from __future__ import annotations
 
@@ -224,120 +221,34 @@ class Backend:
             self.launcher.stop()
 
 
-def run(layout, *, self_test: str | None = None, timeout: float = 1800) -> int:
-    import signal
+NO_CAIRO = ("Harbor cannot draw its window: pycairo is missing. Install it with "
+            "`sudo apt install python3-gi-cairo` (Fedora: `sudo dnf install python3-cairo`).")
 
-    import gi
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gio, GLib, Gtk
 
+def prepare(layout) -> None:
+    """Call before anything imports `gi`: see surface/layer.py."""
+    from .surface import layer
+
+    layer.preload(layout.backend_root.parent / "layer-shell" if layout.packaged else None)
+
+
+def run(layout, *, self_test: str | None = None, timeout: float = 1800, hidden: bool = False) -> int:
+    """Opens the card and stays until Harbor quits, or asks one question through it (`self_test`)."""
+    prepare(layout)
+    try:
+        import cairo  # noqa: F401
+    except ImportError:
+        print(NO_CAIRO, file=sys.stderr, flush=True)
+        return EXIT_START_FAILED
     from .cli import _start
 
-    # A self-test passes only when a turn completes; until then it counts as not started.
-    result = {"code": EXIT_START_FAILED}
+    def start(say: Callable[[str], None]):
+        return _start(layout, say=say)
 
-    def post(fn, *args) -> None:
-        def call():
-            fn(*args)
-            return GLib.SOURCE_REMOVE
-        GLib.idle_add(call)
+    if self_test is not None:
+        from .card import selftest
 
-    app = Gtk.Application(application_id="com.harbor.assistant.linux",
-                          flags=Gio.ApplicationFlags.NON_UNIQUE)
-    holder: dict = {}
+        return selftest.run(start, self_test, timeout, lambda text: print(text, flush=True))
+    from .card import app
 
-    class GtkView:
-        def __init__(self, window, buffer, scroller, entry, send, status):
-            self.window, self.buffer, self.scroller = window, buffer, scroller
-            self.entry, self.send_button, self.status = entry, send, status
-
-        def show(self, transcript: str, status: str, can_send: bool) -> None:
-            self.buffer.set_text(transcript, -1)
-            self.status.set_text(status)
-            self.send_button.set_sensitive(can_send)
-            self.entry.set_sensitive(can_send)
-            GLib.idle_add(self._scroll_to_end)
-
-        def _scroll_to_end(self):
-            adjustment = self.scroller.get_vadjustment()
-            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
-            return GLib.SOURCE_REMOVE
-
-        def submit(self, text: str) -> None:
-            self.entry.set_text(text)
-            on_send(None)
-
-        def clear_entry(self) -> None:
-            self.entry.set_text("")
-
-        def finish(self, code: int) -> None:
-            result["code"] = code
-            app.quit()
-
-    def on_send(_widget) -> None:
-        controller = holder.get("controller")
-        if controller is not None:
-            controller.send(holder["view"].entry.get_text())
-
-    def on_activate(application) -> None:
-        if "controller" in holder:
-            holder["view"].window.present()
-            return
-        window = Gtk.ApplicationWindow(application=application, title="Harbor")
-        window.set_default_size(640, 520)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        for side in ("top", "bottom", "start", "end"):
-            getattr(box, f"set_margin_{side}")(12)
-        buffer = Gtk.TextBuffer()
-        transcript = Gtk.TextView(buffer=buffer)
-        transcript.set_editable(False)
-        transcript.set_cursor_visible(False)
-        transcript.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_vexpand(True)
-        scroller.set_child(transcript)
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        entry = Gtk.Entry()
-        entry.set_hexpand(True)
-        entry.set_placeholder_text("Ask Harbor…")
-        entry.connect("activate", on_send)
-        send = Gtk.Button(label="Send")
-        send.connect("clicked", on_send)
-        row.append(entry)
-        row.append(send)
-        status = Gtk.Label(xalign=0)
-        status.set_wrap(True)
-        box.append(scroller)
-        box.append(row)
-        box.append(status)
-        window.set_child(box)
-
-        view = GtkView(window, buffer, scroller, entry, send, status)
-        controller = Controller(view, lambda q: holder["backend"].ask(q), self_test=self_test,
-                                out=lambda text: print(text, flush=True))
-        holder.update(view=view, controller=controller)
-        holder["backend"] = Backend(controller, lambda say: _start(layout, say=say), post)
-        controller.render()
-        window.present()
-        holder["backend"].begin()
-        if self_test is not None:
-            def expire():
-                controller.timed_out()
-                return GLib.SOURCE_REMOVE
-            GLib.timeout_add_seconds(max(1, int(timeout)), expire)
-
-    def on_shutdown(_application) -> None:
-        backend = holder.get("backend")
-        if backend is not None:
-            backend.shutdown()
-
-    def on_signal():
-        app.quit()
-        return GLib.SOURCE_REMOVE
-
-    app.connect("activate", on_activate)
-    app.connect("shutdown", on_shutdown)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, on_signal)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, on_signal)
-    status = app.run([sys.argv[0]])
-    return result["code"] if self_test is not None else status
+    return app.run(start, hidden=hidden)
