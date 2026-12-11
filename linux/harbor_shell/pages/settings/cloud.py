@@ -2,7 +2,8 @@
 
 The order is: save the key in this computer's keyring (POST /linux/secrets/key), then let the
 service test it and save the connection (POST /inference/cloud). What goes to a provider is
-asked about once for each provider and kind of work, as the Mac app does.
+asked about once for each provider and kind of work, as the Mac app does. Everything is asked
+about every time, because it also sends mail and chats while Harbor's window is closed.
 
 IMPORTANT rules:
 - The key and the passphrase are read with `take` as they are sent and are never kept here.
@@ -16,6 +17,7 @@ import uuid
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from ...logic.cloud_words import in_background
 from . import spec
 from .accounts import KeyringPart, Part, button, confirm, unreachable, waiting
 
@@ -28,7 +30,7 @@ CONSENTS = "HarborCloudConsents"
 UNUSED_KEYS = "HarborCloudUnusedKeys"
 EVERYTHING, SUPER = "everything", "super_model"
 KINDS = {
-    EVERYTHING: ("Everything", "Ask, Brief, Day and all the work in the background use the cloud model."),
+    EVERYTHING: ("Everything", "Ask, Brief, Day and all background work, also while Harbor's window is closed."),
     "reasoning": ("Reasoning", "Questions that need more thought."),
     "coding": ("Coding", "Writing and fixing code."),
     "research": ("Research", "Planning and writing up Research."),
@@ -89,7 +91,7 @@ def sends(kind: str, name: str) -> str:
     if kind == EVERYTHING:
         return (f"Everything Harbor reads to answer you goes to {name}: your questions, your voice recordings and "
                 "meeting audio, and the mail, messages, calendar, reminders, notes, files, pictures and screen "
-                "captures it uses for them. So does what it reads in the background for the Brief and Day.")
+                "captures it uses for them. " + in_background(name))
     if kind == SUPER:
         return (f"Super Model sends your questions to {name} when an automatic check finds they aren't private, with "
                 "the public web results Harbor found for them. The check can miss something.")
@@ -103,7 +105,7 @@ def sends(kind: str, name: str) -> str:
 def consent_message(kinds: list[str], name: str, gemini: bool) -> str:
     lines = [sends(kind, name) for kind in kinds]
     lines.append(f"{name}'s terms for your key apply, and it may charge for what you use. "
-                 "You can turn this off here at any time.")
+                 "You can turn this off in Settings › Models at any time.")
     return " ".join([*lines, FREE_GEMINI] if gemini else lines)
 
 
@@ -211,7 +213,8 @@ class CloudPart(Part):
 
     def _missing(self, kinds: set[str]) -> list[str]:
         given = self.ctx.setting(CONSENTS, []) or []
-        return [kind for kind in KINDS if kind in kinds and f"{self._consent_key()}#{kind}" not in given]
+        return [kind for kind in KINDS if kind in kinds
+                and (kind == EVERYTHING or f"{self._consent_key()}#{kind}" not in given)]
 
     def _agree(self, kinds: list[str]) -> None:
         given = list(self.ctx.setting(CONSENTS, []) or [])

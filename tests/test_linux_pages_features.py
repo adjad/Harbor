@@ -14,6 +14,7 @@ from service import hostplatform
 from service.linux import capabilities
 from service.linux.features import accounts, study, usage
 from service.study import ask_tools, connector
+from tests.test_linux_hidden_routes import LINUX_ONLY_CHANGES
 
 
 @pytest.fixture
@@ -48,24 +49,7 @@ def test_every_route_fits_beside_the_services_own(ours):
             "/setup/progress", "/setup/computer"} <= paths
 
 
-# Also the "pages" lines of tests/test_linux_hidden_routes.py (LINUX_ONLY_CHANGES).
-CHANGES = {
-    "POST /setup/accounts/{kind}":
-        "Only the card, with this launch's app key and its own JSON, may connect an account with what the person typed; "
-        "it sends nothing as them, and reading or sending later is each tool's own gate.",
-    "DELETE /setup/accounts/{kind}/{account}":
-        "Only the card, with this launch's app key and its own JSON, may disconnect an account; it only takes access "
-        "away, and works for a kind that is hidden now.",
-    "POST /setup/accounts/{kind}/{account}/option":
-        "Only the card, with this launch's app key and its own JSON, may change one setting of a connected account, to "
-        "one of the choices the service offered; a hidden kind is refused.",
-    "POST /setup/extras/{extra}":
-        "Only the card, with this launch's app key and its own JSON, may get, stop or remove a download the service "
-        "lists itself; the request can't name a file or an address.",
-    "PUT /setup/progress":
-        "Only the card, with this launch's app key and its own JSON, may save which setup step the person is on; it "
-        "writes one small file and does no tool's work.",
-}
+CHANGES = LINUX_ONLY_CHANGES["pages"]
 
 
 def test_only_the_card_can_change_anything(monkeypatch):

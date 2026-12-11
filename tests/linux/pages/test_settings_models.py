@@ -149,6 +149,51 @@ def test_everything_restarts_harbor():
     assert sent(ctx, "POST", CLOUD)[0]["roles"] == ["everything"] and ctx.shell.restarts == 1
 
 
+BACKGROUND = ("while Harbor's window is closed", "four times a day", "smaller checks", "emails and chats", "names",
+              "events and reminders", "to-dos", "facts about you", "only with Everything on",
+              "To stop it, turn off Everything in Settings › Models")
+
+
+def test_everything_says_what_goes_out_with_the_window_closed_before_it_is_turned_on():
+    ctx, part = cloud(ON)
+    press(part, "cloud_kind", "everything", value=True)
+    assert all(words in said(part) for words in BACKGROUND) and not sent(ctx, "POST", CLOUD)
+    check_words(part)
+    ctx, part = cloud()                                     # and on the way to a first connection
+    press(part, "cloud_kind", "reasoning", value=True)
+    press(part, "cloud_kind_yes", "reasoning")
+    assert not any(words in said(part) for words in BACKGROUND[1:3])
+
+
+def test_everything_is_asked_about_every_time_even_after_a_yes():
+    ctx, part = cloud(ON)
+    ctx.settings["HarborCloudConsents"] = ["openrouter|openrouter.ai#everything"]
+    press(part, "cloud_kind", "everything", value=True)
+    assert all(words in said(part) for words in BACKGROUND) and not sent(ctx, "POST", CLOUD)
+
+
+def test_a_first_connection_for_everything_sends_nothing_before_the_yes():
+    ctx, part = cloud()
+    ctx.settings["HarborCloudConsents"] = ["openrouter|openrouter.ai#everything"]
+    part.prefer("everything")                               # what setup does where no model runs
+    fill(part)
+    press(part, "cloud_connect")
+    assert all(words in said(part) for words in BACKGROUND)
+    assert not sent(ctx, "POST", KEY) and not sent(ctx, "POST", CLOUD)
+    press(part, "cloud_connect_yes")
+    assert sent(ctx, "POST", CLOUD)[0]["roles"] == ["everything"]
+
+
+def test_the_background_words_match_what_the_service_does():
+    """The sentence states the service's defaults, so a change there must change it."""
+    from service import brief_pace
+    from service.mail_memory import runner
+    from service.proactive import judge
+    assert brief_pace.BUILDS_PER_DAY == 4 and len(brief_pace.brief_times()) == 4
+    assert runner.CLOUD_WINDOW_DAYS > runner.WINDOW_DAYS    # older mail is read in this mode
+    assert "reminders list" in open(judge.__file__, encoding="utf-8").read()
+
+
 def test_disconnecting_asks_and_removes_the_key():
     ctx, part = cloud(ON, **{f"DELETE {CLOUD}": OFF})
     press(part, "ask", "cloud_disconnect")
