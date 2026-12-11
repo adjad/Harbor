@@ -27,6 +27,10 @@ offered only while its executor is registered (service/linux/capabilities.py).
   calls it too.
 - NotAttempted after begin() is reported as unknown. When handing it over failed and the
   other side provably never got it, raise HandOverFailed("plain sentence") instead.
+- A calendar or reminder change that the other side refused may also return {"ok": False,
+  "status": "failed", "error": "plain sentence"} after begin(), as the Mac app does, and can
+  then be asked for again. It must be true of every request the action made: one that timed
+  out or lost its connection makes the whole change unknown. A send can't return this.
 - Once the handler has returned or raised, nothing it left behind can begin().
 - A handler past begin() when the caller stops waiting is left to finish, and the person is
   told the outcome is unknown. Before begin(), they are told that nothing was done. When

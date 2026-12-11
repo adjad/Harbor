@@ -1345,6 +1345,27 @@ def test_nothing_was_done_is_believed_only_when_it_can_be_true(hub, kind, payloa
     assert ("invented program" in result["error"]) is proven
 
 
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_a_refused_change_may_say_so_after_it_began_and_a_send_may_not(hub, kind, payload, status):
+    """A calendar server that answers "that event has changed" changed nothing, also when the
+    sign-in had to be renewed first. The person can fix it and ask again."""
+    refusal = {"ok": False, "status": "failed", "error": "The invented server refused the change."}
+    calls = []
+
+    def work(event):
+        executors.begin()
+        executors.begin()
+        calls.append(kind)
+        return dict(refusal)
+    executors.register(kind, work, calls_begin=True)
+    key = "capture:refused" if kind == "create_calendar_event" else None
+    for _ in range(2):
+        result = asyncio.run(outbox.request(kind, dict(payload), idempotency_key=key))
+        assert result["ok"] is False and result["status"] == ("unknown" if kind in outbox.OUTBOUND else "failed")
+        assert (result["error"] == refusal["error"]) is (kind in outbox.NATIVE)
+    assert len(calls) == 2
+
+
 def test_the_start_check_ends_with_the_action_and_with_the_block(hub):
     async def scenario():
         def outside():
