@@ -96,6 +96,23 @@ def _build(inputs, out: Path, **overrides):
     return build_tarball.build(**values)
 
 
+def test_the_shell_package_tree_ships_with_its_data_files_and_without_development_ones(tmp_path):
+    shell = tmp_path / "harbor_shell"
+    ships = {"cli.py", "pages/__init__.py", "pages/day/__init__.py", "pages/day/view.py", "pages/day/look.css",
+             "kit/widgets.py", "kit/images/mark.svg", "card/preview.py"}
+    stays = {"pages/day/preview.py", "pages/day/fixtures/day.json", "pages/day/tests/test_day.py",
+             "pages/day/__pycache__/view.cpython-312.pyc", "kit/fake.py", "kit/gallery.py", "kit/preview.py",
+             "kit/shot.py", "kit/notes.txt"}
+    for name in ships | stays:
+        (shell / name).parent.mkdir(parents=True, exist_ok=True)
+        (shell / name).write_text(name)
+    (shell / "kit" / "link.py").symlink_to(shell / "cli.py")
+    out = tmp_path / "out"
+    build_tarball.copy_shell(out, shell)
+    assert {str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()} == ships
+    assert (out / "pages/day/look.css").read_text() == "pages/day/look.css"
+
+
 def test_layout_and_metadata(inputs, tmp_path):
     tarball, digest = _build(inputs, tmp_path / "dist")
     assert tarball.name == "harbor-linux-9.8.7-x86_64.tar.xz"
@@ -110,7 +127,12 @@ def test_layout_and_metadata(inputs, tmp_path):
                      "lib/harbor/backend/service/config/models.yaml", "lib/harbor/build-info.json",
                      "lib/harbor/python/bin/python3.13", "lib/harbor/site-packages/fastapi/__init__.py",
                      "lib/harbor/engine/llama-server", "lib/harbor/engine/libllama.so.1.1.1",
-                     "share/harbor/engine.lock.json", "share/applications/harbor.desktop",
+                     "share/harbor/engine.lock.json", "lib/harbor/shell/harbor_doctor/__main__.py",
+                     "share/applications/com.harbor.assistant.desktop",
+                     "share/metainfo/com.harbor.assistant.metainfo.xml",
+                     "share/icons/hicolor/256x256/apps/com.harbor.assistant.png",
+                     "share/icons/hicolor/scalable/apps/com.harbor.assistant.svg",
+                     "share/icons/hicolor/symbolic/apps/com.harbor.assistant-symbolic.svg",
                      "share/doc/harbor/LICENSE", "share/doc/harbor/THIRD-PARTY-NOTICES.md",
                      "share/doc/harbor/requirements-linux-runtime.lock", "share/doc/harbor/README.md"):
             assert f"{top}/{path}" in members, path
@@ -453,168 +475,174 @@ def test_packaged_command_ignores_the_working_directory(inputs, tmp_path):
     assert result.stdout.strip() == "9.8.7"
 
 
-def _uninstall(home: Path) -> subprocess.CompletedProcess:
-    script = ROOT / "linux" / "packaging" / "install.sh"
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
-    return subprocess.run(["sh", str(script), "--uninstall"], capture_output=True, text=True,
-                          env=env, timeout=30)
+# -- the per-user installer --------------------------------------------------------------------
+
+APP = "com.harbor.assistant"
 
 
-def test_uninstall_removes_only_links_into_a_harbor_package(tmp_path):
-    reason = _shell_tools_refusal(tmp_path)
-    if reason:
-        pytest.skip(reason)
-    home = tmp_path / "home"
-    bin_dir = home / ".local" / "bin"
-    bin_dir.mkdir(parents=True)
-    link = bin_dir / "harbor"
-
-    package = tmp_path / "harbor-linux-1.0-x86_64"
-    (package / "lib" / "harbor" / "shell" / "harbor_shell").mkdir(parents=True)
-    (package / "bin").mkdir()
-    (package / "bin" / "harbor").write_text("#!/bin/sh\n")
-    link.symlink_to(package / "bin" / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert not link.is_symlink()
-
-    other = tmp_path / "other" / "bin"
-    other.mkdir(parents=True)
-    (other / "harbor").write_text("#!/bin/sh\n")
-    link.symlink_to(other / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert link.is_symlink()
-    link.unlink()
-
-    link.symlink_to(tmp_path / "gone" / "harbor-linux-1.0-x86_64" / "bin" / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert not link.is_symlink()
-
-    link.symlink_to(tmp_path / "gone" / "elsewhere" / "bin" / "harbor")
-    assert _uninstall(home).returncode == 0
-    assert link.is_symlink()
-
-
-def _fake_package(parent: Path, name: str) -> Path:
+def _fake_package(parent: Path, name: str = "harbor-linux-2.0-x86_64", commit: str = "b" * 40) -> Path:
     package = parent / name
+    version = name.split("-")[2]
     (package / "lib" / "harbor" / "shell" / "harbor_shell").mkdir(parents=True)
+    (package / "lib" / "harbor" / "build-info.json").write_text(
+        json.dumps({"arch": "x86_64", "commit": commit, "version": version}, indent=2))
     (package / "bin").mkdir()
-    (package / "bin" / "harbor").write_text("#!/bin/sh\n")
+    (package / "bin" / "harbor").write_text("#!/bin/sh\necho \"ran $*\"\n")
     (package / "bin" / "harbor").chmod(0o755)
-    (package / "share" / "applications").mkdir(parents=True)
-    (package / "share" / "applications" / "harbor.desktop").write_text(
-        "[Desktop Entry]\nExec=@EXEC@\nIcon=@ICON@\nX-Harbor-Linux=true\n")
+    build_tarball.copy_desktop_files(package / "share", version, BUILD_TIME)
     shutil.copy(ROOT / "linux" / "packaging" / "install.sh", package / "install.sh")
     return package
 
 
-def _install(package: Path, home: Path) -> subprocess.CompletedProcess:
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
-    return subprocess.run(["sh", str(package / "install.sh")], capture_output=True, text=True,
-                          env=env, timeout=30)
+class _Home:
+    def __init__(self, folder: Path):
+        self.path = folder / "home"
+        (self.path / ".local" / "bin").mkdir(parents=True)
+        self.data = self.path / ".local" / "share"
+        self.link = self.path / ".local" / "bin" / "harbor"
+        self.current = self.data / "harbor" / "current"
+        self.desktop = self.data / "applications" / f"{APP}.desktop"
+        # The installer asks for Linux; these tests also run on a Mac.
+        tools = folder / "tools"
+        tools.mkdir()
+        (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo ${FAKE_MACHINE:-x86_64}\n')
+        (tools / "uname").chmod(0o755)
+        self.env = {"PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "HOME": str(self.path)}
+
+    def run(self, package: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["sh", str(package / "install.sh"), *args], capture_output=True, text=True,
+                              env={**self.env, **env}, timeout=60)
+
+    def versions(self) -> list[str]:
+        folder = self.data / "harbor" / "versions"
+        return sorted(os.listdir(folder)) if folder.is_dir() else []
+
+    def left(self) -> list[str]:
+        return sorted(str(p.relative_to(self.path)) for p in self.path.rglob("*") if not p.is_dir() or p.is_symlink())
 
 
 @pytest.fixture
-def install_home(tmp_path):
+def home(tmp_path):
     reason = _shell_tools_refusal(tmp_path)
     if reason:
         pytest.skip(reason)
-    home = tmp_path / "home"
-    (home / ".local" / "bin").mkdir(parents=True)
-    return home
+    return _Home(tmp_path)
 
 
-def test_first_install_links_the_command_and_writes_the_menu_entry(install_home, tmp_path):
-    package = _fake_package(tmp_path / "My Apps", "harbor-linux-2.0-x86_64")
-    result = _install(package, install_home)
+def test_install_copies_harbor_and_the_unpacked_folder_can_go(home, tmp_path):
+    package = _fake_package(tmp_path / "My Downloads")
+    result = home.run(package)
     assert result.returncode == 0, result.stderr
-    link = install_home / ".local" / "bin" / "harbor"
-    assert link.resolve() == (package / "bin" / "harbor").resolve()
-    assert (install_home / ".local" / "share" / "applications" / "harbor.desktop").is_file()
+    shutil.rmtree(package)
+    assert home.versions() == ["2.0-bbbbbbbb"]
+    assert subprocess.run([home.link, "hello"], capture_output=True, text=True).stdout == "ran hello\n"
+    assert f'Exec="{home.current}/bin/harbor" window' in home.desktop.read_text()
+    assert (home.data / "icons" / "hicolor" / "48x48" / "apps" / f"{APP}.png").is_file()
+    # It ends with what this computer still needs.
+    assert "ran doctor --brief" in result.stdout
 
 
-def test_install_refuses_a_link_to_an_unrelated_program(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    other = tmp_path / "elsewhere" / "bin"
-    other.mkdir(parents=True)
-    (other / "harbor").write_text("#!/bin/sh\n")
-    link = install_home / ".local" / "bin" / "harbor"
-    link.symlink_to(other / "harbor")
-    result = _install(package, install_home)
-    assert result.returncode != 0
-    assert str(link) in result.stderr and str(other / "harbor") in result.stderr
-    assert "remove it and run this again" in result.stderr
-    assert os.readlink(link) == str(other / "harbor")
-    assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
+def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):
+    for index, version in enumerate(("1.0", "2.0", "3.0")):
+        package = _fake_package(tmp_path / version, f"harbor-linux-{version}-x86_64", "abc"[index] * 40)
+        assert home.run(package).returncode == 0
+    assert home.versions() == ["2.0-bbbbbbbb", "3.0-cccccccc"]
+    assert os.readlink(home.current) == "versions/3.0-cccccccc"
 
 
-def test_install_refuses_another_programs_menu_entry(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    desktop = install_home / ".local" / "share" / "applications" / "harbor.desktop"
-    desktop.parent.mkdir(parents=True)
-    foreign = "[Desktop Entry]\nName=Harbor Charts\nExec=/opt/charts/run\n"
-    desktop.write_text(foreign)
-    result = _install(package, install_home)
+def test_installing_the_same_version_again_repairs_it(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    (home.current / "bin" / "harbor").write_text("broken")
+    assert home.run(package).returncode == 0
+    assert home.versions() == ["2.0-bbbbbbbb"]
+    assert "ran" in subprocess.run([home.link], capture_output=True, text=True).stdout
+    # From inside the installed copy: the links are refreshed and the copy stays.
+    home.link.unlink()
+    assert home.run(home.current.resolve()).returncode == 0
+    assert home.link.exists() and home.versions() == ["2.0-bbbbbbbb"]
+
+
+def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
+    package = _fake_package(tmp_path)
+    (home.path / ".moe").mkdir()
+    (home.path / ".moe" / "kept.db").write_text("data")
+    other = home.data / "icons" / "hicolor" / "48x48" / "apps" / "other.png"
+    other.parent.mkdir(parents=True)
+    other.write_text("someone else's")
+    assert home.run(package).returncode == 0
+    autostart = home.path / ".config" / "autostart" / f"{APP}.desktop"
+    autostart.parent.mkdir(parents=True)
+    autostart.write_text("[Desktop Entry]\nX-Harbor-Linux=true\n")
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe/kept.db"]
+
+
+@pytest.mark.parametrize("machine", ["aarch64"])
+def test_install_refuses_the_other_processors_build(home, tmp_path, machine):
+    result = home.run(_fake_package(tmp_path), FAKE_MACHINE=machine)
+    assert result.returncode == 1 and "this is the x86_64 build, and this computer is aarch64" in result.stderr
+    assert home.left() == []
+
+
+def _stranger(folder: Path) -> Path:
+    (folder / "bin").mkdir(parents=True)
+    (folder / "bin" / "harbor").write_text("#!/bin/sh\n")
+    return folder / "bin" / "harbor"
+
+
+@pytest.mark.parametrize("target", ["elsewhere", "gone/elsewhere", "gone/my-harbor-linux-tool"])
+def test_another_programs_command_is_never_replaced_or_removed(home, tmp_path, target):
+    """Present or dangling, and even where a folder's name only contains harbor-linux-."""
+    package = _fake_package(tmp_path)
+    stray = tmp_path / target / "bin" / "harbor"
+    if not target.startswith("gone"):
+        _stranger(tmp_path / target)
+    home.link.symlink_to(stray)
+    result = home.run(package)
     assert result.returncode == 1
-    assert str(desktop) in result.stderr
-    assert desktop.read_text() == foreign
-    link = install_home / ".local" / "bin" / "harbor"
-    assert not link.exists() and not link.is_symlink()
+    assert str(home.link) in result.stderr and str(stray) in result.stderr and "not a Harbor package" in result.stderr
+    assert home.versions() == [] and not home.desktop.exists()
+    assert home.run(package, "--uninstall").returncode == 0
+    assert os.readlink(home.link) == str(stray)
 
 
-def test_install_replaces_a_previous_harbor_menu_entry(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    desktop = install_home / ".local" / "share" / "applications" / "harbor.desktop"
-    desktop.parent.mkdir(parents=True)
-    desktop.write_text("[Desktop Entry]\nExec=\"/old/place/bin/harbor\"\nX-Harbor-Linux=true\n")
-    result = _install(package, install_home)
+def test_another_programs_menu_entry_is_never_replaced(home, tmp_path):
+    package = _fake_package(tmp_path)
+    home.desktop.parent.mkdir(parents=True)
+    foreign = "[Desktop Entry]\nName=Harbor Charts\nExec=/opt/charts/run\n"
+    home.desktop.write_text(foreign)
+    result = home.run(package)
+    assert result.returncode == 1 and str(home.desktop) in result.stderr
+    assert home.desktop.read_text() == foreign
+    assert not home.link.is_symlink() and home.versions() == []
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_an_older_in_place_install_is_taken_over(home, tmp_path, deleted):
+    """0.2.2 and earlier linked into the unpacked folder and named the menu entry harbor.desktop."""
+    old = _fake_package(tmp_path / "old", "harbor-linux-0.2.2-x86_64", "a" * 40)
+    home.link.symlink_to(old / "bin" / "harbor")
+    before = home.data / "applications" / "harbor.desktop"
+    before.parent.mkdir(parents=True)
+    before.write_text("[Desktop Entry]\nExec=/old/bin/harbor\nX-Harbor-Linux=true\n")
+    if deleted:
+        shutil.rmtree(old)
+    result = home.run(_fake_package(tmp_path / "new"))
     assert result.returncode == 0, result.stderr
-    text = desktop.read_text()
-    assert f'Exec="{package}/bin/harbor"' in text and "/old/place" not in text
+    assert home.link.resolve().is_relative_to(home.data.resolve())
+    assert not before.exists() and home.desktop.is_file()
+    assert deleted or old.is_dir()          # the person's own folder is theirs to delete
 
 
-def test_install_replaces_a_link_to_a_previous_harbor_package(install_home, tmp_path):
-    old = _fake_package(tmp_path / "old", "harbor-linux-1.0-x86_64")
-    new = _fake_package(tmp_path / "new", "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    link.symlink_to(old / "bin" / "harbor")
-    result = _install(new, install_home)
-    assert result.returncode == 0, result.stderr
-    assert link.resolve() == (new / "bin" / "harbor").resolve()
-
-
-def test_install_replaces_a_dangling_link_left_by_a_deleted_package(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    link.symlink_to(tmp_path / "gone" / "harbor-linux-1.0-x86_64" / "bin" / "harbor")
-    result = _install(package, install_home)
-    assert result.returncode == 0, result.stderr
-    assert link.resolve() == (package / "bin" / "harbor").resolve()
-
-
-def test_install_leaves_a_dangling_link_to_something_else_alone(install_home, tmp_path):
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    stray = tmp_path / "gone" / "elsewhere" / "bin" / "harbor"
-    link.symlink_to(stray)
-    result = _install(package, install_home)
-    assert result.returncode != 0
-    assert os.readlink(link) == str(stray)
-    assert not (install_home / ".local" / "share" / "applications" / "harbor.desktop").exists()
-
-
-def test_a_dangling_link_must_name_a_harbor_package_folder_exactly(install_home, tmp_path):
-    """A folder whose name only contains harbor-linux- is someone else's."""
-    package = _fake_package(tmp_path, "harbor-linux-2.0-x86_64")
-    link = install_home / ".local" / "bin" / "harbor"
-    stray = tmp_path / "gone" / "my-harbor-linux-tool" / "bin" / "harbor"
-    link.symlink_to(stray)
-    result = _install(package, install_home)
-    assert result.returncode != 0 and "not a Harbor package" in result.stderr
-    assert os.readlink(link) == str(stray)
-    removed = subprocess.run(["sh", str(package / "install.sh"), "--uninstall"], text=True,
-                             capture_output=True, env={**os.environ, "HOME": str(install_home),
-                                                       "XDG_DATA_HOME": str(install_home / ".local" / "share")})
-    assert removed.returncode == 0 and os.readlink(link) == str(stray)
+def test_install_refuses_a_version_name_that_is_a_path(home, tmp_path):
+    package = _fake_package(tmp_path)
+    info = package / "lib" / "harbor" / "build-info.json"
+    info.write_text(info.read_text().replace('"2.0"', '"../../x"'))
+    assert home.run(package).returncode == 1
+    assert home.left() == []
 
 
 def test_repo_version_comes_from_the_toolchain():

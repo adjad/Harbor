@@ -11,6 +11,10 @@ on:
     # linux/** holds the full Linux build while it is made (docs/linux/BUILD_PLAN.md): a push
     # there runs this workflow alone, without the macOS checks a pull request starts.
     branches: [main, 'linux/**']
+  # Nightly on main, with the GNOME and KDE screens too. (GitHub reads this from main only;
+  # until the Linux build is there, every push to linux/full runs them.)
+  schedule:
+    - cron: '17 9 * * *'
 
 permissions:
   contents: read
@@ -38,6 +42,8 @@ jobs:
     outputs:
       run: ${{ steps.plan.outputs.run }}
       smoke: ${{ steps.plan.outputs.smoke }}
+      distros: ${{ steps.plan.outputs.distros }}
+      desktops: ${{ steps.plan.outputs.desktops }}
       arches: ${{ steps.plan.outputs.arches }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
@@ -54,21 +60,29 @@ jobs:
         run: |
           both='[{"arch":"x86_64","runner":"ubuntu-24.04","experimental":false},{"arch":"aarch64","runner":"ubuntu-24.04-arm","experimental":true}]'
           one='[{"arch":"x86_64","runner":"ubuntu-24.04","experimental":false}]'
-          run=true smoke=true arches="$both"
+          run=true smoke=true distros=true desktops=false arches="$both"
+          if [ "$EVENT" = schedule ] || { [ "$EVENT" = push ] && [ "$BRANCH" = linux/full ]; }; then desktops=true; fi
           if [ "$EVENT" = push ] && [ "$BRANCH" != main ] && [ "$BRANCH" != linux/full ]; then
             arches="$one"
             # Anything unclear (no answer, no common commit) runs more, never less.
             open="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq length)" || open=unknown
             if [[ "$open" =~ ^[1-9][0-9]*$ ]]; then run=false; fi
             if base="$(git merge-base HEAD origin/linux/full)" && changed="$(git diff --name-only "$base" HEAD)"; then
-              if ! grep -qE '^(linux/(bin|packaging|engine|harbor_shell|jail)/|linux/engine\.lock\.json|service/[^/]+\.py|service/(agent|assistant|config|engine|inference|linux|safety|tools|workflows)/|build-support/|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
+              if ! grep -qE '^(linux/(bin|packaging|engine|harbor_shell|jail|doctor)/|linux/engine\.lock\.json|service/[^/]+\.py|service/(agent|assistant|config|engine|inference|linux|safety|tools|workflows)/|build-support/|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
                 smoke=false
+              fi
+              if grep -qE '^(linux/(gnome-extension|wl-helper|harbor_shell/surface)/|tests/linux/packages/(try_|shot_|stand_in))' <<< "$changed"; then
+                desktops=true
+              elif ! grep -qE '^(linux/(bin|packaging|doctor)/|tests/linux/(packages|harness)/|build-support/requirements-linux|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
+                distros=false
               fi
             fi
           fi
           {
             echo "run=$run"
             echo "smoke=$smoke"
+            echo "distros=$distros"
+            echo "desktops=$desktops"
             echo "arches=$arches"
           } | tee -a "$GITHUB_OUTPUT"
           if [ "$run" = false ]; then
@@ -158,8 +172,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
       - name: Install the desktop and account programs
         run: |
-          packages="$(python tests/linux/run.py packages)"
           sudo apt-get update
+          packages="$(python tests/linux/run.py packages)"
           # shellcheck disable=SC2086 # a list of package names, checked by run.py
           sudo apt-get install --no-install-recommends -y $packages
       - name: Run the live tests
@@ -253,6 +267,58 @@ jobs:
             dist/harbor-linux-*.tar.xz.sha256
           retention-days: 14
           if-no-files-found: error
+
+  # The .deb, .rpm and Arch packages, each installed, used and removed in containers of the
+  # distributions it is for. The first answer comes from a stand-in engine; linux-smoke has
+  # the real model.
+  linux-distros:
+    needs: [plan, linux-package]
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.distros == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Download the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harbor-linux-x86_64
+          path: dist
+      - name: Build the packages
+        run: |
+          python3 linux/packaging/build_packages.py --tarball dist/harbor-linux-*-x86_64.tar.xz --out packages
+          ls -l packages
+      - name: Install, use and remove them on each distribution
+        run: |
+          tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros"
+      # GNOME Shell and KWin on virtual screens, with the oldest and the newest desktop supported.
+      - name: Open the window on GNOME and on KDE's compositor
+        if: always() && needs.plan.outputs.desktops == 'true'
+        run: |
+          TRY=try_desktop.sh tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros/desktops" ubuntu:24.04 fedora:latest
+      - name: Upload the packages
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-linux-packages-x86_64
+          path: packages/harbor-*
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload pictures and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-distros
+          path: ${{ runner.temp }}/distros
+          retention-days: 14
+          if-no-files-found: warn
 
   linux-smoke:
     needs: [plan, linux-package]
