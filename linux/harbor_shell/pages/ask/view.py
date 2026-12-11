@@ -412,7 +412,7 @@ class AskView(Gtk.Box):
                 details.set_visible(shown)
                 (self._open_details.add if shown else self._open_details.discard)(id(turn))
                 arrow.set_icon("chevron-down" if shown else "chevron-right")
-                button.update_state([Gtk.AccessibleState.EXPANDED], [shown])
+                w.say_expanded(button, shown)
                 self.ctx.resize()
 
             button = w.button("Details", toggle, "link", icon_name="chevron-right",
@@ -420,7 +420,7 @@ class AskView(Gtk.Box):
             arrow = button.get_child().get_first_child()
             if details.get_visible():
                 arrow.set_icon("chevron-down")
-            button.update_state([Gtk.AccessibleState.EXPANDED], [details.get_visible()])
+            w.say_expanded(button, details.get_visible())
             under.append(button)
         if turn.details:
             under.append(w.button("Report a problem", lambda: self._set_report(turn), "link"))

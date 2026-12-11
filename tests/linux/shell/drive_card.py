@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -82,7 +83,8 @@ def key(name: str) -> None:
     elif options.keys == "wtype":
         parts = name.split("+")
         held = [a for m in parts[:-1] for a in ("-M", m)]
-        subprocess.Popen(["wtype", *held, "-k", parts[-1], *[a for m in parts[:-1] for a in ("-m", m)]])
+        # Each wtype is a new keyboard. A key sent before the window has heard of it is lost.
+        subprocess.Popen(["wtype", "-s", "250", *held, "-k", parts[-1], *[a for m in parts[:-1] for a in ("-m", m)]])
 
 
 def type_in(text: str) -> subprocess.Popen:
@@ -134,7 +136,7 @@ def by_keyboard():
     for _ in range(40):
         before = window.get_focus()
         key("Tab")
-        yield Until(lambda: window.get_focus() is not before, 1)
+        yield Until(lambda: window.get_focus() is not before, 2)
         now = window.get_focus()
         if now in seen:
             break
@@ -331,6 +333,18 @@ def drive() -> bool:
 
 
 at_quit: list = []
+complaints: list = []
+said = warnings.showwarning
+
+
+def complained(message, category, *where):
+    if "assertion" in str(message) or "CRITICAL" in str(message):
+        complaints.append(str(message))
+    said(message, category, *where)
+
+
+warnings.showwarning = complained
+warnings.simplefilter("always")
 pointer = None
 if options.point == "sway":
     pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wayland_pointer.py")), "1440", "900"],
@@ -344,6 +358,7 @@ GLib.timeout_add(200, lambda: GLib.timeout_add(30, drive) and False)
 GLib.timeout_add_seconds(150, lambda: (failures.append("out of time"), app.gtk.quit()) and False)
 code = app.run()
 check("Harbor ends cleanly", code == 0, code)
+check("GTK had nothing to complain about", not complaints, complaints)
 check("quitting is a no", at_quit == [Answer()], at_quit)
 if pointer:
     pointer.stdin.close()

@@ -293,6 +293,12 @@ def set_title(widget: Gtk.Button, title: str) -> None:
     spoken(widget, title)
 
 
+def say_expanded(widget: Gtk.Widget, open: bool) -> None:
+    """Tells a screen reader whether what `widget` opens is showing. GTK reads this one as a whole
+    number, and takes a bool for "closed"."""
+    widget.update_state([Gtk.AccessibleState.EXPANDED], [int(open)])
+
+
 class IconButton(Gtk.Button):
     """A round icon button with a 24 px target. `active` fills it white."""
 
@@ -642,7 +648,7 @@ class Disclosure(Gtk.Box):
         self.is_open = open
         self.child.set_visible(open)
         self._arrow.set_icon("chevron-down" if open else "chevron-right")
-        self.header.update_state([Gtk.AccessibleState.EXPANDED], [open])
+        say_expanded(self.header, open)
 
     def set_open(self, open: bool) -> None:
         if open != self.is_open:
