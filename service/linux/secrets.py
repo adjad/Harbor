@@ -166,9 +166,10 @@ class _Keyring:
             try:
                 try:
                     connection = CONNECT()
-                except OSError:
+                except (FileNotFoundError, ConnectionRefusedError):
                     # No session bus at all (SSH, a minimal window manager): no keyring,
-                    # not one that went quiet.
+                    # not one that went quiet. Any other failure may pass, so it must not
+                    # offer the file, which would hide what the keyring holds.
                     raise SecretsUnavailable(NO_STORE) from None
                 sock = getattr(connection, "sock", None)
 
