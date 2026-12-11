@@ -71,6 +71,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import JSONResponse
 
+from service.hostplatform import say
+
 APP_BUNDLE_ID = "com.harbor.assistant"
 ROUTE = "/assistant/reset_harbor"
 # The app sends exactly this; a generic {"confirm": true} from elsewhere is not enough.
@@ -794,7 +796,7 @@ def require_app_caller(request: Request) -> None:
     refused, and so is a non-JSON body). On top of that the caller must be the
     parent app process itself, proven from the kernel's socket table."""
     if "origin" in request.headers or names_another_caller(request):
-        raise HTTPException(403, "Reset Harbor from its notch with /resetharbor.")
+        raise HTTPException(403, say("Reset Harbor from its notch with /resetharbor."))
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
@@ -1109,6 +1111,31 @@ class ResetIncomplete(Exception):
     not start, because anything it wrote could be erased by a later pass."""
 
 
+# Not "keyring": they can be in Harbor's encrypted file instead.
+SECRETS_LEFT = "Harbor couldn't check whether your saved passwords and keys were deleted."
+
+
+def _password_store():
+    """service.linux.secrets, or None in a build without one, which saved nothing there."""
+    from importlib.util import find_spec
+    if find_spec("service.linux.secrets") is None:
+        return None
+    from service.linux import secrets
+    return secrets
+
+
+def _erase_saved_secrets() -> list[str]:
+    """Linux, in the restart pass: a reset cut off before _remove_legacy_keys left what every
+    part saved in the password store, which is outside Harbor's folder. Returns a sentence
+    for each thing left. It opens none of Harbor's own stores."""
+    try:
+        secrets = _password_store()
+        return [line for line in secrets.erase_all() if isinstance(line, str)] if secrets else []
+    except Exception as exc:  # noqa: BLE001 — reported; the files still go
+        _log(f"the password store wasn't cleared: {type(exc).__name__}")
+        return [SECRETS_LEFT]
+
+
 def resume_pending(home: Path | None = None, user_home: Path | None = None) -> dict | None:
     """The restart pass: run by the backend the app launched, before any other
     import (service/main.py via resume_or_exit), so no store is open.
@@ -1165,6 +1192,11 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
             try:
                 if _google_still_connected(root):
                     note(GOOGLE_NOT_REVOKED)
+                from service import hostplatform
+                if hostplatform.IS_LINUX and not doc["full_pass"] and doc["phase"] == "started":
+                    # Before the files: once they are gone nothing would try this again.
+                    for line in _erase_saved_secrets():
+                        note(line)
                 engine_stopped = not _engine_running(root)
                 if doc["full_pass"]:
                     # Also this reset's engine trash a killed cache-only pass moved but
@@ -1408,9 +1440,9 @@ async def _disconnect_google(problems: list[dict]) -> int:
     try:
         result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=30)
     except Exception:  # noqa: BLE001 — the files below still go
-        problems.append({"part": "google", "detail": "Google sign-out didn't finish. Google may still list Harbor "
-                                                     "as connected (myaccount.google.com/permissions), and a sign-in "
-                                                     "may be left in Keychain Access under com.harbor.google."})
+        problems.append({"part": "google", "detail": say(
+            "Google sign-out didn't finish. Google may still list Harbor as connected "
+            "(myaccount.google.com/permissions), and a sign-in may be left in Keychain Access under com.harbor.google.")})
         return accounts
     revoked = (result or {}).get("revoked") or {}
     # "unreadable": its Keychain item couldn't be read, so Google was never asked.
@@ -1474,6 +1506,13 @@ async def _remove_legacy_keys(home: Path, problems: list[dict]) -> None:
     if hostplatform.IS_LINUX:
         from service.linux import capabilities
         problems.extend({"part": "saved", "detail": line} for line in await capabilities.forget())
+        try:
+            # The store's own feature clears it in forget(), with this. Without it nothing did.
+            unchecked = (store := _password_store()) is not None and not hasattr(store, "erase_all")
+        except Exception:  # noqa: BLE001 — a store that can't be read wasn't cleared
+            unchecked = True
+        if unchecked:
+            problems.append({"part": "saved", "detail": SECRETS_LEFT})
         return
     try:
         ok = await asyncio.wait_for(asyncio.to_thread(_remove_legacy_keys_now, home), 30)
