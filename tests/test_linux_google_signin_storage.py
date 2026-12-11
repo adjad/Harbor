@@ -520,6 +520,18 @@ def test_reset_deletes_a_never_used_sign_in_without_asking_google(world):
     assert world.store.token() is None and world.google.asked_to_end == [] and said == ""
 
 
+def test_reset_deletes_a_never_used_sign_in_without_asking_google_after_a_failed_disconnect(world, monkeypatch):
+    sign_in(world, OTHER, OLDER)
+    G.note_unused({T.account_name(ME)})
+    S.set(T.SERVICE, T.account_name(ME), NEW)
+
+    async def refused(_account):
+        raise G.StoreRefused("invented")
+    monkeypatch.setattr(G, "disconnect", refused)
+    _, said = reset_google()
+    assert world.store.token() is None and world.google.asked_to_end == [OLDER] and "didn't confirm" not in said
+
+
 def test_a_reconnect_whose_old_sign_in_could_not_be_put_back(world, monkeypatch):
     sign_in(world, ME, OLD)
     real = S.set
