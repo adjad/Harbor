@@ -363,13 +363,19 @@ def test_routers_are_mounted_after_the_services_own_routes():
     assert any(row["name"] == "invented" and "/taken" in row["text"] for row in report["checks"])
 
 
+def _live():
+    router = APIRouter()
+    router.websocket("/linux/live")(lambda socket: None)
+    return router
+
+
 def _leaves():
     raise SystemExit(1)
 
 
 @pytest.mark.parametrize("given", [
     lambda: [object()], lambda: [None, routed("/linux/later")], lambda: None, _leaves,
-    lambda: [APIRouter(on_startup=[lambda: None])]])
+    lambda: [APIRouter(on_startup=[lambda: None])], lambda: [_live()]])
 def test_a_router_that_cannot_be_mounted_stops_nothing(given):
     client = served(bad=Feature({}, routers=given), good=Feature({}, routers=lambda: [routed("/linux/good")]))
     with client:                                             # the service still starts
@@ -699,7 +705,10 @@ def test_shutdown_and_reset_both_let_actions_finish_first():
 
 def test_a_reset_reports_an_action_it_had_to_cut_off(hub, monkeypatch):
     from service import harbor_reset
+    from service.assistant import behavior_runtime
     monkeypatch.setattr(harbor_reset, "ACTIONS_TIMEOUT", 0.05)
+    # For good in a real reset; here it would leave the next forget_all() waiting forever.
+    monkeypatch.setattr(behavior_runtime, "stop_for_reset", lambda: None)
 
     async def scenario():
         started = asyncio.Event()

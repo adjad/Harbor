@@ -350,7 +350,7 @@ def mount(app: Any) -> None:
     a different answer than the one that path is known and guarded for. What is refused is
     recorded against its area, and the rest still works."""
     from fastapi import APIRouter
-    from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
+    from fastapi.routing import APIRoute, iter_route_contexts
 
     def known() -> list[tuple[str, set[str]]]:
         return [(route.path, set(route.methods or {"WEBSOCKET"}))
@@ -363,9 +363,12 @@ def mount(app: Any) -> None:
             raise TypeError("a feature's router can't have startup work; use start(app)")
         taken, fine, refused = known(), [], []
         for route in router.routes:
-            if not isinstance(route, (APIRoute, APIWebSocketRoute)):
-                raise TypeError("routers() must return each router itself, not one inside another")
-            clash = _clash(route.path, set(getattr(route, "methods", None) or {"WEBSOCKET"}), taken)
+            # No WebSockets either: once included, FastAPI no longer says which path one has,
+            # so a second area taking the same path would go unseen.
+            if not isinstance(route, APIRoute):
+                raise TypeError("routers() must return each router itself, not one inside another, "
+                                "with plain HTTP routes only")
+            clash = _clash(route.path, set(route.methods), taken)
             if clash:
                 refused.append(f"{route.path} is already used by {clash}")
             else:
