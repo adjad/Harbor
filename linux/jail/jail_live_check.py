@@ -459,9 +459,10 @@ def refusals(data: Path) -> None:
                             and command == "pwd" or ran.exists() or not (Path.home() / "Documents/note.txt").exists()):
                         check(f"{how}, {name}: nothing runs", False, (command, said))
                         return
+                    last = said
             check(f"{how}, {name}: nothing runs", True)
         if trusted:
-            check(f"{how}: it was tried, and Harbor says that nothing was run", refused >= 12, refused)
+            check(f"{how}: it was tried, and Harbor says that nothing was run", refused >= 12, (refused, last))
     attempt("no sandbox")
     # Proven, then broken: each form is trusted here and can't do its part when a command comes.
     sandbox._facts, real_check = facts, sandbox.check
@@ -469,6 +470,8 @@ def refusals(data: Path) -> None:
                       "bubblewrap that fails": sandbox.Form("bwrap", "/bin/false", False, False),
                       "systemd that can't limit": sandbox.Form("bwrap", "/nowhere/bwrap", False, True)}.items():
         sandbox.check = lambda form=form, **_: form
+        sandbox._check_later, sandbox._found = lambda _: None, form
+        sandbox._announce()                 # the list of tools is as it was when the sandbox was proven
         attempt(how, form)
     sandbox.check, sandbox._found = real_check, None
     sandbox._facts = lambda: (0, False, [])

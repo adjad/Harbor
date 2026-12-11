@@ -43,6 +43,7 @@ REFUSED = 125                           # harbor_jail.py's exit code when it ran
 COMMANDS_OFF = "Harbor can't run commands or skills on Linux yet."
 _RETRY_S = 30.0                         # how long a failed check stands before it is tried again
 _CHECK_S = 20.0
+_RETRY_AT_MOST_S = 900.0                # Harbor checks by itself again and again, less and less often
 
 
 class Unavailable(RuntimeError):
@@ -114,6 +115,7 @@ def settle(command) -> str:
     if not isinstance(command, Command) or (said := command.outcome()) == "started":
         return ""
     _found, _checked_at = None, None    # no lock: a check that is running now is a newer proof
+    _check_later(0)
     return FAILED if said == "refused" else UNSURE
 
 
@@ -466,6 +468,8 @@ _lock = threading.Lock()
 _found: Form | None = None
 _checked_at: float | None = None
 _why = ""
+_failures = 0                           # checks in a row that found nothing
+_timer: threading.Timer | None = None
 
 # Run inside the jail. Each line is something it must not manage, then what it must.
 _CANARY = r"""
@@ -566,7 +570,7 @@ def _facts() -> tuple[int, bool, list[str]]:
 def check(*, only: str = "") -> Form | None:
     """Try each form for real, best first. The first that holds is kept for this run; with
     none, the next call after a while tries again. `only` names one form (CI)."""
-    global _found, _checked_at, _why
+    global _found, _checked_at, _why, _failures
     with _lock:
         if not only and (_found or _checked_at is not None and time.monotonic() - _checked_at < _RETRY_S):
             return _found
@@ -591,12 +595,26 @@ def check(*, only: str = "") -> Form | None:
         except Exception as error:  # noqa: BLE001 - whatever went wrong, there is no proven sandbox
             problems.append(type(error).__name__)
         _found, _why, _checked_at = found, "; ".join(problems), time.monotonic()
+        _failures = 0 if found else _failures + 1
+        if not found and not only:
+            _check_later(min(_RETRY_S * 2 ** min(_failures, 10), _RETRY_AT_MOST_S))
     if found:
         log.info("commands run in a sandbox: %s", found)
     else:
         log.warning("no sandbox works on this computer (%s); commands, skills and documents are refused", _why)
     _announce()
     return found
+
+
+def _check_later(seconds: float) -> None:
+    """Commands are taken off Harbor's list while no sandbox works, so no command would ever
+    ask again: this does, until one works."""
+    global _timer
+    if _timer:
+        _timer.cancel()
+    _timer = threading.Timer(seconds, check)
+    _timer.daemon = True
+    _timer.start()
 
 
 def _announce() -> None:

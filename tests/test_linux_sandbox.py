@@ -27,6 +27,8 @@ _spec = importlib.util.spec_from_file_location("harbor_jail", ROOT / "linux/jail
 jail = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(jail)
 
+LATER: list[float] = []                 # when check() would have been called again
+REAL_CHECK_LATER = S._check_later
 BWRAP = S.Form("bwrap", "/usr/bin/bwrap", True, True)
 LANDLOCK = S.Form("landlock", "/usr/bin/bwrap", True, False)
 ALLOW, EPERM, ENOSYS = jail.ALLOW, jail._deny(), jail._deny(38)
@@ -46,6 +48,9 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr("service.paths.MOE_DIR", home / ".moe")
     # check() announces its answer to the feature files, which tests start without.
     monkeypatch.setattr(S, "_announce", lambda: None)
+    monkeypatch.setattr(S, "_failures", 0)
+    monkeypatch.setattr(S, "_check_later", lambda seconds: LATER.append(seconds))
+    LATER.clear()
     return home
 
 
@@ -462,6 +467,25 @@ def test_a_failure_is_tried_again_only_after_a_while(linux, monkeypatch):
     assert len(facts) == 2
 
 
+def test_harbor_itself_checks_again_until_a_sandbox_works(linux, monkeypatch):
+    """Without one, commands are off the list, so no command would ever ask for a check."""
+    answers = [(0, False, [])] * 12
+    monkeypatch.setattr(S, "_RETRY_S", 0.01)
+    monkeypatch.setattr(S, "_RETRY_AT_MOST_S", 0.05)
+    monkeypatch.setattr(S, "_facts", lambda: answers.pop() if answers else (4, False, []))
+    monkeypatch.setattr(S, "_try", lambda form: "")
+    waits, real = [], REAL_CHECK_LATER
+    monkeypatch.setattr(S, "_check_later", lambda seconds: waits.append(seconds) or real(seconds))
+    assert S.check() is None
+    until = S.time.monotonic() + 20
+    while not S._found and S.time.monotonic() < until:
+        S.time.sleep(0.01)
+    assert S._found and S._found.name == "landlock" and S._failures == 0
+    assert len(waits) == 12 and waits[:3] == [0.02, 0.04, 0.05] and max(waits) == 0.05
+    S._timer.join(5)
+    assert S._timer.daemon and len(waits) == 12                 # and then it stops
+
+
 def test_an_error_while_proving_is_not_a_proof(linux, monkeypatch):
     monkeypatch.setattr(S, "_facts", lambda: 1 / 0)
     assert S.check() is None and "ZeroDivisionError" in S.why_not()
@@ -567,6 +591,7 @@ def test_without_the_helpers_word_harbor_says_what_it_knows(ready, monkeypatch, 
     for run in (lambda: str(builtin.run_shell("x")), lambda: str(builtin._run_private_shell_read("pwd"))):
         monkeypatch.setattr(S, "_found", BWRAP)
         said = run()
+        assert LATER == [0] and (LATER.clear() is None)          # and Harbor checks at once
         assert sentence in said and {S.FAILED, S.UNSURE} - {sentence} == {
             each for each in (S.FAILED, S.UNSURE) if each not in said}, said
         assert S._found is None and S.known()[0] == "checking"
