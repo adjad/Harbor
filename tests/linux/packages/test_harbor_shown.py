@@ -40,6 +40,13 @@ def test_an_empty_screen_or_a_blank_window_fails(what, areas):
     assert what in harbor_shown.problem(_screen(), _screen(*areas))
 
 
+def test_the_short_search_page_passes():
+    """As openSUSE showed it: 640 by 156 from 8 pixels down, a field and one line of text, so 130 rows below the top bar."""
+    page = [(30, 8, 670, 164, BLACK), (46, 56, 646, 82, "busy"), (46, 100, 646, 132, "busy")]
+    assert harbor_shown.problem(_screen(), _screen(*page)) is None
+    assert "upper half" in harbor_shown.problem(_screen(), _screen(*page[:1], page[2]))
+
+
 def test_a_busy_wallpaper_does_not_stand_in_for_the_window():
     wallpaper = (0, 0, 700, 500, "busy")
     assert "nothing appeared" in harbor_shown.problem(_screen(wallpaper), _screen(wallpaper))

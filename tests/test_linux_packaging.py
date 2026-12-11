@@ -467,6 +467,54 @@ def test_harbor_does_not_import_the_module_that_uses_berkeley_db():
     assert found == []
 
 
+@pytest.fixture
+def checkout(tmp_path):
+    repo = tmp_path / "checkout"
+    for name in ("linux/harbor_shell/a.py", "service/main.py", "build-support/toolchain.json", "LICENSE", "docs/x.md"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n")
+    (repo / ".gitignore").write_text("*.png\n__pycache__/\n")
+    return repo, lambda: _commit(repo)
+
+
+def _commit(repo):
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_only_what_the_named_commit_holds_is_packaged(checkout):
+    repo, commit = checkout
+    head = commit()
+    build_tarball.check_checkout(repo, head)
+    (repo / "linux/harbor_shell/__pycache__").mkdir()
+    (repo / "linux/harbor_shell/__pycache__/a.pyc").write_bytes(b"x")
+    (repo / "docs/x.md").write_text("not shipped\n")
+    build_tarball.check_checkout(repo, head)
+    with pytest.raises(build_tarball.BuildError, match="not the commit checked out"):
+        build_tarball.check_checkout(repo, "a" * 40)
+    for name, text in (("linux/harbor_shell/new.py", "x"), ("linux/harbor_shell/ignored.png", "x"), ("service/main.py", "y")):
+        before = (repo / name).read_text() if (repo / name).exists() else None
+        (repo / name).write_text(text)
+        with pytest.raises(build_tarball.BuildError, match=name):
+            build_tarball.check_checkout(repo, head)
+        (repo / name).unlink() if before is None else (repo / name).write_text(before)
+    (repo / "service/main.py").unlink()
+    with pytest.raises(build_tarball.BuildError, match="service/main.py"):
+        build_tarball.check_checkout(repo, head)
+
+
+@pytest.mark.parametrize("name", ["service/.env", "linux/harbor_shell/.notes/a.py"])
+def test_a_tracked_file_with_a_hidden_name_stops_the_build(checkout, name):
+    repo, commit = checkout
+    (repo / name).parent.mkdir(exist_ok=True)
+    (repo / name).write_text("x")
+    with pytest.raises(build_tarball.BuildError, match="begins with a dot"):
+        build_tarball.check_checkout(repo, commit())
+
+
 def test_build_is_reproducible(inputs, tmp_path):
     _, first = _build(inputs, tmp_path / "one")
     _, second = _build(inputs, tmp_path / "two")

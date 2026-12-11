@@ -25,6 +25,7 @@ from service.engine.linux import choose, cuda, devices, layout, memory, process,
 from service.engine.linux.downloads import Job
 from service.engine.linux.memory import Memory
 from service.inference import linux_transport
+from tests import linux_crash_seam
 from service.inference.inference_errors import ModelLoadError, ModelMemoryLimitError, ModelNotDownloadedError
 
 FAKE = Path(__file__).with_name("linux_engine_fake.py")
@@ -81,6 +82,7 @@ class Bench:
         monkeypatch.setattr(layout, "installed", lambda asset: files.get(asset.name, asset.name) in self.here)
         monkeypatch.setattr(cuda, "server", lambda: None)
         monkeypatch.setattr(devices, "driver_stamp", lambda: ["driver:1"])
+        monkeypatch.setattr(process, "_spawn", linux_crash_seam.spawner(process._spawn))
         self.runtime = runtime.Runtime(clock=lambda: self.now, read_memory=lambda: self.memory,
                                        pressure=lambda: self.pressure)
         monkeypatch.setattr(runtime, "_runtime", self.runtime)

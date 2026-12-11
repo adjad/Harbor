@@ -3,3 +3,4 @@ tests/test_linux_engine_choice.py
 tests/test_linux_engine_downloads.py
 tests/test_linux_engine_runtime.py
 tests/test_linux_engine_hardware.py
+tests/test_linux_crash_seam.py
