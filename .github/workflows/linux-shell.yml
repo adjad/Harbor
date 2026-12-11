@@ -144,7 +144,7 @@ jobs:
         run: |
           failed=0
           for renderer in "" cairo; do
-            for how in "--runs 24" "--runs 3 --collect"; do
+            for how in "--runs 24" "--runs 6 --collect"; do
               echo "::group::renderer ${renderer:-GTK chooses} $how"
               env ${renderer:+GSK_RENDERER=$renderer} xvfb-run -a python3 tests/linux/shell/stress_card.py $how || failed=1
               echo "::endgroup::"

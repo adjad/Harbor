@@ -318,7 +318,15 @@ class Tray:
         V = GLib.Variant
 
         def pixels(found):
-            return V("a(iiay)", [(w, h, list(data)) for w, h, data in found])
+            # The bytes as one value: Variant("ay", ...) makes an object for each, on every pulse.
+            array = GLib.VariantBuilder.new(GLib.VariantType.new("a(iiay)"))
+            for w, h, data in found:
+                array.open(GLib.VariantType.new("(iiay)"))
+                array.add_value(V("i", w))
+                array.add_value(V("i", h))
+                array.add_value(GLib.Variant.new_from_bytes(GLib.VariantType.new("ay"), GLib.Bytes.new(data), True))
+                array.close()
+            return array.end()
 
         def tooltip():
             text = "" if self._status.kind == "none" and self._status.download is None else self._status.label
