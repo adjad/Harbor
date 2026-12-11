@@ -63,3 +63,30 @@ jobs:
         run: |
           root="$(mktemp -d "$RUNNER_TEMP/vault.XXXXXX")"
           bash linux/jail/with_test_keyring.sh python linux/jail/vault_live_check.py --root "$root" --keyring
+
+  # systemd-run changed what it does with $ in v258; the machine above has v255.
+  newer-systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['archlinux:latest', 'fedora:latest']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as linux-build.yml
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: build-support/requirements-linux-test.lock
+      - name: Install dependencies
+        run: python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Both forms with systemd 258 or later
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          linux/jail/newer_systemd.sh "$IMAGE" "$pythonLocation" bwrap landlock
+        env:
+          IMAGE: ${{ matrix.image }}
