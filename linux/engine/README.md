@@ -48,3 +48,9 @@ HARBOR_ROOT=/path/to/harbor linux/engine/measure.sh --models all --json report.j
 
 It tests every device with the real models, prints speeds, memory use and tool calls, and says what
 Harbor would choose. It changes no setting and reports no names or paths.
+
+## Before changing the engine or a model
+
+`qualify.py` downloads a pinned model with Harbor's own code and checks that it can drive Harbor on
+the pinned engine: the real context, tool calls, thinking off, pictures and search. Run it for each
+model whenever `linux/engine.lock.json` changes. It uses the folder in `HARBOR_HOME`, never yours.
