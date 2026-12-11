@@ -106,6 +106,18 @@ KEEP_ENTRIES = frozenset({
     # kept as folders, emptied (VOLUME_HOUSEKEEPING).
     ".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100",
 })
+
+
+def _keep() -> frozenset[str]:
+    """KEEP_ENTRIES, and on Linux the lock that keeps this folder to one Harbor, where it is
+    in the folder: deleting it while it is held would let a second one start."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return KEEP_ENTRIES
+    from service.linux.data_lock import INNER_LOCK
+    return KEEP_ENTRIES | {INNER_LOCK}
+
+
 # The folders macOS keeps at the root of a volume, which with the vault on is ~/.moe.
 # macOS needs the folders, so they stay, but each can hold a copy or a trace of what
 # Harbor wrote, so a reset empties them. Per folder: whether it holds one folder per
@@ -578,7 +590,7 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     device = root.lstat().st_dev
     out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": [], "emptied": [],
                                  "unreachable": []}
-    names = [entry.name for entry in os.scandir(root) if entry.name not in KEEP_ENTRIES]
+    names = [entry.name for entry in os.scandir(root) if entry.name not in _keep()]
     _erase_names(root, names, device, trash_id, "", out)
     _empty_housekeeping(root, device, out)
     doomed = sorted(ENGINE_DELETE) + (list(ENGINE_CACHES) if engine_caches else [])
@@ -593,7 +605,7 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     except Exception:  # noqa: BLE001 — reported, never fatal to the rest of the reset
         out["failed"].append("config.yaml")
         out["stuck"].append("config.yaml")     # never retried: a later trim would drop new settings
-    kept = sorted(name for name in os.listdir(root) if name in KEEP_ENTRIES)
+    kept = sorted(name for name in os.listdir(root) if name in _keep())
     return {"removed": sorted(set(out["removed"])), "failed": sorted(set(out["failed"])), "kept": kept,
             "trashed": sorted(out["trashed"]), "stuck": sorted(set(out["stuck"])),
             "emptied": sorted(out["emptied"]), "unreachable": sorted(out["unreachable"])}
@@ -695,7 +707,7 @@ def _engine_trash_folders(root: Path, user_home: Path,
 
 def leftover_entries(home: Path) -> list[str]:
     """Entries of the home that a reset would delete (empty right after one)."""
-    return sorted(name for name in os.listdir(home) if name not in KEEP_ENTRIES)
+    return sorted(name for name in os.listdir(home) if name not in _keep())
 
 
 # --------------------------------------------------------------------------
@@ -1046,14 +1058,15 @@ def _engine_running(home: Path) -> bool:
     return False
 
 
-def _service_live(port: int = 8765) -> bool:
+def _service_live(home: Path, port: int = 8765) -> bool:
     """Whether a Harbor service already answers on its port (an old backend still
     stopping): the restart pass waits for the next start instead of racing it."""
     from service import hostplatform
     if hostplatform.IS_LINUX:
-        # The card's lock is held until its service has ended too (linux/harbor_shell/launcher.py),
-        # so a service the card started is the only one. Whatever has that port isn't Harbor's.
-        return False
+        # No port to ask. A card and its service hold the data folder's lock until both have
+        # ended, so another service on this folder is alive exactly when the lock isn't ours.
+        from service.linux import data_lock
+        return not data_lock.hold(home)
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.2):
             return True
@@ -1121,8 +1134,10 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
     if isinstance(marker, InvalidMarker):
         _log(f"ignored a reset marker: {marker['reason']}")
         return None
-    if _service_live():
-        raise ResetIncomplete("an earlier Harbor service still answers on port 8765")
+    if _service_live(home):
+        from service import hostplatform
+        raise ResetIncomplete("another Harbor is still using this data folder" if hostplatform.IS_LINUX
+                              else "an earlier Harbor service still answers on port 8765")
     try:
         root = checked_home(home, user_home)
     except ResetRefused as exc:
