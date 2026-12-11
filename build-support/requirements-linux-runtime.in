@@ -26,5 +26,6 @@ certifi>=2026.10.18
 # SecretStorage and jeepney are pure Python; cryptography also seals the encrypted
 # password file used where there is no keyring.
 SecretStorage==3.5.0
+# jeepney is also the desktop, power, notification and texts code's D-Bus (service/linux/bus.py).
 jeepney==0.9.0
 cryptography==51.0.1

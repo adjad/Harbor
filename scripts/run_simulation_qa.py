@@ -1156,7 +1156,20 @@ MINI_RUNTIME_INTEGRATION_TESTS = {
 }
 PROFILE_TESTS["reliability"].update(MINI_RUNTIME_INTEGRATION_TESTS)
 
-SAFE_FULL_TESTS = set().union(*PROFILE_TESTS.values(), ADDITIONAL_FULL_TESTS)
+
+
+def _linux_part_tests(root: Path) -> set[str]:
+    """Reviewed tests of the Linux build, listed by each part in its own
+    tests/linux/<part>/simqa.txt (one path a line, # for a comment), so that parts
+    built side by side do not all edit the list above."""
+    listed: set[str] = set()
+    for path in sorted((root / "tests" / "linux").glob("*/simqa.txt")):
+        lines = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+        listed.update(line for line in lines if line)
+    return listed
+
+
+SAFE_FULL_TESTS = set().union(*PROFILE_TESTS.values(), ADDITIONAL_FULL_TESTS, _linux_part_tests(ROOT))
 
 NATIVE_PROFILES = {"sources", "outbound", "reliability"}
 EXCLUDED_LIVE_COMMANDS = [

@@ -361,4 +361,4 @@ def test_command_falls_back_to_the_first_python_in_path(tmp_path):
     assert result.returncode == 0, result.stderr
     shell_dir = command.resolve().parents[1] / "lib" / "harbor" / "shell"
     assert result.stdout.startswith("stub -I -c ")
-    assert result.stdout.rstrip("\n").endswith(f" {shell_dir} chat")
+    assert result.stdout.rstrip("\n").endswith(f" {shell_dir} harbor_shell chat")

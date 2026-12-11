@@ -167,6 +167,10 @@ EFFECT_RECEIPTS = {
     "create_note": ("created the ",), "append_note": ("added it to ",),
     "write_document": ("created ",), "spreadsheet_ops": ("created ",),
     "screen_capture": ("saved ",),
+    # Linux only (service/linux/desktop/tools.py).
+    "set_level": ("volume set to ", "brightness set to "),
+    "media_control": ("playing ", "paused ", "skipped ", "went back "),
+    "lock_or_sleep": ("locked ", "asked "),
     "study_make": ("made ",),
 }
 _PERSONAL_COMMUNICATION = re.compile(
