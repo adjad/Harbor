@@ -53,7 +53,8 @@ jobs:
       - name: The sandbox with it, as the package installs it
         if: success() || failure()
         run: |
-          sudo install -D -m 755 /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+          # The package uses the group sudo; this account's own group stands in for it here.
+          sudo install -D -o root -g "$(id -gn)" -m 750 /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
           sudo install -m 644 linux/jail/apparmor/harbor-bwrap /etc/apparmor.d/harbor-bwrap
           sudo apparmor_parser -r /etc/apparmor.d/harbor-bwrap
           dbus-run-session -- python linux/jail/jail_live_check.py bwrap
