@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -707,3 +708,56 @@ def test_the_file_routes(client, ring, crypto):
     assert client.post("/linux/secrets/unlock", json={"passphrase": PASSPHRASE}).json()["state"] == "ready"
     assert client.post("/linux/secrets/unlock", content=b"{" * 9).status_code == 400
     assert client.post("/linux/secrets/unlock", content=b"x" * 20000).status_code == 413
+
+
+# The real service.main, in its own process as Linux, with this launch's app key set.
+_ASK_THE_REAL_APP = '''
+import json
+from service import hostplatform as h
+h.IS_LINUX, h.IS_MACOS, h.IS_INTEL_MAC = True, False, False
+from service import credential_pipe, gateway_link, main
+from service.linux import secrets
+from starlette.testclient import TestClient
+reached = []
+for name in ("status", "unlock", "create_file", "set", "delete"):
+    setattr(secrets, name, lambda *a, _name=name, **k: reached.append(_name) or {})
+credential_pipe._app_key, credential_pipe._app_launch = "k" * 64, True
+phone = gateway_link.start_secret()
+client = TestClient(main.app, base_url="http://127.0.0.1:8765")
+key = {"x-harbor-app-key": "k" * 64}
+ways = {"no key": {}, "a wrong key": {"x-harbor-app-key": "j" * 64},
+        "the phone's key": {gateway_link.GATEWAY_KEY_HEADER: phone},
+        "a web page": {**key, "Origin": "https://evil.example"}}
+body = json.dumps({"kind": "cloud", "name": "invented", "base_url": "https://api.example.com",
+                   "key": "invented", "passphrase": "an invented passphrase"})
+asked = {}
+for path, methods in main.app.openapi()["paths"].items():
+    if path.startswith("/linux/secrets"):
+        for method in methods:
+            for way, headers in ways.items():
+                asked[f"{method.upper()} {path}, {way}"] = client.request(
+                    method, path, headers=headers, content=body).status_code
+refused = list(reached)
+good = client.request("DELETE", "/linux/secrets/key", headers=key, content=body).status_code
+print(json.dumps({"asked": asked, "reached_when_refused": refused, "good": good, "reached": reached}))
+'''
+
+
+def test_only_harbor_s_own_window_reaches_these_routes(tmp_path):
+    home = tmp_path / "user"
+    home.mkdir()
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HARBOR_", "XDG_"))},
+           "HOME": str(home), "HARBOR_HOME": str(home / ".moe")}
+    done = subprocess.run([sys.executable, "-c", _ASK_THE_REAL_APP], cwd=Path(__file__).resolve().parents[1],
+                          env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-800:]
+    said = json.loads(done.stdout.splitlines()[-1])
+    assert {name.split(",")[0] for name in said["asked"]} == {
+        "GET /linux/secrets", "POST /linux/secrets/unlock", "POST /linux/secrets/file",
+        "POST /linux/secrets/key", "DELETE /linux/secrets/key"}
+    # A page never has the key; given it here, reading the state is all it can do.
+    read = said["asked"].pop("GET /linux/secrets, a web page")
+    assert read == 200 and set(said["asked"].values()) == {403}, said["asked"]
+    assert said["reached_when_refused"] == ["status"]
+    # The same request with the key does its work, so the refusals above are the guard's.
+    assert said["good"] == 204 and said["reached"] == ["status", "delete"]
