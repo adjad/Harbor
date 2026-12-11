@@ -12,6 +12,8 @@
 - Looking at a picture needs over 1 GB more than text does. On a computer with 8 GB of memory Harbor will often say
   there isn't room for it, and text questions go on working.
 - You can delete a model while it downloads, and start a stopped download again at once.
+- In a terminal, `harbor ask` and `harbor chat` ask before they download a model. In a script they download nothing
+  and say what to run.
 - Harbor starts without a model, so setup can download one. Where no model fits, it offers a cloud provider.
 - On a computer with a suitable NVIDIA card, setup offers an optional engine made for it (824 MB to download). Only
   the model server, its libraries and their licences are kept from that download.
