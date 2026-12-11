@@ -58,14 +58,15 @@ class SendResult:
     error: str = ""                 # a sentence safe to show; "" when it succeeded
     reason: str = ""                # scope_missing_send, signin_expired, too_large, ...
     provider_id: str = ""           # the sent message's id at the provider, when it has one
+    never_left: bool = False        # not_attempted after begin(): no connection was ever made
 
     def __post_init__(self):
         if self.status not in (SUCCEEDED, NOT_ATTEMPTED, UNKNOWN):
             raise ValueError(f"not a send status: {self.status!r}")
 
 
-def not_attempted(error: str, reason: str = "") -> SendResult:
-    return SendResult(NOT_ATTEMPTED, error, reason)
+def not_attempted(error: str, reason: str = "", *, never_left: bool = False) -> SendResult:
+    return SendResult(NOT_ATTEMPTED, error, reason, never_left=never_left)
 
 
 def unknown(error: str = "Sending was not confirmed. Check your Sent mail before trying again.") -> SendResult:

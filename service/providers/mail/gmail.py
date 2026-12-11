@@ -283,7 +283,7 @@ class GmailProvider(Provider):
                         status = response.status_code
                         answer = await _answer(response)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
-            return not_attempted("Google couldn't be reached" + NOTHING_SENT, "unreachable")
+            return not_attempted("Google couldn't be reached" + NOTHING_SENT, "unreachable", never_left=True)
         except Exception:  # noqa: BLE001 - only `commit` knows whether the request began
             if not commit.begun:
                 return not_attempted("Harbor couldn't send this email" + NOTHING_SENT, "failed")

@@ -169,13 +169,13 @@ def test_no_card_when_no_account_can_send_or_none_is_chosen(linux, senders):
 def test_an_account_removed_after_the_card_sends_nothing(monkeypatch, senders):
     import asyncio
 
-    from service.linux import executors
     from service.providers.mail import executor
+    from tests.fakes.linux_action import action
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     del senders.have["sam@example.com"]
     senders.chosen = "work@example.org"
     async def go():
-        with executors.unwaited():
+        with action():
             return await executor.send_email({"to": ["dana@example.com"], "subject": "x", "body": "y",
                                               "account": "sam@example.com"})
     out = asyncio.run(go())

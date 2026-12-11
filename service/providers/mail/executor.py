@@ -54,7 +54,8 @@ def _answer(result: SendResult, **receipt) -> dict:
     if result.status == SUCCEEDED:
         return {"ok": True, "status": "succeeded", "dispatch_started": True, **receipt}
     if result.status == "not_attempted":
-        return _no(result.error or "Nothing was sent.", result.reason)
+        return {**_no(result.error or "Nothing was sent.", result.reason),
+                **({"never_left": True} if result.never_left else {})}
     return {"ok": False, "status": "unknown", "dispatch_started": True, "error": result.error or unknown().error}
 
 
@@ -120,8 +121,8 @@ async def deliver(provider: Provider, outgoing: Outgoing, *, timeout: float | No
         return unknown()
     if result.status == SUCCEEDED and not commit.begun:
         return unknown()                  # a provider that skipped the line proves nothing
-    if result.status == "not_attempted" and not _stopped(commit, request):
-        # A refusal after the line, or one for a later recipient, isn't proof for the whole send.
+    if result.status == "not_attempted" and not _stopped(commit, request) and not result.never_left:
+        # A refusal after the line isn't proof: the server had the email.
         return unknown()
     return result
 
@@ -468,7 +469,8 @@ def for_outbox(handler):
         result = await handler(event)
         if result.get("status") == "not_attempted":
             from service.linux import executors
-            raise executors.NotAttempted(result["error"])
+            # After begin() a plain NotAttempted counts as unknown (executors.py).
+            raise (executors.HandOverFailed if result.get("never_left") else executors.NotAttempted)(result["error"])
         return result
     return run
 
@@ -476,4 +478,7 @@ def for_outbox(handler):
 def register() -> None:
     from service.linux import executors
     for kind, handler in HANDLERS.items():
-        executors.register(kind, for_outbox(handler) if kind in SENDS else handler)
+        if kind in SENDS:                 # each one's provider calls commit.begin(), which asks begin()
+            executors.register(kind, for_outbox(handler), calls_begin=True)
+        else:
+            executors.register(kind, handler)

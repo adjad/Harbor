@@ -21,9 +21,9 @@ import httpx
 import pytest
 
 from service import gmail_source as G
-from service.linux import executors
 from service.providers.mail import accounts, compose, executor, gmail, parse
 from service.providers.mail.base import Account, Commit
+from tests.fakes.linux_action import action
 from tests.test_linux_google_secrets import (ACCESS_TOKEN, LOCKED, ME, NEW, OLD, SECRET, connected, forget_memory,
                                              saved, world)  # noqa: F401 - `world` is a fixture
 
@@ -164,7 +164,7 @@ def reply(**payload):
         asked = {"message_id": "<a1@example.com>", "body": "Sure", "account": ME, **payload}
         prepared = await executor.prepare_email_reply(asked)
         assert prepared["ok"], prepared
-        with executors.unwaited():
+        with action():
             return prepared["reply"], await executor.reply_to_email({**asked, "expected_reply": prepared["reply"]})
     return asyncio.run(go())
 
@@ -210,7 +210,7 @@ def test_copies_lists_every_email_with_the_id_but_no_hidden_one(box, monkeypatch
 
 def test_new_mail_from_an_alias(named):
     async def go():
-        with executors.unwaited():
+        with action():
             return await executor.send_email({"account": ALIAS, "to": ["dana@example.com"], "subject": "x", "body": "y"})
     answer = asyncio.run(go())
     assert answer["status"] == "succeeded" and answer["account"] == ME
@@ -431,7 +431,19 @@ def test_a_connection_that_was_never_made_is_proof(box, failure):
     def answer():
         raise failure("invented")
     box.answer = answer
-    assert "invented" not in after(box, "not_attempted", "unreachable").error
+    result = after(box, "not_attempted", "unreachable")
+    assert "invented" not in result.error and result.never_left
+
+
+def test_the_email_goes_only_after_begin(box):
+    commit, begun = Commit(), []
+
+    def answer():
+        begun.append(commit.begun)
+        return httpx.Response(400)
+    box.answer = answer
+    result = send(commit=commit)
+    assert begun == [True] and result.status == "not_attempted" and not result.never_left
 
 
 def slow(status, *parts, fail=None):

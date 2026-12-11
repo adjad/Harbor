@@ -10,6 +10,7 @@ from service.linux import executors
 from service.providers.mail import accounts, compose, executor, parse
 from service.providers.mail.base import (MODIFY, READ, SEND, SUCCEEDED, Account, Commit, MailError, MessageGone,
                                          SendResult, not_attempted, unknown)
+from tests.fakes.linux_action import action
 from service.tasks.reply_contract import envelope_matches
 
 ALL = frozenset({READ, SEND, MODIFY})
@@ -93,7 +94,7 @@ def box(monkeypatch):
 
 def run(handler, payload):
     async def go():
-        with executors.unwaited():              # the action a send runs in; nobody gives up on it here
+        with action():              # the action a send runs in; nobody gives up on it here
             result = await handler(payload)
         await asyncio.sleep(0)                  # the refresh after it starts
         return result
@@ -242,13 +243,13 @@ def test_a_stopped_send_cannot_leave_later(box):
     provider.behave = slow
 
     async def go():
-        with executors.unwaited():
+        with action():
             task = asyncio.ensure_future(executor.send_email(NEW))
-        await asyncio.sleep(0.01)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await asyncio.sleep(0.1)
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0.1)
     asyncio.run(go())
     assert seen == {"begun": False}
 
@@ -552,7 +553,25 @@ def test_a_limit_that_runs_out_after_something_started_is_unknown(box, monkeypat
         assert executors.start().begin()
         await asyncio.sleep(30)
     box.add("robin@example.test").behave = slow
+    assert run(executor.send_email, NEW)["status"] == "unknown"           # mail's own answer
     assert ask_outbox(monkeypatch, "send_email", NEW, 5)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("never_left, status", [(True, "not_attempted"), (False, "unknown")])
+def test_after_the_line_only_a_connection_never_made_is_proof(box, monkeypatch, never_left, status):
+    async def lost(_outgoing, commit):
+        assert commit.begin()
+        return not_attempted("It couldn't be reached, so nothing was sent.", "unreachable", never_left=never_left)
+    box.add("robin@example.test").behave = lost
+    answer = ask_outbox(monkeypatch, "send_email", NEW, 5)
+    assert answer["status"] == status and ("nothing was sent" in answer["error"]) is never_left
+
+
+def test_every_send_declares_that_it_begins_and_nothing_else_does(monkeypatch):
+    said = {}
+    monkeypatch.setattr(executors, "register", lambda kind, _handler, calls_begin=False: said.update({kind: calls_begin}))
+    executor.register()
+    assert {kind for kind, begins in said.items() if begins} == {"send_email", "reply_to_email", "forward_email"}
 
 
 def test_a_send_that_began_in_time_is_waited_for(box, monkeypatch):

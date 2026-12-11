@@ -263,6 +263,129 @@ def test_every_reply_card_names_the_account(box, monkeypatch):
     assert '"account": item.get("account", "")' in Path(prepare.__file__).read_text()
 
 
+# --- nothing leaves before begin(), by every kind of send ------------------------------------------
+
+class Wire:
+    """An SMTP server's side of a send, as smtp.py drives it. `log` also holds each begin()."""
+
+    def __init__(self, at_data=lambda: None):
+        self.log, self.at_data, self.esmtp_features, self.sock = [], at_data, {}, self
+
+    def has_extn(self, _name):
+        return False
+
+    def mail(self, *_a):
+        self.log.append("MAIL")
+        return 250, b""
+
+    def rcpt(self, _address):
+        self.log.append("RCPT")
+        return 250, b""
+
+    def docmd(self, _command):
+        self.log.append("DATA")
+        self.at_data()
+        return 354, b""
+
+    def settimeout(self, _seconds):
+        pass
+
+    def sendall(self, _data):
+        self.log.append("the email")
+
+    def getreply(self):
+        return 250, b""
+
+    def close(self):
+        pass
+
+
+KINDS = ("new", "reply", "forward", "scheduled", "daily plan")
+
+
+def send_one(kind, box, monkeypatch, store) -> str:
+    """One approved send of this kind through its real path and outbox. Its own answer."""
+    from service.assistant import outbox, scheduler
+    ask = {"to": [DANA], "cc": [], "subject": "Hi", "body": "Hello.", "account": SAM}
+    if kind == "new":
+        return asyncio.run(outbox.request("send_email", ask, 5))["status"]
+    if kind == "reply":
+        mid = {"message_id": "<a1@example.org>", "body": "Sure"}
+        made = asyncio.run(executor.prepare_email_reply(mid))["reply"]
+        return asyncio.run(outbox.request("reply_to_email", {**mid, "account": SAM, "expected_reply": made}, 5))["status"]
+    if kind == "forward":
+        sealed = asyncio.run(executor.prepare_forward("<a1@example.org>", [DANA]))
+        return asyncio.run(outbox.request("forward_email", {
+            "message_id": "<a1@example.org>", "to": [DANA], "body": "", "expected_forward": sealed}, 5))["status"]
+    if kind == "scheduled":
+        box.queue.add(channel="email", recipient=DANA, body="Hello.", subject="Hi", when_ts=1.0, sender=SAM)
+        [row] = box.queue.pending()
+        box.queue._db.execute("UPDATE scheduled_sends SET when_ts=?", (datetime.now().timestamp() - 5,))
+        asyncio.run(scheduler._fire_scheduled_sends())
+        return {"sent": "succeeded", "failed": "not_attempted"}.get(box.queue.get(row["id"])["status"], "unknown")
+    from tests import test_day_plan_email as D
+    real, provider = outbox.request, accounts.provider
+    daily = D._linux_daily(store, monkeypatch)
+    monkeypatch.setattr(outbox, "request", real)
+    monkeypatch.setattr(accounts, "provider", provider)
+    store.enable(daily.preview()["token"], D.identity(daily.now), confirmed=True, now=daily.now)
+    said = daily.fire()
+    return "succeeded" if said == "submitted" else said
+
+
+@pytest.fixture
+def daily_store(tmp_path):
+    from service.assistant.day_plan_email import EmailStore
+    made = EmailStore(tmp_path / "daily" / "email.sqlite3", process="test-process")
+    yield made
+    made.close()
+
+
+@pytest.fixture
+def wire(box, monkeypatch):
+    from service.assistant import hub
+    from service.providers.mail import parse, smtp
+    made = Wire()
+    begin = executors.Start.begin
+
+    def noted(self):
+        went = begin(self)
+        made.log.append("begin" if went else "refused")
+        return went
+
+    class Provider(accounts.provider):
+        async def find(self, _rfc_id):
+            return parse.gmail_shape(RAW, id="0", ts=0) if self.address == SAM else None
+
+        async def send(self, outgoing, commit):
+            return await smtp.send(Account(self.address, "imap", frozenset({SEND})), "", outgoing, commit)
+
+    async def publish(_event, **_):
+        pass
+    monkeypatch.setattr(executors.Start, "begin", noted)
+    monkeypatch.setattr(smtp, "_open", lambda *_a: made)
+    monkeypatch.setattr(accounts, "provider", Provider)
+    monkeypatch.setattr(hub, "publish", publish)
+    return made
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_begin_comes_right_before_the_email(kind, box, wire, monkeypatch, daily_store):
+    assert send_one(kind, box, monkeypatch, daily_store) == "succeeded"
+    assert wire.log == ["MAIL", "RCPT", "DATA", "begin", "the email"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_one_given_up_at_the_last_moment_never_leaves(kind, box, wire, monkeypatch, daily_store):
+    """The person is answered while the server is already waiting for the email."""
+    def give_up():
+        [action_id] = executors._starts
+        assert executors.give_up(action_id) is True
+    wire.at_data = give_up
+    assert send_one(kind, box, monkeypatch, daily_store) == "not_attempted"
+    assert wire.log == ["MAIL", "RCPT", "DATA", "refused"]
+
+
 # --- the list above is all of it ------------------------------------------------------------------
 
 ROOT = Path(hostplatform.__file__).parent

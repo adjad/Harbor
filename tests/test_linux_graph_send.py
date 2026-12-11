@@ -17,11 +17,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from service.linux import executors
 from service.providers import microsoft as M
 from service.providers.mail import accounts, compose, executor, graph
 from service.providers.mail.base import Account, Commit
 from tests.fakes import microsoft as fake
+from tests.fakes.linux_action import action
 from tests.fakes.microsoft import ACCESS, ME, who
 
 ALIAS = "robin@wren.test"
@@ -98,7 +98,7 @@ def reply(**payload):
         asked = {"message_id": "<a1@example.com>", "body": "Sure", "account": ME, **payload}
         prepared = await executor.prepare_email_reply(asked)
         assert prepared["ok"], prepared
-        with executors.unwaited():
+        with action():
             return prepared["reply"], await executor.reply_to_email({**asked, "expected_reply": prepared["reply"]})
     return asyncio.run(go())
 
@@ -477,6 +477,17 @@ def test_a_real_yes(wire):
     assert send().status == "succeeded" and (wire.connections, wire.posts) == (1, 1)
 
 
+def test_the_email_goes_only_after_begin(box):
+    commit, begun = Commit(), []
+
+    def answer(_draft):
+        begun.append(commit.begun)
+        return fake.error(400)
+    box.on_send = answer
+    result = send(commit=commit)
+    assert begun == [True] and result.status == "not_attempted" and not result.never_left
+
+
 def test_a_real_refusal(wire):
     wire.do = lambda c: c.sendall(b"HTTP/1.1 400 Bad\r\nContent-Length: 0\r\n\r\n")
     assert send().reason == "refused" and wire.connections == 1
@@ -486,4 +497,4 @@ def test_nobody_listening(wire):
     with socket.create_server(("127.0.0.1", 0)) as gone:
         wire.port = gone.getsockname()[1]
     result = send()
-    assert (result.status, result.reason, wire.connections) == ("not_attempted", "unreachable", 0)
+    assert (result.status, result.reason, wire.connections) == ("not_attempted", "unreachable", 0) and result.never_left
