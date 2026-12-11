@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 from typing import Any, Callable
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from harbor_shell.logic import study
@@ -211,11 +212,13 @@ class StudyModel(Part):
     # the browser extension
 
     def _ask_browser(self) -> None:
-        """Whether a browser is connected. Not connected, or no such route, only leaves the button out."""
+        """Whether a browser is paired. If none is, or Harbor can't say, only the button is left out."""
         def answer(status: int, data: Any) -> None:
-            self.browser = status == 200 and isinstance(data, dict) and data.get("connected") is True
+            kinds = study.rows(data, "kinds") if status == 200 and isinstance(data, dict) else []
+            self.browser = any(account.get("state") == "ok" for kind in kinds if kind.get("id") == "browser"
+                               for account in study.rows(kind, "accounts"))
             self.changed()
-        self.ctx.api.get("/linux/study/browser", None, answer)
+        self.ctx.api.get("/setup/accounts", None, answer)
 
     def do_read_browser(self) -> None:
         if self.busy:
@@ -232,7 +235,7 @@ class StudyModel(Part):
         def failed(status: int, data: Any) -> None:
             self.busy = ""
             self.say(spec.problem(status, data), "warn")
-        self.call("post", "/linux/study/browser", {}, done, failed)
+        self.call("post", f"/browser/link/study?timezone={quote(self.zone)}", None, done, failed)
         self.changed()
 
     def imported(self, data: dict, host: str) -> bool:

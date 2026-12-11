@@ -208,22 +208,32 @@ def test_a_page_that_cannot_be_read_is_not_sent(url, text, says):
     check_words(model)
 
 
+READ = f"/browser/link/study?timezone={ZONE}"
+
+
+def paired(state="ok"):
+    return {"GET /setup/accounts": {"kinds": [{"id": "imap", "accounts": [{"id": "a", "state": "ok"}]},
+                                              {"id": "browser", "accounts": [{"id": "b", "state": state}]}]}}
+
+
 def test_a_connected_browser_offers_to_read_the_open_pages():
     read = {"state": FULL, "pages": [{"recognized": True}], "courses": 2, "assignments": 5}
-    ctx, model = page(EMPTY, **{"GET /linux/study/browser": {"connected": True}, "POST /linux/study/browser": read})
+    ctx, model = page(EMPTY, **{**paired(), f"POST {READ}": read})
     check_words(model)
     press(model, "read_browser")
-    assert bodies(ctx, "POST", "/linux/study/browser") == [{}] and "Coming up" in said(model)
-    ctx.routes["POST /linux/study/browser"] = (409, {"detail": "No school page is open."})
+    assert bodies(ctx, "POST", "/browser/link/study") == [None] and "Coming up" in said(model)
+    ctx.routes[f"POST {READ}"] = (409, {"detail": "no_pages", "message": "No school page is open."})
     press(model, "read_browser")
     assert "No school page is open." in said(model)
-    ctx.routes["POST /linux/study/browser"] = {**read, "pages": [{"recognized": False}]}
+    ctx.routes[f"POST {READ}"] = {**read, "pages": [{"recognized": False}]}
     press(model, "read_browser")
     assert "didn't find courses or assignments" in said(model)
 
 
-def test_without_a_browser_only_pasting_is_offered():
-    _, model = page(EMPTY, **{"GET /linux/study/browser": {"connected": False}})
+@pytest.mark.parametrize("routes", [{"GET /setup/accounts": {"kinds": []}}, {"GET /setup/accounts": (0, None)},
+                                    paired("reconnect")])
+def test_without_a_browser_only_pasting_is_offered(routes):
+    _, model = page(EMPTY, **routes)
     assert spec.find(model.view(), "read_browser") is None and spec.find(model.view(), "screen", "paste")
 
 

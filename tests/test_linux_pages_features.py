@@ -34,7 +34,7 @@ def test_both_files_declare_their_tools_where_the_service_reads_them():
 
 def test_every_route_fits_beside_the_services_own(ours):
     from service.main import app
-    own = {(route.path, method) for module in (accounts, study) for router in module.routers()
+    own = {(route.path, method) for router in accounts.routers()
            for route in router.routes for method in route.methods}
     beside = FastAPI()
     for route in iter_route_contexts(app.router.routes):        # on Linux ours are there already
@@ -45,7 +45,7 @@ def test_every_route_fits_beside_the_services_own(ours):
     assert [row for row in capabilities.doctor() if "stopped with an error" in row[2]] == []
     paths = set(beside.openapi()["paths"])
     assert {"/setup/accounts", "/setup/accounts/{kind}/{account}/option", "/setup/extras/{extra}",
-            "/setup/progress", "/setup/computer", "/linux/study/browser"} <= paths
+            "/setup/progress", "/setup/computer"} <= paths
 
 
 def test_studys_tools_are_offered_on_linux(ours):

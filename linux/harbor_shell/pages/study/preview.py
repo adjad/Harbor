@@ -52,7 +52,8 @@ def _full() -> dict:
 
 def _ready(ctx, state: dict) -> None:
     now = time.time()
-    ctx.api.reply("GET", "/linux/study/browser", {"connected": "courses" in state})
+    ctx.api.reply("GET", "/setup/accounts", {"kinds": [{"id": "browser", "accounts": [
+        {"id": "b", "state": "ok"}] if "courses" in state else []}]})
     ctx.api.reply("GET", "/study/state", state)
     ctx.api.reply("GET", "/study/settings", {"auto_prepare": True})
     ctx.api.reply("GET", "/assistant/today", {"generated_at": now, "blocks": [
