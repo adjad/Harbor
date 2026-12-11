@@ -223,6 +223,15 @@ def test_no_keyring_is_a_refusal_and_writes_no_file(no_ring, tmp_path):
     assert VALUE.encode() not in all_bytes(tmp_path)
 
 
+def test_no_session_bus_is_no_keyring(ring, monkeypatch):
+    def gone():
+        raise FileNotFoundError(2, "no bus")
+    monkeypatch.setattr(S, "CONNECT", gone)
+    assert S.status(fresh=True) == {"backend": "none", "state": "setup", "detail": S.NO_STORE}
+    with pytest.raises(S.SecretsUnavailable):
+        S.set("s", "a", VALUE)
+
+
 def test_a_real_session_bus_is_refused_under_tests(monkeypatch):
     with pytest.raises(S.RealKeyringRefused):
         S._real_connect()

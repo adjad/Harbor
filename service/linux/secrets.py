@@ -164,7 +164,12 @@ class _Keyring:
         connection, timer, cut = None, None, threading.Event()
         try:
             try:
-                connection = CONNECT()
+                try:
+                    connection = CONNECT()
+                except OSError:
+                    # No session bus at all (SSH, a minimal window manager): no keyring,
+                    # not one that went quiet.
+                    raise SecretsUnavailable(NO_STORE) from None
                 sock = getattr(connection, "sock", None)
 
                 def stop():
