@@ -11,6 +11,7 @@ import asyncio
 import time
 from typing import Iterable
 
+from service import hostplatform
 from service.assistant import scheduler
 
 DAILY_SOURCE_IDS = ("calendar", "reminders", "email", "messages")
@@ -284,7 +285,6 @@ async def refresh_notes(timeout_seconds: float | None = None) -> dict:
     and is therefore never accepted as fresh; neither is a publish that carries
     no start stamp at all, since it cannot be told apart from that case.
     """
-    from service import hostplatform
     from service.tools import notes_tools as notes
     # Assumes the service and the Swift app share one host clock.
     requested_at = time.time()
