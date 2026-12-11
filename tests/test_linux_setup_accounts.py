@@ -207,21 +207,6 @@ def test_setup_is_resumed_where_it_stopped(web):
     assert web.put("/setup/progress", json={"finished": True}).json()["finished"] is True
 
 
-def test_study_asks_the_keyring_on_linux(monkeypatch):
-    import sys
-    import types
-    from service import hostplatform
-    from service.study import connector
-    asked = []
-    fake = types.ModuleType("service.linux.secrets")
-    fake.security_command = lambda args: asked.append(args) or "answer"
-    monkeypatch.setitem(sys.modules, "service.linux", types.ModuleType("service.linux"))
-    monkeypatch.setitem(sys.modules, "service.linux.secrets", fake)
-    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
-    assert connector._security(["find-generic-password"]) == "answer"
-    assert asked == [["find-generic-password"]]
-
-
 def test_the_feature_file_mounts_these_routes_and_names_no_tool():
     from service.linux.features import accounts
     assert accounts.AREA == "accounts" and accounts.tools() == {}

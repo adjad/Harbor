@@ -3,7 +3,8 @@
 Two providers, two exact origins (docs/STUDY_TAB.md, Providers). The user's
 choice of provider and model lives in MOE_DIR/study/settings.json (0600); the
 key lives only in the macOS Keychain (generic password, service
-``com.harbor.study``, account = provider id). The key is never logged, never
+``com.harbor.study``, account = provider id), or on Linux under the same names in
+service/linux/secrets.py. The key is never logged, never
 returned, never written to a file and never put in an exception message.
 
 On a Mac with no local engine (the Intel build, already all-cloud) Study falls
@@ -25,6 +26,7 @@ from typing import Callable
 
 import httpx
 
+from service import hostplatform
 from service.config import keychain_legacy
 
 log = logging.getLogger(__name__)
@@ -150,11 +152,13 @@ def forget_key(provider: str | None = None) -> None:
         _exists_cache.clear()
         _key_failed.clear()
         _key_waited.clear()
+        _store_said.clear()
     else:
         _key_cache.pop(provider, None)
         _exists_cache.pop(provider, None)
         _key_failed.pop(provider, None)
         _key_waited.pop(provider, None)
+        _store_said.pop(provider, None)
 
 
 def _read_held(provider: str) -> bool:
@@ -163,16 +167,27 @@ def _read_held(provider: str) -> bool:
 
 
 def _security(args: list[str]) -> subprocess.CompletedProcess:
-    from service import hostplatform
-    if hostplatform.IS_LINUX:
-        # The same arguments and exit codes, answered by the keyring (service/linux/secrets.py).
-        from service.linux.secrets import security_command
-        return security_command(args)
     return subprocess.run(
         ["/usr/bin/security", *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False,
     )
+
+
+# Linux: why the password store couldn't say whether a key is saved, in its own sentence.
+_store_said: dict[str, str] = {}
+
+
+def _from_store(provider: str, ask: Callable[[str, str], object]):
+    """What the Linux store answers, or None with its sentence kept. A refusal is never held
+    or cached: the store shows no dialog here, so once it is unlocked the next call works."""
+    from service.linux.secrets import SecretsError
+    _store_said.pop(provider, None)
+    try:
+        return ask(SERVICE, provider)
+    except SecretsError as error:
+        _store_said[provider] = str(error)
+        return None
 
 
 def _clean_key(value) -> str | None:
@@ -207,6 +222,13 @@ def _keychain_key(provider: str) -> str | None:
     hit = _key_cache.get(provider)
     if hit and time.monotonic() - hit[1] < KEY_CACHE_S:
         return hit[0]
+    if hostplatform.IS_LINUX:
+        from service.linux import secrets
+        value = _clean_key(_from_store(provider, secrets.get))
+        if value is not None:
+            _key_cache[provider] = (value, time.monotonic())
+            _exists_cache[provider] = (True, time.monotonic())
+        return value
     if _read_held(provider):
         return None
     try:
@@ -248,6 +270,12 @@ def _key_exists(provider: str) -> bool:
         return hit[0]
     if provider in _key_cache:
         found = True
+    elif hostplatform.IS_LINUX:
+        from service.linux import secrets
+        answer = _from_store(provider, secrets.exists)
+        if answer is None:
+            return False                # it couldn't say; ask again next time
+        found = bool(answer)
     else:
         try:
             found = _security(["find-generic-password", "-s", SERVICE, "-a", provider]).returncode == 0
@@ -444,7 +472,8 @@ def _resolve(key_reader: Callable[[str], str] | None) -> tuple[str, str, str, st
             cloud_provider = next(p for p, s in PROVIDERS.items() if s["origin"] == cloud["origin"])
             return cloud["origin"] + cloud["prefix"] + "/chat/completions", cloud["model"], key, cloud_provider
     raise StudyConnectorError("missing", KEYCHAIN_WAIT_MESSAGE if waited
-                              else KEYCHAIN_MESSAGE if unreadable else cloud_problem)
+                              else KEYCHAIN_MESSAGE if unreadable
+                              else _store_said.get(provider) or cloud_problem)
 
 
 def _content(data) -> str:

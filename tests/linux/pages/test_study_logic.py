@@ -528,3 +528,9 @@ def test_a_newer_plan_wins_and_a_missing_route_hides_the_action():
     ledger.finish("add", BLOCK, B.Outcome(route_missing=True), T)
     assert ledger.show(block(added=False), T) == B.Show() and not ledger.begin("add", "study-block:other")
     assert ledger.show(block(added=True, event="ev1"), T) == B.Show("added")
+
+
+def test_a_locked_store_is_said_in_its_own_words():
+    said = "Your keyring is locked. Unlock it in Settings, then try again."
+    assert S.problem(409, {"detail": "missing", "message": said}) == said
+    assert S.problem(409, {"detail": "missing"}) == S.PROBLEMS["missing"]

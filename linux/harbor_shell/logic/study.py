@@ -526,7 +526,7 @@ PROBLEMS = {
     "offline": "Harbor isn't answering right now. Try again in a moment.",
 }
 # The service's own sentence says more than ours for these.
-_ITS_WORDS = ("google_error", "drive_off")
+_ITS_WORDS = ("google_error", "drive_off", "missing")
 NOT_CONNECTED = ("google_missing", "drive_off")
 
 _OTHER_COMPUTER = re.compile(
