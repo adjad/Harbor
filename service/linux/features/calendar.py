@@ -26,6 +26,7 @@ def _writable(provider) -> bool:
 _known = threading.Lock()
 _asked = 0                  # how many times tools() has been asked
 _found: tuple[bool, bool] | None = None    # what the newest tools() found: (connected, writable)
+_announced: tuple[bool, bool] | None = None    # what stale() last said needs asking about
 
 
 def tools() -> dict[str, str]:
@@ -55,9 +56,16 @@ def can_change() -> bool:
 
 def stale(providers) -> bool:
     """Whether the newest tools() answer no longer fits these accounts, as a read found them
-    (a Google sign-in, or calendar changes allowed or taken away). Reads the keyring for
-    Google, so call it off the event loop."""
-    return _found != (bool(providers), any(_writable(p) for p in providers))
+    (a Google sign-in, or calendar changes allowed or taken away). True once for each state:
+    when tools() keeps failing, the reads don't keep asking. Reads the keyring for Google,
+    so call it off the event loop."""
+    global _announced
+    now = (bool(providers), any(_writable(p) for p in providers))
+    with _known:
+        if now in (_found, _announced):
+            return False
+        _announced = now
+        return True
 
 
 def doctor() -> list[tuple[str, str, str]]:

@@ -125,6 +125,7 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(executor, "_one_at_a_time", None)
     monkeypatch.setattr(google, "providers", lambda: [])
     monkeypatch.setattr(feature, "_found", None)
+    monkeypatch.setattr(feature, "_announced", None)
     with assistant_store.transaction() as db:
         db.execute("DELETE FROM commitments WHERE source='calendar'")
     for kind in executor.KINDS:
@@ -713,6 +714,24 @@ async def test_a_read_that_finds_other_accounts_asks_the_tools_again(connect, mo
     assert asked == ["calendar"] and feature.can_change() is True
     await hub.read_and_post()
     assert asked == ["calendar"]                        # told once
+
+
+async def test_tools_that_keep_failing_are_asked_once_for_each_state(connect, monkeypatch):
+    asked = []
+    monkeypatch.setattr(capabilities, "changed", lambda area=None: asked.append(area))   # no answer ever comes
+    reader = Account("reader")
+    reader.writes = False
+    connect(Account())
+    for _ in range(3):
+        await hub.read_and_post()
+    assert asked == ["calendar"] and feature.can_change() is False
+    connect(reader)                                     # changes taken away: a new state
+    for _ in range(3):
+        await hub.read_and_post()
+    assert asked == ["calendar"] * 2
+    connect(Account())                                  # and given back
+    await hub.read_and_post()
+    assert asked == ["calendar"] * 3
 
 
 async def test_start_registers_every_write_and_one_loop(monkeypatch):
