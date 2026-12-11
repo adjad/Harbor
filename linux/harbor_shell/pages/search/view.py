@@ -12,7 +12,7 @@ ICONS = {"literal": "search", "lexical": "list", "semantic": "spark"}
 
 
 def _escaped(text: str) -> str:
-    return GLib.markup_escape_text(" ".join(text.split()) if text.strip() else text)
+    return GLib.markup_escape_text(w.whole(" ".join(text.split()) if text.strip() else text))
 
 
 class SearchView(Gtk.Box):

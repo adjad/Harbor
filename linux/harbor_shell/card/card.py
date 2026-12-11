@@ -19,6 +19,8 @@ from .state import CardState, Questions, strip
 
 NOTICE_SECONDS = 6
 BOTTOM_MARGIN = 12
+CALL_ROOM = 44
+"""Kept free under the tallest page for the line that leads to a waiting page, so it moves nothing."""
 PAD = tokens.CARD_PADDING
 
 
@@ -63,6 +65,9 @@ class Card:
         self._hosts = {p.id: _Host(self, p) for p in pages}
         self._timer = self._notice_timer = self._fit_due = 0
         self._questions = Questions(time.monotonic, lambda: traceback.print_exc(file=sys.stderr))
+        self._question: Gtk.Widget | None = None
+        self._unseen: Callable[[], Any] = lambda: None
+        self._waiting: dict[str, str] = {}
         self._aside = 0
         self._recording = False
         self._monitor: Any = None
@@ -70,6 +75,7 @@ class Card:
         self.abilities: set[str] = set()
         w.on_menu = self._menu
         self._build()
+        w.readable = lambda: self.reveal.readable
         self._set_strip()
 
     # ---- building
@@ -95,7 +101,11 @@ class Card:
                                transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
         self.line.set_visible(False)
         self.slot.set_visible(False)
-        self.body = w.vbox(header, self.line, self.slot, self.stack, spacing=10, css="harbor")
+        self.call_words = w.label("", "body", weight="semibold", wrap=False, expand=True)
+        self.call_button = w.button("Open", lambda: self._waiting and self.show_page(next(iter(self._waiting)), {}), "primary")
+        self.call = w.hbox(w.icon("shield", 14, "warn"), self.call_words, self.call_button)
+        self.call.set_visible(False)
+        self.body = w.vbox(header, self.line, self.slot, self.stack, self.call, spacing=10, css="harbor")
         w.margins(self.body, PAD - 4, PAD, PAD - 2, PAD)
         self.reveal = Reveal(self.body)
         self.reveal.resized = self._resized
@@ -183,6 +193,7 @@ class Card:
         self.gear.set_active(page == "settings")
         self.columns.set_visible(host.page.wide)
         self.new_chat.set_visible(page == "ask")
+        self._show_waiting()
         if self.state.open and not self._aside:
             if args or not host.ctx.visible:
                 host.ctx.shown(args or {})
@@ -258,14 +269,46 @@ class Card:
         self.reveal.close(gone)
 
     def attention(self, page: str, sentence: str) -> None:
+        self._waiting[page] = sentence
         if not self.state.open:
             self.open("attention", page)
+        self._show_waiting()
         self.say(sentence, urgent=True)
+
+    def attention_over(self, page: str) -> None:
+        if self._waiting.pop(page, None) is not None:
+            self._show_waiting()
+
+    def _show_waiting(self) -> None:
+        """Marks the tabs of pages that wait, and says so under any other page. Nothing else moves."""
+        for page in self.shown:
+            self.tabs.set_mark(page, page in self._waiting and page != self.state.page)
+        page = next(iter(self._waiting), "")
+        called = bool(page) and self.state.page not in self._waiting
+        if called:
+            self.call_words.set_text(self._waiting[page])
+            w.set_title(self.call_button, f"Open {self._hosts[page].page.title}")
+        if called != self.call.get_visible():
+            self.call.set_visible(called)
+            self.fit_soon()
+
+    def _moved(self) -> None:
+        """Something on the card has moved, or come back: no yes counts until it has been seen there."""
+        self._time_question()
+        self.service.events.emit({"type": "moved"})
+
+    def _time_question(self) -> None:
+        self._unseen()
+        self._unseen = lambda: None
+        self._questions.unseen()
+        if self._questions.first and self._question:
+            number = self._questions.first[0]
+            self._unseen = w.when_painted(self._question, lambda: self._questions.shown(number))
 
     def aside(self) -> Callable[[], None]:
         """Out of the way of another window, with everything as it was. Call the result to come back."""
         if self.placement.rung == "window" or not self.state.open:
-            return lambda: None
+            return self._moved
         self._aside += 1
         self.hold("card:aside")
         self.placement.close()
@@ -276,6 +319,7 @@ class Card:
             if not self._aside and self.state.open:
                 self.state.used()
                 self.placement.open(self._monitor, self._keyboard())
+                self._moved()
         return back
 
     def step_back(self) -> None:
@@ -403,9 +447,10 @@ class Card:
         host = self._hosts[self.state.page]
         room_w, room_h = self._room()
         width = min(tokens.CARD_WIDTH_WIDE if self.wide and host.page.wide else tokens.CARD_WIDTH, room_w)
-        limit = min(room_h, int((room_h + 48) * host.page.max_height))
+        limit = min(room_h - CALL_ROOM, int((room_h + 48) * host.page.max_height))
         if host.scroller is not None:
             host.scroller.set_max_content_height(max(limit - 70, 120))
+        limit += CALL_ROOM if self.call.get_visible() else 0
         least, natural, _, _ = self.body.measure(Gtk.Orientation.VERTICAL, width)
         return width, max(min(natural, limit), least)
 
@@ -437,7 +482,9 @@ class Card:
     def notice(self, text: str, *, bad: bool = False) -> None:
         self.line.set_text(text)
         w.toggle_class(self.line, "bad", bad)
-        self.line.set_visible(True)
+        if not self.line.get_visible():
+            self.line.set_visible(True)
+            self._moved()
         self.say(text)
         if self._notice_timer:
             GLib.source_remove(self._notice_timer)
@@ -445,6 +492,7 @@ class Card:
         def over() -> bool:
             self._notice_timer = 0
             self.line.set_visible(False)
+            self._moved()
             self.fit_soon()
             return GLib.SOURCE_REMOVE
 
@@ -469,15 +517,17 @@ class Card:
         while (first := self._questions.first) is not None:
             try:
                 self._show_question(*first)
-                self._questions.shown(first[0])
+                self._moved()
                 return
             except Exception:  # noqa: BLE001 - what cannot be shown cannot be agreed to
                 traceback.print_exc(file=sys.stderr)
                 self._questions.answer(first[0], Answer())
         w.clear(self.slot)
+        self._question = None
         self.slot.set_visible(False)
         self.stack.set_sensitive(True)
         self.release("card:question")
+        self._moved()
         self.fit_soon()
 
     def _answer(self, number: int, answer: Answer) -> None:
@@ -502,6 +552,7 @@ class Card:
             w.label(card.always, "footnote", tone="muted") if card.always else None,
             w.hbox(w.spacer(), deny, always, allow), style="ready")
         self.slot.append(question)
+        self._question = question
         self.slot.set_visible(True)
         self.stack.set_sensitive(False)
         self.hold("card:question")

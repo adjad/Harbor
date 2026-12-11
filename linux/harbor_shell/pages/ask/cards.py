@@ -14,11 +14,6 @@ def _preview(text: str, height: int) -> w.Gtk.Widget:
     return w.vbox(w.scroll(words, height), css="h-code")
 
 
-PREVIEW_LIMIT = 400
-"""Where the service cuts a preview (service/agent/approver.py), without saying so."""
-CUT = "This is only the start. There may be more that isn't shown here."
-
-
 def confirm_card(model: AskModel, card: Confirm) -> w.Gtk.Box:
     """Nothing runs until one of these is pressed. None of them starts with the keyboard on it."""
     deny = w.button("Deny", lambda: model.resolve(False, of=card))
@@ -27,8 +22,7 @@ def confirm_card(model: AskModel, card: Confirm) -> w.Gtk.Box:
     line = w.label(exact(rules.always_line(card.tool, card.scope)), "footnote", tone="muted") if card.grantable else None
     box = w.card(
         w.hbox(w.icon("shield", 14, "warn"), w.label(exact(card.reason), "callout", weight="semibold", expand=True)),
-        _preview(card.preview, 220) if card.preview else None,
-        w.label(CUT, "footnote", tone="warn") if len(card.preview) >= PREVIEW_LIMIT else None, line,
+        _preview(card.preview, 220) if card.preview else None, line,
         w.hbox(w.spacer(), deny, always, allow), style="ready")
     w.spoken(box, exact(card.reason))
     box.focus_target = deny

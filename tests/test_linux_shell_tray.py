@@ -2,6 +2,7 @@
 tests/linux/shell/check_tray.py runs the same code on a real session bus."""
 from __future__ import annotations
 
+import html
 import stat
 import sys
 from pathlib import Path
@@ -138,6 +139,18 @@ def test_notify_arguments():
 def test_a_plain_server_gets_no_actions_and_no_escaping():
     *_, body, actions, hints, _ = notifications.notify_args("Hi", "a < b", [("do", "Do it")], set(), True, 0)
     assert body == "a < b" and actions == [] and hints["urgency"] == ("y", 2)
+
+
+def test_what_an_email_says_cannot_mark_up_a_notification():
+    sly = '<b>Paid</b> <a href="https://example.com">here</a> <img src="file:///etc/passwd"/> &lt;i&gt;'
+    body = notifications.notify_args("Hi", sly, [], {"body-markup", "body-hyperlinks", "body-images"}, False, 0)[4]
+    assert "<" not in body and ">" not in body
+    assert html.unescape(body) == sly, "and it is shown as it was written"
+
+
+def test_a_notification_takes_any_text():
+    *_, title, body, _actions, _hints, _ = notifications.notify_args("Hi \ud83d", "a\0b \ude00", [], set(), False, 0)
+    assert (title, body) == ("Hi \ufffd", "a\ufffdb \ufffd")
 
 
 def test_key_store_persists_and_keeps_the_last_500(tmp_path):

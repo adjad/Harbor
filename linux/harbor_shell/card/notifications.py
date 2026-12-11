@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import Callable
 
+from ..kit.markdown_text import whole
+
 BUS_NAME = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
 APP_ID = "com.harbor.assistant"
@@ -28,6 +30,7 @@ def notify_args(title: str, body: str, actions: list[tuple[str, str]], caps, urg
     `hints` maps a name to (type string, value). Actions go out only when the server has them;
     the "default" one is what a click on the notification itself does.
     """
+    title, body = whole(title), whole(body)
     flat: list[str] = []
     if "actions" in caps:
         flat = ["default", "Open"]

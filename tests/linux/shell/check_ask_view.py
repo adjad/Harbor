@@ -12,11 +12,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "linux"))
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GdkPixbuf, Gtk  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GLib, Graphene, Gtk  # noqa: E402
 
 from harbor_shell.kit import shot, theme, widgets as w  # noqa: E402
 from harbor_shell.kit.fake import FakeContext  # noqa: E402
 from harbor_shell.pages.ask import PAGE, attachments, preview  # noqa: E402
+from harbor_shell.pages.ask.model import Chat  # noqa: E402
+from harbor_shell.pages.ask.rules import Attachment  # noqa: E402
 
 assert Gtk.init_check()
 look = theme.install(portal=False)
@@ -59,12 +61,38 @@ def appears(widget, text: str) -> bool:
     return text in words(widget)
 
 
-def press(widget, title: str) -> None:
-    found = [b for b in walk(widget) if isinstance(b, Gtk.Button) and b.get_mapped() and (
+def buttons(widget, title: str) -> list:
+    return [b for b in walk(widget) if isinstance(b, Gtk.Button) and (
         getattr(b, "text_label", None) and b.text_label.get_label() == title or b.get_tooltip_text() == title)]
+
+
+def press(widget, title: str) -> None:
+    found = [b for b in buttons(widget, title) if b.get_mapped()]
     assert len(found) == 1, f"{title}: {len(found)} buttons"
     found[0].emit("clicked")
     shot.settle(150)
+
+
+def press_at_once(widget, title: str):
+    """As soon as there is such a button, before anybody can have read what it is for."""
+    end = time.monotonic() + 10
+    while not buttons(widget, title) and time.monotonic() < end:
+        GLib.MainContext.default().iteration(False)
+    button, = buttons(widget, title)
+    button.emit("clicked")
+    return button
+
+
+def counts(view, card) -> bool:
+    """Waits until a yes on `card` counts."""
+    end = time.monotonic() + 10
+    while not view.model._settled(card) and time.monotonic() < end:
+        shot.settle(50)
+    return view.model._settled(card)
+
+
+APPROVAL = {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "grantable": True,
+            "scope_hint": "~/Notes", "reason": "Harbor wants to move 1 file.", "preview": "~/Notes/a.md"}
 
 
 def ask(view, text, *events):
@@ -134,13 +162,11 @@ def test_an_answer_is_written_once_and_its_details_open(view):
 @pytest.mark.parametrize("title, approved, scope", [("Deny", False, "once"), ("Allow once", True, "once"),
                                                    ("Always allow", True, "always")])
 def test_an_approval_waits_for_a_press_and_sends_that_answer(view, title, approved, scope):
-    ask(view, "move it", preview.ROUTED,
-        {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "grantable": True,
-         "scope_hint": "~/Notes", "reason": "Harbor wants to move 1 file.", "preview": "~/Notes/a.md"})
+    ask(view, "move it", preview.ROUTED, APPROVAL)
     assert view.ctx.asked_for == ["Harbor needs your approval."]
     assert appears(view, "~/Notes/a.md") and appears(view, "on ~/Notes")
     assert view.ctx.api.sent("POST", "/agent/approve") == []
-    shot.settle(300)
+    assert counts(view, view.model.pending)
     press(view, title)
     sent = view.ctx.api.sent("POST", "/agent/approve")
     assert [(s["approved"], s["scope"], s["action_id"]) for s in sent] == [(approved, scope, "a")]
@@ -149,9 +175,114 @@ def test_an_approval_waits_for_a_press_and_sends_that_answer(view, title, approv
 def test_an_approval_hides_nothing_about_what_it_approves(view):
     ask(view, "move it", preview.ROUTED,
         {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "reason": "Move <b>invoice\u202efdp.exe</b>",
-         "preview": "x" * 399 + "\u202e"})
-    assert appears(view, "Move <b>invoice[U+202E]fdp.exe</b>") and appears(view, "x[U+202E]")
-    assert appears(view, "only the start")
+         "preview": "ana@exa\u200cmple.com \u202e"})
+    assert appears(view, "Move <b>invoice[U+202E]fdp.exe</b>") and appears(view, "ana@exa[U+200C]mple.com [U+202E]")
+
+
+def test_a_long_preview_can_be_read_to_its_last_word_before_anything_is_allowed(view):
+    """The service sends the whole action, however long it is."""
+    long = "\n".join(f"{i}. Move ~/Notes/{i}.md to ~/Archive/{i}.md" for i in range(200)) + "\nand delete ~/Notes"
+    assert len(long) > 8000
+    ask(view, "move them", preview.ROUTED, {**APPROVAL, "preview": long})
+    assert appears(view, "and delete ~/Notes")
+    words, = [x for x in walk(view.card_slot) if isinstance(x, Gtk.Label) and "and delete" in x.get_text()]
+    assert words.get_text() == long and not words.get_layout().is_ellipsized() and words.get_selectable()
+    box = words.get_ancestor(Gtk.ScrolledWindow)
+    bar = box.get_vadjustment()
+    assert bar.get_upper() >= words.get_layout().get_pixel_size()[1] > bar.get_page_size()
+
+    def bottom() -> float:
+        return words.compute_point(box, Graphene.Point().init(0, words.get_height()))[1].y
+
+    assert bottom() > box.get_height()
+    assert box.child_focus(Gtk.DirectionType.TAB_FORWARD), "the keyboard reaches it too"
+    box.emit("scroll-child", Gtk.ScrollType.END, False)
+    for _ in range(40):
+        shot.settle(50)
+        if bottom() <= box.get_height():
+            break
+    assert bottom() <= box.get_height(), "its last line is in sight"
+    assert view.ctx.api.sent("POST", "/agent/approve") == [] and buttons(view, "Allow once")[0].get_mapped()
+
+
+@pytest.mark.parametrize("title", ["Allow once", "Always allow"])
+def test_a_press_that_comes_with_an_approval_allows_nothing(view, title):
+    view.model.box = "move it"
+    view.model.submit()
+    view.ctx.api.streams[-1].send(preview.ROUTED, APPROVAL)
+    button = press_at_once(view, title)
+    assert view.model.pending and view.ctx.api.sent("POST", "/agent/approve") == []
+    assert counts(view, view.model.pending)
+    button.emit("clicked")
+    assert len(view.ctx.api.sent("POST", "/agent/approve")) == 1
+
+
+def test_a_press_that_comes_with_a_draft_sends_nothing(view):
+    view.model.box = "tell Priya"
+    view.model.submit()
+    view.ctx.api.streams[-1].send({"type": "message_draft", "to": "Priya", "text": "Running late"}, {"type": "done"})
+    button = press_at_once(view.draft_slot, "Send")
+    assert view.model.draft.state == "draft" and view.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+    assert counts(view, view.model.draft)
+    button.emit("clicked")
+    assert len(view.ctx.api.sent("POST", "/assistant/send_message_draft")) == 1
+
+
+def _away_and_back(view):
+    view.ctx.hide()
+    view.ctx.show()
+
+
+@pytest.mark.parametrize("back", [_away_and_back, lambda view: view.ctx.events.emit("moved")], ids=["shown", "moved"])
+def test_a_card_that_comes_back_into_sight_waits_again(view, back):
+    ask(view, "tell Priya", {"type": "message_draft", "to": "Priya", "text": "Running late"}, {"type": "done"})
+    ask(view, "move it", preview.ROUTED, APPROVAL)
+    assert counts(view, view.model.pending) and counts(view, view.model.draft)
+    back(view)
+    press_at_once(view.card_slot, "Allow once")
+    press_at_once(view.draft_slot, "Send")
+    assert [c for c in view.ctx.api.calls if c.method == "POST"] == []
+    assert counts(view, view.model.pending) and counts(view, view.model.draft)
+
+
+def test_a_card_that_is_not_on_the_screen_never_settles(view):
+    ask(view, "move it", preview.ROUTED, APPROVAL)
+    view.window.set_visible(False)
+    view.ctx.events.emit("moved")
+    shot.settle(600)
+    assert view.model.pending.drawn is None
+
+
+def test_broken_text_never_keeps_an_approval_off_the_screen(view):
+    """Half an emoji: GTK refuses it, and everything after it on the page used to be missing."""
+    half = "\ud83d"
+    view.model.box = "so " + half
+    shot.settle(50)
+    view._changed()
+    view.model.submit()
+    view.ctx.api.streams[-1].send(
+        preview.ROUTED, {"type": "status", "text": half}, {"type": "reasoning", "text": "Thinking " + half},
+        {"type": "tool_call", "name": "find " + half, "decision": "allow"}, {"type": "delta", "text": "Well " + half},
+        {"type": "message_draft", "to": "Priya " + half, "text": "Hi " + half},
+        {**APPROVAL, "reason": "Move " + half, "preview": "caf\udce9.txt", "scope_hint": half})
+    assert appears(view, "Move [U+D83D]") and appears(view, "caf[U+DCE9].txt") and appears(view, "Hi \ufffd")
+    assert counts(view, view.model.pending)
+    press(view, "Allow once")
+    assert len(view.ctx.api.sent("POST", "/agent/approve")) == 1
+    view.ctx.api.streams[-1].send({"type": "error", "message": "Broken " + half, "detail": half})
+    view.model.chats, view.model.title = [Chat("x", half)], half
+    view.model.attach(Attachment("image", half + ".png", half, {}))
+    view.ctx.events.emit("service", state="down", detail="Broken " + half)
+    assert appears(view, "Broken \ufffd")
+
+
+def test_the_next_question_leaves_a_draft_on_the_screen(view):
+    ask(view, "tell Priya", {"type": "message_draft", "to": "Priya", "text": "Running late"}, {"type": "done"})
+    ask(view, "and the weather?", {"type": "delta", "text": "Sunny."}, {"type": "done"})
+    assert appears(view, "Sunny.") and appears(view.draft_slot, "Running late")
+    assert counts(view, view.model.draft)
+    press(view.draft_slot, "Discard")
+    assert appears(view, "The text to Priya was discarded. It was not sent.")
 
 
 def test_a_drafted_text_goes_only_when_send_is_pressed(view):
@@ -161,7 +292,7 @@ def test_a_drafted_text_goes_only_when_send_is_pressed(view):
     card = view.draft_slot.get_first_child()
     card.field.buffer.set_text("Running ten minutes late")
     press(view, "Done")
-    shot.settle(300)
+    assert counts(view, view.model.draft)
     press(card, "Send")
     assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == [
         {"to": "Priya", "text": "Running ten minutes late"}]

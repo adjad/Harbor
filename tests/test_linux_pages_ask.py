@@ -19,7 +19,8 @@ PICTURE = Attachment("image", "boat.jpg", "boat.jpg", {"image": "data:image/jpeg
 
 
 class Clock:
-    t = 100.0
+    def __init__(self):
+        self.t = 100.0
 
     def __call__(self):
         return self.t
@@ -240,7 +241,14 @@ def confirm(ask, **extra):
     stream.send({"type": "session", "id": "s"},
                 {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "reason": "Move a file",
                  **extra})
+    seen(ask, ask.pending)
     return stream
+
+
+def seen(ask, card):
+    """It has been on the screen long enough to be read."""
+    ask.drawn(card)
+    ask._now.t += 1
 
 
 def test_a_card_waits_and_the_answer_goes_to_its_own_request(ask):
@@ -261,12 +269,32 @@ def test_a_press_on_an_old_card_never_answers_the_next(ask):
     assert ask.pending is not None and [b["approved"] for b in ask.ctx.api.sent("POST", "/agent/approve")] == [False]
 
 
+def test_a_card_nobody_has_seen_allows_nothing(ask):
+    confirm(ask, grantable=True)
+    for unseen in (None, "behind another window"):
+        ask.pending.drawn = None
+        if unseen:
+            seen(ask, ask.pending)
+            ask.drawn(ask.pending, in_sight=False)
+        ask._now.t += 60
+        ask.resolve(True)
+        ask.resolve(True, always=True)
+    assert ask.pending and ask.ctx.api.sent("POST", "/agent/approve") == []
+    ask.resolve(False)
+    assert [b["approved"] for b in ask.ctx.api.sent("POST", "/agent/approve")] == [False]
+
+
+def test_a_draft_nobody_has_seen_is_not_sent(ask):
+    send(ask, "Text Sam").send({"type": "message_draft", "to": "Sam", "text": "On my way"}, {"type": "done"})
+    ask._now.t += 60
+    ask.send_draft()
+    assert ask.draft.state == "draft" and ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+
+
 def test_a_press_that_comes_with_the_card_allows_nothing(ask):
     confirm(ask, grantable=True)
-    clock = [100.0]
-    ask._now = lambda: clock[0]
     ask.drawn(ask.pending)
-    clock[0] += 0.2
+    ask._now.t += 0.2
     ask.resolve(True)
     ask.resolve(True, always=True)
     assert ask.pending and ask.ctx.api.sent("POST", "/agent/approve") == []
@@ -276,12 +304,10 @@ def test_a_press_that_comes_with_the_card_allows_nothing(ask):
 
 def test_a_press_that_comes_with_a_draft_sends_nothing(ask):
     send(ask, "Text Sam").send({"type": "message_draft", "to": "Sam", "text": "On my way"})
-    clock = [100.0]
-    ask._now = lambda: clock[0]
     ask.drawn(ask.draft)
     ask.send_draft()
     assert ask.draft.state == "draft" and ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
-    clock[0] += 0.31
+    ask._now.t += 0.31
     ask.send_draft()
     assert ask.draft.state != "draft"
 
@@ -337,6 +363,49 @@ def test_leaving_the_chat_declines_the_card(ask):
 def draft(ask):
     send(ask, "Text Sam").send({"type": "message_draft", "to": "+15550100", "text": "On my way"}, {"type": "done"})
     assert ask.turns[-1].text == "Drafted a text to +15550100. It goes only when you press Send."
+    seen(ask, ask.draft)
+
+
+def test_the_next_question_leaves_a_draft_that_still_waits_for_send(ask):
+    ask.ctx.api.reply("POST", "/assistant/send_message_draft", {"ok": True, "result": "Message sent"})
+    stream = send(ask, "Text Sam")
+    ask.box = "What's the weather?"
+    ask.submit()
+    stream.send({"type": "message_draft", "to": "Sam", "text": "On my way"}, {"type": "done"})
+    assert asked(ask)[-1] == "What's the weather?" and ask.draft.text == "On my way"
+    ask.ctx.api.streams[-1].send({"type": "done"})
+    assert ask.turns[-1].error, "an empty answer is not the earlier draft's"
+    seen(ask, ask.draft)
+    ask.send_draft()
+    assert ask.turns[1].text == "Text to Sam: Sent"
+    send(ask, "Thanks")
+    assert ask.draft is None
+
+
+@pytest.mark.parametrize("how", ["discarded", "another draft"])
+def test_a_draft_that_has_gone_is_not_said_to_be_waiting(ask, how):
+    draft(ask)
+    if how == "discarded":
+        ask.discard_draft()
+        assert ask.draft is None
+    else:
+        send(ask, "And Ana").send({"type": "message_draft", "to": "Ana", "text": "Hello"}, {"type": "done"})
+        assert ask.draft.to == "Ana" and "only when you press Send" in ask.turns[-1].text
+    assert ask.turns[1].text == "The text to +15550100 was discarded. It was not sent."
+    assert ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+
+
+def test_a_draft_discarded_while_harbor_still_answers_is_said(ask):
+    stream = send(ask, "Text Sam")
+    stream.send({"type": "message_draft", "to": "Sam", "text": "Hi"})
+    ask.discard_draft()
+    stream.send({"type": "done"})
+    assert ask.turns[-1].text == "The text to Sam was discarded. It was not sent." and not ask.turns[-1].error
+
+
+def test_half_an_emoji_in_a_draft_is_sent_as_it_is_shown(ask):
+    send(ask, "Text Sam").send({"type": "message_draft", "to": "Sam", "text": "Hi \ud83d"})
+    assert ask.draft.text == "Hi \ufffd"
 
 
 def test_a_draft_is_sent_once_and_says_what_became_of_it(ask):
