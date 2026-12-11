@@ -49,6 +49,20 @@ is_our_desktop() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^X-Harbor-Linux=true
 # A version folder is one this script made: it holds Harbor's own build record.
 is_version_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/lib/harbor/build-info.json" ]; }
 
+# One install or removal at a time; a second one waits. The lock is on the folder itself, so no
+# file is left behind, and it ends with this script however that ends.
+lock() {
+    command -v flock >/dev/null 2>&1 || fail "the program flock is missing; install util-linux"
+    exec 9< "$data_dir"
+    code=0
+    flock -w 300 9 || code=$?
+    case "$code" in
+        0) ;;
+        1) fail "another install or removal of Harbor is still running; try again when it is done" ;;
+        *) say "Could not lock $data_dir (some network folders cannot be); do not run two installs at once" >&2 ;;
+    esac
+}
+
 version_name() {
     printf '%s-%s' "$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/lib/harbor/build-info.json")" \
         "$(sed -n 's/.*"commit": *"\([0-9a-f]\{8\}\).*/\1/p' "$1/lib/harbor/build-info.json")"
@@ -81,6 +95,7 @@ refresh_caches() {
 }
 
 uninstall() {
+    if [ -d "$data_dir" ]; then lock; fi
     if [ -L "$link" ]; then
         if is_harbor_link "$link"; then
             rm -f -- "$link"
@@ -131,6 +146,9 @@ case "$store" in
     *'"'* | *'`'* | *'$'* | *'\'* | *'%'* | *'|'* | *'&'*)
         fail "the folder $store has one of these in its path: \" \` \$ \\ % | &. Set XDG_DATA_HOME to another folder" ;;
 esac
+
+mkdir -p -- "$data_dir"
+lock
 
 # Everything that could refuse is checked before anything changes.
 if [ -e "$link" ] && [ ! -L "$link" ]; then
@@ -202,6 +220,7 @@ if [ -n "$before" ] && [ "$before" != "versions/$name" ] && is_version_dir "$sto
     done
 fi
 
+exec 9<&-       # done: nothing started from here on may hold the lock
 say ""
 # What this computer still needs, with the command that adds it.
 "$link" doctor --brief || true

@@ -507,6 +507,19 @@ class _Home:
         tools.mkdir()
         (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo ${FAKE_MACHINE:-x86_64}\n')
         (tools / "uname").chmod(0o755)
+        if shutil.which("flock") is None:       # a Mac has none; the same lock on the same open folder
+            (tools / "flock").write_text(f"""#!{sys.executable}
+import fcntl, sys, time
+end = time.time() + float(sys.argv[2])
+while True:
+    try:
+        sys.exit(fcntl.flock(int(sys.argv[3]), fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        if time.time() > end:
+            sys.exit(1)
+        time.sleep(0.02)
+""")
+            (tools / "flock").chmod(0o755)
         self.env = {"PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
                     "HOME": str(self.path)}
 
@@ -549,6 +562,44 @@ def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):
         assert home.run(package).returncode == 0
     assert home.versions() == ["2.0-bbbbbbbb", "3.0-cccccccc"]
     assert os.readlink(home.current) == "versions/3.0-cccccccc"
+
+
+def test_installs_and_removals_at_the_same_time_take_turns(home, tmp_path):
+    """Without the lock, two versions at once could each remove what the other had just put in use."""
+    packages = [_fake_package(tmp_path / str(n), f"harbor-linux-{n}.0-x86_64", "abc"[n] * 40) for n in range(3)]
+
+    def together(*runs) -> None:
+        started = [subprocess.Popen(["sh", str(package / "install.sh"), *args], env=home.env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) for package, *args in runs]
+        for one in started:
+            _, said = one.communicate(timeout=120)
+            assert one.returncode == 0, said
+
+    for _ in range(8):
+        together(*((package,) for package in packages))
+        assert subprocess.run([home.link, "x"], capture_output=True, text=True).stdout == "ran x\n"
+        assert len(home.versions()) == 2 and home.current.resolve().name in home.versions()
+    for _ in range(4):
+        together((packages[0],), (packages[1], "--uninstall"))
+        assert home.link.exists() == home.desktop.exists() == bool(home.versions()) == home.current.is_symlink()
+    assert home.run(packages[0], "--uninstall").returncode == 0
+    assert home.left() == []
+
+
+@pytest.mark.parametrize("args", [(), ("--uninstall",)])
+def test_an_install_that_cannot_have_its_turn_changes_nothing(home, tmp_path, args):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    before = home.left()
+    flock = Path(home.env["PATH"].split(os.pathsep)[0]) / "flock"
+    flock.write_text("#!/bin/sh\nexit 1\n")
+    flock.chmod(0o755)
+    result = home.run(package, *args)
+    assert result.returncode == 1 and "still running" in result.stderr
+    assert home.left() == before
+    flock.write_text("#!/bin/sh\nexit 71\n")       # a network folder that has no locks
+    result = home.run(package, *args)
+    assert result.returncode == 0 and "Could not lock" in result.stderr
 
 
 def test_installing_the_same_version_twice_keeps_the_one_before_it(home, tmp_path):

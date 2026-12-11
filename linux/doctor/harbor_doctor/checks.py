@@ -79,7 +79,7 @@ def harbor(layout, environ) -> list[Row]:
 
     asset = lock.model_asset()
     model = paths.model_path(lock, environ)
-    if fetch.verified(model, asset):
+    if fetch.verified(model, asset, remember=False):
         rows.append(Row("Harbor", "Model", OK, f"{lock.model_id} is downloaded and checked."))
     elif model.exists():
         rows.append(Row("Harbor", "Model", LIMITED, "The downloaded file is not complete. Run: harbor setup"))
@@ -122,11 +122,13 @@ def data_folder(environ) -> Row:
 
 def without_home(text: str, environ) -> str:
     """`text` with the person's home folder written as ~: people paste this in bug reports."""
-    homes = {environ.get("HOME") or "", os.path.expanduser("~")}
-    homes |= {os.path.realpath(home) for home in homes if home}
-    for home in sorted((home.rstrip("/") for home in homes), key=len, reverse=True):
-        if home:
-            text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
+    homes = {home for home in (environ.get("HOME"), os.path.expanduser("~")) if home}
+    homes |= {os.path.realpath(home) for home in homes}
+    for parts in sorted({tuple(filter(None, home.split("/"))) for home in homes}, key=len, reverse=True):
+        if parts:
+            # However many slashes it is written with. /home/kim2, /home/kim-old and /home/kim.old are
+            # other folders; a full stop that ends the sentence is not part of the name.
+            text = re.sub("/+" + "/+".join(map(re.escape, parts)) + r"(?![\w-]|\.\w)", "~", text)
     return text
 
 

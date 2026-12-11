@@ -69,7 +69,8 @@ def test_areas_answer_for_themselves_and_one_fault_hides_nothing(tmp_path, monke
         "system": 'AREA = "system"\ndef doctor():\n    print("noise")\n    return ['
                   '("Clipboard", "limited", "Copy works only inside Harbor.", ("wl-copy",)),'
                   '("Volume", "ok", "Works."), ("Odd", "perhaps", "Not a state."), ("Short",)]\n',
-        "mail": "raise RuntimeError('broken area')\n",
+        "mail": "raise RuntimeError('no account kim@example.test in /home/kim/Mail')\n",
+        "late": 'AREA = "late"\ndef doctor():\n    raise OSError(2, "gone", "/home/kim/secret")\n',
         "quiet": 'AREA = "quiet"\n',
         "cold": 'known = "missing"\ndef probe():\n    global known\n    known = "ok"\n'
                 'def doctor():\n    return [("Looked", known, "Looked first.")]\n',
@@ -78,9 +79,13 @@ def test_areas_answer_for_themselves_and_one_fault_hides_nothing(tmp_path, monke
     assert Row("System", "Clipboard", LIMITED, "Copy works only inside Harbor.", ("wl-copy",)) in rows
     assert Row("System", "Volume", OK, "Works.") in rows
     assert Row("Text", "One", MISSING, "A bare name.", ("grim",)) in rows
-    assert [row.group for row in rows if "stopped early" in row.text] == ["Mail"]
+    assert [row.group for row in rows if "stopped early" in row.text] == ["Late", "Mail"]
+    # The kind of fault, never its own words: they may hold a name, an address or a path.
+    assert [row.text for row in rows if "stopped early" in row.text] == [
+        "This check stopped early (FileNotFoundError).", "This check stopped early (RuntimeError)."]
+    assert not any("kim" in row.text for row in rows)
     assert Row("Cold", "Looked", OK, "Looked first.") in rows
-    assert len(rows) == 5
+    assert len(rows) == 6
 
 
 def _run(monkeypatch, capsys, rows, *argv, system=distro.Distro("Test Linux", "debian")):
@@ -153,6 +158,20 @@ def test_doctor_looks_at_the_data_folder_and_changes_nothing(tmp_path, before, s
         assert home.stat().st_mode & 0o777 == before and not os.listdir(home)
 
 
+def test_doctor_writes_nothing_beside_the_model(tmp_path, monkeypatch):
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"model")
+    from harbor_shell.lock import Asset
+    import hashlib
+    asset = Asset(name="model.gguf", url="https://example.test/m", sha256=hashlib.sha256(b"model").hexdigest(), size=5)
+    assert checks.fetch.verified(model, asset, remember=False)
+    assert os.listdir(tmp_path) == ["model.gguf"]
+    asked = {}
+    monkeypatch.setattr(checks.fetch, "verified", lambda *_a, **how: asked.update(how) or True)
+    checks.harbor(checks.paths.layout({}), {"HARBOR_HOME": str(tmp_path)})
+    assert asked == {"remember": False}
+
+
 def test_a_data_folder_harbor_cannot_use_is_missing_not_fine(tmp_path, monkeypatch):
     folder = tmp_path / "data"
     folder.write_text("a file")
@@ -175,5 +194,12 @@ def test_every_row_and_the_python_path_leave_the_home_folder_out(tmp_path, monke
     monkeypatch.setattr(checks, "features", lambda *_: [])
     row = checks.everything(None, environ)[0]
     assert (row.name, row.text) == ("Files in ~", "Cannot open ~/Mail; /home/kimberly/Mail is fine.")
+    for home, text, want in (
+            ("/home/kim", "you may not write to /home/kim.", "you may not write to ~."),
+            ("/home/kim", "/home/kim/.moe is /home/kim/.", "~/.moe is ~/."),
+            ("/home/kim", "/home/kim.old, /home/kim-2 and /home/kim2", "/home/kim.old, /home/kim-2 and /home/kim2"),
+            ("//home//kim/", "/home/kim/x and //home//kim//x", "~/x and ~//x"),
+            ("/", "/usr/bin", "/usr/bin")):
+        assert checks.without_home(text, {"HOME": home}) == want
     monkeypatch.setattr(checks.sys, "executable", "/home/kim/python/bin/python3")
     assert checks.python_note(environ).startswith("~/python/bin/python3 (")
