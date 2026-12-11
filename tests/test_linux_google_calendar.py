@@ -925,3 +925,35 @@ def test_an_answer_given_while_google_renews_the_sign_in_stops_the_request(cloud
         google._transport = answer
         mine.__dict__.pop("_send", None)
     assert cloud.tokens == 1 and cloud.writes == []
+
+
+@pytest.mark.parametrize("where", ["renewing", "sending"])
+def test_google_s_own_limit_says_nothing_was_done_only_when_nothing_was_sent(cloud, mine, where):
+    action = executors.Start()
+
+    def ask(request):
+        renewing = request.url.host == "oauth2.googleapis.com"
+        if renewing if where == "renewing" else request.method == "POST":
+            if not renewing:
+                cloud(request)
+            raise httpx.ReadTimeout("too slow", request=request)
+        return cloud(request)
+    google._transport = httpx.MockTransport(ask)
+
+    async def late():
+        executors._current.set(action)
+        send = mine._send
+
+        async def expired(*args):
+            if where == "renewing":
+                G._access[ME]["expires"] = 0
+            return await send(*args)
+        mine._send = expired
+        await mine.create(ME, new())
+    try:
+        with pytest.raises(base.NotWritten if where == "renewing" else base.WriteUnknown):
+            run(late())
+    finally:
+        mine.__dict__.pop("_send", None)
+    assert len(cloud.writes) == (0 if where == "renewing" else 1)
+    assert action.begun is (where == "sending")

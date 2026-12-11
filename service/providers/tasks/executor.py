@@ -124,6 +124,10 @@ async def handle(event: dict) -> dict:
     import asyncio
 
     from service.providers.tasks import feed
-    result = await asyncio.to_thread(run, event)
+    try:
+        result = await asyncio.to_thread(run, event)
+    except asyncio.CancelledError:
+        executors.start().give_up()         # the thread goes on: it must not save any more
+        raise
     feed.refresh_soon()
     return result

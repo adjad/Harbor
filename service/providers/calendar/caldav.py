@@ -302,8 +302,11 @@ class _Dav:
             raise NotWritten(str(exc)) from None
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol):
             raise NotWritten(f"Harbor couldn't reach {self.host}; nothing was changed") from None
-        except Exception:   # noqa: BLE001 - the request may have arrived: anything else is doubt
-            raise WriteUnknown(_UNKNOWN) from None
+        except Exception:   # noqa: BLE001 - this limit ran out, or anything else
+            # give_up() is True only when nothing was sent, and then nothing can be any more.
+            if executors.start().give_up():
+                raise NotWritten(f"Harbor couldn't sign in to {self.host}; nothing was changed") from None
+            raise WriteUnknown(_UNKNOWN) from None       # the request may have arrived
         if status in (200, 201, 204):
             return
         if status == 412:

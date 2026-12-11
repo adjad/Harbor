@@ -880,3 +880,49 @@ async def test_a_write_outside_any_action_is_a_plain_error(server, provider, wor
     with pytest.raises(RuntimeError, match="not inside an action"):
         await asyncio.create_task(provider.create(work, LUNCH), context=contextvars.Context())
     assert server.requests("PUT") == []
+
+
+async def _with_own_action(work):
+    """`work` as one action of its own, in its own task: (what it raised, the action)."""
+    action = executors.Start()
+
+    async def act():
+        executors._current.set(action)
+        await work()
+    (raised,) = await asyncio.gather(asyncio.create_task(act()), return_exceptions=True)
+    return raised, action
+
+
+async def test_this_provider_s_own_limit_before_the_request_proves_nothing_was_sent(server, provider, work, monkeypatch):
+    monkeypatch.setattr("service.providers.calendar.caldav._WRITE_SECONDS", 0.05)
+    release, put = asyncio.Event(), provider._dav.write
+
+    async def never():
+        await release.wait()
+        return await secret()
+
+    async def write(*args, **more):
+        provider._dav._password = never
+        return await put(*args, **more)
+    provider._dav.write = write
+    raised, action = await _with_own_action(lambda: provider.create(work, LUNCH))
+    assert isinstance(raised, NotWritten) and "nothing was changed" in str(raised)
+    assert action.begin() is False                  # whatever was left behind can't start now
+    release.set()
+    await asyncio.sleep(0.05)
+    assert server.requests("PUT") == []
+
+
+async def test_this_provider_s_own_limit_after_the_request_is_unknown(server, provider, work, monkeypatch):
+    monkeypatch.setattr("service.providers.calendar.caldav._WRITE_SECONDS", 0.05)
+    send = provider._dav._client.send
+
+    async def slow(request, **more):
+        reply = await send(request, **more)
+        if request.method == "PUT":
+            await asyncio.sleep(5)
+        return reply
+    provider._dav._client.send = slow
+    raised, action = await _with_own_action(lambda: provider.create(work, LUNCH))
+    assert isinstance(raised, WriteUnknown) and action.begun
+    assert len(server.requests("PUT")) == 1

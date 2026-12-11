@@ -790,3 +790,14 @@ async def test_a_change_already_sent_when_the_wait_ends_is_unknown_and_not_sent_
     answered.set()
     await idle()
     assert mine.sent == ["create"]
+
+
+def test_day_s_blocks_and_the_reminder_sync_only_run_in_their_own_tasks():
+    """Inside an action's handler their writes would be refused (executors.unwaited)."""
+    import re
+    from pathlib import Path
+    root = Path(hub.__file__).resolve().parents[2]
+    callers = {(path.relative_to(root).as_posix(), name)
+               for path in root.rglob("*.py") for name in ("run_if_due", "sync_once")
+               if re.search(rf"await (?:\w+\.)?{name}\(", path.read_text(encoding="utf-8"))}
+    assert callers == {("providers/calendar/hub.py", "run_if_due"), ("providers/tasks/sync.py", "sync_once")}

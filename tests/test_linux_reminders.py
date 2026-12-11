@@ -513,3 +513,31 @@ async def test_a_reminder_change_whose_turn_comes_too_late_saves_nothing(monkeyp
             break
         await asyncio.sleep(0.01)
     assert not executors._running and reminders.all() == before
+
+
+async def test_a_reminder_change_cut_off_while_its_thread_waits_saves_nothing(monkeypatch):
+    """The thread can't be stopped, so it has to be refused when it gets its turn."""
+    import threading
+    waiting, free, done, run = threading.Event(), threading.Event(), threading.Event(), executor.run
+
+    def slow(*args):
+        waiting.set()
+        free.wait(5)
+        try:
+            return run(*args)
+        finally:
+            done.set()
+    monkeypatch.setattr(executor, "run", slow)
+    action = executors.Start()
+
+    async def act():
+        executors._current.set(action)
+        await executor.handle({"type": "create_reminder", "action_id": "late-1", "title": "Water the fern",
+                               "due_ts": ts(at(3)), "commitment_kind": "reminder"})
+    task = asyncio.create_task(act())
+    assert await asyncio.to_thread(waiting.wait, 5)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    free.set()
+    assert await asyncio.to_thread(done.wait, 5)
+    assert reminders.all() == [] and action.begun is False
