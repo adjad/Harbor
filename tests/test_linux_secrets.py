@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -221,6 +222,22 @@ def test_a_keyring_that_never_answers_is_cut_off(ring, monkeypatch):
     with pytest.raises(S.SecretsUnavailable) as caught:
         S.get("s", "a")
     assert str(caught.value) == S.KEYRING_SILENT
+
+
+def test_harbor_doctor_never_waits_for_the_keyring(ring, monkeypatch):
+    """Foundation's rule for doctor(): answer from what is known, at once."""
+    from service.linux.features import security
+    monkeypatch.setattr(S, "_asking", None)
+    assert security.doctor()[0][:2] == ("Passwords", "ok")
+    monkeypatch.setattr(S, "_status", None)
+    ring.hang = threading.Event()
+    began = time.monotonic()
+    assert security.doctor() == security.doctor() == [("Passwords", "missing", S.NO_ANSWER_YET)]
+    assert time.monotonic() - began < 2
+    assert len([t for t in threading.enumerate() if t.name == "keyring-status"]) == 1
+    ring.hang.set()
+    S._asking.join(10)
+    assert not S._asking.is_alive()
 
 
 def test_no_keyring_is_a_refusal_and_writes_no_file(no_ring, tmp_path):
