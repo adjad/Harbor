@@ -10,7 +10,10 @@ declare -A running
 devices=(); [ ! -e /dev/dri ] || devices=(--device /dev/dri)      # a compositor may need one to draw
 pinned() {
     [ "${NEWEST:-}" != yes ] || { echo "$1"; return; }
-    awk -v image="$1" '$1 == image { print $2; found = 1 } END { exit !found }' "$repo/tests/linux/packages/images.txt"
+    while read -r tag pin _; do
+        if [ "$tag" = "$1" ]; then echo "$pin"; return; fi
+    done < "$repo/tests/linux/packages/images.txt"
+    return 1
 }
 for image in "$@"; do
     exact=$(pinned "$image") || { echo "$image is not in images.txt" >&2; exit 2; }
