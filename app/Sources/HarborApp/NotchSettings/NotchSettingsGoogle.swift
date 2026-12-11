@@ -123,7 +123,8 @@ struct NotchSettingsGoogle: View {
             NotchSettingsChrome.confirm(
                 "Disconnect \(account.id) and erase its data from Harbor?",
                 message: "This revokes Harbor's Google access and deletes this account's mail, calendar events, "
-                    + "summaries and to-dos from Harbor. Mail.app's own copy, if any, is untouched.",
+                    + "summaries and to-dos from Harbor. Mail.app's own copy, if any, is untouched."
+                    + (account.disconnectNote.isEmpty ? "" : " " + account.disconnectNote),
                 confirmTitle: "Erase", destructive: true,
                 confirm: {
                     erasing = nil
