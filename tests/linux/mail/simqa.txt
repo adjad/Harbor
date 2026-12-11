@@ -12,3 +12,4 @@ tests/linux/mail/test_carddav_radicale.py
 tests/linux/mail/test_imap_dovecot.py
 tests/test_linux_contacts_connect.py
 tests/test_linux_mail_wording.py
+tests/test_linux_google_secrets.py

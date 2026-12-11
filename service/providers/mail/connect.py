@@ -10,7 +10,7 @@ import asyncio
 import re
 
 from service import gmail_source as G
-from service.providers.mail import accounts, autoconfig, imap, memory, publish, reader, smtp, tls
+from service.providers.mail import accounts, autoconfig, imap, publish, reader, smtp, tls
 from service.providers.mail.base import MODIFY, PARTS, READ, SEND, Account, AuthError, MailError
 
 CHECK_TIMEOUT_S = 45.0
@@ -141,10 +141,6 @@ async def disconnect(address: str) -> dict:
     reader.errors.pop(address, None)
     erased = G.erase_account_data(address, attachment_text=False)
     erased["attachment_text"] = await asyncio.to_thread(G._erase_attachment_text, address)
-    try:
-        erased["mail_memory"] = await asyncio.to_thread(memory.erase, address)
-    except Exception as exc:  # noqa: BLE001 - the rest is erased either way; the result says this wasn't
-        erased["mail_memory"] = f"failed: {type(exc).__name__}"
     _changed()
     if problem:
         raise problem

@@ -970,7 +970,6 @@ def _load_linux(raw: dict) -> dict:
     """gmail.json with the secrets read so far filled in (no store call). An account whose
     token or client secret isn't in memory has no refresh_token here, so it reads as not
     connected; a plain copy still in the file is never used."""
-    from service.config import google_tokens
     data = json.loads(json.dumps(raw))
     for item, client in _secret_holders(data):
         wanted = item.pop(CLIENT_SECRET_STORE_KEY, None) == KEYRING or bool(item.get("client_secret"))
@@ -983,7 +982,10 @@ def _load_linux(raw: dict) -> dict:
         plain = bool(item.pop("refresh_token", None))
         needs_secret = bool(saved.get("client_secret") or saved.get(CLIENT_SECRET_STORE_KEY)
                             or ("client_secret" not in saved and plain_top))
-        token = google_tokens.cached(email, want) if marked and not plain else None
+        token = None
+        if marked and not plain:        # a file without sign-ins never loads the token module
+            from service.config import google_tokens
+            token = google_tokens.cached(email, want)
         if token and (not needs_secret or _client_secrets.get(_client_of(saved, raw))):
             item["refresh_token"] = token
     return data
@@ -3305,6 +3307,7 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
     - proactive: `service.proactive.store.erase_account(account)` (W1's
       engine), lazily imported; "unavailable" when the engine is absent.
     - attachment_text: text read from its attachments (skipped when `attachment_text=False`).
+    - mail_memory (Linux): what mail memory kept and learned from its mail.
     - waiting_notices: what is held for quiet hours to end and may come from it
       (AssistantStore.erase_held_for_account).
     """
@@ -3356,6 +3359,12 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
             result["proactive"] = "erased"
         except Exception as exc:  # noqa: BLE001
             result["proactive"] = f"failed: {type(exc).__name__}"
+    if _linux():            # there mail memory reads Google accounts too; a Mac's reads only Mail's
+        try:
+            from service.providers.mail import memory
+            result["mail_memory"] = memory.erase(account)
+        except Exception as exc:  # noqa: BLE001
+            result["mail_memory"] = f"failed: {type(exc).__name__}"
     if attachment_text:     # `disconnect` passes False and erases it off the event loop
         result["attachment_text"] = _erase_attachment_text(account)
     try:

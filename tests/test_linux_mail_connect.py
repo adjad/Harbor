@@ -10,7 +10,7 @@ import pytest
 
 from service import gmail_source as G
 from service import hostplatform
-from service.providers.mail import accounts, autoconfig, connect, executor, imap, memory, publish, reader, smtp
+from service.providers.mail import accounts, autoconfig, connect, executor, imap, publish, reader, smtp
 from service.providers.mail.base import SEND, AuthError, MailError
 from service.tools import email_tools as E
 from tests.fakes import linux_secrets
@@ -23,7 +23,7 @@ FOUND = autoconfig.Settings(autoconfig.Server("imap.example.test", 993, "tls"),
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    made = types.SimpleNamespace(keyring=linux_secrets.install(monkeypatch), checked=[], google={}, erased=[], remembered=[],
+    made = types.SimpleNamespace(keyring=linux_secrets.install(monkeypatch), checked=[], google={}, erased=[],
                                  problems={}, refreshed=[], found=FOUND)
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     monkeypatch.setattr(accounts, "PATH", tmp_path / "mail_accounts.json")
@@ -31,7 +31,6 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(G, "granted_scopes", lambda a, item=None: set())
     monkeypatch.setattr(G, "erase_account_data", lambda a, **k: made.erased.append(a) or {})
     monkeypatch.setattr(G, "_erase_attachment_text", lambda a: "erased 0")
-    monkeypatch.setattr(memory, "erase", lambda a: made.remembered.append(a) or "erased 0")
     monkeypatch.setattr(E, "_external_accounts", {})
     monkeypatch.setattr(E, "_persist_composed_sources", lambda: None)
 
@@ -132,7 +131,7 @@ def test_a_bridge_on_this_computer_is_pinned(world, monkeypatch):
 def test_disconnecting_erases_the_mail_and_the_password(world):
     run()
     asyncio.run(connect.disconnect(ADDRESS))
-    assert accounts.own() == {} and world.keyring.held == {} and world.erased == [ADDRESS] == world.remembered
+    assert accounts.own() == {} and world.keyring.held == {} and world.erased == [ADDRESS]
     with pytest.raises(MailError):
         asyncio.run(connect.disconnect(ADDRESS))
 
