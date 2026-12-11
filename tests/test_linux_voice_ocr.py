@@ -118,6 +118,17 @@ def test_failures_have_the_codes_the_callers_know(home, monkeypatch, answer, cod
     assert str(failed.value) == code
 
 
+def test_time_spent_waiting_for_another_document_is_not_slowness(home, monkeypatch):
+    (home / "eng.traineddata").write_bytes(b"x")
+    monkeypatch.setattr(documents, "_ONE_AT_A_TIME", type(documents._ONE_AT_A_TIME)(1))
+
+    async def go():
+        async with documents._ONE_AT_A_TIME:
+            await ocr.recognize(jpeg(), timeout=0.1)
+    with pytest.raises(ocr.OcrError, match="recognize_busy"):
+        asyncio.run(go())
+
+
 def test_what_is_refused_before_the_reader(home):
     for data, code in ((b"nope", "bad_image"), (b"\xff\xd8\xff" + bytes(ocr.MAX_BYTES), "too_large"),
                        (jpeg(), "not_downloaded")):

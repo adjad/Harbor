@@ -58,7 +58,8 @@ _CODES = {"en": "eng", "es": "spa", "fr": "fra", "de": "deu", "it": "ita", "pt":
 
 class OcrError(Exception):
     """`str()` is one of bridge.recognize_text's codes: bad_image, too_large, recognize_timeout,
-    recognize_failed; or not_downloaded or not_installed."""
+    recognize_failed; or not_downloaded, not_installed, or recognize_busy: the time ran out on a
+    picture that had to wait for another document, which says nothing about how fast this is."""
 
 
 def own_language() -> str:
@@ -114,11 +115,14 @@ async def recognize(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float]:
     if not chosen:
         raise OcrError("not_downloaded")
     from service import documents
+    waiting = documents._ONE_AT_A_TIME.locked()     # another document is being read first
     try:
         result = await documents.run_attachment_child("ocr", chosen, bytes(jpeg),
                                                       timeout=timeout if math.isfinite(timeout) else 60.0)
     except ValueError as error:             # run_child's one kind of failure, a sentence
-        raise OcrError("recognize_timeout" if str(error) == documents.TOO_SLOW else "recognize_failed") from None
+        if str(error) != documents.TOO_SLOW:
+            raise OcrError("recognize_failed") from None
+        raise OcrError("recognize_busy" if waiting else "recognize_timeout") from None
     text, confidence = result.get("text"), result.get("confidence")
     if not isinstance(text, str) or type(confidence) not in (int, float) or not math.isfinite(confidence):
         raise OcrError("recognize_failed")

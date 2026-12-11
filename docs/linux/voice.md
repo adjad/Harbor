@@ -80,6 +80,8 @@ microphone and pretend speakers (`tests/linux/voice`):
 | Meeting, both sides | both people's words in the transcript; done 1.0 s after Stop |
 | Meeting, microphone only | right words, and nothing of the computer's own sound |
 | Text in a picture | no wrong word; 0.5 to 0.7 s a page, inside the document reader's sandbox |
+| System voice | quiet 0.4 s after Stop, as heard at the speakers |
+| An old `.doc` file | read in 0.15 s, in the same sandbox |
 
 Not tried: a real microphone, a real voice, Bluetooth, PulseAudio without PipeWire, any other
 distribution.
