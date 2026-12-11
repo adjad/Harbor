@@ -271,6 +271,19 @@ def test_starting_at_login_is_one_file_that_can_be_taken_away(tmp_path):
     assert "startup" in autostart.set_enabled(True, {**env, "XDG_CURRENT_DESKTOP": "sway"})
 
 
+def test_the_login_file_is_skipped_once_harbor_is_removed(tmp_path):
+    program = tmp_path / "my programs" / "harbor"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": str(program.parent), "XDG_CURRENT_DESKTOP": "KDE"}
+    assert autostart.set_enabled(True, env) == ""
+    lines = autostart.file(env).read_text().splitlines()
+    assert f"TryExec={program}" in lines            # a plain path: only Exec is quoted
+    assert f'Exec="{program}" window --hidden' in lines
+    assert "X-Harbor-Linux=true" in lines           # what the uninstaller looks for
+
+
 # ---- the service
 
 class FakeService(http.server.BaseHTTPRequestHandler):

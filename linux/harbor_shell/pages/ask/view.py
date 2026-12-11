@@ -26,7 +26,7 @@ class AskView(Gtk.Box):
         self.ctx = ctx
         self.model = AskModel(ctx, self._changed)
         self.voice = Voice(ctx, self._changed, self._heard)
-        self._due = 0
+        self._due = self._took = 0
         self._shown: list[tuple[Turn, tuple, Gtk.Widget]] = []
         self._open_details: set[int] = set()
         self._report: Turn | None = None
@@ -223,14 +223,17 @@ class AskView(Gtk.Box):
     # ---- drawing
 
     def _changed(self) -> None:
-        """Text can arrive hundreds of times a second; it is drawn about sixteen."""
+        """Text can arrive hundreds of times a second; it is drawn about sixteen, and less often when
+        drawing it is slow, so that a huge answer never takes more than a fifth of the window's time."""
         if not self._due:
-            wait = REDRAW_MS if self.model.answer else 0
+            wait = max(REDRAW_MS, min(4 * self._took, 2000)) if self.model.answer else 0
             self._due = GLib.timeout_add(wait, self._redraw) if wait else GLib.idle_add(self._redraw)
 
     def _redraw(self) -> bool:
         self._due = 0
+        began = GLib.get_monotonic_time()
         self._draw()
+        self._took = (GLib.get_monotonic_time() - began) // 1000
         return GLib.SOURCE_REMOVE
 
     def _draw(self) -> None:
