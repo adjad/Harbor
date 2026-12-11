@@ -69,3 +69,11 @@ def test_a_reason_nobody_wrote_points_to_the_right_settings(linux, diagnostics, 
         assert told["reason"] == "Harbor can't read your Calendar. Check it in Harbor's Settings."
     else:
         assert "Calendars" in told["reason"]
+
+
+
+def test_the_brief_says_reminders_without_apple_on_linux(linux, monkeypatch):
+    from service.assistant import brief
+    monkeypatch.setattr(brief, "_harbor_only_reminder", lambda item: True)
+    said = brief._reminder_title({"title": "Water the plants", "source": "harbor"}, 80)
+    assert said == ("Water the plants" if linux else "Water the plants [Harbor-only; Apple status unverified]")
