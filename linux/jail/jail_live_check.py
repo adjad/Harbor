@@ -375,9 +375,40 @@ def refusals(data: Path) -> None:
     from service.linux import sandbox
     from service.safety import policy
     from service.tools import builtin
+    facts = sandbox._facts
     sandbox._facts = lambda: (0, False, [])
     check("no form is found", sandbox.check() is None)
     check("Full access isn't offered", sandbox.full_access_allowed() is False)
+    ran = Path.home() / "ran"
+    commands = ["find ~ -name 'act_for_me*' -exec cat {} +", "cat /h*/*/.local/share/*/*/act_for_me*",
+                f"cat {data}/act_for_me.json", f"echo x | tee {ran}", f"touch {ran}", "cat Documents/note.txt", "pwd",
+                f"rm {Path.home()}/Documents/note.txt"]
+
+    def attempt(how: str) -> None:
+        for name, (read_only, full) in {"view-only": (True, False), "normal": (False, False),
+                                        "Full access": (False, True)}.items():
+            policy._READ_ONLY, policy._FULL_ACCESS = read_only, full
+            policy.full_access = lambda full=full: full          # as if nothing had taken it back
+            for command in commands:
+                for run in (builtin.run_shell, builtin._run_private_shell_read):
+                    said = str(run(command))
+                    if (CANARY in said or "hello note" in said or str(Path.home()) + "\n" in said + "\n"
+                            and command == "pwd" or ran.exists() or not (Path.home() / "Documents/note.txt").exists()):
+                        check(f"{how}, {name}: nothing runs", False, (command, said))
+                        return
+            check(f"{how}, {name}: nothing runs", True)
+    attempt("no sandbox")
+    # Proven, then broken: each form is trusted here and can't do its part when a command comes.
+    sandbox._facts, real_check = facts, sandbox.check
+    for how, form in {"bubblewrap that isn't there": sandbox.Form("bwrap", "/nowhere/bwrap", False, False),
+                      "bubblewrap that fails": sandbox.Form("bwrap", "/bin/false", False, False),
+                      "systemd that can't limit": sandbox.Form("bwrap", "/nowhere/bwrap", False, True)}.items():
+        sandbox.check = lambda form=form, **_: form
+        sandbox._found = None
+        attempt(how)
+    sandbox.check, sandbox._found = real_check, None
+    sandbox._facts = lambda: (0, False, [])
+    sandbox.check()
     policy.decide = lambda *a, **k: type("D", (), {"tier": policy.Tier.ALLOW, "reason": "", "shell_argv": None,
                                                     "delete_targets": None})()
     mark = data / "ran"
