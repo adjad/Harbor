@@ -6,6 +6,7 @@ set -eu
 . /etc/os-release
 step() { echo; echo "== $PRETTY_NAME: $*"; }
 . /repo/tests/linux/packages/stand_in_model.sh
+. /repo/tests/linux/packages/pictures.sh
 
 step "install"
 case "$ID" in
@@ -21,7 +22,7 @@ case "$ID" in
         dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { dnf -y -q install --setopt=install_weak_deps=False "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-sans-fonts adwaita-icon-theme dbus-daemon"
-        again() { rpm -U --replacepkgs /dist/*.rpm; }
+        again() { dnf -y -q reinstall /dist/*.rpm; }
         remove() { dnf -y -q remove harbor; } ;;
     opensuse*)
         zypper --non-interactive --quiet refresh
@@ -50,7 +51,7 @@ gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
 from gi.repository import Adw, Gtk
 print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), 'libadwaita', Adw.MINOR_VERSION)\""
 
-step "harbor doctor"
+step "harbor doctor, which only looks"
 as_person harbor doctor || [ $? = 1 ]
 as_person harbor doctor --json >/out/doctor.json || [ $? = 1 ]
 ! grep -q '"needed": true' /out/doctor.json || python3 - <<'PY'
@@ -58,6 +59,8 @@ import json
 bad = [r for r in json.load(open("/out/doctor.json"))["rows"] if r["needed"] and r["state"] == "missing"]
 raise SystemExit(f"a package install lacks: {bad}" if bad else 0)
 PY
+if [ -e /home/person/.moe ]; then echo "harbor doctor made the data folder" >&2; exit 1; fi
+if grep -q /home/person /out/doctor.json; then echo "harbor doctor gives the home folder away" >&2; exit 1; fi
 
 step "package names"
 python3 /repo/tests/linux/packages/package_names.py "$tree/shell"
@@ -78,9 +81,12 @@ step "the window"
 more $screen
 as_person "Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     export DISPLAY=:7 GSK_RENDERER=cairo
-    dbus-run-session -- harbor window >/tmp/window.log 2>&1 & sleep 25
-    import -window root /tmp/window.png; cat /tmp/window.log"
+    dbus-run-session -- harbor window >/tmp/window.log 2>&1 & window=\$!; sleep 25
+    import -window root /tmp/window.png; cat /tmp/window.log
+    kill -0 \$window || { echo 'the window ended by itself' >&2; exit 1; }"
 cp /tmp/window.png "/out/window-$ID.png"
+drawn "/out/window-$ID.png"
+if grep -q "^Traceback" /tmp/window.log; then echo "the window failed" >&2; exit 1; fi
 pkill -u person || true
 
 # The same scripts run as for a new version; what they must not do is clean up as for a removal.
@@ -90,6 +96,12 @@ again >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
 as_person harbor version
 as_person "$tree/engine/llama-server --version"
 test -f /usr/share/applications/com.harbor.assistant.desktop
+if [ -f /etc/apparmor.d/harbor-bwrap ]; then
+    cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+    rm /usr/lib/harbor/harbor-bwrap
+    apt-get -y -qq install --reinstall bubblewrap >>/out/install.log 2>&1      # as an update would
+    cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+fi
 
 step "remove"
 remove

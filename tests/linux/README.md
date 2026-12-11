@@ -6,7 +6,7 @@ not edit the same files.
 | File | Runs |
 |---|---|
 | `tests/linux/<part>/test_*.py` | In the whole suite (programs missing, so live tests skip) and in the `linux-live` job (programs installed). Python 3.13 with the service's packages. |
-| `tests/linux/<part>/check_*.py` | Only in `linux-live`, on `/usr/bin/python3`: for tests that import `gi`. The service's packages are not there. `harbor_shell` and `tests.linux` can be imported. |
+| `tests/linux/<part>/check_*.py` | Only in `linux-live`, on `/usr/bin/python3`: for tests that import `gi`. `DISPLAY` names an empty X screen (Xvfb) of the file's own; the `sway` and `x11` fixtures start others. The service's packages are not there. `harbor_shell` and `tests.linux` can be imported. |
 | `tests/linux/<part>/apt.txt` | Ubuntu 24.04 packages your live tests need beyond [apt.txt](apt.txt), one a line. |
 | `tests/linux/<part>/simqa.txt` | Every `test_*.py` you add anywhere, one path a line. This is your part of the Simulation QA manifest; a test not listed fails it. `check_*.py` files are not listed. |
 
@@ -42,7 +42,8 @@ gh run download <run id> -R adjad/Harbor -n linux-screenshots -D shots
 | Pull request, `linux/full`, `main` | yes | yes | yes | yes |
 
 A push to a branch that has an open pull request runs nothing twice: the push run stops, and
-the pull request's run checks the same commit. `linux-tests` is the one result to read for
+the pull request's run checks the same commit. **Such a push run is green and proves nothing: it ran only
+`plan`.** Read the pull request's run, and check that each job you rely on really ran. `linux-tests` is the one result to read for
 the suite and the live tests.
 
 ## The packages on real distributions
@@ -52,10 +53,12 @@ Debian 13, Fedora, openSUSE and Arch, asks a question through the whole service,
 window and removes Harbor again ([try_package.sh](packages/try_package.sh)). It runs on pull
 requests, `main` and `linux/full`, and on a part's branch that changes the packaging.
 
-On `linux/full`, nightly on `main`, and on a branch that changes the GNOME extension, the Wayland
+On `linux/full`, nightly on `main`, and on a branch or pull request that changes the GNOME extension, the Wayland
 helper or the card's surface, it also opens the window on GNOME Shell and KWin, on Ubuntu 24.04
 and on the newest Fedora ([try_desktop.sh](packages/try_desktop.sh)). Both draw to a virtual
 screen without a GPU. Pictures and logs are in the `linux-distros` artifact.
+One combination is allowed to fail, Fedora with KWin, and only for the reason written in
+[pictures.sh](packages/pictures.sh). The job summary names it, and it turns red once it works.
 
 `timings.json` balances the suite's three shares. Refresh it now and then with
 `python tests/linux/run.py timings <folder of downloaded logs>`.
