@@ -179,6 +179,12 @@ class Provider(abc.ABC):
         """(messages with headers only, capped) from the Inbox and Sent of the last `days`,
         newest first, for mail memory. Labels say INBOX or SENT."""
 
+    @abc.abstractmethod
+    async def sent(self, days: int, limit: int) -> list[dict]:
+        """Every message in Sent of the last `days`, headers only, listed by the server now.
+        Callers take a missing message as one that was never sent, so anything short of the
+        whole list (an unreadable message, more than `limit`, no Sent folder) is a MailError."""
+
     # --- writing ---------------------------------------------------------------------
 
     @abc.abstractmethod

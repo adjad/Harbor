@@ -17,6 +17,7 @@ from service.providers.mail import accounts
 from service.providers.mail.base import MailError, MessageGone
 
 INDEX_LIMIT = 4000              # messages per account
+SENT_LIMIT = 4000               # sent messages per account, within SENT_DAYS_MAX days
 MAX_BODY_BYTES = 8 * 1024 * 1024
 INDEX_FRESH_S = 120.0           # several readers ask within the same minute
 
@@ -69,13 +70,12 @@ async def _account_index(address: str, days: int) -> tuple[list[dict], bool]:
         return rows, capped
 
 
-async def _index(days: int, timeout: float, name: str, *, whole: bool) -> tuple[list[dict], bool]:
-    """Every account's rows of the last `days`. `whole`: one account that can't be read
-    fails the read, for callers that take a missing message as one that doesn't exist.
-    Otherwise the others' rows are returned, marked as cut short."""
-    everyone = accounts.everyone()
+async def _index(days: int, timeout: float) -> tuple[list[dict], bool]:
+    """Every account's rows of the last `days`. When one can't be read, the others' rows are
+    returned, marked as cut short."""
+    everyone, locked = accounts.everyone(), accounts.locked()
     if not everyone:
-        raise BridgeError("no_mail_account")
+        raise BridgeError("signin_locked" if locked else "no_mail_account")
     usable = [address for address, account in everyone.items() if not account.auth_expired]
     if not usable:
         raise BridgeError("signin_expired")
@@ -84,24 +84,24 @@ async def _index(days: int, timeout: float, name: str, *, whole: bool) -> tuple[
         try:
             return await asyncio.wait_for(_account_index(address, days), timeout)
         except (TimeoutError, asyncio.TimeoutError):
-            return BridgeError(f"{name}_timeout")
+            return BridgeError("index_timeout")
         except MailError as exc:
             return BridgeError(exc.kind[:40])
     answers = await asyncio.gather(*map(one, usable))
     problems = [a for a in answers if isinstance(a, BridgeError)]
     found = [a for a in answers if not isinstance(a, BridgeError)]
-    if problems and (whole or not found):
+    if not found:
         raise problems[0]
     oldest = time.time() - days * 86400
     rows = [row for part, _capped in found for row in part if row["ts"] >= oldest]
     return sorted(rows, key=lambda row: row["ts"], reverse=True), (
-        # An account left out (offline, or its sign-in expired) makes this an incomplete read.
+        # An account left out (offline, locked, or its sign-in expired) makes this an incomplete read.
         # mail_memory.runner forgets an account it misses in several complete ones.
-        len(found) < len(everyone) or any(capped for _part, capped in found))
+        len(found) < len(everyone) or bool(locked - everyone.keys()) or any(capped for _part, capped in found))
 
 
 async def read_index(days: int, timeout: float) -> tuple[list[dict], bool]:
-    rows, capped = await _index(max(1, int(days)), timeout, "index", whole=False)
+    rows, capped = await _index(max(1, int(days)), timeout)
     return [{k: v for k, v in row.items() if k != "_to"} for row in rows], capped
 
 
@@ -125,17 +125,43 @@ async def read_body(rowid: int, timeout: float) -> tuple[bytes | None, str]:
 
 
 async def read_sent(days: int, timeout: float) -> tuple[list[dict], bool]:
+    """Every account's Sent, asked of its server now and never kept, or a BridgeError. Callers
+    take an answer that isn't here as "you never replied", so one account that can't be read in
+    full (offline, expired, locked) fails the whole read. Never cut short: the flag is False."""
     from email.utils import getaddresses
     days = max(1, min(int(days), SENT_DAYS_MAX))
-    rows, capped = await _index(days, timeout, "sent", whole=True)
+    everyone, locked = accounts.everyone(), accounts.locked()
+    if locked - everyone.keys():
+        raise BridgeError("signin_locked")
+    if not everyone:
+        raise BridgeError("no_mail_account")
+    if any(account.auth_expired for account in everyone.values()):
+        raise BridgeError("signin_expired")
+
+    async def one(address: str) -> list[dict]:
+        generation = accounts.generation(address)
+        messages = await accounts.provider(address).sent(days, SENT_LIMIT)
+        if accounts.generation(address) != generation:
+            raise MailError("That account was disconnected.", "not_connected")
+        # A copy to oneself carries both labels; here it is sent mail.
+        rows = [_row(address, {**message, "labelIds": ["SENT"]}) for message in messages]
+        if None in rows:
+            raise MailError("Some of your sent mail couldn't be read.", "sent_incomplete")
+        return rows
+    try:
+        answers = await asyncio.wait_for(asyncio.gather(*map(one, everyone)), timeout)
+    except (TimeoutError, asyncio.TimeoutError):
+        raise BridgeError("sent_timeout") from None
+    except MailError as exc:
+        raise BridgeError(exc.kind[:40]) from None
+    if accounts.everyone().keys() != everyone.keys():
+        raise BridgeError("accounts_changed")
     out = []
-    for row in rows:
-        if row["box"] != "sent":
-            continue
+    for row in sorted((row for part in answers for row in part), key=lambda row: row["ts"], reverse=True):
         to = [address for _name, address in getaddresses([row["_to"]]) if "@" in address]
         out.append({"ts": row["ts"], "account": row["account"], "subject": row["subject"],
                     "rfc_message_id": row["rfc_message_id"], "to": [a[:200] for a in to[:5]], "recipients": len(to)})
-    return out, capped
+    return out, False
 
 
 def forget(address: str) -> None:

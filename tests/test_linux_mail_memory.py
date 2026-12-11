@@ -26,6 +26,13 @@ def message(n: int, label="INBOX", extra="", days=1.0, to="dana@example.org") ->
 class Mailbox:
     def __init__(self, *messages):
         self.messages, self.reads, self.problem, self.raw_problem = list(messages), 0, None, None
+        self.sent_reads = 0
+
+    async def sent(self, days, limit):
+        self.sent_reads += 1
+        if self.problem:
+            raise self.problem
+        return [m for m in self.messages if "SENT" in m["labelIds"]]
 
     async def index(self, days, limit):
         self.reads += 1
@@ -47,9 +54,10 @@ def boxes(monkeypatch):
     monkeypatch.setattr(accounts, "everyone",
                         lambda: {a: Account(a, "imap", auth_expired=a in made_expired) for a in made})
     monkeypatch.setattr(accounts, "provider", lambda a: made[a])
+    monkeypatch.setattr(accounts, "locked", lambda: made_expired_holder["locked"])
     for store in (memory._cache, memory._known, memory._locks, accounts._generations):
         store.clear()
-    made_expired_holder["set"] = made_expired
+    made_expired_holder.update(set=made_expired, locked=set())
     return made
 
 
@@ -133,10 +141,101 @@ def test_sent_mail_names_its_recipients(boxes):
     assert row["to"] == ["pat@example.org", "kim@example.org"] and row["recipients"] == 2 and row["account"] == ME
 
 
+def test_sent_mail_is_asked_for_each_time_and_never_taken_from_the_index(boxes):
+    async def go():
+        await bridge.read_index(30)
+        assert len((await bridge.read_sent(8))[0]) == 1
+        boxes[ME].messages.append(message(3, "SENT", days=0.1))
+        return (await bridge.read_sent(8))[0]
+    assert [r["subject"] for r in asyncio.run(go())] == ["Note 3", "Note 2"] and boxes[ME].sent_reads == 2
+
+
+def test_a_copy_to_oneself_still_counts_as_sent(boxes):
+    boxes[ME].messages = [{**message(4, "SENT"), "labelIds": ["INBOX", "SENT"]}]
+    assert [r["subject"] for r in asyncio.run(bridge.read_sent(8))[0]] == ["Note 4"]
+
+
+@pytest.mark.parametrize("wrong, reason", [("offline", "offline"), ("expired", "signin_expired"),
+                                           ("locked", "signin_locked"), ("slow", "sent_timeout"),
+                                           ("unreadable", "sent_incomplete"), ("reconnected", "not_connected")])
+def test_one_account_short_fails_the_whole_sent_read(boxes, monkeypatch, wrong, reason):
+    """A partial list would look like mail the person never answered."""
+    work = boxes[WORK] = Mailbox(message(9, "SENT"))
+    if wrong == "offline":
+        work.problem = MailError("offline", "offline")
+    elif wrong == "expired":
+        made_expired_holder["set"].add(WORK)
+    elif wrong == "locked":
+        del boxes[WORK]
+        made_expired_holder["locked"].add(WORK)
+    elif wrong == "unreadable":
+        work.messages.append({**message(10, "SENT"), "id": ""})
+    else:
+        async def sent(days, limit):
+            if wrong == "slow":
+                await asyncio.sleep(5)
+            accounts._generations[WORK] = 7
+            return []
+        monkeypatch.setattr(work, "sent", sent)
+    with pytest.raises(bridge.BridgeError, match=reason):
+        asyncio.run(bridge.read_sent(8, timeout=0.1))
+
+
+def test_a_locked_account_never_looks_removed(boxes):
+    made_expired_holder["locked"].add(WORK)
+    assert asyncio.run(bridge.read_index(30))[1] is True
+    boxes.clear()
+    with pytest.raises(bridge.BridgeError, match="signin_locked"):
+        asyncio.run(bridge.read_index(30))
+
+
+def test_gmail_lists_sent_mail_now_and_refuses_a_partial_list(monkeypatch):
+    import contextlib
+    from service import gmail_source as G
+    from service.providers.mail import gmail
+    box = gmail.GmailProvider(Account(ME, "gmail"))
+    server = {f"s{n}": {**message(n, "SENT"), "id": f"s{n}"} for n in range(1, 4)}
+    asked, broken = [], set()
+
+    @contextlib.asynccontextmanager
+    async def reading(timeout=0):
+        yield None
+
+    async def listing(_http, limit, *, query="", label="INBOX"):
+        assert label == "SENT" and query == "newer_than:8d"
+        return list(server)[:limit]
+
+    async def get(_http, path, _params=None):
+        asked.append(path)
+        if path.rsplit("/", 1)[1] in broken:
+            raise OSError("invented")
+        return server[path.rsplit("/", 1)[1]]
+    monkeypatch.setattr(box, "_reading", reading)
+    monkeypatch.setattr(G, "_list_ids", listing)
+    monkeypatch.setattr(G, "_get", get)
+    monkeypatch.setattr(G, "_one_message_failed", lambda exc: isinstance(exc, OSError))
+
+    async def go():
+        assert len(await box.sent(8, 10)) == 3
+        server["s4"] = {**message(4, "SENT"), "id": "s4"}
+        server["s5"] = {**message(5, "SENT"), "id": "s5"}
+        del server["s1"]
+        broken.add("s4")
+        with pytest.raises(MailError) as caught:
+            await box.sent(8, 10)
+        assert caught.value.kind == "sent_incomplete"
+        broken.clear()
+        asked.clear()
+        assert {m["id"] for m in await box.sent(8, 10)} == {"s2", "s3", "s4", "s5"} and asked == ["messages/s4"]
+        with pytest.raises(MailError):
+            await box.sent(8, 2)
+    asyncio.run(go())
+
+
 def test_the_list_is_reused_within_a_minute_and_by_shorter_spans_only(boxes):
     async def go():
         await bridge.read_index(30)
-        await bridge.read_sent(8)
+        await bridge.read_index(8)
         await bridge.read_index(60)
     asyncio.run(go())
     assert boxes[ME].reads == 2

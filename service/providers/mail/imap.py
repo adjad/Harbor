@@ -1407,6 +1407,26 @@ class ImapProvider(Provider):
                       key=lambda row: float(row["internalDate"]), reverse=True)
         return rows[:limit], capped or len(rows) > limit
 
+    async def sent(self, days: int, limit: int) -> list[dict]:
+        days = max(1, min(int(days), 36500))
+        since = time.time() - days * 86400
+
+        def listing(c: _Connection):
+            folder = self._role(c, "sent")
+            if folder is None:
+                raise MailError("Harbor can't tell which folder holds your sent mail.", "no_sent_mailbox")
+            c.folder(folder.raw, fresh=True)
+            # The whole folder by date: old mail moved in later comes after the newest there.
+            uids = c.search(b"UNDELETED SINCE", _day(since - 86400)) if c.exists else []
+            if uids is None:
+                raise _Malformed
+            return folder, c.validity, uids
+        folder, validity, uids = await self._run(listing)
+        self._forget_old(folder.raw, validity)
+        if len(uids) > limit or await self._headers(folder, validity, uids):
+            raise MailError("Some of your sent mail couldn't be read.", "sent_incomplete")
+        return [row for row in self._rows(folder, validity, uids, set()) if float(row["internalDate"]) / 1000 >= since]
+
     # finding and fetching ---------------------------------------------------------------------------
 
     async def search(self, terms: list[str], *, start: float | None = None, end: float | None = None,

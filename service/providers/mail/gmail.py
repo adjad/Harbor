@@ -35,6 +35,7 @@ READ_BACK_TIMEOUT_S = 8.0
 # The access token must outlive the request it goes with.
 TOKEN_LIFE_S = SEND_TIMEOUT_S + 60.0
 READ_TIMEOUT_S = 20.0
+_SENT_BATCH = 50                # kept after each, so a first read that is cut off isn't lost
 MAX_ANSWER_BYTES = 64 * 1024
 # Gmail's own tabs left out of mail memory, as gmail_source.tab_message_ids names them.
 TABS = ("promotions", "social", "forums")
@@ -53,6 +54,10 @@ def _thread(value) -> str:
 
 class GmailProvider(Provider):
     kind = "gmail"
+
+    def __init__(self, account) -> None:
+        super().__init__(account)
+        self._sent: dict[str, dict] = {}        # Sent headers already read, by message id
 
     # --- the account ------------------------------------------------------------------
 
@@ -208,6 +213,25 @@ class GmailProvider(Provider):
                 http, ids, [("format", "metadata"), *(("metadataHeaders", h) for h in INDEX_HEADERS)])
         capped = len(inbox) > limit or len(sent) > limit or len(found) > limit or bool(failed)
         return G._noted(_newest(found)[:limit]), capped
+
+    async def sent(self, days: int, limit: int) -> list[dict]:
+        """The list is Gmail's own now. Headers never change under an id, so those read before
+        are kept: a first read cut off by its caller's time limit goes on from there."""
+        async with self._reading() as http:
+            ids = self._ids(await G._list_ids(http, limit + 1, label="SENT", query=f"newer_than:{max(1, int(days))}d"))
+            if len(ids) > limit:
+                raise MailError("There is too much sent mail to read.", "sent_incomplete")
+            self._sent = {i: self._sent[i] for i in ids if i in self._sent}
+            failed = 0
+            missing = [i for i in ids if i not in self._sent]
+            for start in range(0, len(missing), _SENT_BATCH):
+                found, bad = await self._messages(http, missing[start:start + _SENT_BATCH], [
+                    ("format", "metadata"), *(("metadataHeaders", h) for h in INDEX_HEADERS)])
+                failed += bad
+                self._sent.update({m["id"]: m for m in found})
+        if failed:
+            raise MailError("Some of your sent mail couldn't be read.", "sent_incomplete")
+        return _newest(self._sent.values())
 
     # --- sending ----------------------------------------------------------------------
 

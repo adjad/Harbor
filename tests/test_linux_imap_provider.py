@@ -389,6 +389,23 @@ async def test_sent_mail_and_the_memory_index(server, box):
     assert (await box.index(10, 1))[1]
 
 
+async def test_sent_is_read_whole_from_the_server_or_not_at_all(server, box):
+    kept = server.folders.pop(b"Sent")
+    with pytest.raises(MailError) as caught:
+        await box.sent(10, 50)
+    assert caught.value.kind == "no_sent_mailbox"
+    server.folders[b"Sent"], box._folders = kept, (0.0, [])
+    server.folder("Sent").add(mail("Mine"), NOW - 60, {rb"\Seen"})
+    server.folder("Sent").add(mail("Mine, long ago"), NOW - 30 * DAY, {rb"\Seen"})
+    server.folder("INBOX").add(mail("Theirs"), NOW - 120)
+    assert [G.parse_metadata(r)["subject"] for r in await box.sent(10, 50)] == ["Mine"]
+    server.folder("Sent").add(mail("Just now"), NOW - 5, {rb"\Seen"})           # answered from a phone
+    assert [G.parse_metadata(r)["subject"] for r in await box.sent(10, 50)] == ["Just now", "Mine"]
+    with pytest.raises(MailError) as caught:
+        await box.sent(10, 1)
+    assert caught.value.kind == "sent_incomplete"
+
+
 async def test_nothing_is_published_for_an_account_that_changed_meanwhile(server, world):
     server.folder("INBOX").add(mail())
     server.hold["UID FETCH"] = threading.Event()

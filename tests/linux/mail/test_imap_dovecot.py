@@ -157,6 +157,7 @@ async def test_every_part_is_read_and_nothing_is_marked(world, box):
     assert not any((await flags_in(box, b"INBOX")).values())
     messages, capped = await box.index(30, 10)
     assert sorted(subjects(messages)) == ["First", "Mine", "Second"] and not capped
+    assert subjects(await box.sent(30, 10)) == ["Mine"]
 
 
 async def test_read_state_follows_the_server(world, box):

@@ -89,6 +89,13 @@ def everyone() -> dict[str, Account]:
     return {**own(), **google()}
 
 
+def locked() -> set[str]:
+    """Google accounts that are connected but whose sign-in can't be opened now. They are missing
+    from everyone(), and a caller that needs every account must not take that for "removed"."""
+    from service import gmail_source
+    return set(gmail_source.locked_accounts())
+
+
 def generation(address: str) -> int:
     """Changes whenever the account is added, removed or signed in again. Work that started
     under an older one must publish nothing."""

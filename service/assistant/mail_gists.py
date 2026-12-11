@@ -1017,7 +1017,7 @@ def _remote_background_paused() -> bool:
 def schedule_tick() -> asyncio.Task | None:
     """Single-flight background tick for the scheduler loop; never awaited there."""
     global _task
-    from service import idle
+    from service import hostplatform, idle
     from service.assistant.hub import hub
     if (_task is not None and not _task.done()) or time.time() < _next_call_at:
         return None
@@ -1032,7 +1032,8 @@ def schedule_tick() -> asyncio.Task | None:
     if _demo_hold():
         _stood_down("paused while Demo mode is on")
         return None
-    if not hub.has_subscribers:
+    # On Linux the service reads the mail itself, so a closed window changes nothing.
+    if not hostplatform.IS_LINUX and not hub.has_subscribers:
         _stood_down("the app isn't connected to the event stream")
         return None
     if not brief_pace.may_start("gists"):
