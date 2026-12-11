@@ -114,3 +114,27 @@ def test_the_code_is_a_real_qr_code():
     pytest.importorskip("segno")
     rows = qr.matrix_text(SECRET).split("\n")
     assert len(rows) >= 21 and {len(r) for r in rows} == {len(rows)} and rows[0].startswith("1111111")
+
+
+def test_the_services_port_is_wanted_only_while_a_phone_is_paired(monkeypatch):
+    """service/linux/local_port.py is foundation's; until a build has it, nothing is asked."""
+    import asyncio
+    import importlib.machinery
+    import sys
+    import types
+    import service.linux
+    from service.phone_gateway import connection, linux_setup
+    asked, phones = [], [{"id": "a"}]
+
+    async def set_wanted(reason, on):
+        asked.append((reason, on))
+    port = types.ModuleType("service.linux.local_port")
+    port.__spec__ = importlib.machinery.ModuleSpec("service.linux.local_port", None)
+    port.set_wanted = set_wanted
+    monkeypatch.setitem(sys.modules, "service.linux.local_port", port)
+    monkeypatch.setattr(service.linux, "local_port", port, raising=False)
+    monkeypatch.setattr(linux_setup, "saved_devices", lambda: list(phones))
+    monkeypatch.setattr(linux_setup, "revoke", lambda device: phones.clear())
+    asyncio.run(connection.keep_port())
+    asyncio.run(connection.remove("a"))
+    assert asked == [("phone", True), ("phone", False)]

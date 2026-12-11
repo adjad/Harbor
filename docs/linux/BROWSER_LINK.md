@@ -111,7 +111,8 @@ Reading and acting are allowed only in a turn the person started in Harbor's own
 terminal. The service refuses them, with a test for each, in a workflow, a scheduled job, a
 proactive cycle, a skill, a request through the phone gateway, and a message that arrived as a
 text or through Slack, Discord or WhatsApp. The source of the turn is set by the service when the
-turn starts. The default is refusal: a source that is not recognised cannot use the browser.
+turn starts: the request must carry the app key over a connection that Harbor's own card opened
+(`service/linux/peers.py`). A build without that check keeps the whole link off. The default is refusal: a source that is not recognised cannot use the browser.
 
 When the model in use is a cloud one, page text would go to that provider. The existing cloud
 rules apply before anything is read, and the answer to the person names the provider. PRIVACY.md

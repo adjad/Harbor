@@ -6,6 +6,7 @@ The QR code holds the phone's secret. It goes to the screen that asked, once, an
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import time
 from typing import Any
 
@@ -31,6 +32,15 @@ def _seen(at: float | None) -> str:
     return "Used today." if days < 1 else "Last used yesterday." if days == 1 else f"Last used {days} days ago."
 
 
+async def keep_port() -> None:
+    """The gateway reaches the service on 127.0.0.1:8765, which is open only while a phone
+    is paired. Where the service has no switch for it yet, the port is always open."""
+    if importlib.util.find_spec("service.linux.local_port") is None:
+        return
+    from service.linux import local_port
+    await local_port.set_wanted("phone", bool(await asyncio.to_thread(linux_setup.saved_devices)))
+
+
 async def start(values: dict[str, str], account_id: str | None = None) -> Any:
     from service.setup.connections import Result
     try:
@@ -46,6 +56,7 @@ async def start(values: dict[str, str], account_id: str | None = None) -> Any:
         return Result(state="retry", detail=qr.unavailable_reason())
     if account_id is not None:              # only now does the new code replace the old pairing
         await asyncio.to_thread(linux_setup.revoke, account_id)
+    await keep_port()
     detail = "Scan this with Harbor on your phone."
     if not made["service_ok"]:
         detail += " " + made["service"]
@@ -53,7 +64,10 @@ async def start(values: dict[str, str], account_id: str | None = None) -> Any:
 
 
 async def remove(account_id: str) -> None:
-    await asyncio.to_thread(linux_setup.revoke, account_id)
+    try:
+        await asyncio.to_thread(linux_setup.revoke, account_id)
+    finally:
+        await keep_port()
 
 
 def register() -> None:

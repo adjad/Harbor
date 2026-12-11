@@ -20,6 +20,9 @@ _OFF = "Browser history is turned off; turn it on in Harbor's Settings, under Pr
 _NOT_PAIRED = "No browser is connected to Harbor. Connect one in Harbor's Settings to use this."
 
 
+_NOT_READY = "This version of Harbor can't use your browser yet."
+
+
 def _reader():
     from service.browser import history_reader
     return history_reader
@@ -27,7 +30,8 @@ def _reader():
 
 def tools() -> dict[str, str]:
     from service.browser.link.listener import LINK
-    link = "" if LINK.known else _NOT_PAIRED
+    from service.browser.link.turn import callers_known
+    link = _NOT_READY if not callers_known() else "" if LINK.known else _NOT_PAIRED
     return {"search_browser_history": "" if _reader().is_enabled() else _OFF,
             "read_browser_page": link, "browser_action": link}
 
@@ -38,6 +42,9 @@ def doctor() -> list[tuple[str, str, str]]:
 
 def _link() -> tuple[str, str, str]:
     from service.browser.link.listener import LINK
+    from service.browser.link.turn import callers_known
+    if not callers_known():
+        return ("Browser link", "missing", _NOT_READY)
     if not LINK.known:
         return ("Browser link", "ok", "No browser is connected, and no port is open for one.")
     if LINK.port is None:
@@ -66,9 +73,12 @@ def start(app) -> None:
     importlib.import_module("service.linux.capabilities").background(
         _reader().run_forever(), "browser-history")
     from service.browser.link.listener import LINK
+    from service.browser.link.turn import callers_known
+    if not callers_known():
+        return
     LINK.on_change = _moved
     importlib.import_module("service.linux.capabilities").background(_run_link(LINK), "browser-link")
-    if importlib.util.find_spec("service.setup") is not None:     # the Settings screens' part
+    if importlib.util.find_spec("service.setup.connections") is not None:     # the Settings screens' part
         from service.browser.link import setup
         setup.register()
 

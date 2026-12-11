@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import importlib.machinery
+import sys
 import types
 
 import pytest
@@ -154,19 +156,49 @@ def test_every_other_source_is_refused(browser, source):
     assert browser.asked == []
 
 
-def test_only_the_apps_own_key_opens_a_turn(monkeypatch):
+@pytest.fixture
+def card(monkeypatch):
+    """service/linux/peers.py as foundation ships it, with the scope saying who connected."""
+    peers = types.ModuleType("service.linux.peers")
+    peers.__spec__ = importlib.machinery.ModuleSpec("service.linux.peers", None)
+    peers.is_shell = lambda request: request.scope.get("test.card") is True
+    import service.linux
+    monkeypatch.setitem(sys.modules, "service.linux.peers", peers)
+    monkeypatch.setattr(service.linux, "peers", peers, raising=False)
+    return {"type": "http", "test.card": True}
+
+
+def test_only_the_apps_own_key_opens_a_turn(monkeypatch, card):
     from service import local_http
     from starlette.datastructures import Headers
     from service.gateway_link import GATEWAY_KEY_HEADER
     monkeypatch.setattr("service.credential_pipe.app_key_state", lambda: (True, "k" * 64))
-    assert local_http._from_the_app(Headers({local_http.APP_KEY_HEADER: "k" * 64}))
-    assert not local_http._from_the_app(Headers({GATEWAY_KEY_HEADER: "a" * 64}))
+    key = [(local_http.APP_KEY_HEADER.encode(), b"k" * 64)]
+    phone = [(GATEWAY_KEY_HEADER.encode(), b"a" * 64)]
+
+    def lets_in(scope, headers):
+        return local_http._from_the_app({**scope, "headers": headers}, Headers(raw=headers))
+    assert lets_in(card, key)
+    assert not lets_in({"type": "http"}, key)           # the key, from another program
+    assert not lets_in(card, phone) and not lets_in({"type": "http"}, phone)
     monkeypatch.setattr("service.credential_pipe.app_key_state", lambda: (False, None))
-    assert not local_http._from_the_app(Headers({local_http.APP_KEY_HEADER: "k" * 64}))
+    assert not lets_in(card, key)
+
+
+def test_a_build_that_cannot_tell_who_asks_keeps_the_link_off(monkeypatch):
+    from service import local_http
+    from service.browser.link.listener import LINK as link
+    from service.linux.features import browser as feature
+    from starlette.datastructures import Headers
+    monkeypatch.setattr(turn, "callers_known", lambda: False)
+    monkeypatch.setattr("service.credential_pipe.app_key_state", lambda: (True, "k" * 64))
+    monkeypatch.setattr(link, "known", {"a": object()})
+    assert not local_http._from_the_app({"type": "http"}, Headers({local_http.APP_KEY_HEADER: "k" * 64}))
+    assert feature.tools()["read_browser_page"] == feature.tools()["browser_action"] == feature._NOT_READY
 
 
 @pytest.mark.parametrize("key, allowed", [("k" * 64, True), (None, False)])
-def test_the_guard_opens_the_turn_around_the_whole_streamed_answer(monkeypatch, key, allowed):
+def test_the_guard_opens_the_turn_around_the_whole_streamed_answer(monkeypatch, card, key, allowed):
     from service import local_http
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     monkeypatch.setattr("service.credential_pipe.app_key_state", lambda: (True, "k" * 64))
@@ -180,7 +212,7 @@ def test_the_guard_opens_the_turn_around_the_whole_streamed_answer(monkeypatch, 
         await asyncio.create_task(step())
     headers = [(local_http.APP_KEY_HEADER.encode(), key.encode())] if key else [(b"x-harbor-gateway-key", b"a" * 64)]
     asyncio.run(local_http.AppKeyGuard(app)(
-        {"type": "http", "method": "POST", "path": "/agent", "headers": headers}, None, None))
+        {**card, "method": "POST", "path": "/agent", "headers": headers}, None, None))
     assert (seen[0] is not None) is allowed
     assert not allowed or seen[0].open is False         # it ended with the answer
 
@@ -353,7 +385,7 @@ def test_only_school_pages_go_to_study(browser):
 
 # -- connecting a browser ----------------------------------------------------------------------------
 
-def test_the_tools_stay_hidden_until_a_browser_is_paired(monkeypatch):
+def test_the_tools_stay_hidden_until_a_browser_is_paired(monkeypatch, card):
     from service.browser.link.listener import LINK as link
     from service.linux.features import browser as feature
     monkeypatch.setattr(link, "known", {})
@@ -392,3 +424,17 @@ def test_the_settings_screen_gets_a_code_and_then_the_browser(monkeypatch, tmp_p
     Link.no_keys = "The keyring is locked."
     [account] = setup.accounts()
     assert (account.state, account.detail) == ("locked", "The keyring is locked.")
+
+
+def test_the_feature_starts_with_and_without_the_settings_screens(monkeypatch, card):
+    """The account registry is the pages part's: a build without it still gets the tools."""
+    import importlib.util
+    from service.linux import capabilities
+    from service.linux.features import browser as feature
+    started = []
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "service.setup.connections"
+                        else real(name, *a))
+    monkeypatch.setattr(capabilities, "background", lambda work, name: (work.close(), started.append(name)))
+    feature.start(None)
+    assert started == ["browser-history", "browser-link"]

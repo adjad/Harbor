@@ -191,3 +191,40 @@ def test_whatsapp_is_not_offered_on_linux():
                          capture_output=True, text=True, check=True).stdout.splitlines()
     assert out[0].startswith("slack discord |") and "on Linux" in out[0]
     assert out[1] == "whatsapp slack discord | WhatsApp isn't part of this build of Harbor"
+
+
+def test_a_saved_token_reads_back_from_the_real_password_file(monkeypatch, tmp_path):
+    """No stand-in: service/linux/secrets.py itself, on a computer with no keyring."""
+    pytest.importorskip("cryptography")
+    from service.linux import secrets as store
+
+    ring = types.ModuleType("secretstorage")
+    for name in ("SecretStorageException", "ItemNotFoundException", "LockedException", "PromptDismissedException",
+                 "SecretServiceNotAvailableException"):
+        setattr(ring, name, type(name, (Exception,), {}))
+    ring.check_service_availability = lambda connection: False
+    monkeypatch.setitem(sys.modules, "secretstorage", ring)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    (tmp_path / "home").mkdir()
+    for name, value in (("HOME", "home"), ("XDG_DATA_HOME", "data")):
+        monkeypatch.setenv(name, str(tmp_path / value))
+    monkeypatch.setattr(store, "CONNECT", lambda watch: types.SimpleNamespace(close=lambda: None))
+    for name, value in (("_KEYRING", store._Keyring()), ("_FILE", store._File()), ("_status", None),
+                        ("_listeners", []), ("_SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1})):
+        monkeypatch.setattr(store, name, value)
+
+    def on_disk():
+        return any(FAKE_SLACK_USER.encode() in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    credentials.forget()
+    try:
+        with pytest.raises(store.SecretsError) as why:
+            credentials.save("slack-user", FAKE_SLACK_USER)     # no safe place yet, so it goes nowhere
+        assert str(why.value) and not on_disk()
+        store.create_file("an invented passphrase")
+        credentials.save("slack-user", FAKE_SLACK_USER)
+        credentials.forget()
+        assert credentials.has_token("slack-user") and credentials.read_token("slack-user") == FAKE_SLACK_USER
+        assert not on_disk()
+        assert credentials.delete("slack-user") and not credentials.has_token("slack-user")
+    finally:
+        credentials.forget()

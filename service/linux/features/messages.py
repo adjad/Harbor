@@ -42,7 +42,10 @@ def start(app) -> None:
     from service.providers.messages import send, setup, source
     executors.register("send_message", send.send_message)
     source.SOURCE.start()
-    if importlib.util.find_spec("service.setup") is not None:     # the Settings screens' part
+    if importlib.util.find_spec("service.setup.connections") is not None:     # the Settings screens' part
         from service.phone_gateway import connection
         setup.register()
         connection.register()
+    from service.linux import capabilities
+    from service.phone_gateway.connection import keep_port
+    capabilities.background(keep_port(), "phone-port")      # a phone may have been paired in a terminal

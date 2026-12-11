@@ -3,7 +3,7 @@
 The rule is refusal. A turn is let in by two things the service itself does:
 
 1. opened(): service/local_http.py wraps an /agent request that carried this launch's app
-   key. A phone has only the gateway's key. A workflow on a schedule, a proactive cycle, and
+   key over a connection Harbor's card opened (service/linux/peers.py). A phone has only the gateway's key. A workflow on a schedule, a proactive cycle, and
    a text or a chat message come with no such request.
 2. running(): the agent loop wraps the one call it is making. A workflow or typed task that
    runs inside such a turn calls its tools another way, so it is refused as well.
@@ -13,6 +13,7 @@ What was read and what a card showed live here, and end with the turn.
 """
 from __future__ import annotations
 
+import importlib.util
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -43,6 +44,12 @@ class Turn:
 
 _turn: ContextVar[Turn | None] = ContextVar("harbor_browser_turn", default=None)
 _calling: ContextVar[bool] = ContextVar("harbor_browser_call", default=False)
+
+
+def callers_known() -> bool:
+    """Whether this build can tell that a request came from Harbor's card. Until it can, the
+    whole link stays off: no tool, no pairing and no port."""
+    return importlib.util.find_spec("service.linux.peers") is not None
 
 
 @contextmanager
