@@ -388,7 +388,6 @@ def configure_external_accounts(accounts: dict[str, dict]) -> None:
     Callers name the Google accounts. On Linux the other mailboxes Harbor reads itself
     (service/providers/mail) belong to the same list, whoever calls."""
     global _external_accounts
-    from service import hostplatform
     if hostplatform.IS_LINUX:
         from service.providers.mail import reader
         accounts = {**reader.connected(), **accounts}
@@ -847,6 +846,8 @@ def email_sync_state() -> str:
     good fallback later, but they cannot answer "today" accurately until the
     app has told us its first live scan finished.
     """
+    if hostplatform.IS_LINUX and not _external_accounts:
+        return "unavailable"            # nothing is connected, so nothing is on its way
     if _external_fresh() or any(item.get("headers") is not None for item in _external_accounts.values()):
         return "ready"
     if any(item.get("headers_error") for item in _external_accounts.values()):

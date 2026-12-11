@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 
 AREA = "contacts"
-TOOLS = ("lookup_contact", "list_contacts", "contact_dates", "manage_contacts")
+TOOLS = {"lookup_contact": (), "list_contacts": (), "contact_dates": (), "manage_contacts": ()}
 log = logging.getLogger(__name__)
 
 

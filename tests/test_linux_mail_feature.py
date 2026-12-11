@@ -59,6 +59,20 @@ def test_every_tool_named_is_one_harbor_has():
     assert set(mail.tools()) <= set(REGISTRY)
 
 
+def test_each_tool_names_the_executors_it_needs():
+    """service/linux/capabilities.py reads TOOLS from the file's text, so it must be plain values."""
+    import ast
+    from pathlib import Path
+    from service.linux.features import contacts
+    from service.providers.mail import executor
+    for module in (mail, contacts):
+        tree = ast.parse(Path(module.__file__).read_text())
+        written = next(node.value for node in tree.body if isinstance(node, ast.Assign) and node.targets[0].id == "TOOLS")
+        assert ast.literal_eval(written) == module.TOOLS and set(module.TOOLS) == set(module.tools())
+    needed = {kind for tool, kinds in mail.TOOLS.items() if tool != "draft_email" for kind in kinds}
+    assert needed == set(executor.HANDLERS) and "draft_email" not in executor.HANDLERS
+
+
 @pytest.mark.parametrize("word", ["notch", "Mac", "System Settings", "Apple", "Keychain", "Mail.app"])
 def test_the_wording_is_for_this_computer(word):
     text = Path(_SPEC.origin).read_text(encoding="utf-8")

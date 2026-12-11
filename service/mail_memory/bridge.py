@@ -289,6 +289,15 @@ RECOGNIZE_MAX_CHARS = 200_000
 _RECOGNIZE_ERRORS = {"bad_image", "too_large", "failed"}
 
 
+def can_recognize() -> bool:
+    """Linux: whether this build has its own text reader. A Mac asks the app instead."""
+    from importlib.util import find_spec
+    try:
+        return find_spec("service.linux.voice.ocr") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 async def recognize_text(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float]:
     """Text the app reads in one JPEG with Apple Vision: (text, confidence 0..1).
 

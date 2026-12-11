@@ -62,7 +62,9 @@ import httpx
 
 from service.attachment_child import ENCRYPTED_PDF_REASON, _pretty
 from service.document_extract import SCANNED as _SCANNED_PDF
+from service import hostplatform
 from service.mail_memory import bridge
+from service.providers.mail import wording
 from service.tools import untrusted
 
 ATTACHMENT_TOOL = "read_email_attachments"
@@ -140,6 +142,16 @@ _APPLE_SEARCH_WHY = {
 }
 _LOCAL_ONLY = ("Harbor reads attachments only with a model running on this Mac, and Ask isn't using one right now, "
                "so nothing was opened.")
+
+
+def _local_only() -> str:
+    """_LOCAL_ONLY, in Linux's words there."""
+    return _LOCAL_ONLY.replace("on this Mac", "on this computer") if hostplatform.IS_LINUX else _LOCAL_ONLY
+
+
+# On Linux the account is whichever one holds the mail: Google or any other, never "Gmail" in particular.
+def _acct(mac: str, linux: str) -> str:
+    return linux if hostplatform.IS_LINUX else mac
 
 
 # --- small helpers ----------------------------------------------------------------
@@ -338,7 +350,8 @@ def _pick_accounts(connected: dict, account: str | None) -> tuple[list[str], str
     chosen = [n for n in names if wanted in n.casefold()]
     if chosen:
         return chosen, ""
-    return names, f"No connected Gmail account matches {_pretty(account, 40)!r}, so all of them were searched."
+    return names, (f"No connected {_acct('Gmail account', 'email account')} matches {_pretty(account, 40)!r}, "
+                   "so all of them were searched.")
 
 
 # --- reading one file -------------------------------------------------------------
@@ -425,7 +438,8 @@ async def _gmail_message(ctx: _Ctx, email: _Email) -> dict | None:
         if found:
             break
     if found is None and failed:
-        raise (_GmailRefused if refused else _Unreadable)("Gmail couldn't be reached")
+        raise (_GmailRefused if refused else _Unreadable)(_acct("Gmail couldn't be reached",
+                                                                "Your email account couldn't be reached"))
     ctx.lookups[email.key] = found
     return found
 
@@ -454,7 +468,8 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
     reasons: list[str] = []
     sign_in = False         # Gmail itself refused: signing in again may help. Never said for a network failure.
     unreached = False       # the lookup in Gmail failed, so whether Gmail has the file isn't known
-    if f.has_local and f.on_disk:
+    linux = hostplatform.IS_LINUX      # no Apple Mail copy to ask for: its reasons are never given
+    if f.has_local and f.on_disk and not linux:
         try:
             data, _name, why = await bridge.read_attachment(f.rowid, f.attachment_id,
                                                             timeout=max(1.0, min(45.0, ctx.remaining())))
@@ -466,7 +481,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
         if why == "too_large":
             raise _Unreadable(_LOCAL_WHY["too_large"][0].upper() + _LOCAL_WHY["too_large"][1:] + ".")
         reasons.append(_LOCAL_WHY.get(why, "Mail's saved copy couldn't be fetched"))
-    elif f.has_local:
+    elif f.has_local and not linux:
         reasons.append(_LOCAL_WHY["not_on_disk"])
     if f.has_gmail:
         gmail_file = f
@@ -479,7 +494,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
                 message = None
                 unreached = True
                 sign_in = isinstance(error, _GmailRefused)
-                reasons.append("Gmail couldn't be reached")
+                reasons.append(_acct("Gmail couldn't be reached", "your email account couldn't be reached"))
             if message:
                 item = _same_file(f, message.get("attachments") or [])
                 if item:
@@ -489,7 +504,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
     if gmail_file is not None:
         f.read_account, f.read_source = gmail_file.gmail_account, "gmail"
         if gmail_file.data is not None:
-            return gmail_file.data, "Gmail"
+            return gmail_file.data, _acct("Gmail", "your email account")
         if gmail_file.size > ctx.gmail_source.MAX_ATTACHMENT_BYTES:
             raise _Unreadable("It is larger than Harbor can read (32 MB).")
         try:
@@ -497,20 +512,26 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
                 ctx.gmail_source.attachment_bytes(gmail_file.gmail_account, gmail_file.gmail_message,
                                                   gmail_file.gmail_attachment),
                 max(1.0, min(_FILE_TIMEOUT_S, ctx.remaining())))
-            return data, "Gmail"
+            return data, _acct("Gmail", "your email account")
         except (TimeoutError, asyncio.TimeoutError, httpx.HTTPError) as error:  # noqa: PERF203
-            reasons.append("Gmail didn't answer in time" if isinstance(error, (TimeoutError, asyncio.TimeoutError))
-                           else "Gmail couldn't be reached")
+            reasons.append(_acct("Gmail didn't answer in time", "your mail server didn't answer in time")
+                           if isinstance(error, (TimeoutError, asyncio.TimeoutError))
+                           else _acct("Gmail couldn't be reached", "your email account couldn't be reached"))
         except Exception as error:  # noqa: BLE001 — GmailError and anything odd: a reason, never a crash
             from service.gmail_source import GmailError
             sign_in = isinstance(error, GmailError)
-            reasons.append("Gmail couldn't give it up")
+            reasons.append(_acct("Gmail couldn't give it up", "your email account couldn't give it up"))
     elif not ctx.gmail_accounts:
-        reasons.append("Gmail isn't connected")
+        reasons.append(_acct("Gmail isn't connected", "no email account is connected"))
     elif not unreached:
-        reasons.append("Gmail doesn't have it")
+        reasons.append(_acct("Gmail doesn't have it", "your mail server doesn't have it"))
     sentence = _one_sentence(reasons or ["It couldn't be fetched"])
-    if any("downloaded" in r for r in reasons):
+    if linux:
+        if sign_in:
+            sentence += f" {wording.RECONNECT_HINT}"
+        elif not ctx.gmail_accounts:
+            sentence += f" {wording.CONNECT_HINT}"
+    elif any("downloaded" in r for r in reasons):
         # Signing in to Gmail is only worth saying when that could get the file.
         sentence += " Open the email in Mail to download it" + (
             ", or sign in to Gmail again in Settings." if sign_in
@@ -703,13 +724,17 @@ async def _recognised(ctx: _Ctx, name: str, data: bytes, *, paged: bool) -> _Rec
     from service.assistant.hub import hub
     from service.assistant.outbox import RECONNECT_GRACE_S, app_connected
     global _ocr_resting_until
+    linux = hostplatform.IS_LINUX
+    if linux and not bridge.can_recognize():
+        return None        # the text reader isn't here: the vision model reads it
     ctx.resting = ctx.background and time.monotonic() < _ocr_resting_until
     if ctx.remaining() < 15.0 or time.monotonic() < _ocr_resting_until:
         return None
     # The app's event stream is away for a few seconds every half minute while it reconnects.
     # Wait that out, but never into the 15 seconds the recognition itself needs.
-    if (not await app_connected(max(0.0, min(RECONNECT_GRACE_S, ctx.remaining() - 15.0)), via=hub)
-            or ctx.remaining() < 15.0):
+    # On Linux the service reads the text itself, so there is no app to wait for.
+    if not linux and (not await app_connected(max(0.0, min(RECONNECT_GRACE_S, ctx.remaining() - 15.0)), via=hub)
+                      or ctx.remaining() < 15.0):
         return None
     try:
         result = await documents.run_attachment_child("ocr_images", name, data,
@@ -1037,16 +1062,17 @@ async def _read_file(ctx: _Ctx, email: _Email, f: _File, budget: int, depth: int
     except (bridge.BridgeError, vision.VisionUnavailable, TimeoutError, asyncio.TimeoutError, ValueError,
             httpx.HTTPError) as error:
         if isinstance(error, vision.VisionUnavailable):
-            reading.problem = _LOCAL_ONLY
+            reading.problem = _local_only()
         elif isinstance(error, (TimeoutError, asyncio.TimeoutError)):
             reading.problem = "Reading it took too long."
         elif isinstance(error, bridge.BridgeError):
-            reading.problem = "Mail couldn't be asked just now."
+            reading.problem = _acct("Mail couldn't be asked just now.", "It couldn't be read just now.")
         else:
             reading.problem = _file_problem(error) or "It couldn't be read."
     except Exception as error:  # noqa: BLE001 — Gmail errors and anything unexpected: one file, one reason
         from service.gmail_source import GmailError
-        reading.problem = ("Gmail couldn't give it up. Sign in to Gmail again in Settings."
+        reading.problem = ((_acct("Gmail couldn't give it up. Sign in to Gmail again in Settings.",
+                                  f"Your email account couldn't give it up. {wording.RECONNECT_HINT}"))
                            if isinstance(error, GmailError) else "It couldn't be read.")
     return reading
 
@@ -1123,6 +1149,8 @@ def _when(ts: float) -> str:
 
 
 def _source_label(email: _Email) -> str:
+    if hostplatform.IS_LINUX:
+        return " + ".join(_pretty(a, 60) for a in email.gmail) or "unknown"
     parts = (["Apple Mail"] if email.apple else []) + [f"Gmail ({_pretty(a, 60)})" for a in email.gmail]
     return " + ".join(parts) or "unknown"
 
@@ -1143,6 +1171,10 @@ def _header_text(index: int, email: _Email) -> str:
 
 
 def _availability(f: _File) -> str:
+    if hostplatform.IS_LINUX:
+        if f.source == "messages":
+            return "saved on this computer" if f.on_disk else "not downloaded"
+        return "in your email account" if f.has_gmail else "not downloaded"
     if f.source == "messages":
         return "saved on this Mac" if f.on_disk else "not downloaded by Messages"
     if f.has_local and f.on_disk:
@@ -1266,9 +1298,24 @@ _MESSAGES_WHY = {
 }
 
 
+# The reasons for a texted file on Linux, where the texts come from a connected phone.
+_MESSAGES_WHY_LINUX = {
+    "not_on_disk": "the phone didn't send it; check that it is in reach",
+    "too_large": "it is larger than Harbor can read (32 MB)",
+    "unreadable": "the copy from the phone couldn't be read",
+    "not_found": "Harbor no longer has that text",
+    "no_messages_db": "no phone is connected for texts",
+    "app_not_connected": "no phone is connected for texts",
+}
+
+
+def _messages_why() -> dict[str, str]:
+    return _MESSAGES_WHY_LINUX if hostplatform.IS_LINUX else _MESSAGES_WHY
+
+
 def _messages_problem(error: BaseException) -> str:
     if isinstance(error, bridge.BridgeError):
-        return _MESSAGES_WHY.get(str(error), "it couldn't be read just now")
+        return _messages_why().get(str(error), "it couldn't be read just now")
     return "it couldn't be read just now"
 
 
@@ -1279,10 +1326,10 @@ def _sentence(reason: str) -> str:
 async def _fetch_messages(ctx: _Ctx, f: _File) -> tuple[bytes, str]:
     """(bytes, "Messages") for a file someone texted. Raises _Unreadable with a plain reason."""
     if not f.has_messages:
-        raise _Unreadable(_sentence(_MESSAGES_WHY["not_found"]))
+        raise _Unreadable(_sentence(_messages_why()["not_found"]))
     if not f.on_disk:
-        raise _Unreadable(_sentence(_MESSAGES_WHY["not_on_disk"])
-                          + " Open the conversation in Messages to download it.")
+        raise _Unreadable(_sentence(_messages_why()["not_on_disk"])
+                          + ("" if hostplatform.IS_LINUX else " Open the conversation in Messages to download it."))
     read = getattr(bridge, "read_message_attachment", None)
     why = "app_not_connected"
     data = None
@@ -1294,8 +1341,9 @@ async def _fetch_messages(ctx: _Ctx, f: _File) -> tuple[bytes, str]:
     if data is not None:
         f.read_account, f.read_source = "messages", "messages"
         return data, "Messages"
-    sentence = _sentence(_MESSAGES_WHY.get(why, "Messages' saved copy couldn't be fetched"))
-    if why == "not_on_disk":
+    sentence = _sentence(_messages_why().get(why, _acct("Messages' saved copy couldn't be fetched",
+                                                        "the file couldn't be fetched")))
+    if why == "not_on_disk" and not hostplatform.IS_LINUX:
         sentence += " Open the conversation in Messages to download it."
     raise _Unreadable(sentence)
 
@@ -1638,16 +1686,18 @@ def _why(error: BaseException) -> str:
     if isinstance(error, _Unreadable):
         return str(error)
     if isinstance(error, vision.VisionUnavailable):
-        return _LOCAL_ONLY
+        return _local_only()
     if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
         return "Reading it took too long."
     if isinstance(error, bridge.BridgeError):
-        return "Messages couldn't be asked just now." if "messages" in str(error) else "Mail couldn't be asked just now."
+        return ("Messages couldn't be asked just now." if "messages" in str(error)
+                else _acct("Mail couldn't be asked just now.", "It couldn't be read just now."))
     if isinstance(error, (ValueError, httpx.HTTPError)):
         return _file_problem(error) or "It couldn't be read."
     from service.gmail_source import GmailError
-    return ("Gmail couldn't give it up. Sign in to Gmail again in Settings." if isinstance(error, GmailError)
-            else "It couldn't be read.")
+    return (_acct("Gmail couldn't give it up. Sign in to Gmail again in Settings.",
+                  f"Your email account couldn't give it up. {wording.RECONNECT_HINT}")
+            if isinstance(error, GmailError) else "It couldn't be read.")
 
 
 async def _whole_models(ctx: _Ctx, out: _Whole, f: _File, name: str, suffix: str, family: str, data: bytes,
@@ -2078,27 +2128,33 @@ async def _find_core(query, name, start, end, account, count, source: str, most:
         accounts, account_note = _pick_accounts(connected, account)
 
         # Scheduled mail dated years ahead must not use up the newest-first row limit.
-        jobs = [_search_apple(terms, since, until if explicit else cutoff)]
+        linux = hostplatform.IS_LINUX      # no Apple Mail to search: no call, no note
+        jobs = [] if linux else [_search_apple(terms, since, until if explicit else cutoff)]
         jobs += [_search_gmail(gmail_source, a, terms, since or None, until or None, min(50, max(15, wanted * 3)))
                  for a in accounts]
         results = await asyncio.gather(*jobs, return_exceptions=True)
         apple_rows: list[dict] = []
-        if isinstance(results[0], BaseException):
-            if isinstance(results[0], asyncio.CancelledError):
-                raise results[0]
-            problems.append(f"Apple Mail's saved mail couldn't be searched: {_problem_of(results[0])}.")
-        else:
-            apple_rows, capped = results[0]
+        if not linux:
+            if isinstance(results[0], BaseException):
+                if isinstance(results[0], asyncio.CancelledError):
+                    raise results[0]
+                problems.append(f"Apple Mail's saved mail couldn't be searched: {_problem_of(results[0])}.")
+            else:
+                apple_rows, capped = results[0]
         gmail_messages: list[dict] = []
-        for acct, result in zip(accounts, results[1:]):
+        for acct, result in zip(accounts, results if linux else results[1:]):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException):
-                problems.append(f"Gmail ({_pretty(acct, 60)}) couldn't be searched; signing in to Gmail again may fix it.")
+                problems.append(
+                    f"{_pretty(acct, 60)} couldn't be searched; reconnecting it in {wording.ACCOUNTS_PLACE} may fix it."
+                    if linux else
+                    f"Gmail ({_pretty(acct, 60)}) couldn't be searched; signing in to Gmail again may fix it.")
             else:
                 gmail_messages.extend(result)
         if not accounts:
-            problems.append("Gmail isn't connected, so only Apple Mail's copies were searched.")
+            problems.append(wording.NO_ACCOUNT if linux
+                            else "Gmail isn't connected, so only Apple Mail's copies were searched.")
         if account_note:
             problems.append(account_note)
         emails = sorted(_merge(apple_rows, gmail_messages), key=lambda e: e.ts, reverse=True)
@@ -2187,9 +2243,9 @@ async def _run(query, name, start, end, label, count, account, question, list_on
     try:
         client, model = documents.local_model()
     except (vision.VisionUnavailable, ValueError):
-        return _LOCAL_ONLY
+        return _local_only()
     except Exception:  # noqa: BLE001
-        return _LOCAL_ONLY
+        return _local_only()
 
     ctx = _Ctx(deadline=deadline, gmail_source=gmail_source, gmail_accounts=accounts,
                passes=large_document.PassBudget(deadline=deadline), client=client, model=model,
@@ -2410,7 +2466,7 @@ async def _run_inside(words: str, query, name, start, end, label, account, quest
         try:
             model_pair = documents.local_model()
         except Exception:  # noqa: BLE001 — VisionUnavailable, ValueError, anything: nothing is shaped
-            return _LOCAL_ONLY
+            return _local_only()
     deadline = time.monotonic() + DEADLINE_S
     failure: list[bool] = []
     hits = await asyncio.to_thread(_search_inside, words, name, start, end, account, source, failure)
@@ -2570,7 +2626,7 @@ async def _run_across(query, name, start, end, label, account, question, source)
     try:
         client, model = documents.local_model()
     except Exception:  # noqa: BLE001 — facts need the model, and only this Mac's
-        return _LOCAL_ONLY
+        return _local_only()
     deadline = time.monotonic() + DEADLINE_S
     work = deadline - _ACROSS_SPARE_S
     found = await _find(query, name, start, end, account, _ACROSS_FILES, source, _ACROSS_FILES,
@@ -2742,6 +2798,8 @@ async def annotate_rows(rows: list[dict], timeout: float = 1.5) -> list[dict]:
     """Put `[Attached: ...]` at the start of `body` for rows whose message Apple Mail's index
     knows has attachments. Best effort: the rows come back unchanged (the same list) when the
     app isn't connected, nothing matches, it is slow, or anything fails."""
+    if hostplatform.IS_LINUX:
+        return rows        # no Apple Mail index to ask
     try:
         from service.assistant.hub import hub
         if not rows or not hub.has_subscribers:

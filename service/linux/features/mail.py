@@ -8,6 +8,20 @@ from __future__ import annotations
 import logging
 
 AREA = "mail"
+# The executor kinds each tool needs. Read as text by service/linux/capabilities.py, so written out.
+TOOLS = {
+    "view_emails": (),
+    "summarize_emails": (),
+    "triage_inbox": (),
+    "scan_subscriptions": (),
+    "read_email_attachments": (),
+    "save_email_attachment": (),
+    "send_email": ("send_email",),
+    "reply_to_email": ("prepare_email_reply", "reply_to_email"),
+    "forward_email": ("forward_email",),
+    "email_triage": ("archive_email", "mark_email_read", "flag_email"),
+    "draft_email": ("draft_email",),        # nothing here can keep a draft yet, so it isn't offered
+}
 log = logging.getLogger(__name__)
 
 _CONNECT = "No email account is connected. Connect one in Harbor's Settings, under Accounts."
@@ -53,7 +67,8 @@ def doctor() -> list[tuple[str, str, str]]:
 
 def start(app) -> None:
     from service.linux import capabilities
-    from service.providers.mail import executor, reader
+    from service.providers.mail import executor, reader, wording
+    wording.apply()
     executor.register()
     capabilities.background(reader.run(), "mail sync")
     try:
