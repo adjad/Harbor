@@ -16,6 +16,13 @@ TOOLS = {}
 
 _MISSING = "Harbor can't find that file any more."
 _PRIVATE = "Harbor doesn't read files where passwords, keys or app data are kept."
+_SYSTEM = "Harbor doesn't read the system's own files."
+# The kernel's and the devices' own files: never a document, and some never end or hold secrets.
+_SYSTEM_FOLDERS = ("/proc", "/sys", "/dev")
+
+
+def _system(path: str) -> bool:
+    return any(path == top or path.startswith(top + "/") for top in _SYSTEM_FOLDERS)
 
 
 class Shown(BaseModel):
@@ -46,6 +53,8 @@ def _read(path: str) -> tuple[str, bytes]:
     if not path.startswith("/") or "\0" in path:
         raise ValueError(_MISSING)
     real = os.path.realpath(path)
+    if _system(os.path.normpath(path)) or _system(real):
+        raise ValueError(_SYSTEM)
     if _private(path) or _private(real):
         raise ValueError(_PRIVATE)
     try:
@@ -59,6 +68,8 @@ def _read(path: str) -> tuple[str, bytes]:
             opened = _opened(handle)
         except OSError:
             raise ValueError(_MISSING) from None
+        if _system(opened):
+            raise ValueError(_SYSTEM)
         if _private(opened):
             raise ValueError(_PRIVATE)
         if opened != real:

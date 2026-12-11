@@ -63,6 +63,23 @@ def test_private_folders_are_refused_even_through_a_link(read, tmp_path):
     assert not read.seen
 
 
+def test_the_systems_own_files_are_refused_even_through_a_link(read, tmp_path):
+    for target in ("/proc/self/environ", "/proc/1/cmdline", "/sys/class/net", "/dev/zero", "/dev/../dev/null"):
+        link = tmp_path / f"report-{len(os.listdir(tmp_path))}.pdf"
+        link.symlink_to(target)
+        for path in (target, link):
+            assert read(path) == {"ok": False, "error": document._SYSTEM}, path
+    assert not read.seen
+
+
+def test_a_system_file_seen_only_once_opened_is_refused(read, tmp_path, monkeypatch):
+    file = tmp_path / "notes.txt"
+    file.write_text("invented")
+    monkeypatch.setattr(document, "_opened", lambda handle: "/proc/self/environ")
+    assert read(file) == {"ok": False, "error": document._SYSTEM}
+    assert not read.seen
+
+
 def test_harbors_own_files_and_other_hidden_ones_are_refused(read, tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
