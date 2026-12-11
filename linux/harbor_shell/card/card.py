@@ -101,6 +101,7 @@ class Card:
                                             child=self.reveal, css_classes=["h-card-window"], hide_on_close=True)
         self.window.connect("close-request", lambda *_: self.close() or True)
         self.window.connect("map", lambda *_: GLib.idle_add(self._mapped))
+        self.window.connect("notify::is-active", self._active)
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.BUBBLE)
         keys.connect("key-pressed", self._key)
         self.window.add_controller(keys)
@@ -320,6 +321,11 @@ class Card:
     def _pointer(self, inside: bool) -> None:
         self.state.pointer(inside)
         self._watch()
+
+    def _active(self, window: Gtk.Window, _what: Any) -> None:
+        if not window.is_active():
+            self.state.turned_away()
+            self._watch()
 
     def _used(self) -> bool:
         self.state.used()

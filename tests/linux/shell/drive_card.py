@@ -290,6 +290,9 @@ def steps():
     card.open("key")
     yield Until(lambda: not card.reveal.moving, 5)
     if card.auto_close:
+        yield Until(seconds=6)
+        check("opened on purpose, it waits to be read", card.window.get_visible())
+        state.pointer(True)
         state.pointer(False)
         card._watch()
         yield Until(lambda: not card.window.get_visible(), 8)

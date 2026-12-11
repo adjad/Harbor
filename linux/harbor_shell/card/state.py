@@ -10,6 +10,10 @@ from typing import Any, Callable, Iterable, Sequence
 from ..pages import Answer, ConfirmCard
 
 COLLAPSE_SECONDS = 5.0
+"""After the pointer leaves, or the person turns to another window."""
+READING_SECONDS = 30.0
+"""After opening it on purpose or pressing a key, while the pointer has not been on it. The Mac waits
+for ever here; on Wayland the card has the keyboard meanwhile, so it must not stay forgotten."""
 MEMORY_SECONDS = 10 * 60.0
 ALWAYS_TABS = ("ask", "brief", "day")
 DEFAULT_OPTIONAL = ("meet", "study")
@@ -37,6 +41,7 @@ class CardState:
         self.page = "ask"
         self._closed_at: float | None = None
         self._left_at: float | None = None
+        self._grace = COLLAPSE_SECONDS
         self._holds: set[str] = set()
 
     # ---- opening and closing
@@ -50,6 +55,7 @@ class CardState:
         self.open, self.asked = True, how != "attention"
         self.inside = how == "edge"
         self._left_at = None if self.inside else self._now()
+        self._grace = READING_SECONDS if self.asked else COLLAPSE_SECONDS
 
     def closed(self) -> None:
         self.open = self.inside = False
@@ -78,18 +84,24 @@ class CardState:
         if inside != self.inside:
             self.inside = inside
             self._left_at = None if inside else self._now()
+            self._grace = COLLAPSE_SECONDS
+
+    def turned_away(self) -> None:
+        """Another window has the keyboard now."""
+        if self.open and not self.inside:
+            self._left_at, self._grace = self._now(), COLLAPSE_SECONDS
 
     def used(self) -> None:
         """A key or a press: the person is here."""
         self.asked = True
         if not self.inside:
-            self._left_at = self._now()
+            self._left_at, self._grace = self._now(), READING_SECONDS
 
     def wait(self) -> float | None:
         """Seconds until the card should close by itself, or None while something keeps it open."""
         if not self.open or self.held or self.inside or self._left_at is None:
             return None
-        return max(0.0, self._left_at + COLLAPSE_SECONDS - self._now())
+        return max(0.0, self._left_at + self._grace - self._now())
 
     # ---- the keyboard
 
