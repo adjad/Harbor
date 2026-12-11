@@ -39,7 +39,9 @@ IS_INTEL_MAC = intel_mac()
 LINUX_GENERAL_MODEL = "gemma-4-E2B-it-qat-q4_0"
 LINUX_DEFAULT_CONTEXT = 16384
 
-# Tools a Linux Harbor cannot make do their job yet. They are marked unavailable at
+# Tools a Linux Harbor cannot make do their job yet: the fallback for a tool that no
+# feature file names (service/linux/features; a tool one names takes its state from there,
+# so nobody edits this list to turn a tool on). They are marked unavailable at
 # startup (hide_mac_only_tools), so the model is never offered them, and a request that
 # can only be met by one is answered with its reason, which is therefore a whole sentence.
 # Three kinds are here:
@@ -150,55 +152,33 @@ MAC_ONLY_TOOLS = {
     "study_slides": _NO_STUDY,
 }
 
-# Said to the model with its list of tools, so a question about something the Linux build
-# lacks gets "not available yet" and not an invented inbox or calendar.
-LINUX_INDEX_NOTE = (
-    "This is Harbor's Linux build. Not available here yet: mail, messages, contacts, calendar, "
-    "reminders, timers, notes, browser history, the day brief, skills and controlling apps or "
-    "settings. If asked for one of these, say it is not available in the Linux build yet. "
-    "Never invent emails, events, reminders or messages, and never claim to have sent, "
-    "scheduled or changed one.")
-
-# The fixed answer to "who are you", "what can you do", "is my data private" and "how do I
-# use you" on Linux. The macOS answers (service/harbor_about.py) describe the Mac app.
-LINUX_ABOUT = (
-    "I'm Harbor, running as the Linux build. My model runs on this computer through llama.cpp. "
-    "What you ask stays here unless it needs a lookup; then only what the web search, page, "
-    "weather, stock, place or route lookup needs goes out.\n\n"
-    "Here I can answer questions, search and read the web, check the weather and stock prices, "
-    "look up places and drive times, do arithmetic and unit and time-zone conversions, read and "
-    "write files and documents in your home folder, and remember things you ask me to keep.\n\n"
-    "Not in the Linux build yet: mail, messages, contacts, calendar, reminders, timers, notes, "
-    "the Brief and Day views, skills, and controlling apps or settings.\n\n"
-    "Ask with `harbor ask \"your question\"`, or open the window with `harbor window`.")
-
-LINUX_NO_SWITCHES = ("I can't change that myself, and the Linux build has no settings screen yet. "
-                     "Nothing was changed.")
-
-
 def mac_only_reason(tool_name: str) -> str:
-    """Why `tool_name` is unavailable on this host, or "" (always "" on macOS)."""
-    return MAC_ONLY_TOOLS.get(tool_name, "") if IS_LINUX else ""
+    """Why `tool_name` is unavailable on this machine now, or "" (always "" on macOS)."""
+    if not IS_LINUX:
+        return ""
+    from service.linux import capabilities
+    return capabilities.reason(tool_name)
+
+
+def personal_source(scope: str = "") -> bool:
+    """Whether a question about the person's own `scope` (calendar, mail, messages; any of
+    them with no scope) has a source to be read from. Always true on macOS."""
+    if not IS_LINUX:
+        return True
+    from service.linux import wording
+    return wording.personal_source(scope)
 
 
 def hide_mac_only_tools() -> list[str]:
-    """On Linux, mark each tool in MAC_ONLY_TOOLS unavailable, so it is never offered,
-    routed or dispatched (service/tools/registry.py). The service's startup calls this;
-    on macOS it does nothing. Returns the names it hid."""
+    """On Linux, mark each tool this machine can't run unavailable, so it is never
+    offered, routed or dispatched (service/tools/registry.py). The service's startup calls
+    this; on macOS it does nothing. Returns the names it hid."""
     if not IS_LINUX:
         return []
     import service.skills.tools  # noqa: F401 - registers use_skill
     import service.tools  # noqa: F401 - registers every built-in tool
-    from service.tools.registry import REGISTRY
-    hidden = []
-    for name, reason in MAC_ONLY_TOOLS.items():
-        tool = REGISTRY.get(name)
-        # The Linux reason replaces any other (a switch that is off says "turn it on in
-        # Settings", which Linux does not have).
-        if tool is not None and tool.unavailable_reason != reason:
-            tool.unavailable_reason = reason
-            hidden.append(name)
-    return hidden
+    from service.linux import capabilities
+    return capabilities.apply()
 
 
 # --------------------------------------------------------------------------
