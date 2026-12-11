@@ -235,10 +235,24 @@ def test_tabs_keep_to_two_and_none_is_a_choice():
     assert control(part, "general_ideate") is None
 
 
+@pytest.mark.parametrize("rung, extension, there", [
+    ("layer-shell", False, True), ("x11", False, True), ("window", False, False), ("window", True, True)])
+def test_opening_from_the_edge_is_offered_only_where_harbor_can_feel_it(rung, extension, there):
+    ctx = FakeContext()
+    ctx.shell.rung = {"rung": rung, "sentence": "How it opens."}
+    ctx.shell.extension = lambda: {"offered": True, "installed": extension, "enabled": extension, "needs_logout": False}
+    part = GeneralPart(ctx)
+    part.load()
+    assert (control(part, "general_edge") is not None) == there
+    if there:
+        part.do_general_edge(False)
+        assert ctx.settings["edgePush"] is False and control(part, "general_edge").on is False
+
+
 def test_text_size_is_kept_as_a_number():
     ctx, part = shown(GeneralPart)
     press(part, "general_text_size", value="1.15")
-    assert ctx.settings["HarborTextSize"] == 1.15 and control(part, "general_text_size").chosen == "1.15"
+    assert ctx.settings["textSize"] == 1.15 and control(part, "general_text_size").chosen == "1.15"
 
 
 def test_voice_rows_and_choices():

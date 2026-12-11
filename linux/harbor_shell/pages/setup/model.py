@@ -58,6 +58,9 @@ def _local(ctx):
 Maker = Callable[[Any], spec.Model]
 
 
+FINISHED_KEY = "setupFinished"
+
+
 class SetupModel(spec.Model):
     def __init__(self, ctx: Any, *, accounts: Maker = _accounts, extras: Maker = _extras, cloud: Maker = _cloud,
                  local: Maker = _local):
@@ -139,10 +142,16 @@ class SetupModel(spec.Model):
     def _got_progress(self, data: dict) -> None:
         self.done |= {step for step in data.get("done") or [] if step in NAMES}
         self.finished = data.get("finished") is True
+        if self.finished:
+            self._tell_shell()
         saved = data.get("step")
         # Opened again after it was finished, setup starts from the top.
         if not self._moved and not self.finished and saved in NAMES and saved != self.step:
             self._turn_to(saved)
+
+    def _tell_shell(self) -> None:
+        """Until this is set, starting Harbor opens setup (card/shell.py first_run)."""
+        self.ctx.save_setting(FINISHED_KEY, True)
 
     # --- the steps ----------------------------------------------------------------------------
 
@@ -276,6 +285,7 @@ class SetupModel(spec.Model):
         self.finished = True
         self.done.add(self.step)
         self._save(finished=True, done=self.step)
+        self._tell_shell()
         self.ctx.open("ask")
 
     def do_setup_choose(self, where: str) -> None:

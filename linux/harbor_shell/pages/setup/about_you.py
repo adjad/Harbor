@@ -21,6 +21,7 @@ from .steps import Outbox
 QUESTIONS = ("name", "goals", "tone", "hours")
 SUMMARY = len(QUESTIONS)
 NAME, GOAL = "about.name", "about.goal"
+NAME_KEY = "userName"                       # Ask greets by it
 NAME_LIMIT, GOAL_LIMIT = 60, 200            # service/memory/profile.py LIMITS
 MOST_GOALS = 5
 DAY = 24 * 60
@@ -172,6 +173,8 @@ class AboutYou(spec.Model):
                       "tone": profile.get("tone") if profile.get("tone") in dict(TONES) else "gentle",
                       "detail": profile.get("detail") if profile.get("detail") in dict(LENGTHS) else "thorough"}
         self.now = {**self.saved, "goals": list(goals)}
+        if self.saved["name"]:
+            self.ctx.save_setting(NAME_KEY, self.saved["name"])
         self.own_goals = [g for g in goals if not any(_same(g, goal) for _, _, goal in AREAS)]
         self.hours = self._read_hours(hours)
         self.saved_hours = self.hours and dict(self.hours)
@@ -260,6 +263,7 @@ class AboutYou(spec.Model):
         name = " ".join(self.draft(NAME).split())[:NAME_LIMIT].strip()
         self.drafts[NAME] = name
         self._save(name=name)
+        self.ctx.save_setting(NAME_KEY, name)
 
     def _save_goals(self) -> None:
         self._add_typed()

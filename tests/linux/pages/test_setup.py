@@ -126,6 +126,7 @@ def test_continue_goes_through_every_step_and_finish_opens_ask():
     check_words(page)
     press(page, "setup_finish")
     assert saves(ctx)[-1] == {"finished": True, "done": "extras"}
+    assert ctx.settings["setupFinished"] is True
     assert [body.get("done") for body in saves(ctx)] == list(NAMES)
     assert ctx.pages == [("ask", {})]
 
@@ -819,3 +820,18 @@ def test_the_real_parts_fit_in():
     press(page, "setup_finish")
     ctx.hide()
     assert ctx.timers == []
+
+
+def test_the_shell_is_told_only_when_setup_was_finished():
+    ctx, page = setup()
+    press(page, "setup_not_now")
+    assert "setupFinished" not in ctx.settings
+    ctx, _ = setup(**{"GET /setup/progress": {"finished": True, "step": "extras", "done": list(NAMES)}})
+    assert ctx.settings["setupFinished"] is True
+
+
+def test_the_shell_learns_the_name_to_greet_with():
+    ctx, page = setup(at="about")
+    type_in(page, about_you.NAME, "Sam")
+    press(page, "step_next")
+    assert ctx.settings["userName"] == "Sam"
