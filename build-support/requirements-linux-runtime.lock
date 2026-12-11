@@ -489,6 +489,10 @@ openpyxl==3.1.5 \
     # via
     #   -c build-support/requirements-test.lock
     #   -r build-support/requirements-linux-runtime.in
+phonenumbers==9.0.45 \
+    --hash=sha256:2bfce602d4256317daedaf54749d09c37dca6013f2d35b6c640b763206f93b80 \
+    --hash=sha256:965de6fdf10f5f6f2278154ad461713204f75e197f9fa8244710c52808a48794
+    # via -r build-support/requirements-linux-runtime.in
 pillow==13.0.0 \
     --hash=sha256:02464da86f561f410e13b061ec37c3068a9cb557a095494157742d07b3c24a27 \
     --hash=sha256:04a63720f79e22fd54d897c233a68314c50ca0603360f54ce2bd5db8f0f43782 \
@@ -817,6 +821,10 @@ pyyaml==6.0.3 \
 secretstorage==3.5.0 \
     --hash=sha256:0ce65888c0725fcb2c5bc0fdb8e5438eece02c523557ea40ce0703c266248137 \
     --hash=sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be
+    # via -r build-support/requirements-linux-runtime.in
+segno==1.6.6 \
+    --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7 \
+    --hash=sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3
     # via -r build-support/requirements-linux-runtime.in
 starlette==1.6.0 \
     --hash=sha256:a86dd39d14bb45f85a3d18525215a9ef0cfd1f192ac793220e72598c90335f0c \

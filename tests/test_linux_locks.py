@@ -11,7 +11,7 @@ SUPPORT = ROOT / "build-support"
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.MULTILINE)
 APPLE_ONLY = {"laya-coreml", "coremltools"}
 # Direct dependencies only the Linux build has, each with its reason in the .in file.
-LINUX_ONLY = {"secretstorage", "jeepney", "cryptography"}
+LINUX_ONLY = {"secretstorage", "jeepney", "cryptography", "segno", "phonenumbers"}
 PAIRS = [("requirements-linux-runtime.lock", "requirements-runtime.lock"),
          ("requirements-linux-test.lock", "requirements-test.lock")]
 

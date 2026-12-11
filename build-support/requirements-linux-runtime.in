@@ -29,3 +29,9 @@ SecretStorage==3.5.0
 # jeepney is also the desktop, power, notification and texts code's D-Bus (service/linux/bus.py).
 jeepney==0.9.0
 cryptography==51.0.1
+# Linux only: the pairing code for the phone app (service/phone_gateway/qr.py), which a Mac draws
+# with CoreImage. Pure Python, BSD.
+segno==1.6.6
+# Linux only: one form for a phone number however it was written, to match people in texts
+# (service/providers/messages/numbers.py). Pure Python, Apache 2.0.
+phonenumbers==9.0.45
