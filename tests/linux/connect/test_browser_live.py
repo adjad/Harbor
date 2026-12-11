@@ -190,7 +190,8 @@ class Firefox:
                 archive.write(path, path.relative_to(extension).as_posix())
         self.origin = f"moz-extension://{FIREFOX_UUID}"
         self.port, self.session = free_port(), None
-        self.child = Child(["geckodriver", "--host", "127.0.0.1", "--port", str(self.port)],
+        # --allow-system-access: opening the panel takes a command in Firefox's own window.
+        self.child = Child(["geckodriver", "--allow-system-access", "--host", "127.0.0.1", "--port", str(self.port)],
                            log=folder / "firefox.log", env={**os.environ, "HOME": str(folder)})
 
     def _send(self, method, path, body=None):
@@ -222,7 +223,20 @@ class Firefox:
             "capabilities": {"alwaysMatch": {"browserName": "firefox", "moz:firefoxOptions": options}}})
         self.session = made["sessionId"]
         await self._call("/moz/addon/install", {"path": str(self.package), "temporary": True})
-        await self._call("/url", {"url": self.origin + "/popup.html"})
+        # WebDriver may not go to an extension's page, so Firefox opens it, as it opens a panel.
+        await self._call("/moz/context", {"context": "chrome"})
+        await self._call("/execute/sync", {"args": [self.origin + "/popup.html"], "script": (
+            "gBrowser.selectedTab = gBrowser.addTab(arguments[0],"
+            " {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});")})
+        await self._call("/moz/context", {"context": "content"})
+
+        async def panel():
+            for handle in await asyncio.to_thread(self._send, "GET", f"/session/{self.session}/window/handles"):
+                await self._call("/window", {"handle": handle})
+                if await self.popup("document.location.href") == self.origin + "/popup.html":
+                    return True
+            return False
+        await until(panel, "Firefox opens the panel")
 
     async def popup(self, script: str):
         return await self._call("/execute/sync", {"script": f"return ({script})", "args": []})
@@ -252,7 +266,7 @@ async def pair_read_act_reload_disconnect(browser, harbor, site):
     await browser.start()
     code, _ = await harbor.show_code()
     assert harbor.port in link.PORTS
-    shown = "!document.querySelector('#{}').hidden"
+    shown = "document.querySelector('#{}')?.hidden === false"
     await until(lambda: browser.popup(shown.format("unpaired")), "the panel asks for a code")
     typed = json.dumps("-".join((code[:4], code[4:8], code[8:])).lower())
     await browser.popup(f"(document.querySelector('#code').value = {typed},"
@@ -332,7 +346,13 @@ def test_pair_read_act_reload_disconnect(browser, site, tmp_path):
         try:
             await pair_read_act_reload_disconnect(driver, harbor, site)
         except BaseException:
-            print(driver.child.log.read_text(errors="replace")[-4000:])
+            try:
+                print("The panel:", await asyncio.wait_for(driver.popup(
+                    "[document.location.href, document.readyState, document.body?.innerText].join(' | ')"), 10))
+            except Exception as error:  # noqa: BLE001 - the test's own failure says more
+                print("The panel can't be read:", repr(error)[:500])
+            lines = driver.child.log.read_text(errors="replace").splitlines()
+            print("\n".join(line for line in lines if "dbus/" not in line)[-4000:])
             raise
         finally:
             await harbor.stop()
