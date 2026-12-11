@@ -894,25 +894,24 @@ def test_the_warning_says_the_old_values_stay_and_come_back(ring, crypto, client
 
 @pytest.fixture
 def card(monkeypatch):
-    """The caller is the card, as service/linux/peers.py says. Returns a switch."""
-    import service.linux as package
-    peers = types.ModuleType("service.linux.peers")
-    peers.answer = True
-    peers.is_shell = lambda request: peers.answer
-    monkeypatch.setitem(sys.modules, "service.linux.peers", peers)
-    monkeypatch.setattr(package, "peers", peers, raising=False)
-    return peers
+    """The caller is the card, as service/harbor_reset.py says. Returns a switch."""
+    said = types.SimpleNamespace(answer=True)
+    monkeypatch.setattr("service.harbor_reset.caller_is_shell", lambda request: said.answer, raising=False)
+    return said
 
 
 def test_only_the_card_may_remove_old_values(ring, crypto, client, card, monkeypatch):
-    import service.linux as package
     _switch_to_the_file(ring)
     S.set("com.harbor.assistant.mail", "a", "a newer one")
+    page = client.request("DELETE", "/linux/secrets/keyring", json={"agreed": True},
+                          headers={"Origin": "https://page.example"})
+    assert page.status_code == 403
     for answer in (False, None, "yes", 1):
         card.answer = answer
         assert _forget(client).status_code == 403
-    monkeypatch.setitem(sys.modules, "service.linux.peers", None)       # a build that can't tell
-    monkeypatch.delattr(package, "peers")
+    monkeypatch.setattr("service.harbor_reset.caller_is_shell", lambda request: 1 / 0)
+    assert _forget(client).status_code == 403
+    monkeypatch.delattr("service.harbor_reset.caller_is_shell")          # a build that can't tell
     assert _forget(client).status_code == 403 and len(ring.items) == 3
 
 
