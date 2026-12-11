@@ -548,8 +548,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         _copy(LINUX / "bin" / "harbor", stage / "bin" / "harbor", 0o755)
         copy_shell(lib / "shell" / "harbor_shell")
         copy_tree(LINUX / "doctor" / "harbor_doctor", lib / "shell" / "harbor_doctor")
-        if (LINUX / "jail").is_dir():
-            copy_tree(LINUX / "jail", lib / "jail")
+        _copy(LINUX / "jail" / "harbor_jail.py", lib / "jail" / "harbor_jail.py")      # the rest is for CI
         copy_sources(repo, sources, lib / "backend")
         if not (lib / "backend" / "service" / "main.py").is_file():
             raise BuildError("service/main.py is not among the packaged sources")

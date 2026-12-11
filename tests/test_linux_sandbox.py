@@ -744,6 +744,11 @@ def test_commands_and_skills_stay_off_until_their_rules_are_in(ready, monkeypatc
     tools = security.tools()
     assert set(tools) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
     assert S.COMMANDS_OFF and set(tools.values()) == {S.COMMANDS_OFF}
+    monkeypatch.setattr(security.secrets, "quick_status", lambda: {"state": "ready", "detail": "ok"})
+    for form in (BWRAP, LANDLOCK):
+        monkeypatch.setattr(S, "_found", form)
+        assert security.doctor()[1] == ("Command sandbox", "limited",
+                                        "Document readers run in a sandbox. " + S.COMMANDS_OFF)
 
 
 def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
@@ -754,6 +759,35 @@ def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch)
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert scopes.describe([], []) == "Sandboxed: cannot read or write any of your files."
     assert scopes.describe([linux / "In"], []).endswith(" — nothing else.")
+
+
+def test_a_document_is_never_written_to_disk(ready, monkeypatch):
+    """Its text would stay in free disk space, outside an encrypted folder."""
+    from service import documents
+    _helper(monkeypatch, ready, "import json; order = json.loads(os.pread(int(sys.argv[2]), 1 << 20, 0))\n"
+            "started(); os.execv(order['argv'][0], order['argv'])")
+    monkeypatch.setattr(S, "reader", lambda argv, *a, **k: S._command(
+        BWRAP, [sys.executable, "-c", "import json, sys; print(json.dumps({'text': sys.stdin.read()}))"], cwd="/"))
+    held, real = [], S.private_file
+
+    def watched(name, data=b""):
+        held.append((name, data))
+        return real(name, data)
+    monkeypatch.setattr(S, "private_file", watched)
+    for each in ("TemporaryFile", "NamedTemporaryFile", "mkstemp", "SpooledTemporaryFile"):
+        if hasattr(os, "memfd_create") or each != "TemporaryFile":
+            monkeypatch.setattr(documents.tempfile, each, lambda *a, **k: 1 / 0)
+    assert documents.read_contained("a.txt", "invented é".encode())[0] == "invented é"
+    assert ("harbor-document", "invented é".encode()) in held
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="memfd and its seals are Linux's")
+def test_what_is_handed_over_is_in_memory_and_can_not_be_changed():
+    with S.private_file("x", b"invented") as given:
+        assert os.readlink(f"/proc/self/fd/{given.fileno()}").startswith("/memfd:x")
+        assert given.read() == b"invented"
+        with pytest.raises(OSError):
+            os.pwrite(given.fileno(), b"other", 0)
 
 
 @pytest.mark.parametrize("path", ["/home", "/root", "/mnt", "/run", "/proc/1", "/sys/kernel", "/dev/shm/x", "/opt"])

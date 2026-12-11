@@ -60,11 +60,20 @@ class Form:
 
 # -- handing a command to the helper --------------------------------------------------------
 
-def _private_file(name: str):
-    """A file with no name that anybody else could open."""
+def private_file(name: str, data: bytes = b""):
+    """An open file in memory, never on disk, with no name that anybody else could open. With
+    `data` it holds that, can't be changed any more and is read from its start."""
     if hasattr(os, "memfd_create"):
-        return os.fdopen(os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b", buffering=0)
-    return tempfile.TemporaryFile(buffering=0)
+        made = os.fdopen(os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b", buffering=0)
+    else:                               # a Mac, where only tests come here
+        made = tempfile.TemporaryFile(buffering=0)
+    if data:
+        left = memoryview(data)
+        while left:
+            left = left[made.write(left):]
+        made.seek(0)
+        _seal(made.fileno())
+    return made
 
 
 class Command(list):
@@ -73,11 +82,8 @@ class Command(list):
     Start it with `given`, or the helper has nothing to run. `outcome` is the helper's own word."""
 
     def __init__(self, policy: dict, argv: list[str]):
-        self.order, self.report = _private_file("harbor-order"), _private_file("harbor-report")
-        data = memoryview(json.dumps({"policy": policy, "argv": argv}).encode())
-        while data:
-            data = data[self.order.write(data):]
-        _seal(self.order.fileno())
+        self.order = private_file("harbor-order", json.dumps({"policy": policy, "argv": argv}).encode())
+        self.report = private_file("harbor-report")
         super().__init__([sys.executable, "-I", "-S", str(_jail_file()), "--start", str(self.order.fileno()),
                           str(self.report.fileno())])
 

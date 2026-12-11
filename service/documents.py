@@ -454,9 +454,8 @@ def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_
         raise ValueError(TOO_SLOW)
     try:
         command = _contained([sys.executable, "-I", "-B", "-c", _CHILD, PurePath(name or "").name[:200], "large"], None)
-        with tempfile.TemporaryFile() as given:             # no name, so nothing else can open it
-            given.write(data)
-            given.seek(0)
+        from service.linux import sandbox
+        with sandbox.private_file("harbor-document", data) as given:       # never on disk
             child = subprocess.Popen(command, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True,
                                      **getattr(command, "given", {}))

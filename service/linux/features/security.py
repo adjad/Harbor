@@ -52,6 +52,8 @@ def _sandbox_row() -> tuple[str, str, str]:
     if form is None:
         said = sandbox.NOT_YET if state == "checking" else sandbox.NOT_HERE
         return ("Command sandbox", "limited" if state == "checking" else "missing", said)
+    if sandbox.COMMANDS_OFF:            # the limits below are about commands and skills
+        return ("Command sandbox", "limited", f"Document readers run in a sandbox. {sandbox.COMMANDS_OFF}")
     limits = []
     if not form.ports:
         limits.append("this system is too old to let commands and skills use the internet safely, so they can't")
