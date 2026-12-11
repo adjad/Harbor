@@ -1134,8 +1134,6 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
-    # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
-    "tests/test_linux_capabilities.py",
     # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
     "tests/test_linux_secrets.py",
     # The real keyring library against a scripted session bus on a socket in /tmp.
@@ -1148,6 +1146,8 @@ ADDITIONAL_FULL_TESTS = {
     # The Linux vault, against a stand-in gocryptfs and a stand-in password store.
     "tests/test_linux_vault.py",
     "tests/test_linux_vault_crashes.py",
+    # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
+    "tests/test_linux_capabilities.py",
     "tests/test_linux_dirs.py",
     "tests/test_linux_hardware.py",
     "tests/test_linux_signals.py",
