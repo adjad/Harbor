@@ -38,16 +38,19 @@ def enabled(environ: Mapping[str, str] = os.environ) -> bool:
 
 
 def set_enabled(on: bool, environ: Mapping[str, str] = os.environ) -> str:
-    """"" when it worked, else one sentence."""
+    """"" when it worked, else one sentence. Removing a package cannot reach a file in someone's home:
+    TryExec has the desktop skip this one once Harbor is gone, and the mark lets the uninstaller know it."""
     target = file(environ)
     try:
         if not on:
             target.unlink(missing_ok=True)
             return ""
         target.parent.mkdir(parents=True, exist_ok=True)
+        program = command(environ)
         target.write_text("[Desktop Entry]\nType=Application\nName=Harbor\nIcon=com.harbor.assistant\n"
-                          f"Exec={_quoted(command(environ))} window --hidden\n"
-                          "X-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+                          "TryExec=" + program.replace("\\", "\\\\") + "\n"
+                          f"Exec={_quoted(program)} window --hidden\n"
+                          "X-GNOME-Autostart-enabled=true\nX-Harbor-Linux=true\n", encoding="utf-8")
     except OSError as error:
         return f"Harbor could not write {target}: {error.strerror}."
     names = environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")

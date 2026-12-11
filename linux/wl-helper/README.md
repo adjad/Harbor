@@ -16,7 +16,7 @@ Stdout, one JSON object per line, flushed:
 
 Only `app_id` is reported, never a window title. Strings are escaped as JSON; invalid UTF-8 bytes become U+FFFD.
 Stdin, one command per line: `inhibit on`, `inhibit off`, `quit`.
-Exit 0 on `quit`, stdin EOF, parent death or the compositor closing. Exit 3 with one stderr line when there is
+Exit 0 on `quit`, stdin EOF (so also when the program that started it dies) or the compositor closing. Exit 3 with one stderr line when there is
 no Wayland display. If no protocol is offered it prints `ready` with all false and exits 0.
 Idle uses `get_input_idle_notification` when the compositor offers version 2, so a video player
 inhibiting idle does not hide that the person left; otherwise `get_idle_notification`. The first seat is used.
@@ -33,7 +33,7 @@ but a permissive licence in the file's own header.
 
 ## Not proven
 
-- Never compiled or run on the machine it was written on (macOS). It was checked with stub headers only.
+- It runs in CI under headless sway (`tests/linux/shell/check_wl_helper.py`), not yet on a real desktop.
 - Compositors may ignore an idle inhibitor on a surface that is never mapped, which is what this creates.
 - Behaviour on seat or global removal and with more than one seat is untested against a real compositor.
 - GNOME does not offer these protocols; Harbor uses Mutter's D-Bus there instead.
