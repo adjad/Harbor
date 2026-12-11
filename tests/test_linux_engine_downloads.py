@@ -210,12 +210,19 @@ def test_a_computer_too_small_is_sent_to_a_cloud_provider(page, monkeypatch):
     monkeypatch.setattr(page.engine, "_devices", [])
     body = page.client.get("/engine/linux").json()
     assert not body["local"] and "cloud provider" in body["no_local_reason"]
+    assert "This computer has 4.0 GB of memory" in body["no_local_reason"]
     assert body["device"]["recommend"] == "cloud" and body["recommended"] is None
 
 
 def test_choices_are_saved_and_checked(page):
     body = page.client.post("/engine/linux/choice", json={"model": SMALL, "device": "cpu:CPU"}).json()
-    assert body["choice"] == {"model": SMALL, "device": "cpu:CPU"}
+    assert {name: body["choice"][name] for name in ("model", "device", "layers", "context")} == \
+        {"model": SMALL, "device": "cpu:CPU", "layers": "auto", "context": 0}
+    assert body["choice"]["set_in_file"] == []
+    body = page.client.post("/engine/linux/choice", json={"layers": 20, "context": 32768}).json()
+    assert (body["choice"]["layers"], body["choice"]["context"]) == ("20", 32768)
+    for wrong in ({"layers": "most"}, {"layers": -1}, {"context": 4096}, {"context": "32768"}):
+        assert page.client.post("/engine/linux/choice", json=wrong).status_code == 422
     assert page.client.post("/engine/linux/choice", json={"model": "../x"}).status_code == 422
     assert page.client.post("/engine/linux/choice", json={}).status_code == 422
     assert page.client.post("/engine/linux/choice", json={"model": ["x"]}).status_code == 422

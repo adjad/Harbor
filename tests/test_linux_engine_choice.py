@@ -87,12 +87,12 @@ def test_the_model_that_is_here_stands_in_for_the_recommended_one():
 
 def test_a_small_computer_is_never_given_the_larger_model_unasked():
     assert steps({SMALL, LARGE}, [], gb(8)) == [(SMALL, "cpu", "0")]
-    assert steps({SMALL, LARGE}, [], gb(16), model_choice=LARGE)[0] == (LARGE, "cpu", "0")
+    assert steps({SMALL, LARGE}, [], gb(16), choice=choose.Choice(model=LARGE))[0] == (LARGE, "cpu", "0")
 
 
-def test_a_roomy_card_gets_the_longer_context_and_keeps_pictures_on_the_card():
+def test_a_roomy_card_gets_the_longest_context_and_keeps_pictures_on_the_card():
     plan = choose.recommend(MODELS, [card(16384)], gb(32))
-    assert plan.context == choose.LONG_CONTEXT and plan.projector and plan.projector_on_device
+    assert plan.context == choose.CONTEXT_STEPS[-1] and plan.projector and plan.projector_on_device
 
 
 # -- devices -------------------------------------------------------------------------------------

@@ -1,29 +1,89 @@
 """What Harbor remembers about this computer's engine, in <data>/engine/linux.json:
 the person's choices, each device's result and speed, and the drivers they were
-measured with. A driver or engine change drops the results, never the choices."""
+measured with. A driver or engine change drops the results, never the choices.
+
+The same choices can also be written by hand, in $XDG_CONFIG_HOME/harbor/engine.json
+(~/.config/harbor/engine.json), for when the automatic choice is wrong and Settings can't be
+reached. What is set there wins over Settings:
+    {"model": "<model id>", "device": "cpu" or a device key, "layers": "all" or a number,
+     "context": 32768}
+A value that isn't one of these is ignored, and `harbor doctor` says so."""
 from __future__ import annotations
 
 import json
 import logging
 import math
+import os
 import threading
 from pathlib import Path
+from typing import Mapping
 
-from .choose import Speed
+from .choose import Choice, Speed
 from .process import write_private
 
 log = logging.getLogger(__name__)
 
 SCHEMA = 1
 AUTO = "auto"
+LEAST_CONTEXT, MOST_CONTEXT = 8192, 1048576
+FIELDS = ("model", "device", "layers", "context")
+
+
+def config_path(environ: Mapping[str, str] = os.environ) -> Path:
+    base = environ.get("XDG_CONFIG_HOME", "")
+    folder = Path(base) if os.path.isabs(base) else Path(environ.get("HOME") or Path.home()) / ".config"
+    return folder / "harbor" / "engine.json"
+
+
+def layers_value(value) -> str | None:
+    """ "auto", "all" or a number of layers, as --gpu-layers takes it; None: not one of these."""
+    if type(value) is int and 0 <= value <= 999:
+        return str(value)
+    if isinstance(value, str) and (value in (AUTO, "all") or (value.isdigit() and int(value) <= 999)):
+        return str(int(value)) if value.isdigit() else value
+    return None
+
+
+def context_value(value) -> int | None:
+    """0 (Harbor decides) or a context Harbor's tools fit in; None: not one of these."""
+    if type(value) is int and (value == 0 or LEAST_CONTEXT <= value <= MOST_CONTEXT):
+        return value
+    return None
+
+
+def read_config(path: Path) -> tuple[dict, list[str]]:
+    """The choices set in the config file, and the names of any it sets wrongly."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, []
+    except (OSError, ValueError, RecursionError):
+        return {}, ["the file"]
+    if not isinstance(doc, dict):
+        return {}, ["the file"]
+    found, wrong = {}, []
+    for name in FIELDS:
+        if name not in doc:
+            continue
+        value = doc[name]
+        value = (value if isinstance(value, str) and value.strip() else None) if name in ("model", "device") \
+            else layers_value(value) if name == "layers" else context_value(value)
+        if value is None:
+            wrong.append(name)
+        else:
+            found[name] = value
+    wrong += sorted(set(doc) - set(FIELDS))
+    return found, wrong
 
 
 class State:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, config: Path | None = None):
         self.path = path
+        self.config = config if config is not None else config_path()
         self._lock = threading.RLock()
         self.keep = True            # False: this process only looks (harbor doctor)
-        self.model = self.device = AUTO
+        self.model = self.device = self.layers = AUTO
+        self.context = 0
         self.vision = True
         self.stamp: list[str] = []
         self.results: dict[str, dict] = {}      # device key -> {"ok", "reason", "read_tps", "write_tps"}
@@ -39,6 +99,10 @@ class State:
         for name in ("model", "device"):
             if isinstance(doc.get(name), str) and doc[name]:
                 setattr(self, name, doc[name])
+        if (layers := layers_value(doc.get("layers"))) is not None:
+            self.layers = layers
+        if (context := context_value(doc.get("context"))) is not None:
+            self.context = context
         if isinstance(doc.get("vision"), bool):
             self.vision = doc["vision"]
         if isinstance(doc.get("stamp"), list) and all(isinstance(item, str) for item in doc["stamp"]):
@@ -58,21 +122,37 @@ class State:
         if not self.keep:
             return
         with self._lock:
-            text = json.dumps({"schema": SCHEMA, "model": self.model, "device": self.device, "vision": self.vision,
-                               "stamp": self.stamp, "results": self.results}, indent=1)
+            text = json.dumps({"schema": SCHEMA, "model": self.model, "device": self.device, "layers": self.layers,
+                               "context": self.context, "vision": self.vision, "stamp": self.stamp,
+                               "results": self.results}, indent=1)
             write_private(self.path, text)
 
-    def choose(self, *, model: str | None = None, device: str | None = None, vision: bool | None = None) -> None:
+    def choose(self, *, model: str | None = None, device: str | None = None, vision: bool | None = None,
+               layers: str | None = None, context: int | None = None) -> None:
         with self._lock:
-            before = self.model, self.device, self.vision
+            before = self.model, self.device, self.vision, self.layers, self.context
             self.model = model if model is not None else self.model
             self.device = device if device is not None else self.device
             self.vision = vision if vision is not None else self.vision
+            self.layers = layers if layers is not None else self.layers
+            self.context = context if context is not None else self.context
             try:
                 self.save()
             except OSError:
-                self.model, self.device, self.vision = before
+                self.model, self.device, self.vision, self.layers, self.context = before
                 raise
+
+    def choice(self) -> Choice:
+        """What the person set: the config file's values over the ones from Settings."""
+        found, _ = read_config(self.config)
+        with self._lock:
+            mine = {"model": self.model, "device": self.device, "layers": self.layers, "context": self.context}
+        return Choice(**{**mine, **found})
+
+    def set_by_file(self) -> tuple[list[str], list[str]]:
+        """The choices the config file sets, and those it sets wrongly (which are ignored)."""
+        found, wrong = read_config(self.config)
+        return sorted(found), wrong
 
     def match(self, stamp: list[str]) -> bool:
         """Whether the results still describe this computer; if not, they are dropped."""

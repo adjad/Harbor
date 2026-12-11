@@ -1,25 +1,17 @@
-"""The owner's hardware, and the low end Harbor must stay usable on, as a table.
+"""Device, model, layer split and context over a grid of computers, not a list of named ones.
 
-Each machine is the engine's own device listing (`llama-server -lv 5 --list-devices`, in the
-pinned build's words, with invented free sizes), read by devices.parse, then given to the same
-choose.recommend and choose.ladder the engine uses. Memory is what /proc/meminfo reports for that
-much RAM. Pure: nothing is started.
-
-| Machine                                 | Device chosen            | Model | Context | Picture reader      |
-|-----------------------------------------|--------------------------|-------|---------|---------------------|
-| RX 7900 XT 20 GB + 64 GB (+ Ryzen iGPU) | the 7900 XT, all layers  | E4B   | 32,768  | on the card         |
-| Intel iGPU + 16 GB, not yet measured    | processor                | E2B   | 16,384  | loaded when needed  |
-| Intel iGPU + 16 GB, measured faster     | the iGPU, all layers     | E2B   | 16,384  | loaded when needed  |
-| AMD APU (512 MB carve-out) + 16 GB      | the APU once measured    | E2B   | 16,384  | loaded when needed  |
-| RTX 3060 12 GB, NVIDIA driver + pack    | CUDA0                    | E4B   | 32,768  | on the card         |
-| RTX 3060 12 GB, no NVIDIA driver (NVK)  | Vulkan0                  | E4B   | 32,768  | on the card         |
-| GTX 1650 4 GB + 16 GB                   | the card                 | E2B   | 16,384  | loaded when needed  |
-| Intel Arc A770 16 GB + 32 GB            | the card                 | E4B   | 32,768  | on the card         |
-| No graphics, no AVX2, 16 GB DDR3        | processor (sandybridge)  | E2B   | 16,384  | loaded when needed  |
-| No graphics, no AVX2, 8 GB DDR3         | processor (sse42)        | E2B   | 16,384  | loaded when needed  |
+Dimensions: system memory (6 to 64 GB, as /proc/meminfo reports it), a separate card's memory (2 to
+24 GB) from every vendor and driver Harbor meets (AMD on RADV, Intel Arc on ANV, NVIDIA on its own
+driver, on NVK and on CUDA), built-in graphics that share system memory (Intel, an AMD APU with a
+small carve-out), each unmeasured, measured slow or measured fast, and the processor. Each machine
+is read through devices.parse from the engine's own listing, then given to the same
+choose.recommend and choose.ladder the engine uses. Every cell is checked against rules that hold
+for any computer; a few anchors pin the machines the owner named. Pure: nothing is started.
 """
 from __future__ import annotations
 
+import itertools
+import json
 import signal
 import sys
 from pathlib import Path
@@ -27,118 +19,232 @@ from types import SimpleNamespace
 
 import pytest
 
-from service.engine.linux import choose, cuda, devices, layout, process
-from service.engine.linux.choose import Speed
-from service.engine.linux.devices import CPU
+from service.engine.linux import choose, cuda, devices, layout, process, state
+from service.engine.linux.choose import CONTEXT, CONTEXT_STEPS, Choice, Plan, Speed
+from service.engine.linux.devices import CPU, CPU_KIND, DISCRETE
 from service.engine.linux.memory import Memory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux" / "packaging"))
 import engine_files  # noqa: E402
 
 MODELS = layout.lock().models
-E2B, E4B = (model.id for model in MODELS)
+BY_SIZE = sorted(MODELS, key=lambda model: model.file.size)
+SMALLEST, LARGEST = BY_SIZE[0], BY_SIZE[-1]
 FAST, SLOW = Speed(1200, 45), Speed(120, 12)
-GB = 1024
+
+RAM_GB = (6, 8, 12, 16, 24, 32, 64)
+VRAM_GB = (2, 4, 6, 8, 12, 16, 20, 24)
+# (listing prefix, name, driver line or None for CUDA): one card of each kind Harbor meets.
+VENDORS = {
+    "amd-radv": ("Vulkan", "AMD Radeon RX 7900 XT (RADV NAVI31)", "radv"),
+    "intel-arc": ("Vulkan", "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver"),
+    "nvidia-vulkan": ("Vulkan", "NVIDIA GeForce RTX 3060", "NVIDIA"),
+    "nvidia-nvk": ("Vulkan", "NVIDIA GeForce RTX 3060 (NVK GA106)", "NVK"),
+    "nvidia-cuda": ("CUDA", "NVIDIA GeForce RTX 3060", None),
+}
+BUILT_IN = {
+    "intel-igpu": ("Intel(R) UHD Graphics 770 (ADL-S GT1)", "Intel open-source Mesa driver", 7900),
+    "amd-apu": ("AMD Radeon 780M Graphics (RADV PHOENIX)", "radv", 512),         # reports its carve-out
+}
 
 
-def listing(*cards: tuple[str, str, str, int, int, int | None]) -> str:
-    """The engine's own words for (prefix+index, name, driver, total MiB, free MiB, uma)."""
-    log, lines = [], ["Available devices:"]
-    for index, (device, name, driver, total, free, uma) in enumerate(cards):
-        if uma is not None:
-            log.append(f"ggml_vulkan: {device.removeprefix('Vulkan')} = {name} ({driver}) | uma: {uma} | fp16: 1 "
-                       f"| bf16: 0 | warp size: 64 | shared memory: 65536 | int dot: 1 | matrix cores: none")
-        lines.append(f"  {device}: {name} ({total} MiB, {free} MiB free)")
+def ram(gb: int) -> Memory:
+    """What a computer sold with `gb` reports: a little less, and about 70% of it free."""
+    total = int(gb * 1024 * 0.97)
+    return Memory(total, int(total * 0.7))
+
+
+def listing(cards: list[tuple[str, str, str | None, int, bool]]) -> str:
+    """The engine's own words for (prefix, name, driver, MiB, built in)."""
+    log, lines, index = [], ["Available devices:"], {"Vulkan": 0, "CUDA": 0}
+    for prefix, name, driver, mib, built_in in cards:
+        number = index[prefix]
+        index[prefix] += 1
+        if driver is not None:
+            log.append(f"ggml_vulkan: {number} = {name} ({driver}) | uma: {int(built_in)} | fp16: 1 | bf16: 0")
+        lines.append(f"  {prefix}{number}: {name} ({mib} MiB, {max(0, mib - 300)} MiB free)")
     return "\n".join([*log, *lines]) + "\n"
 
 
-RX_7900_XT = ("Vulkan1", "AMD Radeon RX 7900 XT (RADV NAVI31)", "radv", 20464, 19900, 0)
-RYZEN_IGPU = ("Vulkan0", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", "radv", 32768, 30000, 1)
-UHD_770 = ("Vulkan0", "Intel(R) UHD Graphics 770 (ADL-S GT1)", "Intel open-source Mesa driver", 7900, 7900, 1)
-APU_780M = ("Vulkan0", "AMD Radeon 780M Graphics (RADV PHOENIX)", "radv", 512, 400, 1)
-RTX_CUDA = ("CUDA0", "NVIDIA GeForce RTX 3060", "", 12288, 11800, None)
-RTX_VULKAN = ("Vulkan0", "NVIDIA GeForce RTX 3060", "NVIDIA", 12288, 11800, 0)
-RTX_NVK = ("Vulkan0", "NVIDIA GeForce RTX 3060 (NVK GA106)", "NVK", 12288, 11800, 0)
-GTX_1650 = ("Vulkan0", "NVIDIA GeForce GTX 1650 (NVK TU117)", "NVK", 4096, 3900, 0)
-ARC_A770 = ("Vulkan0", "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver", 16288, 16000, 0)
-
-# MemTotal for that much RAM: a little less than it, and less again for a built-in graphics
-# processor's carve-out.
-RAM_64, RAM_32, RAM_16, RAM_16_APU, RAM_8 = Memory(63_400, 55_000), Memory(31_700, 24_000), \
-    Memory(15_800, 10_500), Memory(15_300, 10_000), Memory(7_800, 5_000)
+def card(vendor: str, gb: int) -> devices.Device:
+    prefix, name, driver = VENDORS[vendor]
+    return devices.parse(listing([(prefix, name, driver, gb * 1024, False)]))[0]
 
 
-MACHINES = [
-    # name, listing, memory, speeds by device id, model, device id, layers, context, pictures on device
-    ("RX 7900 XT + 64 GB", [RYZEN_IGPU, RX_7900_XT], RAM_64, {}, E4B, "Vulkan1", "all", choose.LONG_CONTEXT, True),
-    ("Intel iGPU + 16 GB, unmeasured", [UHD_770], RAM_16, {}, E2B, "none", "0", choose.CONTEXT, False),
-    ("Intel iGPU + 16 GB, measured", [UHD_770], RAM_16, {"Vulkan0": FAST, "none": SLOW}, E2B, "Vulkan0", "all",
-     choose.CONTEXT, False),
-    ("AMD APU + 16 GB, measured", [APU_780M], RAM_16_APU, {"Vulkan0": FAST, "none": SLOW}, E2B, "Vulkan0", "all",
-     choose.CONTEXT, False),
-    ("RTX 3060, CUDA pack", [RTX_CUDA, RTX_VULKAN], RAM_32, {}, E4B, "CUDA0", "all", choose.LONG_CONTEXT, True),
-    ("RTX 3060, no NVIDIA driver", [RTX_NVK], RAM_32, {}, E4B, "Vulkan0", "all", choose.LONG_CONTEXT, True),
-    ("GTX 1650 4 GB + 16 GB", [GTX_1650], RAM_16, {}, E2B, "Vulkan0", "all", choose.CONTEXT, False),
-    ("Arc A770 + 32 GB", [ARC_A770], RAM_32, {}, E4B, "Vulkan0", "all", choose.LONG_CONTEXT, True),
-    ("CPU only, 16 GB DDR3", [], RAM_16, {}, E2B, "none", "0", choose.CONTEXT, False),
-    ("CPU only, 8 GB DDR3", [], RAM_8, {}, E2B, "none", "0", choose.CONTEXT, False),
-]
+def built_in(kind: str) -> devices.Device:
+    name, driver, mib = BUILT_IN[kind]
+    return devices.parse(listing([("Vulkan", name, driver, mib, True)]))[0]
 
 
-def found(cards) -> list[devices.Device]:
-    return devices.parse(listing(*cards))
+def model(model_id: str):
+    return next(entry for entry in MODELS if entry.id == model_id)
 
 
-@pytest.mark.parametrize("name, cards, memory, speeds, model, device, layers, context, on_device",
-                         MACHINES, ids=[row[0] for row in MACHINES])
-def test_each_machine_gets_its_tier(name, cards, memory, speeds, model, device, layers, context, on_device):
-    here = found(cards)
-    by_id = {d.id: d.key for d in (*here, CPU)}
-    plan = choose.recommend(MODELS, here, memory, {by_id[d]: speed for d, speed in speeds.items()})
-    assert (plan.model, plan.device.id, plan.layers, plan.context) == (model, device, layers, context), name
-    assert plan.projector_on_device is on_device, name
-    # What is offered is also the first thing the engine starts, with what is installed.
-    first = choose.ladder(MODELS, {E2B, E4B}, here, memory, {by_id[d]: s for d, s in speeds.items()})[0]
-    assert (first.model, first.device.id) == (model, device), name
+def outcome(plan: Plan | None):
+    return None if plan is None else (plan.model, plan.layers, plan.context, plan.projector, plan.projector_on_device)
 
 
-@pytest.mark.parametrize("cards, kinds", [
-    ([RYZEN_IGPU, RX_7900_XT], ["integrated", "discrete"]),
-    ([UHD_770], ["integrated"]), ([APU_780M], ["integrated"]), ([ARC_A770], ["discrete"]),
-    ([RTX_CUDA, RTX_VULKAN], ["discrete", "discrete"]), ([RTX_NVK], ["discrete"]),
-])
-def test_every_vendor_is_read_as_the_kind_of_device_it_is(cards, kinds):
-    assert [d.kind for d in found(cards)] == kinds
+def check_plan(plan: Plan, memory: Memory, strict: bool = True) -> None:
+    """What holds for any plan on any computer. Not `strict`: one the person chose or the only one
+    downloaded, which only has to fit."""
+    entry = model(plan.model)
+    # It leaves the desktop, a browser and the live reserve their memory.
+    assert choose.system_need_mb(entry, plan) <= choose.system_room_mb(memory)
+    assert plan.context in CONTEXT_STEPS and plan.context <= entry.shape.context_max
+    if plan.device.kind == CPU_KIND:
+        assert plan.layers == "0" and not plan.projector_on_device
+    elif plan.device.kind == DISCRETE and plan.layers == "all":
+        on_card = choose.working_mb(entry, plan.context) + (choose.projector_mb(entry) if plan.projector_on_device else 0)
+        assert on_card <= choose.room_mb(plan.device, memory)
+    elif plan.device.kind == DISCRETE:
+        layers = int(plan.layers)
+        assert choose.CARD_SHARE_MIN * entry.shape.layers <= layers < entry.shape.layers
+        assert layers * choose.layer_mb(entry, plan.context) + choose._SCRATCH_MB <= choose.room_mb(plan.device, memory)
+        assert not plan.projector_on_device
+    else:                                                   # built-in graphics: shared memory
+        assert plan.layers == "all" and not plan.projector_on_device
+    if plan.model != SMALLEST.id and plan.device.kind != DISCRETE and strict:
+        # A larger model on shared memory leaves the desktop most of it.
+        assert choose.footprint_mb(entry, CONTEXT) <= choose.SHARED_SHARE * memory.total_mb
+    if plan.projector and plan.device.kind != DISCRETE and strict:
+        assert choose.footprint_mb(entry, CONTEXT) + choose.projector_mb(entry) <= choose.SHARED_SHARE * memory.total_mb
 
 
-def test_a_software_driver_is_never_a_graphics_device():
-    lavapipe = ("Vulkan0", "llvmpipe (LLVM 19.1.1, 256 bits)", "llvmpipe", 15800, 15800, 1)
-    assert found([lavapipe]) == []
+# -- separate cards ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("gb", RAM_GB)
+@pytest.mark.parametrize("vram", VRAM_GB)
+def test_every_card_on_every_memory_size(gb, vram):
+    memory = ram(gb)
+    results = {}
+    for vendor in VENDORS:
+        found = [card(vendor, vram)]
+        plan = choose.recommend(MODELS, found, memory)
+        assert plan is not None and plan.device.kind == DISCRETE, (vendor, vram, gb)
+        check_plan(plan, memory)
+        for step in choose.ladder(MODELS, {entry.id for entry in MODELS}, found, memory):
+            check_plan(step, memory)
+        results[vendor] = outcome(plan)
+    # Nothing depends on whose card it is: only on its memory and the computer's.
+    assert len(set(results.values())) == 1, results
 
 
-def test_built_in_graphics_are_budgeted_from_system_memory_not_reported_memory():
-    """The APU reports 512 MB (its carve-out); the Ryzen iGPU reports 32 GB (every heap added up)."""
-    apu, igpu = found([APU_780M])[0], found([RYZEN_IGPU])[0]
-    assert choose.room_mb(apu, RAM_16_APU) == choose.room_mb(CPU, RAM_16_APU) > 0
-    assert choose.room_mb(igpu, RAM_16) == choose.room_mb(CPU, RAM_16) < igpu.total_mb
-    assert choose.room_mb(apu, RAM_16_APU, now=True) == choose.system_room_mb(RAM_16_APU, now=True)
+@pytest.mark.parametrize("gb", RAM_GB)
+def test_a_larger_card_never_gets_less(gb):
+    rank = lambda plan: (model(plan.model).file.size, plan.layers == "all")  # noqa: E731
+    found = [rank(choose.recommend(MODELS, [card("amd-radv", vram)], ram(gb))) for vram in VRAM_GB]
+    assert found == sorted(found)
 
 
-@pytest.mark.parametrize("memory", [RAM_16, RAM_16_APU])
-def test_sixteen_gigabytes_shared_keeps_the_smaller_model_however_fast(memory):
-    igpu = found([UHD_770])[0]
-    plan = choose.recommend(MODELS, [igpu], memory, {igpu.key: Speed(5000, 200), CPU.key: SLOW})
-    assert plan.model == E2B and not plan.projector
+@pytest.mark.parametrize("vram", VRAM_GB)
+def test_more_system_memory_never_gets_less_beside_a_card(vram):
+    found = [outcome(choose.recommend(MODELS, [card("amd-radv", vram)], ram(gb))) for gb in RAM_GB]
+    sizes = [model(entry[0]).file.size for entry in found]
+    assert sizes == sorted(sizes) and [entry[2] for entry in found] == sorted(entry[2] for entry in found)
 
 
-@pytest.mark.parametrize("memory", [RAM_16, RAM_16_APU, RAM_8])
-def test_a_low_end_machine_keeps_room_for_the_desktop(memory):
-    """Offered with a desktop and a browser open (SYSTEM_RESERVE_MB in use), the model still leaves
-    the live reserve free."""
-    plan = choose.recommend(MODELS, found([UHD_770]), memory, {})
-    model = layout.lock().model(plan.model)
-    with_browser = memory.total_mb - choose.SYSTEM_RESERVE_MB
-    assert choose.system_need_mb(model, plan) + choose.live_reserve_mb(memory) <= with_browser
+def test_a_card_too_small_for_the_whole_model_shares_it_with_the_processor():
+    plan = choose.recommend(MODELS, [card("nvidia-nvk", 2)], ram(16))
+    layers = int(plan.layers)
+    assert plan.model == SMALLEST.id and 0 < layers < SMALLEST.shape.layers
+    # The layers left here are counted in what the processor's side needs.
+    whole = choose.replace(plan, layers="all")
+    assert choose.system_need_mb(SMALLEST, plan) > choose.system_need_mb(SMALLEST, whole)
+
+
+def test_a_model_harbor_wouldnt_choose_still_runs_when_it_is_the_only_one_here():
+    plans = choose.ladder(MODELS, {LARGEST.id}, [], ram(16))
+    assert plans and plans[0].model == LARGEST.id and plans[0].device is CPU
+    for plan in plans:
+        assert choose.system_need_mb(LARGEST, plan) <= choose.system_room_mb(ram(16))
+
+
+def test_a_card_with_room_for_too_few_layers_is_left_to_the_processor():
+    tiny = card("amd-radv", 1)
+    assert choose._split(SMALLEST, tiny, ram(16)) is None
+    assert choose.recommend(MODELS, [tiny], ram(16)).device is CPU
+
+
+# -- shared memory -------------------------------------------------------------------------------
+
+SPEEDS = {"unmeasured": None, "slow": SLOW, "fast": FAST}
+PROCESSOR = Speed(300, 20)          # between the two, for the processor beside built-in graphics
+
+
+@pytest.mark.parametrize("gb", RAM_GB)
+@pytest.mark.parametrize("kind", [*BUILT_IN, "processor"])
+@pytest.mark.parametrize("pace", SPEEDS)
+def test_shared_memory_on_every_memory_size(gb, kind, pace):
+    memory, speed = ram(gb), SPEEDS[pace]
+    found = [] if kind == "processor" else [built_in(kind)]
+    device_key = CPU.key if kind == "processor" else found[0].key
+    speeds = {} if speed is None else {device_key: speed, **({} if kind == "processor" else {CPU.key: PROCESSOR})}
+    plan = choose.recommend(MODELS, found, memory, speeds)
+    if memory.total_mb < choose.floor_mb(MODELS):
+        assert plan is None
+        return
+    assert plan is not None
+    check_plan(plan, memory)
+    # A built-in graphics processor is used once measured faster than the processor, never before.
+    assert (plan.device.kind != CPU_KIND) == (kind != "processor" and pace == "fast")
+    # The larger model needs a measured pace that keeps a turn comfortable.
+    if plan.model != SMALLEST.id:
+        pace_here = choose.speed_for(model(plan.model), MODELS, speed)
+        assert pace_here is not None and pace_here.turn_seconds <= choose.COMFORTABLE_TURN_S
+    for step in choose.ladder(MODELS, {entry.id for entry in MODELS}, found, memory, speeds):
+        check_plan(step, memory)
+
+
+@pytest.mark.parametrize("kind", BUILT_IN)
+def test_built_in_graphics_are_budgeted_from_system_memory_whatever_they_report(kind):
+    found = built_in(kind)
+    for gb in RAM_GB:
+        assert choose.room_mb(found, ram(gb)) == choose.room_mb(CPU, ram(gb))
+
+
+def test_the_context_grows_with_what_is_left_and_with_the_pace_to_read_it():
+    igpu = built_in("intel-igpu")
+    small = [choose.recommend(MODELS, [igpu], ram(gb), {igpu.key: FAST, CPU.key: SLOW}) for gb in RAM_GB[1:]]
+    assert all(plan.context >= CONTEXT for plan in small)
+    # Unmeasured, or too slow to read more in time: the least context.
+    assert choose.recommend(MODELS, [], ram(64)).context == CONTEXT
+    assert choose.recommend(MODELS, [], ram(64), {CPU.key: SLOW}).context == CONTEXT
+    roomy = choose.recommend(MODELS, [card("amd-radv", 20)], ram(64))
+    assert roomy.context == min(CONTEXT_STEPS[-1], LARGEST.shape.context_max)
+
+
+# -- the floor -----------------------------------------------------------------------------------
+
+def test_the_floor_is_where_the_smallest_model_stops_fitting():
+    floor = choose.floor_mb(MODELS)
+    assert choose.fits(SMALLEST, CPU, Memory(floor, floor))
+    assert not choose.fits(SMALLEST, CPU, Memory(floor - 256, floor - 256))
+    assert 6 * 1024 < floor <= 8 * 1024 * 0.97          # a computer sold with 8 GB still runs locally
+
+
+def test_below_the_floor_the_answer_says_what_it_has_and_needs():
+    from service.engine.linux import runtime
+    text = runtime.no_room_text(ram(6))
+    assert "This computer has 5.8 GB of memory" in text and "about 7 GB" in text and "cloud provider" in text
+
+
+# -- loading: less context before less of anything else ------------------------------------------
+
+def test_a_load_with_less_free_memory_steps_the_context_down():
+    plan = choose.recommend(MODELS, [card("amd-radv", 20)], ram(64))
+    ways = choose.smaller_contexts(plan)
+    assert [way.context for way in ways] == sorted((step for step in CONTEXT_STEPS if step <= plan.context),
+                                                   reverse=True)
+    assert {way.key for way in ways} == {plan.key}       # failures are counted against one way
+
+
+@pytest.mark.parametrize("free, loads", [(10_000, True), (4_100, True), (3_900, False), (3_000, False)])
+def test_a_load_is_refused_when_it_would_take_the_last_free_memory(free, loads):
+    """The smallest model on the processor needs about 3 GB; on 16 GB a load must leave about 1 GB
+    free beside it."""
+    plan = Plan(SMALLEST.id, CPU)
+    need = choose.system_need_mb(SMALLEST, plan)
+    assert (need <= choose.system_room_mb(Memory(15_800, free), now=True)) is loads
 
 
 @pytest.mark.parametrize("total, reserve", [(7_800, 512), (15_800, 987), (31_700, 1981), (63_400, 2048)])
@@ -146,15 +252,74 @@ def test_the_live_reserve(total, reserve):
     assert choose.live_reserve_mb(Memory(total, 0)) == reserve
 
 
-@pytest.mark.parametrize("free, loads", [(10_000, True), (4_100, True), (3_900, False), (3_000, False)])
-def test_a_load_is_refused_when_it_would_take_the_last_free_memory(free, loads):
-    """E2B on the processor needs about 3 GB; on 16 GB a load must leave about 1 GB free beside it."""
-    plan = choose.Plan(E2B, CPU)
-    need = choose.system_need_mb(layout.lock().model(E2B), plan)
-    assert (need <= choose.system_room_mb(Memory(15_800, free), now=True)) is loads
+# -- the person's own choice ---------------------------------------------------------------------
+
+def test_a_layer_split_and_a_context_can_be_set_by_hand():
+    found = [card("amd-radv", 8)]
+    every = {entry.id for entry in MODELS}
+    chosen = choose.ladder(MODELS, every, found, ram(32), choice=Choice(layers="20", context=65536))
+    on_card = [plan for plan in chosen if plan.device.kind == DISCRETE]
+    assert on_card and all(plan.layers == "20" and plan.context == 65536 for plan in on_card)
+    # Fewer layers on the card than Harbor would put there: the rest is counted here, so the
+    # memory guard still stops a load that wouldn't leave the desktop its share.
+    whole = [choose.replace(plan, layers="all") for plan in on_card]
+    assert all(choose.system_need_mb(model(plan.model), plan) > choose.system_need_mb(model(plan.model), full)
+               for plan, full in zip(on_card, whole))
+    assert all(plan.layers == "0" for plan in chosen if plan.device.kind == CPU_KIND)
+    # More layers than the model has means all of them; a context past what it was trained for, the most.
+    big = choose.ladder(MODELS, every, found, ram(32), choice=Choice(layers="999", context=1048576))[0]
+    assert big.layers == str(model(big.model).shape.layers) and big.context == model(big.model).shape.context_max
+    assert choose.ladder(MODELS, every, found, ram(32), choice=Choice(device=CPU.key))[0].device is CPU
 
 
-# -- NVIDIA: CUDA when the driver allows it, else Vulkan --------------------------------------
+def test_the_config_file_wins_over_settings_and_bad_values_are_ignored(tmp_path):
+    config = tmp_path / "engine.json"
+    kept = state.State(tmp_path / "linux.json", config)
+    kept.choose(model=SMALLEST.id, layers="10", context=32768)
+    assert kept.choice() == Choice(model=SMALLEST.id, layers="10", context=32768)
+    config.write_text(json.dumps({"device": "cpu:CPU", "layers": 12, "context": 65536}))
+    assert kept.choice() == Choice(model=SMALLEST.id, device="cpu:CPU", layers="12", context=65536)
+    assert kept.set_by_file() == (["context", "device", "layers"], [])
+    config.write_text(json.dumps({"layers": "most", "context": 1000, "speed": 3, "model": LARGEST.id}))
+    assert kept.choice() == Choice(model=LARGEST.id, layers="10", context=32768)
+    assert kept.set_by_file() == (["model"], ["layers", "context", "speed"])
+    config.write_text("{not json")
+    assert kept.choice().layers == "10" and kept.set_by_file() == ([], ["the file"])
+    # Settings are kept across a restart; the file is read each time.
+    again = state.State(tmp_path / "linux.json", tmp_path / "absent.json")
+    assert again.choice() == Choice(model=SMALLEST.id, layers="10", context=32768)
+
+
+def test_the_config_file_is_under_the_persons_config_folder(tmp_path):
+    assert state.config_path({"XDG_CONFIG_HOME": str(tmp_path)}) == tmp_path / "harbor" / "engine.json"
+    assert state.config_path({"HOME": str(tmp_path), "XDG_CONFIG_HOME": "relative"}) == \
+        tmp_path / ".config" / "harbor" / "engine.json"
+
+
+# -- the machines the owner named ----------------------------------------------------------------
+
+def test_the_owners_test_pc():
+    """An RX 7900 XT (20 GB) and 64 GB, with the processor's own graphics beside it."""
+    found = devices.parse(listing([("Vulkan", "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", "radv", 32768, True),
+                                   ("Vulkan", *VENDORS["amd-radv"][1:], 20464, False)]))
+    plan = choose.recommend(MODELS, found, ram(64))
+    assert (plan.model, plan.device.id, plan.layers) == (LARGEST.id, "Vulkan1", "all")
+    assert plan.context == min(CONTEXT_STEPS[-1], LARGEST.shape.context_max) and plan.projector_on_device
+
+
+@pytest.mark.parametrize("kind", BUILT_IN)
+def test_sixteen_gigabytes_with_built_in_graphics_keeps_the_smallest_model_however_fast(kind):
+    found = built_in(kind)
+    plan = choose.recommend(MODELS, [found], ram(16), {found.key: Speed(5000, 200), CPU.key: SLOW})
+    assert plan.model == SMALLEST.id and plan.device is found and not plan.projector
+
+
+def test_nvidia_uses_cuda_where_its_engine_is_installed_and_vulkan_otherwise():
+    both = devices.parse(listing([("CUDA", "NVIDIA GeForce RTX 3060", None, 12288, False),
+                                  ("Vulkan", "NVIDIA GeForce RTX 3060", "NVIDIA", 12288, False)]))
+    assert choose.recommend(MODELS, both, ram(32)).device.backend == "cuda"
+    assert choose.recommend(MODELS, both[1:], ram(32)).device.backend == "vulkan"
+
 
 def _driver(root: Path, version: str | None) -> Path:
     if version:
@@ -169,34 +334,52 @@ def test_the_cuda_engine_is_offered_only_with_a_new_enough_nvidia_driver(tmp_pat
     assert (cuda.available(_driver(tmp_path, version), "x86_64") == "") is offered
 
 
-def test_without_the_cuda_engine_an_nvidia_card_runs_on_vulkan():
-    plan = choose.recommend(MODELS, found([RTX_VULKAN]), RAM_32)
-    assert plan.device.backend == "vulkan" and plan.model == E4B
+# -- devices of every vendor ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_every_vendors_card_is_a_card(vendor):
+    assert card(vendor, 8).kind == DISCRETE
 
 
-# -- older processors -------------------------------------------------------------------------
-
-PROCESSORS = [
-    # what it has, the variant the engine loads
-    ("Core 2 / Phenom II (x86-64 only)", set(), "x64"),
-    ("Nehalem / Westmere (SSE4.2, no AVX)", {"SSE42"}, "sse42"),
-    ("Sandy Bridge, DDR3 (AVX, no AVX2)", {"SSE42", "AVX"}, "sandybridge"),
-    ("Bulldozer (AVX, FMA4 only, no F16C)", {"SSE42", "AVX"}, "sandybridge"),
-    ("Ivy Bridge (AVX, F16C)", {"SSE42", "AVX", "F16C"}, "ivybridge"),
-    ("Piledriver (AVX, F16C, FMA, no AVX2)", {"SSE42", "AVX", "F16C", "FMA"}, "piledriver"),
-    ("Haswell to Raptor Lake without AVX-512", {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2"}, "haswell"),
-    ("Alder Lake (AVX-VNNI)", {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX_VNNI"}, "alderlake"),
-    ("Skylake-X (AVX-512)", {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512"}, "skylakex"),
-    ("Zen 4 (AVX-512 with VBMI, VNNI, BF16)",
-     {"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512", "AVX512_VBMI", "AVX512_VNNI", "AVX512_BF16"}, "zen4"),
-]
+@pytest.mark.parametrize("kind", BUILT_IN)
+def test_every_built_in_graphics_processor_is_built_in(kind):
+    assert built_in(kind).kind == devices.INTEGRATED
 
 
-@pytest.mark.parametrize("name, has, variant", PROCESSORS, ids=[row[0] for row in PROCESSORS])
-def test_every_processor_has_a_variant_it_can_run(name, has, variant):
+def test_a_software_driver_is_never_a_graphics_device():
+    assert devices.parse(listing([("Vulkan", "llvmpipe (LLVM 19.1.1, 256 bits)", "llvmpipe", 15800, True)])) == []
+
+
+# -- processors ----------------------------------------------------------------------------------
+
+FEATURES = ["SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX_VNNI", "AVX512", "AVX512_VBMI", "AVX512_VNNI",
+            "AVX512_BF16", "AMX_TILE", "AMX_INT8"]
+# What each feature needs before it: only these combinations are real processors.
+BEFORE = {"AVX": {"SSE42"}, "F16C": {"AVX"}, "FMA": {"AVX"}, "AVX2": {"AVX"}, "BMI2": {"AVX2"},
+          "AVX_VNNI": {"AVX2"}, "AVX512": {"AVX2", "FMA", "F16C", "BMI2"}, "AVX512_VBMI": {"AVX512"},
+          "AVX512_VNNI": {"AVX512"}, "AVX512_BF16": {"AVX512"}, "AMX_TILE": {"AVX512"}, "AMX_INT8": {"AMX_TILE"}}
+PROCESSORS = [set(combo) for size in range(len(FEATURES) + 1) for combo in itertools.combinations(FEATURES, size)
+              if all(BEFORE.get(feature, set()) <= set(combo) for feature in combo)]
+
+
+def test_every_processor_from_plain_x86_64_up_has_a_variant_it_can_run():
+    """Every feature set a real x86-64 processor can have: the variant loaded needs none it lacks,
+    and none that it could also run uses more."""
+    assert len(PROCESSORS) > 50
+    for has in PROCESSORS:
+        variant = engine_files.x86_variant(has)
+        assert engine_files.X86_NEEDS[variant] <= has, has
+        assert all(len(needs) <= len(engine_files.X86_NEEDS[variant])
+                   for needs in engine_files.X86_NEEDS.values() if needs <= has), has
+
+
+@pytest.mark.parametrize("has, variant", [
+    (set(), "x64"), ({"SSE42"}, "sse42"), ({"SSE42", "AVX"}, "sandybridge"),
+    ({"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2"}, "haswell"),
+    ({"SSE42", "AVX", "F16C", "FMA", "AVX2", "BMI2", "AVX512"}, "skylakex")],
+    ids=["x86-64", "sse4.2", "avx-no-avx2", "avx2", "avx-512"])
+def test_each_instruction_level_the_owner_named(has, variant):
     assert engine_files.x86_variant(has) == variant
-    assert engine_files.X86_NEEDS[variant] <= has
-    assert f"libggml-cpu-{variant}.so" in engine_files.PROCESSORS["x86_64"]
 
 
 def test_the_package_and_the_cuda_engine_ship_the_same_processor_variants():

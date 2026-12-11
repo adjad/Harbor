@@ -363,40 +363,70 @@ replaces them before users see tiers (see Not yet proven).
 
 #### Tiers as built
 
-The table above was the plan. What `service/engine/linux/choose.py` does, with the two models
-pinned in `linux/engine.lock.json` (Gemma 4 E2B and E4B, QAT Q4_0), is below. Every row is a case
-in `tests/test_linux_engine_hardware.py`.
+The table above was the plan. What `service/engine/linux/choose.py` does is below. It is driven by
+measurements only: total and free system memory, each device's memory, kind (separate card,
+built-in, processor) and backend, its measured speed from the first-start test, and each model's
+size and shape from `linux/engine.lock.json` (layers, longest context, attention memory per
+1,024 tokens and the per-layer embedding table, all read from the GGUF headers). No rule names a
+model, a card or a vendor; `tests/test_linux_engine_hardware.py` checks that the same memory
+gives the same answer on AMD, Intel Arc, NVIDIA (own driver, NVK, CUDA) alike.
 
-| Machine | Device | Model | Context | Picture reader |
+The rules, in order:
+
+1. **Device.** The fastest device that passed its test. Unmeasured, a separate card is trusted and
+   a built-in graphics processor is not (many are slower than the processor). With both NVIDIA
+   engines, CUDA. A device the person chose wins unless it failed.
+2. **Room.** A separate card: its memory less 500 MB for the desktop. Anything else shares system
+   memory and is budgeted from that alone: total less 3.5 GB (a desktop with a browser open) less
+   the live reserve. A built-in graphics processor's reported memory is never used: the engine
+   reports every heap the driver lists, or only the BIOS carve-out.
+3. **Model.** The largest model that fits whole on the device, and
+   - on shared memory, unless it is the smallest: measured, and its whole file, attention memory
+     and scratch within 30% of system memory (`SHARED_SHARE`);
+   - where measured: a typical turn within 15 s at its speed (the smallest model's measured speed
+     scaled by the ratio of their weights).
+   The smallest model only has to fit: it is what keeps a small computer local.
+4. **Split.** If no model fits whole on a separate card, the smallest goes partly on it: as many
+   layers as its memory holds (`--gpu-layers N`), if that is at least a quarter of them, and the
+   rest on the processor, counted in what the processor's side needs. Otherwise the processor.
+5. **Context.** At least 16,384 tokens. It doubles (32k, 64k, 128k, up to the model's longest)
+   while the extra attention memory takes at most half of what is left once the model is loaded,
+   and the device reads a whole context in 60 s at its measured speed (an unmeasured card is
+   trusted; an unmeasured processor or built-in graphics stays at 16k).
+6. **Picture reader.** Kept loaded on a card where it fits beside the model. Anywhere else only
+   where what Harbor then holds in system memory stays within the 30% share; otherwise it loads
+   when a picture comes.
+7. **Floor.** The least memory at which the smallest model fits on the processor beside the
+   reserves (about 7 GB today, `floor_mb`). Below it nothing local is offered, and `harbor doctor`
+   and Settings say how much the computer has and how much is needed.
+
+What that comes to with today's two models (every cell is a case in the test grid):
+
+| Computer | Device | Model | Context | Picture reader |
 |---|---|---|---|---|
-| AMD RX 7900 XT (20 GB) + 64 GB, an iGPU beside it | the 7900 XT (Vulkan, RADV), all layers | E4B | 32,768 | on the card |
-| RTX card, NVIDIA driver 570.26+ and the NVIDIA engine | CUDA, all layers | E4B (8 GB card and up) | 32,768 | on the card |
-| RTX card, no NVIDIA driver (nouveau with NVK) or no NVIDIA engine | Vulkan, all layers | E4B (8 GB card and up) | 32,768 | on the card |
-| Intel Arc (A, B series) | Vulkan (ANV), all layers | E4B on 8 GB and up | 32,768 | on the card |
-| 4 GB card + 16 GB | the card, all layers | E2B | 16,384 | loaded when a picture comes |
-| Intel iGPU or AMD APU + 16 GB | the processor until the iGPU is measured; then the faster one | E2B | 16,384 | loaded when a picture comes |
-| iGPU or processor, 24 GB and up | the faster, measured | E4B if a turn takes 15 s or less, else E2B | 16,384 | kept loaded |
-| No graphics, 8 to 16 GB, any x86-64 processor | the processor | E2B | 16,384 | loaded when a picture comes (16 GB) |
-| Under about 7 GB | none | cloud provider offered | | |
+| Under about 7 GB, no card | none | cloud provider offered | | |
+| 8 to 16 GB, processor or built-in graphics | processor, or the built-in graphics once measured faster | E2B | 16k (64k on fast built-in graphics) | loaded when needed |
+| 24 GB and up, shared memory, measured fast | the faster, measured | E4B if a turn takes 15 s or less, else E2B | 16k to 32k | kept loaded |
+| 2 GB card | the card and the processor, 14 of 35 layers on the card | E2B | 16k | loaded when needed |
+| 4 GB card | the card, all layers | E2B | 64k | in system memory where there is room |
+| 6 GB card | the card, all layers | E4B | 16k | on the card |
+| 8 GB card | the card, all layers | E4B | 64k | on the card |
+| 12 GB card and up (RX 7900 XT: 20 GB) | the card, all layers | E4B | 128k | on the card |
 
-The context and KV cache stay small on every row: both models use a 512-token sliding window in
-most layers, so 16,384 tokens of E2B take about 100 MB.
+Overrides. Settings, and a file the person can edit, `~/.config/harbor/engine.json`
+(`$XDG_CONFIG_HOME/harbor/engine.json`), choose the model, the device, the layers on the graphics
+device (`"all"` or a number) and the context; the file wins. A value Harbor can't use is ignored
+and `harbor doctor` names it. The memory guard below still checks every start, so a choice can
+fail to load but never takes the desktop's memory.
 
-Thresholds (`choose.py`):
+The memory guard, at every start:
 
-- `SYSTEM_RESERVE_MB` 3,500: what a desktop with a browser open is assumed to use when a model is
-  offered.
-- Live reserve: free memory every load leaves untouched, on top of that. It is a sixteenth of the
-  memory, at least 512 MB and at most 2 GB (about 1 GB on 16 GB). It is counted when a model is
-  offered and again right before each load, for the chat model and for the search model.
+- The live reserve stays free beside every load: a sixteenth of the memory, 512 MB to 2 GB
+  (about 1 GB on 16 GB). Counted when a model is offered and again right before each chat or
+  search start.
 - A load is refused while the kernel's memory pressure (PSI) is critical, however much is free.
-- `LARGE_SHARED_MB` 22,000: on shared memory (the processor or built-in graphics), E4B and a
-  picture reader kept loaded need a 24 GB computer. A 16 GB one keeps E2B, however fast.
-- `CARD_RESERVE_MB` 500: left free on a separate card for the desktop.
-- `LOCAL_FLOOR_MB` 7,000: below this, nothing local is offered.
-- Built-in graphics are budgeted from system memory only. For them, the engine reports the sum of
-  every memory heap the driver lists, which can be more than the computer has, and an APU with a
-  small BIOS carve-out reports only that.
+- With less free than planned, a start first takes less context, then leaves the picture reader
+  out, then moves to the next way down the ladder; if none fits it says how much must be free.
 - One chat engine at a time. The search model is stopped before the chat model when memory is
   short. An engine about to start promises its memory first, so two starting at once never count
   the same free memory.
@@ -405,8 +435,9 @@ Processors: the package ships every x86-64 variant of the ggml CPU library that 
 makes, from plain x86-64 (`x64`) through `sse42`, AVX (`sandybridge`, `ivybridge`, `piledriver`),
 AVX2 (`haswell`, `alderlake`) to AVX-512 (`skylakex` to `sapphirerapids`). The engine loads the one
 with the most instructions this processor has (`linux/packaging/engine_files.py`, `X86_NEEDS`), and
-the NVIDIA engine keeps the same set (`cuda.py`). An engine that still stops with SIGILL says that
-the processor lacks an instruction it used.
+the NVIDIA engine keeps the same set (`cuda.py`). The test checks every feature set a real x86-64
+processor can have. An engine that still stops with SIGILL says that the processor lacks an
+instruction it used.
 
 ### Device self-test
 

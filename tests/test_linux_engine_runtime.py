@@ -621,7 +621,7 @@ def test_a_failed_listing_drops_nothing_and_is_tried_again(bench):
 
 
 def test_a_better_model_is_used_once_it_is_here(bench):
-    bench.plan(devices=[CARD])
+    bench.plan(devices=[CARD], speeds={"Vulkan0": [1500.0, 60.0]})        # quick enough for it
     bench.runtime.measure()
     bench.runtime.lease().close()
     bench.here.add(LARGE)
@@ -1374,3 +1374,19 @@ def test_no_model_loads_while_the_kernel_is_fighting_for_memory(bench):
     bench.runtime._pressure = lambda: memory.NORMAL
     bench.runtime.lease().close()
     assert bench.starts() == ["none"]
+
+
+def test_a_load_takes_less_context_rather_than_the_last_free_memory(quiet_bench):
+    """Planned with a long context; by the time it loads, only the least context fits beside the
+    live reserve. It loads with that, never into the reserve."""
+    model = layout.lock().model(SMALL)
+    plan = choose.Plan(SMALL, devices.CPU, 65536, "0")
+    least = choose.replace(plan, context=choose.CONTEXT)
+    reserve = choose.live_reserve_mb(Memory(16384, 0))
+    free = choose.system_need_mb(model, least) + reserve + 10
+    assert free < choose.system_need_mb(model, plan) + reserve
+    quiet_bench.memory = Memory(16384, free)
+    fitted = quiet_bench.runtime._fitted(plan)
+    assert fitted is not None and fitted.context == choose.CONTEXT
+    quiet_bench.memory = Memory(16384, free - 20)
+    assert quiet_bench.runtime._fitted(plan) is None
