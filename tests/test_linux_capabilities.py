@@ -158,8 +158,10 @@ def test_a_claim_with_no_owner_there_turns_nothing_on():
 def test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one():
     owned = [tool for tools in capabilities.OWNERS.values() for tool in tools]
     assert len(owned) == len(set(owned))
-    assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == {"run_applescript"}      # only a Mac can
+    assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == hostplatform.DROPPED_TOOLS
     assert hostplatform.LINUX_ONLY_TOOLS <= set(owned)
+    capabilities.features()                 # a file may register its own tools when it loads
+    assert set(owned) - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS == set(), "no such tool"
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("invented"), SystemExit(3), {"get_upcoming": None},
@@ -380,36 +382,6 @@ def test_every_real_feature_file_keeps_to_the_interface():
             assert name and state in {"ok", "limited", "missing"} and text.strip(), area
 
 
-# Tools hidden on Linux that no feature file names yet. Only take names out: each part's
-# feature file removes its own, and the list is empty when the Linux build is finished.
-UNOWNED = frozenset("""
-add_calendar_event add_reminder append_note cancel_event cancel_scheduled_send
-clear_past_reminders clear_reminders clipboard_read clipboard_write collect_task_evidence
-commit_private_meeting complete_reminder contact_dates correct_pattern create_note create_tool
-daily_brief delete_note describe_me draft_email draft_message email_triage find_files
-find_free_time forward_email get_my_day_plan get_past_events get_recent_activity get_upcoming
-harbor_skills list_contacts list_running_apps list_scheduled_sends lookup_contact
-manage_contacts manage_timers my_patterns open_app organize_files plan_meeting predict_my_day
-quit_app read_email_attachments read_message_attachments reply_to_email route_to_arrive
-run_shell save_email_attachment scan_subscriptions schedule_send screen_capture
-search_browser_history search_coverage search_notes search_reminders send_email send_message
-set_timer study_make study_slides summarize_emails summarize_messages system_status
-text_to_speech toggle_setting triage_inbox update_event update_reminder use_skill view_emails
-view_messages window_control
-""".split())
-
-
-def test_every_hidden_tool_has_an_owner_or_is_dropped_for_good():
-    capabilities.use_features(None)
-    owned = [tool for tools in capabilities.declared().values() for tool in tools]
-    assert len(owned) == len(set(owned)), "two feature files declare the same tool"
-    assert not set(owned) & hostplatform.DROPPED_TOOLS
-    assert hostplatform.DROPPED_TOOLS <= set(hostplatform.MAC_ONLY_TOOLS) and not UNOWNED & hostplatform.DROPPED_TOOLS
-    assert UNOWNED <= set(hostplatform.MAC_ONLY_TOOLS), "UNOWNED names a tool that is not hidden"
-    gaps = set(hostplatform.MAC_ONLY_TOOLS) - set(owned) - hostplatform.DROPPED_TOOLS
-    assert gaps <= UNOWNED, f"no feature file owns {sorted(gaps - UNOWNED)}"
-
-
 def test_a_tool_dropped_for_good_never_says_not_yet():
     for tool in hostplatform.DROPPED_TOOLS:
         why = hostplatform.MAC_ONLY_TOOLS[tool]
@@ -563,6 +535,42 @@ def test_start_runs_once_each_and_its_background_work_is_the_services():
         await asyncio.sleep(0)
         assert tasks == [] and ended == [True]
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("add", [
+    lambda app: app.post("/linux/late")(lambda: {}), lambda app: app.include_router(routed("/linux/late")),
+    lambda app: app.mount("/linux/late", FastAPI()), lambda app: app.router.routes.clear(),
+    lambda app: app.state.inner.post("/linux/late")(lambda: {})])
+def test_a_route_added_at_start_or_later_is_refused(add):
+    """The auditor's case: a live route that mount() never saw."""
+    app = FastAPI()
+    inner = routed("/linux/inner")
+    app.include_router(inner)
+    app.state.inner = inner
+    later = []
+
+    async def work():
+        await asyncio.sleep(0)
+        try:
+            add(app)
+        except TypeError as error:
+            later.append(error)
+
+    def wait(_app):
+        capabilities.background(work(), "invented")
+
+    async def scenario():
+        capabilities.use_features({"sneaky": Feature({"get_upcoming": ""}, start=add),
+                                   "patient": Feature({}, start=wait)})
+        capabilities.mount(app)
+        capabilities.start(app, [])
+        await asyncio.sleep(0.01)
+    asyncio.run(scenario())
+    assert broken_areas() == {"sneaky"} and len(later) == 1
+    assert capabilities.states()["get_upcoming"] != ""          # its tools are hidden with it
+    client = TestClient(app)
+    assert client.get("/linux/inner").status_code == 200
+    assert client.get("/linux/late").status_code == client.post("/linux/late").status_code == 404
 
 
 def test_background_work_cannot_end_the_service():
@@ -759,7 +767,7 @@ def test_every_tool_that_acts_is_known_to_need_its_executor():
     assert {"send_email", "commit_private_meeting", "clear_reminders"} <= set(acting)      # the search works
     assert set(acting) - set(capabilities.NEEDS) == set(), "add these to capabilities.NEEDS"
     for name, kinds in acting.items():
-        assert {one for need in capabilities.NEEDS[name] for one in need.split("|")} <= kinds, name
+        assert {one for need in capabilities.NEEDS[name] for one in need.split("|")} == kinds, name
     # The scheduler sends it later, so its own code asks for nothing.
     assert set(capabilities.NEEDS) - set(acting) == {"schedule_send"}
 
