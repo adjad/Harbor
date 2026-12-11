@@ -98,6 +98,8 @@ def generation(address: str) -> int:
 def _changed(address: str) -> None:
     _generations[address] = _generations.get(address, 0) + 1
     _providers.pop(address, None)
+    from service.providers.mail import publish
+    publish.forget(address)
 
 
 def secret_account(kind: str, address: str) -> str:
@@ -187,7 +189,11 @@ def remove(address: str) -> bool:
         _write(data)
         _changed(address)
     if item is not None:
-        secrets.delete(SECRET_SERVICE, secret_account(str(item.get("kind") or ""), address))
+        try:
+            secrets.delete(SECRET_SERVICE, secret_account(str(item.get("kind") or ""), address))
+        except secrets.SecretsError as exc:
+            raise MailError("Harbor disconnected this account, but couldn't delete its saved password. "
+                            f"{exc}", "secret_store_unavailable") from None
     return item is not None
 
 

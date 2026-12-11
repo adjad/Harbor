@@ -7,9 +7,12 @@ by that provider's rule only (service/mail_auth.py): never by Gmail's.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import time
 
 from service import gmail_source as G
+from service.providers.mail import accounts
 
 _FS, _RS = "\x01", "\x02"
 
@@ -22,7 +25,29 @@ _sent: dict[str, list[dict]] = {}
 _auth: dict[tuple[str, str], dict | None] = G._Bounded(G.META_CACHE_MAX, keep=lambda value: value is None)
 
 
+# (account, generation) of the sync this code runs in; threads it starts inherit it.
+_running: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar("mail_sync", default=None)
+
+
+@contextlib.contextmanager
+def syncing(account: str):
+    """Everything published inside is dropped once the account is removed or signed in
+    again, so a slow read can't bring back mail the person disconnected."""
+    token = _running.set((account, accounts.generation(account)))
+    try:
+        yield
+    finally:
+        _running.reset(token)
+
+
+def current(account: str) -> bool:
+    started = _running.get()
+    return started is None or started == (account, accounts.generation(account))
+
+
 def remember_auth(account: str, message: dict) -> None:
+    if not current(account):
+        return
     meta = G.parse_metadata(message)
     key = (account.casefold(), G._mid_key(meta.get("message_id")))
     if not key[1] or not meta["id"]:
@@ -40,8 +65,11 @@ def auth_entry(account: str, message_id: str) -> dict | None:
 
 async def _store(account: str, **parts: str) -> None:
     from service.tools import email_tools
+    if not current(account):
+        return
     async with email_tools.persistence_off_loop():
-        email_tools.cache_external_emails(account=account, **parts)
+        if current(account):                # waiting for the lock takes time
+            email_tools.cache_external_emails(account=account, **parts)
 
 
 def _header_block(messages: list[dict], account: str, *, skipped: int, capped: bool) -> str:
@@ -54,6 +82,8 @@ def _header_block(messages: list[dict], account: str, *, skipped: int, capped: b
 
 
 def _done(account: str, part: str) -> None:
+    if not current(account):
+        return
     last.setdefault(account, {})[part] = time.time()
 
 
@@ -104,6 +134,8 @@ async def junk(account: str, messages: list[dict]) -> None:
 
 def sent(account: str, messages: list[dict]) -> None:
     """The last week of the person's own sent mail, headers only, kept in memory."""
+    if not current(account):
+        return
     metas = [G.parse_metadata(message) for message in messages]
     _sent[account] = [{k: meta.get(k, "") for k in ("ts", "to", "subject", "message_id", "in_reply_to")}
                       for meta in metas]
@@ -116,6 +148,8 @@ def sent_rows() -> dict[str, list[dict]]:
 
 def failed(account: str, part: str, reason: str) -> None:
     from service.tools import email_tools
+    if not current(account):
+        return
     email_tools.external_email_error(account, part, reason)
 
 
