@@ -17,7 +17,7 @@ case "$ID" in
             kwin-wayland-backend-x11 xvfb imagemagick breeze fonts-dejavu-core fonts-inter adwaita-icon-theme dbus dbus-x11 libgl1-mesa-dri \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     fedora)
-        dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng xorg-x11-server-Xwayland python3-dbusmock /dist/*.rpm gnome-shell kwin-wayland xorg-x11-server-Xvfb ImageMagick plasma-breeze \
+        dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng xorg-x11-server-Xwayland python3-dbusmock /dist/*.rpm gnome-shell kwin-wayland xorg-x11-server-Xvfb sway grim ImageMagick plasma-breeze \
             dejavu-sans-fonts rsms-inter-fonts adwaita-icon-theme dbus-daemon mesa-dri-drivers \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     *) echo "no recipe for $ID" >&2; exit 2 ;;
@@ -53,12 +53,23 @@ case "$1" in
             --method org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>'; } ;;
     kwin)
         export XDG_CURRENT_DESKTOP=KDE
-        # KWin takes its own picture only with OpenGL, so it draws inside an X screen here.
-        Xvfb :9 -screen 0 1440x900x24 &
-        sleep 2
-        KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :9 --no-lockscreen \
-            --width 1440 --height 900 --socket harbor-test &
-        shot() { import -display :9 -window root "$1"; }
+        # KWin takes its own picture only with OpenGL, so it draws inside another screen here: an X
+        # one, or where KWin no longer takes one without a graphics card (6.8), sway's.
+        if command -v sway >/dev/null; then
+            printf 'output * resolution 1440x900\ndefault_border none\n' >/tmp/shots/sway.conf
+            WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -c /tmp/shots/sway.conf &
+            sleep 4
+            outer=$(cd "$XDG_RUNTIME_DIR" && ls -d wayland-* | grep -v lock | head -1)
+            KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --wayland-display "$outer" --no-lockscreen \
+                --width 1440 --height 900 --socket harbor-test &
+            shot() { WAYLAND_DISPLAY=$outer grim "$1"; }
+        else
+            Xvfb :9 -screen 0 1440x900x24 &
+            sleep 2
+            KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :9 --no-lockscreen \
+                --width 1440 --height 900 --socket harbor-test &
+            shot() { import -display :9 -window root "$1"; }
+        fi
         ready() { :; } ;;
 esac
 compositor=$!
@@ -87,20 +98,18 @@ shot "/tmp/shots/desktop-$1.png"
 kill $window $compositor 2>/dev/null || true
 SESSION
 
-# Only on this branch: which way of starting KWin stays up here.
+# Only on this branch: does a simulated graphics device let KWin draw by itself?
 cat >/tmp/ways.sh <<'WAYS'
-export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin*=true"
-/tmp/kwin/kwin_wayland --version
-Xvfb :8 -noreset -screen 0 1440x900x24 2>/dev/null & sleep 2
-try() { echo "---- way: $*"; rm -f $XDG_RUNTIME_DIR/way*; "$@" --no-lockscreen --width 1440 --height 900 --socket way & p=$!; sleep 8
-    if kill -0 $p 2>/dev/null; then echo "---- UP"; kill $p; wait $p; else c=0; wait $p || c=$?; echo "---- ENDED $c"; fi; }
-try env KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :8
-try env KWIN_COMPOSE=O2 /tmp/kwin/kwin_wayland --x11-display :8
-try /tmp/kwin/kwin_wayland --x11-display :8
-try env KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --virtual
-try /tmp/kwin/kwin_wayland --virtual
+export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin_core=true;kwin_scene_opengl=true"
+ls -l /dev/dri
+for soft in 1 0; do
+    echo "---- virtual, software=$soft"
+    LIBGL_ALWAYS_SOFTWARE=$soft /tmp/kwin/kwin_wayland --virtual --no-lockscreen --width 1440 --height 900 --socket way$soft & p=$!; sleep 8
+    kill $p 2>/dev/null; wait $p || echo "---- ended $?"
+done
 WAYS
-as_person "timeout 120 dbus-run-session -- sh /tmp/ways.sh" >/out/ways.log 2>&1 || true
+chmod a+rw /dev/dri/* 2>/dev/null || true
+as_person "timeout 60 dbus-run-session -- sh /tmp/ways.sh" >/out/ways.log 2>&1 || true
 pkill -u person || true
 failed=0
 for desktop in gnome kwin; do
