@@ -71,12 +71,14 @@ class Account:
 @dataclass(frozen=True)
 class Result:
     """What `start` came to. `open` carries a page to open in the browser; `pair` a code
-    to type or the text of a QR code; `retry` a sentence saying what to correct."""
+    to type, or a QR code as rows of 0 and 1 joined by newlines (it may hold a secret shown
+    once, so it is drawn and never logged); `retry` a sentence saying what to correct."""
     state: str = "ok"
     detail: str = ""
     open_url: str = ""
     code: str = ""
     qr: str = ""
+    expires_in: int | None = None   # seconds a code can be used, to count down
 
 
 def _always() -> str:

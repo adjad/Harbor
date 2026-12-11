@@ -143,6 +143,14 @@ def test_only_a_secure_page_is_opened(web):
         assert web.post("/setup/accounts/imap", json={"values": {}}).status_code == 502
 
 
+def test_a_code_says_how_long_it_lasts(web):
+    mail = Mail()
+    c.register(mail.kind(connect="pair", fields=()))
+    mail.result = c.Result("pair", code="123456", expires_in=120)
+    result = web.post("/setup/accounts/imap", json={"values": {}}).json()["result"]
+    assert (result["code"], result["expires_in"]) == ("123456", 120)
+
+
 def test_registering_checks_the_shape():
     for change in ({"connect": "magic"}, {"fields": (c.Field("a", "A", "colour"),)},
                    {"fields": (c.Field("a", "A", "choice"),)},
