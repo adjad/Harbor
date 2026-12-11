@@ -126,6 +126,7 @@ class Runtime:
         self._unsure: dict[str, float] = {}                 # device key -> when a test couldn't tell
         self._failed: dict[str, tuple[float, str]] = {}     # plan key -> (when, why)
         self._crashes: dict[str, list[float]] = {}
+        self._promised: dict[str, int] = {}                 # MB that an engine starting now is about to take
         self._reaped: set[str] = set()      # engines whose leftovers were cleared away
         self.short: Plan | None = None      # the best plan that the last start had no memory for
         self._waiting = 0               # questions waiting for an engine; a measurement gives way
@@ -304,11 +305,15 @@ class Runtime:
             engine.used = self._clock()
 
     def _usable(self, plans: list[Plan]) -> list[Plan]:
-        """`plans` without the ones that failed lately; all of them if none is left."""
+        """`plans` without the ones that failed lately; all of them if none is left. One that
+        failed without its picture reader, left out for lack of memory, fails with it too. The
+        other way round says nothing: the pictures may have been the trouble."""
         now = self._clock()
-        good = [plan for plan in plans if plan.key not in self._failed
-                or now - self._failed[plan.key][0] > RETRY_AFTER_S]
-        return good or plans
+
+        def failed(plan: Plan) -> bool:
+            return any(key in self._failed and now - self._failed[key][0] <= RETRY_AFTER_S
+                       for key in (plan.key, choose.replace(plan, projector=False).key))
+        return [plan for plan in plans if not failed(plan)] or plans
 
     def _plans(self, vision: bool) -> list[Plan]:
         """The ways to run now, best first; raises when there is none."""
@@ -333,28 +338,29 @@ class Runtime:
                 continue        # an earlier step just found that this device can't be trusted
             if self._closed:
                 raise Stopping("Harbor is closing.")
-            fitted = self._fitted(plan, vision)
-            if fitted is None:
-                # The search model goes first. Through its own lock (always taken after the chat
-                # model's): a new search engine uses the same socket and files as the one stopped.
-                self.unload(EMBED)
+            with self._promise(CHAT, self._need(plan)):
                 fitted = self._fitted(plan, vision)
-            if fitted is None:
-                plan = plan if vision else choose.replace(plan, projector=False, projector_on_device=False)
-                short = short or plan
-                least = min(least or plan, plan, key=self._need)
-                continue
-            plan = fitted
-            try:
-                engine = self._start_chat(plan)
-            except StillThere as error:
-                self.last_error = str(error)
-                raise
-            except EngineStartError as error:
-                why = str(error)
-                self._note_failure(plan, error)
-                continue
-            self._keep(CHAT, engine)
+                if fitted is None:
+                    # The search model goes first. Through its own lock (always taken after the chat
+                    # model's): a new search engine uses the same socket and files as the one stopped.
+                    self.unload(EMBED)
+                    fitted = self._fitted(plan, vision)
+                if fitted is None:
+                    plan = plan if vision else choose.replace(plan, projector=False, projector_on_device=False)
+                    short = short or plan
+                    least = min(least or plan, plan, key=self._need)
+                    continue
+                plan = fitted
+                try:
+                    engine = self._start_chat(plan)
+                except StillThere as error:
+                    self.last_error = str(error)
+                    raise
+                except EngineStartError as error:
+                    why = str(error)
+                    self._note_failure(plan, error)
+                    continue
+                self._keep(CHAT, engine)
             self._last_plan, self.short = plan, short
             self._failed.pop(plan.key, None)
             self.last_error = ""
@@ -418,17 +424,18 @@ class Runtime:
         model = layout.lock().embedding
         if not layout.installed(model.file):
             raise NotDownloaded()
-        now = self._read_memory()
-        if now.total_mb and now.usable_mb < EMBED_WORKING_MB:
-            raise NotEnoughMemory("There isn't enough free memory to search by meaning right now.")
-        child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
-                            log=layout.logs_dir() / "engine-search.log", label=model.label)
-        try:
-            ready = child.wait_ready(EMBED_TIMEOUT, lambda: self._closed)
-        except BaseException:
-            child.stop()
-            raise
-        self._keep(EMBED, Engine(child, None, ready, used=self._clock()))
+        with self._promise(EMBED, EMBED_WORKING_MB):
+            now = self._read_memory()
+            if now.total_mb and now.usable_mb - self._promised_to(CHAT) < EMBED_WORKING_MB:
+                raise NotEnoughMemory("There isn't enough free memory to search by meaning right now.")
+            child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
+                                log=layout.logs_dir() / "engine-search.log", label=model.label)
+            try:
+                ready = child.wait_ready(EMBED_TIMEOUT, lambda: self._closed)
+            except BaseException:
+                child.stop()
+                raise
+            self._keep(EMBED, Engine(child, None, ready, used=self._clock()))
 
     def _why_nothing(self) -> Exception:
         if not self.installed() and self.recommended() is not None:
@@ -441,14 +448,41 @@ class Runtime:
     def _need(self, plan: Plan) -> int:
         return choose.system_need_mb(layout.lock().model(plan.model), plan)
 
-    def _fitted(self, plan: Plan, vision: bool = False, instead_of: Engine | None = None) -> Plan | None:
+    @contextmanager
+    def _promise(self, name: str, mb: int):
+        """While `name` starts. Free memory doesn't show yet what it is about to take, so the
+        other engine has to leave that much. Promised before memory is read: of two engines
+        starting at once, at least one sees the other. The chat model then has the search model
+        stopped and measures again; search is refused."""
+        with self._lock:
+            self._promised[name] = mb
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._promised.pop(name, None)
+
+    def _promised_to(self, name: str) -> int:
+        with self._lock:
+            return self._promised.get(name, 0)
+
+    def _given_back(self) -> int:
+        """What stopping the engines would really free: the chat model's own memory, and the
+        search model's if nobody is using it. The model files they map are left out, because
+        the system already counts those pages as available."""
+        with self._lock:
+            going = [engine for name, engine in self._engines.items()
+                     if engine.works() and (name == CHAT or not engine.uses)]
+        return sum(memory.own_mb(engine.child.pid) for engine in going)
+
+    def _fitted(self, plan: Plan, vision: bool = False, given_back: int = 0) -> Plan | None:
         """`plan` as the memory free right now allows it, or None. The picture reader stays out
         when only text was asked for, and earlier conversations get what is left over.
-        `instead_of`: a running engine that would go first."""
+        `given_back`: what engines that would go first leave."""
         now = self._read_memory()
         if not now.total_mb:
             return plan             # it can't be read, so nothing is known against it
-        room = now.usable_mb + (self._need(instead_of.plan) if instead_of is not None else 0)
+        room = now.usable_mb + given_back - self._promised_to(EMBED)
         for way in (plan, None if vision else choose.replace(plan, projector=False, projector_on_device=False)):
             if way is not None and (spare := room - self._need(way)) >= 0:
                 return choose.replace(way, cache_mb=min(choose.cache_mb(now), choose.CACHE_FLOOR_MB + spare))
@@ -456,11 +490,10 @@ class Runtime:
 
     def _no_room_for_pictures(self) -> bool:
         """Known before the running engine is stopped for one that reads pictures."""
-        engine = self.engine()
-        if engine is None:
+        if self.engine() is None:
             return False
-        plans = self._plans(True)
-        if any(self._fitted(plan, True, engine) for plan in plans):
+        plans, given_back = self._plans(True), self._given_back()
+        if any(self._fitted(plan, True, given_back) for plan in plans):
             return False
         self.short = min(plans, key=self._need)
         return True
@@ -641,10 +674,12 @@ class Runtime:
                 return self._no_result(device, checked)
         now = self._read_memory()
         layers = "0" if not graphics else "all" if choose.fits(model, device, now) else "auto"
-        if self._fitted(Plan(model.id, device, layers=layers)) is None:
-            return self._no_result(device, selftest.Result(False, "There isn't enough free memory right now."))
-        result = selftest.measure(lambda: self._chat_child(Plan(model.id, device, layers=layers), "engine-check.log"),
-                                  warm_up=graphics, cancelled=given_way)
+        plan = Plan(model.id, device, layers=layers)
+        with self._promise(CHAT, self._need(plan)):
+            if self._fitted(plan) is None:
+                return self._no_result(device, selftest.Result(False, "There isn't enough free memory right now."))
+            result = selftest.measure(lambda: self._chat_child(plan, "engine-check.log"),
+                                      warm_up=graphics, cancelled=given_way)
         if given_way() and not result.ok and not result.fault:
             return
         if result.ok:
@@ -693,7 +728,7 @@ class Runtime:
         plans = self._usable(self.ladder())
         if plans and (plans[0].model, plans[0].device.key) == (engine.plan.model, engine.plan.device.key):
             return False
-        if plans and self._fitted(plans[0], instead_of=engine) is None:
+        if plans and self._fitted(plans[0], given_back=self._given_back()) is None:
             self.short = plans[0]       # stopping this one would only bring it back
             return False
         return self.unload(CHAT)

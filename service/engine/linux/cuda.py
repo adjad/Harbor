@@ -4,6 +4,7 @@ if it then measures faster than the standard engine on the same card."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -49,9 +50,15 @@ def files() -> list:
     return [(asset, cache / asset.name) for asset in layout.lock().cuda_assets(layout.arch())]
 
 
+# The archive also holds other programs, one of which can put a model on the internet. Harbor
+# runs the server and nothing else, so nothing else is ever written to the disk.
+_WANTED = re.compile(r"llama-server|lib[^/]+\.so(\.\d+)*|(LICENSE|EULA|NOTICE)[^/]*")
+
+
 def unpack(archives: list[Path], target: Path) -> None:
     """Both archives hold one folder each; their contents end up side by side, where the
-    engine looks for its libraries. Moved into place only when complete."""
+    engine looks for its libraries. Only the server, its libraries and their licences.
+    Moved into place only when complete."""
     staging = target.with_name(target.name + ".new")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(mode=0o700, parents=True)
@@ -67,8 +74,11 @@ def unpack(archives: list[Path], target: Path) -> None:
                     if member.islnk():
                         link = Path(member.linkname).parts
                         member.linkname = str(Path(*(link[1:] if len(link) > 1 else link)))
-                    # "data": no absolute paths, nothing outside the folder, no devices.
-                    source.extract(member, staging, filter="data")
+                    # "data": no absolute paths, nothing outside the folder, no devices. Asked of
+                    # every file, so that an archive with a bad one is refused whole.
+                    tarfile.data_filter(member, str(staging))
+                    if _WANTED.fullmatch(member.name):
+                        source.extract(member, staging, filter="data")
         if not (staging / "llama-server").is_file() or not list(staging.glob("libggml-cuda*")):
             raise RuntimeError("The NVIDIA engine's files are incomplete.")
         shutil.rmtree(target, ignore_errors=True)
