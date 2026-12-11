@@ -1205,6 +1205,26 @@ def test_the_command_refuses_what_it_does_not_know(world, command):
         assert command(*arguments)[0] == 64
 
 
+@pytest.mark.parametrize("record, status", [
+    ({"state": "active"}, shared.LOCKED_EXIT), ({"state": "migrating"}, shared.LOCKED_EXIT),
+    ({"state": "disabling"}, shared.TURNING_OFF_EXIT), ("not a record", shared.LOCKED_EXIT)])
+def test_the_service_itself_refuses_to_start_without_its_vault(tmp_path, record, status):
+    """The real service.main in its own process, as Linux, whatever the launcher did or forgot."""
+    home = tmp_path / "user"
+    folder = home / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True, mode=0o700)
+    if isinstance(record, dict):
+        record = json.dumps({"schema_version": shared.SCHEMA_VERSION, "mountpoint": str(home / ".moe"), **record})
+    (folder / "vault.json").write_text(record)
+    code = ("from service import hostplatform as h; h.IS_LINUX, h.IS_MACOS = True, False\n"
+            "import service.main")
+    env = {**{k: v for k, v in os.environ.items() if k != "HARBOR_HOME"}, "HOME": str(home)}
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == status and "not starting" in done.stderr, done.stderr[-500:]
+    assert not (home / ".moe").exists()
+
+
 def test_importing_it_loads_nothing_heavy():
     code = ("import sys; import service.linux.vault; "
             "print([m for m in ('fastapi', 'httpx', 'sqlite3', 'service.linux.secrets', 'service.main') if m in sys.modules])")
