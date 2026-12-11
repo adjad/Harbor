@@ -4,13 +4,14 @@
 adds three tools of its own. It runs only on Linux, so the Mac's registry is untouched.
 Receipts start with the same words as the Mac's (router/model_led.py EFFECT_RECEIPTS), and
 everything that did not happen is in parentheses.
+
+Nothing above imports service.tools: loading it opens Harbor's databases, and `harbor doctor`
+reads this file too.
 """
 from __future__ import annotations
 
 import copy
-
-from service.tools.registry import REGISTRY, register
-from service.tools.short_descriptions import SHORT
+import sys
 
 SETTINGS = {
     "wifi": "Wi-Fi", "bluetooth": "Bluetooth", "do_not_disturb": "Do Not Disturb",
@@ -181,6 +182,8 @@ _SHORT = {
 
 def install() -> None:
     """Replace and add the tools above. Safe to call again."""
+    from service.tools import registry, short_descriptions
+    REGISTRY = registry.REGISTRY
     for name, (func, description, parameters, aliases) in _REPLACED.items():
         tool = REGISTRY[name]
         tool.func, tool.description, tool.retrieval_description = func, description, None
@@ -191,13 +194,14 @@ def install() -> None:
             tool.aliases = list(aliases)
     REGISTRY["toggle_setting"].parameters["properties"]["setting"]["enum"] = list(SETTINGS)
     for name, (func, description, parameters, category, aliases) in _ADDED.items():
-        register(name, description, copy.deepcopy(parameters), category, aliases)(func)
-    SHORT.update(_SHORT)
+        registry.register(name, description, copy.deepcopy(parameters), category, aliases)(func)
+    short_descriptions.SHORT.update(_SHORT)
 
 
 def narrow(tool_name: str, parameter: str, working: list[str]) -> None:
     """Offer only the choices that work on this computer (an empty list changes nothing: the
-    whole tool is hidden then)."""
-    tool = REGISTRY.get(tool_name)
+    whole tool is hidden then). In `harbor doctor` no tools are loaded, so there is nothing to do."""
+    registry = sys.modules.get("service.tools.registry")
+    tool = registry.REGISTRY.get(tool_name) if registry else None
     if tool is not None and working:
         tool.parameters["properties"][parameter]["enum"] = list(working)

@@ -6,7 +6,7 @@ import pytest
 from service.linux import bus
 from service.linux.desktop import proc, session, tools, windows
 from service.linux.desktop.windows import Window, WindowError
-from service.tools import registry
+from service.tools import registry, short_descriptions
 
 
 @pytest.mark.parametrize("env,desktop,wayland", [
@@ -108,8 +108,7 @@ def linux_registry(monkeypatch):
     import service.tools  # noqa: F401
     kept = {name: copy.copy(tool) for name, tool in registry.REGISTRY.items()}
     monkeypatch.setattr(registry, "REGISTRY", kept)
-    monkeypatch.setattr(tools, "REGISTRY", kept)
-    monkeypatch.setattr(tools, "SHORT", dict(tools.SHORT))
+    monkeypatch.setattr(short_descriptions, "SHORT", dict(short_descriptions.SHORT))
     tools.install()
     return kept
 
@@ -127,10 +126,10 @@ def test_the_linux_wording_names_no_mac(linux_registry):
 
 
 def test_the_short_forms_fit_and_name_no_mac(linux_registry):
-    from service.tools.short_descriptions import MAX_LEN
+    from service.tools.short_descriptions import MAX_LEN, SHORT
     for name in [*tools._REPLACED, *tools._ADDED]:
-        assert 0 < len(tools.SHORT[name]) <= MAX_LEN
-        assert not {"Mac", "macOS", "Spotlight"} & set(tools.SHORT[name].split()), name
+        assert 0 < len(SHORT[name]) <= MAX_LEN
+        assert not {"Mac", "macOS", "Spotlight"} & set(SHORT[name].split()), name
 
 
 def test_the_added_tools_stay_small(linux_registry):
@@ -146,8 +145,8 @@ def test_the_tools_added_on_linux_are_among_the_named_ones(linux_registry, monke
     from service import hostplatform
     from service.linux.features import system
     added = []
-    real = tools.register
-    monkeypatch.setattr(tools, "register", lambda name, *rest: added.append(name) or real(name, *rest))
+    real = registry.register
+    monkeypatch.setattr(registry, "register", lambda name, *rest: added.append(name) or real(name, *rest))
     tools.install()
     assert sorted(added) == ["lock_or_sleep", "media_control", "set_level"]
     assert set(added) <= hostplatform.LINUX_ONLY_TOOLS        # other parts add theirs there too
@@ -159,6 +158,31 @@ def test_installing_linux_tools_leaves_the_macs_schemas_alone(linux_registry):
     from service.tools import system_extras
     assert "airdrop" not in linux_registry["toggle_setting"].parameters["properties"]["setting"]["enum"]
     assert linux_registry["toggle_setting"].func is not system_extras.toggle_setting
+
+
+@pytest.mark.parametrize("area", ["system", "files", "screen", "document"])
+def test_harbor_doctor_only_looks(area, tmp_path):
+    """Each check in a new process and an empty home, as `harbor doctor` runs it."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    script = (
+        "import importlib, sys\n"
+        "from service import hostplatform\n"
+        "hostplatform.IS_LINUX, hostplatform.IS_MACOS = True, False\n"
+        f"rows = importlib.import_module('service.linux.features.{area}').doctor()\n"
+        "assert not any('check' in row[2] and \"couldn't\" in row[2] for row in rows), rows\n"
+        "print('service.tools' in sys.modules)\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    kept = {name: os.environ[name] for name in ("PYTHONPATH", "HARBOR_GUARD_REAL_HOME") if name in os.environ}
+    done = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, timeout=60,
+                          cwd=Path(__file__).parents[3],
+                          env={**kept, "PATH": str(tmp_path / "none"), "HOME": str(home),
+                               "HARBOR_HOME": str(home / ".moe"), "MOE_DIR": str(home / ".moe")})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == ["False"] and list(home.iterdir()) == []
 
 
 def test_only_working_choices_are_offered(linux_registry):

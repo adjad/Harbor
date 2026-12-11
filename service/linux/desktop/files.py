@@ -19,7 +19,6 @@ from urllib.parse import unquote_to_bytes
 from service.linux import bus
 from service.linux.desktop import folders, proc
 from service.linux.desktop import session as sessions
-from service.tools.files_tools import _fmt, _wrong_account_path, _words, rank_hits
 
 _DEFAULT_HITS, _MAX_HITS = 15, 40
 _INDEX_HITS = 400            # what an index is asked for; the best few are shown
@@ -458,6 +457,8 @@ def find_files(query: str, folder: str = "", kind: str = "", content: bool = Fal
     query = (query or "").strip()
     if not query:
         return "(error: find_files needs a `query` — what should I look for?)"
+    # Here, not above: loading the tools opens Harbor's databases, which `harbor doctor` must not.
+    from service.tools.files_tools import _fmt, _wrong_account_path, _words, rank_hits
     if folder and (msg := _wrong_account_path(folder)):
         return msg
     kind = (kind or "").strip().lower()

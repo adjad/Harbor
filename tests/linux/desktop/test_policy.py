@@ -9,7 +9,7 @@ import pytest
 from service.linux.desktop import tools
 from service.safety import grants, intent_guard, policy
 from service.safety.policy import Tier
-from service.tools import registry
+from service.tools import registry, short_descriptions
 
 # These arrive with the security part. Until they are merged the tools below stay hidden.
 try:
@@ -25,8 +25,7 @@ def judged(linux, monkeypatch):
     import service.tools  # noqa: F401
     kept = {name: copy.copy(tool) for name, tool in registry.REGISTRY.items()}
     monkeypatch.setattr(registry, "REGISTRY", kept)
-    monkeypatch.setattr(tools, "REGISTRY", kept)
-    monkeypatch.setattr(tools, "SHORT", dict(tools.SHORT))
+    monkeypatch.setattr(short_descriptions, "SHORT", dict(short_descriptions.SHORT))
     tools.install()
     policy.note_lock_asked(None)
 
