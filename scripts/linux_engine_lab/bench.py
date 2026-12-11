@@ -1,0 +1,38 @@
+"""Harbor's tool benchmark as Linux offers its tools. LAB_WORLD:
+today     the tools this build has now; the rest are hidden, as in the app.
+complete  the tools the other Linux parts are adding work too, with invented data.
+The benchmark alone would offer every tool while the prompt says most don't exist."""
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts import run_toolbench  # noqa: E402
+from scripts.toolbench import runner  # noqa: E402
+
+# Never on Linux, whatever the other parts add.
+NEVER = {"run_applescript", "route_to_arrive"}
+WORLD = os.environ["LAB_WORLD"]
+assert WORLD in {"today", "complete"}
+isolate = runner.isolate
+
+
+def linux(*args, **kwargs):
+    result = isolate(*args, **kwargs)           # first: nothing may open the real data folder
+    from service import hostplatform
+    if os.environ.get("LAB_PRETEND_LINUX"):     # to try this file on another computer
+        hostplatform.IS_LINUX = True
+    assert hostplatform.IS_LINUX
+    import service.tools  # noqa: F401
+    from service.linux import capabilities, wording
+    if WORLD == "complete":
+        works = {name: "" for name in hostplatform.MAC_ONLY_TOOLS if name not in NEVER}
+        capabilities.states = lambda: works
+    capabilities.apply()
+    from service.tools.registry import routable_tool_names
+    print(f"world {WORLD}: {len(routable_tool_names())} tools; {wording.index_note()}", flush=True)
+    return result
+
+
+runner.isolate = linux
+raise SystemExit(run_toolbench.main())
