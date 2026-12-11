@@ -21,9 +21,10 @@ import httpx
 import pytest
 
 from service import gmail_source as G
-from service.providers.mail import accounts, compose, executor, gmail, parse
+from service.providers.mail import accounts, compose, executor, gmail, parse, wording
 from service.providers.mail.base import Account, Commit
 from tests.fakes.linux_action import action
+from tests.fakes.loopback import listen
 from tests.test_linux_google_secrets import (ACCESS_TOKEN, LOCKED, ME, NEW, OLD, SECRET, connected, forget_memory,
                                              saved, world)  # noqa: F401 - `world` is a fixture
 
@@ -375,6 +376,7 @@ def after(box, status, reason=None):
         assert result.reason == reason and "othing was sent" in result.error
     else:
         assert result.reason == "unconfirmed" and "Check your Sent mail" in result.error
+        assert wording.MAY_HAVE_GONE in result.error
         assert "othing was sent" not in result.error
     assert len(box.sends) == 1 and len(box.requests) == 1
     return result
@@ -396,6 +398,18 @@ def error(*reasons, key="errors"):
 def test_googles_refusal_is_proof(box, code, body, reason):
     box.answer = lambda: httpx.Response(code, json=body) if body is not None else httpx.Response(code, text="<html>")
     assert "invented" not in after(box, "not_attempted", reason).error
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 413, 429])
+def test_a_refusal_once_it_began_is_unknown_to_whoever_asked(box, code):
+    box.answer = lambda: httpx.Response(code)
+
+    async def go():
+        with action() as start:
+            return await executor.deliver(accounts.provider(ME), new(), request=executor.Request()), start.give_up()
+    result, stopped = asyncio.run(go())
+    assert (result.status, result.reason, stopped) == ("unknown", "unconfirmed", False)
+    assert "othing was sent" not in result.error and len(box.sends) == 1
 
 
 @pytest.mark.parametrize("code", [201, 202, 204, 206, 301, 302, 307, 308, 402, 405, 406, 408, 409, 410, 412, 418, 425,
@@ -615,7 +629,7 @@ def wire(world, monkeypatch):  # noqa: F811
     for name in ("http_proxy", "all_proxy", "HTTP_PROXY", "ALL_PROXY"):
         monkeypatch.delenv(name, raising=False)
     made = SimpleNamespace(connections=0, posts=0, do=lambda connection: None, read_all=True)
-    listener = socket.create_server(("127.0.0.1", 0))
+    listener = listen()
     made.listener = listener
     url = f"http://127.0.0.1:{listener.getsockname()[1]}"
 
@@ -684,7 +698,7 @@ def test_a_real_refusal(wire):
 
 
 def test_nobody_listening(wire, monkeypatch):
-    with socket.create_server(("127.0.0.1", 0)) as gone:
+    with listen() as gone:
         port = gone.getsockname()[1]
     monkeypatch.setattr(gmail, "SEND_URL", f"http://127.0.0.1:{port}/messages/send")
     result = send()

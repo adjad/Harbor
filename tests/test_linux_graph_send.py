@@ -22,6 +22,7 @@ from service.providers.mail import accounts, compose, executor, graph
 from service.providers.mail.base import Account, Commit
 from tests.fakes import microsoft as fake
 from tests.fakes.linux_action import action
+from tests.fakes.loopback import listen
 from tests.fakes.microsoft import ACCESS, ME, who
 
 ALIAS = "robin@wren.test"
@@ -237,7 +238,12 @@ def test_a_draft_that_cannot_be_made(box, answer):
 @pytest.mark.parametrize("answer", [lambda: fake.error(500), lambda: fake.error(404), lost(httpx.ReadTimeout),
                                     lambda: httpx.Response(200, text="<html>")])
 def test_a_draft_that_cannot_be_read_back_is_not_sent(box, answer):
-    box.fail["GET /me/messages/draft1"] = answer
+    real, looks = answer, []
+
+    def once():                                 # only the first look fails; the one before deleting works
+        looks.append(1)
+        return real() if len(looks) == 1 else httpx.Response(200, json=box.chosen(box.mail["draft1"], {}))
+    box.fail["GET /me/messages/draft1"] = once
     result = send()
     assert result.status == "not_attempted" and not box.sends and drafts(box) == []
 
@@ -250,7 +256,7 @@ def test_a_draft_that_cannot_be_read_back_is_not_sent(box, answer):
 def test_a_draft_microsoft_changed_is_not_sent(box, change):
     box.alter_draft = lambda held: held.update(change)
     nothing(box, "mismatch")
-    assert "draft1" not in box.mail
+    assert ("draft1" in box.mail) is ("isDraft" in change)      # what isn't a draft is never deleted
 
 
 def test_the_same_message_written_another_way_is_the_same(box):
@@ -263,8 +269,13 @@ def test_a_draft_that_takes_too_long(box, monkeypatch):
     monkeypatch.setattr(graph, "TOTAL_S", 0.15)
     monkeypatch.setattr(graph, "SEND_TIMEOUT_S", 0.0)
 
+    looks = []
+
     async def stuck():
-        await asyncio.sleep(30)
+        looks.append(1)
+        if len(looks) == 1:
+            await asyncio.sleep(30)
+        return httpx.Response(200, json=box.chosen(box.mail["draft1"], {}))
     box.fail["GET /me/messages/draft1"] = stuck
     nothing(box, "timeout")
     assert drafts(box) == []
@@ -291,7 +302,74 @@ def test_microsofts_refusal_is_proof(box, code, reason):
     commit = Commit()
     result = send(commit=commit)
     assert (result.status, result.reason) == ("not_attempted", reason) and "othing was sent" in result.error
-    assert commit.begun and len(box.sends) == 1 and drafts(box) == []
+    assert commit.begun and len(box.sends) == 1
+    assert len(drafts(box)) == 1 and not deletes(box)           # the request had begun: it stays in Drafts
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 413, 429])
+def test_a_refusal_once_it_began_is_unknown_to_whoever_asked(box, code):
+    box.on_send = lambda draft: fake.error(code)
+
+    async def go():
+        with action() as start:
+            return await executor.deliver(accounts.provider(ME), new(), request=executor.Request()), start.give_up()
+    result, stopped = asyncio.run(go())
+    assert (result.status, result.reason, stopped) == ("unknown", "unconfirmed", False)
+    assert "othing was sent" not in result.error and len(box.sends) == 1
+
+
+# --- the draft Harbor made ---------------------------------------------------------------------------------
+
+def deletes(box):
+    return [p for p in box.paths() if p.startswith("DELETE")]
+
+
+@pytest.mark.parametrize("code", [400, 403, 404, 429])
+def test_a_refusal_never_deletes_the_copy_in_sent(box, code):
+    """The id stays the same when a message moves to Sent."""
+    sent_but(box, lambda: fake.error(code))
+    send()
+    assert box.mail["draft1"]["parentFolderId"] == "F-sentitems" and not deletes(box)
+
+
+def never_connected(box, meanwhile):
+    def go(draft):
+        meanwhile(box.mail[draft])
+        raise httpx.ConnectError("invented")
+    box.on_send = go
+    assert send().never_left and len(box.sends) == 1
+
+
+def test_harbors_own_unsent_draft_is_taken_away(box):
+    never_connected(box, lambda held: None)
+    assert "draft1" not in box.mail and len(deletes(box)) == 1
+
+
+@pytest.mark.parametrize("meanwhile", [
+    {"changeKey": "key-edited", "subject": "My own words"},                     # the person edited it
+    {"isDraft": False, "parentFolderId": "F-sentitems"},                        # or sent it
+    {"isDraft": None}, {"changeKey": None}, {"changeKey": ""}])
+def test_a_draft_that_is_the_persons_now_is_never_deleted(box, meanwhile):
+    never_connected(box, lambda held: held.update(meanwhile))
+    assert "draft1" in box.mail and not deletes(box)
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_a_draft_with_no_version_to_compare_is_never_deleted(box, key):
+    box.alter_draft = lambda held: held.update(changeKey=key)
+    never_connected(box, lambda held: None)
+    assert "draft1" in box.mail and not deletes(box)
+
+
+def test_a_draft_that_cannot_be_looked_at_again_is_never_deleted(box):
+    never_connected(box, lambda held: box.fail.__setitem__("GET /me/messages/draft1", lambda: fake.error(503)))
+    assert "draft1" in box.mail and not deletes(box)
+
+
+def test_a_cancelled_send_leaves_a_draft_the_person_edited(box):
+    commit = Commit(lambda: box.mail["draft1"].update(changeKey="key-edited"))   # says no: None
+    assert send(commit=commit).reason == "cancelled"
+    assert "draft1" in box.mail and not deletes(box) and not box.sends
 
 
 @pytest.mark.parametrize("code", [200, 201, 204, 302, 307, 408, 409, 418, 500, 502, 503, 504])
@@ -415,7 +493,7 @@ def wire(box, monkeypatch):
     for name in ("http_proxy", "all_proxy", "HTTP_PROXY", "ALL_PROXY"):
         monkeypatch.delenv(name, raising=False)
     made = SimpleNamespace(connections=0, posts=0, do=lambda connection: None, box=box)
-    listener = socket.create_server(("127.0.0.1", 0))
+    listener = listen()
     made.port = listener.getsockname()[1]
 
     def serve():
@@ -494,7 +572,7 @@ def test_a_real_refusal(wire):
 
 
 def test_nobody_listening(wire):
-    with socket.create_server(("127.0.0.1", 0)) as gone:
+    with listen() as gone:
         wire.port = gone.getsockname()[1]
     result = send()
     assert (result.status, result.reason, wire.connections) == ("not_attempted", "unreachable", 0) and result.never_left

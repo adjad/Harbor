@@ -14,6 +14,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from tests.fakes.loopback import listen
+
 USER, PASSWORD = "robin@example.test", "invented-app-password"
 
 
@@ -67,7 +69,7 @@ class SmtpServer:
         self.sessions = 0
         self._trust = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._trust.load_cert_chain(cert, key)
-        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener = listen()
         self.port = self._listener.getsockname()[1]
         self._open: set[socket.socket] = set()
         self.sockets: dict[int, socket.socket] = {}    # each session's current socket

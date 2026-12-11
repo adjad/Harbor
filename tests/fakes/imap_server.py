@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from email import message_from_bytes, policy
 from email.message import Message
 
+from tests.fakes.loopback import listen
+
 USER, PASSWORD = "robin@example.test", "invented-app-password"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -139,7 +141,7 @@ class ImapServer:
         self.plain_auth = False
         self._trust = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._trust.load_cert_chain(cert, key)
-        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener = listen()
         self.port = self._listener.getsockname()[1]
         self._open: set[socket.socket] = set()
         self._closing = False

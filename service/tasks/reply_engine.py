@@ -20,6 +20,10 @@ def _sent_place() -> str:
     return wording.pick("Mail", "your Sent mail")
 
 
+def _may_have_gone() -> str:
+    return wording.pick("", f" {wording.MAY_HAVE_GONE}")
+
+
 async def interpret_owner_continuation(client, model: str, active: dict, prompt: str,
                                        last_question: str = "", **generation_kwargs):
     """Interpret free-form recovery before any native/source/slot operation.
@@ -259,7 +263,8 @@ def prepare_reply_turn(store, sid: str, prompt: str, new: TaskPlan | None,
         if _CANCEL.match(prompt):
             if plan.claimed_calls:
                 return TaskTurn(plan, "Sending was already attempted, so I can’t confirm cancellation. "
-                                f"Check {_sent_place()} for the outcome; I won’t retry automatically.",
+                                f"Check {_sent_place()} for the outcome; I won’t retry automatically."
+                                + _may_have_gone(),
                                 "cancellation_too_late")
             plan.status = "cancelled"
             return done("Okay, I cancelled that reply. Nothing was sent.", "cancelled")
@@ -284,7 +289,8 @@ def prepare_reply_turn(store, sid: str, prompt: str, new: TaskPlan | None,
         if plan.status in {"running", "failed"} and not pending_correction:
             if _RETRY.match(prompt) or picked or body_edit or prompt.strip().casefold() == "reply all":
                 return done("That reply was already attempted or is still running. "
-                            f"Check {_sent_place()} before explicitly requesting another reply.", "duplicate_blocked")
+                            f"Check {_sent_place()} before explicitly requesting another reply." + _may_have_gone(),
+                            "duplicate_blocked")
             return None
         if language_answer:
             pass

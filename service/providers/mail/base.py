@@ -23,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 
+from service.providers.mail.wording import CHECK_SENT, MAY_HAVE_GONE
+
 READ, SEND, MODIFY, CONTACTS = "read", "send", "modify", "contacts"
 
 SUCCEEDED, NOT_ATTEMPTED, UNKNOWN = "succeeded", "not_attempted", "unknown"
@@ -69,7 +71,7 @@ def not_attempted(error: str, reason: str = "", *, never_left: bool = False) -> 
     return SendResult(NOT_ATTEMPTED, error, reason, never_left=never_left)
 
 
-def unknown(error: str = "Sending was not confirmed. Check your Sent mail before trying again.") -> SendResult:
+def unknown(error: str = f"Sending was not confirmed. {CHECK_SENT}. {MAY_HAVE_GONE}") -> SendResult:
     return SendResult(UNKNOWN, error, "unconfirmed")
 
 

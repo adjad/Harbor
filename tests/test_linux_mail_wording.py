@@ -393,13 +393,16 @@ MAC = {
     "reply_spent": "This reply was already sent (or attempted). Check Mail before sending again.",
 }
 
+# Harbor files the Sent copy itself for many accounts, so an empty Sent mailbox proves nothing.
+MAY = "It may have gone out even if your Sent mail doesn't show it."
+
 # What Linux says instead, as the words that must be in it.
 LINUX = {
-    "send_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically."],
-    "forward_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically."],
-    "forward_unconfirmed": ["unknown", "was not confirmed", "do not retry automatically"],
-    "reply_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically."],
-    "reply_unconfirmed": ["unknown", "was not confirmed", "Check your Sent mail", "do not retry automatically"],
+    "send_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically.", MAY],
+    "forward_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically.", MAY],
+    "forward_unconfirmed": ["unknown", "was not confirmed", "do not retry automatically", MAY],
+    "reply_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically.", MAY],
+    "reply_unconfirmed": ["unknown", "was not confirmed", "Check your Sent mail", "do not retry automatically", MAY],
     "reply_unverified": ["Nothing was sent"],
     "draft_done": ["nothing has been sent", "open in their own mail app"],
     "own_address_note": ["Harbor's Settings, under Accounts"],
@@ -420,8 +423,8 @@ LINUX = {
     "attach_availability": ["saved on this computer"],
     "attach_local_only": ["on this computer"],
     "reply_cannot_send": ["Harbor can't send from this account.", "'' | ''"],
-    "reply_send_unknown": ["Check your Sent mail before trying again."],
-    "reply_spent": ["Check your Sent mail before sending again."],
+    "reply_send_unknown": ["Check your Sent mail before trying again.", MAY],
+    "reply_spent": ["Check your Sent mail before sending again.", MAY],
 }
 
 # Linux says nothing at all (an empty list) or the same words as a Mac, by design.

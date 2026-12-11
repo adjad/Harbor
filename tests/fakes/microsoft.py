@@ -174,7 +174,7 @@ class Microsoft:
             headers: dict | None = None, **more) -> dict:
         at = iso(NOW + len(self.mail) if ts is None else ts)
         held = {"id": name, "receivedDateTime": at, "sentDateTime": at, "isRead": read, "isDraft": False,
-                "parentFolderId": f"F-{folder}", "internetMessageId": f"<{name}@example.com>",
+                "parentFolderId": f"F-{folder}", "changeKey": f"key-{name}", "internetMessageId": f"<{name}@example.com>",
                 "conversationId": f"T-{name}", "subject": subject or f"About {name}",
                 "from": sender or who("dana@example.com", "Dana Holt"), "toRecipients": [who(ME, "Robin")],
                 "ccRecipients": [], "bccRecipients": [], "replyTo": [], "hasAttachments": False,
@@ -197,11 +197,11 @@ class Microsoft:
                         toRecipients=people("To"), ccRecipients=people("Cc"), bccRecipients=people("Bcc"),
                         conversationId=conversation or f"T-{name}")
         self.alter_draft(held)
-        return httpx.Response(201, json={"id": held["id"]})
+        return httpx.Response(201, json={"id": held["id"], "changeKey": held["changeKey"]})
 
     def deliver(self, draft: str) -> None:
         held = self.mail[draft]
-        held.update(isDraft=False, parentFolderId="F-sentitems")
+        held.update(isDraft=False, parentFolderId="F-sentitems", changeKey=f"key-{draft}-sent")
         self.alter_sent(held)
 
     def people(self, request, path: str, q: dict) -> httpx.Response:

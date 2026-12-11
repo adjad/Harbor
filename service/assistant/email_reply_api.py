@@ -820,7 +820,7 @@ async def send_reviewed_reply(envelope: Any, body: Any) -> dict:
             "expired": "This draft expired. Draft the reply again before sending.",
             "spent": wording.pick("This reply was already sent (or attempted). Check Mail before sending again.",
                                   "This reply was already sent (or attempted). "
-                                  "Check your Sent mail before sending again."),
+                                  f"Check your Sent mail before sending again. {wording.MAY_HAVE_GONE}"),
         }.get(why, "This reply can't be verified. Draft it again before sending."))
     if text is None:
         return refuse("invalid_body", "The reply must be text.")
@@ -903,7 +903,7 @@ async def send_reviewed_reply(envelope: Any, body: Any) -> dict:
         return {"ok": False, "status": "refused", "error": "not_attempted", "result": result.strip("()")}
     return {"ok": False, "status": "unknown", "error": "unconfirmed",
             "result": wording.pick("Mail didn't confirm the reply. Check Mail before trying again.",
-                                   "Harbor couldn't confirm the reply. Check your Sent mail before trying again.")}
+                                   f"Harbor couldn't confirm the reply. {wording.CHECK_SENT}. {wording.MAY_HAVE_GONE}")}
 
 
 # --- routes --------------------------------------------------------------------------

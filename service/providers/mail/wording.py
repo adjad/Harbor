@@ -20,6 +20,9 @@ NO_ACCOUNT = f"No email account is connected. {CONNECT_HINT}"
 
 # The place to look when a send was not confirmed. Said wherever an outcome is unknown.
 CHECK_SENT = "Check your Sent mail before trying again"
+# Said with it every time. Harbor files the Sent copy itself for many accounts, and only after the
+# server confirmed the email, so an empty Sent mailbox is no sign that nothing went out.
+MAY_HAVE_GONE = "It may have gone out even if your Sent mail doesn't show it."
 
 
 def linux() -> bool:

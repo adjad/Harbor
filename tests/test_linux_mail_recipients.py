@@ -3,6 +3,7 @@ the reply tasks, contact tools and drafts say there. The Mac says what it always
 All people and mail are invented."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -17,6 +18,8 @@ from service.tasks.references import SourceRef
 from service.tools import action_tools as A
 from service.tools import imessage_tools
 from service.tools.registry import REGISTRY
+from tests import test_typed_email_reply as typed_replies
+from tests.test_typed_email_reply import stores  # noqa: F401 - a fixture
 
 
 @pytest.fixture(params=[True, False], ids=["linux", "mac"])
@@ -77,6 +80,7 @@ def test_oneself(linux, people, monkeypatch):
 
 def test_sentences(linux):
     assert reply_engine._sent_place() == ("your Sent mail" if linux else "Mail")
+    assert reply_engine._may_have_gone() == (f" {wording.MAY_HAVE_GONE}" if linux else "")
     batch = source_readers.MailReader([], available=False).candidates(
         SourceRef(kind="email", query="plans"), now=datetime(2026, 12, 11, 9))
     assert ("Refresh Mail" in batch.reason) is not linux and "Nothing was sent." in batch.reason
@@ -180,3 +184,13 @@ def test_an_account_removed_after_the_card_sends_nothing(monkeypatch, senders):
                                               "account": "sam@example.com"})
     out = asyncio.run(go())
     assert out["status"] == "not_attempted" and "isn't connected" in out["error"]
+
+
+def test_a_typed_reply_already_attempted_says_it_may_have_gone(linux, stores):  # noqa: F811
+    plan = asyncio.run(typed_replies.ready(stores)).plan
+    assert stores[0].claim_effect_call(plan.id, f"task_{plan.id}_{plan.steps[0].id}_{plan.revision}",
+                                       revision=plan.revision)
+    for words, event in (("retry", "duplicate_blocked"), ("cancel", "cancellation_too_late")):
+        said = typed_replies.turn(stores, words, typed_replies.reader(typed_replies.row()))
+        assert said.event == event
+        assert (wording.MAY_HAVE_GONE in said.response) is linux and ("Check Mail" in said.response) is not linux

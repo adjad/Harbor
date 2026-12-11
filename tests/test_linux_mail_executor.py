@@ -420,6 +420,19 @@ def test_no_card_when_the_account_is_not_certain(box):
     assert box.sends() == []
 
 
+def test_a_forward_too_large_to_send_gets_no_card(box, monkeypatch):
+    """Its size as it would go out, with the note: the original alone still fits."""
+    box.add("robin@example.test")
+    ask = lambda note: asyncio.run(executor.prepare_forward("<a1@example.org>", ["pat@example.org"], note))  # noqa: E731
+    built = compose.forward(box.everyone["robin@example.test"], parse.gmail_shape(RAW, id="7", ts=0.0), RAW,
+                            to=["pat@example.org"], note="")
+    monkeypatch.setattr(compose, "MAX_SEND_BYTES", len(compose.wire_bytes(built)) + 200)
+    assert isinstance(ask(""), dict) and isinstance(ask("FYI"), dict)
+    said = ask("word " * 100)
+    assert isinstance(said, str) and "larger than" in said and "nothing was sent" in said
+    assert box.sends() == []
+
+
 def test_a_forward_from_a_read_only_account_is_refused(box):
     box.add("robin@example.test")
     payload = card()
@@ -543,6 +556,18 @@ def test_a_send_that_cannot_start_in_time_says_nothing_was_sent_and_never_starts
     answer = ask_outbox(monkeypatch, kind, payload, 5, 0.5)
     assert answer["status"] == "not_attempted" and "nothing was sent" in answer["error"]
     assert late == [False, False]
+
+
+def test_a_request_past_its_limit_can_never_begin():
+    """Nothing else has given it up here: the time alone must stop it."""
+    with action() as start:
+        request = executor.Request()
+        commit = Commit(request.wanted)
+        request.end = executor.time.monotonic() - 0.001
+        assert commit.begin() is False and commit.begun is False
+        assert start.give_up() is True                  # proof that nothing started
+    with action() as start:
+        assert Commit(executor.Request().wanted).begin() is True and start.give_up() is False
 
 
 def test_a_limit_that_runs_out_after_something_started_is_unknown(box, monkeypatch):

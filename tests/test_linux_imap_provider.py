@@ -972,6 +972,7 @@ async def test_a_copy_that_cant_be_filed_changes_nothing(server, box, world, mon
     assert len(server.folder("Sent").mail) == 2
     result = unknown()
     assert await box.send(outgoing(box), Commit()) is result and len(server.folder("Sent").mail) == 2
+    assert "even if your Sent mail doesn't show it" in result.error     # no copy was filed, and it may have gone
     assert "secret" not in capsys.readouterr().out
 
 

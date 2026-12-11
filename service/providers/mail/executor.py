@@ -345,7 +345,7 @@ def valid_forward(value: object) -> dict | None:
     return {k: value[k] for k in (*FORWARD_FIELDS, "to", "files")} if value["to"] else None
 
 
-async def _prepare_forward(message_id: str, to: list[str]) -> dict:
+async def _prepare_forward(message_id: str, to: list[str], note: str) -> dict:
     everyone = accounts.everyone()
     names = holders(message_id) or sorted(everyone)
     found: list[tuple[Account, Provider, str, bytes]] = []
@@ -372,18 +372,19 @@ async def _prepare_forward(message_id: str, to: list[str]) -> dict:
         raise MailError(refusal["error"], "refused")
     original = await asyncio.to_thread(parse.gmail_shape, raw, id=provider_id, ts=0.0)
     # Built once now, so what can't be forwarded never gets a card.
-    await asyncio.to_thread(compose.forward, account, original, raw, to=to, note="")
+    built = await asyncio.to_thread(compose.forward, account, original, raw, to=to, note=note)
+    await asyncio.to_thread(compose.wire_bytes, built)          # its size as it would go out
     return {"message_id": message_id, "account": account.address, "from": compose.sender_identity(account, original),
             "provider_id": provider_id, "fingerprint": await asyncio.to_thread(_fingerprint, provider, raw),
             "subject": compose.decoded(original, "Subject"), "sender": compose.decoded(original, "From"),
             "date": compose.decoded(original, "Date"), "to": to, "files": compose.file_names(original)}
 
 
-async def prepare_forward(message_id: str, to: list[str]) -> dict | str:
+async def prepare_forward(message_id: str, to: list[str], note: str = "") -> dict | str:
     """The exact email a forward would carry, for its card, or the sentence why there is none. The
     email is fetched and fingerprinted here, and forward_email sends that one or nothing."""
     try:
-        return await asyncio.wait_for(_prepare_forward(message_id, to), FORWARD_PREPARE_S)
+        return await asyncio.wait_for(_prepare_forward(message_id, to, note), FORWARD_PREPARE_S)
     except (compose.ComposeError, MailError) as exc:
         text = str(exc)
         return text if "othing was sent" in text else f"{text.rstrip('.')}. Nothing was sent."

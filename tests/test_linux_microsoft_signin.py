@@ -23,6 +23,7 @@ from service.providers.mail import accounts, connect, publish, reader
 from service.providers.mail.base import MODIFY, PARTS, READ, SEND, Account, AuthError, MailError
 from service.tools import email_tools as E
 from tests.fakes import microsoft as fake
+from tests.fakes.loopback import needed
 from tests.fakes.microsoft import ACCESS, CLIENT, KEY, ME, OLD, ROTATED, SERVER_WORDS
 
 LOCKED = "Your keyring is locked. Unlock it in Settings, then try again."
@@ -151,6 +152,7 @@ def test_the_row_in_settings(box, kinds):
 
 
 def test_settings_starts_the_sign_in_or_says_why_not(box, kinds):
+    needed()
     connect.register()
 
     async def start(**values):
@@ -179,6 +181,7 @@ async def come_back(url, **answer):
 
 def sign_in(box, access="read", address="", **answer):
     """(the page's query, what the browser shows) after a sign-in."""
+    needed()
     async def go():
         q = {k: v[0] for k, v in parse_qs(urlsplit(await M.begin(access, address)).query).items()}
         page = await come_back(q["redirect_uri"], **(answer or {"code": "invented-code"}), state=q["state"])
@@ -217,6 +220,7 @@ def test_a_whole_sign_in(box, capfd):
 
 
 def test_the_answer_to_another_sign_in_is_not_taken(box):
+    needed()
     async def go():
         q = {k: v[0] for k, v in parse_qs(urlsplit(await M.begin()).query).items()}
         assert await come_back(q["redirect_uri"], code="evil", state="other") == ""
@@ -234,6 +238,7 @@ def test_the_answer_to_another_sign_in_is_not_taken(box):
 
 
 def test_a_new_sign_in_replaces_the_one_waiting(box):
+    needed()
     async def go():
         first = {k: v[0] for k, v in parse_qs(urlsplit(await M.begin()).query).items()}
         await M.begin()
@@ -245,6 +250,7 @@ def test_a_new_sign_in_replaces_the_one_waiting(box):
 
 
 def test_a_sign_in_nobody_finishes_ends(box, monkeypatch):
+    needed()
     monkeypatch.setattr(M, "SIGNIN_TIMEOUT_S", 0.02)
 
     async def go():

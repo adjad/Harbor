@@ -767,7 +767,7 @@ def _unknown_text(lead: str, *, linux: str = "") -> str:
     """An unknown outcome: said as it is, with where to look, and never retried automatically.
     On Linux the place to look is the account's Sent mail, not Mail."""
     if hostplatform.IS_LINUX:
-        return f"{linux or lead} {wording.CHECK_SENT}; do not retry automatically."
+        return f"{linux or lead} {wording.CHECK_SENT}; do not retry automatically. {wording.MAY_HAVE_GONE}"
     return f"{lead} Check Mail before trying again; do not retry automatically."
 
 
@@ -1127,7 +1127,7 @@ async def settle_send(tool, args: dict) -> tuple[dict, str | None]:
         return args, None  # the tool's own answers cover these
     from service.providers.mail import executor
     from service.tools.registry import host_bound_arg
-    sealed = await executor.prepare_forward(message_id, to)
+    sealed = await executor.prepare_forward(message_id, to, str(args.get("note") or ""))
     if isinstance(sealed, str):
         return args, _not_sent(f"(NOT sent — {sealed})", question=sealed)
     return {**args, "expected_forward": host_bound_arg(json.dumps(sealed))}, None

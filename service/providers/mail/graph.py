@@ -54,7 +54,7 @@ _SHORT = "id,receivedDateTime,sentDateTime,isRead,isDraft,parentFolderId"
 _HEADERS = (f"{_SHORT},internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,replyTo,"
             "internetMessageHeaders")
 _FULL = f"{_HEADERS},body,hasAttachments"
-_SENT_AS = "id,isDraft,subject,from,toRecipients,ccRecipients,bccRecipients,conversationId"
+_SENT_AS = "id,isDraft,changeKey,subject,from,toRecipients,ccRecipients,bccRecipients,conversationId"
 # In-Reply-To and References of a message that was never received, such as one's own sent mail:
 # Graph gives those no headers, so the two are asked for as the mailbox stores them.
 _THREAD = {"String 0x1042": "In-Reply-To", "String 0x1039": "References"}
@@ -667,13 +667,13 @@ class GraphProvider(Provider):
         data = await self._checked(outgoing)
         if isinstance(data, SendResult):
             return data
-        draft = ""
+        draft = key = ""
         try:
             async with asyncio.timeout_at(end - SEND_TIMEOUT_S - LOOK_S):
                 made = await self._draft(outgoing, data)
                 if isinstance(made, SendResult):
                     return made
-                draft = made
+                draft, key = made
                 # One that outlives the request, so it can't run out on the way.
                 token = await microsoft.access_token(self.address, SEND_TIMEOUT_S + 60.0)
         except TimeoutError:
@@ -686,11 +686,14 @@ class GraphProvider(Provider):
             problem = None
         if problem is not None:
             if draft:
-                await self._discard(draft)
+                await self._discard(draft, key)
             return problem
         result = await self._dispatch(draft, token, commit, end)
         if result.status == "not_attempted":
-            await self._discard(draft)
+            # Once the request began, only a connection that was never made proves that this is
+            # still Harbor's own unsent draft. After a refusal it stays where the person can see it.
+            if result.never_left or not commit.begun:
+                await self._discard(draft, key)
             return result
         accepted = result.status == SUCCEEDED
         copy = await self._copy(outgoing, draft, min(end, clock() + (LOOK_AFTER_YES_S if accepted else LOOK_S)))
@@ -735,8 +738,9 @@ class GraphProvider(Provider):
         except Exception:  # noqa: BLE001 - before any request, whatever failed sent nothing
             return not_attempted("Harbor couldn't prepare this email" + NOTHING_SENT, "failed")
 
-    async def _draft(self, outgoing: Outgoing, data: bytes) -> SendResult | str:
-        """Save the message as a draft and read it back: its id, or why it may not be sent."""
+    async def _draft(self, outgoing: Outgoing, data: bytes) -> SendResult | tuple[str, str]:
+        """Save the message as a draft and read it back: its id and the version that was checked,
+        or why it may not be sent."""
         path = "/me/messages"
         if outgoing.kind == "reply":
             path += f"/{microsoft.segment(outgoing.original_id)}/createReply"
@@ -753,11 +757,11 @@ class GraphProvider(Provider):
             try:
                 held = await graph.get(f"/me/messages/{microsoft.segment(draft)}", {"$select": _SENT_AS})
             except BaseException:
-                await self._discard(draft)
+                await self._discard(draft, _line(made.get("changeKey")))
                 raise
         if held.get("id") == draft and held.get("isDraft") is True and self._as_approved(outgoing, held):
-            return draft
-        await self._discard(draft)
+            return draft, _line(held.get("changeKey"))
+        await self._discard(draft, _line(made.get("changeKey")))
         return not_attempted("Microsoft changed this email from what you approved" + NOTHING_SENT, "mismatch")
 
     async def _dispatch(self, draft: str, token: str, commit: Commit, end: float) -> SendResult:
@@ -833,10 +837,15 @@ class GraphProvider(Provider):
         except Exception:  # noqa: BLE001 - not found, so nothing learned
             return None
 
-    async def _discard(self, draft: str) -> None:
-        """Remove Harbor's own draft of a message that is known not to have been sent."""
+    async def _discard(self, draft: str, key: str) -> None:
+        """Remove Harbor's own draft of a message that is known not to have been sent: only while it
+        is still a draft, and the very version Harbor made or checked (`key`). The id stays the
+        same when the person edits the draft or sends it themself, and theirs is never deleted."""
+        path = f"/me/messages/{microsoft.segment(draft)}"
         try:
             async with asyncio.timeout(DISCARD_S), self._reading(DISCARD_S) as graph:
-                await graph.change("DELETE", f"/me/messages/{microsoft.segment(draft)}")
+                held = await graph.get(path, {"$select": "id,isDraft,changeKey"})
+                if key and held.get("id") == draft and held.get("isDraft") is True and held.get("changeKey") == key:
+                    await graph.change("DELETE", path)
         except Exception:  # noqa: BLE001 - it stays in Drafts, where the person can see it
             pass

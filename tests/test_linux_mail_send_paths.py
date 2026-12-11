@@ -137,6 +137,15 @@ def test_a_second_email_with_the_same_id_is_never_the_one_forwarded(box):
     assert "NOT sent" in result and "isn't the one you approved" in result and box.sent == []
 
 
+def test_a_forward_too_large_with_its_note_gets_no_card(box, monkeypatch):
+    monkeypatch.setattr(compose, "MAX_SEND_BYTES", 2500)
+    asked = {"message_id": "<a1@example.org>", "to": DANA}
+    card, result = approve("forward_email", {**asked, "note": "word " * 600})
+    assert card is None and "NOT sent" in result and "larger than" in result and box.sent == []
+    card, result = approve("forward_email", {**asked, "note": "FYI."})
+    assert card and result.startswith("Forwarded to")
+
+
 def test_a_forward_whose_account_is_unknown_gets_no_card(box):
     box.mail[SAM] = []
     card, result = approve("forward_email", {"message_id": "<a1@example.org>", "to": DANA})
