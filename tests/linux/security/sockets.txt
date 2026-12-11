@@ -1,0 +1,2 @@
+# security: tests whose real branch needs what Simulation QA's sandbox refuses.
+tests/test_linux_secrets_bus.py   # its own D-Bus session, on a socket in /tmp
