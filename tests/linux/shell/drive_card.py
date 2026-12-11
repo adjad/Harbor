@@ -200,8 +200,7 @@ def one_question():
     check("a press before the question can be read does nothing", heard == [])
     check("and its button shows that it waits", yes.has_css_class("waiting"))
     yield from picture("question")
-    yield Until(lambda: card._questions._shown[0], 5)
-    yield Until(seconds=0.4)
+    yield Until(lambda: not yes.has_css_class("waiting"), 10)      # a notice that goes meanwhile starts the wait again
     check("its buttons look ready once they count", not yes.has_css_class("waiting"))
     yes.emit("clicked")
     yes.emit("clicked")
