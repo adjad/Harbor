@@ -223,13 +223,6 @@ class Qr:
 
 
 @dataclass(frozen=True)
-class Picture:
-    """A page of slides or a photo fetched from the service by path."""
-    path: str
-    label: str
-
-
-@dataclass(frozen=True)
 class Level:
     """How loud the microphone is now, 0 to 1."""
     value: float

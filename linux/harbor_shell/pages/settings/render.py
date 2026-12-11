@@ -14,7 +14,7 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
 
 from ...kit import theme, widgets as kit  # noqa: E402
 from . import spec  # noqa: E402
@@ -623,23 +623,6 @@ class _Qr(Piece):
         return kit.spoken(area, node.label)
 
 
-class _Picture(Piece):
-    def make(self, node):
-        self.picture = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.CONTAIN, hexpand=True)
-        self.picture.set_size_request(-1, 260)
-        self.picture.set_alternative_text(node.label)
-        self.act.bytes(node.path, self._loaded)
-        return self.picture
-
-    def _loaded(self, data: bytes | None) -> None:
-        if not data:
-            return
-        try:
-            self.picture.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)))
-        except GLib.Error:
-            pass                            # the spoken label still says what it is
-
-
 class _Empty(Piece):
     def make(self, node):
         line = Wrap(align="center")
@@ -653,14 +636,14 @@ PIECES: dict[type, type[Piece]] = {
     spec.Spinner: _Spinner, spec.Keys: _Keys, spec.Level: _Level, spec.Row: _Row, spec.Note: _Note,
     spec.Confirm: _Confirm, spec.Controls: _Controls, spec.Card: _Card, spec.Group: _Group, spec.More: _More,
     spec.Text: _Text, spec.Markdown: _Markdown, spec.Bubble: _Bubble, spec.Composer: _Composer,
-    spec.Steps: _Steps, spec.Tabs: _Tabs, spec.Qr: _Qr, spec.Picture: _Picture, spec.Empty: _Empty,
+    spec.Steps: _Steps, spec.Tabs: _Tabs, spec.Qr: _Qr, spec.Empty: _Empty,
 }
 
 
 # --- the page
 
 class _Act:
-    """What the pieces call: the model's `act`, its drafts, and bytes from the service."""
+    """What the pieces call: the model's `act` and its drafts."""
 
     def __init__(self, ctx: Any, model: spec.Model):
         self.ctx, self.model = ctx, model
@@ -670,9 +653,6 @@ class _Act:
 
     def draft(self, name: str) -> str:
         return self.model.draft(name)
-
-    def bytes(self, path: str, done: Callable[[bytes | None], None]) -> None:
-        self.ctx.api.bytes(path, done)
 
 
 class Mounted(Gtk.Box):

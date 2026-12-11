@@ -49,6 +49,7 @@ class StudyModel(Part):
         self.state: dict | None = None
         self.loading = False
         self.busy = ""                      # what is being done, as the page says it
+        self.browser = False                # a connected browser can hand over the open school pages
         self.tone = "warn"                  # of the notice
         self.screen, self.visit = "home", 0
         self.course_id: str | None = None
@@ -146,6 +147,7 @@ class StudyModel(Part):
                 self.set_state(data)
                 if not quiet:
                     self._load_blocks()
+                    self._ask_browser()
             if after:
                 after()
 
@@ -205,6 +207,33 @@ class StudyModel(Part):
     def set_best(self, material_id: str, best: float) -> None:
         if self.state and (found := study.by_id(self.state["materials"], material_id)):
             found["best"] = best
+
+    # the browser extension
+
+    def _ask_browser(self) -> None:
+        """Whether a browser is connected. Not connected, or no such route, only leaves the button out."""
+        def answer(status: int, data: Any) -> None:
+            self.browser = status == 200 and isinstance(data, dict) and data.get("connected") is True
+            self.changed()
+        self.ctx.api.get("/linux/study/browser", None, answer)
+
+    def do_read_browser(self) -> None:
+        if self.busy:
+            return
+        self.busy = "Reading your open course pages…"
+        self.say("")
+
+        def done(data: dict) -> None:
+            self.busy = ""
+            if not self.imported(data, ""):
+                self.say("Harbor read your open pages but didn't find courses or assignments. "
+                         "Open your grades or assignments page, then try again.", "warn")
+
+        def failed(status: int, data: Any) -> None:
+            self.busy = ""
+            self.say(spec.problem(status, data), "warn")
+        self.call("post", "/linux/study/browser", {}, done, failed)
+        self.changed()
 
     def imported(self, data: dict, host: str) -> bool:
         """The answer to POST /study/import. False when the page wasn't one Study knows."""
@@ -400,15 +429,20 @@ class StudyModel(Part):
                 *self._sources(), *self._settings(True))
 
     def _ways_to_add(self, style: str = "pill") -> tuple[spec.Button, ...]:
-        """How school pages get in. Reading the pages open in a connected browser belongs here as another
-        button: POST /linux/study/browser answers as /study/import does, so it ends in `imported`."""
-        return (spec.Button("Add a school page", ("screen", "paste"), style, icon="plus", enabled=not self.busy),)
+        """How school pages get in: from the connected browser when there is one, or pasted."""
+        paste = spec.Button("Add a school page", ("screen", "paste"), "pill" if self.browser else style,
+                            icon="plus", enabled=not self.busy)
+        if not self.browser:
+            return (paste,)
+        return (spec.Button("Read my open course pages", ("read_browser",), style, enabled=not self.busy), paste)
 
     def _welcome(self) -> tuple[Any, ...]:
         return (spec.Empty(
             "Nothing from school yet",
             "Study keeps your courses and what's due on this computer, and turns your coursework into guides, "
-            "practice quizzes, lessons and flash cards. Paste your grades or assignments page to begin.",
+            "practice quizzes, lessons and flash cards. "
+            + ("Open your grades or assignments page in your browser to begin." if self.browser
+               else "Paste your grades or assignments page to begin."),
             (*self._ways_to_add("primary"),
              spec.Button("Try with sample data", ("sample",), icon="sparkles", enabled=not self.busy)),
             icon="study"),

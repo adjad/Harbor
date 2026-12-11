@@ -208,6 +208,25 @@ def test_a_page_that_cannot_be_read_is_not_sent(url, text, says):
     check_words(model)
 
 
+def test_a_connected_browser_offers_to_read_the_open_pages():
+    read = {"state": FULL, "pages": [{"recognized": True}], "courses": 2, "assignments": 5}
+    ctx, model = page(EMPTY, **{"GET /linux/study/browser": {"connected": True}, "POST /linux/study/browser": read})
+    check_words(model)
+    press(model, "read_browser")
+    assert bodies(ctx, "POST", "/linux/study/browser") == [{}] and "Coming up" in said(model)
+    ctx.routes["POST /linux/study/browser"] = (409, {"detail": "No school page is open."})
+    press(model, "read_browser")
+    assert "No school page is open." in said(model)
+    ctx.routes["POST /linux/study/browser"] = {**read, "pages": [{"recognized": False}]}
+    press(model, "read_browser")
+    assert "didn't find courses or assignments" in said(model)
+
+
+def test_without_a_browser_only_pasting_is_offered():
+    _, model = page(EMPTY, **{"GET /linux/study/browser": {"connected": False}})
+    assert spec.find(model.view(), "read_browser") is None and spec.find(model.view(), "screen", "paste")
+
+
 def test_a_page_study_does_not_know_stays_in_the_form():
     ctx, model = pasting(**{"POST /study/import": {
         "courses": 0, "assignments": 0, "pages": [{"url": "x", "kind": "other", "recognized": False}],
