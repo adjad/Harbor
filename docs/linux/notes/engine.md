@@ -9,9 +9,12 @@
 - The model loads when you ask something and leaves memory when it isn't used for a while.
 - Harbor loads a model only when there is enough free memory for it. If there isn't, it says how much it needs
   instead of slowing the computer down, or uses the smaller model if that one fits.
+- Looking at a picture needs over 1 GB more than text does. On a computer with 8 GB of memory Harbor will often say
+  there isn't room for it, and text questions go on working.
 - You can delete a model while it downloads, and start a stopped download again at once.
 - Harbor starts without a model, so setup can download one. Where no model fits, it offers a cloud provider.
-- On a computer with a suitable NVIDIA card, setup offers an optional engine made for it (824 MB to download).
+- On a computer with a suitable NVIDIA card, setup offers an optional engine made for it (824 MB to download). Only
+  the model server, its libraries and their licences are kept from that download.
 
 ## Privacy
 
