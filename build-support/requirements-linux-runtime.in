@@ -2,7 +2,7 @@
 # laya-coreml, which is Apple-only (Core ML) and imported lazily inside a guard
 # in service/inference/super_model.py. Keep every other pin identical to that
 # file; tests/test_linux_locks.py checks the compiled versions match the macOS
-# locks. Compile (from the repository root) with:
+# locks and names the packages only Linux has. Compile (from the repository root) with:
 #   uv pip compile build-support/requirements-linux-runtime.in \
 #     -c build-support/requirements-test.lock --universal --python-version 3.13 \
 #     --generate-hashes --no-header --no-emit-index-url --only-binary :all: \
@@ -18,6 +18,10 @@ python-pptx==1.0.2
 pypdf==6.21.4
 # Slack Socket Mode and the Discord Gateway (service/platforms), as on macOS.
 websockets==17.1
+# Linux only. Speech to text and read aloud (service/linux/voice), and Tesseract for text
+# in pictures. On a Mac, Apple's own frameworks do this. Models are separate downloads.
+sherpa-onnx==2.0.4
+tesserocr==2.13.0
 # Security floors for transitive dependencies, as in requirements-runtime.txt
 # (filelock is left out: nothing on Linux pulls it in).
 pillow>=13.0.0
