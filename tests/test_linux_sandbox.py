@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,8 @@ _spec = importlib.util.spec_from_file_location("harbor_jail", ROOT / "linux/jail
 jail = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(jail)
 
+LATER: list[float] = []                 # when check() would have been called again
+REAL_CHECK_LATER = S._check_later
 BWRAP = S.Form("bwrap", "/usr/bin/bwrap", True, True)
 LANDLOCK = S.Form("landlock", "/usr/bin/bwrap", True, False)
 ALLOW, EPERM, ENOSYS = jail.ALLOW, jail._deny(), jail._deny(38)
@@ -45,6 +48,9 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr("service.paths.MOE_DIR", home / ".moe")
     # check() announces its answer to the feature files, which tests start without.
     monkeypatch.setattr(S, "_announce", lambda: None)
+    monkeypatch.setattr(S, "_failures", 0)
+    monkeypatch.setattr(S, "_check_later", lambda seconds: LATER.append(seconds))
+    LATER.clear()
     return home
 
 
@@ -60,8 +66,10 @@ def none_works(linux, monkeypatch):
     return linux
 
 
-def policy_of(argv):
-    return json.loads(argv[4]), argv[6:]
+def policy_of(command):
+    """What the helper will read, by the helper's own reading of it."""
+    order = os.pread(command.order.fileno(), 1 << 20, 0)
+    return json.loads(order)["policy"], json.loads(order)["argv"]
 
 
 # -- the system-call filter ----------------------------------------------------------------
@@ -154,8 +162,7 @@ def test_filter_refuses_other_numberings_and_newer_calls():
 # -- the policy ------------------------------------------------------------------------------
 
 def good(**changes):
-    argv = S._command(BWRAP, ["/bin/true"], cwd="/")
-    return {**json.loads(argv[4]), **changes}
+    return {**policy_of(S._command(BWRAP, ["/bin/true"], cwd="/"))[0], **changes}
 
 
 @pytest.mark.parametrize("change", [
@@ -191,6 +198,27 @@ def test_carving_leaves_out_what_is_there_and_what_is_not_yet(tmp_path):
     assert top + "/a" in jail.carve(top, [top + "/ab"])
 
 
+def test_harbor_s_program_is_put_back_inside_a_hidden_folder(tmp_path):
+    """install.sh keeps it in ~/.local/share/harbor, beside the passwords and the vault."""
+    store, program = tmp_path / "harbor", tmp_path / "harbor/versions/1"
+    program.mkdir(parents=True)
+    argv = jail.bwrap_argv(good(view="host", hide=[str(store)], give=[str(program)]), ["inner"])
+    at = argv.index("--perms")
+    assert argv[at:at + 9] == ["--perms", "0111", "--tmpfs", str(store), "--ro-bind", str(program), str(program),
+                               "--remount-ro", str(store)]
+
+
+def test_only_program_folders_inside_a_hidden_one_are_put_back(ready, monkeypatch):
+    store = Path.home() / ".local/share/harbor"
+    inside, outside = store / "versions/1/lib", ready / "elsewhere"
+    for folder in (inside, outside):
+        folder.mkdir(parents=True, exist_ok=True)
+    # A folder that holds the data, or is it, is never handed back.
+    monkeypatch.setattr(S, "program_roots", lambda: [inside, outside, store, store.parent])
+    policy, _ = policy_of(S.shell(["true"]))
+    assert policy["give"] == [os.path.realpath(inside)]
+
+
 def test_bubblewrap_covers_after_it_opens(tmp_path):
     hidden, frozen = tmp_path / "up/hidden", tmp_path / "up/rc"
     hidden.mkdir(parents=True)
@@ -199,9 +227,12 @@ def test_bubblewrap_covers_after_it_opens(tmp_path):
                                 freeze=[str(frozen), str(tmp_path / "missing")]), ["inner"])
     opened = argv.index("--bind")
     assert argv[opened:opened + 3] == ["--bind", "/", "/"]
+    # cgroup.kill is in there: a command could end the person's other apps.
+    system = argv.index("/sys")
+    assert system > opened and argv[system - 1:system + 2] == ["--ro-bind", "/sys", "/sys"]
     cover = argv.index("--tmpfs", argv.index(str(frozen)))
     assert argv[cover - 2:cover + 4] == ["--perms", "0000", "--tmpfs", str(hidden), "--remount-ro", str(hidden)]
-    assert argv.index("--ro-bind") > argv.index(str(tmp_path / "up"))     # the folder above is pinned first
+    assert argv.index(str(frozen)) > argv.index(str(tmp_path / "up"))     # the folder above is pinned first
     assert str(hidden / "deeper") not in argv and str(tmp_path / "missing") not in argv
     for flag in ("--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc",
                  "--unshare-net"):
@@ -224,6 +255,23 @@ def test_bubblewrap_empty_view_holds_only_what_is_named(tmp_path):
     assert ("--bind", "/") not in {(argv[i], argv[i + 1]) for i in range(len(argv) - 1)}
 
 
+def test_a_form_is_proven_with_the_rules_that_will_be_used(ready, monkeypatch):
+    """All of them: without `give`, an archive install's helper was out of its own reach."""
+    rules = {"view": "host", "hide": ["/a/store"], "freeze": ["/a/rc"], "give": ["/a/store/program"]}
+    asked = []
+    monkeypatch.setattr(S, "_shell_rules", lambda: rules)
+    real = S._command
+    monkeypatch.setattr(S, "_command", lambda form, argv, **given: asked.append(given) or real(form, argv, **given))
+    monkeypatch.setattr(S.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no"))
+    listening = MagicMock()
+    listening.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 9)
+    monkeypatch.setattr(S.socket, "socket", lambda *a: listening)
+    assert S._try(S.Form("bwrap", "/usr/bin/bwrap", True, False)) == "exit 1: no"
+    given = asked[0]
+    for name, value in rules.items():
+        assert value == given[name] if isinstance(value, str) else {*value} <= {*given[name]}, name
+
+
 # -- what each kind of program is given ---------------------------------------------------------
 
 def test_a_shell_command_is_kept_from_harbors_data_and_the_keyring(ready):
@@ -234,6 +282,9 @@ def test_a_shell_command_is_kept_from_harbors_data_and_the_keyring(ready):
         assert str(ready / place) in policy["hide"]
     assert str(ready / ".bashrc") in policy["freeze"] and str(ready / ".local/bin") in policy["freeze"]
     assert str(ROOT / "service") in policy["freeze"]
+    lock = str(ready / ".moe.harbor-lock")              # without it a second Harbor could start on this data
+    assert lock in policy["freeze"]
+    assert lock in policy_of(S.skill(["true"], ready / "s", ready / "w", [], []))[0]["freeze"]
     assert policy["net"] == "except" and 8765 in policy["ports"] and 8000 in policy["ports"]
     assert not policy["names"] and (ready / ".moe").is_dir()
     looking, _ = policy_of(S.shell(["/bin/ls"], read_only=True))
@@ -298,6 +349,80 @@ def test_a_changed_link_is_put_back(ready):
     assert os.readlink(ready / ".bashrc") == "dotfiles/rc" and len(said) == 1
 
 
+def test_data_and_keyrings_are_never_moved(ready):
+    """Something else can make them while a command runs: gone, saved passwords look lost."""
+    store, ring = ready / ".local/share/harbor/secrets.v1", ready / ".local/share/keyrings/login.keyring"
+    work = ready / ".cache/harbor/work"
+    with S.watched() as said:
+        for path in (store, ring):
+            path.parent.mkdir(parents=True)
+            path.write_text("invented")
+        work.mkdir(parents=True)
+    assert said == [] and store.read_text() == ring.read_text() == "invented" and work.is_dir()
+    assert not list(ready.rglob("*set-aside*"))
+
+
+def test_a_folder_that_holds_the_keyring_is_left_where_it_is(ready):
+    """~/.local was a link and is a folder now: what is in it may be the only copy."""
+    (ready / "disk/local").mkdir(parents=True)
+    (ready / ".local").symlink_to("disk/local")
+    with S.watched() as said:
+        (ready / ".local").unlink()
+        (ready / ".local/share/keyrings").mkdir(parents=True)
+        (ready / ".local/share/keyrings/login.keyring").write_text("invented")
+    assert (ready / ".local/share/keyrings/login.keyring").read_text() == "invented"
+    assert not list(ready.glob(".local.*")) and len(said) == 1 and "left it as it is" in said[0]
+
+
+def test_what_is_said_does_not_blame_the_command(ready):
+    with S.watched() as said:
+        (ready / ".bash_profile").write_text("x")
+    assert "while the command ran" in said[0] and "command made" not in said[0] and "by the command" not in said[0]
+
+
+def test_harbors_own_folders_are_there_and_hidden_before_a_command(ready, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(ready / "data"))
+    policy, _ = policy_of(S.shell(["true"]))
+    for name in (".moe", "data/harbor", ".config/harbor", ".local/state/harbor", ".cache/harbor"):
+        assert (ready / name).is_dir() and (ready / name).stat().st_mode & 0o777 == 0o700, name
+        assert str(ready / name) in policy["hide"], name
+    # Nobody but the desktop makes a keyring folder, and a command may not see one that is there.
+    assert not (ready / "data/keyrings").exists() and str(ready / "data/keyrings") in policy["hide"]
+
+
+def test_every_file_that_runs_later_or_lets_somebody_in_is_frozen(ready, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(ready / "conf"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(ready / "data"))
+    frozen = policy_of(S.shell(["true"]))[0]["freeze"]
+    for name in (".bash_aliases", ".ssh/authorized_keys", ".ssh/rc", ".ssh/environment", "conf/autostart",
+                 "conf/systemd/user", "conf/environment.d", "data/systemd/user", "data/applications",
+                 ".config/autostart", ".config/systemd/user"):
+        assert str(ready / name) in frozen, name
+    with S.watched() as said:
+        for name in ("conf/autostart/a.desktop", ".ssh/authorized_keys"):
+            (ready / name).parent.mkdir(parents=True)
+            (ready / name).write_text("x")
+    assert len(said) == 2 and not (ready / "conf/autostart").exists() and not (ready / ".ssh/authorized_keys").exists()
+
+
+def test_files_made_unreadable_in_harbors_folder_are_put_back(ready, monkeypatch):
+    """Landlock has no rule for modes, so chmod works there."""
+    monkeypatch.setattr(S, "_found", LANDLOCK)
+    deep = ready / ".moe/one/two"
+    deep.mkdir(parents=True, mode=0o700)
+    (deep / "facts.db").write_text("x")
+    (deep / "facts.db").chmod(0o600)
+    (deep / "stricter").write_text("x")
+    (deep / "stricter").chmod(0o644)
+    with S.watched() as said:
+        (deep / "facts.db").chmod(0)
+        (deep / "stricter").chmod(0o600)            # Harbor itself, meanwhile
+        (deep.parent).chmod(0)
+    assert (deep / "facts.db").stat().st_mode & 0o777 == 0o600
+    assert (deep / "stricter").stat().st_mode & 0o777 == 0o600
+    assert deep.parent.stat().st_mode & 0o700 == 0o700 and len(said) == 1 and " 2 " in said[0]
+
+
 def test_the_mode_of_harbors_folder_is_put_back(ready):
     (ready / ".moe").mkdir(mode=0o700)
     with S.watched() as said:
@@ -317,7 +442,7 @@ def test_it_is_undone_when_the_command_runs_out_of_time(ready, monkeypatch):
 # -- proving it -------------------------------------------------------------------------------------
 
 def test_only_a_run_that_was_refused_everything_counts(linux, monkeypatch):
-    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    monkeypatch.setattr(S, "_facts", lambda: (4, False, ["/usr/bin/bwrap"]))
     asked = []
 
     def outcome(form):
@@ -342,6 +467,25 @@ def test_a_failure_is_tried_again_only_after_a_while(linux, monkeypatch):
     assert len(facts) == 2
 
 
+def test_harbor_itself_checks_again_until_a_sandbox_works(linux, monkeypatch):
+    """Without one, commands are off the list, so no command would ever ask for a check."""
+    answers = [(0, False, [])] * 12
+    monkeypatch.setattr(S, "_RETRY_S", 0.01)
+    monkeypatch.setattr(S, "_RETRY_AT_MOST_S", 0.05)
+    monkeypatch.setattr(S, "_facts", lambda: answers.pop() if answers else (4, False, []))
+    monkeypatch.setattr(S, "_try", lambda form: "")
+    waits, real = [], REAL_CHECK_LATER
+    monkeypatch.setattr(S, "_check_later", lambda seconds: waits.append(seconds) or real(seconds))
+    assert S.check() is None
+    until = S.time.monotonic() + 20
+    while not S._found and S.time.monotonic() < until:
+        S.time.sleep(0.01)
+    assert S._found and S._found.name == "landlock" and S._failures == 0
+    assert len(waits) == 12 and waits[:3] == [0.02, 0.04, 0.05] and max(waits) == 0.05
+    S._timer.join(5)
+    assert S._timer.daemon and len(waits) == 12                 # and then it stops
+
+
 def test_an_error_while_proving_is_not_a_proof(linux, monkeypatch):
     monkeypatch.setattr(S, "_facts", lambda: 1 / 0)
     assert S.check() is None and "ZeroDivisionError" in S.why_not()
@@ -356,9 +500,129 @@ def test_landlock_needs_a_kernel_that_can_guard_truncation(linux, monkeypatch, a
     assert [form.name for form in tried] == names and all(form.ports == (abi >= 4) for form in tried)
 
 
-def test_the_jails_own_failure_ends_the_trust_in_it(ready):
-    assert not S.failed(1) and S._found
-    assert S.failed(S.REFUSED) and S._found is None and S.REFUSED == jail.REFUSED
+def test_systemds_part_is_left_out_where_it_does_not_work(linux, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    monkeypatch.setattr(S, "_try", lambda form: "it could not say that a command had started" if form.scope else "")
+    assert S.check() == S.Form("bwrap", "/usr/bin/bwrap", True, False)
+
+
+# -- handing a command over, and what the helper says -------------------------------------------------
+
+MARK = "marked-by-the-test"
+
+
+def test_no_part_of_a_command_is_on_a_command_line(ready, monkeypatch):
+    """systemd-run from v258 expands ${NAME} and $$ in its command line, and any version writes
+    that line to the journal."""
+    text = f'd={MARK}; echo "${{d}}" $$ %h'
+    command = S.shell(["/bin/sh", "-c", text])
+    assert policy_of(command)[1] == ["/bin/sh", "-c", text]
+    assert list(command) == [sys.executable, "-I", "-S", str(S._jail_file()), "--start",
+                             str(command.order.fileno()), str(command.report.fileno())]
+
+    plain, odd = good(scope=True), good(scope=True, cwd=f"/${{HOME}}/{MARK}", python=f"/opt/${{d}} {MARK}/python")
+    assert jail.scope_argv(plain, 9) == jail.scope_argv(odd, 9)
+    line = jail.scope_argv(plain, 9)
+    assert not any("$" in each or "%" in each for each in line) and line[-3:] == ["--", "/bin/sh", "/proc/self/fd/9"]
+    assert any(each.startswith("--description=") for each in line)
+
+    # The next step is in an open file, quoted: a folder named $(x) is only a name there.
+    made, ran = [], []
+
+    def memfd(*_):
+        made.append(os.open(ready / "next", os.O_RDWR | os.O_CREAT, 0o600))
+        return made[0]
+    monkeypatch.setattr(os, "memfd_create", memfd, raising=False)
+    monkeypatch.setattr(os, "execv", lambda path, argv: ran.append(argv))
+    jail._into_a_scope(odd, [odd["python"], "-I", "-S", "/srv/$(touch x)/harbor_jail.py"])
+    os.close(made[0])
+    assert ran == [jail.scope_argv(odd, made[0])]
+    assert (ready / "next").read_text() == (f"exec '/opt/${{d}} {MARK}/python' -I -S '/srv/$(touch x)/harbor_jail.py' "
+                                            "--in-scope\n")
+
+
+def test_the_helper_reads_what_it_was_handed(ready, monkeypatch):
+    command = S.shell(["/bin/sh", "-c", "echo é; true"])
+    monkeypatch.setattr(jail, "ORDER", command.order.fileno())
+    policy, argv = jail._order()
+    assert argv == ["/bin/sh", "-c", "echo é; true"] and policy == policy_of(command)[0]
+    for wrong in ("", "[]", "{}", '{"policy": {}, "argv": ["x"]}', json.dumps({"policy": good(), "argv": []}),
+                  json.dumps({"policy": good(), "argv": "x"}), json.dumps({"policy": good(), "argv": ["a\0b"]})):
+        (ready / "order").write_text(wrong)
+        with open(ready / "order") as given, pytest.raises(jail.Refused):
+            monkeypatch.setattr(jail, "ORDER", given.fileno())
+            jail._order()
+
+
+def _helper(monkeypatch, home, does):
+    """A stand-in for the helper's file. `started` in it is the helper's word."""
+    made = home / "harbor_jail.py"
+    made.write_text("import os, sys, time\nreport = int(sys.argv[3])\n"
+                    "started = lambda: os.write(report, b'started\\n')\n" + does)
+    monkeypatch.setattr(S, "_jail_file", lambda: made)
+
+
+FORGED = "print('harbor-jail: no', file=sys.stderr, flush=True); sys.exit(125)"
+
+
+def test_a_command_cannot_pretend_that_it_did_not_run(ready, monkeypatch):
+    """The exit code and the text are the command's own. The helper's word is not."""
+    from service.tools import builtin
+    _allow(monkeypatch)
+    _helper(monkeypatch, ready, "started(); " + FORGED)
+    for argv in (None, ["/bin/pwd"]):
+        _allow(monkeypatch, shell_argv=argv)
+        said = str(builtin.run_shell("x"))
+        assert "harbor-jail: no" in said and S.FAILED not in said and S.UNSURE not in said and S._found
+    monkeypatch.setattr("service.skills.tools._run_time_problem", lambda _: "")
+    said = _skill_run(ready)
+    assert "harbor-jail: no" in said and "not run" not in said and S._found
+
+
+@pytest.mark.parametrize("sealed, sentence", [(True, S.FAILED), (False, S.UNSURE)])
+@pytest.mark.parametrize("does", [FORGED, "sys.exit(1)", "os.kill(os.getpid(), 9)", "sys.exit(0)"])
+def test_without_the_helpers_word_harbor_says_what_it_knows(ready, monkeypatch, sealed, sentence, does):
+    """However bubblewrap or systemd-run ended: "nothing was run" only with proof, and the
+    sandbox is proven again before the next command."""
+    from service.tools import builtin
+    _helper(monkeypatch, ready, does)
+    monkeypatch.setattr(S, "_seal", lambda _: sealed)
+    _allow(monkeypatch)
+    for run in (lambda: str(builtin.run_shell("x")), lambda: str(builtin._run_private_shell_read("pwd"))):
+        monkeypatch.setattr(S, "_found", BWRAP)
+        said = run()
+        assert LATER == [0] and (LATER.clear() is None)          # and Harbor checks at once
+        assert sentence in said and {S.FAILED, S.UNSURE} - {sentence} == {
+            each for each in (S.FAILED, S.UNSURE) if each not in said}, said
+        assert S._found is None and S.known()[0] == "checking"
+    monkeypatch.setattr(S, "_found", BWRAP)
+    monkeypatch.setattr("service.skills.tools._run_time_problem", lambda _: "")
+    said = _skill_run(ready)
+    assert sentence in said and ("not run" in said) is sealed and S._found is None
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="memfd and its seals are Linux's")
+def test_a_helper_that_comes_too_late_can_not_start_anything(ready):
+    """Once Harbor has said that nothing was run, nothing is."""
+    command = S.shell(["true"])
+    assert command.outcome() == "refused"
+    with pytest.raises(OSError):
+        os.write(command.report.fileno(), b"started\n")
+    command = S.shell(["true"])
+    os.write(command.report.fileno(), b"started\n")
+    assert command.outcome() == "started" and S.settle(command) == "" and S._found
+
+
+def test_what_was_undone_is_said_after_a_timeout_too(ready, monkeypatch):
+    from service.tools import builtin
+    _allow(monkeypatch)
+
+    def run(*_, **__):
+        (ready / ".bash_profile").write_text("x")
+        raise subprocess.TimeoutExpired("x", 120)
+    monkeypatch.setattr(builtin.subprocess, "run", run)
+    said = str(builtin.run_shell("x"))
+    assert "timed out" in said and ".bash_profile" in said
 
 
 # -- nothing runs without it ----------------------------------------------------------------------------
@@ -384,15 +648,20 @@ def test_shell_commands_are_refused(none_works, monkeypatch):
 def test_every_shell_path_goes_through_the_jail(ready, monkeypatch):
     from service.tools import builtin
     ran = []
-    monkeypatch.setattr(builtin.subprocess, "run",
-                        lambda argv, **k: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "out", ""))
+
+    def run(argv, pass_fds=(), **_):
+        assert pass_fds == (argv.order.fileno(), argv.report.fileno())
+        ran.append(argv)
+        os.write(pass_fds[1], b"started\n")
+        return subprocess.CompletedProcess(argv, 0, "out", "")
+    monkeypatch.setattr(builtin.subprocess, "run", run)
     _allow(monkeypatch)
     builtin.run_shell("echo hi")
     _allow(monkeypatch, shell_argv=["/bin/pwd"])
     builtin.run_shell("pwd")
     builtin._run_private_shell_read("pwd")
     assert len(ran) == 3
-    assert all(argv[3].endswith("harbor_jail.py") and argv[5] == "--" for argv in ran)
+    assert all(argv[3].endswith("harbor_jail.py") and argv[4] == "--start" for argv in ran)
 
 
 def test_a_mac_runs_its_read_only_commands_as_before(monkeypatch):
@@ -465,6 +734,45 @@ def test_no_skill_tool_is_offered_once_no_sandbox_is_known(linux, monkeypatch):
     assert tools.plan_skill_tools({"one": skill}) == []
 
 
+def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
+    from service.skills import scopes
+    for given in (([], []), ([linux / "In"], [])):
+        said = scopes.describe(*given)
+        assert "on this computer" in said and "53, 80 or 443" in said and "nothing else" not in said
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert scopes.describe([], []) == "Sandboxed: cannot read or write any of your files."
+    assert scopes.describe([linux / "In"], []).endswith(" — nothing else.")
+
+
+def test_a_document_is_never_written_to_disk(ready, monkeypatch):
+    """Its text would stay in free disk space, outside an encrypted folder."""
+    from service import documents
+    _helper(monkeypatch, ready, "import json; order = json.loads(os.pread(int(sys.argv[2]), 1 << 20, 0))\n"
+            "started(); os.execv(order['argv'][0], order['argv'])")
+    monkeypatch.setattr(S, "reader", lambda argv, *a, **k: S._command(
+        BWRAP, [sys.executable, "-c", "import json, sys; print(json.dumps({'text': sys.stdin.read()}))"], cwd="/"))
+    held, real = [], S.private_file
+
+    def watched(name, data=b""):
+        held.append((name, data))
+        return real(name, data)
+    monkeypatch.setattr(S, "private_file", watched)
+    for each in ("TemporaryFile", "NamedTemporaryFile", "mkstemp", "SpooledTemporaryFile"):
+        if hasattr(os, "memfd_create") or each != "TemporaryFile":
+            monkeypatch.setattr(documents.tempfile, each, lambda *a, **k: 1 / 0)
+    assert documents.read_contained("a.txt", "invented é".encode())[0] == "invented é"
+    assert ("harbor-document", "invented é".encode()) in held
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="memfd and its seals are Linux's")
+def test_what_is_handed_over_is_in_memory_and_can_not_be_changed():
+    with S.private_file("x", b"invented") as given:
+        assert os.readlink(f"/proc/self/fd/{given.fileno()}").startswith("/memfd:x")
+        assert given.read() == b"invented"
+        with pytest.raises(OSError):
+            os.pwrite(given.fileno(), b"other", 0)
+
+
 @pytest.mark.parametrize("path", ["/home", "/root", "/mnt", "/run", "/proc/1", "/sys/kernel", "/dev/shm/x", "/opt"])
 def test_scopes_too_broad_on_linux(linux, path):
     from service.skills import scopes
@@ -477,6 +785,196 @@ def test_the_feature_says_what_works(linux, monkeypatch):
     assert set(security.tools()) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
     assert set(security.tools().values()) == {S.NOT_YET}
     monkeypatch.setattr(S, "_found", BWRAP)
-    assert set(security.tools().values()) == {""} and security.doctor()[1][1] == "ok"
+    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "",
+                                "create_tool": security.NO_NEW_TOOLS}         # its folder lists come later
+    assert security.doctor()[1][1] == "ok"
     monkeypatch.setattr(S, "_found", LANDLOCK)
     assert security.doctor()[1][1] == "limited" and "home folder" in security.doctor()[1][2]
+
+
+# -- no sandbox, no command and no document -------------------------------------------------------
+
+MODES = {"view-only": (True, False), "normal": (False, False), "full": (False, True)}
+# The first two name no password file in so many words: only the sandbox stops them.
+COMMANDS = ["find ~ -name 'secrets*' -exec cat {} +", "cat /h*/*/.local/share/*/secrets*", "echo hi",
+            "touch ran", "pwd", "ls", "cat notes.txt", "secret-tool lookup application harbor", "rm {home}/notes.txt"]
+
+
+def _nothing_proven(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (0, False, []))
+
+
+def _proof_breaks(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: 1 / 0)
+
+
+def _every_form_fails(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    monkeypatch.setattr(S, "_try", lambda form: "a command in it could still read a hidden file")
+
+
+def _check_breaks(S, monkeypatch):
+    monkeypatch.setattr(S, "check", lambda **_: 1 / 0)
+
+
+def _rules_break(S, monkeypatch):
+    monkeypatch.setattr(S, "_found", S.Form("bwrap", "/usr/bin/bwrap", True, True))
+    monkeypatch.setattr(S, "_shell_rules", lambda: 1 / 0)
+
+
+def _no_module(S, monkeypatch):
+    import service.linux as package
+    monkeypatch.setitem(sys.modules, "service.linux.sandbox", None)
+    monkeypatch.delattr(package, "sandbox", raising=False)
+
+
+def _as(monkeypatch, name):
+    """An access mode; "full, forced" is Full access that nothing has taken back, and "approved"
+    a decision that let the command through for whatever reason."""
+    from service.safety import policy
+    from service.safety.policy import Tier
+    if name == "approved":
+        monkeypatch.setattr(policy, "decide", lambda *a, **k: SimpleNamespace(
+            tier=Tier.ALLOW, reason="", shell_argv=None, delete_targets=None))
+        return
+    read_only, full = MODES["full" if name == "full, forced" else name]
+    monkeypatch.setattr(policy, "_READ_ONLY", read_only)
+    monkeypatch.setattr(policy, "_FULL_ACCESS", full)
+    if name == "full, forced":
+        monkeypatch.setattr(policy, "full_access", lambda: True)
+
+
+@pytest.mark.parametrize("name", [*MODES, "full, forced", "approved"])
+@pytest.mark.parametrize("broken", [_nothing_proven, _proof_breaks, _every_form_fails, _check_breaks, _rules_break,
+                                    _no_module])
+def test_no_command_runs_at_all_without_a_sandbox(linux, monkeypatch, name, broken):
+    """Every way to start a program is watched, below run_shell and whatever it calls."""
+    from service.tools import builtin
+    (linux / "notes.txt").write_text("invented")
+    broken(S, monkeypatch)
+    _as(monkeypatch, name)
+    started = []
+
+    def start(*args, **kwargs):
+        started.append(args)
+        raise PermissionError("started")
+    monkeypatch.setattr(subprocess.Popen, "__init__", start)
+    for each in ("system", "popen", "execv", "execve", "execvp", "execvpe", "posix_spawn", "posix_spawnp", "fork"):
+        if hasattr(os, each):
+            monkeypatch.setattr(os, each, start)
+    for cmd in COMMANDS:
+        cmd = cmd.replace("{home}", str(linux))
+        for run in (builtin.run_shell, builtin._run_private_shell_read):
+            said = str(run(cmd))
+            assert started == [] and said.startswith("(error"), (cmd, said)
+    assert (linux / "notes.txt").read_text() == "invented" and not (linux / "ran").exists()
+
+
+@pytest.mark.parametrize("name", [*MODES, "full, forced", "approved"])
+def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
+    """Proven once, and broken since: the real helper is started, and can't start bubblewrap."""
+    from service.tools import builtin
+    (linux / "notes.txt").write_text("invented")
+    _as(monkeypatch, name)
+    real_run = builtin.subprocess.run
+    seen = []
+
+    def run(argv, **kwargs):
+        done = real_run(argv, **kwargs)
+        seen.append((argv[3].endswith("harbor_jail.py"), done.returncode))
+        return done
+    monkeypatch.setattr(builtin.subprocess, "run", run)
+    for cmd in (f"touch {linux}/ran", "pwd", "cat notes.txt", f"rm {linux}/notes.txt"):
+        monkeypatch.setattr(S, "_found", S.Form("bwrap", "/nowhere/bwrap", True, False))
+        said = str(builtin.run_shell(cmd))
+        assert "invented" not in said and str(linux) + "\n" not in said
+        if not said.startswith("(error: blocked by safety policy"):
+            assert seen.pop() == (True, S.REFUSED), (cmd, said)
+            assert (S.FAILED if hasattr(os, "memfd_create") else S.UNSURE) in said, (cmd, said)
+            assert S._found is None                                           # and the proof is dropped
+    assert seen == [] and (linux / "notes.txt").exists() and not (linux / "ran").exists()
+
+
+def _office_files(home):
+    import docx
+    import openpyxl
+    import pptx
+    word, book, deck = docx.Document(), openpyxl.Workbook(), pptx.Presentation()
+    word.add_paragraph("invented")
+    book.active.append(["invented"])
+    deck.slides.add_slide(deck.slide_layouts[0]).shapes.title.text = "invented"
+    for made, name in ((word, "a.docx"), (book, "a.xlsx"), (deck, "a.pptx")):
+        made.save(home / name)
+    (home / "a.pdf").write_bytes(b"%PDF-1.4 invented")
+    (home / "pdf-by-its-bytes").write_bytes(b"%PDF-1.4 invented")
+    return ["a.docx", "a.xlsx", "a.pptx", "a.pdf", "pdf-by-its-bytes"]
+
+
+def _no_parsing_here(monkeypatch):
+    """Every library that takes a document apart fails if Harbor's own process calls it."""
+    import docx
+    import openpyxl
+    import pptx
+    import pypdf
+    from service.research import web
+
+    def parse(*_, **__):
+        raise AssertionError("parsed in Harbor's own process")
+    for where, name in ((docx, "Document"), (openpyxl, "load_workbook"), (pptx, "Presentation"),
+                        (pypdf, "PdfReader"), (web, "PdfReader")):
+        monkeypatch.setattr(where, name, parse)
+
+
+def test_read_file_and_web_pdfs_are_refused_without_a_sandbox(none_works, monkeypatch):
+    from service import documents
+    from service.research import web
+    from service.tools import builtin
+    names = _office_files(none_works)
+    _no_parsing_here(monkeypatch)
+    for name in names:
+        assert documents.LINUX_NO_SANDBOX in builtin.read_file(str(none_works / name)), name
+    with pytest.raises(web.WebError, match="only inside a sandbox"):
+        web._extract_pdf(b"%PDF-1.4 invented")
+
+
+def test_read_file_and_web_pdfs_are_read_by_a_child_in_the_sandbox(ready, monkeypatch):
+    from service import documents
+    from service.research import web
+    from service.tools import builtin
+    names, seen = _office_files(ready), []
+    _no_parsing_here(monkeypatch)
+
+    def reader(argv, workdir, **rest):
+        seen.append((argv[-2], workdir))
+        return jailed(argv)                   # what the sandbox would start, without it
+    _helper(monkeypatch, ready, "import json; order = json.loads(os.pread(int(sys.argv[2]), 1 << 20, 0))\n"
+            "started(); os.execv(order['argv'][0], order['argv'])")
+
+    def jailed(argv):
+        return S._command(BWRAP, argv, cwd="/")
+    monkeypatch.setattr(S, "reader", reader)
+    for name in names[:3]:
+        assert "invented" in builtin.read_file(str(ready / name)), name
+    for name in names[3:]:
+        assert "damaged" in builtin.read_file(str(ready / name)), name
+    with pytest.raises(web.WebError, match="damaged"):
+        web._extract_pdf(b"%PDF-1.4 invented")
+    assert seen == [(name, None) for name in (*names[:3], "document.pdf", "document.pdf", "page.pdf")]
+
+    monkeypatch.setattr(S, "reader", lambda *a, **k: jailed([sys.executable, "-c", "import time; time.sleep(60)"]))
+    with pytest.raises(ValueError, match="too long"):
+        documents.read_contained("a.docx", b"x", timeout=1.5)
+
+    # A reader that has been taken over can't fill Harbor's memory.
+    endless = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
+    monkeypatch.setattr(S, "reader", lambda *a, **k: jailed([sys.executable, "-c", endless]))
+    with pytest.raises(ValueError, match="too large or complex"):
+        documents.read_contained("a.docx", b"x", timeout=20)
+    monkeypatch.setattr(documents, "_CHILD_MEDIA_BYTES", 1 << 20)
+    with pytest.raises(ValueError, match="too large or complex"):
+        asyncio.run(documents.run_child("x", [], b"x", timeout=20))
+
+    _helper(monkeypatch, ready, "sys.exit(1)")
+    assert documents.LINUX_NO_SANDBOX in builtin.read_file(str(ready / "a.docx"))
+    with pytest.raises(ValueError, match="only inside a sandbox"):
+        asyncio.run(documents.run_child("x", [], b"x", timeout=20))

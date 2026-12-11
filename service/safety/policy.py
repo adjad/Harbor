@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import importlib
 import json
 import os
 import re
@@ -582,14 +583,16 @@ def _path_forms(raw: str) -> list[str]:
     return sorted(forms)
 
 
-def _speech_target(save_to: str) -> Path:
-    """Where text_to_speech's `say -o` writes for this `save_to`."""
+def speech_output_path(save_to: str) -> Path:
+    """The file text_to_speech saves for this `save_to`: .aiff from the Mac's `say`, .wav on
+    Linux, and Speech.* inside a folder ("~/Desktop" must not become "~/Desktop.aiff").
+    Shared by the tools of both systems and the floor, so the card names the file they write."""
     raw = save_to.strip()
     target = Path(raw).expanduser()
-    # Same naming as speech_tools.text_to_speech: a folder gets Speech.aiff inside it.
-    if raw.endswith(("/", "\\")) or target.is_dir():
-        target = target / "Speech.aiff"
-    return target if target.suffix.lower() == ".aiff" else target.with_suffix(".aiff")
+    suffix, folder_ends = (".wav", "/") if _on_linux() else (".aiff", ("/", "\\"))
+    if raw.endswith(folder_ends) or target.is_dir():
+        target = target / ("Speech" + suffix)
+    return target if target.suffix.lower() == suffix else target.with_suffix(suffix)
 
 
 def speech_saves_file(tool: str | None, args: dict) -> bool:
@@ -616,7 +619,7 @@ def _speech_save_problem(args: dict) -> str | None:
     if (msg := _wrong_account_path(raw)):
         return msg
     try:
-        target = _speech_target(raw)
+        target = speech_output_path(raw)
         if target.exists() or target.is_symlink():
             return (f"(refusing to overwrite {target} — it already exists. "
                     "Pick a different name.)")
@@ -648,11 +651,11 @@ def _derived_path_operands(tool: str | None, args: dict):
     # three were retired in the 182 -> 100 tool consolidation, so nothing could
     # reach them (test_every_tool_name_policy_names_is_registered keeps it so).
     if tool == "text_to_speech":
-        # `say -o` writes the audio where the tool names it: an .aiff suffix
-        # replaces any other one ("~/.zshrc" stays ".zshrc.aiff" beside it).
+        # The audio's own suffix replaces any other one ("~/.zshrc" stays
+        # ".zshrc.aiff" beside it).
         if not isinstance(args.get("save_to"), str) or not args["save_to"].strip():
             return
-        yield "derived output", str(_speech_target(args["save_to"]))
+        yield "derived output", str(speech_output_path(args["save_to"]))
     elif tool in {"write_document", "spreadsheet_ops"}:
         if not isinstance(args.get("path"), str):
             return
@@ -3352,8 +3355,8 @@ def _linux_runs_what_it_is_given(name: str) -> bool:
     if base in _LINUX_ACTING_APPS or re.search(r"terminal|konsole|ptyxis|[\w-]term$", base):
         return True
     try:
-        from service.linux.desktop.apps import runs_what_it_is_given
-        return bool(runs_what_it_is_given(name))
+        apps = importlib.import_module("service.linux.desktop.apps")
+        return bool(apps.runs_what_it_is_given(name))
     except Exception:  # noqa: BLE001 - not there, or it failed: the list is the answer
         return False
 
@@ -5578,7 +5581,9 @@ def _fs_change(category: str, tool: str | None, args: dict) -> str:
     if tool == "move_path":
         return f"moving {_card_text(args.get('source'))} to {_card_text(args.get('destination'))}"
     if tool == "text_to_speech":
-        return f"saving spoken audio to {_card_text(args.get('save_to'))}"
+        # Judged by _speech_save_problem first, so the name can be worked out here.
+        named = speech_output_path(str(args["save_to"])) if _on_linux() else args.get("save_to")
+        return f"saving spoken audio to {_card_text(named)}"
     verb = "deleting" if category == "fs_delete" else "writing"
     return f"{verb} {_card_text(args.get('path'))}"
 

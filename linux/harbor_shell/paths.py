@@ -94,7 +94,9 @@ def close_data_root(environ=os.environ) -> bool:
 
 def runtime_dir(environ=os.environ) -> Path:
     """$XDG_RUNTIME_DIR/harbor when that directory is this user's own and private
-    (systemd's /run/user/<uid>), else <data root>/run. Always mode 0700."""
+    (systemd's /run/user/<uid>), else $XDG_STATE_HOME/harbor/run. Always mode 0700, never
+    in /tmp, and never in the data root: Reset Harbor empties that while the socket and
+    the lock here are in use."""
     xdg = environ.get("XDG_RUNTIME_DIR")
     if xdg and os.path.isabs(xdg):
         try:
@@ -104,7 +106,19 @@ def runtime_dir(environ=os.environ) -> Path:
         if (info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
                 and not info.st_mode & 0o077):
             return private_dir(Path(xdg) / "harbor")
-    return private_dir(data_root(environ) / "run")
+    state = environ.get("XDG_STATE_HOME")
+    base = Path(state) if state and os.path.isabs(state) else (
+        Path(environ.get("HOME") or Path.home()) / ".local" / "state")
+    return private_dir(base / "harbor" / "run")
+
+
+def data_lock(environ=os.environ) -> Path:
+    """The lock that keeps a data folder to one Harbor, whatever XDG_RUNTIME_DIR says. Beside
+    the folder, not in it: Reset Harbor empties the folder, and the vault mounts over it.
+    Links are followed first, so two names for one folder share one lock.
+    service/linux/data_lock.py works out the same path."""
+    root = data_root(environ).resolve()
+    return root.with_name(root.name + ".harbor-lock") if root.name else root / ".harbor-lock"
 
 
 @dataclass(frozen=True)

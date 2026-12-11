@@ -248,16 +248,37 @@ _LINUX_REFUSALS = ("Operation not permitted", "Permission denied", "Read-only fi
 
 
 @contextlib.contextmanager
-def watched():
-    """Around running one contained command: yields a list that holds, afterwards, a
-    sentence for each thing the command left that had to be undone. Always empty on a Mac."""
+def watched(said: list[str] | None = None):
+    """Around running one contained command: yields a list (`said`, if given) that holds,
+    afterwards, a sentence for each thing that had to be undone. Always empty on a Mac."""
     from service import hostplatform
+    said = [] if said is None else said
     if not hostplatform.IS_LINUX:
-        yield []
+        yield said
         return
     from service.linux import sandbox
-    with sandbox.watched() as said:
+    with sandbox.watched(said):
         yield said
+
+
+def given(argv) -> dict:
+    """What subprocess must be told to start `argv` from contain(): on Linux the files it is
+    handed, on a Mac nothing."""
+    return getattr(argv, "given", {})
+
+
+def settle(argv) -> str:
+    """After `argv` from contain() has ended: a sentence when it may not have run, else ""."""
+    if not hasattr(argv, "given"):
+        return ""
+    from service.linux import sandbox
+    return sandbox.settle(argv)
+
+
+def nothing_ran(sentence: str) -> bool:
+    """Whether settle()'s sentence is the one that rests on proof that nothing was run."""
+    from service.linux import sandbox
+    return sentence == sandbox.FAILED
 
 
 def explain(contained: bool, returncode: int, stderr: str | None) -> str:
@@ -266,8 +287,5 @@ def explain(contained: bool, returncode: int, stderr: str | None) -> str:
         return ""
     from service import hostplatform
     if hostplatform.IS_LINUX:
-        from service.linux import sandbox
-        if sandbox.failed(returncode) and "harbor-jail:" in stderr:
-            return sandbox.FAILED
         return _LINUX_NOTE if any(word in stderr for word in _LINUX_REFUSALS) else ""
     return _NOTE if ("Operation not permitted" in stderr or "sandbox_apply" in stderr) else ""

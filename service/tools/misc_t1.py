@@ -357,7 +357,7 @@ def whats_new() -> str:
 async def harbor_status(topic: str = "models") -> str:
     topic = (topic or "models").strip().lower().replace("-", "_").replace(" ", "_")
     from service import hostplatform
-    if hostplatform.IS_LINUX and topic in ("sync", "accounts"):
+    if topic in ("sync", "accounts") and not hostplatform.personal_source():     # always one on a Mac
         return "Mail, messages, notes and accounts aren't available in the Linux build yet, so nothing syncs."
     if hostplatform.IS_LINUX and topic == "models":
         from service.config import role_to_model as _role
@@ -446,6 +446,7 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
     ("can you send texts?") gets the Yes/No report, honest "No" rows included."""
     from service import harbor_about, hostplatform
     if hostplatform.IS_LINUX:
+        from service.linux import wording
         # Every other answer here describes the Mac app. A question about one ability
         # ("can you send texts?") gets that ability's own sentence first.
         asked = (query or "").lower()
@@ -461,9 +462,9 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
                   r"quiz(?:zes)?|books?|teachers?|projects?|courses?|assignments?)\b)",
                   "search_browser_history"),
                  ("skill", "use_skill"))
-        said = list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[tool] for word, tool in areas
+        said = list(dict.fromkeys(wording.ability_answer(tool) for word, tool in areas
                                   if re.search(word, asked)))
-        return "\n\n".join([*said, hostplatform.LINUX_ABOUT])
+        return "\n\n".join([*said, wording.about()])
     if topic in harbor_about.TOPICS:
         return harbor_about.answer(topic, query)
     if harbor_about.is_general_inventory(query):

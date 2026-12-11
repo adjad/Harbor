@@ -17,6 +17,9 @@ from service.linux import sandbox, secrets
 
 AREA = "security"
 TOOLS = {"run_shell": (), "use_skill": (), "create_tool": (), "harbor_skills": ()}
+# Its card names folders. Until "~/Downloads" is turned into the person's own folder in lists
+# too (service/linux/dirs.py), the card could name one folder and the tool get another.
+NO_NEW_TOOLS = "Harbor can't make new tools on Linux yet."
 _BODY_LIMIT = 16 * 1024
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
@@ -27,11 +30,12 @@ router = APIRouter(prefix="/linux/secrets")
 
 def tools() -> dict[str, str]:
     """Everything that runs a program the model or somebody else chose."""
-    return dict.fromkeys(TOOLS, sandbox.reason())
+    why = sandbox.reason()
+    return {**dict.fromkeys(TOOLS, why), "create_tool": why or NO_NEW_TOOLS}
 
 
 def doctor() -> list[tuple[str, str, str]]:
-    state = secrets.status()
+    state = secrets.quick_status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")
     return [("Passwords", grade, state["detail"]), _sandbox_row()]
 

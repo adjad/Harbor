@@ -187,8 +187,12 @@ def describe(read_scopes: list[Path], write_scopes: list[Path],
             return str(p)
         return ", ".join(one(p) for p in paths)
 
+    from service import hostplatform
+    # The Linux sandbox can't tell this computer from the internet (service/linux/sandbox.py skill).
+    web = (" It can use the internet, and reach programs on this computer that answer on ports 53, 80 or 443 or "
+           "over UDP." if hostplatform.IS_LINUX else "")
     if not read_scopes and not write_scopes:
-        return "Sandboxed: cannot read or write any of your files."
+        return "Sandboxed: cannot read or write any of your files." + web
     # A path granted for writing is implicitly readable, so listing it under
     # both reads as two separate grants for what is one folder.
     read_only = [p for p in read_scopes if p not in write_scopes]
@@ -197,4 +201,4 @@ def describe(read_scopes: list[Path], write_scopes: list[Path],
         parts.append(f"read and modify {fmt(write_scopes)}")
     if read_only:
         parts.append(f"read {fmt(read_only)}")
-    return "Sandboxed. This tool can " + "; ".join(parts) + " — nothing else."
+    return "Sandboxed. This tool can " + "; ".join(parts) + (" — no other files." + web if web else " — nothing else.")

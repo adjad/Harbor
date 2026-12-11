@@ -65,7 +65,9 @@ def test_a_start_keeps_the_choice_while_the_sandbox_is_checked(linux, monkeypatc
     assert json.loads(policy.MODE_PATH.read_text())["full_access"] is True
     monkeypatch.setattr(sandbox, "_found", sandbox.Form("bwrap", "/usr/bin/bwrap", True, True))
     assert policy.full_access()
-    sandbox.failed(sandbox.REFUSED)                                  # one command it would not run
+    command = sandbox.shell(["/bin/true"])                           # one command that it never started
+    monkeypatch.setattr(sandbox, "_check_later", lambda _: None)
+    assert sandbox.settle(command) in (sandbox.FAILED, sandbox.UNSURE)
     assert not policy.full_access() and policy._FULL_ACCESS
     monkeypatch.setattr(sandbox, "_checked_at", 1.0)                 # checked again: nothing works
     assert not policy.full_access() and not policy._FULL_ACCESS
@@ -453,6 +455,7 @@ def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
     """Proven once, and broken since: the real helper is started, and can't start bubblewrap."""
     from service.tools import builtin
     S = _real_sandbox(monkeypatch)
+    monkeypatch.setattr(S, "_check_later", lambda _: None)
     _as(monkeypatch, name)
     real_run = builtin.subprocess.run
     seen = []
@@ -468,5 +471,5 @@ def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
         assert "invented" not in said and str(linux) + "\n" not in said
         if not said.startswith("(error: blocked by safety policy"):
             assert seen.pop() == (True, S.REFUSED), (cmd, said)
-            assert S._found is None or cmd in ("pwd", "cat notes.txt")        # and the proof is dropped
+            assert S._found is None                                           # and the proof is dropped
     assert seen == [] and (linux / "notes.txt").exists() and not (linux / "ran").exists()

@@ -11,8 +11,8 @@ Two forms:
 
 - "bwrap": bubblewrap gives the command its own view of the files, its own processes and,
   with no network asked for, its own empty network. What is hidden is simply not there.
-- "landlock": for a system where bubblewrap may not start (Ubuntu 24.04 without Harbor's
-  AppArmor profile). Landlock can only allow, so the command gets a list of folders.
+- "landlock": for a system where bubblewrap may not start (Ubuntu 24.04 as it
+  ships). Landlock can only allow, so the command gets a list of folders.
 
 Both end in the same last step (confine), inside whatever bubblewrap made: no new
 privileges, Landlock rules for network ports, then a seccomp filter. The filter is what
@@ -22,22 +22,34 @@ whatever the socket's path is, and for the abstract ones no path rule can see.
 
 Anything that cannot be applied ends the run before the command starts (exit 125, with
 a line starting "harbor-jail:"). There is no weaker fallback here or in the caller.
+
+The caller (service/linux/sandbox.py Command) hands over two files it has open, so nothing
+of a command is on the command line of systemd-run, which would expand ${NAME} in it and
+write it to the journal:
+
+- what to run: {"policy": ..., "argv": [...]}, sealed.
+- the report. "started" is written just before the command starts, and sealed, so a command
+  can't change it. If that can't be written, the command isn't started. The caller seals it
+  too when it reads it: without "started" there, nothing ran and nothing will. The exit
+  code and what is printed prove nothing, since a command can do both.
 """
 from __future__ import annotations
 
 import ctypes
+import fcntl
 import json
 import os
 import platform
+import shlex
 import signal
 import stat
 import struct
 import sys
 
 REFUSED = 125
-# The first is a copy that Harbor's AppArmor profile (linux/jail/apparmor/harbor-bwrap)
-# names, for Ubuntu 23.10 and later. Nothing on PATH is ever looked up.
-BWRAPS = ("/usr/lib/harbor/harbor-bwrap", "/usr/bin/bwrap")
+ORDER, REPORT = 3, 4                    # where the caller's two files are, from the first step on
+# Nothing on PATH is ever looked up.
+BWRAPS = ("/usr/bin/bwrap",)
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 # How to reach the keyring, the desktop and Harbor. The seccomp filter is what keeps a
 # command off them; without the names it isn't told where they are either.
@@ -398,6 +410,8 @@ def bwrap_argv(policy: dict, inner: list[str]) -> list[str]:
     freeze = [path for path in _outermost(policy["freeze"]) if os.path.exists(path) and not os.path.islink(path)]
     if policy["view"] == "host":
         out += ["--bind", "/", "/", "--tmpfs", "/run", "--dev", "/dev", "--proc", "/proc"]
+        # cgroup.kill and the like belong to this person, so a command could end their other apps.
+        out += ["--ro-bind", "/sys", "/sys"]
         for path in ("/run/media", "/run/current-system"):
             out += ["--bind-try", path, path]
         if os.path.isdir("/tmp/.X11-unix"):
@@ -408,7 +422,13 @@ def bwrap_argv(policy: dict, inner: list[str]) -> list[str]:
             out += ["--ro-bind", path, path]
         for path in hide:
             if os.path.isdir(path):
-                out += ["--perms", "0000", "--tmpfs", path, "--remount-ro", path]
+                # Harbor's own program can be in there (the archive for one person): it is put
+                # back read-only, in a folder that can be walked through and not listed.
+                back = [each for each in sorted(policy["give"]) if _inside(each, path) and each != path]
+                out += ["--perms", "0111" if back else "0000", "--tmpfs", path]
+                for each in back:
+                    out += ["--ro-bind", each, each]
+                out += ["--remount-ro", path]
             elif os.path.lexists(path):
                 out += ["--ro-bind", "/dev/null", path]
     else:
@@ -499,10 +519,24 @@ def _limits(policy: dict) -> None:
             resource.setrlimit(limit, (value, value))
 
 
+def _refuse(error) -> None:
+    print(f"harbor-jail: {error}", file=sys.stderr, flush=True)
+
+
+def _say_started() -> None:
+    """Raises when the caller has sealed the report: it gave up, so nothing may start now."""
+    os.write(REPORT, b"started\n")
+    fcntl.fcntl(REPORT, fcntl.F_ADD_SEALS,
+                fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+    os.close(REPORT)
+
+
 def _run_inside(policy: dict, argv: list[str]) -> None:
     for name in _SESSION:
         os.environ.pop(name, None)
+    os.close(ORDER)
     confine(policy)
+    _say_started()
     try:
         os.execvp(argv[0], argv)
     except FileNotFoundError:
@@ -529,8 +563,9 @@ def _supervise(policy: dict, argv: list[str]) -> int:
         try:
             code = _keep(policy, argv, me)
         except BaseException as error:  # noqa: BLE001 - never return into the parent's code
-            print(f"harbor-jail: {error}", file=sys.stderr, flush=True)
+            _refuse(error)
         os._exit(code)
+    os.close(REPORT)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: os.kill(keeper, signal.SIGTERM))
     return _code(os.waitpid(keeper, 0)[1])
@@ -558,8 +593,9 @@ def _keep(policy: dict, argv: list[str], parent: int) -> int:
             os.chdir(policy["cwd"])
             _run_inside(policy, argv)
         except BaseException as error:  # noqa: BLE001
-            print(f"harbor-jail: {error}", file=sys.stderr, flush=True)
+            _refuse(error)
         os._exit(REFUSED)
+    os.close(REPORT)
     while True:
         pid, status = os.waitpid(-1, 0)
         if pid == child:
@@ -597,28 +633,70 @@ def _end_the_rest() -> None:
             return
 
 
+def _take(given: list[str]) -> None:
+    """The caller's two files, put where every later step finds them. Nothing else it had
+    open goes further."""
+    order, report = (fcntl.fcntl(int(number), fcntl.F_DUPFD, 10) for number in given)
+    os.dup2(order, ORDER)
+    os.dup2(report, REPORT)
+
+
+def _order() -> tuple[dict, list[str]]:
+    size = os.fstat(ORDER).st_size
+    text = b""
+    while len(text) < size and (more := os.pread(ORDER, size - len(text), len(text))):
+        text += more
+    try:
+        order = json.loads(text)
+        policy, argv = order["policy"], order["argv"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused("what to run is not readable") from None
+    if not isinstance(argv, list) or not argv or not all(isinstance(each, str) and "\0" not in each for each in argv):
+        raise Refused("the command is malformed")
+    return _policy(json.dumps(policy)), argv
+
+
+def scope_argv(policy: dict, script: int) -> list[str]:
+    """systemd-run only moves itself into a limited group, then becomes the command. From v258
+    it expands $ in the command it is given, and its journal entry is that command unless it
+    is told another, so both are fixed here and `script`, an open file, says what comes next."""
+    command = [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", "--description=Harbor: one sandboxed program",
+               "-p", "MemorySwapMax=0"]
+    command += ["-p", f"MemoryMax={policy['memory']:d}M"] if policy["memory"] else []
+    command += ["-p", f"TasksMax={policy['tasks']:d}"] if policy["tasks"] else []
+    return [*command, "--", "/bin/sh", f"/proc/self/fd/{script:d}"]
+
+
+def _into_a_scope(policy: dict, again: list[str]) -> None:
+    script = os.memfd_create("harbor-next", 0)
+    os.write(script, ("exec " + shlex.join([*again, "--in-scope"]) + "\n").encode("utf-8", "surrogateescape"))
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    command = scope_argv(policy, script)
+    os.set_inheritable(script, True)
+    os.execv(command[0], command)
+
+
 def main(args: list[str]) -> int:
-    stage = args.pop(0) if args[:1] in (["--inside"], ["--in-scope"]) else ""
-    if len(args) < 3 or args[1] != "--" or not sys.platform.startswith("linux"):
-        raise Refused("usage: harbor_jail.py POLICY -- COMMAND...")
-    policy, argv = _policy(args[0]), args[2:]
-    if stage == "--inside":
+    stage, given = args[:1], args[1:]
+    if stage == ["--start"] and len(given) == 2:
+        _take(given)
+    elif stage not in (["--in-scope"], ["--inside"]) or given:
+        raise Refused("usage: harbor_jail.py --start ORDER REPORT")
+    os.closerange(REPORT + 1, 1 << 20)
+    if not sys.platform.startswith("linux"):
+        raise Refused("this is not Linux")
+    policy, argv = _order()
+    if stage == ["--inside"]:
         _run_inside(policy, argv)
     again = [policy["python"], "-I", "-S", os.path.abspath(__file__)]
-    os.closerange(3, 1 << 20)
-    if policy["scope"] and not stage:
-        # systemd-run only moves itself into a limited group, then becomes the command.
-        command = [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", "-p", "MemorySwapMax=0"]
-        command += ["-p", f"MemoryMax={policy['memory']}M"] if policy["memory"] else []
-        command += ["-p", f"TasksMax={policy['tasks']}"] if policy["tasks"] else []
-        os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-        os.execv(command[0], [*command, "--", *again, "--in-scope", *args])
+    if policy["scope"] and stage == ["--start"]:
+        _into_a_scope(policy, again)
     _limits(policy)
     if policy["form"] == "landlock":
         return _supervise(policy, argv)
     for name in _SESSION:
         os.environ.pop(name, None)
-    command = bwrap_argv(policy, [*again, "--inside", *args])
+    command = bwrap_argv(policy, [*again, "--inside"])
     os.execv(command[0], command)
     return REFUSED
 
@@ -626,8 +704,8 @@ def main(args: list[str]) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main(sys.argv[1:]))
-    except Refused as error:
-        print(f"harbor-jail: {error}", file=sys.stderr)
-    except OSError as error:
-        print(f"harbor-jail: {os.strerror(error.errno or 0)}", file=sys.stderr)
+    except Refused as refusal:
+        _refuse(refusal)
+    except OSError as refusal:
+        _refuse(os.strerror(refusal.errno or 0))
     raise SystemExit(REFUSED)
