@@ -264,16 +264,54 @@ def atomic_move_no_replace(source_fd: int, source: str, destination_fd: int, des
     if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
         function = libc.renameatx_np
         flags = 4  # RENAME_EXCL, as in the repository's atomic backup publisher.
-    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
-        function = libc.renameat2
+    elif sys.platform.startswith("linux"):
+        function = getattr(libc, "renameat2", None)
         flags = 1  # RENAME_NOREPLACE
+        if function is None:  # glibc before 2.28
+            return _link_move(source_fd, source, destination_fd, destination)
     else:
         raise OSError(errno.ENOTSUP, "atomic no-replace moves unavailable on this platform")
     function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     function.restype = ctypes.c_int
     if function(source_fd, os.fsencode(source), destination_fd, os.fsencode(destination), flags) != 0:
         number = ctypes.get_errno()
+        if sys.platform.startswith("linux") and number in _NO_NOREPLACE:
+            return _link_move(source_fd, source, destination_fd, destination)
         raise OSError(number, os.strerror(number), destination)
+
+
+# What renameat2 answers on a filesystem (FAT, exFAT, some network and FUSE mounts) or kernel
+# that cannot refuse to replace.
+_NO_NOREPLACE = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def _link_move(source_fd: int, source: str, destination_fd: int, destination: str) -> None:
+    """Move a regular file by linking it at the new name and unlinking the old one. link()
+    fails if the new name exists, so nothing is replaced; both names are the same file for a
+    moment, and a failed unlink takes the new name away again."""
+    info = os.stat(source, dir_fd=source_fd, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(errno.ENOTSUP, "this disk can only move plain files safely; left where it is",
+                      destination)
+    try:
+        os.link(source, destination, src_dir_fd=source_fd, dst_dir_fd=destination_fd,
+                follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.EEXIST, errno.EXDEV, errno.ENOENT):
+            raise
+        raise OSError(errno.ENOTSUP, "this disk can't move files without the risk of replacing "
+                      "another; left where it is", destination) from exc
+    try:
+        os.unlink(source, dir_fd=source_fd)
+    except FileNotFoundError:
+        return  # someone else already removed the old name; the file is at the new one
+    except OSError as exc:
+        try:
+            os.unlink(destination, dir_fd=destination_fd)
+        except OSError:
+            pass
+        raise OSError(exc.errno, "the old name could not be removed, so the move was undone",
+                      source) from exc
 
 
 def execute_plan(plan: OrganizationPlan) -> list[dict]:
