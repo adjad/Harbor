@@ -113,3 +113,12 @@ def test_words_typed_into_a_draft_stay_while_the_page_redraws(brief, scene):
     page.page.store.changed()
     page.settle()
     assert field.get_mapped() and field.text == "My own words"
+
+
+def test_ask_about_the_summary_goes_on_in_its_own_chat(brief):
+    page = brief("tiles")
+    page.press("Continue from this in Ask")
+    name, args = page.ctx.opened[-1]
+    session = page.page.store.brief_session
+    assert name == "ask"
+    assert args == ({"session": session, "title": "Daily summary"} if session else args) and (session or args["prompt"])

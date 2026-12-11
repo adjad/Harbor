@@ -195,7 +195,7 @@ class BriefPage(Gtk.Box):
             # The summary's saved chat goes on only when that summary is the one on screen.
             session = self.store.brief_session
             if session:
-                self.ctx.open("ask", chat=session)
+                self.ctx.open("ask", session=session, title="Daily summary")
             elif (plan := self.store.brief_plan) is not None:
                 self.ctx.open("ask", prompt=BriefContent.make(plan, self.store.today, self.store.composed).lede)
 
