@@ -31,8 +31,8 @@ chown person /run/user/1000 /tmp/shots
 chmod 1777 /tmp/.X11-unix       # Xwayland's, which GNOME Shell starts
 chmod 700 /run/user/1000
 
-# A copy has no file capability, which a container refuses to grant.
-cp "$(command -v kwin_wayland)" /usr/local/bin/kwin-for-test
+# A copy has no file capability, which a container refuses to grant. Its name must stay.
+mkdir /tmp/kwin && cp "$(command -v kwin_wayland)" /tmp/kwin/kwin_wayland
 
 cat >/tmp/session.sh <<'SESSION'
 # The compositor's own private session bus; "$1" is gnome or kwin.
@@ -54,7 +54,7 @@ case "$1" in
         # KWin takes its own picture only with OpenGL, so it draws inside an X screen here.
         Xvfb :9 -screen 0 1440x900x24 &
         sleep 2
-        KWIN_COMPOSE=Q kwin-for-test --x11-display :9 --no-lockscreen \
+        KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :9 --no-lockscreen \
             --width 1440 --height 900 --socket harbor-test &
         shot() { import -display :9 -window root "$1"; }
         ready() { :; } ;;

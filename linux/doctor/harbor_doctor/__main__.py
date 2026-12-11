@@ -85,4 +85,7 @@ def main(argv: list[str] | None = None, environ=os.environ) -> int:
 
 
 if __name__ == "__main__":
+    # As `harbor` itself does: looking may create the data folder, and under Ubuntu's umask
+    # 002 its group could write to it. Harbor refuses to start from such a folder.
+    os.umask(0o077)
     sys.exit(main())

@@ -21,7 +21,7 @@ case "$ID" in
         dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { dnf -y -q install --setopt=install_weak_deps=False "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-sans-fonts adwaita-icon-theme dbus-daemon"
-        again() { rpm -U --replacepkgs /dist/*.rpm; }
+        again() { dnf -y -q reinstall /dist/*.rpm; }
         remove() { dnf -y -q remove harbor; } ;;
     opensuse*)
         zypper --non-interactive --quiet refresh

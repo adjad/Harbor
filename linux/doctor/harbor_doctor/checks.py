@@ -85,6 +85,7 @@ def harbor(layout, environ) -> list[Row]:
                         f"Not downloaded yet ({asset.size / 1e9:.1f} GB). Run: harbor setup"))
     try:
         paths.runtime_dir(environ)
+        paths.close_data_root(environ)
         rows.append(Row("Harbor", "Private folder", OK, f"Your data is in {paths.data_root(environ)}."))
     except (OSError, paths.PathError) as error:
         rows.append(Row("Harbor", "Private folder", MISSING, f"Harbor cannot make its folder: {error}", needed=True))
