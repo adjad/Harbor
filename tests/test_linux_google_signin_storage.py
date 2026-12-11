@@ -658,6 +658,39 @@ def test_the_workspace_server_is_never_offered_set_up_or_started(world):
     assert not W.CREDENTIALS_DIR.exists() and list(world.runtime.iterdir()) == []
 
 
+@pytest.mark.parametrize("seeded", [False, True], ids=["nothing saved", "an older build's entry"])
+def test_the_workspace_routes_refuse_and_write_nothing(world, monkeypatch, seeded):
+    """The second Google sign-in: its server could only be given the sign-in in a plain file."""
+    from starlette.testclient import TestClient
+
+    from service import main
+    from service.mcp import manager
+
+    class Running:
+        """A server that would hand out a consent link if it were asked."""
+        running, asked = True, []
+        tools = [{"name": "start_google_auth", "inputSchema": {"properties": {"user_google_email": {}}}}]
+
+        async def call_tool(self, name, args):
+            self.asked.append(name)
+            return "https://accounts.google.com/o/oauth2/auth?client_id=invented"
+    monkeypatch.setitem(manager.servers, W.SERVER, Running())
+    before = world.disk.seed(W.CONFIG_PATH, server()) if seeded else None
+    files = sorted(world.home.rglob("*"))
+    http = TestClient(main.app, base_url="http://localhost", raise_server_exceptions=False)
+    for body in ({"client_id": CLIENT, "client_secret": SECRET, "email": ME}, {}):
+        answer = http.post("/assistant/google/workspace/enable", json=body)
+        assert (answer.status_code, answer.json()) == (200, {"ok": False, "error": W.UNAVAILABLE})
+    answer = http.post("/assistant/google/workspace/signin", json={"email": ME})
+    assert (answer.status_code, answer.json()) == (200, {"ok": False, "error": W.UNAVAILABLE})
+    assert "Linux" in W.UNAVAILABLE and Running.asked == [] and W._warm_task is None
+    assert sorted(world.home.rglob("*")) == files and not W.CREDENTIALS_DIR.exists()
+    assert (W.CONFIG_PATH.read_bytes() if seeded else None) == before
+    assert world.store.secret() is None and world.store.token() is None
+    if seeded:
+        W.CONFIG_PATH.unlink()
+
+
 def test_the_client_secret_leaves_mcp_json_only_once_it_is_stored(world):
     before = world.disk.seed(W.CONFIG_PATH, server())
     W.CONFIG_PATH.chmod(0o644)
