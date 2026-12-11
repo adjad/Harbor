@@ -14,6 +14,7 @@ with, after the build.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import itertools
 import json
@@ -114,6 +115,10 @@ class Chromium:
         manifest = json.loads((extension / "manifest.json").read_text())
         manifest["host_permissions"].append(f"http://{HOST}/*")
         (extension / "manifest.json").write_text(json.dumps(manifest))
+        # Chromium's own parts have a background.js too. An unpacked extension's id is the
+        # start of its folder's hash, written with the letters a to p.
+        number = hashlib.sha256(str(extension.resolve()).encode()).hexdigest()[:32]
+        self.origin = "chrome-extension://" + "".join(chr(ord("a") + int(digit, 16)) for digit in number)
         self.profile = folder / "profile"
         self.child = Child([
             program, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--disable-dev-shm-usage",
@@ -130,8 +135,7 @@ class Chromium:
                                  "Chromium starts", 30)
         self.socket = await connect(f"ws://127.0.0.1:{port}{path}", proxy=None, max_size=None)
         self.reader = asyncio.ensure_future(self._listen())
-        worker = await until(self._worker, "the extension loads")
-        self.origin = worker["url"].removesuffix("/background.js")
+        await until(self._worker, "the extension loads")
         made = await self._call("Target.createTarget", url=self.origin + "/popup.html")
         self.page = (await self._call("Target.attachToTarget", targetId=made["targetId"], flatten=True))["sessionId"]
 
@@ -152,7 +156,7 @@ class Chromium:
 
     async def _worker(self):
         for target in (await self._call("Target.getTargets"))["targetInfos"]:
-            if target["type"] == "service_worker" and target["url"].endswith("/background.js"):
+            if target["type"] == "service_worker" and target["url"] == self.origin + "/background.js":
                 return target
         return None
 
