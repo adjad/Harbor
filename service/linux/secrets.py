@@ -7,7 +7,9 @@ Two places, never both at once, and never a plain file:
 - an encrypted file, `$XDG_DATA_HOME/harbor/secrets.v1`, opened with a passphrase the
   person types. It exists only after the person asked for it (create_file), and while it
   exists it is the store: Harbor never looks in one place and then quietly in the other,
-  so a secret is never in two places or lost between them.
+  so a secret is never in two places or lost between them. It is offered only on proof that
+  there is no keyring; a keyring that fails for now is "unavailable", and one Harbor has
+  used before (the empty file `keyring-used`) is named before a file may hide it.
 
 With neither usable, saving fails with a sentence that can be shown as it is. A caller
 must pass that on, not write the secret somewhere else.
@@ -15,6 +17,7 @@ must pass that on, not write the secret somewhere else.
 What this does not protect against: any program running as the person can ask the Linux
 keyring for any item, as any program of the same Mac user can run `security`. Harbor's own
 sandboxed commands are the exception: they cannot reach the session bus (linux/jail).
+Where no keyring runs, such a program can also pose as one and be handed what is saved.
 
 Every call here can block (the bus, a passphrase's key derivation, an unlock dialog).
 From the event loop use the a* versions. A plain call made there anyway gets a short
@@ -33,6 +36,7 @@ import hmac
 import json
 import logging
 import os
+import pwd
 import stat
 import subprocess
 import threading
@@ -64,11 +68,27 @@ class SecretsUnavailable(SecretsError):
     """There is no usable store on this computer right now."""
 
 
+class NoKeyring(SecretsUnavailable):
+    """Proven: no session bus, or a bus that says nobody provides a keyring or can be
+    started to. The only answer on which the encrypted file is offered."""
+
+    def __init__(self):
+        super().__init__(NO_STORE)
+
+
 NO_STORE = ("Harbor found no keyring to keep your passwords in. Set a passphrase in Settings "
             "to keep them in an encrypted file instead.")
 KEYRING_LOCKED = "Your keyring is locked. Unlock it in Settings, then try again."
 FILE_LOCKED = "Harbor's saved passwords are locked. Enter your passphrase in Settings to unlock them."
 KEYRING_SILENT = "Your keyring didn't answer. Check that it is running, then try again."
+KEYRING_GONE = ("Harbor kept passwords in a keyring on this computer, and that keyring isn't "
+                "there now. Start it, then try again.")
+LEAVES_KEYRING = ("Harbor kept passwords in a keyring on this computer, and that keyring isn't there "
+                  "now. If you set a passphrase instead, Harbor no longer sees those passwords, and "
+                  "you will have to sign in and enter your keys again.")
+BUSY = "Harbor's saved passwords are in use by another program. Try again in a moment."
+FULL = "There is no room left for more passwords, so this one wasn't saved."
+WEAK = "Choose a passphrase of at least 10 characters, and not the same few repeated."
 DISMISSED = "The keyring stayed locked, so nothing was saved or read."
 WRONG_PASSPHRASE = "That passphrase didn't open Harbor's saved passwords."
 DAMAGED = ("The file that holds Harbor's saved passwords can't be read. It may be damaged, "
@@ -95,6 +115,30 @@ def data_dir() -> Path:
 
 def file_path() -> Path:
     return data_dir() / "secrets.v1"
+
+
+def _used_mark() -> Path:
+    return data_dir() / "keyring-used"
+
+
+def _keyring_used() -> bool:
+    """Whether Harbor has saved something in a keyring here. Yes when that can't be told."""
+    try:
+        os.lstat(_used_mark())
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _mark_used() -> None:
+    if not _keyring_used():
+        from service.paths import private_write_bytes
+        try:
+            private_write_bytes(_used_mark(), b"")
+        except OSError:
+            raise SecretsUnavailable(NOT_SAVED) from None
 
 
 def _check_name(service: str, account: str) -> None:
@@ -126,16 +170,58 @@ def _on_loop() -> bool:
 # --- the keyring ----------------------------------------------------------------------
 
 class RealKeyringRefused(PermissionError):
-    """A real session bus was refused, because a test is running."""
+    """The person's real keyring or password file was refused, because a test is running."""
 
 
-def _real_connect():
+def _under_test() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("HARBOR_KEYCHAIN_LEGACY") == "off"
+
+
+def _bus_address() -> str:
+    """The session bus. Empty when there is none: not named, and no socket in its usual place."""
+    if address := os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return address
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not os.path.isabs(runtime):
+        return ""
+    usual = os.path.join(runtime, "bus")
+    try:
+        os.stat(usual)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        pass                            # can't tell: connecting will say so
+    return f"unix:path={usual}"
+
+
+def _real_connect(watch: Callable):
+    """A connection to the session bus. `watch` gets its socket before anything waits on it:
+    the library's own dbus_init waits for two replies with no limit."""
     # A test must never reach the keyring of the person running it. Tests put their own
-    # stand-in in CONNECT; the live check in CI does so too, on a bus it started itself.
-    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARBOR_KEYCHAIN_LEGACY") == "off":
+    # stand-in in CONNECT.
+    if _under_test():
         raise RealKeyringRefused("secrets: a real session bus is refused here")
-    import secretstorage
-    return secretstorage.dbus_init()
+    return _connect(watch)
+
+
+def _connect(watch: Callable):
+    from jeepney.bus import get_bus
+    from jeepney.io.blocking import DBusConnection, prep_socket
+    from secretstorage import add_match_rules
+    if not (address := _bus_address()):
+        raise NoKeyring
+    try:
+        sock = prep_socket(get_bus(address), timeout=2.0)
+    except FileNotFoundError:
+        raise NoKeyring from None           # an address, and no socket there
+    watch(sock)
+    try:
+        connection = DBusConnection(sock)
+        add_match_rules(connection)
+    except BaseException:
+        sock.close()
+        raise
+    return connection
 
 
 CONNECT: Callable = _real_connect
@@ -154,46 +240,39 @@ class _Keyring:
 
     @contextlib.contextmanager
     def _bus(self, limit: float):
-        """One connection for one operation, cut off after `limit` seconds. SecretStorage
-        waits for a reply for ever, and a provider that stops answering must not hold a
-        thread: shutting the socket ends the wait."""
+        """One connection for one operation, cut off after `limit` seconds, waiting for
+        another operation included. SecretStorage waits for a reply for ever, and a provider
+        that stops answering must not hold a thread: shutting the socket ends the wait."""
         import secretstorage
-        from jeepney import DBusErrorResponse
+        deadline = time.monotonic() + limit
         if not self._lock.acquire(timeout=limit):
             raise SecretsUnavailable(KEYRING_SILENT)
-        connection, timer, cut = None, None, threading.Event()
+        connection, timer = None, None
+
+        def watch(sock):
+            nonlocal timer
+
+            def stop():
+                with contextlib.suppress(OSError):
+                    sock.shutdown(2)
+            timer = threading.Timer(max(0.01, deadline - time.monotonic()), stop)
+            timer.daemon = True
+            timer.start()
         try:
             try:
-                try:
-                    connection = CONNECT()
-                except (FileNotFoundError, ConnectionRefusedError):
-                    # No session bus at all (SSH, a minimal window manager): no keyring,
-                    # not one that went quiet. Any other failure may pass, so it must not
-                    # offer the file, which would hide what the keyring holds.
-                    raise SecretsUnavailable(NO_STORE) from None
-                sock = getattr(connection, "sock", None)
-
-                def stop():
-                    cut.set()
-                    with contextlib.suppress(OSError):
-                        sock.shutdown(2)
-                if sock is not None:
-                    timer = threading.Timer(limit, stop)
-                    timer.daemon = True
-                    timer.start()
+                connection = CONNECT(watch)
                 if not secretstorage.check_service_availability(connection):
-                    raise SecretsUnavailable(NO_STORE)
+                    raise NoKeyring
                 yield connection
-            except SecretsError:
+            except (SecretsError, RealKeyringRefused):
                 raise
-            except secretstorage.SecretServiceNotAvailableException:
-                raise SecretsUnavailable(KEYRING_SILENT if cut.is_set() else NO_STORE) from None
             except secretstorage.LockedException:
                 raise SecretsLocked(KEYRING_LOCKED) from None
             except secretstorage.PromptDismissedException:
                 raise SecretsLocked(DISMISSED) from None
-            except (secretstorage.SecretStorageException, DBusErrorResponse, OSError, EOFError,
-                    TimeoutError, ValueError, AssertionError, RuntimeError) as exc:
+            except Exception as exc:  # noqa: BLE001 - another program's answer can break anywhere
+                # Also the library's "not available": it says that of a provider that died
+                # while answering or failed to start, so it is no proof there is none.
                 # `from None`, and the type only: a bus error can quote what was sent.
                 log.warning("the keyring did not complete a request (%s)", type(exc).__name__)
                 raise SecretsUnavailable(KEYRING_SILENT) from None
@@ -205,14 +284,19 @@ class _Keyring:
             self._lock.release()
 
     @staticmethod
-    def _collection(connection, *, prompt: bool):
+    def _collection(connection, *, prompt: bool, anew: bool = False):
         """The default collection, unlocked. Never the "session" one, which forgets
-        everything at logout. None when the keyring has no default collection yet and no
-        dialog may be shown: then nothing can have been saved in it."""
+        everything at logout. None when the keyring has no default collection yet, no dialog
+        may be shown and Harbor never saved anything in it. If it did, what it saved is
+        somewhere this can't see (KeePassXC shows no collection while its database is
+        closed), so nothing is known about it, and only `anew`, the person's own Unlock,
+        may start an empty one."""
         import secretstorage
         try:
             collection = secretstorage.Collection(connection)
         except secretstorage.ItemNotFoundException:
+            if _keyring_used() and not anew:
+                raise SecretsUnavailable(KEYRING_GONE) from None
             if not prompt:
                 return None
             collection = secretstorage.get_default_collection(connection)
@@ -237,6 +321,8 @@ class _Keyring:
                 return None
             # One item normally. Should another program have added a twin, the newest wins.
             item = items[0] if len(items) == 1 else max(items, key=lambda each: each.get_modified())
+            with contextlib.suppress(SecretsError):
+                _mark_used()
             return bytes(item.get_secret())
 
     def set(self, service, account, value, label, *, limit, prompt):
@@ -244,6 +330,7 @@ class _Keyring:
             collection = self._collection(bus, prompt=prompt)
             if collection is None:
                 raise SecretsLocked(KEYRING_LOCKED)
+            _mark_used()          # first: what is saved must never be without its mark
             item = collection.create_item(label, self._attributes(service, account), value, replace=True)
             if not hmac.compare_digest(bytes(item.get_secret()), value):
                 raise SecretsUnavailable(NOT_SAVED)
@@ -256,18 +343,25 @@ class _Keyring:
                     item.delete()
 
     def exists(self, service, account, *, limit):
+        import secretstorage
         with self._bus(limit) as bus:
-            import secretstorage
             try:
                 collection = secretstorage.Collection(bus)
             except secretstorage.ItemNotFoundException:
+                if _keyring_used():
+                    raise SecretsUnavailable(KEYRING_GONE) from None
                 return False
-            # A locked collection can still be searched by attribute.
-            return any(True for _ in collection.search_items(self._attributes(service, account)))
+            # A locked collection can be searched by attribute, but some answer "nothing"
+            # for all they hold, so only a find counts then.
+            if any(True for _ in collection.search_items(self._attributes(service, account))):
+                return True
+            if collection.is_locked():
+                raise SecretsLocked(KEYRING_LOCKED)
+            return False
 
     def unlock(self, passphrase=None):
         with self._bus(PROMPT_S + CALL_S) as bus:
-            self._collection(bus, prompt=True)
+            self._collection(bus, prompt=True, anew=True)
 
     def state(self, *, limit) -> tuple[str, str]:
         import secretstorage
@@ -276,6 +370,8 @@ class _Keyring:
                 if secretstorage.Collection(bus).is_locked():
                     return "locked", KEYRING_LOCKED
             except secretstorage.ItemNotFoundException:
+                if _keyring_used():
+                    return "locked", "Harbor can't see the keyring it saved your passwords in. Open it, or choose Unlock."
                 return "locked", "Your keyring has not been set up yet. Choose Unlock to set it up."
         return "ready", "Passwords are kept in your desktop's keyring."
 
@@ -287,6 +383,7 @@ class _Keyring:
 _SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}
 _FILE_LIMIT = 4 * 1024 * 1024
 MIN_PASSPHRASE = 10
+MIN_DISTINCT = 5
 MAX_PASSPHRASE_BYTES = 1024
 
 
@@ -302,7 +399,10 @@ def _unb64(text, size: int | None = None) -> bytes:
 
 
 def _passphrase(value) -> bytes:
-    raw = value.encode("utf-8") if isinstance(value, str) else b""
+    try:
+        raw = value.encode("utf-8") if isinstance(value, str) else b""
+    except UnicodeEncodeError:
+        raw = b""
     if not raw or len(raw) > MAX_PASSPHRASE_BYTES:
         raise SecretsError(WRONG_PASSPHRASE)
     return raw
@@ -326,20 +426,53 @@ class _File:
 
     @staticmethod
     def present() -> bool:
-        return os.path.lexists(file_path())
+        """Raises when it can't be told: taking that for "no" would save in the keyring, and
+        the file's old value would come back later."""
+        if _under_test() and data_dir() in _REAL_DATA_DIRS:
+            raise RealKeyringRefused("secrets: the real password file is refused here")
+        try:
+            os.lstat(file_path())
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            raise SecretsUnavailable(DAMAGED) from None
 
     @contextlib.contextmanager
-    def _exclusive(self):
-        """One writer at a time across processes (the service, the command line)."""
-        from service.paths import private_mkdirs
-        private_mkdirs(data_dir())
-        fd = os.open(data_dir() / ".secrets.lock",
-                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    def _held(self, limit: float):
+        if not self._lock.acquire(timeout=limit):
+            raise SecretsUnavailable(BUSY)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
-            os.close(fd)
+            self._lock.release()
+
+    @contextlib.contextmanager
+    def _exclusive(self, limit: float):
+        """One writer at a time, across threads and processes (the service, the command line)."""
+        from service.paths import private_mkdirs
+        deadline = time.monotonic() + limit
+        with self._held(limit):
+            try:
+                private_mkdirs(data_dir())
+                fd = os.open(data_dir() / ".secrets.lock",
+                             os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+            except OSError:
+                raise SecretsUnavailable(NOT_SAVED) from None
+            try:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise SecretsUnavailable(BUSY) from None
+                        time.sleep(0.02)
+                    except OSError:
+                        raise SecretsUnavailable(NOT_SAVED) from None
+                yield
+            finally:
+                os.close(fd)
 
     @staticmethod
     def _read() -> dict:
@@ -392,8 +525,11 @@ class _File:
         body = {"version": 1, "kdf": {"name": "scrypt", **_SCRYPT}, "salt": _b64(data["salt"]),
                 "wrap_nonce": _b64(data["wrap_nonce"]), "wrapped": _b64(data["wrapped"]),
                 "nonce": _b64(nonce), "box": _b64(box)}
+        raw = json.dumps(body).encode("ascii")
+        if len(raw) > _FILE_LIMIT:
+            raise SecretsError(FULL)      # _read would refuse it, and everything in it
         try:
-            private_write_bytes(file_path(), json.dumps(body).encode("ascii"))
+            private_write_bytes(file_path(), raw)
             fd = os.open(data_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
                 os.fsync(fd)      # the rename itself must survive a power cut
@@ -405,9 +541,9 @@ class _File:
     def create(self, passphrase: str) -> None:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         raw = _passphrase(passphrase)
-        if len(passphrase) < MIN_PASSPHRASE:
-            raise SecretsError(f"Choose a passphrase of at least {MIN_PASSPHRASE} characters.")
-        with self._lock, self._exclusive():
+        if len(passphrase.strip()) < MIN_PASSPHRASE or len(frozenset(passphrase)) < MIN_DISTINCT:
+            raise SecretsError(WEAK)
+        with self._exclusive(CALL_S):
             if self.present():
                 raise SecretsError("Harbor already has an encrypted password file here.")
             salt, key, wrap_nonce = os.urandom(16), os.urandom(32), os.urandom(12)
@@ -419,7 +555,7 @@ class _File:
         from cryptography.exceptions import InvalidTag
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         raw = _passphrase(passphrase)
-        with self._lock:
+        with self._held(CALL_S):
             data = self._read()
             try:
                 key = AESGCM(_passphrase_key(raw, data["salt"])).decrypt(
@@ -430,7 +566,7 @@ class _File:
             self._key, self._salt = key, data["salt"]
 
     def forget(self) -> None:
-        with self._lock:
+        with self._held(CALL_S):
             self._key = self._salt = None
 
     def _unlocked(self) -> tuple[dict, bytes, dict]:
@@ -440,12 +576,12 @@ class _File:
         return data, self._key, self._open_box(data, self._key)
 
     def get(self, service, account, *, limit, prompt):
-        with self._lock:
+        with self._held(limit):
             value = self._unlocked()[2].get(service, {}).get(account)
             return None if value is None else value.encode("utf-8")
 
     def set(self, service, account, value, label, *, limit, prompt):
-        with self._lock, self._exclusive():
+        with self._exclusive(limit):
             data, key, items = self._unlocked()
             items.setdefault(service, {})[account] = value.decode("utf-8")
             self._write(data, key, items)
@@ -453,7 +589,7 @@ class _File:
                 raise SecretsUnavailable(NOT_SAVED)
 
     def delete(self, service, account, *, limit, prompt):
-        with self._lock, self._exclusive():
+        with self._exclusive(limit):
             data, key, items = self._unlocked()
             if items.get(service, {}).pop(account, None) is not None:
                 if not items[service]:
@@ -461,11 +597,11 @@ class _File:
                 self._write(data, key, items)
 
     def exists(self, service, account, *, limit):
-        with self._lock:
+        with self._held(limit):
             return account in self._unlocked()[2].get(service, {})
 
     def state(self, *, limit) -> tuple[str, str]:
-        with self._lock:
+        with self._held(limit):
             data = self._read()
             if self._key is None or self._salt != data["salt"]:
                 return "locked", FILE_LOCKED
@@ -473,6 +609,18 @@ class _File:
 
 
 _KEYRING, _FILE = _Keyring(), _File()
+
+def _real_data_dirs() -> tuple[Path, ...]:
+    """Where the person's own file is: what a test run must never open (_File.present)."""
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:                    # a container with no entry for this user
+        return ()
+    usual = home / ".local" / "share" / "harbor"
+    return (usual, data_dir()) if Path.home() == home else (usual,)
+
+
+_REAL_DATA_DIRS = _real_data_dirs()
 
 
 def _store():
@@ -542,25 +690,30 @@ _status: tuple[float, dict[str, str]] | None = None
 def status(*, fresh: bool = False) -> dict[str, str]:
     """{"backend": "keyring" | "file" | "none", "state": "ready" | "locked" | "setup" |
     "unavailable", "detail": a sentence}. "setup": no keyring here, so the person can
-    choose the encrypted file. Never raises and never shows a dialog."""
+    choose the encrypted file. With it, "leaves": "keyring" when Harbor kept passwords in a
+    keyring here before: `detail` then says what the file would hide, and create_file wants
+    to be told the person agreed. Never raises and never shows a dialog."""
     global _status
     held = _status
     if not fresh and held is not None and time.monotonic() - held[0] < STATUS_CACHE_S:
         return dict(held[1])
-    store = _store()
+    name = "none"
     try:
+        store = _store()
+        name = store.name
         state, detail = store.state(limit=_limit(False)[0])
-        answer = {"backend": store.name, "state": state, "detail": detail}
+        answer = {"backend": name, "state": state, "detail": detail}
+    except NoKeyring as error:
+        answer = {"backend": "none", "state": "setup", "detail": str(error)}
+        if _keyring_used():
+            answer |= {"detail": LEAVES_KEYRING, "leaves": "keyring"}
     except SecretsLocked as error:
-        answer = {"backend": store.name, "state": "locked", "detail": str(error)}
+        answer = {"backend": name, "state": "locked", "detail": str(error)}
     except SecretsError as error:
-        missing = store is _KEYRING and str(error) == NO_STORE
-        answer = {"backend": "none" if missing else store.name,
-                  "state": "setup" if missing else "unavailable", "detail": str(error)}
+        answer = {"backend": name, "state": "unavailable", "detail": str(error)}
     except Exception as exc:  # noqa: BLE001 - a status question must always get an answer
         log.warning("could not ask the password store for its state (%s)", type(exc).__name__)
-        answer = ({"backend": "none", "state": "setup", "detail": NO_STORE} if store is _KEYRING
-                  else {"backend": store.name, "state": "unavailable", "detail": DAMAGED})
+        answer = {"backend": name, "state": "unavailable", "detail": DAMAGED if name == "file" else KEYRING_SILENT}
     _status = (time.monotonic(), answer)
     return dict(answer)
 
@@ -594,13 +747,20 @@ def unlock(passphrase: str | None = None) -> dict[str, str]:
     return status(fresh=True)
 
 
-def create_file(passphrase: str) -> dict[str, str]:
+def create_file(passphrase: str, *, leave_keyring: bool = False) -> dict[str, str]:
     """Start keeping secrets in the encrypted file. Only when there is no keyring: a
-    working one already holds what was saved, which the file would hide."""
+    working one already holds what was saved, which the file would hide. When Harbor used
+    one here before, only with `leave_keyring`: the person read LEAVES_KEYRING and agreed."""
     if _on_loop():
         raise SecretsError("The password store can't be created from here.")
-    if not _FILE.present() and status(fresh=True)["state"] != "setup":
-        raise SecretsError("This computer has a keyring, so Harbor keeps your passwords there.")
+    if not _FILE.present():
+        now = status(fresh=True)
+        if now["state"] == "unavailable":
+            raise SecretsUnavailable(now["detail"])
+        if now["state"] != "setup":
+            raise SecretsError("This computer has a keyring, so Harbor keeps your passwords there.")
+        if "leaves" in now and not leave_keyring:
+            raise SecretsError(LEAVES_KEYRING)
     _FILE.create(passphrase)
     _changed()
     return status(fresh=True)
