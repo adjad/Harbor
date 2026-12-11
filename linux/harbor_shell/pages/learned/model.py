@@ -731,7 +731,8 @@ class LearnedModel(spec.Model):
             body.append(spec.Note("Harbor was started with this fixed, so it can't be changed here."))
         if not on:
             body.append(spec.Text("Turn this on and Harbor starts noticing your routines from how you use it. "
-                                  "It all stays on this computer.", tone="muted"))
+                                  "It keeps them on this computer. When a cloud model answers you, a short "
+                                  "list of them can go with your question.", tone="muted"))
         else:
             body += self._pattern_blocks()
         body += self._forget_block()

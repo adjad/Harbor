@@ -3,6 +3,7 @@ import pytest
 
 from tests.linux.pages.fakes import FakeContext, check_words, nodes, press, said, type_in
 from tests.linux.pages.test_settings_accounts import LOCKED, PASSPHRASE, READY, SECRET, nowhere, sent
+from harbor_shell.logic.cloud_words import in_background
 from harbor_shell.pages.settings import spec
 from harbor_shell.pages.settings.cloud import CloudPart, split_address
 from harbor_shell.pages.settings.model import SettingsModel
@@ -149,8 +150,9 @@ def test_everything_restarts_harbor():
     assert sent(ctx, "POST", CLOUD)[0]["roles"] == ["everything"] and ctx.shell.restarts == 1
 
 
-BACKGROUND = ("while Harbor's window is closed", "four times a day", "smaller checks", "emails and chats", "names",
-              "events and reminders", "to-dos", "facts about you", "only with Everything on",
+BACKGROUND = ("while Harbor's window is closed", "four times a day", "in your quiet hours", "emails and chats", "names",
+              "events and reminders", "to-dos", "one at a time", "up to 200 days", "facts about you",
+              "event titles and facts about your routines", "only with Everything on",
               "To stop it, turn off Everything in Settings › Models")
 
 
@@ -186,12 +188,28 @@ def test_a_first_connection_for_everything_sends_nothing_before_the_yes():
 
 def test_the_background_words_match_what_the_service_does():
     """The sentence states the service's defaults, so a change there must change it."""
+    import inspect
+
     from service import brief_pace
     from service.mail_memory import runner
-    from service.proactive import judge
+    from service.proactive import cycle
     assert brief_pace.BUILDS_PER_DAY == 4 and len(brief_pace.brief_times()) == 4
-    assert runner.CLOUD_WINDOW_DAYS > runner.WINDOW_DAYS    # older mail is read in this mode
-    assert "reminders list" in open(judge.__file__, encoding="utf-8").read()
+    assert runner.CLOUD_WINDOW_DAYS == 200 and "up to 200 days" in in_background("X")
+    assert "`light` makes no model call" in inspect.getdoc(cycle.run_cycle)
+
+
+def test_quiet_hours_have_no_daily_limit(monkeypatch):
+    """Why the sentence names them: a build may follow whatever arrives, not four set times."""
+    from service import brief_pace
+    now = 1_760_000_000.0
+    state = {"model_as_of": now - 60, "build_at": now - 60}
+    monkeypatch.setattr(brief_pace, "_in_setup", lambda _now: False)
+    monkeypatch.setattr(brief_pace, "_chosen_times", lambda: None)
+    plans = []
+    for quiet in (True, False):
+        monkeypatch.setattr(brief_pace, "_in_quiet_hours", lambda _now, quiet=quiet: quiet)
+        plans.append(brief_pace.automatic_plan(now, state))
+    assert plans == ["as_is", "light"]
 
 
 def test_disconnecting_asks_and_removes_the_key():
@@ -538,3 +556,14 @@ def test_privacy_draws_the_vault_when_the_service_offers_one():
     _, part = privacy({"GET /linux/vault": {"available": True, "state": "off", "can_turn_on": True}})
     assert "Encryption" in said(part) and spec.find(part.view(), "vault_turn", True) is not None
     check_words(part)
+
+
+def test_no_page_says_mail_or_routines_always_stay_here():
+    """With a cloud model for everything they don't (mail_memory/runner, prompt_blocks.memory_block)."""
+    from pathlib import Path
+
+    from harbor_shell.pages import learned, settings
+    for module in (learned, settings):
+        for path in Path(module.__file__).parent.glob("*.py"):
+            text = " ".join(path.read_text(encoding="utf-8").replace('"', " ").split())
+            assert "It all stays on this computer" not in text and "days of mail on this computer" not in text

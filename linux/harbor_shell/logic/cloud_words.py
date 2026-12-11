@@ -2,17 +2,23 @@
 here, so they can't say different things. Standard library only.
 
 Each claim is the service's own behaviour when a cloud model does everything
-(remote_policy.cloud_everything_active): four builds a day unless the person picks the times
-(brief_pace), whole emails and chats (mail_gists), events, reminders and to-dos (proactive/judge),
-and older mail read for reminders and facts (mail_memory/runner). Change this when those change.
+(remote_policy.cloud_everything_active). Change this when that changes:
+- four builds a day unless the person picks the times, no such limit in quiet hours, and no model
+  call between builds (brief_pace.automatic_plan, proactive/cycle.run_cycle's `light`);
+- whole emails and chats (mail_gists), events, reminders and to-dos (proactive/judge);
+- mail read one email at a time for reminders and facts (mail_memory/runner);
+- event titles and routine facts, with "Learn my routines" on (behavior_switch.phraser_enabled).
+It doesn't say that quitting Harbor stops this: nobody has shown that it does.
 """
 from __future__ import annotations
 
 
 def in_background(name: str) -> str:
     """`name`: the provider, as the person knows it."""
-    return (f"This goes on while Harbor's window is closed. Usually about four times a day, and in smaller checks in "
-            f"between, {name} gets your recent emails and chats, the names in them, the titles of your events and "
-            f"reminders, and your to-dos, to prepare your Brief. It also gets older emails, so Harbor can find "
-            f"reminders and facts about you in them. That happens only with Everything on. To stop it, turn off "
-            f"Everything in Settings › Models.")
+    return (f"This goes on while Harbor's window is closed. Usually about four times a day, and in your quiet hours "
+            f"whenever something new arrives, {name} gets your recent emails and chats, the names in them, the titles "
+            f"and times of your events and reminders, and your to-dos, to prepare your Brief. In between, it gets your "
+            f"emails one at a time, going back up to 200 days, so Harbor can find reminders and facts about you in "
+            f"them. With Learn my routines on, it also gets event titles and facts about your routines. This "
+            f"background work uses {name} only with Everything on. To stop it, turn off Everything in Settings › "
+            f"Models.")

@@ -308,8 +308,9 @@ class PrivacyPart(Nest, Part):
             return self._unknown("mail", "Suggestions from mail", "privacy_mail", "off")
         mode = self.wanted("mail", mail.get("mode"))
         facts = self.wanted("facts", (mail.get("facts") or {}).get("enabled") is True)
-        return (spec.Row("Suggestions from mail", f"{MAIL_LINES.get(mode, '')} It reads your last 90 days of mail on "
-                         "this computer, while you're away from it.".strip(), under=True, controls=(
+        return (spec.Row("Suggestions from mail", f"{MAIL_LINES.get(mode, '')} It reads your last 90 days of mail "
+                         "while you're away from this computer. If a cloud model does everything, your mail goes to "
+                         "it for this, up to 200 days back.".strip(), under=True, controls=(
                              spec.Chips("Suggestions from mail", (("live", "Show important"), ("shadow", "Only record"),
                                                                   ("off", "Off")), mode, ("privacy_mail",)),)),
                 *self.note("mail"),
@@ -323,7 +324,8 @@ class PrivacyPart(Nest, Part):
             rows += self._unknown("learning", "Learn my routines", "privacy_learning", False)
         else:
             rows += self._switch("learning", "Learn my routines", "Harbor notices what you do at the same time each "
-                                 "week and helps with it.", self.wanted("learning", learning.get("enabled") is True),
+                                 "week and helps with it. A short list can go with your question when a cloud model "
+                                 "answers it.", self.wanted("learning", learning.get("enabled") is True),
                                  "privacy_learning")
         if log is None:
             rows += self._unknown("log", "Keep a log of my requests", "privacy_log", False)
