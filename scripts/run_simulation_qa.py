@@ -1122,6 +1122,12 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux mail: building, sending and answering for approved mail. Invented messages; the one
+    # server is a fake on 127.0.0.1 that delivers nothing; server lookups use mock transports.
+    "tests/test_linux_mail_compose.py",
+    "tests/test_linux_mail_smtp.py",
+    "tests/test_linux_mail_executor.py",
+    "tests/test_linux_mail_autoconfig.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

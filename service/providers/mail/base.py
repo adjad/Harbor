@@ -10,8 +10,8 @@ turns RFC 5322 bytes into that shape.
 
 Sending. There are three outcomes and no others:
   succeeded       the server accepted this exact message;
-  not_attempted   nothing that could send it ever left this computer, or the server
-                  refused before it was given the message;
+  not_attempted   nothing that could send it ever left this computer, or the server's own
+                  answer proves it refused the whole message;
   unknown         anything else. It is reported as unknown and never sent again.
 `Commit` draws the line between the last two.
 """
@@ -183,7 +183,9 @@ class Provider(abc.ABC):
 
     @abc.abstractmethod
     async def send(self, outgoing: Outgoing, commit: Commit) -> SendResult:
-        """Send it once. Calls `commit.begin()` at the point of no return; never retries."""
+        """Send it once. Calls `commit.begin()` at the point of no return; never retries.
+        After that point `not_attempted` needs the server's own refusal of the whole message
+        (an API's 4xx answer). A lost answer, a server error or any doubt is `unknown`."""
 
     async def triage(self, rfc_id: str, operation: str, on: bool) -> None:
         """operation: archive | read | flag. MailError when it was not done."""
