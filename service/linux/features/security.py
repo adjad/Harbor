@@ -61,6 +61,11 @@ def start(app) -> None:
     capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 
+def forget() -> list[str]:
+    """Reset Harbor: what every area saved in the password store goes, not only this one's."""
+    return secrets.erase_all()
+
+
 def routers() -> list:
     return [router]
 
