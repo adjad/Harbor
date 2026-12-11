@@ -367,7 +367,7 @@ def _try(form: Form) -> str:
         argv = _command(form, [sys.executable, "-I", "-S", "-c", _CANARY, hidden, frozen, listener, port,
                                os.getpid(), work],
                         view="host", hide=[*rules["hide"], hidden], freeze=[*rules["freeze"], frozen],
-                        cwd=str(work), **net,
+                        give=rules["give"], cwd=str(work), **net,
                         memory=_memory(0.5, 16384), tasks=64)
         try:
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_CHECK_S,
