@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -77,6 +78,16 @@ def clean_state(monkeypatch):
     ask = credentials._security
     monkeypatch.setattr(credentials, "_security", lambda args: ask(args) if hostplatform.IS_LINUX else
                         subprocess.CompletedProcess(args, 44, b"", b""))
+    # Kept and checked at the end: credentials.py takes an error here for "no token saved".
+    started, start = [], subprocess.Popen.__init__
+
+    def watched(self, args, *rest, **more):
+        words = [args] if isinstance(args, (str, bytes, os.PathLike)) else list(args)
+        if any(Path(os.fsdecode(word)).name == "security" for word in words[:1]):
+            started.append(words[1:2])
+            raise AssertionError("a test started the Keychain tool")
+        return start(self, args, *rest, **more)
+    monkeypatch.setattr(subprocess.Popen, "__init__", watched)
     registry.adapters()
     original = dict(registry._adapters)
     registry._reconnect_problems.clear()
@@ -89,6 +100,7 @@ def clean_state(monkeypatch):
     credentials.forget()
     shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
     registry.sync_tool_availability()
+    assert started == [], "this test asked the real Keychain"
 
 
 def connect_fake(monkeypatch, outcome: SendResult | None = None) -> ConnectedSlack:
