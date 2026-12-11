@@ -745,3 +745,11 @@ def test_draft_and_fire_state_fall_back_to_the_card() -> None:
     assert w.actions.draft(card) == "Mine"
     assert w.actions.fire_state(card) is None
     assert w.actions.draft(ProactiveCard(id="z")) == ""
+
+
+def test_a_mailbox_that_is_not_googles_never_offers_gmail():
+    state = pm.ProactiveState.from_value({"state": "ready", "mail_elsewhere": ["Ada@Mail.example"], "threads": [
+        {"id": "a", "source": "mail", "account": "ada@mail.example"}, {"id": "b", "source": "mail", "account": "ada@gmail.com"}]})
+    other, google = state.threads
+    assert pa.open_label(other, "me") == "Open your mail ↗" and pa.open_source(other, "me") == pa.OpenTarget("mail")
+    assert pa.open_label(google, "me") == "Open Gmail ↗" and pa.open_source(google, "me").kind == "url"

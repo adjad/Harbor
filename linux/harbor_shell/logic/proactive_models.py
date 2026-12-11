@@ -532,6 +532,8 @@ class ProactiveThread:
     # The service's one-sentence gist for the Emails board's row (no sender in it); None when it sent none, a
     # blank one or not a string.
     gist: str | None = None
+    # Linux only: its mailbox is linked but isn't Google's, so there is no Gmail page to open.
+    not_google: bool = field(default=False, metadata={"vector": False})
 
     def __post_init__(self) -> None:
         self.gist = clean_gist(self.gist)
@@ -621,6 +623,8 @@ class ProactiveState:
     mail_unread_reasons: dict[str, str] = field(default_factory=dict)
     # Linux only: for each "locked" one, the sentence on what to do.
     mail_locked: dict[str, str] = field(default_factory=dict, metadata={"vector": False})
+    # Linux only: the linked mailboxes that aren't Google's.
+    mail_elsewhere: list[str] = field(default_factory=list, metadata={"vector": False})
     stats: Stats | None = None
     # Harbor is catching the Brief up after a long absence, so what shows is from before.
     updating: bool = False
@@ -685,6 +689,10 @@ class ProactiveState:
         out.cards = [x for x in (lossy_list(c, "cards", ProactiveCard.from_value) or []) if x.id]
         out.todos = [x for x in (lossy_list(c, "todos", ProactiveTodo.from_value) or []) if x.id and x.title]
         out.threads = [x for x in (lossy_list(c, "threads", ProactiveThread.from_value) or []) if x.id]
+        out.mail_elsewhere = _strings(c, "mail_elsewhere") or []
+        elsewhere = {a.casefold() for a in out.mail_elsewhere}
+        for thread in out.threads:
+            thread.not_google = thread.account.casefold() in elsewhere
         return out
 
     @property

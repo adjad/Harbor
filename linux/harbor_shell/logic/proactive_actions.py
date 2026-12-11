@@ -1439,7 +1439,7 @@ def app_name(thread: ProactiveThread, owner_id: str) -> str:
     """Where a thread opens: "Messages" for a text, "Gmail" for a linked Google account, else "Mail"."""
     if thread.source == "messages":
         return "Messages"
-    return "Gmail" if is_linked_gmail(thread.account, owner_id) else "Mail"
+    return "Gmail" if not thread.not_google and is_linked_gmail(thread.account, owner_id) else "Mail"
 
 
 def open_label(thread: ProactiveThread, owner_id: str) -> str:
@@ -1457,7 +1457,7 @@ def open_source(thread: ProactiveThread, owner_id: str) -> OpenTarget:
     """What opening a thread's source does: the texts, a Gmail page for a linked account, or the mail."""
     if thread.source == "messages":
         return OpenTarget("messages")
-    if is_linked_gmail(thread.account, owner_id):
+    if not thread.not_google and is_linked_gmail(thread.account, owner_id):
         return OpenTarget("url", "https://mail.google.com/mail/u/?authuser=" + quote(thread.account, safe="!$&'()*+,;=:@/?"))
     return OpenTarget("mail")
 

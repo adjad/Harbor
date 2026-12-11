@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from service import hostplatform
 from service.proactive.guard import clean
 
 MAIL_WINDOW_S = 7 * 86400
@@ -49,11 +50,27 @@ def _finite(value) -> bool:
 # --- accounts -------------------------------------------------------------------
 
 
+def mailboxes() -> dict[str, dict]:
+    """Every mailbox Harbor reads itself, as gmail_source.connected_accounts gives them:
+    Google's, and on Linux the others too, each of those with its `provider`."""
+    from service import gmail_source
+    if hostplatform.IS_LINUX and hasattr(gmail_source, "mail_accounts"):
+        return gmail_source.mail_accounts() or {}
+    return gmail_source.connected_accounts() or {}
+
+
+def mailboxes_last() -> dict[str, dict]:
+    """{address: {part: when it was last read}} for mailboxes()."""
+    from service import gmail_source
+    if hostplatform.IS_LINUX and hasattr(gmail_source, "mail_last"):
+        return gmail_source.mail_last() or {}
+    return getattr(gmail_source, "_last", {}) or {}
+
+
 def gmail_accounts() -> set[str]:
-    """Accounts linked only through Harbor's Google sign-in (read-only)."""
+    """Accounts linked through Harbor itself: its Google sign-in, and on Linux every mailbox."""
     try:
-        from service.gmail_source import connected_accounts
-        return {a.casefold() for a in connected_accounts()}
+        return {a.casefold() for a in mailboxes()}
     except Exception:  # noqa: BLE001 — no Google config: no linked accounts
         return set()
 

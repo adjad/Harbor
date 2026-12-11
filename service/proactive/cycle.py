@@ -2220,16 +2220,8 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
     calls gmail_source.status(). If the config can't be read, there is no
     account to vouch for: ([], [], {})."""
     try:
-        from service import gmail_source
         from service.tools import email_tools as mail
-        others = _other_mail_accounts()
-        try:
-            cfg = json.loads(gmail_source.CONFIG_PATH.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            if not others:
-                raise
-            cfg = {}                           # no Google account was ever linked
-        accounts = {**gmail_source.connected_accounts(cfg if isinstance(cfg, dict) else {}), **others}
+        accounts, errors, locked = _connected_mail(), _mail_errors(), _locked_mail()
     except Exception:  # noqa: BLE001 — status unknown: nothing counts as read
         return [], [], {}
     now = time.time() if now is None else now
@@ -2239,7 +2231,7 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
         stamp = mail._source_receipt(receipt.get("headers_at"))
         fresh = bool(receipt.get("headers_verified") and stamp and not receipt.get("headers_error")
                      and 0 <= now - stamp <= mail._EXTERNAL_MAX_AGE)
-        ok = fresh and not item.get("auth_expired") and not gmail_source._errors.get(email)
+        ok = fresh and not item.get("auth_expired") and not errors.get(email)
         (read if ok else unchecked).append(email)
     unread = []
     if unchecked:
@@ -2250,37 +2242,46 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
             if showing_gmail or not any(mail._covered_source(label, native_id, email, item)
                                         for label, native_id in held):
                 unread.append(email)
-    reasons = {email: _unread_reason(email, accounts[email], gmail_source._errors.get(email, ""),
+    reasons = {email: _unread_reason(email, accounts[email], errors.get(email, ""),
                                      (mail._external_accounts.get(email) or {}).get("headers_error", ""))
                for email in unread}
     # A locked account may not even be listed as connected, so it is added here.
-    for email in _locked_mail():
+    for email in locked:
         reasons[email] = "locked"
     return sorted(set(read) - set(reasons)), sorted(reasons), reasons
 
 
-def _other_mail_accounts() -> dict[str, dict]:
-    """The accounts Harbor reads itself that aren't Google's: {address: {auth_expired, provider}}.
-    Only on Linux; on a Mac those are Mail.app's, and its coverage row speaks for them."""
-    if not hostplatform.IS_LINUX:
-        return {}
-    try:
-        from service.providers.mail import reader
-    except ImportError:                        # this build reads no other mail
-        return {}
-    return reader.connected()
+def _connected_mail() -> dict[str, dict]:
+    """Every connected mailbox, for google_mail_status. A Mac reads only the config file here."""
+    if hostplatform.IS_LINUX:
+        return sources.mailboxes()
+    from service import gmail_source
+    cfg = json.loads(gmail_source.CONFIG_PATH.read_text(encoding="utf-8"))
+    return gmail_source.connected_accounts(cfg if isinstance(cfg, dict) else {})
+
+
+def _mail_errors() -> dict[str, str]:
+    """{address: why its newest read failed} for the same mailboxes."""
+    from service import gmail_source
+    if hostplatform.IS_LINUX and hasattr(gmail_source, "mail_errors"):
+        return gmail_source.mail_errors() or {}
+    return gmail_source._errors
 
 
 def _locked_mail() -> dict[str, str]:
     """{address: what to do} for the accounts whose saved sign-in can't be opened now, because the
     keyring is locked or missing. Only on Linux. Reads no keyring."""
+    from service import gmail_source
+    if not (hostplatform.IS_LINUX and hasattr(gmail_source, "mail_locked")):
+        return {}
+    return {str(a): str(why) for a, why in gmail_source.mail_locked().items()}
+
+
+def _mail_elsewhere() -> list[str]:
+    """The mailboxes that aren't Google's, so the page never offers to open Gmail for them. Linux only."""
     if not hostplatform.IS_LINUX:
-        return {}
-    try:
-        from service.providers.mail import reader
-        return {str(a): str(why) for a, why in reader.locked().items()}
-    except (ImportError, AttributeError):      # this build reads no other mail
-        return {}
+        return []
+    return sorted(a for a, item in sources.mailboxes().items() if item.get("provider") not in (None, "google", "gmail"))
 
 
 def _unread_reason(email: str, item: dict, error: str, headers_error: str) -> str:
@@ -2401,6 +2402,8 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
     if "locked" in view["mail_unread_reasons"].values():
         said = _locked_mail()
         view["mail_locked"] = {a: said.get(a, "") for a, why in view["mail_unread_reasons"].items() if why == "locked"}
+    if elsewhere := _mail_elsewhere():
+        view["mail_elsewhere"] = elsewhere
     if "calendar" in unread:
         for key in ("summary", "lede"):
             if isinstance(view.get(key), str):

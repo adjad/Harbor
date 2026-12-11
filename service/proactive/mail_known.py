@@ -117,12 +117,12 @@ def known(address, *, before_ts, sent_rows, sent_fresh, contact_addresses, mine)
 # --- production readers -----------------------------------------------------------------
 
 def _gmail_rows(now: float) -> tuple[list[dict], bool]:
-    """Sent rows of the linked Google accounts whose Sent mail is current: signed in and
+    """Sent rows of the linked accounts (Google; on Linux every mailbox) whose Sent mail is current: signed in and
     synced within GMAIL_SENT_FRESH_S, and whether any account is current. A stale account's
     rows are left out."""
     from service import gmail_source
-    accounts = gmail_source.connected_accounts() or {}
-    last = getattr(gmail_source, "_last", {}) or {}
+    from service.proactive.sources import mailboxes, mailboxes_last
+    accounts, last = mailboxes(), mailboxes_last()
     current = set()
     for account, config in accounts.items():
         synced = (last.get(account) or {}).get("sent") if isinstance(last.get(account), dict) else None
