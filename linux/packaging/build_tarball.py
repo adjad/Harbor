@@ -428,9 +428,28 @@ def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     os.chmod(target, mode)
 
 
-def copy_shell(dest: Path) -> None:
-    for source in sorted((LINUX / "harbor_shell").glob("*.py")):
-        _copy(source, dest / source.name)
+# The shell's package tree: its Python, and the data files its pages and kit load.
+SHELL_SUFFIXES = {".py", ".css", ".svg", ".png", ".json"}
+# Only for tests and for drawing pictures of the pages in CI.
+SHELL_DEVELOPMENT_FILES = {"kit/fake.py", "kit/gallery.py", "kit/preview.py", "kit/shot.py"}
+SHELL_DEVELOPMENT_NAMES = {"__pycache__", "tests", "fixtures"}
+
+
+def ships_in_shell(relative: Path) -> bool:
+    if relative.suffix not in SHELL_SUFFIXES or SHELL_DEVELOPMENT_NAMES & set(relative.parts):
+        return False
+    if relative.as_posix() in SHELL_DEVELOPMENT_FILES:
+        return False
+    # A page's scenes are pages/<id>/preview.py; a module of that name anywhere else is the page's own.
+    return not (len(relative.parts) == 3 and relative.parts[0] == "pages" and relative.name == "preview.py")
+
+
+def copy_shell(dest: Path, source: Path | None = None) -> None:
+    source = source or LINUX / "harbor_shell"
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if path.is_file() and not path.is_symlink() and ships_in_shell(relative):
+            _copy(path, dest / relative)
 
 
 def make_tarball(stage: Path, out: Path, mtime: int) -> str:
