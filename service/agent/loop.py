@@ -3286,7 +3286,8 @@ async def run_agent(
     if ask_quality:
         from service.router.model_led import answers_offer as _answers_offer
         from service.router.router import has_write_intent as _has_write_intent
-        _ask_wanted_change = bool(_has_write_intent(memory_query)
+        from service.engine.linux.instructions import asks_to_keep
+        _ask_wanted_change = bool(_has_write_intent(memory_query) or asks_to_keep(memory_query)
                                   or _answers_offer(guard_prompt, guard_last_assistant))
         if not _ask_wanted_change:
             # The answer to the assistant's own question about a change the
@@ -3307,6 +3308,10 @@ async def run_agent(
         if pure_writing(memory_query):
             return None
         claim = claimed_effect(text)
+        from service.engine.linux.instructions import kept_claim
+        if kept := kept_claim(memory_query, text):      # Linux: asked to remember, and nothing was saved
+            from service.model_only import EffectClaim
+            return EffectClaim(kept, False, True)
         if claim is None and _ask_wanted_change:
             # Any other wording of "it is done" ("The note now has four
             # bullets.") on a turn that asked for a change and made none.

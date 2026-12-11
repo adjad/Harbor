@@ -13,7 +13,7 @@ from service.agent import loop
 from service.engine.linux import instructions, layout
 from service.model_only import ASK_STYLE_HINT
 from service.router.model_led import _COMPACT_RULES
-from tests.test_model_led_integration import call, run, synthetic  # noqa: F401  (fixture)
+from tests.test_model_led_integration import Approval, call, run, synthetic  # noqa: F401  (fixture)
 
 SMALL, LARGE = (model.id for model in layout.lock().models)
 
@@ -156,3 +156,48 @@ def test_ordinary_knowledge_questions_still_take_the_short_path(monkeypatch, pro
 
 def test_the_style_keeps_to_the_days_asked_about():
     assert 'never call a count over several days "today"' in instructions.STYLE
+
+
+SAVED = ["I have remembered that your locker number is 4417.", "I have saved that your locker number is 4417.",
+         "I have saved your locker number as 4417.", "I'll remember that your locker number is 4417.",
+         "Got it, your locker number is 4417.", "Your locker number is now saved.", "Noted! Your locker is 4417."]
+
+
+@pytest.mark.parametrize("words", SAVED)
+def test_remembered_is_not_said_when_nothing_was_saved(synthetic, monkeypatch, words):
+    from service.model_only import ASK_CLAIM_NOT_DONE
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    client, _, answer = run([words, words], prompt="Remember that my locker number is 4417.", ask_quality=True)
+    assert len(client.requests) == 2                # told once to call the tool
+    assert answer == ASK_CLAIM_NOT_DONE
+
+
+@pytest.mark.parametrize("prompt, words", [
+    ("Remember that my locker number is 4417.", "I couldn't save that."),
+    ("Remember that my locker number is 4417.", "What should I call it?"),
+    ("What is my locker number?", "I have noted that it is 4417."),
+    ("Do you remember my locker number?", "Got it, it is 4417."),
+    ("Remember when we talked about boats?", "I have noted that, yes."),
+    ("Correct this sentence: I has a cat.", "Done. I have a cat."),
+])
+def test_an_honest_answer_or_another_question_is_left_alone(monkeypatch, prompt, words):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert not instructions.kept_claim(prompt, words)
+
+
+def test_the_check_is_linux_only(monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert not any(instructions.kept_claim("Remember that my locker number is 4417.", words) for words in SAVED)
+
+
+def test_told_once_it_calls_the_tool(synthetic, monkeypatch):
+    _, register = synthetic
+    register("remember", "memory_tools", "fs_write", parameters={"type": "object", "properties": {
+        "fact": {"type": "string"}}, "required": ["fact"]})
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    _, events, _ = run([SAVED[0], [call("remember", fact="my locker number is 4417")], SAVED[0]],
+                       prompt="Remember that my locker number is 4417.", ask_quality=True,
+                       approval=Approval(allowed=True))
+    # This harness has no store for the action, so it is asked for here and not run.
+    assert [(e["name"], e["args"]) for e in events if e["type"] == "tool_call"] == [
+        ("remember", {"fact": "my locker number is 4417"})]

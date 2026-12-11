@@ -103,3 +103,32 @@ def needs_working_out(prompt: str) -> bool:
         return True
     kinds = {match.group(0).lower().rstrip("s") for match in _UNIT.finditer(text)}
     return bool(_AMOUNT.search(text)) and len(kinds) > 1
+
+
+# "I have remembered that...", "Got it, I'll remember...", "Saved to memory." Asked to remember
+# something, Gemma 4 E2B said so in 16 of 16 tries and had called nothing.
+_KEPT = re.compile(
+    r"\b(?:i(?:'ve|\s+have|'ll|\s+will)?|it(?:'s|\s+is|\s+has\s+been)|that(?:'s|\s+is|\s+has\s+been)|(?:is|are)(?:\s+now)?)\s+"
+    r"(?:(?:now|just|also|successfully)\s+)*(?:remember(?:ed)?|sav(?:e|ed)|not(?:e|ed)|stor(?:e|ed)|record(?:ed)?"
+    r"|ke(?:ep|pt)|memori[sz]ed?|updated?|added|made\s+a\s+note)\b"
+    r"|^\W*(?:(?:ok(?:ay)?|got\s+it|sure|done|great)\W+)*(?:remembered|saved|noted|stored|recorded|done|got\s+it)\b", re.I)
+_ASKED_TO_KEEP = re.compile(r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|harbor|can\s+you|could\s+you|i\s+want\s+you\s+to)\W+)*"
+                            r"remember\b(?!\s+(?:when|how|what|where|who|why|if|the\s+time)\b)", re.I)
+_DENIED = re.compile(r"\b(?:not|never|nothing|cannot|unable|failed)\b|n't\b|\?", re.I)
+
+
+def asks_to_keep(prompt: str) -> bool:
+    """"Remember that my locker number is 4417." Linux only."""
+    from service import hostplatform
+    return hostplatform.IS_LINUX and bool(_ASKED_TO_KEEP.search(prompt or ""))
+
+
+def kept_claim(prompt: str, text: str) -> str:
+    """The sentence that says something was remembered, when this message asked for exactly
+    that; "" otherwise. The caller knows that nothing was saved."""
+    if not asks_to_keep(prompt):
+        return ""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", (text or "").replace("\u2019", "'")):
+        if _KEPT.search(sentence) and not _DENIED.search(sentence):
+            return sentence.strip()
+    return ""
