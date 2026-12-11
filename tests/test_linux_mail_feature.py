@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from service.providers.mail import accounts
+from service.providers.mail import accounts, reader
 from service.providers.mail.base import MODIFY, READ, SEND, Account
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -32,6 +32,15 @@ def test_nothing_connected(monkeypatch):
     states = connected(monkeypatch)
     assert working(states) == set() and set(states.values()) == {mail._CONNECT}
     assert mail.doctor()[0][1] == "missing"
+
+
+def test_a_locked_account_is_not_called_missing(monkeypatch):
+    monkeypatch.setattr(reader, "locked", lambda: {"g@example.test": "Your keyring is locked."})
+    states = connected(monkeypatch)
+    assert set(states.values()) == {"Your keyring is locked."} and mail.doctor() == [
+        ("Mail", "limited", "Your keyring is locked.")]
+    connected(monkeypatch, account(READ, SEND))
+    assert mail.doctor()[0][1] == "limited" and "g@example.test can't be opened" in mail.doctor()[0][2]
 
 
 def test_a_full_account(monkeypatch):

@@ -20,6 +20,7 @@ SEARCH_TIMEOUT_S = 8.0
 
 # account -> why its newest Inbox read failed ("" or missing when it worked).
 errors: dict[str, str] = {}
+_shut: dict[str, str] = {}            # address -> why its saved password can't be opened now
 _locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
@@ -27,6 +28,14 @@ def connected() -> dict[str, dict]:
     """The accounts here, in the shape gmail_source.connected_accounts uses."""
     return {address: {"auth_expired": account.auth_expired, "provider": account.kind}
             for address, account in accounts.own().items()}
+
+
+def locked() -> dict[str, str]:
+    """address -> what to tell the person, for each account whose saved password or sign-in can't
+    be opened now (the keyring is locked or missing). Google's accounts too: they aren't in
+    connected_accounts() while that lasts. Only what is already known; reads no keyring."""
+    mine = accounts.own()
+    return {**G.locked_accounts(), **{address: text for address, text in _shut.items() if address in mine}}
 
 
 def owns(account: str) -> bool:
@@ -55,6 +64,7 @@ async def sync_part(address: str, part: str, timeout: float = SYNC_TIMEOUT_S) ->
             return False                # a refused password is not tried again until reconnected
         generation = accounts.generation(address)
         with publish.syncing(address):
+            shut = False
             try:
                 await asyncio.wait_for(accounts.provider(address).sync(part), timeout)
                 problem = ""
@@ -62,7 +72,7 @@ async def sync_part(address: str, part: str, timeout: float = SYNC_TIMEOUT_S) ->
                 await asyncio.to_thread(accounts.mark_expired, address, generation)
                 problem = str(exc)
             except MailError as exc:
-                problem = str(exc)
+                problem, shut = str(exc), exc.kind in ("secret_store_locked", "secret_store_unavailable")
             except (TimeoutError, asyncio.TimeoutError):
                 problem = "The mail server took too long to answer; showing the last mail Harbor read"
             except Exception as exc:  # noqa: BLE001 - one account never stops the others
@@ -70,6 +80,10 @@ async def sync_part(address: str, part: str, timeout: float = SYNC_TIMEOUT_S) ->
                 problem = "Harbor couldn't read this mailbox; showing the last mail it read"
             if not publish.current(address):
                 return False
+            if shut:
+                _shut[address] = problem
+            else:
+                _shut.pop(address, None)
             if part == "headers":
                 errors[address] = problem
             if problem:

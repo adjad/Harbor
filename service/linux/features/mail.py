@@ -39,25 +39,34 @@ def _accounts() -> list:
     return list(accounts.everyone().values())
 
 
+def _none() -> str:
+    """Why there is no account to use: the only ones may be there, but locked away."""
+    from service.providers.mail import reader
+    return next(iter(reader.locked().values()), _CONNECT)
+
+
 def tools() -> dict[str, str]:
     from service.providers.mail.base import MODIFY, SEND
     found = _accounts()
     working = [a for a in found if not a.auth_expired]
     # Mail already read stays readable while a sign-in is expired; only new mail is missing.
-    read = "" if found else _CONNECT
-    blocked = _CONNECT if not found else "" if working else _RECONNECT
+    read = "" if found else _none()
+    blocked = read if not found else "" if working else _RECONNECT
     send = blocked or ("" if any(SEND in a.capabilities for a in working) else _NO_SENDING)
     change = blocked or ("" if any(MODIFY in a.capabilities for a in working) else _NO_CHANGES)
     return {**dict.fromkeys(READS, read), **dict.fromkeys(SENDS, send), "draft_email": read, "email_triage": change}
 
 
 def doctor() -> list[tuple[str, str, str]]:
+    from service.providers.mail import reader
     from service.providers.mail.base import SEND
-    found = _accounts()
+    found, locked = _accounts(), reader.locked()
     if not found:
-        return [("Mail", "missing", _CONNECT)]
+        return [("Mail", "limited" if locked else "missing", _none())]
     expired = sum(a.auth_expired for a in found)
     count = f"{len(found)} email account{'s' if len(found) != 1 else ''} connected"
+    if locked:
+        return [("Mail", "limited", f"{count}, but {next(iter(locked))} can't be opened. {next(iter(locked.values()))}")]
     if expired:
         return [("Mail", "limited", f"{count}; {expired} need{'s' if expired == 1 else ''} signing in again.")]
     if not any(SEND in a.capabilities for a in found):

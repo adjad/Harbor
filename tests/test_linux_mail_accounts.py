@@ -30,7 +30,7 @@ def keyring(monkeypatch, tmp_path):
     monkeypatch.setattr(E, "_persist_composed_sources", lambda: None)
     monkeypatch.setattr(E, "_recompose_all", lambda: None)
     for store in (accounts._generations, accounts._providers, publish.last, publish._sent, publish._auth,
-                  reader.errors, reader._locks):
+                  reader.errors, reader._locks, reader._shut):
         store.clear()
     return made
 
@@ -188,6 +188,18 @@ def test_sent_rows_name_their_account(mailbox):
     asyncio.run(reader.sync_part(ADDRESS, "sent"))
     [row] = reader.sent_rows()
     assert row["account"] == ADDRESS and row["subject"] == "Note 2"
+
+
+def test_an_account_locked_away_is_named_until_it_opens(mailbox, monkeypatch):
+    monkeypatch.setattr(reader.G, "locked_accounts", lambda: {"g@example.test": "Unlock to use this."})
+    mailbox.problem = MailError("Your keyring is locked.", "secret_store_locked")
+    assert asyncio.run(reader.sync_part(ADDRESS, "headers")) is False
+    assert reader.locked() == {ADDRESS: "Your keyring is locked.", "g@example.test": "Unlock to use this."}
+    assert E._external_accounts[ADDRESS]["headers_error"] == "Your keyring is locked."
+    assert not reader.connected()[ADDRESS]["auth_expired"]
+    mailbox.problem = None
+    assert asyncio.run(reader.sync_part(ADDRESS, "headers")) is True
+    assert ADDRESS not in reader.locked() and not E._external_accounts[ADDRESS]["headers_error"]
 
 
 def test_a_refused_password_is_tried_once(mailbox):
