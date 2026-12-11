@@ -718,3 +718,10 @@ def test_emoji_and_scripts_that_need_a_joiner_are_shown_as_they_are(text):
 def test_any_text_can_be_given_to_gtk(text, shown):
     assert md.whole(text) == shown
     md.whole(text).encode()
+
+
+def test_an_answer_is_read_out_without_its_marks():
+    said = md.read_out("# Boat\n\nBring **two** [oars](https://example.com).\n\n1. Rope\n2. Map\n\n"
+                       "| When | Who |\n|---|---|\n| 2 PM | *Sam* |\n\n```sh\nls *\n```")
+    assert said.split("\n") == ["Boat", "Bring two oars.", "1. Rope", "2. Map", "When, Who", "2 PM, Sam", "ls *"]
+    assert md.read_out("") == "" and md.read_out("2 * 3 = 6") == "2 * 3 = 6"

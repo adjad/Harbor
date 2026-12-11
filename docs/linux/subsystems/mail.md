@@ -149,9 +149,28 @@ check, `access_type=offline`, `prompt=consent`, listener on `127.0.0.1` port 0, 
 choice made at connect time, because adding a scope later is a full new consent that replaces the
 refresh token:
 
+What the loopback answer does and doesn't protect. The address of the consent page carries `state`
+and the code challenge, and `xdg-open` puts that address on a command line, which other users of
+the same computer may be able to read (`/proc/<pid>/cmdline`). With it, another user or program
+can end a sign-in that is open, or answer it with a code for their own Google account, made for
+the same challenge; Harbor would then connect that account, and shows its address. They can't
+get the person's token or read their mail: the verifier never leaves Harbor, and a caught code is
+worth nothing without it. Until a connection shows the right `state`, it changes nothing.
+
+Ending a sign-in at Google ends more than that one. Google's revoke call takes back everything the
+person granted to the Google project, for all of its clients, so it also signs them out of Harbor
+on a Mac that uses the same project. Nothing Google answers shows whether there is such a sign-in.
+So Harbor asks Google to end one only when the person disconnects or resets Harbor. A sign-in that
+fails half-way is not ended: its token is dropped, and the person is told that Google may list
+Harbor and that removing it there disconnects their other computers too. If Harbor stops, or the
+store fails, after the token was stored and before `gmail.json` names the account, the token is
+listed under `unused_in_store` and deleted on the next start, again without asking Google. The
+confirmations before Disconnect and Reset say that the other computers are signed out too
+(`disconnect_note` and `reset_note` in the status, with Harbor's built-in Google app).
+
 | Choice | Gmail scopes | Other scopes |
 |---|---|---|
-| Read | `https://www.googleapis.com/auth/gmail.readonly` | Today's read-only calendar, Drive, Docs, Sheets, Slides, Chat, Tasks, Contacts set |
+| Read | `https://www.googleapis.com/auth/gmail.readonly` | Read-only calendar, Drive and Tasks, and changing Google Tasks; Contacts once something on Linux uses it; never Docs, Sheets, Slides or Chat |
 | Read and send | `gmail.readonly`, `gmail.send` | Same |
 | Read, send, and calendar, tasks and contacts writes | `gmail.readonly`, `gmail.send` | Same, with the calendar, tasks and contacts write scopes that the calendar and contacts subsystems need |
 
@@ -442,7 +461,7 @@ strict. This is safe but stricter than on a Mac with Gmail.
 ### Recipient lookup
 
 `_resolve_recipient` (`service/tools/action_tools.py:808`) asks, in order: provider contacts
-(`find_contacts`: Google People API with the `contacts.readonly` scope already requested; Graph
+(`find_contacts`: Google People API with the `contacts.readonly` scope, asked for from then on; Graph
 `Contacts.Read`), then Harbor's own correspondents (name, address, count, last seen) built from
 the cached sent headers, then an imported `.vcf` or a CardDAV URL (`PROPFIND` and `REPORT` with
 httpx; Fastmail, iCloud, Nextcloud). It still refuses ambiguous matches, and the confirmation

@@ -41,11 +41,22 @@ def can_announce(widget: Gtk.Widget) -> bool:
     return context is not None and context.__gtype__.name != "GtkTestATContext"
 
 
-def announce(widget: Gtk.Widget, words: str, *, urgent: bool = False) -> None:
-    """A screen reader says `words`. Never call the widget's own `announce`: see `can_announce`."""
-    if can_announce(widget):
-        priority = Gtk.AccessibleAnnouncementPriority
-        widget.announce(whole(words), priority.HIGH if urgent else priority.MEDIUM)
+unlocked: Callable[[Callable[[], Any]], Any] = lambda then: then()
+"""Set by the card: runs `then` unless the screen is locked."""
+heard: Callable[[Callable[[], Any]], Any] = lambda then: then()
+"""Set by the card: runs `then` if the screen is not locked and a screen reader listens."""
+
+
+def announce(widget: Gtk.Widget, words: str, *, urgent: bool = False,
+             still: Callable[[], bool] = lambda: True) -> None:
+    """A screen reader says `words`, if one listens and the screen is not locked. `still` is asked
+    just before. Never call the widget's own `announce`: see `can_announce`."""
+    def say() -> None:
+        if still() and can_announce(widget):
+            priority = Gtk.AccessibleAnnouncementPriority
+            widget.announce(whole(words), priority.HIGH if urgent else priority.MEDIUM)
+
+    heard(say)
 
 
 readable: Callable[[], bool] = lambda: True

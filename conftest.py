@@ -134,10 +134,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 # One-shot service threads that write under the data home and that nothing joins: the
 # use log's latch save, the two behavior cards (behavior.db), Gmail's Keychain sync
-# (gmail.json) and Study's prepare run (study.db). tests/test_use_log.py checks this
+# (gmail.json), Study's prepare run (study.db) and the Linux engine's downloads. tests/test_use_log.py checks this
 # list against every thread service/ starts.
 _ONE_SHOT_WRITERS = frozenset({"use-log-latch", "harbor-behavior-card", "harbor-style-card",
-                               "gmail-keychain-sync", "study-prepare"})
+                               "gmail-keychain-sync", "study-prepare", "engine-downloads"})
 _WRITER_WAIT_S = 30.0
 
 

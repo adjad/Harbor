@@ -121,7 +121,11 @@ class Events(Protocol):
         what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says. "moved": the page has
         just moved, or come back from behind another window or a question, so a press may have been
         meant for what was there before. A button that does something for good should wait again:
-        `kit.widgets.when_settled` with SETTLE_SECONDS."""
+        `kit.widgets.when_settled` with SETTLE_SECONDS.
+
+        After Harbor was reset the card throws every page away and builds it again when it is next opened
+        (`start` runs again too). The old one hears and sends nothing more, so it needs no event for it.
+        What a page keeps outside its context and widgets, such as in its module, it must not keep."""
 
 
 class Shell(Protocol):
@@ -149,6 +153,10 @@ class Shell(Protocol):
 
     def install_extension(self, done: Callable[[str], Any]) -> None:
         """`done("")` when it worked, else one sentence."""
+
+    def remove_extension(self) -> str:
+        """Turns it off and deletes the copy in the home folder, which uninstalling a package can't reach.
+        "" when it worked, else one sentence."""
 
     def autostart(self) -> bool: ...
     def set_autostart(self, on: bool) -> str:

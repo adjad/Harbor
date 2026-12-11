@@ -1,0 +1,2 @@
+OpenSSL 4.1.1 is built into cryptography. Its licence, the Apache License 2.0, is in openssl-LICENSE.txt.
+The Rust packages built into it are in RUST-PACKAGES.txt.
