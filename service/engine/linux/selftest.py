@@ -81,7 +81,7 @@ def check(start: Callable[[], Child], cancelled: Callable[[], bool] = lambda: Fa
     try:
         child = start()
         seconds = child.wait_ready(CHECK_START_TIMEOUT, cancelled)
-        with child.client(120.0) as client:
+        with stopped_when(cancelled, child), child.client(120.0) as client:
             answer = client.post("/completion", json={"prompt": CHECK_PROMPT, "n_predict": 24, "temperature": 0,
                                                       "cache_prompt": False})
         answer.raise_for_status()
@@ -140,6 +140,8 @@ def stopped_when(cancelled: Callable[[], bool], child: Child):
         while not done.wait(0.1):
             if cancelled():
                 child.process.terminate()
+                if not done.wait(2.0):
+                    child.process.kill()        # stuck: it would keep the question waiting
                 return
     watcher = threading.Thread(target=watch, name="engine-measure-watch", daemon=True)
     watcher.start()
