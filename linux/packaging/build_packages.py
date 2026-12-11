@@ -40,7 +40,8 @@ is downloaded when you first set Harbor up."""
 # Harbor opens without anything in "recommends"; `harbor doctor` names what is missing.
 # The rpm is one file for Fedora and openSUSE, which split GTK differently. rpm-config-SUSE is
 # on every SUSE system and no other. A plain (gtk4 or typelib-1_0-Gtk-4_0) is not enough:
-# openSUSE's gtk4-tools answers to the name gtk4 and brings no bindings.
+# openSUSE's gtk4-tools answers to the name gtk4 and brings no bindings. The engine's libraries
+# are asked for by file: which package has them differs between releases.
 def _rpm(suse: str, fedora: str) -> str:
     return f"({suse} if rpm-config-SUSE else {fedora})"
 
@@ -51,18 +52,20 @@ DEPENDENCIES = {
                     "gir1.2-adw-1 (>= 1.4)", "bubblewrap", "libgomp1", "libssl3t64 | libssl3",
                     "libstdc++6", "ca-certificates"],
         "recommends": ["gnome-keyring | kwalletmanager | keepassxc", "libglib2.0-bin", "xdg-utils",
-                       "wireplumber", "pipewire-bin | pulseaudio-utils", "speech-dispatcher", "ffmpeg",
+                       "wireplumber", "pipewire-bin | pulseaudio-utils", "speech-dispatcher", "ffmpeg", "tesseract-ocr",
                        "gocryptfs", "fuse3", "libvulkan1", "mesa-vulkan-drivers"],
         "suggests": ["gir1.2-gtk4layershell-1.0", "wl-clipboard", "xclip", "grim", "slurp", "maim",
                      "plocate", "brightnessctl", "kdeconnect"],
     },
     "rpm": {
         "depends": ["python3 >= 3.11", "python3-gobject", "python3-cairo",
-                    _rpm("typelib-1_0-Gtk-4_0", "gtk4"), _rpm("typelib-1_0-Adw-1", "libadwaita"),
-                    "bubblewrap", _rpm("libgomp1", "libgomp"), _rpm("libopenssl3", "openssl-libs"),
-                    _rpm("libstdc++6", "libstdc++"), "ca-certificates"],
+                    _rpm("typelib-1_0-Gtk-4_0", "gtk4"),
+                    _rpm("typelib-1_0-Gtk-4_0", "gobject-introspection"), _rpm("typelib-1_0-Adw-1", "libadwaita"),
+                    "bubblewrap", "libgomp.so.1()(64bit)", "libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)",
+                    "libstdc++.so.6()(64bit)", "ca-certificates"],
         "recommends": ["(gnome-keyring or kwalletmanager or keepassxc)", _rpm("typelib-1_0-Gtk4LayerShell-1_0", "gtk4-layer-shell"),
                        "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
+                       _rpm("tesseract-ocr", "tesseract"),
                        "fuse3", "(vulkan-loader or libvulkan1)"],
         "suggests": ["wl-clipboard", "xclip", "grim", "slurp", "maim", "plocate", "brightnessctl"],
     },
@@ -123,12 +126,15 @@ def apparmor(top: Path) -> bool:
     return True
 
 
-def contents(top: Path) -> list[dict]:
+def contents(top: Path, etc: bool = True) -> list[dict]:
     """Every file, link and folder of Harbor's own, listed one by one so that modes and
-    links are exactly the tree's. Shared folders (/usr/share/icons) are left to the system."""
+    links are exactly the tree's. Shared folders (/usr/share/icons) are left to the system.
+    /etc holds only the AppArmor profile, which is for Debian and Ubuntu."""
     listed = []
     for path in sorted(top.rglob("*")):
         where = "/" + path.relative_to(top).as_posix()
+        if not etc and (where == "/etc" or where.startswith("/etc/")):
+            continue
         if path.is_symlink():
             listed.append({"type": "symlink", "src": os.readlink(path), "dst": where})
         elif path.is_dir():
@@ -184,18 +190,20 @@ def build(*, tarball: Path, release: int, out: Path, formats: list[str], nfpm: P
         work = Path(scratch)
         top = stage(unpack(tarball, work / "tree"), work)
         info = json.loads((top / PREFIX.lstrip("/") / "lib" / "harbor" / "build-info.json").read_text())
+        apparmor(top)
+        running = []
         for fmt in formats:
-            profile = top / "etc"
-            if fmt == "deb":
-                apparmor(top)
-            elif profile.exists():
-                shutil.rmtree(profile)
             settings = work / f"nfpm-{fmt}.json"         # YAML reads JSON
             settings.write_text(json.dumps(config(fmt=fmt, info=info, release=release,
-                                                  listed=contents(top)), indent=1))
+                                                  listed=contents(top, etc=fmt == "deb")), indent=1))
             target = out / f"harbor-{info['version']}-{release}-{info['arch']}.{FORMATS[fmt]}"
-            subprocess.run([str(nfpm), "package", "--config", str(settings), "--packager", fmt,
-                            "--target", str(target)], check=True)
+            command = [str(nfpm), "package", "--config", str(settings), "--packager", fmt, "--target", str(target)]
+            running.append((target, command, subprocess.Popen(command)))
+        # Side by side: each spends a minute compressing on one core. All end before any is judged.
+        codes = [process.wait() for _, _, process in running]
+        for (target, command, _), code in zip(running, codes):
+            if code:
+                raise subprocess.CalledProcessError(code, command)
             digest = fetch.sha256_file(target)
             Path(f"{target}.sha256").write_text(f"{digest}  {target.name}\n")
             made.append(target)

@@ -64,6 +64,9 @@ class FakeOpenAI:
                 return True
 
             def do_GET(self):
+                if self.path.rstrip("/").endswith("/health"):     # llama-server's needs no key
+                    self._json(200, {"status": "ok"})
+                    return
                 if self._refused():
                     return
                 if self.path.rstrip("/").endswith("/models"):
@@ -71,8 +74,6 @@ class FakeOpenAI:
                         {"id": fake.model, "object": "model", "owned_by": "test",
                          "context_length": 32768,
                          "supported_parameters": ["tools", "tool_choice", "max_tokens"]}]})
-                elif self.path.rstrip("/").endswith("/health"):
-                    self._json(200, {"status": "ok"})
                 else:
                     self._json(404, {"error": {"message": "no such path"}})
 

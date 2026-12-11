@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,14 +40,15 @@ def tarball(tmp_path):
 def _configs(tarball, tmp_path, monkeypatch, formats):
     seen = {}
 
-    def run(command, check):
+    def start(command):
         config = json.loads(Path(command[command.index("--config") + 1]).read_text())
         for item in config["contents"]:          # every source exists while nfpm would read it
             if item.get("type") not in ("symlink", "dir"):
                 assert Path(item["src"]).is_file(), item
         seen[command[command.index("--packager") + 1]] = config
         Path(command[command.index("--target") + 1]).write_text("package")
-    monkeypatch.setattr(packages.subprocess, "run", run)
+        return SimpleNamespace(wait=lambda: 0)
+    monkeypatch.setattr(packages.subprocess, "Popen", start)
     made = packages.build(tarball=tarball, release=4, out=tmp_path / "dist", formats=formats, nfpm=Path("nfpm"))
     return seen, made
 
@@ -98,3 +101,15 @@ def test_an_archive_with_two_folders_is_refused(tmp_path):
         tar.add(tmp_path / "two", "two")
     with pytest.raises(packages.PackageError):
         packages.unpack(path, tmp_path / "into")
+
+
+@pytest.mark.parametrize("word", ["upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "1"])
+def test_an_upgrade_never_runs_the_removal(word, tmp_path):
+    """dpkg and rpm call the removal script for upgrades too; only "remove", "purge" and 0 are one."""
+    fake = tmp_path / "rm"
+    fake.write_text("#!/bin/sh\necho removed\n")
+    fake.chmod(0o755)
+    script = ROOT / "linux" / "packaging" / "scripts" / "postremove.sh"
+    env = {"PATH": str(tmp_path)}
+    assert subprocess.run(["/bin/sh", script, word], env=env, capture_output=True, text=True).stdout == ""
+    assert subprocess.run(["/bin/sh", script, "remove"], env=env, capture_output=True, text=True).stdout == "removed\n"

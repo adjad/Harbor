@@ -12,22 +12,27 @@ case "$ID" in
     ubuntu)
         export DEBIAN_FRONTEND=noninteractive
         apt-get -qq update
-        apt-get -y -qq install --no-install-recommends /dist/*.deb gnome-shell gnome-session-bin kwin-wayland \
-            kwin-wayland-backend-virtual breeze fonts-dejavu-core fonts-inter adwaita-icon-theme dbus dbus-x11 libgl1-mesa-dri \
+        apt-get -y -qq install --no-install-recommends /dist/*.deb gnome-shell gnome-session-bin xwayland procps python3-dbusmock kwin-wayland \
+            kwin-wayland-backend-x11 xvfb imagemagick breeze fonts-dejavu-core fonts-inter adwaita-icon-theme dbus dbus-x11 libgl1-mesa-dri \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     fedora)
-        dnf -y -q install --setopt=install_weak_deps=False util-linux /dist/*.rpm gnome-shell kwin-wayland plasma-breeze \
+        dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng xorg-x11-server-Xwayland python3-dbusmock /dist/*.rpm gnome-shell kwin-wayland xorg-x11-server-Xvfb ImageMagick plasma-breeze \
             dejavu-sans-fonts rsms-inter-fonts adwaita-icon-theme dbus-daemon mesa-dri-drivers \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     *) echo "no recipe for $ID" >&2; exit 2 ;;
 esac
 id person >/dev/null 2>&1 || useradd -m person
-# gnome-shell looks for login sessions and the like on the system bus.
-mkdir -p /run/dbus && dbus-daemon --system --fork || true
+# GNOME Shell will not start without the login service, which a container does not run.
+mkdir -p /run/dbus && dbus-daemon --system --fork
+python3 -m dbusmock --system --template logind >/out/logind.log 2>&1 &
 stand_in_model
-mkdir -p /run/user/1000 /tmp/shots
+mkdir -p /run/user/1000 /tmp/shots /tmp/.X11-unix
 chown person /run/user/1000 /tmp/shots
+chmod 1777 /tmp/.X11-unix       # Xwayland's, which GNOME Shell starts
 chmod 700 /run/user/1000
+
+# A copy has no file capability, which a container refuses to grant.
+cp "$(command -v kwin_wayland)" /usr/local/bin/kwin-for-test
 
 cat >/tmp/session.sh <<'SESSION'
 # The compositor's own private session bus; "$1" is gnome or kwin.
@@ -46,9 +51,12 @@ case "$1" in
             --method org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>'; } ;;
     kwin)
         export XDG_CURRENT_DESKTOP=KDE
-        KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_COMPOSE=Q kwin_wayland --virtual --no-lockscreen \
+        # KWin takes its own picture only with OpenGL, so it draws inside an X screen here.
+        Xvfb :9 -screen 0 1440x900x24 &
+        sleep 2
+        KWIN_COMPOSE=Q kwin-for-test --x11-display :9 --no-lockscreen \
             --width 1440 --height 900 --socket harbor-test &
-        shot() { /usr/bin/python3 /repo/tests/linux/packages/shot_kwin.py "$1"; }
+        shot() { import -display :9 -window root "$1"; }
         ready() { :; } ;;
 esac
 compositor=$!
