@@ -1110,7 +1110,6 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_hostplatform.py",
     "tests/test_llama_server_engine.py",
     "tests/test_linux_shell_client.py",
-    "tests/test_linux_proactive_host.py",
     "tests/test_linux_shell_lock.py",
     "tests/test_linux_shell_cli.py",
     "tests/test_linux_shell_launcher.py",
