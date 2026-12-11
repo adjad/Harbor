@@ -55,12 +55,19 @@ def main() -> int:
     collection = secretstorage.get_default_collection(bus)
     check("there is one item, not two",
           len(list(collection.search_items({"application": "harbor", "service": SERVICE}))) == 1)
+    collection.create_item("Somebody else's", {"xdg:schema": "org.example.Other", "application": "other"}, b"theirs")
+    check("a reset deletes what Harbor saved", S.erase_all() == []
+          and not list(collection.search_items({"application": "harbor"})) and not S.exists(SERVICE, ACCOUNT))
+    check("and nothing of another program's", len(list(collection.search_items({"application": "other"}))) == 1)
+    S.set(SERVICE, ACCOUNT, VALUE)
     collection.lock()
     check("the keyring can be seen to be locked", S.status(fresh=True)["state"] == "locked")
     check("a locked keyring refuses to read", refuses(lambda: S.get(SERVICE, ACCOUNT), S.SecretsLocked))
     check("a locked keyring refuses to write",
           refuses(lambda: S.set(SERVICE, "item:2", VALUE), S.SecretsLocked))
     check("a locked keyring still says what is saved", S.exists(SERVICE, ACCOUNT))
+    check("a reset says a locked keyring still holds it",
+          S.erase_all() == [S.LEFT_IN_KEYRING] and S.exists(SERVICE, ACCOUNT))
     check("but not that something isn't", refuses(lambda: S.exists(SERVICE, "item:3"), S.SecretsLocked))
     check("the file is not offered beside a locked keyring",
           refuses(lambda: S.create_file("an invented passphrase"), S.SecretsError) and not S.file_path().exists())
@@ -84,6 +91,9 @@ def main() -> int:
     check("the right passphrase opens it", S.get(SERVICE, ACCOUNT) == VALUE)
     found = [p for p in home.rglob("*") if p.is_file() and VALUE.encode() in p.read_bytes()]
     check("no file under HOME holds the value in the clear", not found)
+    S.lock()
+    S.erase_all()
+    check("a reset removes the file, locked or not", not S.file_path().exists())
     return 1 if failures else 0
 
 

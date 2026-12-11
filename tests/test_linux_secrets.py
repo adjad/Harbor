@@ -29,7 +29,7 @@ class FakeRing:
 
     def __init__(self):
         self.items, self.locked, self.has_default, self.present = [], False, True, True
-        self.dismiss = self.corrupt = False
+        self.dismiss = self.corrupt = self.stuck = False
         self.prompts = 0
         self.hang: threading.Event | None = None
         ring = self
@@ -61,7 +61,14 @@ class FakeRing:
             def get_modified(self):
                 return self.modified
 
+            def get_attributes(self):
+                return dict(self.attributes)
+
             def delete(self):
+                if ring.stuck:
+                    return
+                if ring.locked:
+                    raise Locked("locked")
                 ring.items.remove(self)
 
         class Collection:
@@ -761,3 +768,102 @@ def test_only_harbor_s_own_window_reaches_these_routes(tmp_path):
     assert said["reached_when_refused"] == ["status"]
     # The same request with the key does its work, so the refusals above are the guard's.
     assert said["good"] == 204 and said["reached"] == ["status", "delete"]
+
+
+# --- Reset Harbor -----------------------------------------------------------------------
+
+def _save_three():
+    S.set("com.harbor.assistant.mail", "a", "invented-mail", "Harbor mail password")
+    S.set("com.harbor.assistant.calendar", "b", "invented-calendar", "CalDAV")
+    S.set(S.VAULT_SERVICE, "vault-key-v1", "invented-vault", "Harbor vault key")
+
+
+def _vault_folder() -> Path:
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True)
+    return folder
+
+
+def test_reset_deletes_what_every_part_saved_and_nobody_elses(ring):
+    _save_three()
+    other = ring.Item({"xdg:schema": "org.example.Other", "application": "other"}, b"theirs", "Other", 9)
+    ring.items.append(other)
+    assert all(item.label.startswith("Harbor") for item in ring.items if item is not other)
+    assert S.erase_all() == []
+    assert ring.items == [other]
+    assert not S._keyring_used() and ring.prompts == 0
+    assert S.erase_all() == []                                  # nothing left to do
+
+
+def test_reset_keeps_the_key_of_an_encrypted_folder_that_stays(ring):
+    _vault_folder()
+    _save_three()
+    assert S.erase_all() == []
+    assert [item.attributes["service"] for item in ring.items] == [S.VAULT_SERVICE]
+    assert S._keyring_used()
+    assert S.get(S.VAULT_SERVICE, "vault-key-v1") == "invented-vault"
+
+
+@pytest.mark.parametrize("state", ["locked", "stuck", "absent", "no default"])
+def test_reset_says_what_it_could_not_delete(ring, state):
+    _save_three()
+    if state == "absent":
+        ring.present = False
+    elif state == "no default":
+        ring.has_default = False
+    else:
+        setattr(ring, state, True)
+    assert S.erase_all() == [S.LEFT_IN_KEYRING]
+    assert len(ring.items) == 3 and S._keyring_used() and ring.prompts == 0
+
+
+def test_reset_never_asks_a_keyring_harbor_did_not_use(ring):
+    ring.locked = True
+    assert S.erase_all() == []
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_reset_removes_the_encrypted_file_even_when_it_is_locked(no_ring, crypto, locked):
+    S.create_file("an invented passphrase")
+    _save_three()
+    if locked:
+        S.lock()
+    assert S.erase_all() == []
+    assert not S.file_path().exists() and S.status(fresh=True)["state"] == "setup"
+
+
+def test_reset_removes_a_damaged_file(no_ring, crypto):
+    S.create_file("an invented passphrase")
+    S.file_path().write_bytes(b"not a box")
+    assert S.erase_all() == [] and not S.file_path().exists()
+
+
+def test_reset_leaves_only_the_folders_key_in_the_file(no_ring, crypto):
+    _vault_folder()
+    S.create_file("an invented passphrase")
+    _save_three()
+    S.lock()
+    before = S.file_path().read_bytes()
+    assert S.erase_all() == [S.LEFT_FOR_VAULT]
+    assert S.file_path().read_bytes() == before
+    S.unlock("an invented passphrase")
+    assert S.erase_all() == []
+    assert S.get(S.VAULT_SERVICE, "vault-key-v1") == "invented-vault"
+    assert S.get("com.harbor.assistant.mail", "a") is None
+    S.delete(S.VAULT_SERVICE, "vault-key-v1")
+    assert S.erase_all() == [] and not S.file_path().exists()
+
+
+def test_reset_reaches_the_keyring_behind_the_file(ring, crypto):
+    _save_three()
+    ring.present = False
+    S.create_file("an invented passphrase", leave_keyring=True)
+    ring.present = True
+    assert S.erase_all() == []
+    assert not ring.items and not S.file_path().exists()
+
+
+def test_the_feature_hands_reset_the_whole_store(ring):
+    from service.linux.features import security
+    _save_three()
+    assert security.forget() == [] and not ring.items
