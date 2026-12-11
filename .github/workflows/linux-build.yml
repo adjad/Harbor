@@ -64,7 +64,7 @@ jobs:
           if [ "$EVENT" = schedule ] || { [ "$EVENT" = push ] && [ "$BRANCH" = linux/full ]; }; then desktops=true; fi
           changed=
           if base="$(git merge-base HEAD origin/linux/full)"; then changed="$(git diff --name-only "$base" HEAD)"; fi
-          if grep -qE '^(linux/(gnome-extension|wl-helper|harbor_shell/surface)/|tests/linux/packages/(try_|stand_in|bus_start))' <<< "$changed"; then
+          if grep -qE '^(linux/(gnome-extension|wl-helper|harbor_shell/surface)/|tests/linux/packages/(try_|stand_in|bus_start|pictures\.sh|window_opens\.sh|kwin_shot\.py|harbor_shown\.py))' <<< "$changed"; then
             desktops=true
           fi
           if [ "$EVENT" = push ] && [ "$BRANCH" != main ] && [ "$BRANCH" != linux/full ]; then

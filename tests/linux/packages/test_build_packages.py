@@ -225,3 +225,14 @@ def test_the_distributions_images_are_pinned_and_the_nightly_run_takes_the_newes
     assert asked("fedora:latest").stdout.strip() == asked("fedora:latest", "no").stdout.strip() == pins["fedora:latest"]
     assert asked("fedora:latest", "yes").stdout.strip() == "fedora:latest"
     assert asked("invented:1").returncode != 0
+
+
+def test_a_change_to_what_the_desktop_runs_use_starts_them():
+    workflow = (ROOT / ".github/workflows/linux-build.yml").read_text()
+    pattern, = re.findall(r"""if grep -qE '([^']*)' <<< "\$changed"; then\n +desktops=true""", workflow)
+    folder = "tests/linux/packages/"
+    used = ["try_all.sh", "try_desktop.sh", "try_package.sh", "stand_in_model.sh", "stand_in_engine.py", "bus_start.sh",
+            "pictures.sh", "window_opens.sh", "kwin_shot.py", "harbor_shown.py"]
+    for name in used:
+        assert (ROOT / folder / name).is_file() and re.match(pattern, folder + name), name
+    assert re.match(pattern, "linux/wl-helper/main.c") and not re.match(pattern, folder + "test_doctor.py")

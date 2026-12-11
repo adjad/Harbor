@@ -19,9 +19,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux" / "packaging"))
 import build_tarball  # noqa: E402
-import build_native  # noqa: E402  (build_tarball put its folder on the path)
+import build_native  # noqa: E402
+import engine_files  # noqa: E402  (build_tarball put its folder on the path)
 import check_python_licences as licence_check  # noqa: E402
 from harbor_shell import lock as shell_lock  # noqa: E402  (build_tarball put linux/ on the path)
+from harbor_shell.surface import gnome  # noqa: E402
 
 BUILD_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
@@ -50,6 +52,18 @@ PYTHON_LICENSE = b"Invented PSF licence text.\n" + b"x" * 5000 + b"\nInvented la
 JSON_LICENSE = b"Invented JSON for Modern C++ licence.\n"
 
 
+def _engine_entries(left_out: set[str] = set(), extra: tuple = ()) -> list[tuple]:
+    """llama.cpp's archive for this processor, by every name engine_files.py knows."""
+    names = engine_files.NEEDED | engine_files.PROCESSORS["x86_64"] | engine_files.LEFT_OUT
+    texts = {"LICENSE": (b"MIT License\n\nCopyright (c) invented\n", 0o644)}
+    entries = []
+    for name in sorted(names - left_out):
+        real = next((other for other in sorted(names) if other.startswith(name + ".") and other[len(name) + 1:][:1].isdigit()), None)
+        data, extra_field = (None, real) if real else texts.get(name, (b"\x7fELF invented\n", 0o755))
+        entries.append((f"llama-b12977/{name}", data, extra_field))
+    return entries + list(extra)
+
+
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     python = _tar(tmp_path / "python.tar.gz", [
@@ -57,12 +71,7 @@ def inputs(tmp_path, monkeypatch):
         ("python/bin/python3", None, "python3.13"),
         ("python/lib/python3.13/LICENSE.txt", PYTHON_LICENSE, 0o644),
     ])
-    engine = _tar(tmp_path / "engine.tar.gz", [
-        ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755),
-        ("llama-b12977/libllama.so.1.1.1", b"\x7fELF invented lib\n", 0o755),
-        ("llama-b12977/libllama.so.1", None, "libllama.so.1.1.1"),
-        ("llama-b12977/LICENSE", b"MIT License\n\nCopyright (c) invented\n", 0o644),
-    ])
+    engine = _tar(tmp_path / "engine.tar.gz", _engine_entries())
     doc = json.loads((ROOT / "linux" / "engine.lock.json").read_text())
     _pin(doc, "python", "x86_64", python)
     _pin(doc, "engine", "x86_64", engine)
@@ -291,10 +300,11 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
     with pytest.raises(build_tarball.BuildError, match="pins b99999"):
         build_tarball.llama_vendored_licences("b99999", inputs["llama_licenses"])
-    # A link that leads nowhere is refused like a missing file.
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is missing or changed"):
+        _build(inputs, tmp_path / "missing")
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").symlink_to("nothing-here")
-    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is not llama.cpp"):
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is missing or changed"):
         build_tarball.llama_vendored_licences("b12977", inputs["llama_licenses"])
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
@@ -313,30 +323,75 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (copied / "LICENSE.tcl.txt").symlink_to("kept.txt")       # the right text behind a link
     with pytest.raises(build_tarball.BuildError, match="LICENSE.tcl.txt is missing or changed"):
         build_tarball.python_component_licences(pin, copied)
-    engine = _tar(tmp_path / "engine-no-licence.tar.gz", [
-        ("llama-b12977/llama-server", b"\x7fELF invented\n", 0o755)])
+    with pytest.raises(build_tarball.BuildError, match="the engine archive lacks LICENSE"):
+        _build_with_engine(inputs, tmp_path, _engine_entries({"LICENSE"}))
+
+
+def _build_with_engine(inputs, tmp_path, entries):
+    engine = _tar(tmp_path / "other-engine.tar.gz", entries)
     doc = copy.deepcopy(inputs["doc"])
     _pin(doc, "engine", "x86_64", engine)
-    with pytest.raises(build_tarball.BuildError, match="no LICENSE"):
-        _build(inputs, tmp_path / "no-licence", engine_archive=engine, lock=shell_lock.validate(doc))
+    return _build(inputs, tmp_path / "other-engine", engine_archive=engine, lock=shell_lock.validate(doc))
+
+
+# Written out on its own: what a package may hold of llama.cpp. Not llama-connect, not ggml-rpc-server.
+ENGINE_FILES = """LICENSE llama-server libllama-server-impl.so
+    libllama-common.so.1 libllama-common.so.1.1.1 libllama.so.1 libllama.so.1.1.1 libmtmd.so.1 libmtmd.so.1.1.1
+    libggml.so.1 libggml.so.1.2.0 libggml-base.so.1 libggml-base.so.1.2.0""".split()
+ENGINE_PROCESSOR_FILES = {
+    "x86_64": """x64 sse42 sandybridge ivybridge piledriver haswell alderlake skylakex cannonlake cascadelake icelake
+        cooperlake zen4 sapphirerapids""".split(),
+    "aarch64": "armv8.0_1 armv8.2_1 armv8.2_2 armv8.2_3 armv8.6_1 armv8.6_2 armv9.2_1 armv9.2_2".split(),
+}
+
+
+def test_the_package_holds_the_engines_server_and_none_of_its_other_programs(inputs, tmp_path):
+    tarball, _ = _build(inputs, tmp_path / "dist")
+    folder = "harbor-linux-9.8.7-x86_64/lib/harbor/engine/"
+    with tarfile.open(tarball) as tar:
+        held = {name.removeprefix(folder) for name in tar.getnames() if name.startswith(folder)}
+    assert held == {*ENGINE_FILES, *(f"libggml-cpu-{name}.so" for name in ENGINE_PROCESSOR_FILES["x86_64"])}
+    for arch, names in ENGINE_PROCESSOR_FILES.items():
+        assert engine_files.NEEDED | engine_files.PROCESSORS[arch] == {
+            *ENGINE_FILES, *(f"libggml-cpu-{name}.so" for name in names)}
+    assert engine_files.GRAPHICS == {"libggml-vulkan.so"}
+    assert {"llama-connect", "ggml-rpc-server", "libggml-rpc.so"} <= engine_files.LEFT_OUT
+
+
+def test_an_engine_file_nobody_looked_at_or_a_missing_one_stops_the_build(inputs, tmp_path):
+    with pytest.raises(build_tarball.BuildError, match="has llama-invented, which engine_files.py does not know"):
+        _build_with_engine(inputs, tmp_path, _engine_entries(extra=(("llama-b12977/llama-invented", b"new", 0o755),)))
+    with pytest.raises(build_tarball.BuildError, match="lacks libggml-cpu-x64.so"):
+        _build_with_engine(inputs, tmp_path, _engine_entries({"libggml-cpu-x64.so"}))
+
+
+def test_only_the_sandbox_itself_ships_of_its_folder(tmp_path):
+    folder = tmp_path / "jail"
+    (folder / "apparmor").mkdir(parents=True)
+    for name in ("harbor_jail.py", "jail_live_check.py", "with_test_keyring.sh", "apparmor/profile"):
+        (folder / name).write_text("invented\n")
+    build_tarball.copy_jail(tmp_path / "lib", folder)
+    assert [str(p.relative_to(tmp_path / "lib")) for p in (tmp_path / "lib").rglob("*") if p.is_file()] == ["jail/harbor_jail.py"]
+
+
+def test_a_package_is_never_built_without_the_compiled_parts(capsys):
+    with pytest.raises(SystemExit):
+        build_tarball.main(["--arch", "x86_64", "--commit", "a" * 40, "--out", "unused"])
+    assert "--native" in capsys.readouterr().err
 
 
 def test_the_pinned_engine_has_its_licence_pins_and_every_vendored_file_is_here_and_matches():
-    """The real pins, for the engine tag engine.lock.json pins. Every pinned file is in the
-    repository: one that differs from its pin raises here, and one that is missing fails here,
-    so the package carries each text in full and never falls back to naming its address."""
+    """The real pins, for the engine tag engine.lock.json pins."""
     tag = json.loads((ROOT / "linux" / "engine.lock.json").read_text())["engine"]["tag"]
     found = build_tarball.llama_vendored_licences(tag)
-    assert set(found) == set(build_tarball.LLAMA_VENDORED_LICENSES[tag])
-    missing = sorted(name for name, text in found.items() if text is None)
-    assert not missing, f"not in linux/packaging/llama.cpp-licenses: {missing}"
+    assert set(found) == set(os.listdir(build_tarball.LLAMA_LICENSE_SOURCE)) == {
+        "LICENSE-cpp-httplib", "LICENSE-jsonhpp", "LICENSE-rotate-bits", "LICENSE-sgemm", "LICENSE-yarn"}
+    assert b"Copyright (c) 2017 yhirose" in found["LICENSE-cpp-httplib"]
     notices = build_tarball.third_party_notices(
         shell_lock.validate(json.loads((ROOT / "linux" / "engine.lock.json").read_text())),
         "engine licence", "python licence", found, [])
     for name, text in found.items():
         assert text.decode().strip() in notices
-        assert build_tarball.llama_licence_url(tag, name) not in notices
-    assert "not carried in this package" not in notices
 
 
 def test_the_pinned_python_has_its_licence_set_and_the_folder_holds_exactly_that_set():
@@ -410,12 +465,6 @@ def test_harbor_does_not_import_the_module_that_uses_berkeley_db():
              for path in sorted((ROOT / folder).rglob("*.py"))
              if _imports_dbm(path.read_text(encoding="utf-8", errors="replace"))]
     assert found == []
-
-
-def test_a_pinned_licence_that_is_missing_stops_the_build(inputs, tmp_path):
-    (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
-    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is not llama.cpp"):
-        _build(inputs, tmp_path / "absent")
 
 
 @pytest.fixture
@@ -813,6 +862,66 @@ def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
     result = home.run(package, "--uninstall")
     assert result.returncode == 0, result.stderr
     assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe/kept.db"]
+
+
+def _login_entry(home, command: str) -> Path:
+    entry = home.path / ".config" / "autostart" / f"{APP}.desktop"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(f'[Desktop Entry]\nTryExec={command}\nExec="{command}" window --hidden\nX-Harbor-Linux=true\n')
+    return entry
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_uninstall_leaves_the_login_entry_of_a_harbor_installed_for_everyone(home, tmp_path, installed):
+    package = _fake_package(tmp_path)
+    if installed:
+        assert home.run(package).returncode == 0
+    entry = _login_entry(home, "/usr/bin/harbor")
+    assert home.run(package, "--uninstall").returncode == 0
+    assert entry.is_file()
+
+
+@pytest.mark.parametrize("command", ["link", "current", "bare", "link already gone"])
+def test_uninstall_removes_the_login_entry_that_starts_this_install(home, tmp_path, command):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    entry = _login_entry(home, {"current": f"{home.current}/bin/harbor", "bare": "harbor"}.get(command, str(home.link)))
+    if command == "link already gone":
+        home.link.unlink()
+    assert home.run(package, "--uninstall").returncode == 0
+    assert not entry.exists()
+
+
+def test_uninstall_leaves_the_login_entry_of_another_program_at_the_same_command(home, tmp_path):
+    home.link.symlink_to(tmp_path / "gone" / "bin" / "harbor")
+    entry = _login_entry(home, str(home.link))
+    assert home.run(_fake_package(tmp_path), "--uninstall").returncode == 0
+    assert entry.is_file()
+
+
+def test_uninstall_says_what_stays_and_how_to_remove_it(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    assert "extension" not in home.run(package, "--uninstall").stdout
+    assert home.run(package).returncode == 0
+    (home.data / "gnome-shell" / "extensions" / gnome.UUID).mkdir(parents=True)
+    (home.path / ".config" / "harbor").mkdir(parents=True)
+    said = home.run(package, "--uninstall").stdout
+    assert f"gnome-extensions uninstall {gnome.UUID}" in said
+    assert f"  {home.path}/.moe\n" in said and f"  {home.path}/.config/harbor\n" in said
+
+
+def test_root_is_refused_for_installing_and_for_removing(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    before = home.left()
+    tool = tmp_path / "tools" / "id"
+    tool.write_text("#!/bin/sh\necho 0\n")
+    tool.chmod(0o755)
+    for args in ((), ("--uninstall",)):
+        result = home.run(package, *args)
+        assert result.returncode == 1 and "not as root" in result.stderr
+    assert home.left() == before
 
 
 @pytest.mark.parametrize("machine", ["aarch64"])

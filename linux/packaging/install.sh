@@ -16,6 +16,7 @@ current="$store/current"
 link="$bin_dir/harbor"
 desktop="$data_dir/applications/$app.desktop"
 bus_service="$data_dir/dbus-1/services/$app.service"
+extension=harbor@adjad.github.io
 old_desktop="$data_dir/applications/harbor.desktop"
 icons="$data_dir/icons/hicolor"
 
@@ -47,9 +48,18 @@ is_harbor_link() {
 
 is_our_desktop() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^X-Harbor-Linux=true$' "$1"; }
 
-# The file the card writes to start at login has no mark, only Harbor's own command.
+# The file the card writes to start at login names the harbor command it starts. The package for
+# everyone has the same file in the same place, so it is ours only when that command is.
 is_our_autostart() {
-    is_our_desktop "$1" || { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^Exec=.*/harbor"\{0,1\} window --hidden$' "$1"; }
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    command=$(sed -n 's/^Exec="\{0,1\}\(.*harbor\)"\{0,1\} window --hidden$/\1/p' "$1" | head -n 1)
+    case "$command" in
+        "$store"/*) return 0 ;;
+        "$link") { [ ! -e "$link" ] && [ ! -L "$link" ]; } || is_harbor_link "$link" ;;
+        # Written while the command was not on the PATH: ours when no other harbor answers to it.
+        harbor) found=$(command -v harbor || true); [ -z "$found" ] || { [ "$found" = "$link" ] && is_harbor_link "$link"; } ;;
+        *) return 1 ;;
+    esac
 }
 
 # A version folder is one this script made: it holds Harbor's own build record.
@@ -102,6 +112,11 @@ refresh_caches() {
 
 uninstall() {
     if [ -d "$data_dir" ]; then lock; fi
+    autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app.desktop"
+    if is_our_autostart "$autostart"; then
+        rm -f -- "$autostart"
+        say "Removed $autostart"
+    fi
     if [ -L "$link" ]; then
         if is_harbor_link "$link"; then
             rm -f -- "$link"
@@ -116,11 +131,6 @@ uninstall() {
             say "Removed $entry"
         fi
     done
-    autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app.desktop"
-    if is_our_autostart "$autostart"; then
-        rm -f -- "$autostart"
-        say "Removed $autostart"
-    fi
     if [ -f "$bus_service" ] && grep -qF "$current/bin/harbor" "$bus_service"; then rm -f -- "$bus_service"; fi
     for icon in "$icons"/*/apps/"$app".png "$icons"/*/apps/"$app".svg "$icons"/*/apps/"$app"-symbolic.svg; do
         if [ -f "$icon" ]; then rm -f -- "$icon"; fi
@@ -135,16 +145,26 @@ uninstall() {
     if [ -L "$current" ]; then rm -f -- "$current"; fi
     rmdir -- "$versions" "$store" 2>/dev/null || true
     refresh_caches
-    say "Harbor is uninstalled. Your data in ~/.moe was not touched; delete that folder to remove it too."
+    say "Harbor is uninstalled. Your data was not touched. To remove it too, delete what is there of:"
+    say "  $HOME/.moe"
+    for folder in "${XDG_CONFIG_HOME:-$HOME/.config}/harbor" "${XDG_STATE_HOME:-$HOME/.local/state}/harbor" "$store"; do
+        if [ -d "$folder" ]; then say "  $folder"; fi
+    done
+    for folder in "$data_dir" "$HOME/.local/share"; do
+        if [ -d "$folder/gnome-shell/extensions/$extension" ]; then
+            say "Harbor's GNOME extension is still there. To remove it: gnome-extensions uninstall $extension"
+            break
+        fi
+    done
 }
 
 case "${1:-}" in
-    --uninstall) uninstall; exit 0 ;;
-    "") ;;
+    --uninstall | "") ;;
     *) printf 'usage: %s [--uninstall]\n' "$0" >&2; exit 2 ;;
 esac
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root: it installs and removes Harbor for one person. The .deb, .rpm and Arch packages are for everyone, and your package manager removes them"
+if [ "${1:-}" = --uninstall ]; then uninstall; exit 0; fi
 
-[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root: it installs Harbor for one person. The .deb, .rpm and Arch packages install it for everyone"
 [ -x "$root/bin/harbor" ] || fail "$root/bin/harbor is missing; run this from the unpacked Harbor folder"
 [ -f "$root/lib/harbor/build-info.json" ] || fail "$root/lib/harbor/build-info.json is missing; unpack the archive again"
 machine=$(sed -n 's/.*"arch": *"\([^"]*\)".*/\1/p' "$root/lib/harbor/build-info.json")

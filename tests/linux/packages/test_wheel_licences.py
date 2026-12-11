@@ -1,5 +1,6 @@
 """Every bundled Python package has a licence record, or the build stops."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "linux" / "packaging"))
 
 import wheel_licences  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _invented_thing_was_checked(monkeypatch):
+    monkeypatch.setitem(wheel_licences.CHECKED, "invented-thing", "1.0")
 
 
 def _wheel(site: Path, name="Invented_Thing", licence="License-Expression: MIT", text="MIT License\n", libraries=()):
@@ -130,6 +136,56 @@ def test_what_a_wheel_names_besides_rust_is_listed_with_its_version(tmp_path, mo
     box["components"][0]["version"] = "1.3"
     (boxes / "x.json").write_text(json.dumps(box))
     assert _survey(tmp_path) == ["invented-thing says tiny 1.3 is built into it, which COMPILED does not name"]
+
+
+def test_a_notice_holds_only_for_the_wheel_version_it_was_checked_against(tmp_path, monkeypatch):
+    _wheel(tmp_path / "site", libraries=[MODULE])
+    monkeypatch.setitem(wheel_licences.COMPILED, "invented-thing", {})
+    assert _survey(tmp_path) == []
+    for checked in ("0.9", None):
+        monkeypatch.setitem(wheel_licences.CHECKED, "invented-thing", checked)
+        assert len(_survey(tmp_path)) == 1 and "look them up again" in _survey(tmp_path)[0]
+
+
+def test_another_cffi_is_refused_with_every_text_in_place(tmp_path):
+    _wheel(tmp_path / "site", name="cffi", libraries=[MODULE])
+    metadata = tmp_path / "site" / "cffi-1.0.dist-info" / "METADATA"
+    for version, refused in (("2.1.1", False), ("9.9.9", True)):
+        metadata.write_text(f"Metadata-Version: 2.4\nName: cffi\nVersion: {version}\nLicense-Expression: MIT\n\n")
+        problems = wheel_licences.survey(tmp_path / "site")[1]
+        assert [problem.split(":")[0] for problem in problems] == (["cffi 9.9.9"] if refused else [])
+
+
+def test_the_checked_versions_are_the_locked_ones():
+    lock = (ROOT / "build-support" / "requirements-linux-runtime.lock").read_text()
+    locked = dict(re.findall(r"^([A-Za-z0-9_.-]+)==([^ ;\\]+)", lock, re.M))
+    checked = {name: version for name, version in wheel_licences.CHECKED.items() if name != "invented-thing"}
+    assert checked == {name: locked[name] for name in checked}
+    folders = {path.name for path in wheel_licences.EXTRA.iterdir() if path.is_dir()}
+    assert set(checked) == {*wheel_licences.COMPILED, *wheel_licences.NATIVE, *folders}
+
+
+def test_each_part_a_wheel_lists_is_covered_or_explained(tmp_path, monkeypatch):
+    _wheel(tmp_path / "site", libraries=[MODULE], text="MIT\n\nTINY\n")
+    boxes = tmp_path / "site" / "Invented_Thing-1.0.dist-info" / "sboms"
+    boxes.mkdir()
+    (boxes / "x.json").write_text(json.dumps({"components": [
+        {"name": "Thing._own", "purl": "pkg:pypi/invented-thing@1.0#c-ext"}, {"name": "tiny"}, {"name": "helper"},
+        {"name": "new", "purl": "pkg:rpm/new@1"}]}))
+    monkeypatch.setitem(wheel_licences.COMPILED, "invented-thing", {})
+    monkeypatch.setitem(wheel_licences.PARTS, "invented-thing", {"tiny": "TINY", "helper": None})
+    assert _survey(tmp_path) == ["invented-thing says new is part of it, which PARTS does not name"]
+    monkeypatch.setitem(wheel_licences.PARTS, "invented-thing", {"tiny": "OTHER", "helper": None, "new": None})
+    assert _survey(tmp_path) == ["invented-thing's licence files have no line 'OTHER' for tiny"]
+
+
+def test_a_part_harbor_cannot_carry_is_looked_for_in_the_compiled_files(tmp_path, monkeypatch):
+    _wheel(tmp_path / "site", libraries=[MODULE])
+    monkeypatch.setitem(wheel_licences.COMPILED, "invented-thing", {})
+    monkeypatch.setitem(wheel_licences.ABSENT, "invented-thing", {"refused": b"refused_init"})
+    assert _survey(tmp_path) == []
+    (tmp_path / "site" / "Invented_Thing.libs" / MODULE).write_bytes(b"..refused_init..")
+    assert _survey(tmp_path) == [f"invented-thing's {MODULE} holds refused, which Harbor cannot carry"]
 
 
 def test_the_texts_in_the_repository_name_what_they_are_for():
