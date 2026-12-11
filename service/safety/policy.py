@@ -2004,6 +2004,7 @@ def shell_secret_hit(args: dict) -> str | None:
     def hit_in(form: str) -> str | None:
         return (_first_match(_SHELL_SECRET, form) or _moe_glob_hit(form)
                 or (_linux_secret_hit(form) if _on_linux() else None)
+                or (_linux_glob_reaches_passwords(form) if folder and _on_linux() else None)
                 or ((_moe_folder_hit(form) or _home_glob_hit(form, _HOME_SECRET_GLOBS)) if folder else None))
 
     if not args.get("script") and len(cmd) <= SHELL_TEXT_LIMIT:
@@ -3123,7 +3124,9 @@ _LINUX_SHELL_SECRET = [
     r"/dev/(?:fd(?![\w])|(?:nvme|mmcblk|vd|sd|hd|xvd|dm-|md|loop|sr|nbd|zram|pmem|mapper|disk|mem|kmem|port)[\w/]*)",
     r"/run/(?:user|credentials|secrets)\b", r"\$\{?XDG_(?:RUNTIME_DIR|(?:CONFIG|DATA|STATE|CACHE)_HOME)\b",
     _LINUX_START + r"(?:secret-tool|keyctl|kwallet-query|kwalletcli|kwalletmanager5?|keepassxc-cli|gopass|rbw"
-    r"|pass-cli|lssecret)" + _LINUX_END,
+    r"|pass-cli|lssecret|gnome-keyring(?:-daemon|-3)?|seahorse)" + _LINUX_END,
+    r"\bkeyring\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:get|set|del|diagnose)\b", r"\bsecretstorage\b",
+    r"\borg\.(?:freedesktop\.secrets?|gnome\.keyring|kde\.kwalletd?\d*)\b",
     _LINUX_CMD_POS + r"(?:pass|bw|op)(?=\s)",
     r"\bgpg2?\b[^;&|\n]*--(?:export-secret|delete-secret|export-ownertrust|edit-key)",
     r"\.(?:config|cache|local/(?:share|state))/harbor(?![\w-])",
@@ -3255,6 +3258,69 @@ def _linux_link_hit(cmd: str) -> str | None:
 def _linux_secret_hit(form: str) -> str | None:
     return (_first_match(_LINUX_SHELL_SECRET, form) or _linux_names_a(form, _credential_roots())
             or _linux_moved_data(form))
+
+
+# What the folders that hold passwords have in them: a wildcard is judged by whether it can name one.
+_LINUX_PASSWORD_FILES = {"harbor": ("secrets.v1", "keyring-used", "vault"),
+                         "keyrings": ("login.keyring", "default", "user.keystore"),
+                         "kwalletd": ("kdewallet.kwl", "kdewallet.salt")}
+
+
+def _linux_glob_reaches_passwords(form: str) -> str | None:
+    """A wildcard that the shell can expand to a folder of passwords or a file in it, also when
+    no part of the folder's name is left: `cat ~/.local/share/*/secrets*`. From home, from
+    each folder the command changes to, and wherever XDG_DATA_HOME points. One that could
+    only name other files (`~/.local/share/*/a.txt`) is not a hit."""
+    import posixpath
+    if not any(mark in form for mark in "*?["):
+        return None
+    home, data = str(Path.home()).casefold(), str(_linux_password_folders()[0].parent).casefold()
+    shares = list(dict.fromkeys((data, home + "/.local/share", str(Path(data).resolve()).casefold(),
+                                 str(Path(home).resolve()).casefold() + "/.local/share")))
+    text = form.casefold().replace("\\ ", " ")
+    for name, value in (("${xdg_data_home}", data), ("$xdg_data_home", data), ("${home}", home), ("$home", home)):
+        text = text.replace(name, value)
+    words = [home + word[1:] if word == "~" or word.startswith("~/") else word
+             for word in _SHELL_WORD_BREAK.split(text) if word]
+    bases = [home, str(Path.cwd()).casefold()]
+    for before, word in zip(words, words[1:]):
+        if before in ("cd", "pushd") or before in ("-c", "--directory"):       # also `git -C`, `tar -C`
+            bases += [posixpath.normpath(posixpath.join(base, word)) for base in bases[:8]]
+    dotglob = bool(_SHELL_DOTGLOB.search(form))
+    for word in words:
+        if not any(mark in word for mark in "*?["):
+            continue
+        opened = _brace_options(_glob_unbalanced(word), _GLOB_BUDGET) if len(word) <= _GLOB_WORD_CHARS else None
+        if opened is None:
+            return word[:60]                      # too long to work out
+        for option in opened[0]:
+            # `--file=x*` and `a:b*` start a path after the sign as well.
+            for start in dict.fromkeys((option, *re.split(r"[=:,]", option)[1:])):
+                for base in dict.fromkeys(bases):
+                    path = posixpath.normpath(posixpath.join(base, start))
+                    if any(_linux_pattern_names(path, share, dotglob) for share in shares):
+                        return word.replace(_GLOB_ANY, "…")[:60]
+    return None
+
+
+def _linux_pattern_names(path: str, share: str, dotglob: bool) -> bool:
+    """Whether the wildcard `path` can name a password folder below `share`, or a file in one."""
+    parts = path.strip("/").split("/")
+    spread = [parts]
+    if "**" in parts:                             # bash's globstar: any number of folders
+        at = parts.index("**")
+        spread = [parts[:at] + ["*"] * count + parts[at + 1:] for count in range(8)]
+    above = share.strip("/").split("/")
+    for pattern in spread:
+        if len(pattern) <= len(above) or not all(
+                _glob_segment_matches(name, part, dotglob) for name, part in zip(above, pattern)):
+            continue
+        folder, rest = pattern[len(above)], pattern[len(above) + 1:]
+        for name, files in _LINUX_PASSWORD_FILES.items():
+            if _glob_segment_matches(name, folder, dotglob) and (
+                    not rest or any(_glob_segment_matches(each, rest[0], dotglob) for each in files)):
+                return True
+    return False
 
 
 def _linux_code_run_hit(form: str) -> str | None:
