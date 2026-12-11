@@ -12,6 +12,7 @@ from page_driver import Opened, look  # noqa: E402
 
 from harbor_shell.logic.day_types import NeedsYouRowAction  # noqa: E402
 from harbor_shell.pages.brief import PAGE, preview  # noqa: E402
+from harbor_shell.pages.brief.layout import Wrap  # noqa: E402
 
 
 LATER = NeedsYouRowAction.LATER.help("")
@@ -122,3 +123,25 @@ def test_ask_about_the_summary_goes_on_in_its_own_chat(brief):
     session = page.page.store.brief_session
     assert name == "ask"
     assert args == ({"session": session, "title": "Daily summary"} if session else args) and (session or args["prompt"])
+
+
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize("scene", ["accounts", "ready", "reply", "tiles", "text-opened"])
+def test_wrapping_buttons_stay_in_their_own_room(brief, scene, wide):
+    page = brief(scene, wide=wide)
+    wraps = [x for x in page.walk() if isinstance(x, Wrap) and x.get_mapped()]
+    assert wraps
+    for wrap in wraps:
+        boxes = [part.compute_bounds(wrap)[1] for part in wrap.parts]
+        for box in boxes:
+            assert box.origin.y >= -1 and box.origin.y + box.size.height <= wrap.get_height() + 1
+            assert box.origin.x + box.size.width <= wrap.get_width() + 1
+        for one, two in zip(boxes, boxes[1:]):
+            assert two.origin.y > one.origin.y + 1 or two.origin.x >= one.origin.x + one.size.width
+
+
+def test_the_rows_titles_line_up(brief):
+    page = brief("all-ready")
+    starts = {round(column.get_next_sibling().compute_bounds(page.page)[1].origin.x)
+              for column in page.page.ready.tags.get_widgets() if column.get_mapped()}
+    assert len(starts) == 1

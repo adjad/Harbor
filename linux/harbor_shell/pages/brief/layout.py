@@ -1,10 +1,10 @@
-"""Two layouts the kit has no need of: a row whose title keeps its room longest, and two equal columns."""
+"""Three layouts of the Brief's own: a row whose title keeps its room longest, two equal columns, and buttons that wrap."""
 from __future__ import annotations
 
 from gi.repository import Gtk
 
 from ...kit import theme, widgets as w
-from .present import row_widths
+from .present import row_widths, wrap_lines
 
 
 class _RowLayout(Gtk.LayoutManager):
@@ -39,11 +39,11 @@ class _RowLayout(Gtk.LayoutManager):
             x += wide + widget.spacing
 
 
-def _rect(x: int, width: int, height: int):
+def _rect(x: int, width: int, height: int, y: int = 0):
     from gi.repository import Gdk
 
     rect = Gdk.Rectangle()
-    rect.x, rect.y, rect.width, rect.height = x, 0, width, height
+    rect.x, rect.y, rect.width, rect.height = x, y, width, height
     return rect
 
 
@@ -98,3 +98,51 @@ class Columns(Gtk.Box):
         self.set_layout_manager(_ColumnsLayout())
         for child in (left, self.line, right):
             self.append(child)
+
+
+class _WrapLayout(Gtk.LayoutManager):
+    __gtype_name__ = "HarborBriefWrapLayout"
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    @staticmethod
+    def sizes(widget) -> list[tuple[int, int]]:
+        return [(p.measure(Gtk.Orientation.HORIZONTAL, -1)[1], p.measure(Gtk.Orientation.VERTICAL, -1)[1])
+                for p in widget.parts]
+
+    def do_measure(self, widget, orientation, for_size):
+        sizes, gap = self.sizes(widget), widget.gap
+        if not sizes:
+            return 0, 0, -1, -1
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            least = max(p.measure(orientation, -1)[0] for p in widget.parts)
+            return least, sum(s[0] for s in sizes) + gap * (len(sizes) - 1), -1, -1
+        lines = wrap_lines(for_size, gap, sizes) if for_size >= 0 else [list(range(len(sizes)))]
+        tall = sum(max(sizes[i][1] for i in line) for line in lines) + gap * (len(lines) - 1)
+        return tall, tall, -1, -1
+
+    def do_allocate(self, widget, width, _height, _baseline):
+        sizes, y = self.sizes(widget), 0
+        right_to_left = widget.get_direction() == Gtk.TextDirection.RTL
+        for line in wrap_lines(width, widget.gap, sizes):
+            tall, x = max(sizes[i][1] for i in line), 0
+            for i in line:
+                wide = min(sizes[i][0], width)
+                at = width - x - wide if right_to_left else x
+                widget.parts[i].size_allocate(_rect(at, wide, sizes[i][1], y + (tall - sizes[i][1]) // 2), -1)
+                x += wide + widget.gap
+            y += tall + widget.gap
+
+
+class Wrap(Gtk.Box):
+    """Buttons on one line, going on to further lines only when there is no room."""
+
+    __gtype_name__ = "HarborBriefWrap"
+
+    def __init__(self, *parts: Gtk.Widget, gap: int = 6):
+        super().__init__(hexpand=True)
+        self.parts, self.gap = list(parts), gap
+        self.set_layout_manager(_WrapLayout())
+        for part in self.parts:
+            self.append(part)

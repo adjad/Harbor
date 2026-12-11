@@ -75,7 +75,7 @@ def checkin_card(**changes: Any) -> dict[str, Any]:
             "tomorrow": {"day": TOMORROW, "events": [
                 event("e-gym", "Gym with Sam", 8, 9),
                 event("e-sync", "Project sync", 10, 10.5, invitee_count=3, organizer_is_user=False,
-                      cancel_blocked="decline"),
+                      cancel_blocked="Only the organizer can cancel “Project sync”."),
                 event("e-club", "Startup club", 17, 18.5)]},
             "carried": [], "first": False,
             "goal_pulse": {"goal": "Run a 10K by December", "status": None, "options": ["on_track", "behind", "done"]}}
@@ -87,7 +87,7 @@ def stale_asks() -> dict[str, Any]:
         {"source_id": "rem-1", "title": "Call the dentist", "context": "Personal", "age_days": 23, "reason": "old",
          "actions": ["keep", "delete"]},
         {"source_id": "rem-2", "title": "Renew parking permit", "context": "Home", "age_days": 9, "reason": "overdue",
-         "passed_date": "2026-10-08", "actions": ["keep", "delete"]},
+         "passed_date": "10/8", "actions": ["keep", "delete"]},
         {"source_id": "rem-3", "title": "Return library books", "context": "", "age_days": 14, "reason": "old",
          "actions": ["keep", "delete"]}]}
 

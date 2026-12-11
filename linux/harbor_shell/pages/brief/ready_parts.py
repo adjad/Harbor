@@ -12,6 +12,7 @@ from gi.repository import Gtk
 
 from ...kit import theme, tokens, widgets as w
 from ...logic import proactive_models as pm
+from .layout import Wrap
 from .ready_shapes import (Acting, Btn, Busy, Consent, Done, Draft, Head, Item, Line, Member, Notes, Page, Row,
                            Text)
 
@@ -22,7 +23,9 @@ TONE = {"bad": "bad", "warn": "warn", "muted": "muted", "plain": "secondary"}
 def css(t: tokens.Tokens) -> str:
     return f"""
 .ready-quote {{ border-radius: 8px; padding: 6px 10px; background-color: {t.code_fill}; }}
-.ready-line {{ padding: 5px 6px; border-radius: 8px; }}
+.ready-line {{ padding: 5px 0; border-top: 1px solid {t.hairline}; }}
+.ready-hero {{ border-radius: 12px; padding: 10px 12px; background-color: {t.card_fill};
+  box-shadow: inset 0 0 0 1px {t.hairline}; }}
 .ready-box {{ border-radius: 10px; padding: 8px 10px; background-color: {t.card_fill};
   box-shadow: inset 0 0 0 1px {t.hairline}; }}
 .h-button.ready-faint {{ color: {t.muted}; }}
@@ -95,7 +98,7 @@ def button(b: Btn, do: Do) -> Gtk.Button:
 
 
 def buttons(items: tuple[Item, ...], do: Do) -> Gtk.Widget:
-    return w.flow(*[item(i, do) for i in items], spacing=8)
+    return Wrap(*[item(i, do) for i in items], gap=8)
 
 
 def lines(shown: tuple[Line, ...]) -> list[Gtk.Widget]:
@@ -213,11 +216,20 @@ def page(p: Page, do: Do, edit: Callable[[str, str], None]) -> tuple[Gtk.Widget,
     return w.spoken(box, p.spoken), field
 
 
-def row(r: Row, do: Do) -> Gtk.Widget:
-    """A compact row: tag, title with its muted line, then its buttons."""
-    words = w.vbox(w.label(r.title, "body", lines=1), w.label(r.detail, "footnote", tone="muted", lines=1)
+def tag_group() -> Gtk.SizeGroup:
+    """Rows given the same one start their titles at the same place, past the widest tag."""
+    return Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+
+
+def row(r: Row, do: Do, tags: Gtk.SizeGroup | None = None) -> Gtk.Widget:
+    """A compact row under a hairline: tag, title with its muted line, then its buttons."""
+    # The tag sits in a box of its own, so its outline stays as narrow as its word.
+    column = w.hbox(w.tag(r.tag)) if r.tag else None
+    if column is not None and tags is not None:
+        tags.add_widget(column)
+    words = w.vbox(w.label(r.title, "body", weight="semibold", lines=1), w.label(r.detail, "footnote", tone="muted", lines=1)
                    if r.detail else None)
-    top = w.hbox(w.tag(r.tag) if r.tag else None, words, w.spacer(), *[item(i, do) for i in r.items], spacing=8)
+    top = w.hbox(column, words, w.spacer(), *[item(i, do) for i in r.items], spacing=8)
     words.set_tooltip_text(r.tip)
     parts: list[Gtk.Widget | None] = [top, *lines(r.lines)]
     if r.consent is not None:
@@ -227,7 +239,7 @@ def row(r: Row, do: Do) -> Gtk.Widget:
     return w.spoken(box, r.spoken)
 
 
-def notes(n: Notes, do: Do) -> Gtk.Widget:
+def notes(n: Notes, do: Do, tags: Gtk.SizeGroup | None = None) -> Gtk.Widget:
     """What Found in your mail couldn't check or held back."""
     parts: list[Gtk.Widget | None] = []
     if n.failed:
@@ -238,7 +250,7 @@ def notes(n: Notes, do: Do) -> Gtk.Widget:
         parts.append(w.hbox(w.label(n.held, "footnote", tone="muted"),
                             button(n.held_toggle, do) if n.held_toggle is not None else None, spacing=8))
         if n.held_open:
-            parts.extend(row(r, do) for r in n.held_rows)
+            parts.extend(row(r, do, tags) for r in n.held_rows)
             if n.held_line:
                 parts.append(w.hbox(w.label(n.held_line, "footnote", tone="muted"),
                                     button(n.held_retry, do) if n.held_retry is not None else None, spacing=8))

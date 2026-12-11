@@ -215,3 +215,11 @@ def test_slide_pages(pages, want):
 def test_due_short(hours, extra, want):
     item = StudyDaySummary.Due(id="a", title="Essay", due_ts=None if hours is None else preview.at(hours), **extra)
     assert due_short(item, preview.NOW, DayCalendar(preview.ZONE), "en_US") == want
+
+
+def test_buttons_go_on_to_a_new_line_only_without_room():
+    sizes = [(100, 30), (60, 24), (80, 24)]
+    assert present.wrap_lines(256, 8, sizes) == [[0, 1, 2]]
+    assert present.wrap_lines(255, 8, sizes) == [[0, 1], [2]]
+    assert present.wrap_lines(90, 8, sizes) == [[0], [1], [2]]      # one wider than the line still has its own
+    assert present.wrap_lines(90, 8, []) == []

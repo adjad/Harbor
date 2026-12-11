@@ -12,7 +12,7 @@ from ...kit import tokens, widgets as w
 from ...logic import proactive_actions as pa
 from ...logic.day_types import NeedsYouRowAction
 from . import present
-from .layout import Columns, RowLine
+from .layout import Columns, RowLine, Wrap
 
 
 def link_button(text: str, tip: str, action: Callable[[], Any]) -> Gtk.Button:
@@ -128,7 +128,9 @@ class ListsZone(Gtk.Box):
             w.label(shown.calendar, "callout", tone="muted" if shown.calendar_quiet else "secondary", lines=3, expand=True),
             w.hbox(w.label("Day", "chip", tone="secondary", weight="medium", wrap=False), w.icon("chevron-right", 9, "secondary"),
                    spacing=2), spacing=9)
-        return w.hbox(w.section("Your lists"),
+        name = w.section("Your lists")
+        name.set_hexpand(False)      # the calendar line has all the room beside it
+        return w.hbox(name,
                       plain_row(line, "The rest of today, hour by hour", lambda: self.ctx.open("day"),
                                 shown.calendar + ". Opens Day."), spacing=14)
 
@@ -263,7 +265,7 @@ class ListsZone(Gtk.Box):
             (actions.close_reply if row.replying else actions.open_reply)(thread.id)
             self.store.changed()
 
-        buttons = w.flow(
+        buttons = Wrap(
             *([w.button(pa.reply_button_label(row.replying), reply, "small",
                         tip="Harbor drafts a reply you edit before sending")] if row.can_reply else []),
             w.button("Ask about this", lambda: self.ctx.open("ask", prompt=f"{thread.who}: {thread.line}"), "small"),

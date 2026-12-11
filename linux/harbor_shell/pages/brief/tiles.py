@@ -16,7 +16,7 @@ from ...logic.day_timeline import BriefSource
 from ...logic.day_types import DayCalendar
 from . import present
 from ..day.live import MAKE_CARDS, make_cards
-from .layout import RowLine
+from .layout import RowLine, Wrap
 from .lists import RowActions, plain_row
 
 LABEL_GAP = 10
@@ -63,9 +63,9 @@ class Tiles(Gtk.Box):
         else:
             self.append(self._top(content))
         if content.suggestions:
-            self.append(w.spoken(w.flow(*(
+            self.append(w.spoken(Wrap(*(
                 w.button(s.title, lambda prompt=s.prompt: self.ctx.open("ask", prompt=prompt), "chip", icon_name="open",
-                         tip="Open Ask with a prompt you can review and send") for s in content.suggestions), spacing=8),
+                         tip="Open Ask with a prompt you can review and send") for s in content.suggestions), gap=8),
                 "Suggestions for this time of day"))
         if focused is not None:
             self._buttons[focused].grab_focus()

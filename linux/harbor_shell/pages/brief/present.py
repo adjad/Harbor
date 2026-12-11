@@ -432,3 +432,17 @@ def row_widths(width: int, spacing: int, title: int, fixed: int | None, extra: i
         if room >= min(extra, extra_min):
             extra_width = min(extra, room)
     return Widths(title_width, fixed_width, extra_width)
+
+
+def wrap_lines(width: int, gap: int, sizes: list[tuple[int, int]]) -> list[list[int]]:
+    """Which items go on each line, by their natural (width, height), when a line is `width` across."""
+    out: list[list[int]] = []
+    used = 0
+    for i, (wide, _tall) in enumerate(sizes):
+        if out and used + gap + wide <= width:
+            out[-1].append(i)
+            used += gap + wide
+        else:
+            out.append([i])
+            used = wide
+    return out

@@ -49,7 +49,7 @@ class PageHost(Gtk.Box):
 
 def header(h: Header, do: Do) -> Gtk.Widget:
     """The sparkle, READY FOR YOU, the count, where it read from, the account menu and Analyze."""
-    name = w.label("READY FOR YOU", "footnote", tone="warn", weight="semibold", wrap=False)
+    name = w.label("READY FOR YOU", "footnote", tone="warn", mono=True, wrap=False)
     source = w.label(" · ".join(h.source[:1]), "footnote", tone="muted", wrap=False, expand=True)
     return w.hbox(w.icon("sparkles", 12, "warn"), name, w.badge(h.count, "ready"), source, accounts(h.accounts, h.account, do),
                   parts.button(h.analyze, do) if h.analyze is not None else None, spacing=8)
@@ -74,11 +74,12 @@ class ReadyPanel(Gtk.Box):
         self.do = do
         self.head, self.progress, self.error = Slot(), Slot(), Slot()
         self.tabs = w.Segmented([("ready", "Ready"), ("emails", "Emails")], "ready", lambda k: do("tab", "", k),
-                                name="Ready or Emails", amber=True)
+                                name="Ready or Emails")
         self.tabs_slot = w.vbox(self.tabs)
         self.empty = Slot()
         # Ready tab
-        self.page = PageHost(self.presenter)
+        self.page = w.classes(PageHost(self.presenter), "ready-hero")
+        self.tags = parts.tag_group()
         self.rows, self.more, self.confirm, self.notes, self.acting = Stack(), Slot(), Slot(), Slot(), Slot()
         self.ready = w.vbox(self.page, self.rows, self.more, self.confirm, self.notes, self.acting, spacing=8)
         # Emails tab
@@ -124,19 +125,19 @@ class ReadyPanel(Gtk.Box):
     def _body(self, b: ReadyBody) -> None:
         do = self.do
         self.page.show(b.page)
-        self.rows.sync(list(b.rows), lambda r: parts.row(r, do))
+        self.rows.sync(list(b.rows), lambda r: parts.row(r, do, self.tags))
         self.more.set(b.more, lambda: w.hbox(*[parts.button(x, do) for x in (b.more.show, b.more.study) if x is not None],
                                              spacing=12) if b.more is not None else None)
         self.confirm.set(b.found_confirmation, lambda: w.label(b.found_confirmation, "footnote", tone="secondary")
                          if b.found_confirmation else None)
-        self.notes.set(b.notes, lambda: parts.notes(b.notes, do) if b.notes is not None else None)
+        self.notes.set(b.notes, lambda: parts.notes(b.notes, do, self.tags) if b.notes is not None else None)
         self.acting.set(b.acting, lambda: parts.acting(b.acting, do) if b.acting is not None else None)
 
     def _empty(self, e: Empty | None) -> Gtk.Widget | None:
         if e is None:
             return None
         do = self.do
-        top = w.hbox(w.icon("sparkles", 12, "warn"), w.label("READY FOR YOU", "footnote", tone="warn", weight="semibold",
+        top = w.hbox(w.icon("sparkles", 12, "warn"), w.label("READY FOR YOU", "footnote", tone="warn", mono=True,
                                                              wrap=False, expand=True), accounts(e.accounts, e.account, do),
                      spacing=8)
         box = [top, w.label(e.line, "body", tone="secondary"), parts.button(e.analyze, do) if e.analyze is not None else None]
@@ -163,7 +164,7 @@ class FoundSection(Gtk.Box):
         self.set_visible(found is not None)
 
     def _draw(self, found: Found) -> Gtk.Widget:
-        do = self.presenter.do
-        return w.vbox(w.section("Found in your mail"), *(parts.row(r, do) for r in found.rows),
+        do, tags = self.presenter.do, parts.tag_group()
+        return w.vbox(w.section("Found in your mail"), *(parts.row(r, do, tags) for r in found.rows),
                       w.label(found.confirmation, "footnote", tone="muted") if found.confirmation else None,
-                      parts.notes(found.notes, do) if found.notes is not None else None, spacing=6)
+                      parts.notes(found.notes, do, tags) if found.notes is not None else None, spacing=6)

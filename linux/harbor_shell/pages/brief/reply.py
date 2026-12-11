@@ -11,6 +11,7 @@ from typing import Any, Callable
 from gi.repository import Gtk
 
 from ...kit import widgets as w
+from .layout import Wrap
 from .ready_parts import TONE, Do, item
 from .ready_shapes import ReplyView
 
@@ -58,7 +59,7 @@ class ReplyBox(Gtk.Box):
             parts.append(field)
         if v.status:
             parts.append(w.label(v.status, "footnote", tone=TONE.get(v.tone, "muted")))
-        parts.append(w.flow(*[item(i, self.do) for i in v.items], spacing=8))
+        parts.append(Wrap(*[item(i, self.do) for i in v.items], gap=8))
         self.append(w.card(*parts, style="faint", spacing=6))
 
     def _send(self, send: Any) -> None:

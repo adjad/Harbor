@@ -95,7 +95,8 @@ class Drawing:
         time = time_column(w.label(r.top, "callout", tone="bad" if r.style == "overdue" else "primary", weight="semibold",
                                    wrap=False))
         bar = w.Progress(r.fraction, name="How long it runs", height=4) if r.fraction is not None else Gtk.Box()
-        bar.set_size_request(round(30 * theme.current().scale), 4)
+        # A Progress is never narrower than 40; the empty one matches it, so every title starts at one place.
+        bar.set_size_request(max(40, round(30 * theme.current().scale)), 4)
         bar.set_hexpand(False)
         bar.set_valign(Gtk.Align.START)
         bar.set_margin_top(8)
