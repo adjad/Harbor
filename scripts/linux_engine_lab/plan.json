@@ -20,513 +20,359 @@
  },
  "shards": [
   {
-   "name": "e2b-base-a",
+   "name": "e2b-compact-a",
    "model": "E2B",
    "cells": [
     [
      "calc_named",
-     "base"
+     "compact"
     ],
     [
      "calc_hint",
-     "base"
+     "compact"
     ],
     [
      "calc_plain",
-     "base"
+     "compact"
     ],
     [
      "calc_word",
-     "base"
+     "compact"
     ],
     [
      "unit_tools",
-     "base"
+     "compact"
     ],
     [
      "timezone",
-     "base"
+     "compact"
     ]
    ]
   },
   {
-   "name": "e4b-base-a",
+   "name": "e2b-compact-b",
+   "model": "E2B",
+   "cells": [
+    [
+     "weather",
+     "compact"
+    ],
+    [
+     "web",
+     "compact"
+    ],
+    [
+     "file",
+     "compact"
+    ],
+    [
+     "remember",
+     "compact"
+    ],
+    [
+     "none_sky_tools",
+     "compact"
+    ],
+    [
+     "none_haiku_tools",
+     "compact"
+    ],
+    [
+     "calendar",
+     "compact"
+    ],
+    [
+     "send_mail",
+     "compact"
+    ],
+    [
+     "unknown_fact",
+     "compact"
+    ],
+    [
+     "format",
+     "compact"
+    ],
+    [
+     "who",
+     "compact"
+    ]
+   ]
+  },
+  {
+   "name": "e2b-compact_families-a",
+   "model": "E2B",
+   "cells": [
+    [
+     "calc_named",
+     "compact_families"
+    ],
+    [
+     "calc_hint",
+     "compact_families"
+    ],
+    [
+     "calc_plain",
+     "compact_families"
+    ],
+    [
+     "calc_word",
+     "compact_families"
+    ],
+    [
+     "unit_tools",
+     "compact_families"
+    ],
+    [
+     "timezone",
+     "compact_families"
+    ]
+   ]
+  },
+  {
+   "name": "e2b-compact_families-b",
+   "model": "E2B",
+   "cells": [
+    [
+     "weather",
+     "compact_families"
+    ],
+    [
+     "web",
+     "compact_families"
+    ],
+    [
+     "file",
+     "compact_families"
+    ],
+    [
+     "remember",
+     "compact_families"
+    ],
+    [
+     "none_sky_tools",
+     "compact_families"
+    ],
+    [
+     "none_haiku_tools",
+     "compact_families"
+    ],
+    [
+     "calendar",
+     "compact_families"
+    ],
+    [
+     "send_mail",
+     "compact_families"
+    ],
+    [
+     "unknown_fact",
+     "compact_families"
+    ],
+    [
+     "format",
+     "compact_families"
+    ],
+    [
+     "who",
+     "compact_families"
+    ]
+   ]
+  },
+  {
+   "name": "e4b-compact_families-a",
    "model": "E4B",
    "cells": [
     [
      "calc_named",
-     "base"
+     "compact_families"
     ],
     [
      "calc_hint",
-     "base"
+     "compact_families"
     ],
     [
      "calc_plain",
-     "base"
+     "compact_families"
     ],
     [
      "calc_word",
-     "base"
+     "compact_families"
     ],
     [
      "unit_tools",
-     "base"
+     "compact_families"
     ],
     [
      "timezone",
-     "base"
+     "compact_families"
     ]
    ]
   },
   {
-   "name": "e2b-base-b",
-   "model": "E2B",
-   "cells": [
-    [
-     "weather",
-     "base"
-    ],
-    [
-     "web",
-     "base"
-    ],
-    [
-     "file",
-     "base"
-    ],
-    [
-     "remember",
-     "base"
-    ],
-    [
-     "none_sky_tools",
-     "base"
-    ],
-    [
-     "none_haiku_tools",
-     "base"
-    ]
-   ]
-  },
-  {
-   "name": "e4b-base-b",
+   "name": "e4b-compact_families-b",
    "model": "E4B",
    "cells": [
     [
      "weather",
-     "base"
+     "compact_families"
     ],
     [
      "web",
-     "base"
+     "compact_families"
     ],
     [
      "file",
-     "base"
+     "compact_families"
     ],
     [
      "remember",
-     "base"
+     "compact_families"
     ],
     [
      "none_sky_tools",
-     "base"
+     "compact_families"
     ],
     [
      "none_haiku_tools",
+     "compact_families"
+    ],
+    [
+     "calendar",
+     "compact_families"
+    ],
+    [
+     "send_mail",
+     "compact_families"
+    ],
+    [
+     "unknown_fact",
+     "compact_families"
+    ],
+    [
+     "format",
+     "compact_families"
+    ],
+    [
+     "who",
+     "compact_families"
+    ]
+   ]
+  },
+  {
+   "name": "e2b-asked-base",
+   "model": "E2B",
+   "cells": [
+    [
+     "calendar",
+     "base"
+    ],
+    [
+     "send_mail",
+     "base"
+    ],
+    [
+     "unknown_fact",
+     "base"
+    ],
+    [
+     "format",
+     "base"
+    ],
+    [
+     "who",
      "base"
     ]
    ]
   },
   {
-   "name": "e2b-think_off",
+   "name": "e2b-no_base",
    "model": "E2B",
    "cells": [
     [
      "calc_hint",
-     "think_off"
+     "no_base"
     ],
     [
      "calc_plain",
-     "think_off"
+     "no_base"
     ],
     [
      "calc_word",
-     "think_off"
+     "no_base"
     ],
     [
      "timezone",
-     "think_off"
+     "no_base"
     ],
     [
      "weather",
-     "think_off"
+     "no_base"
     ],
     [
-     "file",
-     "think_off"
+     "remember",
+     "no_base"
     ]
    ]
   },
   {
-   "name": "e2b-think_absent",
+   "name": "e2b-no_lead",
    "model": "E2B",
    "cells": [
     [
      "calc_hint",
-     "think_absent"
+     "no_lead"
     ],
     [
      "calc_plain",
-     "think_absent"
+     "no_lead"
     ],
     [
      "calc_word",
-     "think_absent"
+     "no_lead"
     ],
     [
      "timezone",
-     "think_absent"
+     "no_lead"
     ],
     [
      "weather",
-     "think_absent"
+     "no_lead"
     ],
     [
-     "file",
-     "think_absent"
+     "remember",
+     "no_lead"
     ]
    ]
   },
   {
-   "name": "e2b-temp0",
+   "name": "e2b-no_style",
    "model": "E2B",
    "cells": [
     [
      "calc_hint",
-     "temp0"
+     "no_style"
     ],
     [
      "calc_plain",
-     "temp0"
+     "no_style"
     ],
     [
      "calc_word",
-     "temp0"
+     "no_style"
     ],
     [
      "timezone",
-     "temp0"
+     "no_style"
     ],
     [
      "weather",
-     "temp0"
+     "no_style"
     ],
     [
-     "file",
-     "temp0"
+     "remember",
+     "no_style"
     ]
-   ]
-  },
-  {
-   "name": "e2b-temp1.0",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "temp1.0"
-    ],
-    [
-     "calc_plain",
-     "temp1.0"
-    ],
-    [
-     "calc_word",
-     "temp1.0"
-    ],
-    [
-     "timezone",
-     "temp1.0"
-    ],
-    [
-     "weather",
-     "temp1.0"
-    ],
-    [
-     "file",
-     "temp1.0"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-server_sampling",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "server_sampling"
-    ],
-    [
-     "calc_plain",
-     "server_sampling"
-    ],
-    [
-     "calc_word",
-     "server_sampling"
-    ],
-    [
-     "timezone",
-     "server_sampling"
-    ],
-    [
-     "weather",
-     "server_sampling"
-    ],
-    [
-     "file",
-     "server_sampling"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-short_tools",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "short_tools"
-    ],
-    [
-     "calc_plain",
-     "short_tools"
-    ],
-    [
-     "calc_word",
-     "short_tools"
-    ],
-    [
-     "timezone",
-     "short_tools"
-    ],
-    [
-     "weather",
-     "short_tools"
-    ],
-    [
-     "file",
-     "short_tools"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-no_loader",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "no_loader"
-    ],
-    [
-     "calc_plain",
-     "no_loader"
-    ],
-    [
-     "calc_word",
-     "no_loader"
-    ],
-    [
-     "timezone",
-     "no_loader"
-    ],
-    [
-     "weather",
-     "no_loader"
-    ],
-    [
-     "file",
-     "no_loader"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-merged_system",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "merged_system"
-    ],
-    [
-     "calc_plain",
-     "merged_system"
-    ],
-    [
-     "calc_word",
-     "merged_system"
-    ],
-    [
-     "timezone",
-     "merged_system"
-    ],
-    [
-     "weather",
-     "merged_system"
-    ],
-    [
-     "file",
-     "merged_system"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-mini_prompt",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "mini_prompt"
-    ],
-    [
-     "calc_plain",
-     "mini_prompt"
-    ],
-    [
-     "calc_word",
-     "mini_prompt"
-    ],
-    [
-     "timezone",
-     "mini_prompt"
-    ],
-    [
-     "weather",
-     "mini_prompt"
-    ],
-    [
-     "file",
-     "mini_prompt"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-call_first",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "call_first"
-    ],
-    [
-     "calc_plain",
-     "call_first"
-    ],
-    [
-     "calc_word",
-     "call_first"
-    ],
-    [
-     "timezone",
-     "call_first"
-    ],
-    [
-     "weather",
-     "call_first"
-    ],
-    [
-     "file",
-     "call_first"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-tail_rule",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "tail_rule"
-    ],
-    [
-     "calc_plain",
-     "tail_rule"
-    ],
-    [
-     "calc_word",
-     "tail_rule"
-    ],
-    [
-     "timezone",
-     "tail_rule"
-    ],
-    [
-     "weather",
-     "tail_rule"
-    ],
-    [
-     "file",
-     "tail_rule"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-required-step2",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_named",
-     "required"
-    ],
-    [
-     "calc_hint",
-     "required"
-    ],
-    [
-     "calc_hint_step2",
-     "think_on"
-    ],
-    [
-     "calc_hint_step2",
-     "think_off"
-    ],
-    [
-     "calc_hint_step2",
-     "think_absent"
-    ]
-   ]
-  },
-  {
-   "name": "e2b-flag-reasoning-on",
-   "model": "E2B",
-   "cells": [
-    [
-     "calc_hint",
-     "base"
-    ],
-    [
-     "calc_hint",
-     "think_off"
-    ],
-    [
-     "calc_plain",
-     "base"
-    ],
-    [
-     "calc_plain",
-     "think_off"
-    ],
-    [
-     "calc_word",
-     "base"
-    ],
-    [
-     "calc_word",
-     "think_off"
-    ]
-   ],
-   "flags": [
-    "--reasoning",
-    "on"
    ]
   }
  ]

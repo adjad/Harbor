@@ -17,6 +17,16 @@ def add(name, model, cells, flags=(), n=None):
     shards.append(s)
 if sys.argv[1]=="smoke":
     add("smoke","E2B",[["calc_hint","base"],["calc_hint","think_off"],["calc_hint","merged_system"],["calc_hint_step2","think_off"]],n=3)
+elif sys.argv[1]=="compact":
+    asked=["calendar","send_mail","unknown_fact","format","who"]
+    for size in ("E2B","E4B"):
+        for variant in ("compact","compact_families"):
+            if size=="E4B" and variant=="compact": continue
+            add(f"{size.lower()}-{variant}-a",size,[[c,variant] for c in every[:6]])
+            add(f"{size.lower()}-{variant}-b",size,[[c,variant] for c in every[6:]]+[[c,variant] for c in asked])
+    add("e2b-asked-base","E2B",[[c,"base"] for c in asked])
+    for cut in ("no_base","no_lead","no_style"):
+        add(f"e2b-{cut}","E2B",[[c,cut] for c in ("calc_hint","calc_plain","calc_word","timezone","weather","remember")])
 else:
     for half,name in ((every[:6],"a"),(every[6:],"b")):
         add(f"e2b-base-{name}","E2B",[[c,"base"] for c in half])
