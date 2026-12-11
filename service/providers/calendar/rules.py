@@ -6,6 +6,8 @@ tests/test_linux_calendar_rules.py runs the Swift file's own cases against this 
 """
 from __future__ import annotations
 
+import math
+
 from service.providers.calendar.base import Facts, Found
 
 _CHANGED = "That event changed since Harbor last read your calendar; nothing was "
@@ -72,7 +74,8 @@ def delete_refusal(found: Found) -> str | None:
 def new_end(facts: Facts, start: float, duration_min: int | None) -> float:
     if duration_min is not None:
         return start + duration_min * 60
-    return start + max(0.0, facts.end - facts.start)
+    length = facts.end - facts.start
+    return start + (max(0.0, length) if math.isfinite(length) else 0.0)
 
 
 def mismatch(before: Facts, after: Facts, start: float, end: float) -> str | None:

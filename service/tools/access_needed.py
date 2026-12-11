@@ -39,6 +39,19 @@ _HOW = {
     "no_accounts": "Add an account in System Settings > Internet Accounts.",
 }
 
+# The same for Linux, where Harbor reads the accounts itself (service/providers). An account
+# that is only offline isn't here: there is nothing to press.
+_LINUX_HOW = {
+    "calendar_not_connected": "Connect a calendar in Harbor's Settings.",
+    "oauth_expired": "Reconnect Google in Harbor's Settings.",
+    "calendar_scope_missing": "Reconnect Google in Harbor's Settings and allow it to see your calendar.",
+    "caldav_auth_failed": "Connect the calendar account again in Harbor's Settings.",
+    "keyring_locked": "Unlock your keyring in Harbor's Settings.",
+    "eds_unavailable": "Harbor's Settings show what this computer's calendars need.",
+    "notes_folder_not_set": "Choose a notes folder in Harbor's Settings.",
+    "notes_folder_unreadable": "Check that your notes folder still exists, or choose it again in Harbor's Settings.",
+}
+
 _noted: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar("_access_needed", default=None)
 
 
@@ -60,12 +73,12 @@ def need(source: str, kind: str) -> str:
     sentence naming where to fix it. A kind the app has no fix for (a read that
     failed for another reason, or no kind at all) notes nothing and returns "",
     so a passing failure never offers a permission button."""
-    if kind not in FIXABLE:
+    if kind not in FIXABLE and kind not in _LINUX_HOW:
         return ""
     collected = _noted.get()
     if collected is not None and not any(n["source"] == source and n["kind"] == kind for n in collected):
         collected.append({"source": source, "kind": kind})
-    return _HOW[kind]
+    return _HOW.get(kind) or _LINUX_HOW[kind]
 
 
 def drain(collected: list[dict]) -> list[dict]:

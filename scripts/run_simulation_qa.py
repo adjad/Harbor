@@ -1130,6 +1130,17 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_timers.py",
     "tests/test_linux_notes.py",
     "tests/test_linux_trash.py",
+    # Linux calendars: a fake account that fails at any step, canned Google answers, a CalDAV
+    # server in memory, invented .ics text and tmp folders. The Radicale file uses loopback and
+    # skips without Radicale, which only the Linux CI job is to have.
+    "tests/test_linux_calendar.py",
+    "tests/test_linux_calendar_rules.py",
+    "tests/test_linux_day_calendar.py",
+    "tests/test_linux_google_calendar.py",
+    "tests/test_linux_caldav.py",
+    "tests/test_linux_caldav_radicale.py",
+    "tests/test_linux_ical.py",
+    "tests/test_linux_recurrence.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

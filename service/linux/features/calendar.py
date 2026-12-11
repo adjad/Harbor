@@ -1,0 +1,151 @@
+"""Calendars on Linux: Google, CalDAV servers, and .ics addresses and folders."""
+from __future__ import annotations
+
+AREA = "calendar"
+_READS = ("get_upcoming", "get_past_events", "find_free_time", "plan_meeting")
+_WRITES = ("add_calendar_event", "update_event", "cancel_event", "commit_private_meeting")
+READ_ONLY = ("Harbor can read your calendars but not change them. Connect an account it can change, "
+             "or reconnect Google and allow calendar changes, in Settings.")
+
+
+def _writable(provider) -> bool:
+    if provider.kind == "google":
+        from service.providers.calendar import google
+        return google.can_write(provider.label)
+    return provider.writes
+
+
+def tools() -> dict[str, str]:
+    from service.providers.calendar import accounts, hub
+    connected = accounts.providers()
+    none = "" if connected else hub.NONE_CONNECTED
+    closed = none or ("" if any(_writable(p) for p in connected) else READ_ONLY)
+    return {**dict.fromkeys(_READS, none), **dict.fromkeys(_WRITES, closed)}
+
+
+def doctor() -> list[tuple[str, str, str]]:
+    from service.providers.calendar import accounts, hub
+    connected = accounts.providers()
+    if not connected:
+        return [("Calendar", "missing", hub.NONE_CONNECTED)]
+    rows = []
+    for provider in connected:
+        error, _kind, read_at = hub.state(provider.key)
+        name = {"google": "Google Calendar", "caldav": "Calendar server"}.get(provider.kind, "Calendar file")
+        if error:
+            rows.append((name, "limited", error))
+        elif read_at is None:
+            rows.append((name, "limited", "Connected. Harbor hasn't read it yet."))
+        else:
+            rows.append((name, "ok", "Connected." if _writable(provider) else "Connected. Harbor can only read it."))
+    return rows
+
+
+def _options(provider) -> tuple:
+    from service.providers.calendar import accounts, hub
+    from service.setup.connections import Option
+    hidden = accounts.hidden(provider.key)
+    shown = tuple(Option(f"show:{c.id}", c.name, value=c.id not in hidden)
+                  for c in hub.known_calendars(provider.key))
+    return ((default_option(),) if provider.writes else ()) + shown
+
+
+def default_option():
+    """"New events go to", for the screen of any account that can be written to."""
+    from service.providers.calendar import accounts, hub
+    from service.setup.connections import Choice, Option
+    found = [Choice("", "Automatic")]
+    for provider in accounts.providers():
+        if _writable(provider):
+            found += [Choice(f"{provider.key} {c.id}", f"{c.name} ({provider.label})")
+                      for c in hub.known_calendars(provider.key) if c.writable]
+    chosen = accounts.default()
+    value = " ".join(chosen) if chosen else ""
+    if value not in {c.value for c in found}:
+        found.append(Choice(value, "A calendar Harbor can't reach now"))
+    return Option("new-events", "New events go to", kind="choice", value=value, choices=tuple(found))
+
+
+async def set_option(key: str, option_id: str, value) -> None:
+    import asyncio
+
+    from service.providers.calendar import accounts
+    if option_id == "new-events":
+        if value:
+            await asyncio.to_thread(accounts.set_default, *str(value).split(" ", 1))
+        else:
+            await asyncio.to_thread(accounts.clear_default)
+    elif option_id.startswith("show:"):
+        await asyncio.to_thread(accounts.set_hidden, key, option_id[5:], value is not True)
+
+
+def _register_screens() -> None:
+    """The account screens, when the build has them (service/setup/connections.py)."""
+    try:
+        from service.setup import connections as c
+    except ImportError:
+        return
+    from service.providers.calendar import accounts, hub
+
+    def listed(*kinds):
+        def rows() -> list:
+            found = []
+            for provider in accounts.providers():
+                if provider.kind not in kinds or not any(a["key"] == provider.key for a in accounts.saved()):
+                    continue
+                error, kind, read_at = hub.state(provider.key)
+                state = ("reconnect" if kind == "caldav_auth_failed" else "error" if error
+                         else "ok" if read_at else "working")
+                found.append(c.Account(provider.key, provider.label, state, error, _options(provider)))
+            return found
+        return rows
+
+    async def result(work):
+        try:
+            await work
+        except accounts.AccountError as exc:
+            return c.Result("retry", str(exc))
+        return c.Result("ok")
+
+    c.register(c.Kind(
+        "caldav", "Calendar server", "Nextcloud, Fastmail, iCloud and any other CalDAV calendar.", 40, "form",
+        accounts=listed("caldav"), many=True, remove=_remove, set_option=set_option,
+        start=lambda v, _id: result(accounts.connect_caldav(v["server"], v["username"], v["password"])),
+        fields=(c.Field("server", "Server address", "url", placeholder="https://cloud.example.org", optional=True,
+                        help="Leave it empty if your user name is an email address."),
+                c.Field("username", "User name or email"),
+                c.Field("password", "Password", "password", help="Some services need an app password."))))
+    c.register(c.Kind(
+        "ics", "Calendar link", "A calendar someone shares at an .ics address. Harbor only reads it.", 42, "form",
+        accounts=listed("ics"), many=True, remove=_remove, set_option=set_option,
+        start=lambda v, _id: result(accounts.connect_address(v["address"])),
+        # Such an address is often all it takes to read the calendar, so it is typed like a password.
+        fields=(c.Field("address", "Address", "password"),)))
+
+
+async def _remove(key: str) -> None:
+    from service.providers.calendar import accounts
+    await accounts.disconnect(key)
+
+
+def start(app) -> None:
+    from service.assistant.hub import hub as events
+    from service.linux import capabilities, executors
+    from service.providers.calendar import executor, hub, tools as calendar_tools
+    calendar_tools.install()
+    for kind in executor.KINDS:
+        executors.register(kind, executor.handle)
+    events.listen("sync_assistant_sources_now", lambda event: hub.refresh_soon()
+                  if "calendar" in (event.get("sources") or ["calendar"]) else None)
+    _register_screens()
+    capabilities.background(hub.run(), "calendars")
+    try:
+        from service.linux import signals
+    except ImportError:
+        return                      # the loop's own clock catches a wake within 90 seconds
+    signals.on_resume(hub.refresh_soon)
+
+
+def routers() -> list:
+    from service.providers.calendar.api import router
+    return [router]

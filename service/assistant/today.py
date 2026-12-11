@@ -221,7 +221,11 @@ ACCESS_STALL_S = 125.0
 # What the readers can name as the reason a source can't be read
 # (WS2 reason_kind). Anything else reads as a generic "unavailable".
 ACCESS_KINDS = frozenset({"calendar_access", "reminders_access", "full_disk_access", "mail_automation",
-                          "mail_not_configured", "mail_closed", "notes_closed", "no_accounts"})
+                          "mail_not_configured", "mail_closed", "notes_closed", "no_accounts"}) | {
+    # Linux, where Harbor reads the accounts itself (service/providers).
+    "calendar_not_connected", "oauth_expired", "calendar_scope_missing", "caldav_auth_failed",
+    "caldav_unreachable", "keyring_locked", "eds_unavailable", "notes_folder_not_set",
+    "notes_folder_unreadable"}
 
 _ACCESS_LABEL = {"calendar": "Calendar", "reminders": "Reminders"}
 _ACCESS_PANE = {"calendar": "Calendars", "reminders": "Reminders"}

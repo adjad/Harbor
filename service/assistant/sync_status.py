@@ -62,6 +62,8 @@ def _stalled_reason(source: str, raw: dict) -> str:
     if not raw.get("last_sync"):
         return (f"The Harbor app hasn't reported {label} yet. Make sure Harbor is running, "
                 "then try again.")
+    if hostplatform.IS_LINUX:
+        return f"Harbor hasn't finished reading {label}. Quit and reopen Harbor if this doesn't clear."
     return (f"{label} access hasn't been granted. Open System Settings > Privacy & Security > "
             f"{label} and turn Harbor on.")
 
