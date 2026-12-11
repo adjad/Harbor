@@ -194,10 +194,12 @@ LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-suppo
 # job, packages of the runner's own distribution by name: the desktop and account programs the
 # Linux tests drive, signed by the distribution. In exchange they hold nothing worth taking:
 # linux_workflow_is_harmless() wants no secret and no write permission in them.
+# These rules catch accidents, not a hostile author: `curl … | sh`, a script the workflow runs or a
+# name built in a variable would pass, so a person still reads every change to a workflow.
 LINUX_WORKFLOW = 'linux-build.yml'
 LINUX_LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-linux-test.lock']
 LINUX_APT_INSTALL = ['sudo', 'apt-get', 'install', '--no-install-recommends', '-y']
-LINUX_APT_LINE = [*LINUX_APT_INSTALL, 'python3-gi', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
+LINUX_APT_LINE = [*LINUX_APT_INSTALL, 'python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
 LINUX_APT_UPDATE_LINE = ['sudo', 'apt-get', 'update']
 # The live tests' list is kept in tests/linux/apt.txt and tests/linux/<part>/apt.txt. run.py
 # refuses any entry that is not a plain package name.
@@ -233,7 +235,8 @@ def linux_workflow_is_harmless(document):
     code with the repository's rights, and it trusts no package source but the runner's own."""
     import re
     triggers = document.get('on', document.get(True)) or {}      # YAML reads a bare `on` as true
-    if {'pull_request_target', 'workflow_run'} & set([triggers] if isinstance(triggers, str) else triggers):
+    # workflow_call would let a release workflow run one with its own rights.
+    if {'pull_request_target', 'workflow_run', 'workflow_call'} & set([triggers] if isinstance(triggers, str) else triggers):
         return False
     if re.search(r'/etc/apt\b|add-apt-repository|apt-key|sources\.list|apt\.conf', str(document['jobs'])):
         return False
@@ -244,6 +247,34 @@ def linux_workflow_is_harmless(document):
     return all(isinstance(job.get('permissions', {}), dict)
                and set(job.get('permissions', {}).values()) <= {'read'}
                and 'environment' not in job for job in document['jobs'].values())
+
+
+# The jobs that make what people download: the archive, then the .deb, .rpm and Arch packages. A
+# distribution package there would change what ships without showing in any lock.
+PACKAGING_JOBS = {'linux-package': 'build_tarball.py', 'linux-distros': 'build_packages.py'}
+
+
+def assert_packaging_jobs_install_nothing(document):
+    import re
+    jobs = document['jobs']
+    for name, program in PACKAGING_JOBS.items():
+        assert name in jobs, f'the packaging job {name} is gone; if it was renamed, rename it here'
+        assert program in str(jobs[name]), f'{name} no longer runs {program}'
+        assert not {'container', 'services'} & set(jobs[name]), f'{name} runs on the plain runner'
+        for step in jobs[name]['steps']:
+            words = re.split(r'[^A-Za-z0-9_.+-]+', re.sub(r'(?m)(^|\s)#.*$', '', str(step.get('run', ''))))
+            found = {'apt', 'apt-get', 'aptitude', 'dpkg', 'snap', 'flatpak', 'pip', 'pip3', 'pipx', 'conda',
+                     'gdebi', 'brew', 'npm', 'cargo', 'gem', 'uv'} & set(words)
+            assert not found, f'{name} builds what people download and may not install with {sorted(found)}'
+    for name, job in jobs.items():
+        for program in PACKAGING_JOBS.values():
+            assert name in PACKAGING_JOBS or program not in str(job), f'{name} builds a package too; add it here'
+
+
+def assert_no_job_calls_a_linux_workflow(document):
+    for name, job in document['jobs'].items():
+        called = str(job.get('uses', '')).split('@')[0].rsplit('/', 1)[-1].lower()
+        assert not called.startswith('linux-'), f'{name} would run a Linux workflow with its own rights'
 
 
 def _is_distribution_install(tokens, step_lines):
@@ -297,12 +328,54 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
     for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
         document = yaml.safe_load(path.read_text())
         inventories[path.name] = release_install_inventory(document, path.name)
+        assert_no_job_calls_a_linux_workflow(document)
         if is_linux_workflow(path.name):
             assert linux_workflow_is_harmless(document), path.name
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
     linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
                      tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE)}
+
+
+def _linux_build():
+    import yaml
+    return yaml.safe_load((ROOT / '.github/workflows' / LINUX_WORKFLOW).read_text())
+
+
+def test_the_jobs_that_build_the_download_install_nothing():
+    assert_packaging_jobs_install_nothing(_linux_build())
+
+
+@pytest.mark.parametrize('job', sorted(PACKAGING_JOBS))
+@pytest.mark.parametrize('line', [
+    'sudo apt-get update', 'sudo apt-get install --no-install-recommends -y gcc', "bash -c 'apt install gcc'",
+    'sudo dpkg -i x.deb', '/usr/bin/apt-get install -y gcc', 'python -m pip install x'])
+def test_an_install_in_a_packaging_job_is_refused(job, line):
+    document = _linux_build()
+    document['jobs'][job]['steps'].insert(1, {'run': line})
+    with pytest.raises(AssertionError, match='may not install'):
+        assert_packaging_jobs_install_nothing(document)
+
+
+@pytest.mark.parametrize('job', sorted(PACKAGING_JOBS))
+def test_a_packaging_job_that_is_renamed_missing_or_doubled_is_noticed(job):
+    renamed, missing, doubled, inside = (_linux_build() for _ in range(4))
+    renamed['jobs']['other'] = renamed['jobs'].pop(job)
+    missing['jobs'].pop(job)
+    doubled['jobs']['other'] = doubled['jobs'][job]
+    inside['jobs'][job]['container'] = 'ubuntu:24.04'
+    for document in (renamed, missing, doubled, inside):
+        with pytest.raises(AssertionError):
+            assert_packaging_jobs_install_nothing(document)
+
+
+def test_no_workflow_may_call_a_linux_one():
+    for uses in ('./.github/workflows/linux-build.yml', 'adjad/Harbor/.github/workflows/linux-build.yml@main'):
+        with pytest.raises(AssertionError):
+            assert_no_job_calls_a_linux_workflow({'jobs': {'a': {'uses': uses}}})
+    plain = {'permissions': {'contents': 'read'}, 'jobs': {'a': {'steps': []}}}
+    for trigger in ('workflow_call', ['push', 'workflow_call'], {'workflow_call': None}):
+        assert not linux_workflow_is_harmless({**plain, 'on': trigger})
 
 
 def _linux_steps(*lines):

@@ -52,7 +52,8 @@ Then run `harbor setup` once to download the model, and open Harbor from the app
 
 `harbor doctor` lists what works on this computer and what does not, and ends with the one command
 that installs what is missing. `harbor doctor --brief` shows only the problems, and
-`harbor doctor --json` is for a bug report.
+`harbor doctor --json` is for a bug report: your home folder is written as `~` in it. Doctor only looks; it
+creates and changes nothing.
 
 The `harbor` command runs on `/usr/bin/python3`, because that is the Python the window's
 libraries are installed for; a pyenv, conda or venv `python3` earlier in your `PATH` is not used.
