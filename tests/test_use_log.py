@@ -1915,6 +1915,7 @@ _THREADS_THE_GUARD_LEAVES = {
     "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
     "engine-spawner": "starts the Linux engine's processes for its callers; writes no file",
     "engine-measure-watch": "ends a Linux engine test early; joined by the test; writes no file",
+    "keyring-status": "asks the Linux keyring for its state; writes no file",
     "harbor-signal-probe": "Linux: reads idle time, power and the like; writes no file",
 }
 
@@ -1945,7 +1946,8 @@ def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
     assert unnamed == []                                   # the guard finds writers by name
     assert set(named) == set(waited) | set(_THREADS_THE_GUARD_LEAVES), named
     assert not set(waited) & set(_THREADS_THE_GUARD_LEAVES)
-    assert timers == {"service/platforms/store.py"}
+    # The Linux keyring's timer only closes a connection that went quiet; it writes nothing.
+    assert timers == {"service/linux/secrets.py", "service/platforms/store.py"}
 
 
 # -- the latch blanks the lines written before it, at once --
