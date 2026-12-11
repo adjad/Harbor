@@ -32,7 +32,18 @@ def mac(monkeypatch):
 
 def _executors(monkeypatch, *kinds):
     from service.linux import executors
-    monkeypatch.setattr(executors, "_handlers", {kind: lambda event: {"ok": True} for kind in kinds})
+    ran = []
+
+    def write(event):
+        executors.begin()
+        ran.append(event["type"])
+        return {"ok": True, "status": "succeeded", "error": "", "source_id": "S-9", "title": event["title"],
+                "due_ts": event["due_ts"]}
+    for name, empty in (("_handlers", {}), ("_running", {}), ("_starts", {}), ("_closing", False)):
+        monkeypatch.setattr(executors, name, empty)
+    for kind in kinds:
+        executors.register(kind, write, calls_begin=True)
+    return ran
 
 
 def _signals(monkeypatch, **functions):
@@ -183,6 +194,17 @@ def test_a_reminder_needs_something_to_carry_it_out(linux, monkeypatch, asked):
     _executors(monkeypatch, "create_calendar_event")
     result = asyncio.run(autoadd.create_reminder(dict(REMINDER)))
     assert result == {"ok": False, "status": "blocked", "error": executors.NOTHING_SET_UP} and asked == []
+
+
+def test_a_reminder_goes_through_the_registered_executor(linux, monkeypatch, tmp_path):
+    """The real request, with no window open."""
+    from service.assistant import outbox
+    from service.assistant.store import AssistantStore
+    monkeypatch.setattr(outbox, "hub", type(hub)(AssistantStore(tmp_path / "assistant.db")))
+    ran = _executors(monkeypatch, "create_reminder")
+    monkeypatch.setattr(autoadd, "_reminder_problem", lambda *a: None)
+    result = asyncio.run(autoadd.create_reminder(dict(REMINDER)))
+    assert result["ok"] is True and result["source_id"] == "S-9" and ran == ["create_reminder"]
 
 
 def test_a_reminder_needs_the_app_on_a_mac(mac, asked):
