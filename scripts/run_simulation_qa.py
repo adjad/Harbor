@@ -102,6 +102,11 @@ PROFILE_TESTS = {
         "tests/test_email_search_ranking.py",
         # Voice input: the clip reaches only a local model with an audio encoder (stub client).
         "tests/test_voice_transcribe.py",
+        # Voice on Linux: numbers and names as words, the end of a question, sound files, and the
+        # recorder's command and cleanup (generated samples, stand-in programs in tmp_path).
+        "tests/test_linux_voice_spoken.py",
+        "tests/test_linux_voice_g2p.py",
+        "tests/test_linux_voice_audio.py",
         # Meeting notes: windows to transcript to notes, text only on disk, fenced transcript,
         # a reminder only on the person's press (stub client, tmp_path as the home folder).
         "tests/test_meetings.py",
