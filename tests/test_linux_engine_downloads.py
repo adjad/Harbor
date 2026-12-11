@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from service.engine.linux import cuda, devices, downloads, layout, memory, runtime
+from service.engine.linux import cuda, devices, downloads, layout, memory, runtime, state
 from service.engine.linux.downloads import Downloads, Job
 from service.engine.linux.memory import Memory
 
@@ -210,6 +210,17 @@ def test_choices_are_saved_and_checked(page):
     assert page.client.post("/engine/linux/choice", json={"model": "../x"}).status_code == 422
     assert page.client.post("/engine/linux/choice", json={}).status_code == 422
     assert page.client.post("/engine/linux/choice", json={"model": ["x"]}).status_code == 422
+
+
+def test_a_choice_a_full_disk_keeps_from_being_saved_is_undone_and_explained(page, monkeypatch):
+    before = page.client.get("/engine/linux").json()["choice"]
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(state, "write_private", full)
+    answer = page.client.post("/engine/linux/choice", json={"device": "cpu:CPU"})
+    assert answer.status_code == 409 and "disk isn't full" in answer.json()["detail"]
+    assert page.client.get("/engine/linux").json()["choice"] == before
 
 
 def test_downloading_takes_the_model_its_picture_reader_and_the_search_and_test_models(page, monkeypatch):

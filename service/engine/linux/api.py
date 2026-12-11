@@ -13,6 +13,7 @@ Every change answers with the same body as GET.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -21,6 +22,7 @@ from . import choose, cuda, downloads, layout, runtime
 from .devices import CPU, CPU_KIND
 from .state import AUTO
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/engine/linux", tags=["engine"])
 
 NO_LOCAL = ("This computer doesn't have enough memory to run a model well. "
@@ -119,6 +121,10 @@ async def _change(call, *args, **kwargs) -> dict[str, Any]:
         raise HTTPException(422, str(error)) from None
     except RuntimeError as error:
         raise HTTPException(409, str(error)) from None
+    except OSError as error:
+        log.warning("an engine change failed (%s)", type(error).__name__)
+        raise HTTPException(409, "Harbor couldn't change its files. Check that the disk isn't full, "
+                                 "then try again.") from None
     return await _view()
 
 
