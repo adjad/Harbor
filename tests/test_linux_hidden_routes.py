@@ -808,17 +808,17 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # model. Each needs this launch's app key, like every route.
     "engine": {
         "POST /engine/linux/choice":
-            "saves which pinned model and which device to use",
+            "Saves which pinned model and which device to use.",
         "POST /engine/linux/download":
-            "fetches a pinned model the person picked, by its id only",
+            "Fetches a pinned model the person picked, by its id only.",
         "POST /engine/linux/download/stop":
-            "stops that download; what arrived is kept for later",
+            "Stops that download; what arrived is kept for later.",
         "POST /engine/linux/test":
-            "forgets the speed results, so the devices are tested again",
+            "Forgets the speed results, so the devices are tested again.",
         "POST /engine/linux/unload":
-            "stops the engine; the next question starts it again",
+            "Stops the engine; the next question starts it again.",
         "DELETE /engine/linux/models/{model_id}":
-            "deletes a downloaded pinned model, by its id only",
+            "Deletes a downloaded pinned model, by its id only.",
     },
     # the card
     "shell": set(),
