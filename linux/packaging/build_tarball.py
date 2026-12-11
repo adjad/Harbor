@@ -352,7 +352,6 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
                         python_sources: list[str] | None = None, wheels: list[str] | None = None,
                         native: bool = False) -> str:
     doc = lock.doc
-    model = doc["model"]
     llama_licences = llama_licences or {}
     python_components = python_components or []
     lines = [
@@ -399,8 +398,14 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         lines += [f"- {label}: python-licenses/{name}" for label, name, _ in python_components]
         lines.append("")
         lines += python_sources or []
+    lines += ["## Models", "",
+              "Not included in this package. Harbor downloads the ones a computer uses from",
+              "Hugging Face, each under the licence named and the terms published with it:", ""]
+    lines += [f"- {model['repo']}, {model['file']} (revision {model['revision']}): {model['license']}"
+              for model in (*doc["models"], doc["embedding"], doc["selftest"])]
     if native:
         lines += [
+            "",
             "## Compiled parts",
             "",
             "lib/harbor/layer-shell/ holds gtk4-layer-shell 1.3.0 (MIT), used where the distribution has none.",
@@ -411,12 +416,11 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
             "",
         ]
     lines += [
-        f"## Model: {model['repo']} ({model['license']})",
         "",
-        "Not included in this package. `harbor setup` downloads",
-        f"{model['file']} (revision {model['revision']}) from Hugging Face. It is",
-        "distributed under the Apache License, Version 2.0, and its use is subject to",
-        "the terms published with the model.",
+        "## NVIDIA engine",
+        "",
+        "Not included in this package. Harbor offers llama.cpp's CUDA build and NVIDIA's runtime",
+        f"libraries as a download on computers with an NVIDIA card ({doc['engine']['cuda']['license']}).",
         "",
         "## Python packages",
         "",

@@ -133,7 +133,7 @@ def _accounts_report() -> str:
     "what's my work email" is answered from what's configured (2026-10-29 Ask
     eval). Read from Harbor's saved settings and Mail's cached identity only:
     nothing is fetched."""
-    from service import gmail_source
+    from service import gmail_source, hostplatform
     lines: list[str] = []
     try:
         accounts = gmail_source.connected_accounts()
@@ -147,11 +147,21 @@ def _accounts_report() -> str:
         except Exception:  # noqa: BLE001
             pass
         if item.get("workspace"):
-            uses.append("Drive, Docs and Sheets")
+            if hostplatform.IS_LINUX:       # only what its sign-in asks for, and got
+                granted = {scope.rpartition("/")[2] for scope in gmail_source.granted_scopes(email, item)}
+                uses += [word for scope, word in (("drive.readonly", "Drive"), ("tasks", "Google Tasks"))
+                         if scope in granted]
+            else:
+                uses.append("Drive, Docs and Sheets")
         kind = ("work or school (Google Workspace) account" if _is_work_address(email)
                 else "personal Google account")
         note = " (sign-in expired: reconnect it in Settings ▸ Privacy)" if item.get("auth_expired") else ""
         lines.append(f"- {email}: {kind}; {', '.join(uses)}{note}")
+    try:
+        lines += [f"- {email}: linked, but Harbor can't use it right now. {why}"
+                  for email, why in gmail_source.unread_accounts().items()]
+    except Exception:  # noqa: BLE001
+        pass
     out = (["Google accounts linked to Harbor:"] + lines) if lines else [
         "No Google account is linked to Harbor (Settings ▸ Privacy links one)."]
     try:
