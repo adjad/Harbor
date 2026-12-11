@@ -58,6 +58,7 @@ FORMAT = frozenset({"HKDF", "GCMIV128", "DirIV", "EMENames", "LongNames", "Raw64
 WRONG_PASSWORD = 12     # gocryptfs's exit status for it
 PROGRAM_DIRS = ("/run/wrappers/bin", "/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin")
 UNMOUNT_TRIES, UNMOUNT_WAIT = 10, 0.5
+LOCK_TRIES = 10         # times UNMOUNT_WAIT: how long one Harbor waits for another to finish
 # What Harbor writes in ~/.moe must go in as real folders: through a link it would go on
 # landing in plain files outside. Parents first, so nothing is looked up through a link.
 LINKS_REFUSED = ("engine", "logs", "run", "engine/base", "engine/home", "engine/tmp", "engine/engine.log",
@@ -82,6 +83,8 @@ class VaultError(Exception):
 KEY_MISSING = "The key to Harbor's encrypted vault isn't among your saved passwords."
 WRONG_KEY = "That key doesn't open Harbor's vault."
 STRAY = "Files appeared in ~/.moe while the vault was locked. Harbor left them untouched."
+STILL_WORKING = ("Harbor is still opening or closing its vault. With a lot of data that can take minutes. Try again "
+                 "in a moment.")
 BAD_RECORD = "Harbor's vault record can't be read."
 OTHER_MOUNT = "Something else is mounted on ~/.moe, so Harbor can't open its vault there."
 BUSY_OFF = "Something is still using ~/.moe, so Harbor couldn't close its vault. Quit it, and turn the vault off again."
@@ -626,10 +629,14 @@ class Vault:
         self._make_support()
         fd = os.open(self.layout.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise VaultError("Harbor is already opening or closing its vault.", "busy") from None
+            for _ in range(LOCK_TRIES):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    self.sleep(UNMOUNT_WAIT)
+            else:
+                raise VaultError(STILL_WORKING, "busy")
             yield
         finally:
             os.close(fd)
@@ -652,7 +659,10 @@ class Vault:
                 self.files.unlink(self.layout.problem)
 
     def status(self) -> dict:
-        """For settings. Holds no key."""
+        """For settings and the launcher. Holds no key. `state` is the record's, so a vault that
+        is on says "active" while it is locked too; anything but "off" means that ~/.moe may be
+        a bare mount point, and nothing may be put there before `open`. `models` is where the
+        models are. `pending` is a request the next launch will act on."""
         record = self.read() if self.applies() else None
         state = record["state"] if record else "off"
         is_on = state == "active"
@@ -665,14 +675,25 @@ class Vault:
         elif self.applies() and not record and present(self.layout.cipher):
             problem = (f"A vault Harbor has no record of is at {self.layout.cipher}, so Harbor won't turn the vault on "
                        "over it. If it holds nothing you need, delete it.")
-        return {"state": state, "open": opened, "problem": problem,
+        pending = "on" if present(self.layout.turn_on) else "off" if present(self.layout.turn_off) else None
+        models = self.layout.home / MODELS
+        if is_on:
+            models = Path(record.get("engine") or self.layout.engine) / "models"
+        return {"state": state, "open": opened, "problem": problem, "models": str(models), "pending": pending,
                 "can_turn_on": self.applies() and not record and not present(self.layout.cipher),
                 "can_turn_off": bool(opened and not waiting and not copy and not present(self.layout.turn_off))}
 
     def request(self, *, on: bool) -> None:
-        """Settings asks; the next launch does it, before the service starts."""
+        """Settings asks; the next launch does it, before the service starts. Asking for what
+        is already so only takes back a request for the opposite."""
         self._make_support()
-        path = self.layout.turn_on if on else self.layout.turn_off
+        path, opposite = self.layout.turn_on, self.layout.turn_off
+        if not on:
+            path, opposite = opposite, path
+        if present(opposite):
+            self.files.unlink(opposite)
+        if self._state() in ("active",) if on else self._state() in (None, "off"):
+            return
         if not present(path):
             self.files.write_new(path, b"")
 

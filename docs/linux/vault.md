@@ -34,6 +34,13 @@ away it carries on, and the vault stays open until the next Harbor quits.
 `"needs": "passphrase"` in its answer means: ask for the passphrase of Harbor's password file,
 then run it again with `--passphrase`.
 
+A second launch waits five seconds for the first and then stops with the code "busy". A launcher
+that does all this sets `HARBOR_VAULT_STEP=1` for the service; without it `GET /linux/vault` says
+the vault isn't available and refuses to turn it on.
+
+`status` and every answer name the models' folder in `models`. `state` is "active" while the vault
+is on, locked or not, and only "off" means that `~/.moe` is an ordinary folder.
+
 While the vault is on, the models are where `service.vault.outside_engine_dir()` says, in
 `models`; when that is None they are in `~/.moe/engine/models`.
 
