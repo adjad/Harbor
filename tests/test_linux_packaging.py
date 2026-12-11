@@ -291,7 +291,7 @@ def test_a_missing_or_changed_licence_stops_the_build(inputs, tmp_path):
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").write_bytes(JSON_LICENSE)
     with pytest.raises(build_tarball.BuildError, match="pins b99999"):
         build_tarball.llama_vendored_licences("b99999", inputs["llama_licenses"])
-    # A link that leads nowhere is not the same as no file: it is refused, not named upstream.
+    # A link that leads nowhere is refused like a missing file.
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").symlink_to("nothing-here")
     with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is not llama.cpp"):
@@ -412,17 +412,58 @@ def test_harbor_does_not_import_the_module_that_uses_berkeley_db():
     assert found == []
 
 
-def test_a_pinned_licence_that_is_not_vendored_is_named_with_its_address(inputs, tmp_path, capsys):
+def test_a_pinned_licence_that_is_missing_stops_the_build(inputs, tmp_path):
     (inputs["llama_licenses"] / "LICENSE-jsonhpp").unlink()
-    archive, _ = _build(inputs, tmp_path / "absent")
-    assert "LICENSE-jsonhpp is not in the repository" in capsys.readouterr().err
-    with tarfile.open(archive) as tar:
-        names = tar.getnames()
-        top = names[0].split("/")[0]
-        assert not any(n.endswith("llama.cpp/LICENSE-jsonhpp") for n in names)
-        notices = tar.extractfile(f"{top}/share/doc/harbor/THIRD-PARTY-NOTICES.md").read().decode()
-    assert build_tarball.llama_licence_url("b12977", "LICENSE-jsonhpp") in notices
-    assert "not carried in this package" in notices
+    with pytest.raises(build_tarball.BuildError, match="LICENSE-jsonhpp is not llama.cpp"):
+        _build(inputs, tmp_path / "absent")
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    repo = tmp_path / "checkout"
+    for name in ("linux/harbor_shell/a.py", "service/main.py", "build-support/toolchain.json", "LICENSE", "docs/x.md"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n")
+    (repo / ".gitignore").write_text("*.png\n__pycache__/\n")
+    return repo, lambda: _commit(repo)
+
+
+def _commit(repo):
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_only_what_the_named_commit_holds_is_packaged(checkout):
+    repo, commit = checkout
+    head = commit()
+    build_tarball.check_checkout(repo, head)
+    (repo / "linux/harbor_shell/__pycache__").mkdir()
+    (repo / "linux/harbor_shell/__pycache__/a.pyc").write_bytes(b"x")
+    (repo / "docs/x.md").write_text("not shipped\n")
+    build_tarball.check_checkout(repo, head)
+    with pytest.raises(build_tarball.BuildError, match="not the commit checked out"):
+        build_tarball.check_checkout(repo, "a" * 40)
+    for name, text in (("linux/harbor_shell/new.py", "x"), ("linux/harbor_shell/ignored.png", "x"), ("service/main.py", "y")):
+        before = (repo / name).read_text() if (repo / name).exists() else None
+        (repo / name).write_text(text)
+        with pytest.raises(build_tarball.BuildError, match=name):
+            build_tarball.check_checkout(repo, head)
+        (repo / name).unlink() if before is None else (repo / name).write_text(before)
+    (repo / "service/main.py").unlink()
+    with pytest.raises(build_tarball.BuildError, match="service/main.py"):
+        build_tarball.check_checkout(repo, head)
+
+
+@pytest.mark.parametrize("name", ["service/.env", "linux/harbor_shell/.notes/a.py"])
+def test_a_tracked_file_with_a_hidden_name_stops_the_build(checkout, name):
+    repo, commit = checkout
+    (repo / name).parent.mkdir(exist_ok=True)
+    (repo / name).write_text("x")
+    with pytest.raises(build_tarball.BuildError, match="begins with a dot"):
+        build_tarball.check_checkout(repo, commit())
 
 
 def test_build_is_reproducible(inputs, tmp_path):

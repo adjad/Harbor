@@ -1,0 +1,8 @@
+# The distributions' images the packages are tried in, as they were on 2026-12-11. The nightly run takes
+# the newest instead, so a change of theirs is seen without turning everyone's pull requests red.
+# To renew one:  docker buildx imagetools inspect fedora:latest
+ubuntu:24.04                ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+debian:13                   debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+fedora:latest               fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+opensuse/tumbleweed:latest  opensuse/tumbleweed@sha256:28728c330a3aa94e5ad6cd5db3c1958b558203c96f33c8bc8051df378311c735
+archlinux:latest            archlinux@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc

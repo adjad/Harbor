@@ -41,9 +41,7 @@ RUNTIME_LOCK = REPO / "build-support" / "requirements-linux-runtime.lock"
 # built into llama-server are in the licenses/ directory of the source at the same tag, so they
 # are kept here, each pinned by its git blob id at that tag (`git hash-object <file>`). A new
 # engine tag needs them taken from that tag's licenses/ again. At b12977 that directory holds one
-# file, LICENSE-jsonhpp. A pinned file that is not here yet is named in the package's notices with
-# its upstream address, and the build says so; a file that is here but differs from its pin stops
-# the build.
+# file, LICENSE-jsonhpp. A pinned file that is missing, or differs from its pin, stops the build.
 LLAMA_LICENSE_SOURCE = LINUX / "packaging" / "llama.cpp-licenses"
 LLAMA_VENDORED_LICENSES = {
     "b12977": {"LICENSE-jsonhpp": "b5a10275c1cdff6d2d1b4d84f51922d42499dec5"},
@@ -128,6 +126,26 @@ class BuildError(RuntimeError):
 
 
 # -- inputs -----------------------------------------------------------------------------------
+
+def check_checkout(repo: Path, commit: str) -> None:
+    """What ships must be what `commit` holds: the folders are copied from disk, and the package names that commit."""
+    def git(*args: str) -> list[str]:
+        out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+        return [name for name in out.decode("utf-8").split("\0") if name]
+
+    if git("rev-parse", "HEAD")[0].strip() != commit:
+        raise BuildError(f"--commit {commit} is not the commit checked out here")
+    shipped = ("linux", "service", "LICENSE", "build-support")
+    changed = git("diff", "--name-only", "-z", "HEAD", "--", *shipped)
+    # Ignored files too: they are copied like any other.
+    added = [name for name in git("ls-files", "-z", "--others", "--", *shipped) if "__pycache__" not in Path(name).parts]
+    if changed or added:
+        raise BuildError("these files are not what the commit holds: " + ", ".join(sorted({*changed, *added})[:10]))
+    hidden = [name for name in git("ls-files", "-z", "--", "linux", "service")
+              if any(part.startswith(".") for part in Path(name).parts)]
+    if hidden:
+        raise BuildError("a name that begins with a dot never ships: " + ", ".join(hidden[:10]))
+
 
 def service_files(repo: Path) -> list[str]:
     """Every tracked file under service/, the same set the Mac bundle takes."""
@@ -258,9 +276,9 @@ def _read_regular(path: Path) -> bytes | None:
         os.close(fd)
 
 
-def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, bytes | None]:
+def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, bytes]:
     """{file name: bytes} of llama.cpp's licenses/ at `tag`, each checked against its pinned blob id.
-    A pinned file that is not in `source` maps to None; one that is there but differs is refused.
+    One that is missing or differs is refused.
     The package gets the bytes returned here, not a second read of the file."""
     pinned = LLAMA_VENDORED_LICENSES.get(tag)
     if pinned is None:
@@ -269,11 +287,7 @@ def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> di
                          "Take licenses/ from that tag again and update LLAMA_VENDORED_LICENSES.")
     texts = {}
     for name, blob in sorted(pinned.items()):
-        path = source / name
-        if not os.path.lexists(path):
-            texts[name] = None
-            continue
-        data = _read_regular(path)
+        data = _read_regular(source / name)
         if data is None or _git_blob_id(data) != blob:
             raise BuildError(f"linux/packaging/llama.cpp-licenses/{name} is not llama.cpp "
                              f"{tag}'s licenses/{name} (git blob {blob}). Take it unchanged from "
@@ -331,7 +345,7 @@ def python_source_notes(python: tuple[str, str], commit: str) -> list[str]:
 
 
 def third_party_notices(lock: Lock, engine_license: str, python_license: str,
-                        llama_licences: dict[str, bytes | None] | None = None,
+                        llama_licences: dict[str, bytes] | None = None,
                         python_components: list[tuple[str, str, bytes]] | None = None,
                         python_sources: list[str] | None = None, wheels: list[str] | None = None,
                         native: bool = False) -> str:
@@ -354,9 +368,7 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         "```",
         "",
     ]
-    carried = {name: text.decode("utf-8", errors="replace")
-               for name, text in llama_licences.items() if text is not None}
-    absent = [name for name, text in llama_licences.items() if text is None]
+    carried = {name: text.decode("utf-8", errors="replace") for name, text in llama_licences.items()}
     if carried:
         lines += [
             "Licences of third-party code built into llama.cpp, from the licenses/ directory of its",
@@ -365,14 +377,6 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         ]
         for name, text in carried.items():
             lines += [f"### {name}", "", "```", text.strip(), "```", ""]
-    if absent:
-        lines += [
-            "llama.cpp also builds in third-party code whose licence files are in the licenses/",
-            f"directory of its source at {doc['engine']['tag']} and are not carried in this package:",
-            "",
-        ]
-        lines += [f"- {name}: {llama_licence_url(doc['engine']['tag'], name)}" for name in absent]
-        lines.append("")
     lines += [
         f"## CPython {doc['python']['version']} (PSF License)",
         "",
@@ -627,11 +631,6 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         python_license = python_license_path.read_text(encoding="utf-8", errors="replace")
         _copy(engine_license_path, doc / "llama.cpp" / "LICENSE")
         for name, data in llama_licences.items():
-            if data is None:
-                print(f"warning: linux/packaging/llama.cpp-licenses/{name} is not in the repository; "
-                      "the package's notices point to it upstream instead of carrying it",
-                      file=sys.stderr)
-                continue
             _write_bytes(doc / "llama.cpp" / name, data)
         for _, name, data in python_components:
             _write_bytes(doc / "python-licenses" / name, data)
@@ -676,6 +675,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--build-time", help="ISO-8601; default SOURCE_DATE_EPOCH, else now")
     args = parser.parse_args(argv)
     try:
+        check_checkout(REPO, args.commit)
         lock = load(LINUX / "engine.lock.json")
         out = args.out.absolute()
         cache = out / ".downloads"
