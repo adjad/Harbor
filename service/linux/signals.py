@@ -59,11 +59,21 @@ MUTTER_DISPLAY = "org.gnome.Mutter.DisplayConfig"
 MUTTER_DISPLAY_PATH = "/org/gnome/Mutter/DisplayConfig"
 UPOWER_PATH = "/org/freedesktop/UPower"
 PROPERTIES = "org.freedesktop.DBus.Properties"
-# (D-Bus name and interface, path) of the screen savers that say whether they are on.
+# (D-Bus name and interface, path) of the screen savers that say whether they are on. The card
+# asks the same ones by the same rule: linux/harbor_shell/card/aloud.py.
 SCREEN_SAVERS = (
-    ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
+    ("org.freedesktop.ScreenSaver", "/ScreenSaver"),                    # KDE
+    ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),    # light-locker
     ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+    ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver"),
+    ("org.mate.ScreenSaver", "/org/mate/ScreenSaver"),
+    ("org.xfce.ScreenSaver", "/org/xfce/ScreenSaver"),
 )
+# "I am not here", "I have no such thing", and logind's "you have no session": no word about a lock.
+# GNOME answers NotSupported under the freedesktop name.
+NO_WORD = frozenset({*("org.freedesktop.DBus.Error." + name for name in (
+    "ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface", "UnknownMethod",
+    "UnknownProperty", "NotSupported")), "org.freedesktop.login1.NoSessionForPID"})
 # (D-Bus name and interface, path): the newer name first. tuned-ppd answers the same way.
 PROFILE_DAEMONS = (
     ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
@@ -222,14 +232,14 @@ def _session_path(bus, bus_error) -> str:
                         timeout=PROBE_S)[0])
 
 
-def _logind_session(keep: float = CACHE_S) -> dict | None:
+def _logind_session() -> dict | None:
     """The session's properties (Active, LockedHint, IdleHint, ...), kept briefly."""
     def read():
         mod = _bus_module()
         with mod.connect("system") as bus:
             path = _session_path(bus, mod.BusError)
             return dict(bus.get_all(LOGIND, path, LOGIND_SESSION, timeout=PROBE_S))
-    return _cached("logind", lambda: _bounded(read), keep)
+    return _cached("logind", lambda: _bounded(read))
 
 
 # -- idle -----------------------------------------------------------------------------
@@ -284,52 +294,84 @@ def idle_seconds() -> float | None:
 
 # -- lock -----------------------------------------------------------------------------
 
-def _lock_logind() -> object:
-    return (_logind_session(LOCK_CACHE_S) or {}).get("LockedHint")
+def _lock_answer(mod, ask: Callable[[], object]) -> bool | None:
+    """Whether this source says locked. An answer that isn't False, or a refusal, counts as
+    locked; only "I'm not here" and "I don't know that" are no word about it."""
+    try:
+        return ask() is not False
+    except mod.BusError as error:
+        return None if error.name in NO_WORD else True
 
 
-def _lock_saver(name: str, path: str) -> object:
-    mod = _bus_module()
-    with mod.connect("session") as bus:
-        if not bus.has(name):                   # asking one that isn't running could start it
-            return None
-        return bus.call(name, path, name, "GetActive", timeout=LOCK_PROBE_S)[0]
+def _lock_logind(mod, bus) -> bool | None:
+    return _lock_answer(mod, lambda: bus.get(LOGIND, LOGIND_PATH + "/session/auto", LOGIND_SESSION,
+                                             "LockedHint", timeout=LOCK_PROBE_S))
+
+
+def _lock_savers(mod, bus) -> bool | None:
+    """One after another: a saver that keeps the rest waiting counts as locked anyway."""
+    running, found = set(bus.names()), None         # asking one that isn't running could start it
+    for name, path in SCREEN_SAVERS:
+        if name in running:
+            says = _lock_answer(mod, lambda name=name, path=path: bus.call(
+                name, path, name, "GetActive", timeout=LOCK_PROBE_S)[0])
+            if says:
+                return True
+            found = found if says is None else False
+    return found
+
+
+def _ask_lock(which: str, ask: Callable) -> bool | None:
+    try:
+        mod = _bus_module()
+    except ImportError:
+        return None
+    connected = False
+    try:
+        with mod.connect(which) as bus:
+            connected = True
+            return ask(mod, bus)
+    except mod.BusError as error:
+        # No such bus here, or no library to ask it with, is no word: nothing could ever tell.
+        # A bus that is there and turns us away, or fails later, counts as locked.
+        there = isinstance(error.__context__, Exception) and not isinstance(
+            error.__context__, (ImportError, FileNotFoundError))
+        return True if connected or there else None
 
 
 def _read_lock() -> tuple[bool | None, str]:
-    """All sources at once, so that a stuck one can't hold up one that says "locked"."""
-    asks = [("logind", _lock_logind)]
-    asks += [(name, lambda name=name, path=path: _lock_saver(name, path)) for name, path in SCREEN_SAVERS]
+    """logind and the screen savers at once, within LOCK_PROBE_S. No answer by then is "locked"."""
     said: queue.SimpleQueue = queue.SimpleQueue()
 
-    def ask(backend: str, probe: Callable[[], object]) -> None:
-        answer = None
+    def ask(backend: str, which: str, probe: Callable) -> None:
+        locked: bool | None = True
         try:
-            answer = probe()
-        except Exception:  # noqa: BLE001 - an unreadable source is an unknown one
+            locked = _ask_lock(which, probe)
+        except Exception:  # noqa: BLE001 - what went wrong may be hiding a lock
             log.debug("lock probe failed", exc_info=True)
-        said.put((backend, answer))
+        said.put((backend, locked))
 
-    for backend, probe in asks:
-        threading.Thread(target=ask, args=(backend, probe), name="harbor-signal-probe", daemon=True).start()
+    asks = (("logind", "system", _lock_logind), ("screensaver", "session", _lock_savers))
+    for args in asks:
+        threading.Thread(target=ask, args=args, name="harbor-signal-probe", daemon=True).start()
     until = time.monotonic() + LOCK_PROBE_S
     found: tuple[bool | None, str] = (None, "none")
     for _ in asks:
         try:
-            backend, answer = said.get(timeout=max(until - time.monotonic(), 0.0))
+            backend, locked = said.get(timeout=max(until - time.monotonic(), 0.0))
         except queue.Empty:
-            break
-        if answer is True:
+            return True, "no answer"
+        if locked:
             return True, backend
-        if answer is False:
+        if locked is False:
             found = (False, backend)
     return found
 
 
 def screen_locked() -> bool | None:
-    """True when anything says the screen is locked, False when something says it isn't and
-    nothing says it is, None when nothing answers. A locker that tells neither logind nor a
-    screen saver (swaylock on its own) can't be seen, so False is not a promise."""
+    """True when anything says the screen is locked, or is there and doesn't answer. False when
+    something says it isn't and nothing counts as locked. None when nothing here can tell. A locker
+    that tells nobody (swaylock on its own) can't be seen, so False is not a promise."""
     return _cached("lock", _read_lock, LOCK_CACHE_S)[0]
 
 

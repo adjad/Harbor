@@ -29,6 +29,8 @@ NEW_PROFILE = ("system", "org.freedesktop.UPower.PowerProfiles", "/org/freedeskt
                "org.freedesktop.UPower.PowerProfiles", "ActiveProfile")
 OLD_PROFILE = ("system", "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles",
                "net.hadess.PowerProfiles", "ActiveProfile")
+LOCKED_HINT = ("system", LOGIND, "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session",
+               "LockedHint")
 SCREEN = ("session", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
           "org.gnome.Mutter.DisplayConfig", "PowerSaveMode")
 
@@ -37,6 +39,10 @@ class FakeBusError(Exception):
     def __init__(self, name="org.freedesktop.DBus.Error.ServiceUnknown", message=""):
         super().__init__(message or name)
         self.name = name
+
+
+def error(name):
+    return FakeBusError("org.freedesktop.DBus.Error." + name)
 
 
 class Fake:
@@ -53,10 +59,16 @@ class Fake:
         self.calls: list[tuple] = []
         self.subscriptions: list[tuple] = []
         self.BusError = FakeBusError
+        self.unreachable: dict[str, Exception] = {}
 
     @contextlib.contextmanager
     def connect(self, which="session"):
         self.connects.append(which)
+        if which in self.unreachable:               # as service.linux.bus says it
+            try:
+                raise self.unreachable[which]
+            except Exception as error:
+                raise FakeBusError("", f"not reachable: {error}") from None
         yield _Bus(self, which)
 
     def subscribe(self, which, rule, callback):
@@ -78,9 +90,8 @@ class _Bus:
             raise value
         return value
 
-    def has(self, name, *, activatable=False):
-        assert not activatable
-        return any(key[:2] == (self.which, name) for key in self.fake.answers)
+    def names(self):
+        return sorted({key[1] for key in self.fake.answers if key[0] == self.which})
 
     def call(self, dest, path, interface, method, sig="", args=(), timeout=5.0):
         return (self._answer((self.which, dest, path, interface, method)),)
@@ -332,6 +343,8 @@ def test_polled_readings_are_kept_for_five_seconds(monkeypatch):
 def session_bus(monkeypatch, props, extra=None):
     answers = {("system", LOGIND, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
                 "GetSessionByPID"): SESSION, SESSION_PROPS: props, **(extra or {})}
+    if isinstance(props, dict):
+        answers[LOCKED_HINT] = props.get("LockedHint", error("UnknownProperty"))
     return bus(monkeypatch, answers)
 
 
@@ -376,48 +389,99 @@ def test_no_logind_is_all_unknown(monkeypatch):
 
 # -- lock -----------------------------------------------------------------------------
 
-FREEDESKTOP = ("session", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver", "GetActive")
-GNOME = ("session", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "GetActive")
+def saver(desktop, path=None):
+    name = f"org.{desktop}.ScreenSaver"
+    return ("session", name, path or f"/org/{desktop}/ScreenSaver", name, "GetActive")
 
 
-@pytest.mark.parametrize("hint, freedesktop, gnome, locked", [
-    (False, False, False, False), (True, False, False, True), (False, True, False, True), (False, False, True, True),
-    (None, None, True, True), (None, False, None, False), (False, None, None, False), (None, None, None, None),
-    (None, "yes", 1, None), (FakeBusError("refused"), FakeBusError("refused"), False, False)])
-def test_locked_when_any_source_says_so(monkeypatch, hint, freedesktop, gnome, locked):
-    answers = {key: value for key, value in ((FREEDESKTOP, freedesktop), (GNOME, gnome)) if value is not None}
-    props = hint if isinstance(hint, Exception) else {"Active": True, **({} if hint is None else {"LockedHint": hint})}
-    session_bus(monkeypatch, props, answers)
+KDE, LIGHT, GNOME = saver("freedesktop", "/ScreenSaver"), saver("freedesktop"), saver("gnome")
+SAVERS = [KDE, LIGHT, GNOME, saver("cinnamon"), saver("mate"), saver("xfce")]
+
+
+def lock_bus(monkeypatch, hint, savers):
+    """logind's LockedHint and the savers' answers; None: it isn't there."""
+    return bus(monkeypatch, {key: value for key, value in {LOCKED_HINT: hint, **savers}.items() if value is not None})
+
+
+@pytest.mark.parametrize("hint, savers, locked", [
+    (False, {}, False), (True, {GNOME: False}, True), (None, {GNOME: False}, False), (None, {}, None),
+    (False, {KDE: error("NotSupported"), GNOME: False}, False),                 # GNOME's own answer
+    (FakeBusError("org.freedesktop.login1.NoSessionForPID"), {}, None),
+    (FakeBusError("org.freedesktop.login1.NoSessionForPID"), {KDE: False}, False),
+    (False, {KDE: error("UnknownObject"), LIGHT: True}, True),
+    (error("AccessDenied"), {GNOME: False}, True), (False, {GNOME: error("NoReply")}, True),
+    (False, {GNOME: FakeBusError("", "the connection failed")}, True), (False, {GNOME: "yes"}, True),
+    (False, {GNOME: RuntimeError("a bug")}, True)])
+def test_locked_when_any_source_says_so_or_refuses_to_say(monkeypatch, hint, savers, locked):
+    lock_bus(monkeypatch, hint, savers)
     assert signals.screen_locked() is locked
     assert signals.session_state()[1] is locked             # one reading in the service
     assert signals.snapshot()["session"]["locked"] is locked
 
 
+@pytest.mark.parametrize("key", SAVERS, ids=lambda key: key[2])
+def test_each_screen_saver_is_heard(monkeypatch, key):
+    for active in (True, False):
+        signals.drop_caches()
+        lock_bus(monkeypatch, None, {key: active})
+        assert signals.screen_locked() is active
+
+
+@pytest.mark.parametrize("name", ["ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface",
+                                  "UnknownMethod", "UnknownProperty", "NotSupported"])
+def test_not_being_there_is_no_word_about_the_lock(monkeypatch, name):
+    lock_bus(monkeypatch, error(name), {GNOME: error(name)})
+    assert signals.screen_locked() is None
+
+
 def test_a_screen_saver_that_is_not_running_is_never_asked(monkeypatch):
     """A call to a name that isn't there can make the bus start its program."""
-    fake = session_bus(monkeypatch, {"LockedHint": False})
+    fake = lock_bus(monkeypatch, False, {})
     assert signals.screen_locked() is False
-    assert not [call for call in fake.calls if call[-1] == "GetActive"]
+    assert fake.calls == [LOCKED_HINT]                      # and nothing about the display either
 
 
-def test_the_lock_asks_nothing_about_the_display(monkeypatch):
-    fake = session_bus(monkeypatch, {"LockedHint": False}, {SCREEN: 0, FREEDESKTOP: False})
-    monkeypatch.setattr(signals, "_x_query", lambda use: pytest.fail("asked the X server"))
-    assert signals.screen_locked() is False and SCREEN not in fake.calls
-
-
-@pytest.mark.parametrize("stuck, other, locked", [
-    (FREEDESKTOP, True, True), (FREEDESKTOP, False, False), (SESSION_PROPS, True, True), (SESSION_PROPS, False, False)])
-def test_a_stuck_source_never_hides_the_others_or_holds_the_caller(monkeypatch, stuck, other, locked):
+@pytest.mark.parametrize("stuck", [LOCKED_HINT, KDE, GNOME])
+def test_no_answer_in_time_counts_as_locked(monkeypatch, stuck):
     hang = threading.Event()
-    session_bus(monkeypatch, {"LockedHint": False}, {FREEDESKTOP: False, GNOME: other, stuck: hang})
+    fake = lock_bus(monkeypatch, False, {KDE: False, GNOME: False})
+    fake.answers[stuck] = hang
     monkeypatch.setattr(signals, "LOCK_PROBE_S", 0.3)
     started = time.monotonic()
     try:
-        assert signals.screen_locked() is locked
+        assert signals.screen_locked() is True
         assert time.monotonic() - started < 1.5
+        assert signals.snapshot()["session"]["backends"]["lock"] == "no answer"
     finally:
         hang.set()
+
+
+def test_a_lock_is_told_without_waiting_for_a_stuck_source(monkeypatch):
+    hang = threading.Event()
+    lock_bus(monkeypatch, True, {GNOME: hang})
+    monkeypatch.setattr(signals, "LOCK_PROBE_S", 5.0)
+    started = time.monotonic()
+    try:
+        assert signals.screen_locked() is True
+        assert time.monotonic() - started < 2
+    finally:
+        hang.set()
+
+
+@pytest.mark.parametrize("why, alone, beside", [
+    (FileNotFoundError("no socket"), None, False), (ImportError("no jeepney"), None, False),
+    (ConnectionRefusedError("refused"), True, True), (PermissionError("not allowed"), True, True)])
+def test_no_bus_is_no_word_but_a_bus_that_turns_us_away_counts_as_locked(monkeypatch, why, alone, beside):
+    lock_bus(monkeypatch, None, {}).unreachable["session"] = why
+    assert signals.screen_locked() is alone
+    signals.drop_caches()
+    lock_bus(monkeypatch, False, {}).unreachable["session"] = why
+    assert signals.screen_locked() is beside
+
+
+def test_without_the_bus_code_the_lock_is_unknown(monkeypatch):
+    no_bus(monkeypatch)
+    assert signals.screen_locked() is None
 
 
 def test_the_lock_is_read_again_after_half_a_second(monkeypatch):
@@ -425,7 +489,7 @@ def test_the_lock_is_read_again_after_half_a_second(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(signals, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
     assert signals.session_state()[:2] == (True, False)     # also fills the 5 s reading of the session
-    fake.answers[SESSION_PROPS] = {"Active": True, "LockedHint": True}
+    fake.answers[LOCKED_HINT] = True
     clock[0] += 0.4
     assert signals.screen_locked() is False
     clock[0] += 0.2
