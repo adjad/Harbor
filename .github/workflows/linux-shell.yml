@@ -13,7 +13,7 @@ on:
       - tests/test_linux_kit*.py
       - tests/test_linux_pages*.py
       - tests/test_linux_surface*.py
-      - tests/linux_shell_ui/**
+      - tests/linux/shell/**
       - .github/workflows/linux-shell.yml
   pull_request:
     paths: *shell-paths
@@ -59,7 +59,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider \
             $(ls tests/test_linux_kit*.py tests/test_linux_pages*.py tests/test_linux_surface*.py 2>/dev/null)
           xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider -o python_files='check_*.py' \
-            tests/linux_shell_ui
+            tests/linux/shell
       - name: Pictures under Xvfb
         run: |
           shoot() { xvfb-run -a -s '-screen 0 1920x2400x24' /usr/bin/python3 -m harbor_shell.kit.preview --out shots "$@"; }
