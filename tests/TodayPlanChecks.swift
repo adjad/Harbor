@@ -2129,7 +2129,8 @@ struct TodayPlanChecks {
         older["workspace"] = oldWorkspace
         try record(try text(older))
         base = object
-        try record(String(decoding: original, as: UTF8.self))
+        // Its keys come in an order of the system's own, so they are sorted before it is recorded.
+        try record(try text(JSONSerialization.jsonObject(with: original)))
 
         // A task: the zone it is edited in, its default deadline and the fields an edit sends.
         func task(_ extra: [String: Any]) throws -> TodayTask {

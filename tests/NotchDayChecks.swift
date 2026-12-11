@@ -2805,7 +2805,10 @@ func linuxClockVectors(_ check: (Bool, String) -> Void) {
     }
     let utc = TimeZone(identifier: "UTC")!, tokyo = TimeZone(identifier: "Asia/Tokyo")!
     let base = 1_800_000_000.0
-    for t in [base, base + 5.9 * 3600 + 300.7, base + 11 * 3600 + 3540, base + 12 * 3600, base - 1.5, base + 17 * 3600 + 59] {
+    // One sum at a time: the pinned compiler gives up on a list of them.
+    let after: [Double] = [0, 21540.7, 43140, 43200, -1.5, 61259]
+    for seconds in after {
+        let t: Double = base + seconds
         for zone in [utc, tokyo] {
             vector("HarborClock.time", ["t": t, "zone": zone, "locale": en], HarborClock.time(t, zone: zone, locale: en))
             vector("HarborClock.time", ["t": t, "zone": zone, "locale": gb], HarborClock.time(t, zone: zone, locale: gb))
