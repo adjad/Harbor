@@ -1782,8 +1782,9 @@ async def draft_email(to: str, subject: str, body: str, cc: str = "") -> str:
     if not res.get("ok"):
         return f"(the draft was NOT created: {res.get('error') or 'unknown error'})"
     if hostplatform.IS_LINUX:
-        return (f"Draft prepared to {', '.join(resolved)} — nothing has been "
-                "sent. Tell the user to review it and send it themselves.")
+        # "Draft opened in mail" is how registry.classify_tool_outcome knows a draft was made.
+        return (f"Draft opened in mail, to {', '.join(resolved)} — nothing has been "
+                "sent. Tell the user it is open in their own mail app, to review and send there.")
     return (f"Draft opened in Mail to {', '.join(resolved)} — nothing has been "
             "sent. Tell the user to review it and hit send.")
 

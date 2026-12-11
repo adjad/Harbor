@@ -11,7 +11,8 @@ Draft. Only what is merged belongs in the final text; lines marked (not merged) 
   Harbor says so and never sends it again by itself. (not merged)
 - Contacts come from Google, a CardDAV server, a folder of `.vcf` files, or the people you have written to. Harbor also
   keeps its own list. (not merged)
-- Not here yet: email drafts, archiving or flagging Gmail messages, and Microsoft accounts.
+- "Draft an email" opens a filled-in message in your own mail app, where you review and send it. It needs a desktop with the Email portal, and it can't be a reply in a thread.
+- Not here yet: archiving or flagging Gmail messages, and Microsoft accounts.
 
 ## Privacy
 

@@ -30,14 +30,15 @@ def working(states) -> set[str]:
 
 def test_nothing_connected(monkeypatch):
     states = connected(monkeypatch)
-    assert working(states) == set() and set(states.values()) == {mail._CONNECT}
+    assert working(states) == {"draft_email"}, "a draft opens in the person's own mail app"
+    assert set(states.values()) == {"", mail._CONNECT}
     assert mail.doctor()[0][1] == "missing"
 
 
 def test_a_locked_account_is_not_called_missing(monkeypatch):
     monkeypatch.setattr(reader, "locked", lambda: {"g@example.test": "Your keyring is locked."})
     states = connected(monkeypatch)
-    assert set(states.values()) == {"Your keyring is locked."} and mail.doctor() == [
+    assert set(states.values()) == {"", "Your keyring is locked."} and mail.doctor() == [
         ("Mail", "limited", "Your keyring is locked.")]
     connected(monkeypatch, account(READ, SEND))
     assert mail.doctor()[0][1] == "limited" and "g@example.test can't be opened" in mail.doctor()[0][2]

@@ -20,7 +20,7 @@ TOOLS = {
     "reply_to_email": ("prepare_email_reply", "reply_to_email"),
     "forward_email": ("forward_email",),
     "email_triage": ("archive_email", "mark_email_read", "flag_email"),
-    "draft_email": ("draft_email",),        # nothing here can keep a draft yet, so it isn't offered
+    "draft_email": ("draft_email",),        # offered once the desktop can open a new email (draft.py)
 }
 log = logging.getLogger(__name__)
 
@@ -49,12 +49,13 @@ def tools() -> dict[str, str]:
     from service.providers.mail.base import MODIFY, SEND
     found = _accounts()
     working = [a for a in found if not a.auth_expired]
+    # A draft opens in the person's own mail app, so it needs no account here.
     # Mail already read stays readable while a sign-in is expired; only new mail is missing.
     read = "" if found else _none()
     blocked = read if not found else "" if working else _RECONNECT
     send = blocked or ("" if any(SEND in a.capabilities for a in working) else _NO_SENDING)
     change = blocked or ("" if any(MODIFY in a.capabilities for a in working) else _NO_CHANGES)
-    return {**dict.fromkeys(READS, read), **dict.fromkeys(SENDS, send), "draft_email": read, "email_triage": change}
+    return {**dict.fromkeys(READS, read), **dict.fromkeys(SENDS, send), "draft_email": "", "email_triage": change}
 
 
 def doctor() -> list[tuple[str, str, str]]:
@@ -76,10 +77,11 @@ def doctor() -> list[tuple[str, str, str]]:
 
 def start(app) -> None:
     from service.linux import capabilities
-    from service.providers.mail import executor, reader, wording
+    from service.providers.mail import draft, executor, reader, wording
     wording.apply()
     executor.register()
     capabilities.background(reader.run(), "mail sync")
+    capabilities.background(draft.offer(), "email drafts")
     try:
         from service.providers.mail import connect
         connect.register()

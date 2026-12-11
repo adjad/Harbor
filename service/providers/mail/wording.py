@@ -76,7 +76,7 @@ LINUX_DESCRIPTIONS = {
         "which view_emails prints for each email. It changes only the user's own mailbox; "
         "nothing is sent to anyone."),
     "draft_email": (
-        "Prepare a NEW unsent email, filled in, for the user to review and send themselves. "
+        "Open a NEW unsent email in the user's own mail app, filled in, for them to review and send. "
         "Only when they say draft, write-but-don't-send or let me check it first; a plain 'email "
         "X ...' is send_email. `to`: an address or a saved contact NAME."),
     "send_email": (
@@ -95,7 +95,7 @@ LINUX_DESCRIPTIONS = {
 # The short forms the model sees when terse schemas are on (service/tools/short_descriptions.py).
 LINUX_SHORT = {
     "summarize_emails": "Per-sender overview of email headers, about 2 years back; never reads bodies.",
-    "draft_email": "Prepare a NEW unsent email for the user to review and send; sends nothing.",
+    "draft_email": "Open a NEW unsent email in the user's mail app; the user reviews and sends.",
 }
 
 # One argument's text, by (tool, argument).

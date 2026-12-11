@@ -382,7 +382,7 @@ LINUX = {
     "reply_unknown": ["unknown", "Check your Sent mail before trying again; do not retry automatically."],
     "reply_unconfirmed": ["unknown", "was not confirmed", "Check your Sent mail", "do not retry automatically"],
     "reply_unverified": ["Nothing was sent"],
-    "draft_done": ["nothing has been sent", "send it themselves"],
+    "draft_done": ["nothing has been sent", "open in their own mail app"],
     "own_address_note": ["Harbor's Settings, under Accounts"],
     "own_address_question": ["Harbor's Settings, under Accounts"],
     "forward_card": ["keeps its formatting and attachments"],
