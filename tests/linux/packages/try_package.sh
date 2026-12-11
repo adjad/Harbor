@@ -90,6 +90,12 @@ again >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
 as_person harbor version
 as_person "$tree/engine/llama-server --version"
 test -f /usr/share/applications/com.harbor.assistant.desktop
+if [ -f /etc/apparmor.d/harbor-bwrap ]; then
+    cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+    rm /usr/lib/harbor/harbor-bwrap
+    apt-get -y -qq install --reinstall bubblewrap >>/out/install.log 2>&1      # as an update would
+    cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+fi
 
 step "remove"
 remove
