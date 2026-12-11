@@ -1140,6 +1140,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_secrets_bus.py",
     # The Linux sandbox: its plans and system-call filter, worked out but never applied.
     "tests/test_linux_sandbox.py",
+    # The Linux safety policy: what asks, what is refused, and when Full access is offered.
+    "tests/test_linux_policy.py",
+    "tests/test_linux_policy_choices.py",
     # The Linux vault, against a stand-in gocryptfs and a stand-in password store.
     "tests/test_linux_vault.py",
     "tests/test_linux_vault_crashes.py",

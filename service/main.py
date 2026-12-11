@@ -2275,7 +2275,11 @@ async def get_identity() -> dict[str, Any]:
 @app.get("/mode")
 async def get_mode() -> dict[str, Any]:
     from service.safety import read_only, full_access
-    return {"read_only": read_only(), "full_access": full_access()}
+    from service.safety.policy import full_access_offer
+    offered, why = full_access_offer()
+    return {"read_only": read_only(), "full_access": full_access(),
+            # Linux without a working sandbox: say why instead of showing a switch that won't stay on.
+            **({} if offered else {"full_access_unavailable": why})}
 
 
 # Shown in Harbor's own Settings when the app itself could not be confirmed, and returned to any
@@ -2319,6 +2323,11 @@ async def set_mode(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="read_only and full_access must be true or false.")
     if chosen.get("full_access") is True or chosen.get("read_only") is False:
         _require_harbor_app(request, _APP_ONLY)
+    if chosen.get("full_access") is True:
+        from service.safety.policy import full_access_offer
+        offered, why = full_access_offer()
+        if not offered:
+            raise HTTPException(status_code=409, detail=why)
     try:
         choose_mode(chosen)
     except OSError:
