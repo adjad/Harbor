@@ -239,7 +239,7 @@ def validate(doc) -> Lock:
     _check_assets(python, "python")
     for arch, entry in python["assets"].items():
         _require(entry["name"].startswith(f"cpython-{python['version']}+{python['release']}-")
-                 and entry["name"].endswith("-unknown-linux-gnu-install_only.tar.gz"), f"python.assets.{arch}.name")
+                 and entry["name"].endswith("-unknown-linux-gnu-install_only_stripped.tar.gz"), f"python.assets.{arch}.name")
     return Lock(doc)
 
 

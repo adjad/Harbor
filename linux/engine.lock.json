@@ -102,14 +102,14 @@
     "base_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/",
     "assets": {
       "x86_64": {
-        "name": "cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-install_only.tar.gz",
-        "size": 77344379,
-        "sha256": "74476ed07c13f985dec8d55715c71154c1b2e88c9bcd0ef3c3ed39e8e14fef0c"
+        "name": "cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "size": 35668434,
+        "sha256": "6b9a3ca15bd1a14613d89ad374d7bd2e020e7a5ac7df2ad0159fd10d8605a182"
       },
       "aarch64": {
-        "name": "cpython-3.13.18+20261201-aarch64-unknown-linux-gnu-install_only.tar.gz",
-        "size": 59088217,
-        "sha256": "2607b2f0e8ba0147d54cd84ae1f046d5acaadf3f0450322fac9e03b35e87d283"
+        "name": "cpython-3.13.18+20261201-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "size": 29727685,
+        "sha256": "13df21530cd9a7b6eb08dc9ee3d8a20ddfc68bf4ab8b06c209d026d59a893291"
       }
     }
   }
