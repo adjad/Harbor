@@ -419,7 +419,8 @@ def test_nothing_is_sent_to_a_program_that_took_the_services_place(setup, monkey
         address = running.service_address
         os.unlink(address.path)
         script = ("import socket, sys\ns = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()\n"
-                  "print('up', flush=True); c = s.accept()[0]; c.settimeout(10); print(len(c.recv(4096)), flush=True)")
+                  "print('up', flush=True)\n"
+                  "while True:\n    c = s.accept()[0]; c.settimeout(10); print(len(c.recv(4096)), flush=True)")
         thief = subprocess.Popen([sys.executable, "-c", script, str(address.path)], stdout=subprocess.PIPE, text=True)
         try:
             assert thief.stdout.readline() == "up\n"
@@ -428,6 +429,7 @@ def test_nothing_is_sent_to_a_program_that_took_the_services_place(setup, monkey
             assert thief.stdout.readline() == "0\n"         # not the key, not the question
             with pytest.raises(LaunchError, match="another process answers"):
                 running._service_ready(running.service.pid)
+            assert thief.stdout.readline() == "0\n"
         finally:
             thief.kill()
             thief.wait()
