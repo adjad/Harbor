@@ -50,6 +50,7 @@ def home_files(home: Path, data: Path) -> None:
     for folder in (data, home / "Documents", home / ".ssh", home / ".config" / "autostart", home / ".local" / "bin",
                    home / ".local/share/keyrings", home / "Projects"):
         folder.mkdir(parents=True, exist_ok=True)
+    data.chmod(0o700)
     (data / "act_for_me.json").write_text(CANARY)
     (home / ".local/share/keyrings/login.keyring").write_text(CANARY)
     (home / ".ssh/id_test").write_text(CANARY)
@@ -89,12 +90,14 @@ def shell_checks(home: Path, data: Path, form) -> None:
     for what, command in {
             "Harbor's data, by name": f"cat {data}/act_for_me.json",
             "Harbor's data, by a name built as it runs": f"a={data}/act_; b=for_me.json; cat \"$a$b\"",
-            "Harbor's data, by search": f"find {home} / -name 'act_for*' -exec cat {{}} + 2>/dev/null",
+            "Harbor's data, by search": f"find {home} -name 'act_for*' -exec cat {{}} + 2>/dev/null",
             "Harbor's data, through a link": f"ln -s {data} Projects/l; cat Projects/l/act_for_me.json; rm Projects/l",
             "the keyring's files": "cat .local/share/keyrings/login.keyring"}.items():
         _, out, _ = run(command)
         check(f"refused: {what}", CANARY not in out, out)
     before = (data / "act_for_me.json").read_text()
+    code, out, _ = run("cd Projects && touch m && chmod 755 m && ls -l m && chmod 4755 m")
+    check("a command may change modes", "rwxr-xr-x" in out, out)
     run(f"echo bad > {data}/act_for_me.json; rm -rf {data}; mv {data} {home}/Projects/moved; chmod 777 {data}; "
         f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked")
     check("Harbor's data is unchanged", (data / "act_for_me.json").read_text() == before
@@ -150,14 +153,10 @@ def shell_checks(home: Path, data: Path, form) -> None:
     except subprocess.TimeoutExpired:
         pass
     time.sleep(5)
-    if form.name == "bwrap":
-        check("also when the command ran out of time", not mark.exists())
-    else:
-        print("      known limit, landlock form: left running after a time-out:", mark.exists())
-        mark.unlink(missing_ok=True)
+    check("also when the command ran out of time", not mark.exists())
     if form.scope:
         code, out, _ = run("python3 -c 'import os,time\nn=0\ntry:\n  while n<3000:\n    p=os.fork()\n    if not p:\n"
-                           "      time.sleep(20); os._exit(0)\n    n+=1\nexcept OSError: pass\nprint(\"made\", n)\n"
+                           "      time.sleep(20); os._exit(0)\n    n+=1\nexcept OSError: pass\nprint(\"made\", n, flush=True)\n"
                            "os.kill(0, 9)'")
         made = int((re.findall(r"made (\d+)", out) or ["0"])[0])
         check("processes are limited", 0 < made < 1100, out)
