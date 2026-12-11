@@ -273,9 +273,13 @@ def _recognized(parsed) -> bool:
 @_answer
 async def import_pages(request: Request):
     body = await _body(request, ImportBody)
-    zone = _timezone(body.timezone)
+    return await read_in(body.pages, _timezone(body.timezone))
+
+
+async def read_in(pages: list[Page], zone: str) -> dict:
+    """Read school pages into Study. Also used by the Linux build, whose pages come from the
+    browser extension instead of the app (service/linux/features/study.py)."""
     now = time.time()
-    pages = body.pages
     parsed = [canvas_parse.parse_page(p.url, p.title, p.text, now=now, timezone=zone) for p in pages]
     unread = [i for i, (p, got) in enumerate(zip(pages, parsed))
               if got.kind == "other" and canvas_parse.is_school_url(p.url)]

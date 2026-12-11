@@ -1,2 +1,3 @@
 # Settings and setup routes over invented providers: temporary folders, no network, no accounts.
 tests/test_linux_setup_accounts.py
+tests/test_linux_study_browser.py
