@@ -705,6 +705,8 @@ class _LaTeX:
 
 def _script(arg: str, glyphs: dict[str, str], mark: str) -> str:
     """Script characters when every one has a glyph, else plain notation."""
+    if len(arg) > 200:      # a model stuck in a loop: no formula, and every level would walk it again
+        return mark + "(" + "".join(arg.split()) + ")"
     if arg.isascii():
         body = [x for x in arg if x not in _WS]
     else:
