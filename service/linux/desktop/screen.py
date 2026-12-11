@@ -302,7 +302,9 @@ def _blocked_now(region: str, target: Window | None, route: str) -> str:
 # -- screen_capture ------------------------------------------------------------------
 
 def _pictures() -> Path:
-    return folders.folder("pictures") or Path.home()
+    """The Pictures folder when it is there; never made, so the home folder otherwise."""
+    found = folders.folder("pictures")
+    return found if found is not None and found.is_dir() else Path.home()
 
 
 def _destination(path: str) -> tuple[Path, str, bool]:
@@ -321,14 +323,17 @@ def _destination(path: str) -> tuple[Path, str, bool]:
 
 
 def _save(tmp: Path, folder: Path, name: str, named: bool) -> Path:
-    """Write the picture without replacing any file."""
-    folder.mkdir(parents=True, exist_ok=True)
+    """Write the picture without replacing any file, readable only by this person (it may
+    show anything on screen), in a folder that is already there."""
+    if not folder.is_dir():
+        raise _Failure(f"There is no folder at {private_apps.plain(str(folder))}, so Harbor didn't "
+                       "save the screenshot. Choose a folder that's there.")
     data = tmp.read_bytes()
     stem, ext = name[:-4], name[-4:]
     for attempt in range(100):
         candidate = folder / (name if attempt == 0 else f"{stem}-{attempt}{ext}")
         try:
-            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         except FileExistsError:
             if named:
                 raise _Failure(f"There is already a file named {private_apps.plain(name)} there, "
@@ -353,6 +358,8 @@ def capture(region: str = "screen", path: str = "") -> str:
     try:
         session = sessions.detect()
         folder, name, named = _destination(path)
+        if not folder.is_dir():
+            _save(Path(), folder, name, named)                 # says so before any picture
         if named and (folder / name).exists():
             raise _Failure(f"There is already a file named {private_apps.plain(name)} there, "
                            "so Harbor didn't replace it.")

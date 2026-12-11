@@ -3,6 +3,7 @@ Wayland registry probe, all with the programs and buses replaced."""
 from __future__ import annotations
 
 import os
+import stat
 import shutil
 import socket
 import struct
@@ -191,6 +192,7 @@ def home(tmp_path, monkeypatch):
     run.chmod(0o700)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
     pictures = tmp_path / "Pictures"
+    pictures.mkdir()
     monkeypatch.setattr(folders, "folder", lambda name: pictures if name == "pictures" else None)
     monkeypatch.setattr(time, "strftime", lambda fmt, *a: "20261211-120000")
     monkeypatch.setattr(power, "screen_locked", lambda: False)
@@ -242,6 +244,32 @@ def test_a_named_file_is_never_replaced(home, monkeypatch, tmp_path):
     assert target.read_bytes() == b"precious"
     assert screen.capture("screen", str(tmp_path / "other")).startswith("Saved other.png to ")
     assert screen.capture("screen", str(tmp_path) + "/").startswith("Saved screenshot-")
+
+
+def test_a_screenshot_is_readable_only_by_its_owner(home, monkeypatch):
+    on_desktop(monkeypatch, session("sway"), windows_=[])
+    Programs(monkeypatch, {("grim",): grim})
+    old = os.umask(0o022)
+    try:
+        assert screen.capture().startswith("Saved ")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((home / shots(home)[0]).stat().st_mode) == 0o600
+
+
+def test_no_folder_is_made_for_a_screenshot(home, monkeypatch, tmp_path):
+    on_desktop(monkeypatch, session("sway"), windows_=[])
+    programs = Programs(monkeypatch, {("grim",): grim})
+    for given in (str(tmp_path / "new" / "deeper" / "shot.png"), str(tmp_path / "new") + "/",
+                  "Holiday/shot.png"):
+        said = screen.capture("screen", given)
+        assert said.startswith("(There is no folder at ") and "didn't save" in said, given
+    assert not (tmp_path / "new").exists() and not (home / "Holiday").exists()
+    assert not programs.calls                           # no picture taken
+    home.rmdir()                                        # no Pictures folder: the home folder, not a new one
+    assert screen.capture().startswith(f"Saved screenshot-20261211-120000.png to {Path.home()} ")
+    assert not home.exists()
+    (Path.home() / "screenshot-20261211-120000.png").unlink()
 
 
 def test_an_area_is_picked_with_slurp_and_handed_to_grim_as_one_argument(home, monkeypatch):
