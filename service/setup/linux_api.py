@@ -1,6 +1,6 @@
 """Settings' and first-run setup's routes on Linux: accounts, extras, progress, computer.
 
-Mounted by service/main.py on Linux only. Every route needs the launch's app key
+Mounted on Linux only (service/linux/features/accounts.py). Every route needs the launch's app key
 (service/local_http.py), and every change must also be the app's own JSON request.
 
 IMPORTANT: request bodies are read by hand, not by a model, because FastAPI's own 422
@@ -9,6 +9,7 @@ answer quotes the rejected input, and these bodies carry passwords.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -29,7 +30,6 @@ async def _body(request: Request, allowed: set[str]) -> dict[str, Any]:
         raw += chunk
         if len(raw) > MAX_BODY:
             raise HTTPException(413, BAD)
-    import json
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
@@ -117,3 +117,13 @@ async def put_progress(request: Request) -> dict[str, Any]:
         raise HTTPException(400, BAD) from None
     except OSError:
         raise HTTPException(500, "Harbor couldn't save that. Check that your disk isn't full.") from None
+
+
+@router.get("/computer")
+async def get_computer() -> dict[str, Any]:
+    """This computer, and what works on it: `harbor doctor`'s rows."""
+    from service.linux import capabilities
+    from .hardware import current_hardware
+    machine, rows = await asyncio.to_thread(lambda: (current_hardware(), capabilities.doctor()))
+    return {"hardware": {"chip": machine.chip, "ram_gb": machine.ram_gb, "tier": machine.tier},
+            "checks": [{"name": name, "state": state, "text": text} for name, state, text in rows]}

@@ -160,9 +160,9 @@ def listing() -> list[dict[str, Any]]:
     return [_describe(kind) for kind in kinds if not reason_hidden(kind)]
 
 
-def hidden() -> dict[str, str]:
-    """Kinds left out, with why, for `harbor doctor`."""
-    return {kind.id: why for kind in _KINDS.values() if (why := reason_hidden(kind))}
+def hidden() -> list[tuple[str, str]]:
+    """The titles of the kinds left out, with why, for `harbor doctor`."""
+    return [(kind.title, why) for kind in _KINDS.values() if (why := reason_hidden(kind))]
 
 
 def _usable(kind_id: str) -> Kind:

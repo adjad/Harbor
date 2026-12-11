@@ -720,12 +720,12 @@ def test_smoke_tool_question_needs_the_calculator_call_and_the_product():
 
 
 def test_smoke_phrase_list_matches_every_fixed_reply_and_not_an_answer():
-    from service import hostplatform
     from service.agent import loop
+    from service.linux import wording
     phrase_list = _smoke_job()["env"]["HARBOR_FALLBACK_PHRASES"]
     for reply in (loop._ASK_GUARD_MESSAGE, loop._ASK_NOTHING_MESSAGE, loop._ASK_TOO_LONG_MESSAGE,
                   loop._EMPTY_MESSAGE, loop._TRUNCATED_MESSAGE, loop._STUCK_MESSAGE,
-                  hostplatform.LINUX_ABOUT, loop._ask_too_long_text("m", 8192, True),
+                  wording.about(), loop._ask_too_long_text("m", 8192, True),
                   loop._ask_too_long_text("m", 8192, False),
                   # What Linux says: its engine's window has no setting to raise.
                   loop._ask_too_long_text("m", 8192, True, ""), loop._ask_too_long_text("m", 8192, False, "")):

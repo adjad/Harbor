@@ -122,13 +122,15 @@ def test_a_hidden_or_broken_kind_never_empties_the_screen(web):
     def broken():
         raise OSError("no bus")
     c.register(Mail().kind())
-    c.register(Mail().kind(id="microsoft", order=20, available=lambda: "Microsoft isn't set up in this version."))
-    c.register(Mail().kind(id="phone", order=70, available=broken))
+    c.register(Mail().kind(id="microsoft", title="Microsoft", order=20, available=lambda: "Microsoft isn't set up in this version."))
+    c.register(Mail().kind(id="phone", title="Phone", order=70, available=broken))
     c.register(Mail().kind(id="caldav", order=40, accounts=broken))
     kinds = web.get("/setup/accounts").json()["kinds"]
     assert [k["id"] for k in kinds] == ["imap", "caldav"]
-    assert c.hidden() == {"microsoft": "Microsoft isn't set up in this version.",
-                          "phone": "Harbor couldn't check this."}
+    from service.linux.features import accounts
+    assert accounts.doctor() == [
+        ("Microsoft account", "limited", "Microsoft isn't set up in this version."),
+        ("Phone account", "limited", "Harbor couldn't check this.")]
     assert web.post("/setup/accounts/microsoft", json={"values": {}}).status_code == 409
     assert web.post("/setup/accounts/nothing", json={"values": {}}).status_code == 404
 
@@ -218,3 +220,25 @@ def test_study_asks_the_keyring_on_linux(monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     assert connector._security(["find-generic-password"]) == "answer"
     assert asked == [["find-generic-password"]]
+
+
+def test_the_feature_file_mounts_these_routes_and_names_no_tool():
+    from service.linux.features import accounts
+    assert accounts.AREA == "accounts" and accounts.tools() == {}
+    assert accounts.routers() == [linux_api.router]
+
+
+def test_this_computer_lists_what_works_and_what_does_not(web, monkeypatch):
+    from types import SimpleNamespace
+    from service.linux import capabilities
+    from service.setup import hardware
+    monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Invented CPU", 16))
+    capabilities.use_features({"mail": SimpleNamespace(
+        tools=dict, doctor=lambda: [("Mail", "missing", "No mail account is connected.")])})
+    try:
+        answer = web.get("/setup/computer").json()
+    finally:
+        capabilities.use_features(None)
+    assert answer == {
+        "hardware": {"chip": "Invented CPU", "ram_gb": 16, "tier": "standard"},
+        "checks": [{"name": "Mail", "state": "missing", "text": "No mail account is connected."}]}
