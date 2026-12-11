@@ -16,6 +16,10 @@ connect sets the server up with it (gmail_source._ensure_workspace). It lives
 in mcp.json, written 0600 like the rest of ~/.moe's personal files.
 Tools keep the MCP client's normal rule: confirm-tier unless the user lists them
 in `trusted_read_only`; only plainly read-only lookups are pre-listed here.
+
+On Linux the server is never set up or started (UNAVAILABLE). It can be given a sign-in only
+in a file that holds the refresh token and client secret, and there Harbor writes those to no
+file at all. What an older build left is tidied up on gmail_source's worker (settle_linux).
 """
 from __future__ import annotations
 
@@ -70,6 +74,10 @@ TRUSTED_READ_ONLY = [
 # written from Harbor's own Google sign-in.
 CREDENTIALS_DIR = MOE_DIR / "google_workspace" / "credentials"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
+UNAVAILABLE = ("Google's document, chat and contact tools aren't available on Linux, because their helper can "
+               "only read your Google sign-in from a file that isn't encrypted.")
+# Linux: the name gmail_source keeps this entry's client secret under in the password store.
+SECRET_REF = "harbor_client_secret_ref"
 # Read-only Workspace scopes, requested at every sign-in together with mail,
 # calendar and the read-write Google Tasks scope (gmail_source._consent_scopes,
 # HARBOR_ONLY_SCOPES). Writes (sending, editing files) stay with the server's own
@@ -208,6 +216,11 @@ def built_without_uv() -> bool:
     return not info.get("uv")
 
 
+def _linux() -> bool:
+    from service import hostplatform
+    return hostplatform.IS_LINUX
+
+
 def _read_file() -> dict:
     try:
         data = json.loads(CONFIG_PATH.read_text())
@@ -217,6 +230,8 @@ def _read_file() -> dict:
 
 
 def _write_file(data: dict) -> None:
+    if _linux() and _plain_secret(data):
+        raise OSError("a client secret is never written here")
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_PATH.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -234,6 +249,44 @@ def _entry() -> dict:
     servers = _read_file().get("servers")
     entry = servers.get(SERVER) if isinstance(servers, dict) else None
     return entry if isinstance(entry, dict) else {}
+
+
+def _plain_secret(data: dict) -> str:
+    """The client secret Harbor's own entry holds itself, or ""."""
+    servers = data.get("servers")
+    entry = servers.get(SERVER) if isinstance(servers, dict) else None
+    env = entry.get("env") if isinstance(entry, dict) else None
+    return str(env.get("GOOGLE_OAUTH_CLIENT_SECRET") or "") if isinstance(env, dict) else ""
+
+
+def client_secret_ref() -> str:
+    return str(_entry().get(SECRET_REF) or "")
+
+
+def settle_linux() -> None:
+    """Take the client secret out of mcp.json, and remove the credential files an older build
+    left, each only once what is still needed from it is in the password store and has been
+    read back. gmail_source.StoreRefused when that can't be done now; the files then stay.
+    Worker only, gmail_source._sync_lock held."""
+    from service import gmail_source
+    data = _read_file()
+    if secret := _plain_secret(data):
+        gmail_source.make_private(CONFIG_PATH)
+        ref = gmail_source.store_client_secret(secret)
+        if _read_file() != data:
+            raise OSError("mcp.json changed meanwhile")       # the next try moves it
+        data["servers"][SERVER]["env"].pop("GOOGLE_OAUTH_CLIENT_SECRET")
+        data["servers"][SERVER][SECRET_REF] = ref
+        _write_file(data)
+    if not os.path.lexists(CREDENTIALS_DIR) and not os.path.lexists(_written_path()):
+        return
+    written, needed = _read_written(), set()
+    for path in CREDENTIALS_DIR.glob("*.json"):
+        email = path.stem.lower()
+        token = str((_read_private(path) or {}).get("refresh_token") or "")
+        if not gmail_source.rescue_token(email, token, written.get(email, "")):
+            needed.add(email)
+    _clear_credentials(needed)
 
 
 _warm_task: asyncio.Task | None = None
@@ -302,6 +355,8 @@ def _cancel_warm() -> None:
 
 async def enable(client_id: str, client_secret: str, email: str, tier: str = "core",
                  client_source: str = "user") -> dict:
+    if _linux():
+        return {"ok": False, "error": UNAVAILABLE}
     uvx = find_uvx()
     if not uvx and BUNDLED_UVX is not None and built_without_uv():
         return {"ok": False, "error": "This build of Harbor was made without uv, so it "
@@ -342,6 +397,9 @@ async def disable() -> dict:
     _cancel_warm()
     data = _read_file()
     if isinstance(data.get("servers"), dict) and SERVER in data["servers"]:
+        if _linux():
+            from service import gmail_source
+            gmail_source._secret_deletes.update({client_secret_ref()} - {""})
         del data["servers"][SERVER]
         _write_file(data)
     _prepare.update(state="idle", detail="")
@@ -350,6 +408,10 @@ async def disable() -> dict:
 
 
 def status() -> dict:
+    if _linux():
+        return {"configured": False, "email": "", "accounts": [], "client_id": "", "client_source": "none",
+                "has_secret": False, "uvx": False, "prepare": {"state": "idle", "detail": ""}, "running": False,
+                "error": "", "tools": 0, "unavailable": UNAVAILABLE}
     entry = _entry()
     env = entry.get("env") or {}
     live = next((s for s in manager.status()["servers"] if s["name"] == SERVER), None)
@@ -393,6 +455,9 @@ def saved_credentials() -> tuple[str, str]:
     if _entry_is_builtin(entry):
         return "", ""
     env = entry.get("env") or {}
+    if _linux():
+        from service import gmail_source
+        return env.get("GOOGLE_OAUTH_CLIENT_ID", ""), gmail_source.client_secret_named(client_secret_ref())
     return env.get("GOOGLE_OAUTH_CLIENT_ID", ""), env.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
 
 
@@ -409,6 +474,8 @@ def _auth_arguments(schema: dict, email: str) -> dict:
 
 async def signin(email: str) -> dict:
     """Ask the server for its Google consent link (it also serves the callback)."""
+    if _linux():
+        return {"ok": False, "error": UNAVAILABLE}
     server = manager.servers.get(SERVER)
     if not server or not server.running:
         return {"ok": False, "error": "The Google Workspace server isn't running yet."}
@@ -451,6 +518,8 @@ def ensure_env() -> bool:
     when that file is missing (it fails closed, never falls back to PATH). Only
     a source checkout keeps a uvx from PATH. True when mcp.json changed and
     the server needs a reload."""
+    if _linux():
+        return False                    # never started there (settle_linux tidies the entry)
     data = _read_file()
     entry = (data.get("servers") or {}).get(SERVER) if isinstance(data.get("servers"), dict) else None
     if not isinstance(entry, dict):
@@ -531,6 +600,8 @@ def _save_written(written: dict[str, str]) -> None:
 
 
 def _write_credentials(email: str, item: dict) -> None:
+    if _linux():
+        raise OSError(UNAVAILABLE)
     from service.config import google_tokens
     _private_dir()
     written = _read_written()
@@ -667,6 +738,8 @@ def start_server_credentials() -> None:
     """Before the server starts: keep what a crashed run changed (when newer),
     sweep its files (even one not judged: the server must not get a stale one),
     then write a fresh file for each switched-on account."""
+    if _linux():
+        raise OSError(UNAVAILABLE)      # the MCP client then doesn't start the server
     _collect_server_changes()
     _clear_credentials()
     from service import gmail_source
@@ -679,6 +752,8 @@ def start_server_credentials() -> None:
 def stop_server_credentials() -> None:
     """After the server stops or dies: keep what it changed, then remove its files
     (one whose token can't be read right now waits for the next sweep)."""
+    if _linux():
+        return                          # it never ran
     _clear_credentials(_collect_server_changes())
 
 
@@ -690,6 +765,9 @@ def sync_credentials(accounts: dict[str, dict], *, refresh: tuple[str, ...] = ()
     again (`refresh`), and accounts switched off or gone lose their file. While
     it isn't running there are no files at all: what a crashed run left is
     folded back and swept."""
+    if _linux():
+        from service import gmail_source
+        return gmail_source.keychain_sync()         # on a worker: settle_linux
     if not _server_live():
         _clear_credentials(_collect_server_changes())
         return
