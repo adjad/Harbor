@@ -36,6 +36,21 @@ These come before everything else in this file.
    its message word for word. Don't force it (`--force`, `--nodeps`, `--overwrite`, removing a file
    it protects, and so on).
 
+## What's in this early build
+
+This is an early build. Harbor answers questions in its window and in a terminal, searches and
+reads the web, and works with files in the home folder. `harbor doctor` shows what works on this
+computer. These parts are **not in this build yet**:
+
+- voice and meetings;
+- texts and the phone;
+- the browser link;
+- the remaining Settings and Today pages, among them the offers to add the GNOME extension and to
+  start at login (section 4).
+
+Don't look for them, don't install software for them and don't try to switch them on. If the
+person asks for one, tell them it is not in this build yet.
+
 ## 1. Checks first
 
 Run these and keep the answers; later sections refer to them. None of them changes anything.
@@ -119,13 +134,14 @@ of the **Linux build** workflow (`.github/workflows/linux-build.yml`) on the `li
 `adjad/Harbor`. Downloading artifacts needs a GitHub account with access to the repository. **The
 person signs in themself; you never handle their GitHub login or token.**
 
-On the workflow's page, they open the latest run on `linux/full` that finished green and download
-one of these artifacts:
+On the workflow's page (filter by the branch `linux/full`), they open the run named for the build,
+which the person will have been given a link to. Otherwise they take the latest run on `linux/full`
+that finished green. From that run's page they download one of these artifacts:
 
 | Artifact | What is in it | Kept for |
 | --- | --- | --- |
-| `harbor-linux-packages-x86_64` | `harbor-<version>-<release>-x86_64.deb`, `.rpm` and `.pkg.tar.zst`, for everyone on the computer | 7 days |
-| `harbor-linux-x86_64` | `harbor-linux-<version>-x86_64.tar.xz` and its `.sha256`, for the person only, no root | 14 days |
+| `harbor-linux-packages-x86_64` | `harbor-<version>-<release>-x86_64.deb`, `.rpm` and `.pkg.tar.zst`, for everyone on the computer (a zip of about 300 MB) | 7 days |
+| `harbor-linux-x86_64` | `harbor-linux-<version>-x86_64.tar.xz` and its `.sha256`, for the person only, no root (about 80 MB) | 14 days |
 | `harbor-linux-aarch64` | the same archive for aarch64 (not a tested target) | 14 days |
 
 GitHub hands an artifact over as a `.zip`. Ask the person to save it in a new, empty folder of their
