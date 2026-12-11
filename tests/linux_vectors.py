@@ -21,6 +21,7 @@ import dataclasses
 import enum
 import inspect
 import json
+import keyword
 import math
 import re
 import types
@@ -32,7 +33,8 @@ VECTORS = Path(__file__).resolve().parent / "linux" / "vectors"
 
 def snake(name: str) -> str:
     name = re.sub(r"(ID|URL)s(?![a-z])", lambda m: m[1].capitalize() + "s", name)
-    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+    return name + "_" if keyword.iskeyword(name) else name     # Swift's `from` is `from_`
 
 
 def camel(member: str) -> str:
@@ -180,7 +182,7 @@ def run(name: str, ports: dict, *, types: tuple[str, ...] = (), functions: dict 
 
     types: only calls on these Swift types ("DayWeek" takes "DayWeek.cards"), for a file several
     modules port between them. tests/test_linux_logic_coverage.py checks that none is left out.
-    linux_words: Mac sentence -> Linux sentence, where the wording differs on purpose.
+    linux_words: Mac sentence -> Linux sentence, where the wording differs on purpose (arguments too).
     linux_differs: call name -> why Linux answers differently; the module tests those itself.
     Every entry of both must be used, and every recorded call must be ported or listed."""
     functions, linux_words, linux_differs = functions or {}, linux_words or {}, linux_differs or {}
@@ -199,7 +201,8 @@ def run(name: str, ports: dict, *, types: tuple[str, ...] = (), functions: dict 
         args = {}
         for key, value in case["args"].items():
             key = key if key in hints else snake(key)
-            args[key] = revive(hints.get(key, typing.Any), value, functions)
+            # What the app built carries its words into later calls; on Linux they are the Linux ones.
+            args[key] = revive(hints.get(key, typing.Any), reword(value, linux_words), functions)
         want = expected(case["result"])
         text = json.dumps(want, ensure_ascii=False)
         for mac in linux_words:
