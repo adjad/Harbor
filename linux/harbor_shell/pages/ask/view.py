@@ -131,7 +131,7 @@ class AskView(Gtk.Box):
     def _service(self, event: dict) -> None:
         if event.get("state") != "ready":
             self.voice.speaking = False
-        self.model.service_changed(event.get("state", "starting"), event.get("detail", ""))
+        self.model.service_changed(event.get("state", "starting"), event.get("detail", ""), event.get("download_gb"))
 
     def _restart(self) -> None:
         self.retry.set_sensitive(False)
@@ -141,7 +141,10 @@ class AskView(Gtk.Box):
             if problem:
                 self.ctx.notice(problem, bad=True)
 
-        self.ctx.shell.restart_service(done)
+        if self.model.download_gb:
+            self.ctx.shell.restart_service(done, download=True)
+        else:
+            self.ctx.shell.restart_service(done)
 
     # ---- what goes with a question
 
@@ -297,13 +300,14 @@ class AskView(Gtk.Box):
         m = self.model
         words = {"ready": "Ready", "starting": m.service_detail or "Starting Harbor…",
                  "down": m.service_detail or "Harbor's service isn't running"}[m.service]
-        tone = {"ready": "ok", "starting": "warn", "down": "bad"}[m.service]
+        tone = {"ready": "ok", "starting": "warn", "down": "warn" if m.download_gb else "bad"}[m.service]
         if m.service == "ready" and m.busy:
             words, tone = "Working", "primary"
         self.state.set_text(words)
         for each in ("ok", "warn", "bad", "primary"):
             w.toggle_class(self.dot, f"h-{each}", each == tone)
         self.retry.set_visible(m.service == "down")
+        w.set_title(self.retry, f"Download {m.download_gb:.1f} GB" if m.download_gb else "Retry")
 
     def _suggestions(self, box: Gtk.Box, questions: list[str]) -> None:
         for i in range(0, len(questions), 2):

@@ -365,7 +365,7 @@ def test_a_stream_ends_once_and_is_silent_after_cancel(server):
 
 class FakeLauncher:
     def __init__(self, port):
-        self.service_port, self.app_key, self.stopped, self.dead = port, "k", False, None
+        self.service_address, self.app_key, self.stopped, self.dead = port, "k", False, None
 
     def exited(self, wait=0):
         return self.dead
@@ -382,7 +382,7 @@ class Died(Exception):
 def test_the_service_is_watched_and_can_be_started_again(server):
     loop, made, states, heard = Loop(), [], [], []
 
-    def start(say):
+    def start(say, _agreed):
         say("Loading the model…")
         made.append(FakeLauncher(server.server_port))
         return made[-1]
@@ -411,7 +411,7 @@ def test_the_service_is_watched_and_can_be_started_again(server):
 def test_a_service_that_cannot_start_says_why_and_keeps_the_card(server):
     loop, tries = Loop(), []
 
-    def start(_say):
+    def start(_say, _agreed):
         tries.append(1)
         if len(tries) == 1:
             raise Died("the model file is missing")
@@ -426,6 +426,131 @@ def test_a_service_that_cannot_start_says_why_and_keeps_the_card(server):
     loop.until(lambda: answers)
     assert answers == [""]
     service.close()
+
+
+def test_a_missing_model_waits_for_a_yes_and_one_yes_is_for_one_download(server):
+    loop, agreements, states = Loop(), [], []
+
+    class Missing(Exception):
+        download_gb = 3.3
+
+    def start(say, agreed):
+        agreements.append(agreed)
+        if not agreed:
+            raise Missing("Harbor has no model yet.")
+        say("Downloading the model, 41%", 0.41)
+        say("Downloading the model, 41%", 0.41)
+        return FakeLauncher(server.server_port)
+
+    service = Service(start, loop.post)
+    service.events.on("service", states.append)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    assert service.state() == {"state": "down", "detail": "Harbor has no model yet.", "download_gb": 3.3}
+    answers = []
+    service.restart(answers.append)
+    loop.until(lambda: answers)
+    assert agreements == [False, False], "starting again is not a yes to the download"
+    service.restart(answers.append, download=True)
+    loop.until(lambda: len(answers) == 2)
+    assert answers[1] == "" and service.state() == {"state": "ready", "detail": ""}
+    assert [s["download"] for s in states if "download" in s] == [0.41], "the same line is said once"
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 3)
+    assert agreements == [False, False, True, False]
+    service.close()
+
+
+def test_quitting_stops_a_download_at_its_next_piece():
+    loop, begun, ended = Loop(), threading.Event(), []
+
+    def start(say, _agreed):
+        begun.set()
+        try:
+            while True:
+                say("Downloading the model, 1%", 0.01)
+                time.sleep(0.01)
+        finally:
+            ended.append(True)
+
+    service = Service(start, loop.post)
+    service.begin()
+    assert begun.wait(5)
+    service.close()
+    assert ended == [True] and not service.thread.is_alive()
+
+
+# ---- the window's self-test: exit codes 0 to 4
+
+@pytest.fixture
+def tried():
+    """The self-test over Ask's real model, with a service that says what the test tells it."""
+    from harbor_shell.card.selftest import SelfTest
+    from harbor_shell.kit.fake import FakeContext
+    from harbor_shell.pages.ask.model import AskModel
+
+    ctx = FakeContext()
+    ctx.show()
+    model, ends = AskModel(ctx), []
+
+    def ask():
+        model.service_changed("ready")
+        model.box = "Capital of France?"
+        model.submit()
+        return model
+
+    test = SelfTest(ask, lambda code, words: ends.append((code, words)))
+    test.ends, test.ctx = ends, ctx
+    return test
+
+
+READY = {"type": "service", "state": "ready", "detail": ""}
+
+
+def test_the_self_test_prints_the_answer_and_ends_with_0_once(tried):
+    assert tried.look(), "nothing has started yet"
+    tried.service(READY)
+    assert [c.body["prompt"] for c in tried.ctx.api.calls if c.method == "STREAM"] == ["Capital of France?"]
+    stream = tried.ctx.api.streams[-1]
+    stream.send({"type": "session", "id": "s"}, {"type": "delta", "text": "Paris."})
+    assert tried.look() and tried.ends == []
+    stream.send({"type": "done"})
+    stream.finish()
+    assert not tried.look() and tried.ends == [(0, "Paris.")]
+    tried.late()
+    tried.service({"state": "down", "detail": "too late"})
+    assert len(tried.ends) == 1
+
+
+@pytest.mark.parametrize("said, code", [
+    ([{"type": "done"}], 1),
+    ([{"type": "error", "message": "The engine is busy."}, {"type": "done"}], 2),
+    ([{"type": "delta", "text": "Half"}], 3)])
+def test_the_self_test_never_passes_a_turn_that_failed(tried, said, code):
+    tried.service(READY)
+    stream = tried.ctx.api.streams[-1]
+    stream.send({"type": "session", "id": "s"}, *said)
+    stream.finish()
+    assert not tried.look()
+    assert tried.ends[0][0] == code and tried.ends[0][1].startswith("self-test failed"), tried.ends
+
+
+def test_the_self_test_says_why_the_service_stopped_or_never_started(tried):
+    tried.service({"state": "down", "detail": "Harbor could not start: the engine exited"}, "invented log line")
+    assert tried.ends == [(4, "self-test failed: Harbor could not start: the engine exited\ninvented log line")]
+
+
+def test_the_self_test_ends_with_3_when_the_service_dies_mid_answer_or_time_is_up(tried):
+    tried.service(READY)
+    tried.ctx.api.streams[-1].send({"type": "session", "id": "s"}, {"type": "delta", "text": "Half"})
+    tried.service({"state": "down", "detail": "Harbor's service stopped (exit code 137)."}, "Killed")
+    assert tried.ends == [(3, "self-test failed: Harbor's service stopped (exit code 137).\nKilled")]
+
+
+def test_the_self_test_has_a_time_limit(tried):
+    tried.service(READY)
+    tried.late()
+    assert tried.ends == [(3, "self-test failed: no answer before the time limit")]
 
 
 # ---- the clipboard on desktops where only the window in front has it

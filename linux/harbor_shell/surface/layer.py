@@ -33,10 +33,13 @@ def preload(own: str | os.PathLike | None = None) -> bool:
             continue
         _loaded = True
         if own and (Path(own) / "girepository-1.0").is_dir():
-            import gi
+            try:
+                import gi
 
-            gi.require_version("GIRepository", "2.0")
-            from gi.repository import GIRepository
+                gi.require_version("GIRepository", "2.0")
+                from gi.repository import GIRepository
+            except (ImportError, ValueError):
+                return True         # PyGObject is missing: cli.py says so next
 
             GIRepository.Repository.prepend_search_path(str(Path(own) / "girepository-1.0"))
             GIRepository.Repository.prepend_library_path(str(own))

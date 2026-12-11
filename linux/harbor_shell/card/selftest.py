@@ -3,10 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from gi.repository import GLib
-
 from ..client import EXIT_ANSWER, EXIT_CUT_OFF, EXIT_EMPTY, EXIT_ERROR, EXIT_START_FAILED
-from .app import App
 
 
 def verdict(turn: Any) -> int:
@@ -17,44 +14,68 @@ def verdict(turn: Any) -> int:
     return EXIT_EMPTY if turn.text == "The model returned an empty answer." else EXIT_ERROR
 
 
-def run(start: Callable, question: str, timeout: float, out: Callable[[str], None] = print) -> int:
-    app = App(start, alone=True)
-    result = {"code": EXIT_START_FAILED}
-    asked: list[Any] = []
+class SelfTest:
+    """What the test makes of what happens. No GTK here. `ask()` sends the question as a person
+    would and returns Ask's model; `end(code, words)` is called once."""
 
-    def finish(code: int, said: str) -> None:
-        result["code"] = code
-        out(said)
-        app.gtk.quit()
+    def __init__(self, ask: Callable[[], Any], end: Callable[[int, str], Any]):
+        self._ask, self._end, self._over = ask, end, False
+        self.model: Any = None
 
-    def changed(event: dict) -> None:
-        if event["state"] == "ready" and not asked:
-            app.card.open("key", "ask")
-            view = app.card.widget("ask")
-            asked.append(view.model)
-            view.model.box = question
-            view.model.submit()         # what Enter and the Send button do
-            GLib.timeout_add(100, look)
+    def _finish(self, code: int, words: str) -> None:
+        if not self._over:
+            self._over = True
+            self._end(code, words)
+
+    def service(self, event: dict, log_tail: str = "") -> None:
+        if event["state"] == "ready" and self.model is None:
+            self.model = self._ask()
         elif event["state"] == "down":
-            tail = app.service.log_tail
-            finish(EXIT_CUT_OFF if asked else EXIT_START_FAILED,
-                   f"self-test failed: {event['detail']}" + (f"\n{tail}" if tail else ""))
+            self._finish(EXIT_CUT_OFF if self.model else EXIT_START_FAILED,
+                         f"self-test failed: {event['detail']}" + (f"\n{log_tail}" if log_tail else ""))
 
-    def look() -> bool:
-        model = asked[0]
-        turn = model.turns[-1] if model.turns else None
-        if model.busy or (turn is not None and turn.role != "assistant"):
-            return GLib.SOURCE_CONTINUE
-        if turn is None:
-            finish(EXIT_ERROR, "self-test failed: the question came back unanswered")
+    def look(self) -> bool:
+        """Every moment. False once there is nothing more to look for."""
+        if self._over:
+            return False
+        if self.model is None or self.model.busy:
+            return True
+        turn = self.model.turns[-1] if self.model.turns else None
+        if turn is None or turn.role != "assistant":
+            self._finish(EXIT_ERROR, "self-test failed: the question came back unanswered")
         elif verdict(turn) == EXIT_ANSWER:
-            finish(EXIT_ANSWER, turn.text.strip())
+            self._finish(EXIT_ANSWER, turn.text.strip())
         else:
-            finish(verdict(turn), f"self-test failed: {turn.text} {turn.detail}".strip())
-        return GLib.SOURCE_REMOVE
+            self._finish(verdict(turn), f"self-test failed: {turn.text} {turn.detail}".strip())
+        return False
 
-    app.service.events.on("service", changed)
-    GLib.timeout_add(int(max(1, timeout) * 1000),
-                     lambda: finish(EXIT_CUT_OFF, "self-test failed: no answer before the time limit") or False)
+    def late(self) -> bool:
+        self._finish(EXIT_CUT_OFF, "self-test failed: no answer before the time limit")
+        return False
+
+
+def run(start: Callable, question: str, timeout: float, out: Callable[[str], None] = print) -> int:
+    from gi.repository import GLib
+
+    from .app import App
+
+    app, codes = App(start, alone=True), []
+
+    def ask() -> Any:
+        app.card.open("key", "ask")
+        model = app.card.widget("ask").model
+        model.box = question
+        model.submit()         # what Return and the Send button do
+        return model
+
+    def end(code: int, words: str) -> None:
+        codes.append(code)
+        out(words)
+        app.quit()
+
+    test = SelfTest(ask, end)
+    app.service.events.on("service", lambda event: test.service(event, app.service.log_tail))
+    GLib.timeout_add(100, test.look)
+    GLib.timeout_add(int(max(1, timeout) * 1000), test.late)
     app.run()
-    return result["code"]
+    return codes[0] if codes else EXIT_START_FAILED

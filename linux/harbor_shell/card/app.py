@@ -43,7 +43,7 @@ def post(fn: Callable, *args: Any) -> None:
 
 
 class App:
-    def __init__(self, start: Callable[[Callable[[str], None]], Any], *, hidden: bool = False,
+    def __init__(self, start: Callable[[Callable[..., None], bool], Any], *, hidden: bool = False,
                  settings: Settings | None = None, found: list | None = None, alone: bool = False):
         self._hidden, self._found, self._alone = hidden, found, alone
         self.settings = settings or Settings()
@@ -336,7 +336,7 @@ class App:
     def _watch_events(self) -> None:
         on = self.service.events.on
         on("*", self._event)
-        on("service", lambda event: self._service_changed(event["state"]))
+        on("service", self._service_changed)
         clipboard = Clipboard(self.card.window.is_active, markdown.copy_text, self._paste, self.card.ask,
                               lambda answer: self.service.api.post("/assistant/action_result", answer))
         on("ui_notify", self._asked_to_notify)
@@ -371,8 +371,9 @@ class App:
 
         board.read_text_async(None, read)
 
-    def _service_changed(self, state: str) -> None:
-        if state != "ready":
+    def _service_changed(self, event: dict) -> None:
+        self._change_status(download=event.get("download"))
+        if event["state"] != "ready":
             self._recording(False)
         else:
             self.card.start_pages()
@@ -488,5 +489,5 @@ class App:
             go()
 
 
-def run(start: Callable[[Callable[[str], None]], Any], *, hidden: bool = False) -> int:
+def run(start: Callable[[Callable[..., None], bool], Any], *, hidden: bool = False) -> int:
     return App(start, hidden=hidden).run()

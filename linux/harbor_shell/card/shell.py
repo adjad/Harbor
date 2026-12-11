@@ -62,8 +62,8 @@ class Shell:
     def set_autostart(self, on: bool) -> str:
         return autostart.set_enabled(on)
 
-    def restart_service(self, done: Callable[[str], Any]) -> None:
-        self._app.service.restart(done)
+    def restart_service(self, done: Callable[[str], Any], download: bool = False) -> None:
+        self._app.service.restart(done, download=download)
 
     def apply_text_size(self) -> None:
         size = self._app.settings.get("textSize", 1.0)

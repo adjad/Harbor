@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
-from ..client import APP_KEY_HEADER, READ_TIMEOUT, parse_sse
+from ..client import APP_KEY_HEADER, READ_TIMEOUT, connection, host_header, parse_sse
 
 REQUEST_TIMEOUT = 15 * 60
 """Making a study guide or reading a course takes minutes before its answer starts. A service
@@ -22,8 +22,6 @@ that is not there answers at once, with 0."""
 RECONNECT_SECONDS = 3
 MAX_REPLY = 64 * 1024 * 1024
 EVENTS_PATH = "/assistant/events"
-SOCKET_HOST = "127.0.0.1:8765"
-"""The Host header over the service's socket, which has no port of its own."""
 
 
 def _report(what: str, error: BaseException) -> None:
@@ -75,17 +73,6 @@ class Stream:
                 pass
 
 
-def _by_socket(conn: http.client.HTTPConnection, path: Path) -> None:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        sock.settimeout(conn.timeout)
-        sock.connect(str(path))
-    except BaseException:
-        sock.close()
-        raise
-    conn.sock = sock
-
-
 class Api:
     def __init__(self, post: Callable[..., None]):
         self._post = post
@@ -98,18 +85,13 @@ class Api:
         self._address = None
 
     def _open(self, timeout: float) -> tuple[http.client.HTTPConnection, dict]:
-        """The one place that knows how the service is reached."""
         if self._address is None:
             raise ConnectionError("the service is not running")
         address, key = self._address
-        port = address if isinstance(address, int) else None
-        headers = {"Host": f"127.0.0.1:{port}" if port else SOCKET_HOST}
+        headers = {"Host": host_header(address)}
         if key:
             headers[APP_KEY_HEADER] = key
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-        if port is None:
-            conn.connect = lambda: _by_socket(conn, address)
-        return conn, headers
+        return connection(address, timeout=timeout), headers
 
     def _send(self, conn, headers: dict, method: str, path: str, body: Any) -> http.client.HTTPResponse:
         data = None
@@ -212,18 +194,27 @@ def _decoded(data: bytes) -> Any:
         return None
 
 
+class Closing(Exception):
+    """Harbor is quitting, so nothing more is started."""
+
+
 class Service:
     """Starts Harbor's service, watches it, and starts it again when asked.
 
-    `start(say)` returns a launcher: `service_port`, `app_key`, `exited(wait)` and `stop()`."""
+    `start(say, agreed)` returns a launcher: `service_address`, `app_key`, `exited(wait)` and
+    `stop()`. `say(line, part)` tells the person what is happening; `part` is how much of a download
+    is done, 0 to 1. `agreed` is whether the person has said yes to downloading the model. Without
+    that it raises an error with `download_gb` when the model is missing, and the state is then
+    "down" with that size in `download_gb`."""
 
-    def __init__(self, start: Callable[[Callable[[str], None]], Any], post: Callable[..., None]):
+    def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None]):
         self.api, self.events = Api(post), Events()
         self._start, self._post = start, post
         self._state = {"state": "starting", "detail": ""}
         self._wake = threading.Event()
         self._closing = False
         self._again: Callable[[str], Any] | None = None
+        self._agreed = False
         self._listening: Stream | None = None
         self.launcher: Any = None
         self.log_tail = ""
@@ -235,10 +226,12 @@ class Service:
     def begin(self) -> None:
         self.thread.start()
 
-    def restart(self, done: Callable[[str], Any]) -> None:
+    def restart(self, done: Callable[[str], Any], *, download: bool = False) -> None:
+        """`download` only when the person has just pressed a button that says so."""
         if self._again is not None or self._state["state"] == "starting":
             done("Harbor is already starting.")
             return
+        self._agreed = download
         self._again = done
         self._wake.set()
 
@@ -255,9 +248,9 @@ class Service:
 
     # ---- on the service thread
 
-    def _tell(self, state: str, detail: str = "") -> None:
+    def _tell(self, state: str, detail: str = "", **more: Any) -> None:
         def change() -> None:
-            self._state = {"state": state, "detail": detail}
+            self._state = {"state": state, "detail": detail, **more}
             self.events.emit({"type": "service", **self._state})
         self._post(change)
 
@@ -269,8 +262,6 @@ class Service:
                 self._post(again, problem)
             if not problem:
                 self._watch()
-            else:
-                self._tell("down", problem)
             while self._again is None and not self._closing:
                 self._wake.wait()
                 self._wake.clear()
@@ -279,16 +270,28 @@ class Service:
     def _once(self) -> str:
         """"" when the service is up, else why not."""
         self._tell("starting")
+        agreed, self._agreed, last = self._agreed, False, [("", None)]
+
+        def say(line: str, part: float | None = None) -> None:
+            if self._closing:
+                raise Closing       # a download stops here, and goes on from there next time
+            if (line, part) != last[0]:
+                last[0] = (line, part)
+                self._tell("starting", line, **({} if part is None else {"download": part}))
+
         try:
-            self.launcher = self._start(lambda line: self._tell("starting", line))
+            self.launcher = self._start(say, agreed)
+        except Closing:
+            return "Harbor is closing."
         except Exception as error:  # noqa: BLE001 - said on the card, not lost on a thread
-            tail = getattr(error, "tail", None)
+            tail, size = getattr(error, "tail", None), getattr(error, "download_gb", None)
             self.log_tail = tail() if callable(tail) else ""
-            return f"Harbor could not start: {error}"
+            problem = str(error) if size else f"Harbor could not start: {error}"
+            self._tell("down", problem, **({"download_gb": size} if size else {}))
+            return problem
         if self._closing:
             return ""
-        address = getattr(self.launcher, "service_address", None) or self.launcher.service_port
-        self.api.connect_to(address, self.launcher.app_key)
+        self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
         self._tell("ready")
         left = getattr(self.launcher, "reset_problems", None)
         if left is not None:

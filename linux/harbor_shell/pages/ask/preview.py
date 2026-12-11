@@ -131,5 +131,11 @@ def down(ctx):
     ctx.shell.state = {"state": "down", "detail": ""}
 
 
+def no_model(ctx):
+    _ready(ctx)
+    ctx.shell.state = {"state": "down", "download_gb": 3.3,
+                       "detail": "Harbor has no model yet, so it can't answer. The download is 3.3 GB."}
+
+
 SCENES = {"home": home, "commands": commands, "answer": answer, "writing": writing, "working": working,
-          "approval": approval, "draft": draft, "attached": attached, "failed": failed, "report": report, "down": down}
+          "approval": approval, "draft": draft, "attached": attached, "failed": failed, "report": report, "down": down, "no_model": no_model}

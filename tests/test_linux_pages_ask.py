@@ -180,6 +180,21 @@ def test_questions_wait_for_the_service_to_start():
     assert asked(model) == ["Early"] and model.queue_label == ""
 
 
+def test_without_a_model_a_question_waits_and_says_so():
+    ctx = FakeContext()
+    ctx.show()
+    model = AskModel(ctx, now=Clock())
+    model.service_changed("down", "Harbor has no model yet.", 3.3)
+    model.box = "What is due?"
+    model.submit()
+    assert not ctx.api.streams and model.box == ""
+    assert "no model yet" in str(ctx.notices[-1])
+    model.service_changed("starting", "Downloading the model, 4% of 3.3 GB")
+    assert model.download_gb is None and not ctx.api.streams
+    model.service_changed("ready")
+    assert asked(model) == ["What is due?"]
+
+
 def test_try_again_is_only_for_an_error_that_ran_nothing(ask):
     send(ask, "One").send({"type": "error", "message": "The model failed."})
     assert ask.can_retry(ask.turns[-1])

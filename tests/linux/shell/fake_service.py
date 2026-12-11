@@ -7,7 +7,11 @@ from __future__ import annotations
 import http.server
 import json
 import queue
+import shutil
+import socketserver
+import tempfile
 import threading
+from pathlib import Path
 
 
 class FakeService:
@@ -33,9 +37,9 @@ class FakeService:
 
             do_DELETE = do_GET
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.service_address = Path(tempfile.mkdtemp(prefix="harbor-")) / "service.sock"
+        self.server = socketserver.ThreadingUnixStreamServer(str(self.service_address), Handler)
         self.server.daemon_threads = True
-        self.service_port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def exited(self, wait=0):
@@ -46,6 +50,7 @@ class FakeService:
             subscriber.put(None)
         self.server.shutdown()
         self.server.server_close()
+        shutil.rmtree(self.service_address.parent, ignore_errors=True)
 
     def publish(self, event: dict) -> None:
         for subscriber in self.subscribers:

@@ -138,6 +138,9 @@ def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path
             else:
                 continue
             for name in wanted:
+                # Search is offered only where this is (pages/search/__init__.py); once it is, it must ship.
+                if name == "harbor_shell.desktop.document" and not (ROOT / "linux/harbor_shell/desktop").is_dir():
+                    continue
                 if name.split(".")[0] == "harbor_shell" and name not in here:
                     names.setdefault(str(inside), set()).add(name)
     assert names == {}

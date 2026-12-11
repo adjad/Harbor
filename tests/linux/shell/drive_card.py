@@ -335,7 +335,7 @@ pointer = None
 if options.point == "sway":
     pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wayland_pointer.py")), "1440", "900"],
                                stdin=subprocess.PIPE, text=True)
-app = App(lambda say: service)
+app = App(lambda say, agreed: service)
 app.settings.set("setupFinished", True)
 script, waiting = steps(), None
 

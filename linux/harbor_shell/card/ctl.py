@@ -32,6 +32,10 @@ def send(command: str, start: list[str]) -> int:
     if command == "quit":
         return 0
     # Opening is what every other command is for. It answers once its service has started.
-    subprocess.Popen(start, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    try:
+        subprocess.Popen(start, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as error:
+        print(f"Harbor could not be started: {error.strerror}", file=sys.stderr)
+        return 1
     return 0
