@@ -41,6 +41,9 @@ def test_the_model_refuses_a_wrong_key():
         with pytest.raises(urllib.error.HTTPError, match="401"):
             _post(server.base_url + "/chat/completions", {"messages": []}, "wrong")
         assert "choices" in _post(server.base_url + "/chat/completions", {"messages": []}, "right")
+        health = server.base_url.removesuffix("/v1") + "/health"       # as llama-server's: no key
+        with urllib.request.urlopen(health, timeout=10) as answer:
+            assert answer.status == 200
     finally:
         server.stop()
 

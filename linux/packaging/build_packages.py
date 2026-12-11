@@ -40,7 +40,8 @@ is downloaded when you first set Harbor up."""
 # Harbor opens without anything in "recommends"; `harbor doctor` names what is missing.
 # The rpm is one file for Fedora and openSUSE, which split GTK differently. rpm-config-SUSE is
 # on every SUSE system and no other. A plain (gtk4 or typelib-1_0-Gtk-4_0) is not enough:
-# openSUSE's gtk4-tools answers to the name gtk4 and brings no bindings.
+# openSUSE's gtk4-tools answers to the name gtk4 and brings no bindings. The engine's libraries
+# are asked for by file: which package has them differs between releases.
 def _rpm(suse: str, fedora: str) -> str:
     return f"({suse} if rpm-config-SUSE else {fedora})"
 
@@ -51,7 +52,7 @@ DEPENDENCIES = {
                     "gir1.2-adw-1 (>= 1.4)", "bubblewrap", "libgomp1", "libssl3t64 | libssl3",
                     "libstdc++6", "ca-certificates"],
         "recommends": ["gnome-keyring | kwalletmanager | keepassxc", "libglib2.0-bin", "xdg-utils",
-                       "wireplumber", "pipewire-bin | pulseaudio-utils", "speech-dispatcher", "ffmpeg",
+                       "wireplumber", "pipewire-bin | pulseaudio-utils", "speech-dispatcher", "ffmpeg", "tesseract-ocr",
                        "gocryptfs", "fuse3", "libvulkan1", "mesa-vulkan-drivers"],
         "suggests": ["gir1.2-gtk4layershell-1.0", "wl-clipboard", "xclip", "grim", "slurp", "maim",
                      "plocate", "brightnessctl", "kdeconnect"],
@@ -59,10 +60,11 @@ DEPENDENCIES = {
     "rpm": {
         "depends": ["python3 >= 3.11", "python3-gobject", "python3-cairo",
                     _rpm("typelib-1_0-Gtk-4_0", "gtk4"), _rpm("typelib-1_0-Adw-1", "libadwaita"),
-                    "bubblewrap", _rpm("libgomp1", "libgomp"), _rpm("libopenssl3", "openssl-libs"),
-                    _rpm("libstdc++6", "libstdc++"), "ca-certificates"],
+                    "bubblewrap", "libgomp.so.1()(64bit)", "libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)",
+                    "libstdc++.so.6()(64bit)", "ca-certificates"],
         "recommends": ["(gnome-keyring or kwalletmanager or keepassxc)", _rpm("typelib-1_0-Gtk4LayerShell-1_0", "gtk4-layer-shell"),
                        "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
+                       _rpm("tesseract-ocr", "tesseract"),
                        "fuse3", "(vulkan-loader or libvulkan1)"],
         "suggests": ["wl-clipboard", "xclip", "grim", "slurp", "maim", "plocate", "brightnessctl"],
     },

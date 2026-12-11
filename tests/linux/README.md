@@ -45,6 +45,18 @@ A push to a branch that has an open pull request runs nothing twice: the push ru
 the pull request's run checks the same commit. `linux-tests` is the one result to read for
 the suite and the live tests.
 
+## The packages on real distributions
+
+`linux-distros` installs the `.deb`, `.rpm` and Arch package in containers of Ubuntu 24.04,
+Debian 13, Fedora, openSUSE and Arch, asks a question through the whole service, opens the
+window and removes Harbor again ([try_package.sh](packages/try_package.sh)). It runs on pull
+requests, `main` and `linux/full`, and on a part's branch that changes the packaging.
+
+On `linux/full`, nightly on `main`, and on a branch that changes the GNOME extension, the Wayland
+helper or the card's surface, it also opens the window on GNOME Shell and KWin, on Ubuntu 24.04
+and on the newest Fedora ([try_desktop.sh](packages/try_desktop.sh)). Both draw to a virtual
+screen without a GPU. Pictures and logs are in the `linux-distros` artifact.
+
 `timings.json` balances the suite's three shares. Refresh it now and then with
 `python tests/linux/run.py timings <folder of downloaded logs>`.
 
