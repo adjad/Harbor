@@ -11,8 +11,8 @@ Two forms:
 
 - "bwrap": bubblewrap gives the command its own view of the files, its own processes and,
   with no network asked for, its own empty network. What is hidden is simply not there.
-- "landlock": for a system where bubblewrap may not start (Ubuntu 24.04 without Harbor's
-  AppArmor profile). Landlock can only allow, so the command gets a list of folders.
+- "landlock": for a system where bubblewrap may not start (Ubuntu 24.04 as it
+  ships). Landlock can only allow, so the command gets a list of folders.
 
 Both end in the same last step (confine), inside whatever bubblewrap made: no new
 privileges, Landlock rules for network ports, then a seccomp filter. The filter is what
@@ -35,9 +35,8 @@ import struct
 import sys
 
 REFUSED = 125
-# The first is a copy that an AppArmor profile from Harbor's package may name, for Ubuntu
-# 23.10 and later. Nothing on PATH is ever looked up.
-BWRAPS = ("/usr/lib/harbor/harbor-bwrap", "/usr/bin/bwrap")
+# Nothing on PATH is ever looked up.
+BWRAPS = ("/usr/bin/bwrap",)
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 # How to reach the keyring, the desktop and Harbor. The seccomp filter is what keeps a
 # command off them; without the names it isn't told where they are either.

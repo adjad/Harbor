@@ -58,8 +58,10 @@ import logging
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePath
 
@@ -191,7 +193,7 @@ LINUX_NO_SANDBOX = ("Harbor reads documents only inside a sandbox, and none work
                     "this document wasn't read. Installing the bubblewrap package may fix it.")
 # Jobs that get a private folder to write in (run_attachment_child).
 _WORKDIR_JOBS = ("tiles", "ocr_images", "audio")
-_LINUX_WORKDIR_JOBS = (*_WORKDIR_JOBS, "video", "office")
+_LINUX_WORKDIR_JOBS = (*_WORKDIR_JOBS, "video")
 
 # Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
 # be applied (_contained) that is logged once, and only the person's own files are read.
@@ -409,6 +411,36 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
     return argv
 
 
+_ONE_THREAD_AT_A_TIME = threading.Lock()
+
+
+def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_S) -> tuple[str, bool]:
+    """(text, cut short) of a document, read by a child in the Linux sandbox, for the two callers
+    that work in a thread: read_file and a PDF on the web. On a Mac they parse it themselves."""
+    if not _ONE_THREAD_AT_A_TIME.acquire(timeout=timeout):
+        raise ValueError(TOO_SLOW)
+    try:
+        command = _contained([sys.executable, "-I", "-B", "-c", _CHILD, PurePath(name or "").name[:200], "large"], None)
+        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True)
+        try:
+            out, _ = child.communicate(data, timeout=timeout)
+        finally:
+            _kill_group(child)
+            child.wait()
+    except subprocess.TimeoutExpired:
+        raise ValueError(TOO_SLOW) from None
+    except OSError:
+        raise ValueError(_NO_READER) from None
+    finally:
+        _ONE_THREAD_AT_A_TIME.release()
+    result = _child_answer(child.returncode, out)
+    text = result.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("That document has no text Harbor can read.")
+    return text[:extract.LARGE_TEXT_CHARS], bool(result.get("cut"))
+
+
 async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, fallback=None) -> dict:
     """The JSON object a child process prints after reading `data` on stdin.
 
@@ -472,9 +504,14 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         _ONE_AT_A_TIME.release()
     if too_big:
         raise ValueError(extract.TOO_COMPLEX)
+    return _child_answer(child.returncode, out)
+
+
+def _child_answer(returncode: int | None, out: bytes) -> dict:
+    from service import hostplatform
     if hostplatform.IS_LINUX:
         from service.linux import sandbox
-        if sandbox.failed(child.returncode):
+        if sandbox.failed(returncode):
             raise ValueError(LINUX_NO_SANDBOX)
     try:
         result = json.loads(out.decode("utf-8"))
