@@ -7,7 +7,11 @@ import json
 
 import pytest
 
-connections = pytest.importorskip("service.setup.connections")      # the Settings screens' part
+try:
+    from service.setup import connections           # the Settings screens' part
+except ImportError:
+    connections = None
+needs_screens = pytest.mark.skipif(connections is None, reason="this build has no account screens yet")
 
 from service import hostplatform  # noqa: E402
 from service.phone_gateway import connection, linux_setup, qr  # noqa: E402
@@ -35,7 +39,8 @@ class Link:
 def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     monkeypatch.setattr("service.paths.moe_dir", lambda: tmp_path)
-    monkeypatch.setattr(connections, "_KINDS", {})
+    if connections is not None:
+        monkeypatch.setattr(connections, "_KINDS", {})
     monkeypatch.setattr("service.linux.capabilities.changed", lambda area: None)
     monkeypatch.setattr("service.tools.cache_store.save", lambda *a: None)
 
@@ -52,6 +57,7 @@ def start(kind, values=None, account=None):
     return asyncio.run(connections.start(kind, values or {}, account))
 
 
+@needs_screens
 def test_connecting_the_paired_phone_turns_texts_on(monkeypatch):
     texts(monkeypatch, [A])
     assert connections.listing()[0]["accounts"] == []
@@ -65,12 +71,14 @@ def test_connecting_the_paired_phone_turns_texts_on(monkeypatch):
 @pytest.mark.parametrize("phones", [[], [A, B], [kdeconnect.Phone("aaaa1111", "First phone", False)],
                                     kdeconnect.Unavailable(kdeconnect.MISSING), RuntimeError("no bus")],
                          ids=["none", "two", "out of reach", "no KDE Connect", "no bus"])
+@needs_screens
 def test_anything_unclear_connects_nothing_and_says_what_to_do(monkeypatch, phones):
     texts(monkeypatch, phones)
     result = start("phone")
     assert result["state"] == "retry" and result["detail"].endswith(".") and source.chosen() is None
 
 
+@needs_screens
 def test_a_phone_that_does_not_share_texts_is_not_connected(monkeypatch):
     texts(monkeypatch, [A]).link.problem = kdeconnect.NO_PERMISSION
     assert start("phone")["detail"] == kdeconnect.WHY[kdeconnect.NO_PERMISSION]
@@ -89,6 +97,7 @@ def gateway(monkeypatch):
     return done
 
 
+@needs_screens
 def test_pairing_shows_a_code_and_keeps_its_secret_out_of_the_words(gateway, monkeypatch):
     monkeypatch.setattr(qr, "matrix_text", lambda text: "10\n01")
     result = start("harbor_phone", {"name": "My phone"})
@@ -96,12 +105,14 @@ def test_pairing_shows_a_code_and_keeps_its_secret_out_of_the_words(gateway, mon
     assert "invented-secret" not in json.dumps(result) and gateway == [("pair", "My phone")]
 
 
+@needs_screens
 def test_a_new_code_for_a_phone_replaces_the_old_one_only_once_it_exists(gateway, monkeypatch):
     monkeypatch.setattr(qr, "matrix_text", lambda text: "1")
     start("harbor_phone", {"name": "My phone"}, "d1")
     assert gateway == [("pair", "My phone"), ("revoke", "d1")]
 
 
+@needs_screens
 def test_no_phone_is_paired_when_no_code_can_be_drawn(gateway, monkeypatch):
     monkeypatch.setattr(qr, "matrix_text", lambda text: None)
     assert start("harbor_phone", {"name": "My phone"})["state"] == "retry" and gateway == []
@@ -110,6 +121,7 @@ def test_no_phone_is_paired_when_no_code_can_be_drawn(gateway, monkeypatch):
     assert gateway == [("pair", "My phone"), ("revoke", "d2")]
 
 
+@needs_screens
 def test_the_code_is_a_real_qr_code():
     pytest.importorskip("segno")
     rows = qr.matrix_text(SECRET).split("\n")

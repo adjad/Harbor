@@ -97,6 +97,8 @@ async def _check_case(case):
 
     time.tzset()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tests.reference_platform import pin
+    pin()                       # a child of its own: the suite's pin doesn't reach it
     from service.assistant import outbox
     hub_module = importlib.import_module("service.assistant.hub")
     from service.tools import assistant_tools as tools

@@ -1128,6 +1128,7 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/assistant/day_titles.py',
     'service/assistant/recovery.py',
     'service/assistant/reminders.py',
+    'service/hostplatform.py',  # which system this is, for the scheduler; stdlib only
     'service/assistant/scheduler.py',
     'service/assistant/stale_reminders.py',
     'service/assistant/store.py',

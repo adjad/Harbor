@@ -1,10 +1,11 @@
-"""Who may use the browser: only a turn the person started in Harbor's own window or terminal.
+"""Who may use the browser: only a turn the person started in Harbor's own window.
 
 The rule is refusal. A turn is let in by two things the service itself does:
 
 1. opened(): service/local_http.py wraps an /agent request that carried this launch's app
-   key over a connection Harbor's card opened (service/linux/peers.py). A phone has only the gateway's key. A workflow on a schedule, a proactive cycle, and
-   a text or a chat message come with no such request.
+   key over a connection Harbor's card opened (service/linux/peers.py). `harbor` in a
+   terminal connects by itself, and a phone has only the gateway's key. A workflow on a
+   schedule, a proactive cycle, and a text or a chat message come with no such request.
 2. running(): the agent loop wraps the one call it is making. A workflow or typed task that
    runs inside such a turn calls its tools another way, so it is refused as well.
 
@@ -22,7 +23,7 @@ from typing import Any, Iterator
 from service import hostplatform
 
 TOOLS = frozenset({"read_browser_page", "browser_action"})
-REFUSED = ("The browser can only be used when you ask in Harbor's own window or terminal, "
+REFUSED = ("The browser can only be used when you ask in Harbor's own window, "
            "so nothing was read or done.")
 SKILL = "The browser can't be used in an answer that uses a skill, so nothing was read or done."
 

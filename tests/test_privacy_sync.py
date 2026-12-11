@@ -242,7 +242,8 @@ def test_backend_restart_same_revision_is_not_fresh_and_new_snapshot_recovers(tm
     assert post(payload(10))["current"]
     home = cache_store.CACHE_DIR.parent
     code = '''
-import asyncio, json, sys
+import sys; sys.path.insert(0, 'tests'); import reference_platform; reference_platform.pin()
+import asyncio, json
 from service.main import assistant_sync_browser_history, assistant_sync_messages
 from service.main import assistant_browser_history_privacy_status, assistant_contacts_privacy_status
 source, body = sys.argv[1], json.loads(sys.argv[2])

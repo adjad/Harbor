@@ -171,7 +171,8 @@ def test_the_answer_is_read_once_and_reset_for_tests(monkeypatch):
 # --- a build without WhatsApp ------------------------------------------------------
 
 OFF_CHILD = textwrap.dedent('''
-    import asyncio, json, sys
+    import sys; sys.path.insert(0, 'tests'); import reference_platform; reference_platform.pin()
+    import asyncio, json
     from service.paths import MOE_DIR
     folder = MOE_DIR / "platforms" / "whatsapp"
     folder.mkdir(parents=True)

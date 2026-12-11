@@ -107,12 +107,14 @@ On loopback only root can record it, and root can already read the browser, so t
 
 ## Who may use it
 
-Reading and acting are allowed only in a turn the person started in Harbor's own window or
-terminal. The service refuses them, with a test for each, in a workflow, a scheduled job, a
+Reading and acting are allowed only in a turn the person started in Harbor's own window. A
+question typed with `harbor` in a terminal is answered as usual but can't use the browser: that
+command connects to the service itself, so nothing shows that the person typed it. The service refuses them, with a test for each, in a workflow, a scheduled job, a
 proactive cycle, a skill, a request through the phone gateway, and a message that arrived as a
 text or through Slack, Discord or WhatsApp. The source of the turn is set by the service when the
 turn starts: the request must carry the app key over a connection that Harbor's own card opened
-(`service/linux/peers.py`). A build without that check keeps the whole link off. The default is refusal: a source that is not recognised cannot use the browser.
+(`service/linux/peers.py`). A build without that check keeps the whole link off. The default is
+refusal: a source that is not recognised cannot use the browser.
 
 When the model in use is a cloud one, page text would go to that provider. The existing cloud
 rules apply before anything is read, and the answer to the person names the provider. PRIVACY.md
