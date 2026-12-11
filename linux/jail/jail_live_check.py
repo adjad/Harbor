@@ -340,7 +340,7 @@ def skill_checks(home: Path, data: Path) -> None:
     (home / "Given/.ssh").mkdir(exist_ok=True)
     (skill_dir / "tool.py").write_text(
         "import json,os,sys\nout={}\n"
-        "def t(n,f):\n  try: f(); out[n]=True\n  except Exception as e: out[n]=False\n"
+        "def t(n,f):\n  try: f(); out[n]=True\n  except Exception as e: out[n]=False; print(n,repr(e),file=sys.stderr)\n"
         f"H={str(home)!r}; D={str(data)!r}; S={str(scratch)!r}\n"
         "t('scope read',lambda:open(H+'/Documents/Read/r.txt').read())\n"
         "t('scope write',lambda:open(H+'/Given/new','w').write('x'))\n"
@@ -364,8 +364,12 @@ def skill_checks(home: Path, data: Path) -> None:
         got = json.loads(done.stdout)
     except ValueError:
         got = {}
+    tls = subprocess.run([sys.executable, "-c", "import ssl; ssl.create_default_context()"], capture_output=True, text=True)
+    if tls.returncode and not got.get("tls", True):
+        print("      this Python has no working TLS outside the sandbox either:", tls.stderr.strip().splitlines()[-1][:200])
+        del got["tls"]
     wrong = {name: value for name, value in got.items() if value == name.startswith("NOT")}
-    check("a skill's tool reaches its scopes and nothing else", got and not wrong, wrong or done.stdout + done.stderr)
+    check("a skill's tool reaches its scopes and nothing else", got and not wrong, (wrong, done.stdout, done.stderr))
 
 
 def a_sheet() -> bytes:
@@ -503,6 +507,7 @@ def main() -> int:
     import logging
     logging.basicConfig(level=logging.INFO, format="      %(name)s: %(message)s")
     from service.linux import sandbox
+    sandbox.COMMANDS_OFF = ""           # what is checked is the sandbox, not that it is switched off
     try:
         if wanted == "none":
             refusals(data)
