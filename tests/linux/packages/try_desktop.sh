@@ -33,11 +33,13 @@ chmod 1777 /tmp/.X11-unix       # Xwayland's, which GNOME Shell starts
 chmod 700 /run/user/1000
 
 # A copy has no file capability, which a container refuses to grant. Its name must stay.
+chmod a+rw /dev/dri/* 2>/dev/null || true        # the container's own copy of the simulated device
 mkdir /tmp/kwin && cp "$(command -v kwin_wayland)" /tmp/kwin/kwin_wayland
 
 cat >/tmp/session.sh <<'SESSION'
-# The compositor's own private session bus; "$1" is gnome or kwin.
+# The compositor's own private session bus; "$1" is gnome or kwin, "$2" the distribution.
 set -eu
+. /repo/tests/linux/packages/pictures.sh
 export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo
 export QT_FORCE_STDERR_LOGGING=1       # Fedora's Qt would write to a journal no one reads here
 case "$1" in
@@ -53,12 +55,18 @@ case "$1" in
             --method org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>'; } ;;
     kwin)
         export XDG_CURRENT_DESKTOP=KDE
-        # KWin takes its own picture only with OpenGL, so it draws inside an X screen here.
-        Xvfb :9 -screen 0 1440x900x24 &
-        sleep 2
-        KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :9 --no-lockscreen \
-            --width 1440 --height 900 --socket harbor-test &
-        shot() { import -display :9 -window root "$1"; }
+        if [ "$2" = fedora ]; then      # KWin 6.8 wants a graphics device: try_all.sh hands in a simulated one
+            [ -e /dev/dri ] || { echo "no graphics device: sudo modprobe vgem" >&2; exit 1; }
+            KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 /tmp/kwin/kwin_wayland --virtual --no-lockscreen \
+                --width 1440 --height 900 --socket harbor-test &
+            shot() { /usr/bin/python3 -B /repo/tests/linux/packages/kwin_shot.py /tmp/shots/raw.ppm && convert /tmp/shots/raw.ppm "$1"; }
+        else        # KWin 5.27 draws without one, inside an X screen
+            Xvfb :9 -screen 0 1440x900x24 &
+            sleep 2
+            KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :9 --no-lockscreen \
+                --width 1440 --height 900 --socket harbor-test &
+            shot() { import -display :9 -window root "$1"; }
+        fi
         ready() { :; } ;;
 esac
 compositor=$!
@@ -75,30 +83,34 @@ done
 sleep 8
 alive $compositor "$1"
 ready || true
+sleep 2
+shot /tmp/shots/before.png
 export WAYLAND_DISPLAY=harbor-test GDK_BACKEND=wayland
 harbor window &
 window=$!
-sleep 25
-ready || true
+shown /tmp/shots/before.png "/tmp/shots/desktop-$1.png" shot
+sleep 15        # until the service is up
+harbor ctl toggle        # closes the card, so the next command really opens it
 sleep 2
+ready || true
+harbor ctl open
+shown /tmp/shots/before.png "/tmp/shots/desktop-$1.png" shot
 alive $compositor "$1"
 alive $window "Harbor's window"
-shot "/tmp/shots/desktop-$1.png"
 kill $window $compositor 2>/dev/null || true
 SESSION
 
 failed=0
 for desktop in gnome kwin; do
     step "$desktop"
-    rm -rf /run/user/1000/harbor-test*
-    as_person "timeout 180 dbus-run-session -- sh /tmp/session.sh $desktop" >"/out/$desktop.log" 2>&1 || true
+    rm -rf /run/user/1000/harbor-test* /tmp/shots/before.png
+    worked=yes
+    as_person "timeout 180 dbus-run-session -- sh /tmp/session.sh $desktop $ID" >"/out/$desktop.log" 2>&1 || worked=no
     pkill -u person || true
     sleep 2
     tail -25 "/out/$desktop.log"
     cp "/tmp/shots/desktop-$desktop.png" "/out/$ID-$desktop.png" 2>/dev/null || true
-    worked=yes
-    drawn "/out/$ID-$desktop.png" || worked=no
     if grep -q "^Traceback" "/out/$desktop.log"; then echo "Harbor's window failed on $desktop" >&2; worked=no; fi
-    judge "$ID" "$desktop" $worked "/out/$desktop.log" /out/known-failure.txt || failed=1
+    [ $worked = yes ] || { echo "Harbor is not proven on $ID with $desktop" >&2; failed=1; }
 done
 exit $failed
