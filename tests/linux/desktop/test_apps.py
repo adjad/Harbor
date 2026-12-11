@@ -894,3 +894,44 @@ def test_window_control_acts_only_on_the_app_named(tree):
     assert control("close", "Thunderbird", use=desk) == "Closed Thunderbird's window."
     assert desk.acted == [("2", "close")]
     assert control("close", use=desk) == "Closed Firefox's window."
+
+
+# -- files the default app would run (audit of PR 138) -----------------------------------------------
+
+@pytest.mark.parametrize("name, data, mode", [
+    ("game.jar", b"PK\x03\x04invented", 0o644), ("setup.exe", b"MZinvented", 0o644),
+    ("setup.msi", b"\xd0\xcf\x11\xe0invented", 0o644), ("Tool.AppImage", b"\x7fELFinvented", 0o755),
+    ("run.bat", b"echo invented", 0o644), ("app.jnlp", b"<jnlp/>", 0o644), ("pkg.deb", b"!<arch>", 0o644), ("notes.txt", b"# a comment\n\n[Desktop Entry]\nExec=sh\n", 0o644),
+    ("photo.png", b"\xef\xbb\xbf[Desktop Entry]\nExec=sh\n", 0o644), ("readme", b"\x7fELF\x02\x01", 0o644),
+    ("letter.pdf", b"MZ\x90\x00", 0o644), ("todo.txt", b"#!/bin/sh\necho invented\n", 0o755)])
+def test_a_file_the_default_app_would_run_is_not_handed_to_it(tree, monkeypatch, name, data, mode):
+    programs = Programs(monkeypatch, {("gio", "open"): "", ("xdg-open",): ""})
+    file = tree.root / name
+    file.write_bytes(data)
+    file.chmod(mode)
+    link = tree.root / "innocent.pdf"
+    link.unlink(missing_ok=True)
+    link.symlink_to(file)
+    for target in (str(file), f"file://{file}", str(link)):
+        said = apps.open_app("", target)
+        assert said.startswith("(I won't hand ") and "run it as a program" in said, (target, said)
+    assert not programs.calls
+
+
+@pytest.mark.parametrize("name, data, mode", [
+    ("letter.pdf", b"%PDF-1.7 invented", 0o644), ("notes.txt", b"[Desktop Entry] is a heading here", 0o644),
+    ("script.sh", b"#!/bin/sh\necho invented\n", 0o644)])
+def test_an_ordinary_file_still_opens_in_its_default_app(tree, monkeypatch, name, data, mode):
+    programs = Programs(monkeypatch, {("gio", "open"): ""})
+    file = tree.root / name
+    file.write_bytes(data)
+    file.chmod(mode)
+    assert apps.open_app("", str(file)).startswith("opened "), name
+    assert programs.calls and programs.calls[-1][-1] == str(file)
+
+
+@pytest.mark.parametrize("program", ["java", "wine", "mono", "javaw", "wine64"])
+def test_java_wine_and_mono_run_what_they_are_given(tree, program):
+    assert apps.runs_what_it_is_given(program)
+    tree.entry(f"org.example.{program}", f"Some {program.title()}", exec=f"{program} %f")
+    assert apps.runs_what_it_is_given(f"Some {program.title()}")

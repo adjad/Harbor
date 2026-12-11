@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -154,6 +155,40 @@ def _none(q: str) -> str:
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 _REFUSED_DESKTOP = ("(I won't open a .desktop file: it would start whatever program it names. "
                     "Tell me the app's name instead.)")
+
+
+# Files the desktop's default opener would run rather than show: a launcher, a Java archive,
+# a Windows program (run through Wine) or an AppImage. By their name...
+# Installers (.deb, .flatpak...) are here too: they would install software. Scripts are caught
+# below only when marked as runnable, so a script can still be opened in an editor.
+_RUNNABLE_SUFFIXES = (".desktop", ".kdesktop", ".jar", ".jnlp", ".exe", ".msi", ".bat", ".cmd",
+                      ".com", ".scr", ".pif", ".url", ".appimage", ".run", ".bin", ".deb", ".rpm",
+                      ".flatpak", ".flatpakref", ".flatpakrepo", ".snap")
+_REFUSED_RUNNABLE = ("(I won't hand {name} to the default app: opening it would run it as a "
+                     "program. Tell me which app should open it, or open it yourself.)")
+
+
+def _runnable(path: str) -> bool:
+    """...or by what is inside: the opener goes by the contents when the name says nothing.
+    A launcher, a Linux or Windows program, or a script marked as runnable."""
+    if any(p.casefold().endswith(_RUNNABLE_SUFFIXES) for p in (path, os.path.realpath(path))):
+        return True
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    with os.fdopen(handle, "rb") as file:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        head = file.read(8192)
+    if head.startswith((b"\x7fELF", b"MZ")) or (head.startswith(b"#!") and info.st_mode & 0o111):
+        return True
+    for line in head.lstrip(b"\xef\xbb\xbf").splitlines():
+        line = line.strip()
+        if line and not line.startswith(b"#"):
+            return line in (b"[Desktop Entry]", b"[KDE Desktop Entry]")
+    return False
 
 
 def _is_url(target: str) -> bool:
@@ -433,6 +468,8 @@ def open_app(name: str, target: str | None = None) -> str:
     if problem:
         return problem
     if not q or _fold(q) in _DEFAULT_WORDS:
+        if value and not _is_url(value) and _runnable(value):
+            return _REFUSED_RUNNABLE.format(name=_text(os.path.basename(value), 60))
         return _open_plain(value) if value else "(Which app should I open?)"
     if _PRIMARY.get(_fold(q)) == "terminal" and not value and proc.which("xdg-terminal-exec"):
         why = _spawn([proc.which("xdg-terminal-exec")])
@@ -769,7 +806,8 @@ _RUNNER_NAMES = frozenset({
     "xfce4-terminal", "lxterminal", "qterminal", "mate-terminal", "cool-retro-term", "st",
     "terminology", "sakura", "guake", "tilda", "yakuake", "kgx", "blackbox", "ghostty", "contour",
     "cosmic-term", "bash", "sh", "zsh", "fish", "dash", "python", "python3", "node", "perl",
-    "ruby", "flatpak", "systemctl", "systemd-run",
+    "ruby", "flatpak", "systemctl", "systemd-run", "java", "javaw", "wine", "wine64", "mono",
+    "dotnet", "appimagelauncher",
 })
 
 
