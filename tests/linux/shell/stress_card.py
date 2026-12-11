@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import faulthandler
 import gc
 import os
 import subprocess
@@ -19,6 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+LIMIT = 60
 ROOT = Path(__file__).resolve().parents[3]
 PART = ("## Part {0}\n\nSome **words** with `code`, a [link](https://example.com/{0}) and $x_{0}$.\n\n"
         "- one *thing*\n- two things\n\n| A | B |\n|---|---|\n| {0} | 2 |\n\n```py\nprint({0})\n```\n\n")
@@ -32,13 +34,18 @@ def once(collect: bool) -> int:
 
     from harbor_shell.card import selftest
 
+    began, sent = time.monotonic(), []
+
     class Talker(FakeService):
         def _answer(self, request, question):
+            sent.append("asked")
             self._event(request, {"type": "session", "id": "s1"})
             for word in "".join(PART.format(i) for i in range(12)).split(" "):
                 self._event(request, {"type": "delta", "text": word + " "})
                 time.sleep(0.008)
+            sent.append("all words")
             self._event(request, {"type": "done"})
+            sent.append("done")
 
     def collecting():
         while True:
@@ -47,7 +54,12 @@ def once(collect: bool) -> int:
 
     if collect:
         threading.Thread(target=collecting, daemon=True).start()
-    return selftest.run(lambda say, agreed: Talker(), "Tell me everything.", 60, lambda text: None)
+    faulthandler.dump_traceback_later(LIMIT - 5)      # what a run that hangs is doing
+    code = selftest.run(lambda say, agreed: Talker(), "Tell me everything.", LIMIT,
+                        lambda text: print(text[:200], file=sys.stderr, flush=True) if text.startswith("self-test") else None)
+    faulthandler.cancel_dump_traceback_later()
+    print(f"code {code} after {time.monotonic() - began:.1f} s; the service: {sent}", file=sys.stderr, flush=True)
+    return code
 
 
 def main() -> int:
@@ -67,6 +79,7 @@ def main() -> int:
 
     with ThreadPoolExecutor(3) as pool:
         ended = list(pool.map(run, range(options.runs)))
+    print("slowest:", max((said.strip().splitlines() or [""])[-1] for _, said in ended), flush=True)
     print("exit codes:", dict(collections.Counter(code for code, _ in ended)), flush=True)
     for code, said in [one for one in ended if one[0]][:3]:
         print(f"--- exit {code}\n{said[-6000:]}", flush=True)
