@@ -158,3 +158,56 @@ def test_linux_runs_no_mac_program(linux, monkeypatch):
     cycle.hid_idle_seconds()
     followups._kernel_waketime()
     followups.apple_mail_current(read_at=time.time())
+
+
+# --- which mailboxes the Brief says it couldn't check ---------------------------------------
+
+NOW = 1_790_000_000.0
+
+
+@pytest.fixture
+def mailboxes(monkeypatch, tmp_path):
+    """Harbor's own (not Google) mailboxes: one read just now, one whose password was refused. No Google
+    account was ever linked, so there is no gmail.json."""
+    from service import gmail_source
+    from service.tools import email_tools
+    held = {"ada@mail.example": {"auth_expired": False, "provider": "imap"},
+            "club@mail.example": {"auth_expired": True, "provider": "imap"}}
+    reader = types.ModuleType("service.providers.mail.reader")
+    reader.connected = lambda: {a: dict(item) for a, item in held.items()}
+    package = types.ModuleType("service.providers.mail")
+    package.reader = reader
+    monkeypatch.setitem(sys.modules, "service.providers.mail", package)
+    monkeypatch.setitem(sys.modules, "service.providers.mail.reader", reader)
+    monkeypatch.setattr(gmail_source, "CONFIG_PATH", tmp_path / "gmail.json")
+    monkeypatch.setattr(gmail_source, "_errors", {})
+    monkeypatch.setattr(email_tools, "_external_accounts", {
+        "ada@mail.example": dict(headers_verified=True, headers_at=NOW - 30),
+        "club@mail.example": dict(headers_verified=True, headers_at=NOW - 30)})
+    monkeypatch.setattr(email_tools, "_source_receipt", lambda value: float(value or 0))
+    monkeypatch.setattr(email_tools, "_email_available", False)
+    return held
+
+
+def test_a_mailbox_that_needs_signing_in_is_named(linux, mailboxes):
+    status = cycle.google_mail_status(NOW)
+    assert status == (["ada@mail.example"], ["club@mail.example"], {"club@mail.example": "reconnect"})
+    view = cycle.honest({}, [dict(source="email", ready=True)], *status)
+    assert view["unread"] == ["email"] and view["mail_unread_by"] == ["club@mail.example"]
+    mailboxes["club@mail.example"]["auth_expired"] = False
+    assert cycle.google_mail_status(NOW) == (["ada@mail.example", "club@mail.example"], [], {})
+
+
+def test_google_and_other_mailboxes_are_judged_together(linux, mailboxes):
+    import json
+    from service import gmail_source
+    from service.tools import email_tools
+    gmail_source.CONFIG_PATH.write_text(json.dumps({"accounts": {"ada@gmail.com": {
+        "refresh_token": "test", "client_id": "test", "scopes": [gmail_source.SCOPE]}}}))
+    email_tools._external_accounts["ada@gmail.com"] = dict(headers_verified=True, headers_at=NOW - 3600)
+    assert cycle.google_mail_status(NOW) == (["ada@mail.example"], ["ada@gmail.com", "club@mail.example"],
+                                             {"ada@gmail.com": "syncing", "club@mail.example": "reconnect"})
+
+
+def test_on_a_mac_only_google_accounts_are_asked_about(mac, mailboxes):
+    assert cycle.google_mail_status(NOW) == ([], [], {})

@@ -2222,8 +2222,14 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
     try:
         from service import gmail_source
         from service.tools import email_tools as mail
-        cfg = json.loads(gmail_source.CONFIG_PATH.read_text(encoding="utf-8"))
-        accounts = gmail_source.connected_accounts(cfg if isinstance(cfg, dict) else {})
+        others = _other_mail_accounts()
+        try:
+            cfg = json.loads(gmail_source.CONFIG_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if not others:
+                raise
+            cfg = {}                           # no Google account was ever linked
+        accounts = {**gmail_source.connected_accounts(cfg if isinstance(cfg, dict) else {}), **others}
     except Exception:  # noqa: BLE001 — status unknown: nothing counts as read
         return [], [], {}
     now = time.time() if now is None else now
@@ -2248,6 +2254,18 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
                                      (mail._external_accounts.get(email) or {}).get("headers_error", ""))
                for email in unread}
     return sorted(read), sorted(unread), reasons
+
+
+def _other_mail_accounts() -> dict[str, dict]:
+    """The accounts Harbor reads itself that aren't Google's: {address: {auth_expired, provider}}.
+    Only on Linux; on a Mac those are Mail.app's, and its coverage row speaks for them."""
+    if not hostplatform.IS_LINUX:
+        return {}
+    try:
+        from service.providers.mail import reader
+    except ImportError:                        # this build reads no other mail
+        return {}
+    return reader.connected()
 
 
 def _unread_reason(email: str, item: dict, error: str, headers_error: str) -> str:
