@@ -141,6 +141,18 @@ def test_the_added_tools_stay_small(linux_registry):
         assert len(json.dumps([name, tool.description, tool.parameters])) < 420, name
 
 
+def test_the_tools_added_on_linux_are_exactly_the_named_ones(linux_registry, monkeypatch):
+    """Foundation's interface test trusts LINUX_ONLY_TOOLS, so only this one catches a typo."""
+    from service import hostplatform
+    from service.linux.features import system
+    added = []
+    real = tools.register
+    monkeypatch.setattr(tools, "register", lambda name, *rest: added.append(name) or real(name, *rest))
+    tools.install()
+    assert sorted(added) == sorted(hostplatform.LINUX_ONLY_TOOLS)
+    assert set(added) <= set(system.TOOLS) and set(added) <= linux_registry.keys()
+
+
 def test_installing_linux_tools_leaves_the_macs_schemas_alone(linux_registry):
     # The fixture copied each Tool but not its schema: install() must copy before it edits.
     from service.tools import system_extras

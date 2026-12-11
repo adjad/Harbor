@@ -487,4 +487,4 @@ async def use_skill(name: str) -> str:
     from service import skills as _skills
     if (why := _skills.verify_before_run(skill)):
         return f"({why})"
-    return f"Instructions from the '{skill.name}' skill:\n\n{skill.body}"
+    return f"Instructions from the '{skill.name}' skill:\n\n{_skills.body_for_model(skill)}"

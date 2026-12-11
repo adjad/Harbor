@@ -38,7 +38,13 @@ is downloaded when you first set Harbor up."""
 
 # What the window, the sandbox and the engine cannot do without, and what a feature wants.
 # Harbor opens without anything in "recommends"; `harbor doctor` names what is missing.
-# The rpm is one file for Fedora and openSUSE, which split GTK differently: (a or b).
+# The rpm is one file for Fedora and openSUSE, which split GTK differently. rpm-config-SUSE is
+# on every SUSE system and no other. A plain (gtk4 or typelib-1_0-Gtk-4_0) is not enough:
+# openSUSE's gtk4-tools answers to the name gtk4 and brings no bindings.
+def _rpm(suse: str, fedora: str) -> str:
+    return f"({suse} if rpm-config-SUSE else {fedora})"
+
+
 DEPENDENCIES = {
     "deb": {
         "depends": ["python3 (>= 3.11)", "python3-gi", "python3-gi-cairo", "gir1.2-gtk-4.0 (>= 4.14)",
@@ -52,10 +58,10 @@ DEPENDENCIES = {
     },
     "rpm": {
         "depends": ["python3 >= 3.11", "python3-gobject", "python3-cairo",
-                    "(gtk4 or typelib-1_0-Gtk-4_0)", "(libadwaita or typelib-1_0-Adw-1)",
-                    "bubblewrap", "(libgomp or libgomp1)", "(openssl-libs or libopenssl3)",
-                    "(libstdc++ or libstdc++6)", "ca-certificates"],
-        "recommends": ["(gnome-keyring or kwalletmanager or keepassxc)", "(gtk4-layer-shell or typelib-1_0-Gtk4LayerShell-1_0)",
+                    _rpm("typelib-1_0-Gtk-4_0", "gtk4"), _rpm("typelib-1_0-Adw-1", "libadwaita"),
+                    "bubblewrap", _rpm("libgomp1", "libgomp"), _rpm("libopenssl3", "openssl-libs"),
+                    _rpm("libstdc++6", "libstdc++"), "ca-certificates"],
+        "recommends": ["(gnome-keyring or kwalletmanager or keepassxc)", _rpm("typelib-1_0-Gtk4LayerShell-1_0", "gtk4-layer-shell"),
                        "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
                        "fuse3", "(vulkan-loader or libvulkan1)"],
         "suggests": ["wl-clipboard", "xclip", "grim", "slurp", "maim", "plocate", "brightnessctl"],

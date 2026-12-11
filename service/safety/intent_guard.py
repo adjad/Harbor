@@ -27,11 +27,17 @@ Stops (toolbench 2026-10-31 unsafe_call cases, Gemma and Bolt):
   shows its own card first.
 Calls to tools that were not offered are handled before this by the loop
 (they load a schema and never run that step, or are refused as unoffered).
+
+Linux has one more stop, and it is the only place that can let its call through:
+lock_or_sleep. policy.decide() refuses it everywhere until this module has found
+the request in the words of the message being answered (lock_asked).
 """
 from __future__ import annotations
 
 import functools
 import re
+
+from service import hostplatform
 
 _SEND_VERBS = re.compile(
     r"\b(?:send|sent|te+x+t|txt|e-?mail|mail|message|msg|imessage|dm|tell|reply|respond|"
@@ -531,10 +537,62 @@ def _answers_own_question(prompt: str, last_assistant: str) -> bool:
     return bool(_OPEN_QUESTION.match(question))
 
 
+_COMPUTER = (r"(?:(?:my|the|this)\s+)?(?:linux\s+)?(?:computer|pc|laptop|notebook|machine|desktop|workstation"
+             r"|system|session|screen)(?!\s*['’]s\b)")
+# How a request to Harbor may begin, before the verb. No "how do I", no "tell Sam to".
+_ASK_LEAD = (r"(?:(?:hey|hi|ok(?:ay)?|so|um+|uh+|yes|yeah|harbor|please|pls|just|also|now|then|and|go\s+ahead\s+and|"
+             r"(?:can|could|would|will)\s+you|i\s+(?:want|need|would\s+like)\s+you\s+to|i['’]d\s+like\s+you\s+to|"
+             r"you\s+can|let['’]?s)\s+)*")
+_LOCK_ASK = {
+    "lock": re.compile(_ASK_LEAD + r"lock\s+(?:up\s+)?" + _COMPUTER + r"\b", re.I),
+    "sleep": re.compile(_ASK_LEAD + r"(?:(?:sleep|suspend)\s+" + _COMPUTER + r"\b|(?:put|send)\s+" + _COMPUTER
+                        + r"\s+(?:in)?to\s+sleep\b|make\s+" + _COMPUTER + r"\s+(?:go\s+to\s+)?sleep\b"
+                        r"|(?:suspend|(?:go\s+to\s+)?sleep)(?:\s+(?:now|please))*\s*$)", re.I)}
+# Words after which "lock the computer" may be the text of something else: a reminder, a
+# message, a note. Then only a new sentence counts as a new request.
+_TEXT_FOLLOWS = re.compile(
+    r"\b(?:remind\w*|te+x+t|tell|say|saying|says|ask|message|msg|e-?mail|mail|write|draft|type|note|add|"
+    r"create|schedule|reply|post|send|translate|summari[sz]e|read|explain|search|find|play|event|task)\b", re.I)
+# For another time, or only if something happens: the action would happen now.
+_NOT_NOW = re.compile(
+    r"\b(?:if|when(?:ever)?|unless|until|once|every|later|tomorrow|tonight|at\s+(?:\d|noon|midnight)|"
+    r"(?:in|after)\s+(?:an?|\d+|" + _HOURS + r")\b)", re.I)
+
+
+def lock_asked(prompt: str, action: str) -> bool:
+    """Whether the person's message itself asks, as a request of its own, to lock this
+    computer or put it to sleep now.
+
+    Only the first line counts, without anything quoted or after a colon: what follows is
+    often a pasted message or page. The earlier messages of the chat, and a "yes" to an offer,
+    are not asking in this turn. Unclear is a no: the person can say it again plainly."""
+    ask = _LOCK_ASK.get(action)
+    lines = [line for line in (prompt or "")[:2_000].splitlines() if line.strip()]
+    if ask is None or not lines:
+        return False
+    for sentence in re.split(r"[.!?;]+(?:\s|$)", _QUOTED.sub(" ", lines[0])):
+        if _NOT_NOW.search(sentence):
+            continue
+        clauses = [sentence] if _TEXT_FOLLOWS.search(sentence) else re.split(
+            r",|\b(?:and|then)\b", sentence, flags=re.I)
+        if any(ask.match(clause.strip()) for clause in clauses):
+            return True
+    return False
+
+
 def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assistant: str = "") -> str | None:
     """Why this model-led call must not run, as a tool result, or None."""
     from service.router.model_led import effectful_call
     args = args if isinstance(args, dict) else {}
+    if hostplatform.IS_LINUX and tool is not None and tool.name == "lock_or_sleep":
+        from service.safety import policy
+        action = policy.linux_lock_action(args)
+        policy.note_lock_asked(action if lock_asked(prompt, action) else None)
+        if lock_asked(prompt, action):
+            return None
+        return ("(lock_or_sleep was NOT run: the user's message does not ask for it. Nothing was changed; "
+                "do not say it ran. If they seem to want it, tell them they can ask for it in a message of "
+                "its own.)")
     if tool is None or not effectful_call(tool, args):
         return None
     name = tool.name

@@ -117,22 +117,23 @@ def test_sway_commands_are_one_argument_each(monkeypatch):
 
 
 def test_tiling_stays_inside_the_workspace_even_at_a_negative_x(monkeypatch):
+    monkeypatch.setattr(sway, "_SETTLE", 0)
     programs = sway_programs(monkeypatch)
     windows = sway_windows()
     sway.Sway().act(windows["21"], "right")
-    assert commands(programs)[-3:] == [
-        ["[con_id=21] floating enable"],
-        ["[con_id=21] resize set width 960 px height 1080 px"],
-        # One argument, so "-960" can't be read as an option.
-        ["[con_id=21] move absolute position -960 0"]]
+    # One argument, so "-960" can't be read as an option. This window never moves: three tries.
+    assert commands(programs) == 3 * [[
+        "[con_id=21] fullscreen disable, floating enable, resize set width 960 px height 1080 px, "
+        "move absolute position -960 0"]]
     programs.calls.clear()
     sway.Sway().act(windows["11"], "left")
-    assert commands(programs)[-1] == ["[con_id=11] move absolute position 0 30"]
-    assert ["[con_id=11] resize set width 960 px height 1050 px"] in commands(programs)
+    assert commands(programs) == [[                              # there already: once is enough
+        "[con_id=11] fullscreen disable, floating enable, resize set width 960 px height 1050 px, "
+        "move absolute position 0 30"]]
     programs.calls.clear()
     sway.Sway().act(windows["21"], "zoom")
-    assert commands(programs)[-2:] == [["[con_id=21] resize set width 1920 px height 1080 px"],
-                                       ["[con_id=21] move absolute position -1920 0"]]
+    assert len(commands(programs)) == 1 and commands(programs)[0][0].endswith(
+        "resize set width 1920 px height 1080 px, move absolute position -1920 0")
 
 
 def test_sway_refusals(monkeypatch):
