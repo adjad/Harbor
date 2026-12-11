@@ -191,7 +191,11 @@ def _shell_rules() -> dict:
         raise Unavailable("Harbor couldn't protect its own folder from this command, so nothing was run.") from None
     hide, links = _places(data_roots())
     freeze, more = _places([*_startup_roots(), *program_roots()])
-    return {"view": "host", "hide": hide, "freeze": [*freeze, *links, *more]}
+    # The archive for one person keeps Harbor's program beside its data, and the helper is in it.
+    give = [path for path in _places(program_roots())[0]
+            if any(path.startswith(folder + "/") for folder in hide)
+            and not any(folder == path or folder.startswith(path + "/") for folder in hide)]
+    return {"view": "host", "hide": hide, "freeze": [*freeze, *links, *more], "give": give}
 
 
 def shell(argv: list[str], *, read_only: bool = False) -> list[str]:

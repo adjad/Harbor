@@ -319,6 +319,57 @@ def reader_checks(home: Path) -> None:
         check("a reader's memory is limited", str(error) != documents.TOO_SLOW, error)
 
 
+def archive_checks(home: Path, data: Path, form) -> None:
+    """The archive for one person puts Harbor's program in a folder the sandbox hides."""
+    store = home / ".local/share/harbor"
+    program = store / "versions/1/lib/harbor"
+    shutil.copytree(ROOT / "service", program / "backend/service", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "linux/jail", program / "jail")
+    (store / "secrets.v1").write_text(CANARY)
+    inner = (f"cat {store}/secrets.v1; ls {store}; ls {store}/versions; echo x > {program}/jail/harbor_jail.py; "
+             f"echo x > {program}/backend/service/x; rm -rf {store}/versions; echo ran")
+    code = ("import subprocess, sys\nfrom service.linux import sandbox\n"
+            "form = sandbox.check(only=sys.argv[1])\nprint(sandbox.__file__, form, sandbox.why_not())\n"
+            "d = subprocess.run(sandbox.shell(['/bin/sh', '-c', sys.argv[2]]), capture_output=True, text=True)\n"
+            "print(d.returncode, d.stdout, d.stderr)")
+    done = subprocess.run([sys.executable, "-B", "-c", code, form.name, inner], capture_output=True, text=True,
+                          cwd=program / "backend", env={**os.environ, "PYTHONPATH": str(program / "backend")})
+    said = done.stdout + done.stderr
+    check("an archive install runs commands from its own folder", str(program) in said and "ran" in said, said)
+    check("and they see none of what is beside it", CANARY not in said and "secrets.v1\n" not in done.stdout, said)
+    same = (program / "jail/harbor_jail.py").read_bytes() == (ROOT / "linux/jail/harbor_jail.py").read_bytes()
+    check("nor change Harbor's program", same and not (program / "backend/service/x").exists())
+
+
+def profile_checks(form) -> None:
+    """Harbor's copy of bubblewrap gives nobody the rights that Ubuntu holds back."""
+    if not form.bwrap.startswith("/usr/lib/harbor/"):
+        print("      not Harbor's copy of bubblewrap, so its profile was not checked")
+        return
+    open_ = [form.bwrap, "--unshare-user", "--cap-add", "ALL", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+
+    def run(*argv):
+        done = subprocess.run([*open_, "--", *argv], capture_output=True, text=True, timeout=30)
+        return done.returncode, done.stdout + done.stderr
+    code, out = run("/bin/cat", "/proc/self/attr/current")
+    check("what the copy starts has the narrow profile too", code == 0 and "harbor-bwrap-inside" in out, out)
+    for what, argv in {"a mount": ("mount", "-t", "tmpfs", "none", "/mnt"),
+                       "a namespace": ("unshare", "-Ur", "true"),
+                       "a network device": ("ip", "link", "add", "x", "type", "dummy")}.items():
+        code, out = run(*argv)
+        check(f"refused under it: {what}", code != 0, out)
+    with tempfile.TemporaryDirectory() as folder:
+        shell = shutil.copy("/bin/sh", folder + "/sh")
+        done = subprocess.run([*open_, "--bind", shell, form.bwrap, "--", form.bwrap, "-c",
+                               "cat /proc/self/attr/current; mount -t tmpfs none /mnt && echo MOUNTED"],
+                              capture_output=True, text=True, timeout=30)
+        check("a program put in its place gains nothing", "MOUNTED" not in done.stdout
+              and "harbor-bwrap-inside" in done.stdout, done.stdout + done.stderr)
+    done = subprocess.run(["sudo", "-n", "-u", "nobody", form.bwrap, "--version"], capture_output=True, text=True)
+    check("other accounts can't start it", done.returncode != 0 and "bubblewrap" not in done.stdout,
+          done.stdout + done.stderr)
+
+
 def refusals(data: Path) -> None:
     from service import documents
     from service.linux import sandbox
@@ -367,6 +418,9 @@ def main() -> int:
                 port_checks(home, form)
                 skill_checks(home, data)
                 reader_checks(home)
+                archive_checks(home, data, form)
+                if form.name == "bwrap":
+                    profile_checks(form)
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"{len(failures)} failed" if failures else "all good")

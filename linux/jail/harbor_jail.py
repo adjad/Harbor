@@ -408,7 +408,13 @@ def bwrap_argv(policy: dict, inner: list[str]) -> list[str]:
             out += ["--ro-bind", path, path]
         for path in hide:
             if os.path.isdir(path):
-                out += ["--perms", "0000", "--tmpfs", path, "--remount-ro", path]
+                # Harbor's own program can be in there (the archive for one person): it is put
+                # back read-only, in a folder that can be walked through and not listed.
+                back = [each for each in sorted(policy["give"]) if _inside(each, path) and each != path]
+                out += ["--perms", "0111" if back else "0000", "--tmpfs", path]
+                for each in back:
+                    out += ["--ro-bind", each, each]
+                out += ["--remount-ro", path]
             elif os.path.lexists(path):
                 out += ["--ro-bind", "/dev/null", path]
     else:
