@@ -755,3 +755,37 @@ def test_a_reset_clears_the_shells_own_files(tmp_path):
     assert settings.get("setupFinished") is None and "reminder:1" not in seen
     assert list(tmp_path.iterdir()) == []
     settings.clear()
+
+
+# ---- the port against the Mac's own answers (tests/linux/shell/vectors/export.py)
+
+MAC = json.loads((Path(__file__).resolve().parent / "linux/shell/vectors/surface.json").read_text())
+
+
+def test_the_card_moves_exactly_as_on_the_mac():
+    def same(path, told):
+        assert path == pytest.approx(told["progress"], abs=1e-9) and len(path) == len(told["progress"])
+        assert motion.duration(path) == pytest.approx(told["duration"])
+
+    same(motion.closing(), MAC["closing"])
+    for row in MAC["opening"]:
+        same(motion.opening(row["reach"]), row)
+    for row in MAC["springs"]:
+        spring = motion.Spring(row["response"], row["damping"]).capped(row["limit"])
+        assert spring.damping == pytest.approx(row["capped"], abs=1e-12)
+        assert spring.settle_time(0.002) == pytest.approx(row["settle"], abs=1e-9)
+        assert [spring.position(t) for t in (0, 0.01, 0.1, 0.3, 1.0)] == pytest.approx(row["position"], abs=1e-9)
+
+
+def test_the_edge_arms_and_opens_exactly_as_on_the_mac():
+    from harbor_shell.surface.dwell import Dwell
+
+    assert len(MAC["hover"]) == 512
+    for history in MAC["hover"]:
+        edge = Dwell()
+        for n, s in enumerate(history["steps"]):
+            zone = 0 if s["zone"] else None
+            assert edge.moved(float(n), zone, s["down"], s["collapsed"]) == s["action"], history
+            assert edge.should_open(zone, s["down"], s["collapsed"]) == s["opens"], history
+            if n == 0 and not s["collapsed"]:
+                edge.did_collapse(s["zone"])
