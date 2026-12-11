@@ -55,14 +55,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 from types import MappingProxyType
-from service import hostplatform
-from service.behavior import usage
 from service.behavior.store import NewerSchemaError
 from service.paths import private_sqlite_file
 from service.publication_authority import Authority, PublicationBusy, PublicationUnavailable, Witness, assert_drain_allowed, assert_mutation_allowed, mutating, publication, revocation
-
-if hostplatform.IS_LINUX:            # service/behavior may not ask which system it is on
-    usage.HERE = "this computer"
 
 log = logging.getLogger("harbor.behavior")
 

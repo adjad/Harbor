@@ -1,5 +1,5 @@
-"""What Ideate, Study and the usage counts say about where Harbor runs. Each is worked out at import, so
-a fresh Python imports it once as Linux and once as a Mac."""
+"""What Ideate, Study and the usage counts say about where Harbor runs. Each is worked out
+once, so a fresh Python loads it once as Linux and once as a Mac."""
 import subprocess
 import sys
 
@@ -12,8 +12,10 @@ from service import hostplatform
 hostplatform.IS_LINUX = {linux}
 from service.ideate import config
 from service.study import ask_tools
-from service.assistant import behavior_runtime
 from service.behavior import usage
+if hostplatform.IS_LINUX:          # capabilities.start calls it, on Linux only
+    from service.linux.features import usage as feature
+    feature.start(None)
 print(config.SYSTEM_PROMPT.split(". ")[0])
 print(ask_tools._HERE)
 print(usage.HERE)
