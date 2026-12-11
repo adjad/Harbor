@@ -892,6 +892,30 @@ def test_the_warning_says_the_old_values_stay_and_come_back(ring, crypto, client
     assert S.get("com.harbor.assistant.mail", "a") == "invented-mail"
 
 
+@pytest.fixture
+def card(monkeypatch):
+    """The caller is the card, as service/linux/peers.py says. Returns a switch."""
+    import service.linux as package
+    peers = types.ModuleType("service.linux.peers")
+    peers.answer = True
+    peers.is_shell = lambda request: peers.answer
+    monkeypatch.setitem(sys.modules, "service.linux.peers", peers)
+    monkeypatch.setattr(package, "peers", peers, raising=False)
+    return peers
+
+
+def test_only_the_card_may_remove_old_values(ring, crypto, client, card, monkeypatch):
+    import service.linux as package
+    _switch_to_the_file(ring)
+    S.set("com.harbor.assistant.mail", "a", "a newer one")
+    for answer in (False, None, "yes", 1):
+        card.answer = answer
+        assert _forget(client).status_code == 403
+    monkeypatch.setitem(sys.modules, "service.linux.peers", None)       # a build that can't tell
+    monkeypatch.delattr(package, "peers")
+    assert _forget(client).status_code == 403 and len(ring.items) == 3
+
+
 def _forget(client, **body):
     return client.request("DELETE", "/linux/secrets/keyring", json=body or {"agreed": True})
 
@@ -900,7 +924,7 @@ def _in_ring(ring):
     return sorted(item.attributes["service"] for item in ring.items)
 
 
-def test_old_values_are_removed_only_where_the_file_has_its_own(ring, crypto, client):
+def test_old_values_are_removed_only_where_the_file_has_its_own(ring, crypto, client, card):
     _switch_to_the_file(ring)
     every = _in_ring(ring)
     theirs = ring.Item({"xdg:schema": "org.example.Other", "application": "other", "service": "theirs"}, b"x", "Other", 9)
@@ -930,7 +954,7 @@ def test_old_values_are_removed_only_where_the_file_has_its_own(ring, crypto, cl
     (lambda ring: S.file_path().unlink(), 409),                                     # the keyring is the store
     (lambda ring: setattr(ring, "present", False), 409),
     (lambda ring: (setattr(ring, "locked", True), setattr(ring, "dismiss", True)), 423)])
-def test_nothing_is_removed_when_either_store_does_not_open(ring, crypto, client, spoil, code):
+def test_nothing_is_removed_when_either_store_does_not_open(ring, crypto, client, card, spoil, code):
     _switch_to_the_file(ring)
     for item in list(ring.items):
         S.set(item.attributes["service"], item.attributes["account"], "invented-new")
@@ -938,7 +962,7 @@ def test_nothing_is_removed_when_either_store_does_not_open(ring, crypto, client
     assert _forget(client).status_code == code and len(ring.items) == 3 and S._keyring_used()
 
 
-def test_removal_reads_the_file_again_once_nobody_else_can_write_it(ring, crypto, client, monkeypatch):
+def test_removal_reads_the_file_again_once_nobody_else_can_write_it(ring, crypto, client, card, monkeypatch):
     """A value that leaves the file while the person is at the keyring's dialog is not removed."""
     _switch_to_the_file(ring)
     S.set("com.harbor.assistant.mail", "a", "a newer one")
@@ -948,7 +972,7 @@ def test_removal_reads_the_file_again_once_nobody_else_can_write_it(ring, crypto
 
 
 @pytest.mark.parametrize("body", [{"agreed": False}, {"agreed": "true"}, {"agreed": 1}, {"other": True}])
-def test_removal_needs_the_yes_from_the_window(ring, crypto, client, body):
+def test_removal_needs_the_yes_from_the_window(ring, crypto, client, card, body):
     _switch_to_the_file(ring)
     S.set("com.harbor.assistant.mail", "a", "a newer one")
     assert _forget(client, **body).status_code == 400 and len(ring.items) == 3
