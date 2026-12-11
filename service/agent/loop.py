@@ -3267,6 +3267,7 @@ async def run_agent(
     from service.router.menu import FORGET_NOT_ASKED, asks_to_forget
     from service.router.menu import forget_pick
     forget_picked = forget_pick(guard_prompt, forget_choices)
+    forget_pick_used = [False]      # the pick runs on the turn's first forget call only
     forget_held = forget_picked is None and not asks_to_forget(guard_prompt, guard_reply_before)
     if forget_held:
         forbidden_tools = frozenset(forbidden_tools) | {"forget"}
@@ -6018,7 +6019,21 @@ async def run_agent(
             if name == "forget" and isinstance(args, dict):
                 # A pick from forget's own list is bound to its id here; a model's "pick" never counts.
                 args = {key: value for key, value in args.items() if key != "pick"}
+                if forget_picked is not None and forget_pick_used[0]:
+                    # Any later forget in this turn says truthfully what the first one did; it runs
+                    # nothing, whatever its query.
+                    from service.tools import memory_tools as _memory   # the store forget itself used
+                    row = _memory.store.get(forget_picked["id"])
+                    gone = not row or row.get("status") != "active"
+                    result = (f"Already forgotten earlier in this turn: {json.dumps(forget_picked['text'])}. "
+                              "This call forgot nothing more." if gone else
+                              "Nothing was forgotten by this call: the memory picked from last turn's list "
+                              "was handled by this turn's first forget call, and a pick runs once.")
+                    await emit({"type": "tool_result", "id": cid, "result": result})
+                    msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
+                    continue
                 if forget_picked is not None:
+                    forget_pick_used[0] = True
                     from service.tools.registry import host_bound_arg
                     args["pick"] = host_bound_arg(json.dumps(
                         {"id": forget_picked["id"], "listed": [item["id"] for item in forget_choices]}))

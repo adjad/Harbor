@@ -435,12 +435,15 @@ class FactStore:
 
     def delete_picked(self, fid, listed):
         """Delete memory `fid`, the one the person picked from `listed` (the ids forget listed last
-        turn), only if every listed memory is still active: if any changed, nothing is deleted."""
+        turn), only if every listed memory is still active. Returns "forgot"; "already" when `fid`
+        alone is gone (a retried turn that had forgotten it); otherwise "changed", deleting nothing."""
         with self._write():
-            rows = [self.get(i) for i in listed]
-            if fid not in listed or not all(r and r['status'] == 'active' for r in rows):
-                return False
-            return self.delete(fid)
+            if fid not in listed:
+                return "changed"
+            active = {i for i in listed if (r := self.get(i)) and r['status'] == 'active'}
+            if active == set(listed):
+                return "forgot" if self.delete(fid) else "changed"
+            return "already" if active == set(listed) - {fid} else "changed"
 
     def delete_matching(self, query):
         tokens = terms(query)

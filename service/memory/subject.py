@@ -235,18 +235,37 @@ def awaiting_send(store, sid: str, *, now: float | None = None) -> dict | None:
         "send_email", "send_message"} else None
 
 
-def awaiting_forget(store, sid: str, *, now: float | None = None) -> list[dict] | None:
-    """The memories forget listed in the last assistant turn, for "which one?" (never raises)."""
+def awaiting_forget(store, sid: str, prompt: str, *, now: float | None = None) -> list[dict] | None:
+    """The memories forget listed in the last assistant turn, for "which one?" (never raises).
+    A list kept back after a failed turn counts only for that same message, retried."""
     now = time.time() if now is None else now
     try:
         entry = ((store.session_subject(sid) or {}).get("entries") or {}).get(AWAITING_FORGET)
         value = entry["value"]
         fresh = now - float(entry.get("at", 0)) < MAX_AGE_S
+        if "retry_for" in entry and entry["retry_for"] != prompt:
+            return None
     except Exception:  # noqa: BLE001 - no list only costs the pick
         return None
     ok = isinstance(value, list) and all(isinstance(v, dict) and isinstance(v.get("id"), int)
                                          and isinstance(v.get("text"), str) for v in value)
     return value if fresh and ok and len(value) > 1 else None
+
+
+def clear_awaiting_forget(store, sid: str, *, retry_for: str | None = None,
+                          listed: list[dict] | None = None, now: float | None = None) -> None:
+    """Called when a user turn is saved: the list is for the one message right after it. With
+    `retry_for` (a turn that failed or was cancelled), `listed` is kept for that same message only."""
+    now = time.time() if now is None else now
+    try:
+        record = store.session_subject(sid) or {}
+        entries = dict(record.get("entries") or {})
+        entries.pop(AWAITING_FORGET, None)
+        if retry_for is not None and listed:
+            entries[AWAITING_FORGET] = {"value": listed, "turns": 0, "at": now, "retry_for": retry_for}
+        store.set_session_subject(sid, {**record, "entries": entries})
+    except Exception:  # noqa: BLE001 - best effort, like the rest of the record
+        pass
 
 
 # Words around an address that change nothing: "use sam@x.com", "her email is

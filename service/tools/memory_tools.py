@@ -143,7 +143,10 @@ async def forget(query: str, pick: str = '') -> str:
         # sets this (a HostBoundArg, which no model call can carry); it names ids, never words.
         from service.tools.registry import is_host_bound
         chosen = json.loads(pick) if is_host_bound(pick) else None
-        if not chosen or not store.delete_picked(chosen['id'], chosen['listed']):
+        done = store.delete_picked(chosen['id'], chosen['listed']) if chosen else "changed"
+        if done == "already":
+            return 'Already forgotten: that memory is no longer stored. Nothing else was forgotten.'
+        if done != "forgot":
             return ('Nothing was forgotten: the memories listed last turn have changed since. '
                     'Tell the user plainly that nothing was forgotten, and ask them to say which fact again.')
         return 'Forgot 1 matching memory record, including correction history.'

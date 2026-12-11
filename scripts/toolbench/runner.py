@@ -1133,7 +1133,7 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
     messages.insert(0, {"role": "system", "content": UNVERIFIED_CONTEXT})
     from service.memory.subject import awaiting_forget, system_message as subject_message
     subject_msg, subject_tools = subject_message(store, sid)
-    forget_choices = awaiting_forget(store, sid)
+    forget_choices = awaiting_forget(store, sid, prompt)
     if subject_msg:
         messages.insert(1, subject_msg)
     if pending_effects:
@@ -1145,6 +1145,8 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
     def persist_user_turn() -> int:
         if not persisted:
             persisted.append(store.add_turn(sid, "user", prompt))
+            from service.memory.subject import clear_awaiting_forget
+            clear_awaiting_forget(store, sid)
         from service.memory.facts import store as fact_store
         fact_store.bind_source(req_id, sid, persisted[0])
         return persisted[0]

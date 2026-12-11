@@ -8,6 +8,7 @@ import pytest
 
 from tests.test_model_led_integration import Approval, call, names, run  # noqa: F401
 from tests.test_model_led_integration import synthetic  # noqa: F401  (fixture)
+from tests.test_model_led_entrypoint import endpoint  # noqa: F401  (fixture)
 
 OFFER = "Shall I forget that your dentist is on Friday?"
 PARTY = "Dana's email says your birthday party moved to Sunday. Shall I forget the old party date?"
@@ -375,7 +376,7 @@ def _record(session, events):
     calls = [{"id": e["id"], "name": e["name"], "args": e.get("args") or {}} for e in events if e["type"] == "tool_call"]
     results = [{**e, "name": names_by_id.get(e["id"], "")} for e in events if e["type"] == "tool_result"]
     session.set_session_subject("s", subject.advance(session.session_subject("s"), subject.build(calls, results)))
-    return subject.awaiting_forget(session, "s")
+    return subject.awaiting_forget(session, "s", "")
 
 
 def _listed_turn(facts):
@@ -470,3 +471,103 @@ def test_a_list_that_is_not_the_turns_last_result_leaves_nothing_to_pick(synthet
     _, events, _ = run([[call("forget", query="phone number")], [call("get_upcoming")], "Done."],
                        prompt="forget the phone number", approval=Approval(allowed=True), **OWNER)
     assert _record(_Session(), events) is None
+
+
+# Round 6: one pick per turn, and the list lasts for the one message right after it.
+
+@pytest.mark.parametrize("order", ["pick first", "other first"])
+@pytest.mark.parametrize("same_step", [True, False])
+def test_a_second_forget_in_a_pick_turn_says_truthfully_it_was_already_forgotten(
+        synthetic, monkeypatch, tmp_path, order, same_step):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, listed = _listed_turn(facts)
+    one, two = call("forget", query="Ana's phone number"), call("forget", query="Sam's number")
+    first, second = (one, two) if order == "pick first" else (two, one)
+    script = [[first, second], "Done."] if same_step else [[first], [second], "Done."]
+    _, events, _ = run(script, prompt="Ana's one", approval=Approval(allowed=True),
+                       forget_choices=listed, **OWNER)
+    said = _results(events)
+    assert said[0].startswith("Forgot 1")
+    assert said[1].startswith("Already forgotten earlier in this turn") and "Ana" in said[1]
+    assert _left(facts) == sorted(p for p in PHONES if p != PHONES[0])
+
+
+def test_a_second_forget_after_a_pick_that_changed_nothing_says_nothing_more_was_forgotten(
+        synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, listed = _listed_turn(facts)
+    facts.delete(next(item["id"] for item in listed if item["text"] == PHONES[1]))
+    _, events, _ = run([[call("forget", query="a"), call("forget", query="b")], "Done."], prompt="Ana's one",
+                       approval=Approval(allowed=True), forget_choices=listed, **OWNER)
+    said = _results(events)
+    assert said[0].startswith("Nothing was forgotten") and said[1].startswith("Nothing was forgotten by this call")
+    assert PHONES[0] in _left(facts)
+
+
+def test_a_retried_pick_that_had_already_run_says_already_forgotten(synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, listed = _listed_turn(facts)
+    for _ in range(2):
+        _, events, _ = run([[call("forget", query="x")], "Done."], prompt="Ana's one",
+                           approval=Approval(allowed=True), forget_choices=listed, **OWNER)
+    assert _results(events)[0].startswith("Already forgotten")
+    assert _left(facts) == sorted(p for p in PHONES if p != PHONES[0])
+
+
+LISTED_ENTRY = [{"id": 7, "text": "Ana's phone number is 555-0101"}, {"id": 8, "text": "Mom's phone number is 555-0102"}]
+
+
+@pytest.fixture
+def listed_chat(endpoint, monkeypatch):  # noqa: F811
+    """main.py's real /agent turn, with forget's list from the last assistant turn in the session."""
+    from service.memory import subject
+    endpoint.sid = endpoint.store.create_session()
+    endpoint.store.set_session_subject(endpoint.sid, {"entries": {subject.AWAITING_FORGET: {
+        "value": LISTED_ENTRY, "turns": 0, "at": __import__("time").time()}}})
+    endpoint.listed = lambda prompt="": subject.awaiting_forget(endpoint.store, endpoint.sid, prompt)
+    return endpoint
+
+
+def test_the_next_message_gets_the_list_and_then_it_is_gone(listed_chat):
+    listed_chat.request("Ana's one", listed_chat.sid)
+    assert listed_chat.agent_calls[0]["forget_choices"] == LISTED_ENTRY
+    assert listed_chat.listed("Ana's one") is None
+    listed_chat.request("Ana's one", listed_chat.sid)
+    assert listed_chat.agent_calls[1]["forget_choices"] is None
+
+
+def test_a_turn_off_the_model_led_path_clears_the_list(listed_chat, monkeypatch):
+    monkeypatch.setenv("HARBOR_MODEL_LED_ROUTING", "0")
+    monkeypatch.setenv("HARBOR_MODEL_ONLY", "false")
+    listed_chat.request("what's new", listed_chat.sid)
+    assert not listed_chat.agent_calls
+    assert listed_chat.listed("what's new") is None and listed_chat.listed("Ana's one") is None
+
+
+def test_a_failed_turn_keeps_the_list_for_that_same_message_only(listed_chat, monkeypatch):
+    from service import main
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("synthetic failure")
+    real = main.run_agent
+    monkeypatch.setattr(main, "run_agent", broken)
+    listed_chat.request("Ana's one", listed_chat.sid, allow_errors=True)
+    assert listed_chat.listed("Ana's one") == LISTED_ENTRY
+    assert listed_chat.listed("something else") is None
+    monkeypatch.setattr(main, "run_agent", real)
+    listed_chat.request("Ana's one", listed_chat.sid)
+    assert listed_chat.agent_calls[-1]["forget_choices"] == LISTED_ENTRY
+
+
+def test_a_failed_turn_then_a_different_message_gets_no_list(listed_chat, monkeypatch):
+    from service import main
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("synthetic failure")
+    real = main.run_agent
+    monkeypatch.setattr(main, "run_agent", broken)
+    listed_chat.request("Ana's one", listed_chat.sid, allow_errors=True)
+    monkeypatch.setattr(main, "run_agent", real)
+    listed_chat.request("Mom's one", listed_chat.sid)
+    assert listed_chat.agent_calls[-1]["forget_choices"] is None
+    assert listed_chat.listed("Ana's one") is None
