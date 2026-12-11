@@ -99,6 +99,6 @@ for desktop in gnome kwin; do
     worked=yes
     drawn "/out/$ID-$desktop.png" || worked=no
     if grep -q "^Traceback" "/out/$desktop.log"; then echo "Harbor's window failed on $desktop" >&2; worked=no; fi
-    judge "$ID" "$desktop" $worked "/out/$desktop.log" /out/known-failure.txt || failed=1
+    judge "$ID" "$desktop" $worked "/out/$desktop.log" "/out/$ID-$desktop.png" /out/known-failure.txt || failed=1
 done
 exit $failed
