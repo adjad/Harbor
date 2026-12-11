@@ -6,6 +6,7 @@ set -eu
 . /etc/os-release
 step() { echo; echo "== $PRETTY_NAME: $*"; }
 . /repo/tests/linux/packages/stand_in_model.sh
+. /repo/tests/linux/packages/pictures.sh
 
 step "install"
 case "$ID" in
@@ -88,9 +89,12 @@ step "the window"
 more $screen
 as_person "Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     export DISPLAY=:7 GSK_RENDERER=cairo
-    dbus-run-session -- harbor window >/tmp/window.log 2>&1 & sleep 25
-    import -window root /tmp/window.png; cat /tmp/window.log"
+    dbus-run-session -- harbor window >/tmp/window.log 2>&1 & window=\$!; sleep 25
+    import -window root /tmp/window.png; cat /tmp/window.log
+    kill -0 \$window || { echo 'the window ended by itself' >&2; exit 1; }"
 cp /tmp/window.png "/out/window-$ID.png"
+drawn "/out/window-$ID.png"
+if grep -q "^Traceback" /tmp/window.log; then echo "the window failed" >&2; exit 1; fi
 pkill -u person || true
 
 # A press on an old notification, or another program's call: nothing runs, and the bus starts it.
