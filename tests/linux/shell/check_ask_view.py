@@ -83,6 +83,17 @@ def test_the_box_has_the_keyboard_and_a_suggestion_is_sent(view):
     assert appears(view.talk, "What's due this week?")
 
 
+def test_what_was_sent_is_in_the_very_next_frame(view):
+    """The first frames on a new computer take a tenth of a second or more each."""
+    seen = []
+    view.model.box = "hello"
+    view.queue_draw()
+    view.window.get_frame_clock().connect("before-paint", lambda *_: seen.append(view.talk.get_visible()))
+    view.model.submit()
+    shot.settle(100)
+    assert seen and seen[0]
+
+
 def test_the_shortcut_shows_once_the_desktop_has_confirmed_it(view):
     keys = view.ctx.shell.keys
     ask_key = next(k for k in keys if k["id"] == "ask")
