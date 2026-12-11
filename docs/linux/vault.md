@@ -10,15 +10,15 @@ page says what is different here. The code is `service/linux/vault.py`.
   folder: AES-256-GCM for content, AES-256-EME for names, through FUSE, without root. It
   needs the `gocryptfs` (2.x) and `fuse3` packages. `availability()` says in one sentence
   what is missing.
-- The encrypted files are in `$XDG_DATA_HOME/harbor/vault/cipher` (normally
-  `~/.local/share/harbor/vault/cipher`), and the record is `vault.json` beside it, 0600 in
-  a 0700 folder. If that isn't the usual folder, a small file in the usual one names it, so
-  a launch without the same variable doesn't take the vault for "off".
-- The models stay outside, in `$XDG_DATA_HOME/harbor/engine/models`.
+- The encrypted files are in `~/.local/share/harbor/vault/cipher`, and the record is
+  `vault.json` beside it, 0600 in a 0700 folder. `XDG_DATA_HOME` is not followed here: a
+  launch without the same value would not find the record, and would take a locked vault for
+  "off".
+- The models stay outside, in `~/.local/share/harbor/engine/models`.
 - With `HARBOR_HOME` set there is no vault.
 - Open means that the kernel's mount table shows a gocryptfs mount of our own encrypted
-  folder on exactly `~/.moe`, and the vault's marker is in it. A marker in a plain folder
-  doesn't count.
+  folder on exactly `~/.moe`, gocryptfs answers, and the vault's marker is in it. A marker
+  in a plain folder doesn't count, nor does a mount whose gocryptfs has died.
 
 ## The key and the recovery key
 

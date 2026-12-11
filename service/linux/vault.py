@@ -108,10 +108,9 @@ def not_ours(path: Path) -> str:
 # --- where things are -------------------------------------------------------------------
 
 class Layout:
-    def __init__(self, home: Path, support: Path, usual: Path):
+    def __init__(self, home: Path, support: Path):
         self.home = home            # ~/.moe, the mount point
-        self.support = support      # $XDG_DATA_HOME/harbor/vault
-        self.usual = usual          # ~/.local/share/harbor/vault, which names `support` when that is elsewhere
+        self.support = support      # ~/.local/share/harbor/vault
         self.engine = support.parent / "engine"     # whose models/ holds the models while the vault is on
         self.cipher = support / "cipher"
         self.state = support / "vault.json"
@@ -127,7 +126,7 @@ class Layout:
     @classmethod
     def standard(cls, user_home: Path | None = None) -> "Layout":
         user_home = Path(user_home) if user_home else Path.home()
-        return cls(user_home / ".moe", shared.linux_support_dir(user_home), shared.linux_usual_support_dir(user_home))
+        return cls(user_home / ".moe", shared.support_dir(user_home))
 
 
 # --- the mount table --------------------------------------------------------------------
@@ -173,12 +172,21 @@ def vault_mount(home: Path, cipher: Path, mountinfo: Path | None = None) -> str:
     return "vault" if top.kind == "fuse.gocryptfs" and top.source in sources else "other"
 
 
+def ask(home: Path) -> None:
+    """Raises if what is mounted on `home` doesn't answer. stat() and lstat() don't tell: for a
+    moment after gocryptfs has died, the kernel still answers them from memory. It never keeps
+    the answer to statvfs, so that one has to come from gocryptfs."""
+    os.statvfs(home)
+
+
 def is_open(home: Path, cipher: Path, mountinfo: Path | None = None) -> bool:
     """service/vault.is_unlocked's question: our own vault is mounted on ~/.moe, answers,
     and carries its marker. A marker in a plain folder is not enough."""
     try:
-        return (vault_mount(home, cipher, mountinfo) == "vault"
-                and stat.S_ISREG(os.lstat(home / MARKER).st_mode))
+        if vault_mount(home, cipher, mountinfo) != "vault":
+            return False
+        ask(home)
+        return stat.S_ISREG(os.lstat(home / MARKER).st_mode)
     except OSError:
         return False
 
@@ -224,9 +232,6 @@ class Runner:
 class Files:
     """Every change the vault makes to the disk, one method each, so a test can stop at any
     of them. No method follows a link in the last part of a path."""
-
-    def stat(self, path: Path) -> os.stat_result:
-        return os.stat(path)
 
     def free(self, path: Path) -> int:
         info = os.statvfs(path)
@@ -568,8 +573,6 @@ class Vault:
     def _write(self, record: dict) -> None:
         """In one rename, and on the disk before this returns."""
         self._make_support()
-        if self.layout.support != self.layout.usual:
-            self._write_pointer()
         record = {key: value for key, value in record.items() if value is not None}
         self._replace(self.layout.state, json.dumps(record, sort_keys=True).encode())
 
@@ -581,23 +584,10 @@ class Vault:
         self.files.rename(temporary, path)
         self.files.fsync(path.parent)
 
-    def _write_pointer(self) -> None:
-        """Names this folder in the usual place: see shared.linux_support_dir."""
-        pointer = self.layout.usual / shared.LINUX_POINTER
-        data = os.fsencode(self.layout.support)
-        with contextlib.suppress(OSError):
-            if pointer.read_bytes() == data:
-                return
-        self._make(self.layout.usual)
-        self._replace(pointer, data)
-
     def _forget_record(self) -> None:
         if present(self.layout.state):
             self.files.unlink(self.layout.state)
             self.files.fsync(self.layout.support)
-        pointer = self.layout.usual / shared.LINUX_POINTER
-        if self.layout.support != self.layout.usual and present(pointer):
-            self.files.unlink(pointer)
 
     def _make(self, folder: Path) -> None:
         """A folder and the ones above it, each 0700 when made here."""
@@ -688,9 +678,10 @@ class Vault:
         found = vault_mount(self.layout.home, self.layout.cipher, self.mountinfo)
         if found == "vault":
             try:
-                self.files.stat(self.layout.home)
+                ask(self.layout.home)
             except OSError as error:
-                if error.errno == errno.ENOTCONN:
+                # Aborted: it died while this question was waiting for it.
+                if error.errno in (errno.ENOTCONN, errno.ECONNABORTED):
                     return "dead"
                 raise
         return found
@@ -995,7 +986,7 @@ class Vault:
                 raise VaultError(f"A plain copy from an earlier attempt is still at {copy}.")
         support, inside = os.path.realpath(layout.support), os.path.realpath(home)
         if support == inside or support.startswith(inside + "/"):
-            raise VaultError("Harbor's vault can't be kept inside ~/.moe. Change XDG_DATA_HOME, and try again.")
+            raise VaultError("Harbor's vault can't be kept inside ~/.moe.")
         if re.search(r"[,\\\x00-\x1f]", f"{layout.cipher}{home}"):
             # The mount table and fusermount3 both write these in other ways.
             raise VaultError("The vault can't be used in a folder whose name has a comma or a backslash in it.")

@@ -101,7 +101,7 @@ class Person:
     def __init__(self, root: Path, name: str, *, small: bool = False):
         self.user = root / name
         support = self.user / ".local/share/harbor/vault"
-        self.layout = V.Layout(self.user / ".moe", support, support)
+        self.layout = V.Layout(self.user / ".moe", support)
         self.home, self.store = self.layout.home, Store()
         self.home.mkdir(parents=True)
         os.chmod(self.home, 0o700)
@@ -307,9 +307,13 @@ def ordinary_life(root: Path) -> None:
     (one.home / V.MARKER).unlink()
     check("it opens again at the next launch", not one.refused() and one.look() == one.before)
 
+    # Looked up right before, so the kernel still remembers the folder and the marker.
+    os.lstat(one.home / V.MARKER)
     one.kill_daemon()
     check("a dead vault is seen as dead", one.vault().mounted() == "dead", one.vault().mounted())
-    check("and not as open", not shared.is_unlocked(shared.read_state(one.user), one.user))
+    check("and not as open, by the service or in settings",
+          not shared.is_unlocked(shared.read_state(one.user), one.user) and shared.locked_reason(one.user) is not None
+          and not one.vault().is_unlocked() and not one.vault().status()["open"])
     check("the next launch clears it and opens the vault", not one.refused() and one.look() == one.before)
 
     lost_keys(root, one, key)

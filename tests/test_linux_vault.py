@@ -55,11 +55,6 @@ class CountingFiles(V.Files):
     def __init__(self, world):
         self.world, self.space = world, 1 << 50
 
-    def stat(self, path):
-        if self.world.dead and Path(path) == self.world.home:
-            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
-        return super().stat(path)
-
     def free(self, path):
         return self.space
 
@@ -188,7 +183,7 @@ class World:
         self.user.mkdir()
         self.home = self.user / ".moe"
         support = self.user / ".local" / "share" / "harbor" / "vault"
-        self.layout = V.Layout(self.home, support, support)
+        self.layout = V.Layout(self.home, support)
         self.mountinfo, self.under = tmp_path / "mountinfo", tmp_path / "bare mount point"
         self.mounted, self.dead, self.before = None, False, None
         self.count = Counter()
@@ -226,6 +221,12 @@ class World:
             self._table()
 
     reboot = unmount
+
+    def ask(self, home):
+        """A dead mount answers this with an error. Everything else about it still looks well here,
+        as it does for a moment on a real one, from what the kernel remembers."""
+        if self.dead and Path(home) == self.home:
+            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
 
     # what a test does
     def vault(self):
@@ -291,6 +292,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.delenv("HARBOR_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     made = World(tmp_path)
+    monkeypatch.setattr(V, "ask", made.ask)
     made.home.mkdir(mode=0o700)
     made.fill()
     yield made
@@ -488,6 +490,70 @@ def test_a_program_is_run_with_nothing_of_ours_around_it(monkeypatch):
     assert V.Runner().run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=0.2)[0] == -1
 
 
+class SecretsLocked(Store.SecretsError):
+    pass
+
+
+class SecretsUnavailable(Store.SecretsError):
+    pass
+
+
+CANNOT_TELL = (SecretsLocked("Your keyring is locked."), SecretsUnavailable("Your keyring isn't there right now."))
+
+
+def cannot_tell(world, monkeypatch, error, *names):
+    def refuse(*_, **__):
+        raise error
+    for name in names:
+        monkeypatch.setattr(world.store, name, refuse, raising=False)
+
+
+@pytest.mark.parametrize("error", CANNOT_TELL, ids=("locked", "unavailable"))
+def test_a_store_that_cannot_tell_is_never_taken_for_no_key_when_turning_on(world, monkeypatch, error):
+    """There may be a key: no new one, nothing encrypted, nothing deleted."""
+    world.store.items[V.SERVICE, V.ACCOUNT] = old = "ab" * 32
+    before, made = snapshot(world.home), []
+    cannot_tell(world, monkeypatch, error, "get", "exists", "delete")
+    monkeypatch.setattr(V, "new_key", lambda: made.append(1) or "cd" * 32)
+    world.vault().request(on=True)
+    world.vault().prepare()
+    assert str(error) in world.vault().last_problem()
+    assert not made and world.key() == old and world.record() is None and not world.layout.cipher.exists()
+    assert snapshot(world.home) == before and "key set" not in world.count.names
+
+
+@pytest.mark.parametrize("error", CANNOT_TELL, ids=("locked", "unavailable"))
+def test_a_store_that_cannot_tell_at_launch_changes_nothing(world, monkeypatch, error):
+    """Even with a turn-off asked for: the vault, its key, its record and the request all stay."""
+    world.turn_on()
+    inside, key, record = snapshot(world.home), world.key(), world.record()
+    world.vault().close()
+    encrypted = snapshot(world.layout.cipher)
+    world.vault().request(on=False)
+    with monkeypatch.context() as patch:
+        cannot_tell(world, patch, error, "get", "exists", "delete")
+        with pytest.raises(V.VaultError) as refused:
+            world.vault().prepare()
+    assert refused.value.code == "key_unreadable" and refused.value.recovery_helps
+    assert world.key() == key and world.record() == record and world.layout.turn_off.exists()
+    assert snapshot(world.layout.cipher) == encrypted and not world.mounted and os.listdir(world.home) == []
+    world.layout.turn_off.unlink()
+    world.vault().prepare()
+    assert snapshot(world.home) == inside
+
+
+@pytest.mark.parametrize("error", CANNOT_TELL, ids=("locked", "unavailable"))
+def test_a_key_that_may_still_be_there_after_a_turn_off_is_not_used_again(world, monkeypatch, error):
+    world.turn_on()
+    old = world.key()
+    with monkeypatch.context() as patch:
+        cannot_tell(world, patch, error, "delete")
+        world.turn_off()
+    assert world.record() is None and world.key() == old and world.layout.fresh_key.exists()
+    world.turn_on()
+    assert world.key() != old
+
+
 # --- what counts as open -----------------------------------------------------------------------------
 
 def test_a_planted_marker_in_a_plain_folder_is_not_an_open_vault(world):
@@ -537,6 +603,26 @@ def test_a_dead_mount_is_cleared_and_opened_again(world):
     world.vault().prepare()
     assert snapshot(world.home) == inside
     assert [c for c in world.programs.calls if "-z" in c]
+
+
+@pytest.mark.parametrize("number", (errno.ENOTCONN, errno.ECONNABORTED))
+def test_a_dead_mount_is_open_to_nobody(world, monkeypatch, number):
+    """Its marker can still be looked up for a moment, from the kernel's memory."""
+    world.turn_on()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(V, "MOUNTINFO", world.mountinfo)
+    record = shared.read_state(world.user)
+    assert shared.is_unlocked(record, world.user) and shared.locked_reason(world.user) is None
+
+    def dead(home):
+        raise OSError(number, "gone")
+    monkeypatch.setattr(V, "ask", dead)
+    assert (world.home / V.MARKER).is_file()
+    assert not V.is_open(world.home, world.layout.cipher)
+    assert not shared.is_unlocked(record, world.user) and shared.locked_reason(world.user)
+    assert world.vault().mounted() == "dead" and not world.vault().is_unlocked()
+    status = world.vault().status()
+    assert not status["open"] and not status["can_turn_off"]
 
 
 def test_a_busy_vault_is_tried_again_and_never_forced(world):
@@ -878,25 +964,27 @@ def test_waits_for_a_mount_a_killed_launch_had_started(world, tmp_path):
 
 # --- where the record is ------------------------------------------------------------------------------------------------
 
-def test_a_launch_without_the_same_data_folder_still_finds_the_vault(tmp_path, monkeypatch):
+def test_the_record_is_found_whatever_the_data_folder_variable_says(tmp_path, monkeypatch):
+    """A vault turned on from a terminal with XDG_DATA_HOME must not look off from the desktop,
+    which doesn't have it, nor the other way round."""
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     monkeypatch.setenv("HOME", str(tmp_path))
-    usual, chosen = tmp_path / ".local/share/harbor/vault", tmp_path / "data/harbor/vault"
-    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    assert shared.support_dir() == usual
-    monkeypatch.setenv("XDG_DATA_HOME", "relative")
-    assert shared.support_dir() == usual
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    assert shared.support_dir() == chosen
-    vault = V.Vault(V.Layout.standard(), V.Keys(Store(Counter())), files=V.Files())
-    vault._write({"schema_version": 1, "state": "active", "mountpoint": str(tmp_path / ".moe")})
-    assert stat.S_IMODE(os.lstat(chosen).st_mode) == 0o700 and stat.S_IMODE(os.lstat(chosen / "vault.json").st_mode) == 0o600
-    monkeypatch.delenv("XDG_DATA_HOME")
-    assert shared.support_dir() == chosen and shared.read_state()["state"] == "active"
-    vault._forget_record()
-    assert shared.support_dir() == usual and not (usual / shared.LINUX_POINTER).exists()
-    (usual / shared.LINUX_POINTER).write_text("relative/path")
-    assert shared.support_dir() == usual
+    monkeypatch.delenv("HARBOR_HOME", raising=False)
+    settings = (None, str(tmp_path / "data"), "relative")
+    for first in settings:
+        for second in settings:
+            for value in (first, second):
+                monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+                if value:
+                    monkeypatch.setenv("XDG_DATA_HOME", value)
+                if value is first and shared.read_state() is None:
+                    vault = V.Vault(V.Layout.standard(), V.Keys(Store(Counter())), files=V.Files())
+                    vault._write({"schema_version": 1, "state": "active", "mountpoint": str(tmp_path / ".moe")})
+            assert shared.read_state()["state"] == "active" and shared.locked_reason()
+            assert V.Layout.standard().state == shared.state_path()
+            vault._forget_record()
+    folder = tmp_path / ".local/share/harbor/vault"
+    assert stat.S_IMODE(os.lstat(folder).st_mode) == 0o700
 
 
 def test_the_mac_still_looks_where_it_did(tmp_path, monkeypatch):
