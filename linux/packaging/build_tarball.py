@@ -114,7 +114,8 @@ PYTHON_SOURCES = {
     },
 }
 HARBOR_SOURCE = "https://github.com/adjad/Harbor"
-ICON = REPO / "docs" / "assets" / "harbor-icon.png"
+HERE = Path(__file__).resolve().parent
+APP_ID = "com.harbor.assistant"
 # Imported by the bundled interpreter after a native install: a wrong or missing
 # wheel fails the build here rather than on someone's machine.
 SMOKE_IMPORTS = "fastapi, uvicorn, httpx, yaml, pydantic, docx, openpyxl, pptx, pypdf"
@@ -431,9 +432,48 @@ def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     os.chmod(target, mode)
 
 
+# Python, and what a window draws with. Anything else in these folders is a mistake.
+SHELL_FILES = (".py", ".css", ".svg", ".png", ".json", ".js", ".ui", ".xml", ".typelib")
+
+
+def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] | None = SHELL_FILES) -> None:
+    """Every file of one of linux/'s folders, caches and tests left out."""
+    for path in sorted(source.rglob("*")):
+        inside = path.relative_to(source)
+        if any(part in ("__pycache__", "tests") or part.startswith(".") for part in inside.parts):
+            continue
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise BuildError(f"refusing {path}: not a regular file")
+        if path.is_file() and (suffixes is None or path.suffix in suffixes):
+            _copy(path, dest / inside, 0o755 if path.stat().st_mode & 0o111 else 0o644)
+
+
 def copy_shell(dest: Path) -> None:
-    for source in sorted((LINUX / "harbor_shell").glob("*.py")):
-        _copy(source, dest / source.name)
+    """The shell and `harbor doctor`, side by side on the system Python's path."""
+    copy_tree(LINUX / "harbor_shell", dest / "harbor_shell")
+    copy_tree(LINUX / "doctor" / "harbor_doctor", dest / "harbor_doctor")
+
+
+def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
+    """The menu entry (its Exec is filled in where it is installed), icons and metainfo."""
+    _copy(HERE / f"{APP_ID}.desktop", share / "applications" / f"{APP_ID}.desktop")
+    metainfo = (HERE / f"{APP_ID}.metainfo.xml").read_text(encoding="utf-8")
+    _write(share / "metainfo" / f"{APP_ID}.metainfo.xml",
+           metainfo.replace("@VERSION@", version).replace("@DATE@", build_time.strftime("%Y-%m-%d")))
+    icons = share / "icons" / "hicolor"
+    for source in sorted((HERE / "icons").glob("*.png")):
+        _copy(source, icons / f"{source.stem}x{source.stem}" / "apps" / f"{APP_ID}.png")
+    _copy(HERE / "harbor-icon.svg", icons / "scalable" / "apps" / f"{APP_ID}.svg")
+    _copy(HERE / "harbor-symbolic.svg", icons / "symbolic" / "apps" / f"{APP_ID}-symbolic.svg")
+
+
+def compile_bytecode(python_dir: Path, stage: Path, folders: list[Path]) -> None:
+    """Ship compiled Python, so a first start does not compile the whole service in a folder
+    it may not write to. unchecked-hash: the files never change after the build, and no
+    build time or path gets in. Only this CPU's own interpreter can make them."""
+    subprocess.run([str(python_dir / "bin" / "python3"), "-I", "-B", "-m", "compileall", "-q", "-j", "0",
+                    "--invalidation-mode", "unchecked-hash", "-s", str(stage), *map(str, folders)],
+                   check=True, env=_pip_env())
 
 
 def make_tarball(stage: Path, out: Path, mtime: int) -> str:
@@ -469,7 +509,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
           python_archive: Path, engine_archive: Path, lock: Lock, sources: list[str],
           repo: Path = REPO, requirements: Path = RUNTIME_LOCK,
           wheel_installer: Callable[..., None] = install_wheels, wheel_dir: Path | None = None,
-          icon: Path | None = ICON, llama_licenses: Path = LLAMA_LICENSE_SOURCE,
+          bytecode: Callable[[Path, Path, list[Path]], None] | None = None, llama_licenses: Path = LLAMA_LICENSE_SOURCE,
           python_licenses: Path = PYTHON_LICENSE_SOURCE) -> tuple[Path, str]:
     if arch not in ARCHES:
         raise BuildError(f"unsupported architecture {arch}")
@@ -491,7 +531,9 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         lib.mkdir(parents=True)
 
         _copy(LINUX / "bin" / "harbor", stage / "bin" / "harbor", 0o755)
-        copy_shell(lib / "shell" / "harbor_shell")
+        copy_shell(lib / "shell")
+        if (LINUX / "jail").is_dir():
+            copy_tree(LINUX / "jail", lib / "jail", suffixes=None)
         copy_sources(repo, sources, lib / "backend")
         if not (lib / "backend" / "service" / "main.py").is_file():
             raise BuildError("service/main.py is not among the packaged sources")
@@ -514,9 +556,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
 
         share = stage / "share"
         _copy(LINUX / "engine.lock.json", share / "harbor" / "engine.lock.json")
-        _copy(LINUX / "packaging" / "harbor.desktop", share / "applications" / "harbor.desktop")
-        if icon is not None and icon.is_file():
-            _copy(icon, share / "icons" / "harbor.png")
+        copy_desktop_files(share, version, build_time)
         doc = share / "doc" / "harbor"
         _copy(repo / "LICENSE", doc / "LICENSE")
         _copy(requirements, doc / "requirements-linux-runtime.lock")
@@ -544,6 +584,8 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
             python_source_notes(python_pin, commit)))
         _copy(LINUX / "packaging" / "install.sh", stage / "install.sh", 0o755)
 
+        if bytecode is not None:
+            bytecode(lib / "python", stage, [lib / "python" / "lib", lib / "site-packages", lib / "backend"])
         digest = make_tarball(stage, tarball, int(build_time.timestamp()))
     return tarball, digest
 
@@ -583,7 +625,8 @@ def main(argv: list[str] | None = None) -> int:
             arch=args.arch, version=args.version or repo_version(), commit=args.commit,
             build_time=_build_time(args.build_time), out=out, python_archive=python_archive,
             engine_archive=engine_archive, lock=lock, sources=service_files(REPO),
-            wheel_dir=args.wheel_dir)
+            wheel_dir=args.wheel_dir,
+            bytecode=compile_bytecode if platform.system() == "Linux" and host_arch() == args.arch else None)
     except (BuildError, fetch.FetchError, ValueError, OSError, tarfile.TarError,
             subprocess.CalledProcessError) as error:
         print(f"build_tarball: {error}", file=sys.stderr)

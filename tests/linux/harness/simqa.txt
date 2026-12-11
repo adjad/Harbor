@@ -1,0 +1,3 @@
+# The harness's own tests: private buses, loopback servers, invented mail.
+tests/linux/harness/test_harness.py
+tests/linux/harness/test_run.py
