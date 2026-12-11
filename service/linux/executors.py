@@ -5,6 +5,8 @@ through the handler a feature registered (service/assistant/outbox.py calls run(
     executors.register("send_email", send)      # in the feature's start(app)
 
     async def send(event: dict) -> dict:        # or a plain function, run in a thread
+        ...                                     # look things up, build the message
+        executors.begin()                       # right before anything can leave or change
         return {"ok": True, "status": "succeeded", "error": ""}
 
 `event` is what the Mac app is sent: type, action_id and the payload's own fields. The
@@ -16,9 +18,15 @@ offered only while its executor is registered (service/linux/capabilities.py).
   happened, so it is never tried again by itself.
 - Raise it only before the first recipient is contacted. Once one of several has been,
   nothing can be proved about the whole send any more: let the error out instead.
-- A handler still working when the caller stops waiting (a Stop, a timeout) is left to
-  finish. When Harbor quits or is reset, what is running gets a few seconds and nothing new
-  starts; what still isn't done is cut off and reported as unknown. finish() does that.
+- begin() is the point of no return, and the only one: once the person has been answered
+  (a timeout, a Stop, Harbor quitting), it raises NotAttempted, so nothing starts behind
+  their back. Every send and every calendar or reminder change must call it right before the
+  first request that could take effect, in whatever thread makes that request. A success
+  without it is reported as unknown. A change that turns out to be there already calls it too.
+- A handler past begin() when the caller stops waiting is left to finish, and the person is
+  told the outcome is unknown. Before begin(), they are told that nothing was done. When
+  Harbor quits or is reset, what is running gets a few seconds and nothing new starts; what
+  still isn't done is cut off. finish() does that.
 - A change cut off between its claim and its saved receipt is never tried again: the next
   request for it says unknown. Reading the item back to settle it is the calendar and
   reminder parts' job (AssistantStore.complete_calendar_action(..., reconcile=True)).
@@ -29,8 +37,11 @@ ask_shell() is the other direction: the few things only a program with a window 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import inspect
 import logging
+import threading
 from typing import Awaitable, Callable, Coroutine
 
 log = logging.getLogger(__name__)
@@ -39,15 +50,82 @@ Handler = Callable[[dict], "dict | Awaitable[dict]"]
 
 _handlers: dict[str, Handler] = {}
 _service_loop: asyncio.AbstractEventLoop | None = None
-_running: set[asyncio.Task] = set()     # actions being carried out now
+_running: dict[asyncio.Task, Start] = {}    # actions being carried out now
 _closing = False                        # Harbor is quitting or being reset: start nothing
 
 CLOSING = "Harbor was closing, so nothing was done."
 NOTHING_SET_UP = "Nothing on this computer is set up for Harbor to do that, so nothing was done."
 
 
+TOO_LATE = "Harbor didn't get to this in time, so nothing was done."
+
+
 class NotAttempted(Exception):
     """Proof that nothing was sent or changed. Its text is shown to the person."""
+
+
+class Start:
+    """Whether one action may still start. Its handler and the request waiting for it race
+    for this, from any thread, and exactly one wins: after give_up() says True nothing has
+    started and nothing can; when it says False, the action may have taken effect."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.begun = self._closed = False
+
+    def begin(self) -> bool:
+        """True when the action may go ahead. More calls, for a second recipient, stay True."""
+        with self._lock:
+            if not self._closed:
+                self.begun = True
+            return self.begun
+
+    def give_up(self) -> bool:
+        with self._lock:
+            self._closed = True
+            return not self.begun
+
+
+_starts: dict[str, Start] = {}          # by action_id, while the action runs
+_current: contextvars.ContextVar[Start] = contextvars.ContextVar("harbor_action_start")
+
+
+def start() -> Start:
+    """The running action's Start, to carry into a thread that asyncio.to_thread didn't make
+    (run_in_executor and Thread don't pass it on). RuntimeError outside an action."""
+    try:
+        return _current.get()
+    except LookupError:
+        raise RuntimeError("not inside an action: take executors.start() before changing thread") from None
+
+
+def begin() -> None:
+    """Call right before the first thing that can't be taken back. NotAttempted when the
+    person has already been answered."""
+    if not start().begin():
+        raise NotAttempted(TOO_LATE)
+
+
+@contextlib.contextmanager
+def unwaited():
+    """For a write Harbor makes by itself, with nobody waiting for an answer (Day's own blocks,
+    a reminder sync), through code that calls begin(). Enter it in the task that writes, around
+    the writes. It replaces whatever action that task inherited: neither can stop or start the
+    other. NotAttempted when Harbor is quitting."""
+    if _closing:
+        raise NotAttempted(CLOSING)
+    token = _current.set(Start())
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def give_up(action_id: str) -> bool:
+    """Nobody waits for this action any more (outbox.py). True: it had not begun and now
+    never will. False: it had, or it isn't running here."""
+    found = _starts.get(action_id)
+    return found is not None and found.give_up()
 
 
 def register(kind: str, handler: Handler) -> Callable[[], None]:
@@ -87,9 +165,12 @@ def available(kind: str | None = None) -> bool:
 async def call(kind: str, event: dict) -> dict:
     """Run the handler for `event` and return its result dict. NotAttempted and every
     other exception come out; outbox.py decides what each one means."""
+    from service.assistant import outbox
     work = _handlers.get(kind)
     if _closing or work is None:
         raise NotAttempted(CLOSING if _closing else NOTHING_SET_UP)
+    this = _starts.get(str(event.get("action_id"))) or Start()
+    token = _current.set(this)
     try:
         result = (work(dict(event)) if inspect.iscoroutinefunction(work)
                   else await asyncio.to_thread(work, dict(event)))
@@ -97,16 +178,27 @@ async def call(kind: str, event: dict) -> dict:
             result = await result
     except SystemExit as exc:               # it would end the whole service
         raise RuntimeError(f"the {kind} executor tried to stop Harbor") from exc
+    finally:
+        _current.reset(token)
     if not isinstance(result, dict):
         raise TypeError(f"the {kind} executor returned no result")
+    if result.get("ok") is True and not this.begun and kind in outbox.OUTBOUND | outbox.NATIVE:
+        # It can act after the person was told that nothing was done.
+        raise RuntimeError(f"the {kind} executor never called begin()")
     return result
 
 
-def run(work: Coroutine, name: str) -> None:
+def run(work: Coroutine, name: str, action_id: str) -> None:
     """Carry out one action apart from the request waiting for it (outbox.py)."""
+    this = _starts[action_id] = Start()
     task = asyncio.get_running_loop().create_task(work, name=name)
-    _running.add(task)
-    task.add_done_callback(_running.discard)
+    _running[task] = this
+
+    def done(_task: asyncio.Task) -> None:
+        _running.pop(task, None)
+        if _starts.get(action_id) is this:
+            del _starts[action_id]
+    task.add_done_callback(done)
 
 
 async def finish(seconds: float) -> list[str]:
@@ -119,6 +211,7 @@ async def finish(seconds: float) -> list[str]:
         return []
     _done, left = await asyncio.wait(set(_running), timeout=seconds)
     for task in left:
+        _running[task].give_up()            # a thread can't be stopped, but it can't begin any more
         task.cancel()
     if left:
         log.warning("%d action(s) didn't finish before Harbor stopped", len(left))
