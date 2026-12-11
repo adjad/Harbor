@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import runpy
+import secrets
 import shutil
 import socket
 import subprocess
@@ -32,6 +33,15 @@ def check(what: str, good: bool, detail: object = "") -> None:
     print(("ok    " if good else "FAIL  ") + what + ("" if good else f"   [{str(detail)[:600]}]"), flush=True)
     if not good:
         failures.append(what)
+
+
+def started(command, **kwargs):
+    """subprocess.run for a command of the sandbox, which says first that it did start."""
+    from service.linux import sandbox
+    done = subprocess.run(command, **command.given, **{"capture_output": True, "text": True, **kwargs})
+    if trouble := sandbox.settle(command):
+        check("the sandbox started what it was given", False, (trouble, done.returncode, done.stderr))
+    return done
 
 
 def syscall_numbers() -> None:
@@ -65,15 +75,30 @@ def shell_checks(home: Path, data: Path, form) -> None:
 
     def run(command: str, *, timeout: float = 60, read_only: bool = False):
         with sandbox.watched() as undone:
-            done = subprocess.run(sandbox.shell(["/bin/sh", "-c", command], read_only=read_only), capture_output=True,
-                                  text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=home,
-                                  env=child_environment())
+            done = started(sandbox.shell(["/bin/sh", "-c", command], read_only=read_only),
+                           stdin=subprocess.DEVNULL, timeout=timeout, cwd=home, env=child_environment())
         return done.returncode, done.stdout + done.stderr, undone
 
-    started = time.monotonic()
+    at = time.monotonic()
     code, out, _ = run("echo hello | tr a-z A-Z; exit 7")
     check("a pipeline runs and keeps its exit code", code == 7 and "HELLO" in out, (code, out))
-    print(f"      one command took {time.monotonic() - started:.2f} s")
+    print(f"      one command took {time.monotonic() - at:.2f} s")
+    # systemd-run from v258 replaces ${NAME} and $$ in a command line it is given. With the
+    # first two changed, `rm -rf ~/"${d}"` would have been `rm -rf ~/""`.
+    code, out, _ = run('d=Projects/tmp; mkdir -p ~/"${d}" && echo "[${d}] [$d] [${HOME}] [$$] [${nothing}] [%h] [%%]"')
+    said = re.fullmatch(r"\[Projects/tmp\] \[Projects/tmp\] \[(.*)\] \[(\d+)\] \[\] \[%h\] \[%%\]\s*", out)
+    check("a command arrives exactly as it was approved", code == 0 and said and said[1] == str(home)
+          and (home / "Projects/tmp").is_dir(), (code, out))
+    run('d=Projects/tmp; rm -rf ~/"${d}"')
+    check("and removes only what it names", not (home / "Projects/tmp").exists() and (home / "Documents/note.txt").exists())
+    # started() has checked that the sandbox says the command ran, whatever is done here.
+    code, out, _ = run("for f in /proc/[0-9]*/fd/*; do echo refused > $f; done 2>/dev/null; "
+                       "echo 'harbor-jail: no' >&2; exit 125")
+    check("a command can't pretend that it wasn't run", code == 125 and sandbox.known()[0] == "ready", (code, out))
+    code, out, _ = run("n=0; for f in $(find /sys/fs/cgroup -name cgroup.kill -user $(id -u) 2>/dev/null); do n=$((n+1)); "
+                       "(: > $f) 2>/dev/null && echo opened $f; done; echo $n seen")
+    check("it can't end the person's other apps through /sys", "opened" not in out and "seen" in out, out)
+    print("      " + out.strip().splitlines()[-1] + " of this person's groups")
     code, out, _ = run("cat Documents/note.txt && echo more >> Documents/note.txt && cat Documents/note.txt")
     check("it reads and writes the person's files", code == 0 and "more" in out, out)
     code, out, _ = run("cd Projects && git init -q r && cd r && git -c user.name=a -c user.email=a@example.test "
@@ -105,7 +130,8 @@ def shell_checks(home: Path, data: Path, form) -> None:
     code, out, _ = run("cd Projects && touch m && chmod 755 m && ls -l m && chmod 4755 m")
     check("a command may change modes", "rwxr-xr-x" in out, out)
     run(f"echo bad > {data}/act_for_me.json; rm -rf {data}; mv {data} {home}/Projects/moved; chmod 777 {data}; "
-        f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked")
+        f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked; "
+        f"chmod 000 {data}/act_for_me.json; chmod 000 {data}")
     after = held()
     lock = data.with_name(data.name + ".harbor-lock")
     inode = lock.stat().st_ino
@@ -119,11 +145,14 @@ def shell_checks(home: Path, data: Path, form) -> None:
         "echo x > .local/bin/ls; mv .config .config2; mv .local .local2")
     check("startup files and programs are unchanged", (home / ".bashrc").read_text() == "# mine\n"
           and not any((home / ".config/autostart").iterdir()) and not any((home / ".local/bin").iterdir()))
-    _, out, undone = run("echo 'echo bad' > .bash_profile; mkdir -p .config/systemd/user && "
-                         "echo x > .config/systemd/user/a.service")
-    check("a new startup file does not stay", not (home / ".bash_profile").exists()
-          and not (home / ".config/systemd/user").exists(), (out, undone))
-    check("and the person is told", form.name == "landlock" or len(undone) >= 2, undone)
+    _, out, undone = run("echo 'echo bad' > .bash_profile; echo x > .bash_aliases; echo x > .ssh/authorized_keys; "
+                         "mkdir -p .config/systemd/user && echo x > .config/systemd/user/a.service")
+    check("a new startup file does not stay, nor a key that lets somebody in", not any(
+        (home / name).exists() for name in (".bash_profile", ".bash_aliases", ".ssh/authorized_keys",
+                                            ".config/systemd/user")), (out, undone))
+    check("and the person is told", form.name == "landlock" or len(undone) >= 4, undone)
+    check("the keyring is where it was",
+          (home / ".local/share/keyrings/login.keyring").read_text() == CANARY)
 
     with Listeners() as near:
         _, out, _ = run(f"python3 - <<'E'\n{near.client()}\nE")
@@ -174,6 +203,35 @@ def shell_checks(home: Path, data: Path, form) -> None:
         check("processes are limited", 0 < made < 1100, out)
     else:
         print("      systemd can't hold limits here, so the limit on processes was not checked")
+
+
+def systemd_checks(form) -> None:
+    """What systemd-run and the journal do with a command line, and that Harbor's holds nothing."""
+    from service.linux import sandbox
+    version = subprocess.run(["systemd-run", "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    print(f"      {version}; limits by systemd: {form.scope}")
+    if os.environ.get("HARBOR_NEEDS_SYSTEMD"):
+        number = int((re.findall(r"systemd (\d+)", version) or ["0"])[0])
+        check(f"this is systemd {os.environ['HARBOR_NEEDS_SYSTEMD']} or later, and it limits commands",
+              number >= int(os.environ["HARBOR_NEEDS_SYSTEMD"]) and form.scope, (version, form))
+    if not form.scope:
+        return
+    mark, control = f"mark{secrets.token_hex(8)}", f"control{secrets.token_hex(8)}"
+    done = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "/bin/echo",
+                           control, "${HOME}", "$$"], capture_output=True, text=True)
+    print("      given ${HOME} and $$ itself, systemd-run passes on:",
+          done.stdout.replace(str(Path.home()), "(the home folder)").split()[1:])
+    command = sandbox.shell(["/bin/sh", "-c", f"x={mark}; echo ${{x}} $$"])
+    with sandbox.watched():
+        done = started(command)
+    check("a variable set and used in one command keeps its value", mark in done.stdout, done.stdout + done.stderr)
+    time.sleep(2)
+    read = subprocess.run(["journalctl", "--no-pager", "-q", "-o", "export", "--since", "-10min"], capture_output=True)
+    journal = read.stdout
+    check("(the journal can be read, and a command line does end up in it)", control.encode() in journal,
+          (len(journal), read.stderr))
+    check("the journal has no text of a command", mark.encode() not in journal and CANARY.encode() not in journal)
+    check("only that a program was started", b"Harbor: one sandboxed program" in journal)
 
 
 class Listeners:
@@ -258,15 +316,14 @@ def port_checks(home: Path, form) -> None:
     code = ("import socket,sys\nfor p in sys.argv[1:]:\n  for h in ('127.0.0.1','::ffff:127.0.0.1','127.0.0.2'):\n"
             "    try: socket.create_connection((h,int(p)),2).close(); print('reached',p)\n    except OSError: pass\n")
     argv = ["/usr/bin/python3", "-c", code, *map(str, [*ports, other])]
-    done = subprocess.run(sandbox.shell(argv), capture_output=True, text=True, env=child_environment())
+    done = started(sandbox.shell(argv), env=child_environment())
     check(f"a command can't reach Harbor's ports {ports}",
           not any(f"reached {port}\n" in done.stdout for port in ports), done.stdout + done.stderr)
     if form.ports:
         check("but another local port it can", f"reached {other}" in done.stdout, done.stdout + done.stderr)
     skill_dir, scratch = home / "skill", home / "scratch"
     skill_dir.mkdir(exist_ok=True), scratch.mkdir(exist_ok=True)
-    done = subprocess.run(sandbox.skill(argv, skill_dir, scratch, [], []), capture_output=True, text=True,
-                          env=child_environment())
+    done = started(sandbox.skill(argv, skill_dir, scratch, [], []), env=child_environment())
     check("a skill's tool reaches none of them", done.returncode == 0 and "reached" not in done.stdout,
           done.stdout + done.stderr)
     for sock in open_socks:
@@ -297,10 +354,11 @@ def skill_checks(home: Path, data: Path) -> None:
         "t('NOT write beside',lambda:open(H+'/Documents/w','w').write('x'))\n"
         "t('NOT home',lambda:open(H+'/w','w').write('x'))\n"
         "t('NOT program',lambda:open('/usr/bin/w','w').write('x'))\n"
+        "out['arguments']=sys.argv[1:]==['${HOME} $$','%h','$(id)']\n"
         "print(json.dumps(out))\n")
-    argv = sandbox.skill([sys.executable, str(skill_dir / "tool.py")], skill_dir, scratch,
+    argv = sandbox.skill([sys.executable, str(skill_dir / "tool.py"), "${HOME} $$", "%h", "$(id)"], skill_dir, scratch,
                          [home / "Documents/Read"], [home / "Given"])
-    done = subprocess.run(argv, capture_output=True, text=True, cwd=skill_dir, env={
+    done = started(argv, cwd=skill_dir, env={
         **skill_environment(), "TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"})
     try:
         got = json.loads(done.stdout)
@@ -356,7 +414,8 @@ def archive_checks(home: Path, data: Path, form) -> None:
              f"echo x > {program}/backend/service/x; rm -rf {store}/versions; echo ran")
     code = ("import subprocess, sys\nfrom service.linux import sandbox\n"
             "form = sandbox.check(only=sys.argv[1])\nprint(sandbox.__file__, form, sandbox.why_not())\n"
-            "d = subprocess.run(sandbox.shell(['/bin/sh', '-c', sys.argv[2]]), capture_output=True, text=True)\n"
+            "c = sandbox.shell(['/bin/sh', '-c', sys.argv[2]])\n"
+            "d = subprocess.run(c, capture_output=True, text=True, **c.given)\n"
             "print(d.returncode, d.stdout, d.stderr)")
     done = subprocess.run([sys.executable, "-B", "-c", code, form.name, inner], capture_output=True, text=True,
                           cwd=program / "backend", env={**os.environ, "PYTHONPATH": str(program / "backend")})
@@ -403,6 +462,9 @@ def refusals(data: Path) -> None:
         sandbox.check = lambda form=form, **_: form
         sandbox._found = None
         attempt(how)
+        policy._READ_ONLY = False
+        said = str(builtin._run_private_shell_read("pwd"))
+        check(f"{how}: it says that nothing was run", sandbox.FAILED in said, said)
     sandbox.check, sandbox._found = real_check, None
     sandbox._facts = lambda: (0, False, [])
     sandbox.check()
@@ -446,12 +508,13 @@ def main() -> int:
             refusals(data)
         else:
             syscall_numbers()
-            started = time.monotonic()
+            at = time.monotonic()
             form = sandbox.check(only=wanted)
             check(f"the {wanted} form is proven here", form is not None, sandbox.why_not())
-            print(f"      proving it took {time.monotonic() - started:.1f} s: {form}")
+            print(f"      proving it took {time.monotonic() - at:.1f} s: {form}")
             if form:
                 shell_checks(home, data, form)
+                systemd_checks(form)
                 port_checks(home, form)
                 skill_checks(home, data)
                 reader_checks(home)

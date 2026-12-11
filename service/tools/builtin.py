@@ -217,6 +217,7 @@ def _wrong_account_path(path: str) -> str | None:
 )
 def run_shell(cmd: str) -> str:
     from service.router.model_led import BuiltinCompletion
+    undone: list[str] = []              # said even when the command failed or ran out of time
     try:
         from service.safety.policy import Tier, decide
 
@@ -231,8 +232,9 @@ def run_shell(cmd: str) -> str:
             return _run_plain_delete(cmd, targets)
         note = ""
         if decision.shell_argv is not None:
-            p = subprocess.run(
-                _contained_read(decision.shell_argv), shell=False, capture_output=True, text=True,
+            argv = _contained_read(decision.shell_argv)
+            p, note = _run_and_settle(
+                argv, shell=False, capture_output=True, text=True,
                 timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
         else:
@@ -242,20 +244,34 @@ def run_shell(cmd: str) -> str:
             # Harbor's own folder: the policy above reads the command's text, and a name built
             # at run time is not in the text.
             argv, contained = shell_sandbox.contain(["/bin/sh", "-c", cmd])
-            with shell_sandbox.watched() as undone:
-                p = subprocess.run(argv, shell=False, capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL,
-                                   timeout=120, cwd=str(Path.home()), env=child_environment())
-            note = "\n".join([*filter(None, [shell_sandbox.explain(contained, p.returncode, p.stderr)]), *undone])
+            with shell_sandbox.watched(undone):
+                p, trouble = _run_and_settle(argv, shell=False, capture_output=True, text=True,
+                                             stdin=subprocess.DEVNULL,
+                                             timeout=120, cwd=str(Path.home()), env=child_environment())
+            note = "\n".join([*filter(None, [trouble or shell_sandbox.explain(contained, p.returncode, p.stderr)]),
+                              *undone])
         out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
         out = _clip(out.strip() or f"(exit {p.returncode}, no output)")
         return BuiltinCompletion(out + ("\n" + note if note else ""),
                                  tool_name="run_shell", completion_code=p.returncode,
                                  phase="read" if decision.shell_argv is not None else "mutation")
     except subprocess.TimeoutExpired:
-        return "(command timed out after 120s)"
+        return "\n".join(["(command timed out after 120s)", *undone])
     except Exception as e:  # noqa: BLE001
-        return f"(error running command: {e})"
+        return "\n".join([f"(error running command: {e})", *undone])
+
+
+def _run_and_settle(argv, **kwargs) -> tuple[subprocess.CompletedProcess, str]:
+    """subprocess.run for what shell_sandbox.contain() gave, and a sentence when the sandbox
+    can't say that it ran. Proof that nothing ran raises GuardUnavailable."""
+    from service.safety import shell_sandbox
+    try:
+        done = subprocess.run(argv, **shell_sandbox.given(argv), **kwargs)
+    finally:
+        trouble = shell_sandbox.settle(argv)
+    if trouble and shell_sandbox.nothing_ran(trouble):
+        raise shell_sandbox.GuardUnavailable(trouble)
+    return done, trouble
 
 
 def _contained_read(argv) -> list[str]:
@@ -292,12 +308,12 @@ def _run_plain_delete(cmd: str, judged) -> str:
     argv, _ = again
     from service.safety import shell_sandbox
     argv, contained = shell_sandbox.contain(list(argv))     # the same write guard as any command
-    p = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=120,
-                       cwd=str(Path.home()), stdin=subprocess.DEVNULL,
-                       env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
+    p, trouble = _run_and_settle(argv, shell=False, capture_output=True, text=True, timeout=120,
+                                 cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                                 env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
     out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
     out = _clip(out.strip() or f"(exit {p.returncode}, no output)")
-    if note := shell_sandbox.explain(contained, p.returncode, p.stderr):
+    if note := trouble or shell_sandbox.explain(contained, p.returncode, p.stderr):
         out += "\n" + note
     return BuiltinCompletion(out, tool_name="run_shell", completion_code=p.returncode, phase="mutation")
 
@@ -315,11 +331,11 @@ def _run_private_shell_read(cmd: str) -> str:
     if decision.tier is Tier.DENY:
         return f"(error: blocked by safety policy: {decision.reason})"
     try:
-        p = subprocess.run(_contained_read(argv), shell=False, capture_output=True, text=True,
-                           timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
-                           env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
+        p, note = _run_and_settle(_contained_read(argv), shell=False, capture_output=True, text=True,
+                                  timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                                  env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
         out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
-        return BuiltinCompletion(_clip(out.strip() or f"(exit {p.returncode}, no output)"),
+        return BuiltinCompletion(_clip(out.strip() or f"(exit {p.returncode}, no output)") + ("\n" + note if note else ""),
                                  tool_name="run_shell", completion_code=p.returncode, phase="read")
     except subprocess.TimeoutExpired:
         return "(command timed out after 120s)"

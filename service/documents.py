@@ -412,6 +412,39 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
 
 
 _ONE_THREAD_AT_A_TIME = threading.Lock()
+# The most a reader may answer: LARGE_TEXT_CHARS, every one written as two JSON escapes, and room.
+_CHILD_ANSWER_BYTES = 8 * 1024 * 1024
+_CHILD_MEDIA_BYTES = 128 * 1024 * 1024      # a child of run_child may answer with pictures and files
+
+
+async def _capped_answer(child, data: bytes) -> tuple[bytes, None]:
+    """child.communicate(data), but a child that answers more than it ever should is stopped
+    before it fills Harbor's own memory."""
+    async def feed():
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            child.stdin.write(data)
+            await child.stdin.drain()
+        child.stdin.close()
+    feeding = asyncio.create_task(feed())
+    out = bytearray()
+    try:
+        while chunk := await child.stdout.read(1 << 16):
+            out += chunk
+            if len(out) > _CHILD_MEDIA_BYTES:
+                raise ValueError(extract.TOO_COMPLEX)
+        await child.wait()
+    finally:
+        feeding.cancel()
+    return bytes(out), None
+
+
+def _not_started(command) -> bool:
+    """Linux: whether the sandbox can't say that the reader it was given ever started."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return False
+    from service.linux import sandbox
+    return bool(sandbox.settle(command))
 
 
 def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_S) -> tuple[str, bool]:
@@ -421,20 +454,32 @@ def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_
         raise ValueError(TOO_SLOW)
     try:
         command = _contained([sys.executable, "-I", "-B", "-c", _CHILD, PurePath(name or "").name[:200], "large"], None)
-        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True)
+        with tempfile.TemporaryFile() as given:             # no name, so nothing else can open it
+            given.write(data)
+            given.seek(0)
+            child = subprocess.Popen(command, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True,
+                                     **getattr(command, "given", {}))
+        late = threading.Event()
+        timer = threading.Timer(timeout, lambda: (late.set(), _kill_group(child)))
+        timer.start()
         try:
-            out, _ = child.communicate(data, timeout=timeout)
+            out = child.stdout.read(_CHILD_ANSWER_BYTES + 1)
         finally:
+            timer.cancel()
             _kill_group(child)
             child.wait()
-    except subprocess.TimeoutExpired:
-        raise ValueError(TOO_SLOW) from None
+            child.stdout.close()
+            refused = _not_started(command)
+        if late.is_set():
+            raise ValueError(TOO_SLOW)
+        if len(out) > _CHILD_ANSWER_BYTES:
+            raise ValueError(extract.TOO_COMPLEX)
     except OSError:
         raise ValueError(_NO_READER) from None
     finally:
         _ONE_THREAD_AT_A_TIME.release()
-    result = _child_answer(child.returncode, out)
+    result = _child_answer(refused, out)
     text = result.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("That document has no text Harbor can read.")
@@ -470,7 +515,7 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         try:
             child = await asyncio.create_subprocess_exec(
                 *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True)
+                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True, **getattr(command, "given", {}))
         except OSError:
             if fallback is None or hostplatform.IS_LINUX:
                 raise ValueError(_NO_READER) from None
@@ -488,7 +533,8 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
                 await asyncio.sleep(_WATCH_S)
         watcher = asyncio.create_task(watch())
         try:
-            out, _ = await asyncio.wait_for(child.communicate(data), max(0.1, deadline - time.monotonic()))
+            answer = _capped_answer(child, data) if hostplatform.IS_LINUX else child.communicate(data)
+            out, _ = await asyncio.wait_for(answer, max(0.1, deadline - time.monotonic()))
         except (TimeoutError, asyncio.TimeoutError):
             _kill_group(child)
             await child.wait()
@@ -500,19 +546,17 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         finally:
             watcher.cancel()
             _kill_group(child)       # a grandchild left behind by a child that exited
+            refused = _not_started(command)
     finally:
         _ONE_AT_A_TIME.release()
     if too_big:
         raise ValueError(extract.TOO_COMPLEX)
-    return _child_answer(child.returncode, out)
+    return _child_answer(refused, out)
 
 
-def _child_answer(returncode: int | None, out: bytes) -> dict:
-    from service import hostplatform
-    if hostplatform.IS_LINUX:
-        from service.linux import sandbox
-        if sandbox.failed(returncode):
-            raise ValueError(LINUX_NO_SANDBOX)
+def _child_answer(refused: bool, out: bytes) -> dict:
+    if refused:
+        raise ValueError(LINUX_NO_SANDBOX)
     try:
         result = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
