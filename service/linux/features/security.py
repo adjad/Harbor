@@ -35,6 +35,11 @@ def doctor() -> list[tuple[str, str, str]]:
     return [("Passwords", grade, state["detail"])]
 
 
+def forget() -> list[str]:
+    """Reset Harbor: what every area saved in the password store goes, not only this one's."""
+    return secrets.erase_all()
+
+
 def routers() -> list:
     return [router]
 
