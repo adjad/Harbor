@@ -252,8 +252,12 @@ A pairing unused for 90 days lapses, as a paired phone's does.
 ## Proof before it ships
 
 - Unit tests for every refusal above, driven by a raw client that sends what a browser would not.
-- The real extension, in headless Chromium and Firefox in CI: pair, read, act, reload, disconnect.
-  Also the open questions: whether a service worker reaches `ws://127.0.0.1` with no prompt,
-  and whether `tabs.query` names tabs under optional permissions alone.
+- The real extension, in headless Chromium and Firefox in CI: pair, read, type, send a form, reload,
+  disconnect (tests/linux/connect/test_browser_live.py). It shows that both reach `ws://127.0.0.1`
+  with no prompt, that Chromium's background script comes back by itself after it is stopped, and
+  that Firefox names tabs under an optional permission alone.
+- Not shown by it: the same for Chromium, whose test copy is given the site at install; the
+  browsers' own permission question; "Share this page"; any browser with a window; and Chrome,
+  Edge, Brave and the others, which may treat this computer's addresses differently.
 - A review of the exact commit by someone who did not write it.
 - Not possible here: the Chrome Web Store and Firefox signing, which need the owner's accounts.
