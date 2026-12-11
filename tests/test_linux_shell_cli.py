@@ -255,11 +255,11 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     monkeypatch.setattr(cli, "_started_umask", None)
     masks = []
     monkeypatch.setattr(os, "umask", lambda mask: masks.append(mask) or 0o002)
-    seen = {}
+    seen, made = {}, types.SimpleNamespace(service_owns_engine=True)
 
     def settings(layout, environ, *, service_umask):
         seen["service_umask"] = service_umask
-        return "settings"
+        return made
 
     class _Launcher:
         service_address, app_key = 1, "invented-key"
@@ -270,12 +270,11 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
         def start(self):
             raise LaunchError("stop here")
 
-    monkeypatch.setattr(cli, "ensure_model", lambda layout, environ, say: None)
     monkeypatch.setattr(cli, "settings_from_layout", settings)
     monkeypatch.setattr(cli, "Launcher", _Launcher)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
     assert masks == [0o077]
-    assert seen == {"service_umask": 0o002, "settings": "settings"}
+    assert seen == {"service_umask": 0o002, "settings": made}
     # A second main() in the same process reads back its own 077; the first mask stays.
     monkeypatch.setattr(os, "umask", lambda mask: 0o077)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
@@ -454,3 +453,111 @@ def test_command_falls_back_to_the_first_python_in_path(tmp_path):
     shell_dir = command.resolve().parents[1] / "lib" / "harbor" / "shell"
     assert result.stdout.startswith("stub -I -c ")
     assert result.stdout.rstrip("\n").endswith(f" {shell_dir} harbor_shell chat")
+
+
+# -- no model yet, in a terminal ------------------------------------------------------------------
+
+class _Service:
+    """The service's answers for a computer with no model: what was asked of it is in `calls`."""
+
+    def __init__(self, *, choice="auto", recommended="small", answers=False):
+        self.calls, self.here, self.choice, self.recommended = [], answers, choice, recommended
+
+    def page(self, state=None):
+        rows = [{"id": name, "label": f"Model {name}", "size_gb": size} for name, size in (("small", 4.3), ("large", 6.1))]
+        return {"choice": {"model": self.choice}, "recommended": {"model": self.recommended} if self.recommended else None,
+                "models": rows, "search_model": {"installed": False, "size_gb": 0.6}, "no_local_reason": "Use a cloud provider.",
+                "downloads": [{"id": self.calls[-1][1], "state": state, "done_bytes": 5, "total_bytes": 10, "error": ""}] if state else []}
+
+    def request(self, method, path, body=None, *, timeout=30):
+        if path == "/engine/linux/download":
+            self.calls.append(("download", body["model"]))
+            return 200, self.page("downloading")
+        self.here = any(call[0] == "download" for call in self.calls)
+        return 200, self.page("done" if self.here else None)
+
+    def ask(self, question, session_id=None, on_event=None):
+        self.calls.append(("ask", question))
+        state = TurnState()
+        for event in ([{"type": "delta", "text": "An answer."}, {"type": "done"}] if self.here else
+                      [{"type": "error", "message": "The model isn't downloaded yet.", "code": "setup_needed"}, {"type": "done"}]):
+            on_event(state, state.apply(event), event)
+        return state
+
+
+def _terminal(monkeypatch, service, typed, tty=True):
+    monkeypatch.setattr(cli, "_start", lambda layout: _FakeLauncher([None] * 5))
+    monkeypatch.setattr(cli, "Client", lambda address, key: service)
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    for stream in (sys.stdin, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: tty, raising=False)
+    typed = iter(typed)
+
+    def read(prompt=""):
+        try:
+            return next(typed)
+        except StopIteration:
+            raise EOFError from None
+    monkeypatch.setattr("builtins.input", read)
+
+
+def test_ask_downloads_the_persons_model_only_after_a_yes(monkeypatch, capsys):
+    service = _Service(choice="large")
+    _terminal(monkeypatch, service, ["y"])
+    assert cli.cmd_ask(object(), "q") == 0
+    assert service.calls == [("ask", "q"), ("download", "large"), ("ask", "q")]
+    said = capsys.readouterr()
+    assert "Download Model large (6.7 GB) now? [y/N]" in said.err and said.out == "An answer.\n"
+
+
+@pytest.mark.parametrize("typed", [["n"], [""], []])
+def test_anything_but_a_yes_downloads_nothing(monkeypatch, capsys, typed):
+    service = _Service()
+    _terminal(monkeypatch, service, typed)
+    assert cli.cmd_ask(object(), "q") == EXIT_ERROR
+    assert service.calls == [("ask", "q")] and "Nothing was downloaded" in capsys.readouterr().err
+
+
+def test_a_script_is_told_what_to_run(monkeypatch, capsys):
+    service = _Service()
+    _terminal(monkeypatch, service, ["y"], tty=False)
+    assert cli.cmd_ask(object(), "q") == EXIT_ERROR
+    assert service.calls == [("ask", "q")] and "Run `harbor setup`" in capsys.readouterr().err
+
+
+def test_a_cloud_provider_is_asked_without_a_word_about_downloads(monkeypatch, capsys):
+    service = _Service(answers=True)
+    _terminal(monkeypatch, service, ["first"])
+    assert cli.cmd_chat(object()) == 0
+    assert service.calls == [("ask", "first")] and "model" not in capsys.readouterr().err
+
+
+def test_chat_goes_on_with_the_question_after_the_download(monkeypatch):
+    service = _Service()
+    _terminal(monkeypatch, service, ["first", "yes", "second"])
+    assert cli.cmd_chat(object()) == 0
+    assert service.calls == [("ask", "first"), ("download", "small"), ("ask", "first"), ("ask", "second")]
+
+
+def test_where_no_model_fits_the_terminal_offers_none(monkeypatch, capsys):
+    service = _Service(recommended=None)
+    _terminal(monkeypatch, service, ["y"])
+    assert cli.cmd_ask(object(), "q") == EXIT_ERROR
+    assert service.calls == [("ask", "q")] and "Use a cloud provider." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owned, tty, typed, happened", [
+    (True, False, [], ["started"]), (False, False, [], []), (False, True, ["n"], []),
+    (False, True, ["y"], ["downloaded", "started"])])
+def test_starting_for_the_terminal_never_downloads_unasked(window_start, monkeypatch, owned, tty, typed, happened):
+    window_start.settings.service_owns_engine = owned
+    _terminal_start = cli._start
+    _terminal(monkeypatch, None, typed, tty=tty)
+    layout = types.SimpleNamespace(lock=lambda: types.SimpleNamespace(
+        model_asset=lambda: types.SimpleNamespace(name="m.gguf", size=3_300_000_000), allowed_urls=lambda: []))
+    if happened:
+        _terminal_start(layout, {})
+    else:
+        with pytest.raises(cli.ModelMissing):
+            _terminal_start(layout, {})
+    assert window_start.happened == happened

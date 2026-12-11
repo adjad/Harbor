@@ -14,6 +14,7 @@ import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -86,11 +87,87 @@ def ensure_model(layout: paths.Layout, environ=os.environ, say=_err,
     return dest
 
 
+def _agreed(name: str, gigabytes: float) -> bool:
+    """Ask before a download of gigabytes. In a script there is nobody to ask, so it says what
+    to run and the answer is no."""
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        _err(f"Harbor has no model yet. Run `harbor setup` to download one ({gigabytes:.1f} GB), or connect "
+             "a cloud provider in Harbor's Settings. Then ask again.")
+        return False
+    print(f"Harbor has no model yet. Download {name} ({gigabytes:.1f} GB) now? [y/N] ", end="", file=sys.stderr, flush=True)
+    try:
+        yes = input().strip().lower() in ("y", "yes")
+    except EOFError:
+        yes = False
+    if not yes:
+        _err("Nothing was downloaded. `harbor setup` does it later, or connect a cloud provider in Harbor's Settings.")
+    return yes
+
+
 def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
-    ensure_model(layout, environ, say)
-    launcher = Launcher(settings_from_layout(layout, environ, service_umask=_started_umask), say=say)
+    """Where the service runs the engine itself it starts without a model: whether one is
+    needed shows with the first question (_ask), since a cloud provider may answer."""
+    settings = settings_from_layout(layout, environ, service_umask=_started_umask)
+    if not settings.service_owns_engine:
+        asset = layout.lock().model_asset()
+        if not fetch.verified(paths.model_path(layout.lock(), environ), asset) and not _agreed(
+                "the model", asset.size / 1e9):
+            raise ModelMissing(asset.size / 1e9)
+        ensure_model(layout, environ, say)
+    launcher = Launcher(settings, say=say)
     launcher.start()
     return launcher
+
+
+def _download_model(client: Client) -> bool:
+    """Offer the model this computer should have, the person's own choice first, and wait for
+    it. False: there is still none."""
+    status, page = client.request("GET", "/engine/linux", timeout=120)      # it may list the graphics cards first
+    if status != 200 or not isinstance(page, dict):
+        _err("Harbor has no model yet. Run `harbor setup` to download one.")
+        return False
+    chosen = page["choice"]["model"] if page["choice"]["model"] != "auto" else (page["recommended"] or {}).get("model")
+    model = next((row for row in page["models"] if row["id"] == chosen), None)
+    if model is None:
+        _err(page.get("no_local_reason") or "Connect a cloud provider in Harbor's Settings.")
+        return False
+    search = page["search_model"]
+    if not _agreed(model["label"], model["size_gb"] + (0 if search["installed"] else search["size_gb"])):
+        return False
+    status, page = client.request("POST", "/engine/linux/download", {"model": chosen}, timeout=120)
+    try:
+        while status == 200 and isinstance(page, dict):
+            job = next((job for job in page["downloads"] if job["id"] == chosen), None)
+            if job is None or job["state"] in ("done", "failed", "cancelled"):
+                break
+            print(f"\r  {job['done_bytes'] * 100 // max(1, job['total_bytes']):3d}%", end="", file=sys.stderr, flush=True)
+            time.sleep(1)
+            status, page = client.request("GET", "/engine/linux", timeout=120)
+        else:
+            job = None
+    except KeyboardInterrupt:
+        client.request("POST", "/engine/linux/download/stop", {"id": chosen}, timeout=120)
+        _err("\nStopped. The next download carries on from here.")
+        raise
+    _err("")
+    if job is None or job["state"] != "done":
+        _err((job or {}).get("error") or "The download didn't finish. Try again.")
+        return False
+    return True
+
+
+def _ask(client: Client, question: str, on_event, **session) -> TurnState:
+    """One turn. If it fails only because no model is here, offer the download and ask again."""
+    missing = []
+
+    def watch(state: TurnState, change, event) -> None:
+        if change == "error" and event.get("code") == "setup_needed":
+            missing.append(True)
+        on_event(state, change, event)
+    state = client.ask(question, on_event=watch, **session)
+    if missing and _download_model(client):
+        return client.ask(question, on_event=on_event, **session)
+    return state
 
 
 def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ) -> Launcher:
@@ -152,7 +229,7 @@ def cmd_ask(layout: paths.Layout, question: str) -> int:
     except LaunchError as error:
         return _report_launch_failure(error)
     try:
-        state = Client(launcher.service_address, launcher.app_key).ask(question, on_event=_print_turn_status)
+        state = _ask(Client(launcher.service_address, launcher.app_key), question, _print_turn_status)
         code = _finish_turn(state, already_printed=False)
         _child_stopped(launcher, state)     # before stop(): after it both have exited
     finally:
@@ -209,7 +286,7 @@ def cmd_chat(layout: paths.Layout) -> int:
                 else:
                     _print_turn_status(state, change, event)
 
-            state = client.ask(question, session_id=session, on_event=on_event)
+            state = _ask(client, question, on_event, session_id=session)
             if stream and state.answer:
                 print(flush=True)
             elif state.answer and state.error is None:
