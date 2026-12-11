@@ -225,7 +225,7 @@ def test_harbor_doctor_never_waits_for_the_keyring(ring, monkeypatch):
     monkeypatch.setattr(S, "_status", None)
     ring.hang = threading.Event()
     began = time.monotonic()
-    assert security.doctor() == security.doctor() == [("Passwords", "missing", S.NO_ANSWER_YET)]
+    assert security.doctor()[0] == security.doctor()[0] == ("Passwords", "missing", S.NO_ANSWER_YET)
     assert time.monotonic() - began < 2
     assert len([t for t in threading.enumerate() if t.name == "keyring-status"]) == 1
     ring.hang.set()

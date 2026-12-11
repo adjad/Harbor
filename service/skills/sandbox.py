@@ -171,6 +171,10 @@ def _probe() -> str:
 
 
 def available() -> bool:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox as linux_sandbox
+        return linux_sandbox.works()
     return _probe() == "ready"
 
 
@@ -182,7 +186,8 @@ def refusal() -> str:
     the containment the confirmation card promises."""
     from service import hostplatform
     if hostplatform.IS_LINUX:
-        return "skill tools can't be contained on Linux yet, so Harbor doesn't run them"
+        from service.linux import sandbox as linux_sandbox
+        return "" if linux_sandbox.works() else linux_sandbox.NOT_HERE
     state = _probe()
     if state == "broken":
         return "the sandbox that contains skill tools exists on this Mac but could not be started"
