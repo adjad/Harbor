@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -22,8 +23,9 @@ def tarball(tmp_path):
     files = {"bin/harbor": "#!/bin/sh\n", "install.sh": "#!/bin/sh\n",
              "lib/harbor/build-info.json": json.dumps({"version": "9.8.7", "arch": "x86_64",
                                                        "build_time": "2026-01-02T03:04:05Z"}),
-             "lib/harbor/engine/libllama.so.1.1": "library",
+             "lib/harbor/engine/libllama.so.1.1": "library", "lib/harbor/layer-shell/LIB": "library",
              "share/applications/com.harbor.assistant.desktop": "[Desktop Entry]\nExec=@EXEC@ window\n",
+             "share/dbus-1/services/com.harbor.assistant.service": "[D-BUS Service]\nExec=@EXEC@ window --hidden\n",
              "share/icons/hicolor/48x48/apps/com.harbor.assistant.png": "png",
              "share/doc/harbor/LICENSE": "licence", "share/harbor/engine.lock.json": "{}"}
     for name, text in files.items():
@@ -57,6 +59,9 @@ def test_a_package_holds_the_tree_and_the_desktops_files(tarball, tmp_path, monk
     seen, made = _configs(tarball, tmp_path, monkeypatch, ["deb", "rpm", "archlinux"])
     assert [path.name for path in made] == ["harbor-9.8.7-4-x86_64.deb", "harbor-9.8.7-4-x86_64.rpm",
                                             "harbor-9.8.7-4-x86_64.pkg.tar.zst"]
+    # Harbor's own gtk4-layer-shell is for the distributions without a package of it.
+    own = "/usr/lib/harbor/lib/harbor/layer-shell"
+    assert {fmt for fmt, config in seen.items() if any(item["dst"].startswith(own) for item in config["contents"])} == {"deb"}
     for config in seen.values():
         held = {item["dst"]: item for item in config["contents"]}
         assert held["/usr/bin/harbor"] == {"type": "symlink", "src": "/usr/lib/harbor/bin/harbor", "dst": "/usr/bin/harbor"}
@@ -76,10 +81,15 @@ def test_the_menu_entry_runs_the_installed_command(tarball, tmp_path):
     top = packages.stage(packages.unpack(tarball, tmp_path / "work" / "tree"), tmp_path / "work")
     entry = (top / "usr/share/applications/com.harbor.assistant.desktop").read_text()
     assert "Exec=/usr/bin/harbor window" in entry
+    service = (top / "usr/share/dbus-1/services/com.harbor.assistant.service").read_text()
+    assert "Exec=/usr/bin/harbor window --hidden" in service
     assert os.readlink(top / "usr/bin/harbor") == "/usr/lib/harbor/bin/harbor"
 
 
-def test_only_the_deb_carries_the_apparmor_profile(tarball, tmp_path, monkeypatch):
+@pytest.mark.parametrize("ship", [False, True])
+def test_only_the_deb_may_carry_the_apparmor_profile_and_only_once_it_is_switched_on(tarball, tmp_path, monkeypatch, ship):
+    assert packages.SHIP_APPARMOR_PROFILE is False      # changes only with the sandbox part's proof
+    monkeypatch.setattr(packages, "SHIP_APPARMOR_PROFILE", ship)
     profile = tmp_path / "linux" / "jail" / "apparmor" / "harbor-bwrap"
     profile.parent.mkdir(parents=True)
     profile.write_text("abi <abi/4.0>,\n")
@@ -88,7 +98,7 @@ def test_only_the_deb_carries_the_apparmor_profile(tarball, tmp_path, monkeypatc
     monkeypatch.setattr(packages, "HERE", here)
     seen, _ = _configs(tarball, tmp_path, monkeypatch, ["deb", "rpm"])
     target = "/etc/apparmor.d/harbor-bwrap"
-    assert {item["dst"]: item.get("type") for item in seen["deb"]["contents"]}[target] == "config"
+    assert {item["dst"]: item.get("type") for item in seen["deb"]["contents"]}.get(target) == ("config" if ship else None)
     assert target not in {item["dst"] for item in seen["rpm"]["contents"]}
 
 
@@ -125,33 +135,104 @@ def test_an_upgrade_never_runs_the_removal(word, script, tmp_path):
         assert done.stdout == ("removed\n" if script.name == "postremove.sh" else "")
 
 
-def _judge(tmp_path, distribution, desktop, worked, log):
-    (tmp_path / "log").write_text(log)
-    return subprocess.run(["/bin/sh", "-c", f". {ROOT}/tests/linux/packages/pictures.sh; "
-                           f"judge {distribution} {desktop} {worked} {tmp_path}/log {tmp_path}/note"],
-                          capture_output=True, text=True)
+def _refused_tool(*tools: str) -> str | None:
+    """The first of these programs that may not run here: the macOS Simulation QA sandbox allows only
+    a few. Linux has them all, and there nothing is skipped."""
+    for tool in () if sys.platform == "linux" else tools:
+        try:
+            subprocess.run([tool], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return tool
+    return None
 
 
-def test_only_fedora_with_kwin_may_fail_and_only_for_the_reason_on_record(tmp_path):
-    reason = "kwin_wayland_x11windowed: X11 server is missing support for DRI3 1.2+, which is required\n"
-    note = tmp_path / "note"
-    for distribution in ("ubuntu", "fedora", "debian"):
-        for desktop in ("gnome", "kwin"):
-            if (distribution, desktop) != ("fedora", "kwin"):
-                assert _judge(tmp_path, distribution, desktop, "yes", "").returncode == 0
-                assert _judge(tmp_path, distribution, desktop, "no", reason).returncode == 1
-    assert not note.exists()
-    known = _judge(tmp_path, "fedora", "kwin", "no", reason)
-    assert known.returncode == 0 and "NOT PROVEN" in known.stdout and "fedora kwin" in note.read_text()
-    other = _judge(tmp_path, "fedora", "kwin", "no", "RuntimeError: Gtk couldn't be initialized")
-    assert other.returncode == 1 and "new reason" in other.stderr
-    fixed = _judge(tmp_path, "fedora", "kwin", "yes", "")
-    assert fixed.returncode == 1 and "works now" in fixed.stderr
+def _postinstall(tmp_path, *, group=True, fails="", word="configure"):
+    """postinstall.sh on a made-up system under tmp_path, with stand-ins for what needs root."""
+    if tool := _refused_tool("cp", "chmod", "cut"):
+        pytest.skip(f"this sandbox does not run {tool}")      # without it no test here would mean anything
+    system, tools = tmp_path / "system", tmp_path / "tools"
+    for name, text in {"usr/bin/bwrap": "bubblewrap", "etc/apparmor.d/harbor-bwrap": "profile"}.items():
+        (system / name).parent.mkdir(parents=True, exist_ok=True)
+        (system / name).write_text(text)
+    (system / "usr/bin/bwrap").chmod(0o755)
+    (system / "usr/lib/harbor").mkdir(parents=True, exist_ok=True)
+    (system / "sys/kernel/security/apparmor").mkdir(parents=True, exist_ok=True)
+    tools.mkdir(exist_ok=True)
+    log = tmp_path / "log"
+    log.write_text("")
+    # chown notes the mode the file had until then: nobody else may open it before it has its owner.
+    for name, body in {"getent": f"exit {0 if group else 2}",
+                       "chown": f'echo "chown $1 $(ls -l "$2" | cut -c1-10)" >> "{log}"; exit {int(fails == "chown")}',
+                       "apparmor_parser": f'echo "parser $1" >> "{log}"'}.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+    script = (ROOT / "linux/packaging/scripts/postinstall.sh").read_text()
+    for folder in ("/etc/", "/usr/", "/sys/"):
+        script = script.replace(f" {folder}", f" {system}{folder}").replace(f"={folder}", f"={system}{folder}")
+    done = subprocess.run(["/bin/sh", "-c", script, "postinst", word], capture_output=True, text=True,
+                          env={"PATH": f"{tools}:/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr
+    return system / "usr/lib/harbor", log.read_text().splitlines()
 
 
-def test_the_combination_not_proven_is_said_in_the_readme_and_used_nowhere_else():
+@pytest.mark.parametrize("word", ["configure", "triggered"])
+def test_only_root_and_the_sudo_group_can_start_the_sandbox_copy(tmp_path, word):
+    folder, log = _postinstall(tmp_path, word=word)
+    assert [path.name for path in folder.iterdir()] == ["harbor-bwrap"]
+    assert (folder / "harbor-bwrap").stat().st_mode & 0o7777 == 0o750
+    assert log == ["chown root:sudo -rwx------"] + (["parser -r"] if word == "configure" else [])
+
+
+@pytest.mark.parametrize("how", [{"group": False}, {"fails": "chown"}])
+def test_without_a_closed_copy_there_is_no_copy_and_no_profile(tmp_path, how):
+    (tmp_path / "system/usr/lib/harbor").mkdir(parents=True)
+    (tmp_path / "system/usr/lib/harbor/harbor-bwrap").write_text("an earlier copy")
+    folder, log = _postinstall(tmp_path, **how)
+    assert not list(folder.iterdir())
+    assert not any(line.startswith("parser") for line in log)
+
+
+def test_the_compiled_parts_are_rebuilt_every_night_and_a_difference_fails():
+    """The pinned Ubuntu archive must go on giving the same bytes, on both processors. Every run
+    compiles them anew, the nightly one for both, and neither may fail quietly."""
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/linux-build.yml").read_text())
+    assert workflow.get("on", workflow.get(True))["schedule"]
+    job = workflow["jobs"]["linux-native"]
+    assert "continue-on-error" not in job
+    assert not any("continue-on-error" in step for step in job["steps"])
+    assert any("build_native.py --out" in step.get("run", "") for step in job["steps"])
+    plan = next(step["run"] for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan")
+    both, pushes = plan.index('arches="$both"'), plan.index('"$EVENT" = push ] && [ "$BRANCH" != main ]')
+    assert both < pushes and 'arches="$one"' not in plan[:pushes]      # only a push to a part's branch runs less
+    for arch in ("x86_64", "aarch64"):
+        assert (ROOT / f"linux/packaging/native/SHA256SUMS.{arch}").is_file()
+
+
+def test_the_distributions_images_are_pinned_and_the_nightly_run_takes_the_newest():
     folder = ROOT / "tests/linux/packages"
-    assert "KNOWN_FAILURE=\"fedora kwin\"\n" in (folder / "pictures.sh").read_text()
-    assert [path.name for path in sorted(folder.glob("*.sh")) if "judge " in path.read_text()] == [
-        "pictures.sh", "try_desktop.sh"]
-    assert "**Not proven: Fedora with KDE Plasma.**" in (ROOT / "linux/README.md").read_text()
+    script = (folder / "try_all.sh").read_text()
+    pins = dict(line.split() for line in (folder / "images.txt").read_text().splitlines() if line and line[0] != "#")
+    used = re.search(r"set -- (.+)", script)[1].split()
+    assert set(used) == set(pins) and len(used) == 5
+    for tag, pin in pins.items():
+        assert re.fullmatch(re.escape(tag.split(":")[0]) + r"@sha256:[0-9a-f]{64}", pin), pin
+    function = re.search(r"^pinned\(\) \{.*?^\}", script, re.M | re.S)[0]
+
+    def asked(image, newest=""):
+        return subprocess.run(["bash", "-c", f'repo={ROOT}; NEWEST={newest}; {function}; pinned {image}'],
+                              capture_output=True, text=True)
+    assert asked("fedora:latest").stdout.strip() == asked("fedora:latest", "no").stdout.strip() == pins["fedora:latest"]
+    assert asked("fedora:latest", "yes").stdout.strip() == "fedora:latest"
+    assert asked("invented:1").returncode != 0
+
+
+def test_a_change_to_what_the_desktop_runs_use_starts_them():
+    workflow = (ROOT / ".github/workflows/linux-build.yml").read_text()
+    pattern, = re.findall(r"""if grep -qE '([^']*)' <<< "\$changed"; then\n +desktops=true""", workflow)
+    folder = "tests/linux/packages/"
+    used = ["try_all.sh", "try_desktop.sh", "try_package.sh", "stand_in_model.sh", "stand_in_engine.py", "bus_start.sh",
+            "pictures.sh", "window_opens.sh", "kwin_shot.py", "harbor_shown.py"]
+    for name in used:
+        assert (ROOT / folder / name).is_file() and re.match(pattern, folder + name), name
+    assert re.match(pattern, "linux/wl-helper/main.c") and not re.match(pattern, folder + "test_doctor.py")

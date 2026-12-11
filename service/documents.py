@@ -58,8 +58,10 @@ import logging
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePath
 
@@ -187,8 +189,11 @@ def _kill_group(child) -> None:
 _ATTACHMENT_CHILD = ("import sys; sys.path.insert(0, %r); "
                      "from service.attachment_child import main; main()") % _ROOT
 _NO_READER = "Harbor couldn't start its document reader. Try again in a moment."
-LINUX_NO_SANDBOX = ("Harbor reads documents only inside macOS's sandbox, which it doesn't have "
-                    "on Linux yet, so this document wasn't read.")
+LINUX_NO_SANDBOX = ("Harbor reads documents only inside a sandbox, and none works on this computer, so "
+                    "this document wasn't read. Installing the bubblewrap package may fix it.")
+# Jobs that get a private folder to write in (run_attachment_child).
+_WORKDIR_JOBS = ("tiles", "ocr_images", "audio")
+_LINUX_WORKDIR_JOBS = (*_WORKDIR_JOBS, "video")
 
 # Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
 # be applied (_contained) that is logged once, and only the person's own files are read.
@@ -202,6 +207,8 @@ NO_SANDBOX_FOR_OTHERS = ("Harbor opens files from other people only inside macOS
                          "then try again.")
 # The one folder the child of this call may write (run_attachment_child's private directory).
 _WORKDIR: contextvars.ContextVar[str | None] = contextvars.ContextVar("document_child_workdir", default=None)
+# Folders the child of this call may also read (Linux; run_attachment_child).
+_LINUX_READS: contextvars.ContextVar[tuple] = contextvars.ContextVar("document_child_reads", default=())
 _CHILD_DEVICES = ['(literal "/dev/null")', '(literal "/dev/zero")', '(literal "/dev/stdout")',
                   '(literal "/dev/stderr")', '(literal "/dev/dtracehelper")', '(literal "/dev/tty")',
                   '(regex #"^/dev/fd/")']
@@ -376,8 +383,12 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
     global _sandbox_ok
     from service import hostplatform
     if hostplatform.IS_LINUX:
-        # No reader sandbox on Linux yet: refuse rather than read a document unguarded.
-        raise ValueError(LINUX_NO_SANDBOX)
+        # Someone else's file or the person's own: without the sandbox it is not read.
+        from service.linux import sandbox
+        try:
+            return sandbox.reader(argv, workdir, read=_LINUX_READS.get())
+        except sandbox.Unavailable:
+            raise ValueError(LINUX_NO_SANDBOX) from None
     if not CHILD_SANDBOX:
         return argv
     if _sandbox_ok is None:
@@ -400,6 +411,80 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
     return argv
 
 
+_ONE_THREAD_AT_A_TIME = threading.Lock()
+# The most a reader may answer: LARGE_TEXT_CHARS, every one written as two JSON escapes, and room.
+_CHILD_ANSWER_BYTES = 8 * 1024 * 1024
+_CHILD_MEDIA_BYTES = 128 * 1024 * 1024      # a child of run_child may answer with pictures and files
+
+
+async def _capped_answer(child, data: bytes) -> tuple[bytes, None]:
+    """child.communicate(data), but a child that answers more than it ever should is stopped
+    before it fills Harbor's own memory."""
+    async def feed():
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            child.stdin.write(data)
+            await child.stdin.drain()
+        child.stdin.close()
+    feeding = asyncio.create_task(feed())
+    out = bytearray()
+    try:
+        while chunk := await child.stdout.read(1 << 16):
+            out += chunk
+            if len(out) > _CHILD_MEDIA_BYTES:
+                raise ValueError(extract.TOO_COMPLEX)
+        await child.wait()
+    finally:
+        feeding.cancel()
+    return bytes(out), None
+
+
+def _not_started(command) -> bool:
+    """Linux: whether the sandbox can't say that the reader it was given ever started."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return False
+    from service.linux import sandbox
+    return bool(sandbox.settle(command))
+
+
+def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_S) -> tuple[str, bool]:
+    """(text, cut short) of a document, read by a child in the Linux sandbox, for the two callers
+    that work in a thread: read_file and a PDF on the web. On a Mac they parse it themselves."""
+    if not _ONE_THREAD_AT_A_TIME.acquire(timeout=timeout):
+        raise ValueError(TOO_SLOW)
+    try:
+        command = _contained([sys.executable, "-I", "-B", "-c", _CHILD, PurePath(name or "").name[:200], "large"], None)
+        from service.linux import sandbox
+        with sandbox.private_file("harbor-document", data) as given:       # never on disk
+            child = subprocess.Popen(command, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True,
+                                     **getattr(command, "given", {}))
+        late = threading.Event()
+        timer = threading.Timer(timeout, lambda: (late.set(), _kill_group(child)))
+        timer.start()
+        try:
+            out = child.stdout.read(_CHILD_ANSWER_BYTES + 1)
+        finally:
+            timer.cancel()
+            _kill_group(child)
+            child.wait()
+            child.stdout.close()
+            refused = _not_started(command)
+        if late.is_set():
+            raise ValueError(TOO_SLOW)
+        if len(out) > _CHILD_ANSWER_BYTES:
+            raise ValueError(extract.TOO_COMPLEX)
+    except OSError:
+        raise ValueError(_NO_READER) from None
+    finally:
+        _ONE_THREAD_AT_A_TIME.release()
+    result = _child_answer(refused, out)
+    text = result.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("That document has no text Harbor can read.")
+    return text[:extract.LARGE_TEXT_CHARS], bool(result.get("cut"))
+
+
 async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, fallback=None) -> dict:
     """The JSON object a child process prints after reading `data` on stdin.
 
@@ -411,19 +496,27 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
     runs (still one at a time) only where a sandbox forbids starting a child. The child
     may write only the folder _WORKDIR names (child_profile).
     """
+    from service import hostplatform
     deadline = time.monotonic() + timeout
     try:
         await asyncio.wait_for(_ONE_AT_A_TIME.acquire(), timeout)
     except (TimeoutError, asyncio.TimeoutError):
         raise ValueError(TOO_SLOW) from None
     try:
+        command, env = [sys.executable, "-I", "-B", "-c", code, *argv], _CHILD_ENV
+        if hostplatform.IS_LINUX:
+            # Off the loop: the first use proves the sandbox, which takes a moment.
+            command = await asyncio.to_thread(_contained, command, _WORKDIR.get())
+            home = _WORKDIR.get() or "/"
+            env = {**_CHILD_ENV, "HOME": home, "TMPDIR": _WORKDIR.get() or "/tmp"}
+        else:
+            command = _contained(command, _WORKDIR.get())
         try:
             child = await asyncio.create_subprocess_exec(
-                *_contained([sys.executable, "-I", "-B", "-c", code, *argv], _WORKDIR.get()),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=_CHILD_ENV, start_new_session=True)
+                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True, **getattr(command, "given", {}))
         except OSError:
-            if fallback is None:
+            if fallback is None or hostplatform.IS_LINUX:
                 raise ValueError(_NO_READER) from None
             return await fallback(max(0.1, deadline - time.monotonic()))
         too_big = False
@@ -439,7 +532,8 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
                 await asyncio.sleep(_WATCH_S)
         watcher = asyncio.create_task(watch())
         try:
-            out, _ = await asyncio.wait_for(child.communicate(data), max(0.1, deadline - time.monotonic()))
+            answer = _capped_answer(child, data) if hostplatform.IS_LINUX else child.communicate(data)
+            out, _ = await asyncio.wait_for(answer, max(0.1, deadline - time.monotonic()))
         except (TimeoutError, asyncio.TimeoutError):
             _kill_group(child)
             await child.wait()
@@ -451,10 +545,17 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         finally:
             watcher.cancel()
             _kill_group(child)       # a grandchild left behind by a child that exited
+            refused = _not_started(command)
     finally:
         _ONE_AT_A_TIME.release()
     if too_big:
         raise ValueError(extract.TOO_COMPLEX)
+    return _child_answer(refused, out)
+
+
+def _child_answer(refused: bool, out: bytes) -> dict:
+    if refused:
+        raise ValueError(LINUX_NO_SANDBOX)
     try:
         result = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -467,6 +568,24 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
     return result
 
 
+@contextlib.contextmanager
+def _private_folder():
+    """A 0700 folder the child of this call may write, removed afterwards even if the child died."""
+    from service import hostplatform
+    where = None
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox
+        where = sandbox.work_root()         # /tmp is open to every command
+    folder = tempfile.mkdtemp(prefix="harbor-picture-", dir=where)
+    os.chmod(folder, 0o700)
+    token = _WORKDIR.set(folder)
+    try:
+        yield folder
+    finally:
+        _WORKDIR.reset(token)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: float, part: int | None = None) -> dict:
     """service/attachment_child.py's `job` (inspect, tiles, pdf_pages, ocr_images, structured, audio, eml, eml_part)
     on `data`, in a child.
@@ -476,24 +595,25 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
     `part` (the file number `eml` listed) is the last argv item, after an empty directory slot when there is none.
     """
     argv = [job, PurePath(name or "").name[:200]]
-    workdir = None
-    token = None
+    from service import hostplatform
+    reads = None
+    if hostplatform.IS_LINUX and job == "ocr":
+        from service.paths import MOE_DIR
+        reads = _LINUX_READS.set((MOE_DIR / "models" / "ocr",))
+        argv.append(str(MOE_DIR / "models" / "ocr"))
+    needs_folder = job in (_LINUX_WORKDIR_JOBS if hostplatform.IS_LINUX else _WORKDIR_JOBS)
     try:
-        if job in ("tiles", "ocr_images", "audio"):
-            workdir = tempfile.mkdtemp(prefix="harbor-picture-")
-            os.chmod(workdir, 0o700)
-            argv.append(workdir)
-            token = _WORKDIR.set(workdir)
-        if part is not None:
-            if workdir is None:
-                argv.append("")
-            argv.append(str(int(part)))
-        return await run_child(_ATTACHMENT_CHILD, argv, data, timeout=timeout)
+        with _private_folder() if needs_folder else contextlib.nullcontext() as workdir:
+            if workdir is not None:
+                argv.append(workdir)
+            if part is not None:
+                if workdir is None:
+                    argv.append("")
+                argv.append(str(int(part)))
+            return await run_child(_ATTACHMENT_CHILD, argv, data, timeout=timeout)
     finally:
-        if token is not None:
-            _WORKDIR.reset(token)
-        if workdir:
-            shutil.rmtree(workdir, ignore_errors=True)
+        if reads is not None:
+            _LINUX_READS.reset(reads)
 
 
 async def extract_async(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_S,
@@ -511,7 +631,11 @@ async def extract_async(name: str, data: bytes, *, timeout: float = _EXTRACT_TIM
         text, cut = await asyncio.wait_for(asyncio.to_thread(extract_text, name, data, large), left)
         return {"text": text, "cut": cut}
     argv = [PurePath(name or "").name[:200]] + (["large"] if large else [])
-    result = await run_child(_CHILD, argv, data, timeout=timeout, fallback=thread_fallback)
+    from service import hostplatform
+    # Where the Mac's textutil reads stdin, Linux needs an office program, with a profile and files.
+    office = hostplatform.IS_LINUX and extract._kind(name) in extract._TEXTUTIL
+    with _private_folder() if office else contextlib.nullcontext():
+        result = await run_child(_CHILD, argv, data, timeout=timeout, fallback=thread_fallback)
     text = result.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("That document has no text Harbor can read.")

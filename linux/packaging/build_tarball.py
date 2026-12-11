@@ -30,22 +30,28 @@ from typing import Callable
 
 REPO = Path(__file__).resolve().parents[2]
 LINUX = REPO / "linux"
-sys.path[:0] = [str(LINUX), str(LINUX / "packaging")]
+sys.path[:0] = [str(LINUX), str(LINUX / "packaging"), str(LINUX / "packaging" / "native")]
+import build_native  # noqa: E402
+import engine_files  # noqa: E402
 import wheel_licences  # noqa: E402
 from harbor_shell import fetch  # noqa: E402
 from harbor_shell.lock import ARCHES, Asset, Lock, host_arch, load  # noqa: E402
 
 RUNTIME_LOCK = REPO / "build-support" / "requirements-linux-runtime.lock"
 # llama.cpp's release archive carries only its root LICENSE. The licences of third-party code
-# built into llama-server are in the licenses/ directory of the source at the same tag, so they
-# are kept here, each pinned by its git blob id at that tag (`git hash-object <file>`). A new
-# engine tag needs them taken from that tag's licenses/ again. At b12977 that directory holds one
-# file, LICENSE-jsonhpp. A pinned file that is not here yet is named in the package's notices with
-# its upstream address, and the build says so; a file that is here but differs from its pin stops
-# the build.
+# compiled into what Harbor ships of it are kept here, each pinned by its git blob id
+# (`git hash-object <file>`). A new engine tag needs them looked up again: the source's licenses/ and
+# vendor/, and the copyright lines in ggml/src, src, common, tools/server and tools/mtmd. A pinned file
+# that is missing, or differs from its pin, stops the build.
 LLAMA_LICENSE_SOURCE = LINUX / "packaging" / "llama.cpp-licenses"
 LLAMA_VENDORED_LICENSES = {
-    "b12977": {"LICENSE-jsonhpp": "b5a10275c1cdff6d2d1b4d84f51922d42499dec5"},
+    "b12977": {
+        "LICENSE-cpp-httplib": "3e5ed359a2bb16f52c383745c25f14bb7a81c9e4",     # vendor/cpp-httplib/LICENSE
+        "LICENSE-jsonhpp": "b5a10275c1cdff6d2d1b4d84f51922d42499dec5",         # licenses/LICENSE-jsonhpp
+        "LICENSE-rotate-bits": "4a07c57f26755bfe13453ad4a23f8ebb8b3d3d92",     # vendor/hash/rotate-bits/LICENSE.md
+        "LICENSE-sgemm": "42462e8e920a422ea7dafe1633e36ac557e101fb",           # the top of ggml/src/ggml-cpu/llamafile/sgemm.cpp
+        "LICENSE-yarn": "bf8c87304a63657d159dabdf69d029d035c6b639",            # of github.com/jquesnelle/yarn, which ggml-cpu/ops.cpp names
+    },
 }
 # python-build-standalone's install_only archive keeps CPython's own LICENSE.txt beside the
 # standard library, but not the licences of the libraries built into the interpreter. Those texts
@@ -127,6 +133,26 @@ class BuildError(RuntimeError):
 
 
 # -- inputs -----------------------------------------------------------------------------------
+
+def check_checkout(repo: Path, commit: str) -> None:
+    """What ships must be what `commit` holds: the folders are copied from disk, and the package names that commit."""
+    def git(*args: str) -> list[str]:
+        out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+        return [name for name in out.decode("utf-8").split("\0") if name]
+
+    if git("rev-parse", "HEAD")[0].strip() != commit:
+        raise BuildError(f"--commit {commit} is not the commit checked out here")
+    shipped = ("linux", "service", "LICENSE", "build-support")
+    changed = git("diff", "--name-only", "-z", "HEAD", "--", *shipped)
+    # Ignored files too: they are copied like any other.
+    added = [name for name in git("ls-files", "-z", "--others", "--", *shipped) if "__pycache__" not in Path(name).parts]
+    if changed or added:
+        raise BuildError("these files are not what the commit holds: " + ", ".join(sorted({*changed, *added})[:10]))
+    hidden = [name for name in git("ls-files", "-z", "--", "linux", "service")
+              if any(part.startswith(".") for part in Path(name).parts)]
+    if hidden:
+        raise BuildError("a name that begins with a dot never ships: " + ", ".join(hidden[:10]))
+
 
 def service_files(repo: Path) -> list[str]:
     """Every tracked file under service/, the same set the Mac bundle takes."""
@@ -233,10 +259,6 @@ def _git_blob_id(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def llama_licence_url(tag: str, name: str) -> str:
-    return f"https://github.com/ggml-org/llama.cpp/blob/{tag}/licenses/{name}"
-
-
 def _read_regular(path: Path) -> bytes | None:
     """The bytes of a regular file, read once; None for a link, anything else, or nothing there.
     The file is opened without following a link and judged by what was opened."""
@@ -257,26 +279,21 @@ def _read_regular(path: Path) -> bytes | None:
         os.close(fd)
 
 
-def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, bytes | None]:
-    """{file name: bytes} of llama.cpp's licenses/ at `tag`, each checked against its pinned blob id.
-    A pinned file that is not in `source` maps to None; one that is there but differs is refused.
+def llama_vendored_licences(tag: str, source: Path = LLAMA_LICENSE_SOURCE) -> dict[str, bytes]:
+    """{file name: bytes} of the licences of the code compiled into llama.cpp at `tag`, each checked
+    against its pinned blob id. One that is missing or differs is refused.
     The package gets the bytes returned here, not a second read of the file."""
     pinned = LLAMA_VENDORED_LICENSES.get(tag)
     if pinned is None:
         raise BuildError(f"linux/packaging/llama.cpp-licenses holds the licences of llama.cpp "
                          f"{', '.join(sorted(LLAMA_VENDORED_LICENSES))}, but engine.lock.json pins {tag}. "
-                         "Take licenses/ from that tag again and update LLAMA_VENDORED_LICENSES.")
+                         "Look them up again for that tag and update LLAMA_VENDORED_LICENSES.")
     texts = {}
     for name, blob in sorted(pinned.items()):
-        path = source / name
-        if not os.path.lexists(path):
-            texts[name] = None
-            continue
-        data = _read_regular(path)
+        data = _read_regular(source / name)
         if data is None or _git_blob_id(data) != blob:
-            raise BuildError(f"linux/packaging/llama.cpp-licenses/{name} is not llama.cpp "
-                             f"{tag}'s licenses/{name} (git blob {blob}). Take it unchanged from "
-                             f"{llama_licence_url(tag, name)}")
+            raise BuildError(f"linux/packaging/llama.cpp-licenses/{name} is missing or changed (git blob {blob} for "
+                             f"llama.cpp {tag}). LLAMA_VENDORED_LICENSES says where it is from")
         texts[name] = data
     return texts
 
@@ -330,11 +347,11 @@ def python_source_notes(python: tuple[str, str], commit: str) -> list[str]:
 
 
 def third_party_notices(lock: Lock, engine_license: str, python_license: str,
-                        llama_licences: dict[str, bytes | None] | None = None,
+                        llama_licences: dict[str, bytes] | None = None,
                         python_components: list[tuple[str, str, bytes]] | None = None,
-                        python_sources: list[str] | None = None, wheels: list[str] | None = None) -> str:
+                        python_sources: list[str] | None = None, wheels: list[str] | None = None,
+                        native: bool = False) -> str:
     doc = lock.doc
-    model = doc["model"]
     llama_licences = llama_licences or {}
     python_components = python_components or []
     lines = [
@@ -344,33 +361,22 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         "",
         f"## llama.cpp {doc['engine']['tag']} (MIT)",
         "",
-        "Unmodified release build, in lib/harbor/engine/. Its licence follows and is also in",
-        "llama.cpp/LICENSE beside this file.",
+        "Its server and the libraries that loads, unmodified from the release build, in lib/harbor/engine/.",
+        "Its licence follows and is also in llama.cpp/LICENSE beside this file.",
         "",
         "```",
         engine_license.strip(),
         "```",
         "",
     ]
-    carried = {name: text.decode("utf-8", errors="replace")
-               for name, text in llama_licences.items() if text is not None}
-    absent = [name for name, text in llama_licences.items() if text is None]
+    carried = {name: text.decode("utf-8", errors="replace") for name, text in llama_licences.items()}
     if carried:
         lines += [
-            "Licences of third-party code built into llama.cpp, from the licenses/ directory of its",
-            f"source at {doc['engine']['tag']}. Each is also in llama.cpp/ beside this file.",
+            "Licences of third-party code built into llama.cpp. Each is also in llama.cpp/ beside this file.",
             "",
         ]
         for name, text in carried.items():
             lines += [f"### {name}", "", "```", text.strip(), "```", ""]
-    if absent:
-        lines += [
-            "llama.cpp also builds in third-party code whose licence files are in the licenses/",
-            f"directory of its source at {doc['engine']['tag']} and are not carried in this package:",
-            "",
-        ]
-        lines += [f"- {name}: {llama_licence_url(doc['engine']['tag'], name)}" for name in absent]
-        lines.append("")
     lines += [
         f"## CPython {doc['python']['version']} (PSF License)",
         "",
@@ -392,13 +398,29 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         lines += [f"- {label}: python-licenses/{name}" for label, name, _ in python_components]
         lines.append("")
         lines += python_sources or []
+    lines += ["## Models", "",
+              "Not included in this package. Harbor downloads the ones a computer uses from",
+              "Hugging Face, each under the licence named and the terms published with it:", ""]
+    lines += [f"- {model['repo']}, {model['file']} (revision {model['revision']}): {model['license']}"
+              for model in (*doc["models"], doc["embedding"], doc["selftest"])]
+    if native:
+        lines += [
+            "",
+            "## Compiled parts",
+            "",
+            "lib/harbor/layer-shell/ holds gtk4-layer-shell 1.3.0 (MIT), used where the distribution has none.",
+            "A part of it comes from libwayland (MIT).",
+            "lib/harbor/harbor-wl-helper is Harbor's own and is under Harbor's licence.",
+            "Both have Wayland protocol definitions compiled in.",
+            "Their notices are in native-licenses/ beside this file.",
+            "",
+        ]
     lines += [
-        f"## Model: {model['repo']} ({model['license']})",
         "",
-        "Not included in this package. `harbor setup` downloads",
-        f"{model['file']} (revision {model['revision']}) from Hugging Face. It is",
-        "distributed under the Apache License, Version 2.0, and its use is subject to",
-        "the terms published with the model.",
+        "## NVIDIA engine",
+        "",
+        "Not included in this package. Harbor offers llama.cpp's CUDA build and NVIDIA's runtime",
+        f"libraries as a download on computers with an NVIDIA card ({doc['engine']['cuda']['license']}).",
         "",
         "## Python packages",
         "",
@@ -431,6 +453,9 @@ def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
     os.chmod(target, mode)
+
+
+EXTENSION_SUFFIXES = (".js", ".json", ".css", ".svg", ".xml")
 
 
 def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] = (".py",)) -> None:
@@ -472,6 +497,8 @@ def copy_shell(dest: Path, source: Path | None = None) -> None:
 def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
     """The menu entry (its Exec is filled in where it is installed), icons and metainfo."""
     _copy(HERE / f"{APP_ID}.desktop", share / "applications" / f"{APP_ID}.desktop")
+    # Lets a press on an old notification start Harbor: the bus runs this, then passes the press on.
+    _copy(HERE / f"{APP_ID}.service", share / "dbus-1" / "services" / f"{APP_ID}.service")
     metainfo = (HERE / f"{APP_ID}.metainfo.xml").read_text(encoding="utf-8")
     _write(share / "metainfo" / f"{APP_ID}.metainfo.xml",
            metainfo.replace("@VERSION@", version).replace("@DATE@", build_time.strftime("%Y-%m-%d")))
@@ -480,6 +507,26 @@ def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
         _copy(source, icons / f"{source.stem}x{source.stem}" / "apps" / f"{APP_ID}.png")
     _copy(HERE / "harbor-icon.svg", icons / "scalable" / "apps" / f"{APP_ID}.svg")
     _copy(HERE / "harbor-symbolic.svg", icons / "symbolic" / "apps" / f"{APP_ID}-symbolic.svg")
+
+
+def copy_jail(lib: Path, source: Path = LINUX / "jail") -> None:
+    """The sandbox's own program, and none of the checks that CI runs from beside it."""
+    if (source / "harbor_jail.py").is_file():
+        _copy(source / "harbor_jail.py", lib / "jail" / "harbor_jail.py")
+
+
+def copy_native(native: Path, arch: str, lib: Path, doc: Path) -> None:
+    """What native/build_native.py compiled, whoever ran it: the files are held to the sums in the
+    repository here, not to what that build said of itself."""
+    try:
+        names = build_native.check(native, arch)
+    except build_native.NativeError as error:
+        raise BuildError(str(error)) from error
+    for name in names:
+        if name.startswith("licenses/"):
+            _copy(native / name, doc / "native-licenses" / Path(name).name)
+        else:
+            _copy(native / name, lib / name, 0o755 if name == "harbor-wl-helper" else 0o644)
 
 
 def compile_bytecode(python_dir: Path, stage: Path, folders: list[Path]) -> None:
@@ -525,7 +572,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
           repo: Path = REPO, requirements: Path = RUNTIME_LOCK,
           wheel_installer: Callable[..., None] = install_wheels, wheel_dir: Path | None = None,
           bytecode: Callable[[Path, Path, list[Path]], None] | None = None, llama_licenses: Path = LLAMA_LICENSE_SOURCE,
-          python_licenses: Path = PYTHON_LICENSE_SOURCE) -> tuple[Path, str]:
+          python_licenses: Path = PYTHON_LICENSE_SOURCE, native: Path | None = None) -> tuple[Path, str]:
     if arch not in ARCHES:
         raise BuildError(f"unsupported architecture {arch}")
     check_archive(python_archive, lock.python_asset(arch))
@@ -548,8 +595,11 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         _copy(LINUX / "bin" / "harbor", stage / "bin" / "harbor", 0o755)
         copy_shell(lib / "shell" / "harbor_shell")
         copy_tree(LINUX / "doctor" / "harbor_doctor", lib / "shell" / "harbor_doctor")
-        if (LINUX / "jail").is_dir():
-            copy_tree(LINUX / "jail", lib / "jail")
+        copy_jail(lib)
+        if (LINUX / "gnome-extension").is_dir():
+            copy_tree(LINUX / "gnome-extension", lib / "gnome-extension", EXTENSION_SUFFIXES)
+        if native is not None:
+            copy_native(native, arch, lib, stage / "share" / "doc" / "harbor")
         copy_sources(repo, sources, lib / "backend")
         if not (lib / "backend" / "service" / "main.py").is_file():
             raise BuildError("service/main.py is not among the packaged sources")
@@ -565,6 +615,9 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         unpack_single_root(engine_archive, lib / "engine", lock.engine_root)
         if not (lib / "engine" / lock.engine_server).is_file():
             raise BuildError(f"the engine archive has no {lock.engine_server}")
+        wrong = engine_files.keep_only_needed(lib / "engine", arch)
+        if wrong:
+            raise BuildError("the engine archive " + "; ".join(wrong))
         site = lib / "site-packages"
         site.mkdir()
         wheel_installer(python_dir=lib / "python", arch=arch, requirements=requirements,
@@ -591,17 +644,12 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         python_license = python_license_path.read_text(encoding="utf-8", errors="replace")
         _copy(engine_license_path, doc / "llama.cpp" / "LICENSE")
         for name, data in llama_licences.items():
-            if data is None:
-                print(f"warning: linux/packaging/llama.cpp-licenses/{name} is not in the repository; "
-                      "the package's notices point to it upstream instead of carrying it",
-                      file=sys.stderr)
-                continue
             _write_bytes(doc / "llama.cpp" / name, data)
         for _, name, data in python_components:
             _write_bytes(doc / "python-licenses" / name, data)
         _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(
             lock, engine_license, python_license, llama_licences, python_components,
-            python_source_notes(python_pin, commit), wheel_licences.notice_lines(wheels)))
+            python_source_notes(python_pin, commit), wheel_licences.notice_lines(wheels), native is not None))
         for record in wheels:
             for path in record["added"]:
                 _copy(path, doc / "wheel-licenses" / record["name"] / path.name)
@@ -636,9 +684,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python-archive", type=Path)
     parser.add_argument("--engine-archive", type=Path)
     parser.add_argument("--wheel-dir", type=Path)
+    parser.add_argument("--native", type=Path, required=True, help="the files folder native/build_native.py filled")
     parser.add_argument("--build-time", help="ISO-8601; default SOURCE_DATE_EPOCH, else now")
     args = parser.parse_args(argv)
     try:
+        check_checkout(REPO, args.commit)
         lock = load(LINUX / "engine.lock.json")
         out = args.out.absolute()
         cache = out / ".downloads"
@@ -648,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
             arch=args.arch, version=args.version or repo_version(), commit=args.commit,
             build_time=_build_time(args.build_time), out=out, python_archive=python_archive,
             engine_archive=engine_archive, lock=lock, sources=service_files(REPO),
-            wheel_dir=args.wheel_dir,
+            wheel_dir=args.wheel_dir, native=args.native,
             bytecode=compile_bytecode if platform.system() == "Linux" and host_arch() == args.arch else None)
     except (BuildError, fetch.FetchError, ValueError, OSError, tarfile.TarError,
             subprocess.CalledProcessError) as error:

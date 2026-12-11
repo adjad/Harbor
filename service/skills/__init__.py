@@ -40,10 +40,13 @@ from pathlib import Path
 
 import yaml
 
+from service import hostplatform
 from service.paths import MOE_DIR
 from service.skills import trust
 
 SKILLS_DIR = MOE_DIR / "skills"
+# Works only by asking Mac apps; Linux has its own tools for volume, music and the lock.
+_MAC_ONLY_SKILLS = frozenset({"mac-controls"})
 BUNDLED_SKILLS_DIR = Path(__file__).parent / "bundled"
 # A bundled skill's on/off, by name. The signed bundle can't hold it, and a copy
 # of the skill in SKILLS_DIR would freeze it at the version it was copied from:
@@ -418,6 +421,8 @@ def _scan() -> dict[str, Skill]:
                     continue
                 md = child / "SKILL.md"
                 if not (md.exists() or md.is_symlink()):
+                    continue
+                if bundled and hostplatform.IS_LINUX and child.name in _MAC_ONLY_SKILLS:
                     continue
                 try:
                     skill = _parse(md, bundled=bundled)

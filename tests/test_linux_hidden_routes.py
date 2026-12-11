@@ -824,8 +824,22 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "pages": set(),
     # Brief, Day and Emails
     "today": set(),
-    # service/engine/linux
-    "engine": set(),
+    # service/engine/linux. None does a tool's work: no hidden tool loads, downloads or removes a
+    # model. Each needs this launch's app key, like every route.
+    "engine": {
+        "POST /engine/linux/choice":
+            "Saves which pinned model and which device to use.",
+        "POST /engine/linux/download":
+            "Fetches a pinned model the person picked, by its id only.",
+        "POST /engine/linux/download/stop":
+            "Stops that download; what arrived is kept for later.",
+        "POST /engine/linux/test":
+            "Forgets the speed results, so the devices are tested again.",
+        "POST /engine/linux/unload":
+            "Stops the engine; the next question starts it again.",
+        "DELETE /engine/linux/models/{model_id}":
+            "Deletes a downloaded pinned model, by its id only.",
+    },
     # the card
     "shell": set(),
 }
@@ -851,7 +865,9 @@ def _linux_only_changes(before: str = "") -> set[str]:
     def changes(routes) -> set[str]:
         return {f"{method} {path}" for path, methods in routes for method in methods
                 if method not in {"GET", "HEAD", "OPTIONS"}}
+    # Started as the launcher starts it: the engine's routes exist only when the service owns the engine.
     done = subprocess.run([sys.executable, "-c", _AS_LINUX % before], cwd=Path(__file__).resolve().parent.parent,
+                          env={**os.environ, "HARBOR_ENGINE_OWNER": "service"},
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     return changes(json.loads(done.stdout.splitlines()[-1])) - changes(

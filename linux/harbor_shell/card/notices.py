@@ -275,6 +275,11 @@ def pressed(action: str, info: dict) -> Request:
     return Request(page=info.get("page") or "day", args=info.get("args") or {}) if action == "default" else Request()
 
 
+def refusal(answer: Any) -> str:
+    """Why the service did nothing for a button, in its words for the person. "" when it doesn't say."""
+    return _text(answer, "error") if isinstance(answer, dict) and answer.get("ok") is False else ""
+
+
 def acknowledgement(event: dict) -> tuple[str, dict] | None:
     """The call that tells the service an event needs no second delivery."""
     if _text(event, "event_id"):

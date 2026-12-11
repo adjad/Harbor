@@ -164,6 +164,11 @@ class FakeShell:
     def install_extension(self, done):
         done(self.problem)
 
+    def remove_extension(self):
+        if not self.problem:
+            self.gnome.update(installed=False, enabled=False, needs_logout=False)
+        return self.problem
+
     def autostart(self):
         return self.starts_at_login
 
