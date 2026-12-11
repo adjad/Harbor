@@ -12,21 +12,23 @@ case "$ID" in
     ubuntu)
         export DEBIAN_FRONTEND=noninteractive
         apt-get -qq update
-        apt-get -y -qq install --no-install-recommends /dist/*.deb gnome-shell gnome-session-bin kwin-wayland \
+        apt-get -y -qq install --no-install-recommends /dist/*.deb gnome-shell gnome-session-bin xwayland procps python3-dbusmock kwin-wayland \
             kwin-wayland-backend-virtual breeze fonts-dejavu-core fonts-inter adwaita-icon-theme dbus dbus-x11 libgl1-mesa-dri \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     fedora)
-        dnf -y -q install --setopt=install_weak_deps=False util-linux /dist/*.rpm gnome-shell kwin-wayland plasma-breeze \
+        dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng xorg-x11-server-Xwayland python3-dbusmock /dist/*.rpm gnome-shell kwin-wayland plasma-breeze \
             dejavu-sans-fonts rsms-inter-fonts adwaita-icon-theme dbus-daemon mesa-dri-drivers \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     *) echo "no recipe for $ID" >&2; exit 2 ;;
 esac
 id person >/dev/null 2>&1 || useradd -m person
-# gnome-shell looks for login sessions and the like on the system bus.
-mkdir -p /run/dbus && dbus-daemon --system --fork || true
+# GNOME Shell will not start without the login service, which a container does not run.
+mkdir -p /run/dbus && dbus-daemon --system --fork
+python3 -m dbusmock --system --template logind >/out/logind.log 2>&1 &
 stand_in_model
-mkdir -p /run/user/1000 /tmp/shots
+mkdir -p /run/user/1000 /tmp/shots /tmp/.X11-unix
 chown person /run/user/1000 /tmp/shots
+chmod 1777 /tmp/.X11-unix       # Xwayland's, which GNOME Shell starts
 chmod 700 /run/user/1000
 
 cat >/tmp/session.sh <<'SESSION'
