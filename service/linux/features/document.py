@@ -14,21 +14,38 @@ from pydantic import BaseModel, Field
 AREA = "document"
 
 _MISSING = "Harbor can't find that file any more."
-_PRIVATE = "Harbor doesn't read files where passwords and keys are kept."
+_PRIVATE = "Harbor doesn't read files where passwords, keys or app data are kept."
 
 
 class Shown(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
 
 
-def _read(path: str) -> tuple[str, bytes]:
-    """(name, contents) of an ordinary file, or ValueError with a sentence for the person."""
-    from service import documents
+def _private(path: str) -> bool:
+    from service.paths import moe_dir
     from service.safety import policy
+    # Harbor's data folder may have been moved to a place that isn't hidden (HARBOR_HOME).
+    own = {str(moe_dir()), os.path.realpath(moe_dir())}
+    if any(path == folder or path.startswith(folder.rstrip("/") + "/") for folder in own):
+        return True
+    args = {"path": path}
+    return bool(policy.credential_path_hit(args, "read_document")
+                or policy.private_read_path_hit(args, "read_document"))
+
+
+def _opened(handle: int) -> str:
+    """Where the file that is now open really is, from the kernel: not a name that can change."""
+    return os.readlink(f"/proc/self/fd/{handle}")
+
+
+def _read(path: str) -> tuple[str, bytes]:
+    """(name, contents) of an ordinary file, or ValueError with a sentence for the person.
+    The path comes from whatever app is in front, so it may be chosen to trick Harbor."""
+    from service import documents
     if not path.startswith("/") or "\0" in path:
         raise ValueError(_MISSING)
     real = os.path.realpath(path)
-    if any(policy.credential_path_hit({"path": p}, "read_document") for p in (path, real)):
+    if _private(path) or _private(real):
         raise ValueError(_PRIVATE)
     try:
         # Already resolved, so a link here was swapped in since. Non-blocking: a pipe can't hang this.
@@ -36,6 +53,15 @@ def _read(path: str) -> tuple[str, bytes]:
     except OSError:
         raise ValueError(_MISSING) from None
     with os.fdopen(handle, "rb") as file:
+        # A folder higher up may have been swapped for a link after the check above.
+        try:
+            opened = _opened(handle)
+        except OSError:
+            raise ValueError(_MISSING) from None
+        if _private(opened):
+            raise ValueError(_PRIVATE)
+        if opened != real:
+            raise ValueError(_MISSING)
         if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise ValueError("Harbor can only search an ordinary file.")
         data = file.read(documents.MAX_DOCUMENT_BYTES + 1)

@@ -3,12 +3,22 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from service import documents
 from service.linux.features import document
+
+
+@pytest.fixture(autouse=True)
+def _proc(monkeypatch):
+    """/proc is Linux's. A Mac answers the same question through fcntl."""
+    if sys.platform != "linux":
+        import fcntl
+        monkeypatch.setattr(document, "_opened", lambda handle: os.fsdecode(
+            fcntl.fcntl(handle, fcntl.F_GETPATH, b"\0" * 1024).rstrip(b"\0")))
 
 
 @pytest.fixture
@@ -51,6 +61,52 @@ def test_private_folders_are_refused_even_through_a_link(read, tmp_path):
     for path in (private, link):
         assert read(path) == {"ok": False, "error": document._PRIVATE}
     assert not read.seen
+
+
+def test_harbors_own_files_and_other_hidden_ones_are_refused(read, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    link = tmp_path / "report.txt"
+    for name in (".moe/chats.json", ".config/some-app/data.txt"):
+        file = home / name
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"private")
+        link.unlink(missing_ok=True)
+        link.symlink_to(file)
+        for path in (file, link):
+            assert read(path) == {"ok": False, "error": document._PRIVATE}
+    assert not read.seen
+
+
+def test_a_moved_harbor_folder_is_still_harbors(read, tmp_path, monkeypatch):
+    folder = tmp_path / "harbor data"
+    folder.mkdir()
+    (folder / "notes.txt").write_bytes(b"private")
+    monkeypatch.setenv("HARBOR_HOME", str(folder))
+    assert read(folder / "notes.txt") == {"ok": False, "error": document._PRIVATE}
+    (tmp_path / "harbor data 2.txt").write_bytes(b"mine")
+    assert read(tmp_path / "harbor data 2.txt")["text"] == "mine"
+
+
+@pytest.mark.parametrize("hidden", [".moe", "Elsewhere"])
+def test_a_folder_swapped_for_a_link_after_the_check_is_refused(read, tmp_path, monkeypatch, hidden):
+    home = (tmp_path / "home").resolve()
+    monkeypatch.setenv("HOME", str(home))
+    shown, other = home / "Papers", home / hidden
+    for folder in (shown, other):
+        folder.mkdir(parents=True)
+        (folder / "a.txt").write_bytes(folder.name.encode())
+    real_open = os.open
+
+    def swap_then_open(path, *args, **kwargs):
+        if str(path) == str(shown / "a.txt"):
+            shown.rename(home / "Moved")
+            shown.symlink_to(other)
+        return real_open(path, *args, **kwargs)
+    monkeypatch.setattr(os, "open", swap_then_open)
+    answer = read(shown / "a.txt")
+    assert answer == {"ok": False, "error": document._PRIVATE if hidden == ".moe" else document._MISSING}
+    assert shown.is_symlink() and not read.seen
 
 
 def test_a_file_that_is_too_big_is_refused(read, tmp_path, monkeypatch):
