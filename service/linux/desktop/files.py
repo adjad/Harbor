@@ -16,6 +16,7 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
+from service.linux import bus
 from service.linux.desktop import folders, proc
 from service.linux.desktop import session as sessions
 from service.tools.files_tools import _fmt, _wrong_account_path, _words, rank_hits
@@ -142,15 +143,26 @@ def _sparql(words: list[str], kind: str, content: bool, scope: Path | None) -> s
     return f"SELECT DISTINCT ?f WHERE {{ {body} {where} }} LIMIT {_INDEX_HITS}"
 
 
+def _running_indexes() -> list[str]:
+    """The LocalSearch services on the bus now. Asking one that isn't there would start it:
+    an index the person switched off, or a second copy beside one that is just starting."""
+    try:
+        with bus.connect() as session:
+            return [name for name in _SERVICES if session.has(name)]
+    except (bus.BusError, OSError):
+        return []
+
+
 def _tracker() -> list[str] | None:
     """The argv start that reaches the running file index, or None. Remembered a while."""
     seen = _known.get("localsearch")
     if seen and (seen[1] or _now() - seen[0] < _PROBE_FOR):
         return seen[1]
     found = None
-    for program in _SPARQL_PROGRAMS:
-        path = proc.which(program)
-        for service in _SERVICES if path else ():
+    programs = [path for path in map(proc.which, _SPARQL_PROGRAMS) if path]
+    services = _running_indexes() if programs else []
+    for path in programs:
+        for service in services:
             argv = [path, "sparql", f"--dbus-service={service}"]
             if proc.run([*argv, "--query=SELECT ?f { ?f a nfo:FileDataObject } LIMIT 1"], timeout=3).ok:
                 found = argv

@@ -1,6 +1,7 @@
 """find_files and organize_files on a Linux home folder (a tmp tree with invented names)."""
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(root / ".local" / "state"))
     monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "usr-share"))
     monkeypatch.setattr(files, "_known", {})
+    monkeypatch.setattr(files, "_running_indexes", lambda: list(files._SERVICES))
     return root
 
 
@@ -85,6 +87,33 @@ def test_localsearch_answers_come_back_in_the_macs_format(home, monkeypatch):
     asked = [c for c in progs.calls if "--query=SELECT DISTINCT" in " ".join(c)]
     assert len(asked) == 1 and asked[0][2].endswith("Tracker3.Miner.Files")
     assert all(a.startswith("--") or " " not in a or a.startswith("--query=") for a in asked[0][1:])
+
+
+def test_an_index_that_is_not_running_is_never_asked(home, monkeypatch):
+    """Asking is what starts it: D-Bus launches a service that can be launched."""
+    make(home, "Documents/lease.txt")
+    progs = Programs(monkeypatch, {("tracker3", "sparql"): "Results:\n"})
+    monkeypatch.setattr(files, "_running_indexes", lambda: [])
+    assert "lease.txt" in files.find_files("lease") and files.search_backend()[0] == "walk"
+    assert not [c for c in progs.calls if "sparql" in c]
+
+
+def test_looking_for_a_running_index_only_asks_the_bus_itself(monkeypatch):
+    asked = []
+
+    class Session:
+        def has(self, name, *, activatable=False):
+            asked.append((name, activatable))
+            return name.endswith("Miner.Files")
+
+    monkeypatch.setattr(files.bus, "connect", lambda: contextlib.nullcontext(Session()))
+    assert files._running_indexes() == ["org.freedesktop.Tracker3.Miner.Files"]
+    assert asked == [(name, False) for name in files._SERVICES]
+
+    def none():
+        raise files.bus.BusError("", "no bus")
+    monkeypatch.setattr(files.bus, "connect", none)
+    assert files._running_indexes() == []
 
 
 def test_a_hostile_search_is_one_argument(home, monkeypatch):
