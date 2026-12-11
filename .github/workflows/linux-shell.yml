@@ -51,15 +51,13 @@ jobs:
       - name: Install GTK and the headless displays
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 \
-            python3-pytest xvfb xauth sway dbus fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
+          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pytest xvfb xauth sway dbus fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
       - name: Kit and page tests
         run: |
           # --noconftest: the repository's conftest needs the service's packages; these tests do not.
-          xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider \
-            $(ls tests/test_linux_kit*.py tests/test_linux_pages*.py tests/test_linux_surface*.py 2>/dev/null)
-          xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider -o python_files='check_*.py' \
-            tests/linux/shell
+          check() { xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider "$@"; }
+          check $(ls tests/test_linux_kit*.py tests/test_linux_pages*.py tests/test_linux_surface*.py 2>/dev/null)
+          check -o python_files='check_*.py' tests/linux/shell
       - name: Pictures under Xvfb
         run: |
           shoot() { xvfb-run -a -s '-screen 0 1920x2400x24' /usr/bin/python3 -m harbor_shell.kit.preview --out shots "$@"; }
@@ -71,16 +69,16 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
           printf 'output HEADLESS-1 resolution 1920x2400\nfloating_modifier none\nfor_window [title=".*"] floating enable\n' > "$RUNNER_TEMP/sway.conf"
-          WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
-            dbus-run-session -- sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 &
+          export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+          dbus-run-session -- sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 &
           for _ in $(seq 50); do
             socket="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' | head -n 1)"
             if [ -n "$socket" ]; then break; fi
             sleep 0.2
           done
           test -n "$socket" || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
-          WAYLAND_DISPLAY="$(basename "$socket")" GDK_BACKEND=wayland \
-            /usr/bin/python3 -m harbor_shell.kit.preview --out shots --suffix=-sway
+          export WAYLAND_DISPLAY="$(basename "$socket")" GDK_BACKEND=wayland
+          /usr/bin/python3 -m harbor_shell.kit.preview --out shots --suffix=-sway
       - name: Upload the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

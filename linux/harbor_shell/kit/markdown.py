@@ -129,7 +129,9 @@ class Markdown(Gtk.Box):
         return False
 
     def _item(self, grid: Gtk.Grid, i: int, item: tuple[str, str]) -> None:
-        marker = widgets.label(item[0], "callout", tone="muted", wrap=False, align="right")
+        # The words' own size and line height, so the mark sits level with the first line.
+        marker = widgets.label(item[0], "reading", tone="muted", wrap=False, align="right")
+        marker.add_css_class("h-md")
         marker.set_size_request(14, -1)
         marker.set_valign(Gtk.Align.START)
         grid.attach(marker, 0, i, 1, 1)

@@ -51,10 +51,11 @@ def test_pages_are_found_in_order_and_a_broken_one_is_reported_not_fatal(tmp_pat
         late=head + "PAGE = PageSpec(id='late', title='Late', order=20, build=lambda c: None)",
         early=head + "PAGE = PageSpec(id='early', title='Early', order=10, build=lambda c: None)",
         broken="raise RuntimeError('no such thing')",
+        leaves="raise SystemExit(3)",
         empty="", misnamed=head + "PAGE = PageSpec(id='other', title='X', order=1, build=lambda c: None)")
     pages, problems = discover(package)
     assert [p.id for p in pages] == ["early", "late"]
-    assert set(problems) == {"broken", "empty", "misnamed"}
+    assert set(problems) == {"broken", "leaves", "empty", "misnamed"}
     assert "no such thing" in problems["broken"]
 
 
