@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from service import hostplatform
 from service.user_text import user_facing_failure
 from service.safety.policy import Tier, decide
 from service.tasks.models import TaskExecution
@@ -178,7 +179,7 @@ async def execute_workflow(plan, emit, approver, *, test_mode=False, store=None,
                 "send_message": "Message sent to the approved recipient.",
                 "send_email": "Email sent to the approved recipient.",
                 "draft_message": "Message draft prepared in Harbor.",
-                "draft_email": "Draft opened in Mail.",
+                "draft_email": "Draft opened in mail." if hostplatform.IS_LINUX else "Draft opened in Mail.",
                 "schedule_send": "Scheduled: the approved news delivery.",
             }.get(name, "(error: unsupported delivery receipt.)") if status == "succeeded" else (
                 "The user denied this action." if status == "denied"

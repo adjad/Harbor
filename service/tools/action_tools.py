@@ -788,6 +788,8 @@ def _no_own_handle_question(want_email: bool) -> str:
     if want_email and hostplatform.IS_LINUX:
         return ("I don't know your own email address: Harbor takes it from the accounts connected in "
                 f"{wording.ACCOUNTS_PLACE}, and none has synced yet. What address should I use?")
+    if hostplatform.IS_LINUX:
+        return "I don't know your own phone number. What number should I use?"
     return _NO_OWN_HANDLE_EMAIL if want_email else _NO_OWN_HANDLE_TEXT
 
 
@@ -829,11 +831,18 @@ def _own_recipient(name: str, *, want_email: bool = False) -> tuple[str, str] | 
         emails = [e.strip() for e in user_emails() or [] if _EMAIL_RE.match(e.strip())]
     except Exception:  # noqa: BLE001 - no identity yet: asked for below
         emails = []
-    if not want_email:
+    if not want_email and hostplatform.IS_LINUX:
+        emails = []             # a text goes through the phone, which needs a number
+    elif not want_email:
         emails = ([e for e in emails if e.rsplit("@", 1)[-1].lower() in _APPLE_ID_DOMAINS]
                   + [e for e in emails if e.rsplit("@", 1)[-1].lower() not in _APPLE_ID_DOMAINS])
     if emails:
         return emails[0], ""
+    if not want_email and hostplatform.IS_LINUX:
+        return "", _not_sent("(NOT sent — the user asked to text themselves, but Harbor doesn't know their phone "
+                             "number. Ask the user which number to use — don't guess, and don't look their "
+                             "name up as a contact.)",
+                             question=_no_own_handle_question(False), needs_recipient=True)
     what = "email address" if want_email else "phone number or address"
     return "", _not_sent(
         (f"(NOT sent — the user asked to send this to themselves, but Harbor knows no {what} "
@@ -843,6 +852,21 @@ def _own_recipient(name: str, *, want_email: bool = False) -> tuple[str, str] | 
          "don't look their name up as a contact.)"),
         question=_no_own_handle_question(want_email),
         needs_recipient=True)
+
+
+def _written_to(name: str) -> str:
+    """Linux: for a name no saved contact has, ask about the addresses the person has sent mail
+    to under it, or "". Never used unasked: the name on a mail isn't a contact the person saved."""
+    from service.providers.contacts import correspondents
+    found = correspondents.find(name)[:4]
+    if not found:
+        return ""
+    listed = ", ".join(f"{c.sent_name} <{c.address}>" for c in found)
+    return _not_sent((f"(NOT sent — no saved contact matches {name!r}, but the user has emailed {listed}. "
+                      "Ask the user whether that is who they mean — do NOT use an address until they say so.)"),
+                     question=(f"I don't have a saved contact for {name}. Did you mean {listed}?" if len(found) == 1 else
+                               f"I don't have a saved contact for {name}. Which of these did you mean: {listed}?"),
+                     needs_recipient=True)
 
 
 def _resolve_recipient(name: str, *, want_email: bool = False) -> tuple[str, str]:
@@ -857,6 +881,8 @@ def _resolve_recipient(name: str, *, want_email: bool = False) -> tuple[str, str
 
     ask = "What email address should I use?" if want_email else "What number or address should I use?"
     matches = find_contacts(name)
+    if not matches and want_email and hostplatform.IS_LINUX and (asked := _written_to(name)):
+        return "", asked
     if not matches and not contacts._name_handles:
         # No contact is loaded at all, so "no saved contact for Mom" would be
         # wrong: say why the name can't be looked up (as lookup_contact does),

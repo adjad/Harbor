@@ -16,3 +16,4 @@ tests/test_linux_google_secrets.py
 tests/test_linux_mail_draft.py
 tests/test_linux_gmail_send.py
 tests/test_linux_mail_every_account.py
+tests/test_linux_mail_recipients.py

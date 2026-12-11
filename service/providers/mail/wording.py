@@ -36,6 +36,13 @@ def pick(mac: str, on_linux: str) -> str:
 # `description(name, mac_text)`; nothing calls it until service/tools/registry.py asks
 # for the platform's text when it builds a schema (see the report that came with this file).
 LINUX_DESCRIPTIONS = {
+    "contact_dates": (
+        "List upcoming birthdays from the user's contacts, soonest first. Most saved dates "
+        "have no year, so age isn't reported — only how many days away."),
+    "manage_contacts": (
+        "Create a new contact, or add a phone/email to an existing one. These are simple, "
+        "single-target operations — for anything more elaborate (merging duplicates, editing "
+        "addresses), the user does it where the contact is kept."),
     "summarize_emails": (
         "Read cached email headers and make one note per sender email address, "
         "showing counts and original subject lines. Subject urgency is a claim in "

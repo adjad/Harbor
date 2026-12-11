@@ -80,6 +80,8 @@ def start(app) -> None:
     from service.providers.mail import draft, executor, reader, wording
     wording.apply()
     executor.register()
+    if "messages" in capabilities.features():
+        capabilities.changed("messages")        # its scheduled sends can go by email from now on
     capabilities.background(reader.run(), "mail sync")
     capabilities.background(draft.offer(), "email drafts")
     try:
