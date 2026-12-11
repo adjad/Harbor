@@ -1125,6 +1125,8 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
+    "tests/test_linux_capabilities.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
