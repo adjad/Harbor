@@ -447,6 +447,21 @@ struct MarkdownChecks {
             ("Router at 192.0.2.1:8080", "https://evil.example/"),
             ("[2001:db8::1]", "https://evil.example/"),
             ("Open http://[2001:db8::1]:8080/admin", "https://evil.example/"),
+            // Spacing, modifier and combining dots; full-width letters around a stop.
+            ("bank\u{A78F}example", "https://evil.example/"),
+            ("bank\u{02D9}example", "https://evil.example/"),
+            ("bank\u{0307}example", "https://evil.example/"),
+            ("bank\u{0323}example", "https://evil.example/"),
+            ("bank\u{0358}example", "https://evil.example/"),
+            ("\u{FF42}\u{FF41}\u{FF4E}\u{FF4B}\u{3002}\u{FF45}\u{FF58}\u{FF41}\u{FF4D}\u{FF50}\u{FF4C}\u{FF45}", "https://evil.example/"),
+            ("bel\u{00B7}bank\u{00B7}example", "https://evil.example/"),
+            // More IP forms.
+            ("2001:db8::1", "https://evil.example/"),
+            ("Admin at 2001:db8:0:0:0:0:0:1 now", "https://evil.example/"),
+            ("Admin at 0xC0.0.2.1", "https://evil.example/"),
+            ("Router 0xc0.0xa8.0.1:8080", "https://evil.example/"),
+            ("3232235521", "https://evil.example/"),
+            ("Release 1.2.3.4 notes", "https://evil.example/"),
         ] {
             let out = MarkdownLinks.safe(built(label, destination))
             check(out.runs.allSatisfy { $0.link == nil } && String(out.characters) == label,
@@ -505,6 +520,30 @@ struct MarkdownChecks {
         check(apart.links.count == 1, "text across a space is not part of a label: \(apart)")
         let sameSite = rendered("[bank](https://bank.example/a)[.example](https://bank.example/b)")
         check(sameSite.links.count == 2, "touching links to the site shown keep their links: \(sameSite)")
+        // Japanese and Chinese write no spaces and end sentences with 。: not a dot.
+        for markdown in [
+            "詳細は[こちら](https://news.example.jp/a)。ご確認ください。",
+            "请看[这里](https://news.example.cn/a)。谢谢",
+            "詳細は[こちら](https://news.example.jp/a)｡ご確認ください｡",
+            "[Intel·ligència](https://news.example.org/ia) i més",
+        ] {
+            let out = rendered(markdown)
+            check(out.links.count == 1, "\(markdown) keeps its link: \(out)")
+        }
+        // A stretch is judged in linear time: thousands of touching links stay quick.
+        for (prefix, expectLinks) in [("", true), ("bank.example/", false)] {
+            var many = AttributedString(prefix)
+            for index in 0..<4000 {
+                var piece = AttributedString(index % 2 == 0 ? "a" : "b")
+                piece.link = URL(string: "https://site\(index).example/p")
+                many.append(piece)
+            }
+            let started = Date()
+            let out = MarkdownLinks.safe(many)
+            let seconds = Date().timeIntervalSince(started)
+            check(seconds < 2.0, "4000 touching links took \(seconds) s")
+            check(out.runs.contains { $0.link != nil } == expectLinks, "4000 touching links after \(prefix.debugDescription) judged as one stretch")
+        }
         let sentence = rendered("Read [the guide](https://example.com/guide), then [Open in Maps](https://maps.apple.com/?q=x).")
         check(sentence.links.count == 2, "ordinary links in a sentence stay links: \(sentence)")
         let split = rendered("[accounts.**example**.com](https://evil.example/login)")
@@ -531,6 +570,19 @@ struct MarkdownChecks {
             ("Version 2.1.3 notes", "https://example.org/notes"),
             ("ハリー・ポッター", "https://books.example.org/hp"),
             ("bank\u{A4F8}example", "https://bank.example/"),
+            // Catalan, Polish, Japanese and numbers stay ordinary words.
+            ("Intel\u{00B7}lig\u{00E8}ncia artificial", "https://news.example.org/ia"),
+            ("Inte\u{0140}lig\u{00E8}ncia", "https://news.example.org/ia"),
+            ("Col\u{00B7}legi d'Advocats", "https://col.example.org/"),
+            ("COL\u{00B7}LEGI", "https://col.example.org/"),
+            ("\u{017B}\u{00F3}\u{0142}wie", "https://pl.example.org/"),
+            ("\u{8A73}\u{7D30}\u{3002}", "https://news.example.jp/a"),
+            ("Release 1.2.3 notes", "https://example.org/notes"),
+            ("Meet at 12:30:45", "https://cal.example.org/"),
+            ("Top 2024 picks", "https://example.org/top"),
+            ("Call 16777215", "https://example.org/call"),
+            ("2001:db8::1", "http://[2001:db8::1]/"),
+            ("10.0.0.1", "http://10.0.0.1/"),
         ] {
             let out = MarkdownLinks.safe(built(label, destination))
             check(out.runs.contains { $0.link != nil } && String(out.characters) == label,

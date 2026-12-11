@@ -53,21 +53,54 @@ enum MarkdownLinks {
         }
     }
 
-    /// Text as a web address reads: hidden characters gone, compatibility
-    /// forms folded (full-width letters), near-invisible spaces gone and every
-    /// look-alike dot a dot ("bank。example" is bank.example to a browser).
-    /// Other whitespace stays, so words stay apart.
+    /// Text as a web address reads: hidden characters gone, near-invisible
+    /// spaces gone, compatibility forms folded (full-width letters) and a
+    /// look-alike dot next to an address character a dot ("bank。example" is
+    /// bank.example to a browser). Dots are mapped before folding (which would
+    /// turn "˙" into a space and "k" with a combining dot into one letter) and
+    /// again after it (full-width "ｂａｎｋ。" folds to Latin). Other
+    /// whitespace stays, so words stay apart.
     static func asRead(_ text: String) -> String {
-        var scalars = String.UnicodeScalarView()
+        var kept: [Unicode.Scalar] = []
+        kept.reserveCapacity(text.unicodeScalars.count)
         for scalar in text.unicodeScalars
         where (!isHidden(scalar) || scalar.properties.isWhitespace) && !nearInvisibleSpaces.contains(scalar.value) {
-            scalars.append(scalar)
+            kept.append(scalar)
         }
-        var out = String.UnicodeScalarView()
-        for scalar in String(scalars).precomposedStringWithCompatibilityMapping.unicodeScalars {
-            out.append(lookAlikeDots.contains(scalar.value) ? "." : scalar)
+        let folded = scalarString(mappingDots(kept)).precomposedStringWithCompatibilityMapping
+        return scalarString(mappingDots(Array(folded.unicodeScalars)))
+    }
+
+    private static func scalarString(_ scalars: [Unicode.Scalar]) -> String {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars)
+        return String(view)
+    }
+
+    /// Each look-alike dot as "." where it can join an address: beside an
+    /// ASCII letter or digit ("bank。example"), or between two of them for a
+    /// combining dot. Sentence stops in Japanese and Chinese ("こちら。ご確認")
+    /// and the Catalan middle dot between two l's ("Intel·ligència") stay.
+    private static func mappingDots(_ scalars: [Unicode.Scalar]) -> [Unicode.Scalar] {
+        func addressCharacter(_ index: Int) -> Bool {
+            guard scalars.indices.contains(index) else { return false }
+            let scalar = scalars[index]
+            return scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar))
         }
-        return String(out)
+        func isL(_ index: Int) -> Bool {
+            scalars.indices.contains(index) && (scalars[index] == "l" || scalars[index] == "L")
+        }
+        var out = scalars
+        for index in scalars.indices {
+            let value = scalars[index].value
+            if combiningDots.contains(value) {
+                if addressCharacter(index - 1) && addressCharacter(index + 1) { out[index] = "." }
+            } else if lookAlikeDots.contains(value) {
+                if middleDots.contains(value) && isL(index - 1) && isL(index + 1) { continue }
+                if addressCharacter(index - 1) || addressCharacter(index + 1) { out[index] = "." }
+            }
+        }
+        return out
     }
 
     /// `text` with the link taken off every label that may not open. Untouched
@@ -91,12 +124,15 @@ enum MarkdownLinks {
         // label keeps it whole); a near-invisible space splits nothing.
         var refused = [Bool](repeating: false, count: chars.count)
         var stretchStart = 0
+        // Linear in the stretch: its sites are read once, each destination is
+        // compared with them once, and refusals are marked from one index map.
         func judge(_ range: Range<Int>) {
-            let destinations = Set(range.compactMap { urls[$0] })
-            guard !destinations.isEmpty else { return }
-            let shown = String(chars[range])
-            for url in destinations where !mayOpen(url) || labelNamesAnotherSite(shown, destination: url) {
-                for index in range where urls[index] == url { refused[index] = true }
+            var places: [URL: [Int]] = [:]
+            for index in range { if let url = urls[index] { places[url, default: []].append(index) } }
+            guard !places.isEmpty else { return }
+            let shown = shownSites(String(chars[range]))
+            for (url, indices) in places where !mayOpen(url) || !shown.allows(url) {
+                for index in indices { refused[index] = true }
             }
         }
         for index in chars.indices.dropFirst() {
@@ -132,11 +168,19 @@ enum MarkdownLinks {
     /// Characters that pass for a dot in an address: the ideographic and
     /// full-width stops, the one-dot leader, the middle dots, the Unicode
     /// confusables of "." (Lisu, Vai, Syriac, Kharoshthi, Arabic-Indic zeros,
-    /// the musical augmentation dot) and the dot operators.
+    /// the musical augmentation dot, the sinological dot), the dot operators
+    /// and the spacing and modifier dots.
     static let lookAlikeDots: Set<UInt32> = [
         0x3002, 0xFF61, 0xFE52, 0x2024, 0xFF0E, 0x00B7, 0x0387, 0x2027, 0x2219, 0x22C5, 0x2E31, 0x2E33,
-        0x0660, 0x06F0, 0x0701, 0x0702, 0x16EB, 0x1427, 0xA4F8, 0xA60E, 0x10A50, 0x1D16D,
+        0x0660, 0x06F0, 0x0701, 0x0702, 0x16EB, 0x1427, 0xA4F8, 0xA60E, 0x10A50, 0x1D16D, 0xA78F, 0x02D9,
     ]
+
+    /// Middle dots, which Catalan writes between two l's ("Col·legi").
+    private static let middleDots: Set<UInt32> = [0x00B7, 0x0387]
+
+    /// Combining marks that draw a lone dot: above, below, above right, above
+    /// left, and the Hebrew upper and lower dots.
+    static let combiningDots: Set<UInt32> = [0x0307, 0x0323, 0x0358, 0x1DF8, 0x05C4, 0x05C5]
 
     /// True when the label reads as a web address on a different site than the
     /// link opens: an address spelled out anywhere in it ("https://…", "www.…"),
@@ -146,13 +190,37 @@ enum MarkdownLinks {
     /// of the site shown is the same site. A file name ("notes.md") and an
     /// ordinary label ("Open in Maps", a page title) never count.
     static func labelNamesAnotherSite(_ label: String, destination: URL) -> Bool {
-        let actual = site(asRead(destination.host ?? ""))
-        let words = asRead(label).split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        for word in words {
-            guard let shown = shownSite(word, bareDomain: true) else { continue }
-            if shown.isEmpty || !(actual == shown || actual.hasSuffix("." + shown)) { return true }
+        !shownSites(label).allows(destination)
+    }
+
+    /// The sites a label names, read once and checked against any number of
+    /// destinations.
+    struct ShownSites {
+        /// No destination fits: a word names no plain host, or two words name
+        /// sites that no one host can be (neither is part of the other).
+        var refusesAll = false
+        /// The most specific site named; every other one is a part of it.
+        var site: String?
+
+        func allows(_ destination: URL) -> Bool {
+            if refusesAll { return false }
+            guard let shown = site else { return true }
+            let actual = MarkdownLinks.site(MarkdownLinks.asRead(destination.host ?? ""))
+            return actual == shown || actual.hasSuffix("." + shown)
         }
-        return false
+    }
+
+    static func shownSites(_ label: String) -> ShownSites {
+        var sites = Set<String>()
+        for word in asRead(label).split(whereSeparator: { $0.isWhitespace }) {
+            guard let shown = shownSite(String(word), bareDomain: true) else { continue }
+            if shown.isEmpty { return ShownSites(refusesAll: true) }
+            sites.insert(shown)
+        }
+        // A host fits every site only when they nest (maps.example.com, example.com).
+        guard let longest = sites.max(by: { $0.count < $1.count }) else { return ShownSites() }
+        guard sites.allSatisfy({ $0 == longest || longest.hasSuffix("." + $0) }) else { return ShownSites(refusesAll: true) }
+        return ShownSites(site: longest)
     }
 
     /// The site a word names when it reads as a web address; nil when it does
@@ -170,6 +238,13 @@ enum MarkdownLinks {
             }
         }
         var rest = read.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>\"'“”‘’.,;:!?…"))
+        // An unbracketed IPv6 address ("2001:db8::1"): hex digits and colons,
+        // with "::" or all eight groups, so a time ("12:30:45") is not one.
+        if rest.contains(where: { $0.isNumber }),
+           rest.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == ":" || $0 == ".") }),
+           rest.contains("::") || rest.filter({ $0 == ":" }).count == 7 {
+            return rest
+        }
         var explicit = false
         if rest.hasPrefix("https://") { rest.removeFirst(8); explicit = true }
         else if rest.hasPrefix("http://") { rest.removeFirst(7); explicit = true }
@@ -182,9 +257,18 @@ enum MarkdownLinks {
         }
         while host.hasSuffix(".") { host.removeLast() }
         if host.hasPrefix("www.") { explicit = true }
-        // A dotted IPv4 address (any digits: browsers also read octal and long forms).
+        // An IPv4 address as a browser reads one: four parts, each decimal,
+        // octal or hex ("0xC0.0.2.1"), or one long number ("3232235521", above
+        // 2^24 so ordinary numbers stay words). Shorter dotted numbers ("1.2.3")
+        // stay version numbers.
         let numbers = host.split(separator: ".", omittingEmptySubsequences: false)
-        if numbers.count == 4, numbers.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) { explicit = true }
+        func ipv4Part(_ part: Substring) -> Bool {
+            if part.hasPrefix("0x") { return part.count > 2 && part.dropFirst(2).allSatisfy { $0.isASCII && $0.isHexDigit } }
+            return !part.isEmpty && part.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        if numbers.count == 4, numbers.allSatisfy(ipv4Part) { explicit = true }
+        if host.count <= 10, host.allSatisfy({ $0.isASCII && $0.isNumber }), let value = UInt64(host),
+           (16_777_216...4_294_967_295).contains(value) { explicit = true }
         if !explicit {
             guard bareDomain else { return nil }
             // A bare word: only something shaped like a domain name, and not a file name.
@@ -205,7 +289,10 @@ enum MarkdownLinks {
         let scalars = Array(word.unicodeScalars)
         guard scalars.count >= 3 else { return false }
         func latinLetter(_ scalar: Unicode.Scalar) -> Bool { scalar.isASCII && scalar.properties.isAlphabetic }
+        func isL(_ scalar: Unicode.Scalar) -> Bool { scalar == "l" || scalar == "L" }
         for index in 1..<(scalars.count - 1) where !scalars[index].isASCII {
+            // Catalan's l·l is a spelling, not an address.
+            if middleDots.contains(scalars[index].value) && isL(scalars[index - 1]) && isL(scalars[index + 1]) { continue }
             switch scalars[index].properties.generalCategory {
             case .otherPunctuation, .decimalNumber, .mathSymbol:
                 if latinLetter(scalars[index - 1]) && latinLetter(scalars[index + 1]) { return true }
@@ -215,7 +302,7 @@ enum MarkdownLinks {
         return false
     }
 
-    private static func site(_ host: String) -> String {
+    fileprivate static func site(_ host: String) -> String {
         var out = host.lowercased()
         if out.hasPrefix("[") && out.hasSuffix("]") { out = String(out.dropFirst().dropLast()) }
         while out.hasSuffix(".") { out.removeLast() }
