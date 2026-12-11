@@ -109,6 +109,7 @@ def linux_registry(monkeypatch):
     kept = {name: copy.copy(tool) for name, tool in registry.REGISTRY.items()}
     monkeypatch.setattr(registry, "REGISTRY", kept)
     monkeypatch.setattr(tools, "REGISTRY", kept)
+    monkeypatch.setattr(tools, "SHORT", dict(tools.SHORT))
     tools.install()
     return kept
 
@@ -123,6 +124,21 @@ def test_the_linux_wording_names_no_mac(linux_registry):
         for word in ("mac", "Mac", "Spotlight", "Desktop.", "Finder", "Safari", "AirDrop"):
             assert word not in text.replace("machine", ""), (name, word)
         assert set(tool.parameters.get("required", [])) <= set(tool.parameters["properties"])
+
+
+def test_the_short_forms_fit_and_name_no_mac(linux_registry):
+    from service.tools.short_descriptions import MAX_LEN
+    for name in [*tools._REPLACED, *tools._ADDED]:
+        assert 0 < len(tools.SHORT[name]) <= MAX_LEN
+        assert not {"Mac", "macOS", "Spotlight"} & set(tools.SHORT[name].split()), name
+
+
+def test_the_added_tools_stay_small(linux_registry):
+    # Every schema costs a small model context on each turn that offers it.
+    import json
+    for name in tools._ADDED:
+        tool = linux_registry[name]
+        assert len(json.dumps([name, tool.description, tool.parameters])) < 420, name
 
 
 def test_installing_linux_tools_leaves_the_macs_schemas_alone(linux_registry):

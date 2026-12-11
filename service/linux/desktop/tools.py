@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 
 from service.tools.registry import REGISTRY, register
+from service.tools.short_descriptions import SHORT
 
 SETTINGS = {
     "wifi": "Wi-Fi", "bluetooth": "Bluetooth", "do_not_disturb": "Do Not Disturb",
@@ -139,33 +140,42 @@ _REPLACED = {
 
 _ADDED = {
     "set_level": (set_level,
-        "Set this computer's output volume or screen brightness to a percent from 0 to 100. For "
-        "'a bit louder' read the level with system_status first. To silence the sound use "
-        "toggle_setting with setting='mute'.",
+        "Set the volume or screen brightness to a percent. For 'a bit louder', read the level with "
+        "system_status first.",
         {"type": "object", "properties": {
-            "setting": {"type": "string", "enum": ["volume", "brightness"],
-                        "description": "Which level to set."},
-            "percent": {"type": "integer", "description": "The level, 0 to 100."}},
+            "setting": {"type": "string", "enum": ["volume", "brightness"]},
+            "percent": {"type": "integer", "minimum": 0, "maximum": 100}},
          "required": ["setting", "percent"]}, "system_write",
         ["turn it up", "turn it down", "set the volume to 40", "make it louder", "quieter please",
          "dim the screen", "make the screen brighter", "brightness to half"]),
     "media_control": (media_control,
-        "Play, pause or skip what a music or video player on this computer is playing (Spotify, a "
-        "browser tab, VLC...).",
+        "Play, pause or skip music or video playing on this computer.",
         {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["play", "pause", "next", "previous"],
-                       "description": "What to do."},
-            "player": {"type": "string",
-                       "description": "Optional player name. Defaults to the one playing."}},
+            "action": {"type": "string", "enum": ["play", "pause", "next", "previous"]},
+            "player": {"type": "string", "description": "Defaults to the one playing."}},
          "required": ["action"]}, "system_write",
         ["pause the music", "play music", "resume the music", "next song", "skip this song",
          "go back a track", "pause spotify", "pause the video"]),
     "lock_or_sleep": (lock_or_sleep,
-        "Lock this computer's screen, or put the computer to sleep.",
+        "Lock the screen or put the computer to sleep, only when the user asks.",
         {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["lock", "sleep"], "description": "What to do."}},
+            "action": {"type": "string", "enum": ["lock", "sleep"]}},
          "required": ["action"]}, "system_write",
         ["lock my screen", "lock my computer", "put the computer to sleep", "suspend my laptop"]),
+}
+
+
+# The one-line forms of the descriptions above (service/tools/short_descriptions.py).
+_SHORT = {
+    "find_files": "Find files by name or content; use instead of shell find.",
+    "toggle_setting": "Turn a setting on or off (wifi, dark_mode, mute...); levels use set_level.",
+    "system_status": "Battery, system, memory, disk, CPU, network, Bluetooth, focus or volume status.",
+    "list_running_apps": "List open apps and, where known, which is in front.",
+    "open_app": "Open or focus an app, optionally with a file or URL.",
+    "quit_app": "Quit an app by name.",
+    "set_level": "Set the volume or screen brightness to a percent.",
+    "media_control": "Play, pause or skip what is playing.",
+    "lock_or_sleep": "Lock the screen or sleep the computer, only when the user asks.",
 }
 
 
@@ -182,6 +192,7 @@ def install() -> None:
     REGISTRY["toggle_setting"].parameters["properties"]["setting"]["enum"] = list(SETTINGS)
     for name, (func, description, parameters, category, aliases) in _ADDED.items():
         register(name, description, copy.deepcopy(parameters), category, aliases)(func)
+    SHORT.update(_SHORT)
 
 
 def narrow(tool_name: str, parameter: str, working: list[str]) -> None:
