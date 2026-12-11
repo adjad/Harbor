@@ -166,6 +166,39 @@ a card. It can be relaxed later; it is not the place to start.
   Harbor says so, and it is never sent again.
 - No arbitrary JavaScript in either direction. The extension knows a closed list of commands.
 
+## The commands
+
+Harbor sends `{"id", "do", "args"}`, sealed. The extension answers `{"id", "ok": true, "data"}` or
+`{"id", "ok": false, "error"}`, with one of: `no_tab`, `not_allowed`, `private`, `changed`, `gone`,
+`forbidden`, `unsupported`, `failed`. Every error means nothing was done. An action that was begun
+and whose end is not known gets no answer, which Harbor reports as unknown. Any other command, a
+missing field or an extra one is `unsupported`.
+
+| do | args | data |
+|---|---|---|
+| `tabs` | `{}` | `[{tab, title, url, active}]`, allowed sites only, at most 50 |
+| `read` | `{tab}` (`null`: the active one) | `{tab, page, url, title, text, partial, removed, elements}` |
+| `more` | `{tab, page, from}` | `{text, next}`: at most 128 KB of the same reading, `next` null at its end |
+| `describe` | `{tab, page, ref}` | One element as it is now, with `form` when it submits one |
+| `open` | `{url}` | `{tab, url}`: a new tab, after loading, with the final address. Nothing of the page |
+| `click` | `{tab, page, ref, expect}` | `{url}` after the page settled |
+| `type` | `{tab, page, ref, text, expect}` | `{}`; replaces what is in the field |
+| `choose` | `{tab, page, ref, option, expect}` | `{}` |
+| `scroll` | `{tab, page, to}`, `"up"`, `"down"` or a ref | `{}` |
+| `school` | `{}` | `[{tab, title, url}]` of allowed tabs that look like a school site |
+| `forget` | `{}` | `{}`; the extension drops its key and the connection |
+
+- `page` is a random name for one load of one page. After a navigation every use of it is `changed`.
+- `elements` are `{ref, kind, label, site, url?, options?, submits}`. `kind` is `link`, `button`,
+  `field` or `choice`; a link has its full address, a choice its options. `submits` is true for
+  whatever would send a form, and for a button whose words say so.
+- `form` is `{url, method, fields: [{label, value}]}`: where it goes and everything that would go.
+  When a field cannot be shown (a password, a file, a value set by a script), `form` is null, and
+  Harbor refuses the click.
+- `expect` is what the card showed: the element exactly as `describe` gave it, `form` included. The
+  extension builds it again at the moment of acting, and any difference is `changed`.
+- `text` is filtered, like everything else that leaves the page.
+
 ## A hostile page
 
 Page text is fenced as untrusted for the model and counts as an untrusted read for the turn, so the
