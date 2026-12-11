@@ -9,6 +9,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const HARBOR_NAME = 'com.harbor.assistant';
 const OWN_NAME = 'com.harbor.assistant.Shell';
@@ -22,6 +23,8 @@ const CARD_GAP = 8;
 const EDGE_WIDTH = 240;
 const EDGE_HEIGHT = 2;
 const EDGE_DWELL_MS = 200;
+const HOLD_MS = 500;
+const MAX_ROWS = 20;
 const MAX_WALK = 32;
 const STATES = ['none', 'ready', 'due', 'setup', 'working', 'recording', 'downloading'];
 const STATE_WORDS = {
@@ -40,6 +43,7 @@ const SHELL_XML = `
       <arg type="s" direction="in" name="kind"/><arg type="i" direction="in" name="count"/>
       <arg type="d" direction="in" name="progress"/><arg type="s" direction="in" name="label"/>
     </method>
+    <method name="SetMenu"><arg type="a(ss)" direction="in" name="rows"/></method>
     <method name="WorkAreas"><arg type="a(iiii)" direction="out" name="areas"/></method>
     <method name="FocusedMonitor"><arg type="i" direction="out" name="monitor"/></method>
     <method name="GrabKeys"><arg type="b" direction="in" name="on"/></method>
@@ -47,6 +51,7 @@ const SHELL_XML = `
     <signal name="EdgeTriggered"><arg type="i" name="monitor"/></signal>
     <signal name="KeyActivated"><arg type="s" name="action"/></signal>
     <signal name="ButtonClicked"><arg type="i" name="button"/><arg type="i" name="monitor"/></signal>
+    <signal name="MenuChosen"><arg type="s" name="id"/></signal>
   </interface>
 </node>`;
 
@@ -95,6 +100,12 @@ class Core {
         this._keyNames = [];
         this._settings = null;
         this._state = 'none';
+        this._menu = null;
+        this._rows = 0;
+        this._shownRows = '';
+        this._nextRows = null;
+        this._hold = 0;
+        this._ownId = 0;
     }
 
     start() {
@@ -107,7 +118,6 @@ class Core {
             exported.export(bus, path);
             return exported;
         });
-        this._ownId = Gio.bus_own_name_on_connection(bus, OWN_NAME, Gio.BusNameOwnerFlags.NONE, null, null);
         this._nocId = bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
             '/org/freedesktop/DBus', null, Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _n, params) => {
                 const [name, , next] = params.deepUnpack();
@@ -122,6 +132,12 @@ class Core {
             this._watchWindow(actor.meta_window);
         this._watchId = Gio.bus_watch_name(Gio.BusType.SESSION, HARBOR_NAME, Gio.BusNameWatcherFlags.NONE,
             (_c, _n, owner) => this._ownerAppeared(owner), () => this._ownerVanished());
+    }
+
+    // Last, once it is known who Harbor is: from here on Harbor calls, and hides its own icon.
+    _ready() {
+        if (!this._ownId && this._button)
+            this._ownId = Gio.bus_own_name_on_connection(Gio.DBus.session, OWN_NAME, Gio.BusNameOwnerFlags.NONE, null, null);
     }
 
     stop() {
@@ -148,6 +164,8 @@ class Core {
         for (const exported of this._exports ?? [])
             exported.unexport();
         this._exports = [];
+        this._menu?.destroy();
+        this._menu = null;
         this._button?.destroy();
         this._button = null;
         this._trust.clear();
@@ -266,6 +284,7 @@ class Core {
         if (this._button)
             this._button.visible = true;
         this._buildSensors();
+        this._ready();
     }
 
     _ownerVanished() {
@@ -278,8 +297,10 @@ class Core {
         this._dropKeys();
         this._clearSensors();
         this._applyStatus('none', 0, 0, '');
+        this._setMenu([]);
         if (this._button)
             this._button.visible = false;
+        this._ready();
     }
 
     // The bus objects
@@ -301,6 +322,12 @@ class Core {
                 this._applyStatus(kind, count, progress, label);
                 reply(invocation);
             }),
+            SetMenuAsync: ([rows], invocation) => this._guard(invocation, () => {
+                if (!this._menu)
+                    throw new Error('There is no button to hold a menu.');
+                this._setMenu(rows);
+                reply(invocation);
+            }),
             WorkAreasAsync: (_a, invocation) => this._guard(invocation, () => {
                 const areas = Main.layoutManager.monitors.map((_m, i) => {
                     const r = this._workArea(i);
@@ -317,7 +344,7 @@ class Core {
                     this._dropKeys();
                 reply(invocation);
             }),
-            VersionAsync: (_a, invocation) => this._guard(invocation, () => reply(invocation, '(i)', [1])),
+            VersionAsync: (_a, invocation) => this._guard(invocation, () => reply(invocation, '(i)', [2])),
         };
     }
 
@@ -584,11 +611,17 @@ class Core {
         button.visible = false;
         button.accessible_name = STATE_WORDS.none;
         button.connect('button-press-event', (_a, event) => {
-            this._clicked(event.get_button());
+            const which = event.get_button();
+            if (which !== 3 || !this._openMenu())
+                this._clicked(which);
             return Clutter.EVENT_STOP;
         });
+        button.connect('touch-event', (_a, event) => this._touched(event));
         button.connect('key-press-event', (_a, event) => {
             const key = event.get_key_symbol();
+            const shift = (event.get_state() & Clutter.ModifierType.SHIFT_MASK) !== 0;
+            if ((key === Clutter.KEY_Menu || (key === Clutter.KEY_F10 && shift)) && this._openMenu())
+                return Clutter.EVENT_STOP;
             if (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter || key === Clutter.KEY_space) {
                 this._clicked(1);
                 return Clutter.EVENT_STOP;
@@ -597,7 +630,85 @@ class Core {
         });
         Main.panel.addToStatusArea('harbor-assistant', button, 0, 'right');
         this._button = button;
+        // Its own menu, not the button's: GNOME would open that on every press.
+        this._menu = new PopupMenu.PopupMenu(button, 0.5, St.Side.TOP);
+        this._menu.actor.add_style_class_name('panel-menu');
+        this._menu.actor.hide();
+        // A moment later: with animations off this comes before the menu counts as closed, and from within a row.
+        this._menu.connect('menu-closed', () => this._later(0, () => {
+            if (this._nextRows)
+                this._setMenu(this._nextRows);
+        }));
+        Main.uiGroup.add_child(this._menu.actor);
+        Main.panel.menuManager.addMenu(this._menu);
         this._applyStatus('none', 0, 0, '');
+    }
+
+    // Harbor says what is in the menu and does what is chosen. A row without an id is a line between.
+    _setMenu(rows) {
+        if (!this._menu)
+            return;
+        // Never under the pointer: a press meant for one row would land on another. See 'menu-closed'.
+        this._nextRows = null;
+        if (rows.length > 0 && (this._menu.isOpen || this._menu.actor.visible)) {
+            this._nextRows = rows;
+            return;
+        }
+        const shown = JSON.stringify(rows);
+        if (shown === this._shownRows)
+            return;
+        this._shownRows = shown;
+        if (rows.length === 0)
+            this._menu.close();
+        this._menu.removeAll();
+        this._rows = 0;
+        for (const [id, title] of rows.slice(0, MAX_ROWS)) {
+            if (id === '') {
+                this._menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+                continue;
+            }
+            this._menu.addAction(title, () => this._emit('MenuChosen', '(s)', [id]));
+            this._rows++;
+        }
+    }
+
+    _openMenu() {
+        if (!this._menu || !this._rows)
+            return false;
+        this._menu.open();
+        return true;
+    }
+
+    // GNOME sends a finger as touch events only. A tap is a click; holding opens the menu.
+    _touched(event) {
+        switch (event.type()) {
+        case Clutter.EventType.TOUCH_BEGIN:
+            if (!this._hold) {
+                this._hold = this._later(HOLD_MS, () => {
+                    this._hold = 0;
+                    this._openMenu();
+                });
+            }
+            break;
+        case Clutter.EventType.TOUCH_END:
+            if (this._hold && this._overButton(event))
+                this._clicked(1);
+            this._cancel(this._hold);
+            this._hold = 0;
+            break;
+        case Clutter.EventType.TOUCH_CANCEL:
+            this._cancel(this._hold);
+            this._hold = 0;
+            break;
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    _overButton(event) {
+        const [x, y] = event.get_coords();
+        const [left, top] = this._button.get_transformed_position();
+        const [width, height] = this._button.get_transformed_size();
+        return x >= left && x < left + width && y >= top && y < top + height;
     }
 
     _clicked(which) {

@@ -97,6 +97,7 @@ class Notifier:
         self._conn, self._act, self._remember = connection, act, remember
         self._caps: frozenset[str] | None = None
         self._asking = False
+        self._round = 0
         self._waiting: list[tuple[Callable, Callable]] = []
         self._ids: dict[str, int] = {}
         self._keys: dict[int, str] = {}
@@ -118,18 +119,26 @@ class Notifier:
     def send(self, key: str, title: str, body: str, *, actions: list[tuple[str, str]] = (),
              info: dict | None = None, urgent: bool = False, sound: str = "", done: Callable[[bool], None] | None = None) -> None:
         """Show it, or replace the earlier one with this key. `done(True)` once the server took it."""
-        finish = done or (lambda _ok: None)
-        self._with_caps(lambda caps: self._notify(key, title, body, list(actions), dict(info or {}),
-                                                  urgent, sound, finish, caps),
-                        lambda: finish(False))
+        finish, now = done or (lambda _ok: None), self._round
+
+        def ready(caps) -> None:
+            if now == self._round:
+                self._notify(key, title, body, list(actions), dict(info or {}), urgent, sound, finish, caps)
+            else:
+                finish(False)
+
+        self._with_caps(ready, lambda: finish(False))
 
     def withdraw(self, key: str) -> None:
-        Gio, GLib = _gi()
         number = self._ids.pop(key, None)
         self._info.pop(key, None)
         if number is None:
             return
         self._keys.pop(number, None)
+        self._take_back(number)
+
+    def _take_back(self, number: int) -> None:
+        Gio, GLib = _gi()
         self._conn.call(BUS_NAME, PATH, BUS_NAME, "CloseNotification", GLib.Variant("(u)", (number,)),
                         None, Gio.DBusCallFlags.NONE, -1, None, lambda *_: None)
 
@@ -137,6 +146,11 @@ class Notifier:
         return key in self._remember
 
     def forget(self) -> None:
+        """After a reset: what is still on the screen goes too, and what is on its way is taken back."""
+        self._round += 1
+        for key in list(self._ids):
+            self.withdraw(key)
+        self._tokens.clear()
         self._remember.clear()
 
     def close(self) -> None:
@@ -179,10 +193,16 @@ class Notifier:
             app, replaces, icon, summary, shown, flat,
             {name: GLib.Variant(sig, value) for name, (sig, value) in hints.items()}, timeout))
 
+        now = self._round
+
         def answered(source, result):
             try:
                 number = source.call_finish(result).unpack()[0]
             except GLib.Error:
+                done(False)
+                return
+            if now != self._round:
+                self._take_back(number)
                 done(False)
                 return
             self._keys.pop(self._ids.get(key, 0), None)
