@@ -52,7 +52,9 @@ DEPENDENCIES = {
                     "gir1.2-adw-1 (>= 1.4)", "bubblewrap", "libgomp1", "libssl3t64 | libssl3",
                     "libstdc++6", "ca-certificates"],
         "recommends": ["gnome-keyring | kwalletmanager | keepassxc", "gir1.2-gtk4layershell-1.0",
-                       "at-spi2-core", "libglib2.0-bin", "xdg-utils",       # at-spi2-core: for screen readers
+                       "at-spi2-core",       # for screen readers
+                       "fonts-inter",        # the typeface Harbor is drawn for; others stand in
+                       "libglib2.0-bin", "xdg-utils",
                        "wireplumber", "pipewire-bin | pulseaudio-utils", "speech-dispatcher", "ffmpeg", "tesseract-ocr",
                        "gocryptfs", "fuse3", "libvulkan1", "mesa-vulkan-drivers"],
         "suggests": ["wl-clipboard", "xclip", "grim", "slurp", "maim",
@@ -65,7 +67,7 @@ DEPENDENCIES = {
                     "bubblewrap", "libgomp.so.1()(64bit)", "libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)",
                     "libstdc++.so.6()(64bit)", "ca-certificates"],
         "recommends": ["(gnome-keyring or kwalletmanager or keepassxc)", _rpm("typelib-1_0-Gtk4LayerShell-1_0", "gtk4-layer-shell"),
-                       "at-spi2-core", "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
+                       "at-spi2-core", "(rsms-inter-fonts or inter-fonts)", "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
                        _rpm("glib2-tools", "glib2"),       # glib-compile-schemas, for the GNOME extension's keys
                        _rpm("tesseract-ocr", "tesseract"),
                        "fuse3", "(vulkan-loader or libvulkan1)"],

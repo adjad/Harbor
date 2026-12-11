@@ -98,7 +98,7 @@ if grep -q "^Traceback" /tmp/window.log; then failed=1; fi
 pkill -u person || true
 
 # A press on an old notification, or another program's call: nothing runs, and the bus starts it.
-step "the bus starts Harbor, and a command opens a page"
+step "the bus starts Harbor, and a command reaches it"
 as_person 'Xvfb :8 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     export DISPLAY=:8 GSK_RENDERER=cairo
     dbus-run-session -- sh /repo/tests/linux/packages/bus_start.sh' || failed=1
