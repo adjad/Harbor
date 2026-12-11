@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 AREA = "timers"
+TOOLS = {"set_timer": (), "manage_timers": ()}
 _log = logging.getLogger(__name__)
 
 SNOOZE_S = 600.0
@@ -18,7 +19,7 @@ _PLAYER = "org.mpris.MediaPlayer2.Player"
 
 
 def tools() -> dict[str, str]:
-    return {"set_timer": "", "manage_timers": ""}
+    return dict.fromkeys(TOOLS, "")
 
 
 def doctor() -> list[tuple[str, str, str]]:

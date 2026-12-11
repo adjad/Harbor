@@ -8,11 +8,11 @@ import time
 from service import hostplatform
 
 AREA = "notes"
+TOOLS = {"create_note": (), "append_note": (), "delete_note": (), "search_notes": ()}
 
 POLL_SECONDS = 60.0
 READ_AT_LEAST_EVERY = 24 * 3600.0
 _CACHE_SECONDS = 5.0
-_NAMES = ("create_note", "append_note", "delete_note", "search_notes")
 
 DESCRIPTIONS = {
     "create_note": (
@@ -74,7 +74,7 @@ def tools() -> dict[str, str]:
         state, _kind, sentence = folder.quick_state()
     except Exception:  # noqa: BLE001 - never raises
         state, sentence = "unavailable", "Harbor can't check your notes folder right now."
-    result = {name: ("" if state == "ok" else sentence) for name in _NAMES}
+    result = {name: ("" if state == "ok" else sentence) for name in TOOLS}
     _cached = (now, result)
     return dict(result)
 

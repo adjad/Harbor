@@ -5,12 +5,15 @@ import asyncio
 import time
 
 AREA = "reminders"
-_TOOLS = ("add_reminder", "update_reminder", "complete_reminder", "search_reminders",
-          "clear_reminders", "clear_past_reminders")
+TOOLS = {
+    "add_reminder": ("create_reminder",), "update_reminder": ("update_reminder",),
+    "complete_reminder": ("complete_reminder",), "search_reminders": (),
+    "clear_reminders": ("delete_reminder",), "clear_past_reminders": ("delete_reminder",),
+}
 
 
 def tools() -> dict[str, str]:
-    return dict.fromkeys(_TOOLS, "")
+    return dict.fromkeys(TOOLS, "")
 
 
 def doctor() -> list[tuple[str, str, str]]:

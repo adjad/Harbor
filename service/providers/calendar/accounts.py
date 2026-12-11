@@ -389,7 +389,4 @@ def _changed() -> None:
     from service.linux import capabilities
     from service.providers.calendar import hub
     hub.refresh_soon()
-    try:
-        capabilities.changed("calendar")
-    except KeyError:              # no calendar feature file (a test)
-        pass
+    capabilities.changed("calendar")

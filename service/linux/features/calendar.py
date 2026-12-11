@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 AREA = "calendar"
+TOOLS = {
+    "get_upcoming": (), "get_past_events": (), "find_free_time": (), "plan_meeting": (),
+    "add_calendar_event": ("create_calendar_event",), "commit_private_meeting": ("create_calendar_event",),
+    "update_event": ("move_calendar_event",), "cancel_event": ("cancel_calendar_event",),
+}
 _READS = ("get_upcoming", "get_past_events", "find_free_time", "plan_meeting")
 _WRITES = ("add_calendar_event", "update_event", "cancel_event", "commit_private_meeting")
 READ_ONLY = ("Harbor can read your calendars but not change them. Connect an account it can change, "
@@ -143,8 +148,6 @@ def _register_screens() -> None:
         start=lambda v, _id: result(accounts.connect_address(v["address"])),
         # Such an address is often all it takes to read the calendar, so it is typed like a password.
         fields=(c.Field("address", "Address", "password"),)))
-
-
     c.register(c.Kind(
         "evolution", "This computer's calendars", "What GNOME Calendar or Evolution shows. Harbor only reads them.",
         45, "form", accounts=listed("eds"), remove=_remove, set_option=set_option, action="Turn on",
