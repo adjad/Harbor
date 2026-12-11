@@ -134,6 +134,26 @@ class BuildError(RuntimeError):
 
 # -- inputs -----------------------------------------------------------------------------------
 
+def check_checkout(repo: Path, commit: str) -> None:
+    """What ships must be what `commit` holds: the folders are copied from disk, and the package names that commit."""
+    def git(*args: str) -> list[str]:
+        out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+        return [name for name in out.decode("utf-8").split("\0") if name]
+
+    if git("rev-parse", "HEAD")[0].strip() != commit:
+        raise BuildError(f"--commit {commit} is not the commit checked out here")
+    shipped = ("linux", "service", "LICENSE", "build-support")
+    changed = git("diff", "--name-only", "-z", "HEAD", "--", *shipped)
+    # Ignored files too: they are copied like any other.
+    added = [name for name in git("ls-files", "-z", "--others", "--", *shipped) if "__pycache__" not in Path(name).parts]
+    if changed or added:
+        raise BuildError("these files are not what the commit holds: " + ", ".join(sorted({*changed, *added})[:10]))
+    hidden = [name for name in git("ls-files", "-z", "--", "linux", "service")
+              if any(part.startswith(".") for part in Path(name).parts)]
+    if hidden:
+        raise BuildError("a name that begins with a dot never ships: " + ", ".join(hidden[:10]))
+
+
 def service_files(repo: Path) -> list[str]:
     """Every tracked file under service/, the same set the Mac bundle takes."""
     out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "service"],
@@ -668,6 +688,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--build-time", help="ISO-8601; default SOURCE_DATE_EPOCH, else now")
     args = parser.parse_args(argv)
     try:
+        check_checkout(REPO, args.commit)
         lock = load(LINUX / "engine.lock.json")
         out = args.out.absolute()
         cache = out / ".downloads"
