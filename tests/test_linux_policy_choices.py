@@ -458,6 +458,7 @@ def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
     """Proven once, and broken since: the real helper is started, and can't start bubblewrap."""
     from service.tools import builtin
     S = _real_sandbox(monkeypatch)
+    monkeypatch.setattr(S, "_check_later", lambda _: None)
     _as(monkeypatch, name)
     real_run = builtin.subprocess.run
     seen = []
@@ -473,5 +474,5 @@ def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
         assert "invented" not in said and str(linux) + "\n" not in said
         if not said.startswith("(error: blocked by safety policy"):
             assert seen.pop() == (True, S.REFUSED), (cmd, said)
-            assert S._found is None or cmd in ("pwd", "cat notes.txt")        # and the proof is dropped
+            assert S._found is None                                           # and the proof is dropped
     assert seen == [] and (linux / "notes.txt").exists() and not (linux / "ran").exists()
