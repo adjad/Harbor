@@ -2351,6 +2351,7 @@ async def run_agent(
     direct_calls: list[tuple[str, dict]] | None = None,
     required_tool_groups: tuple[frozenset[str], ...] = (),
     forbidden_tools: frozenset[str] = frozenset(),
+    forget_choices: list[dict] | None = None,
     # Why this turn holds every effect tool, in words true to tell the model.
     forbidden_reason: str = "",
     conditional_tools: tuple[tuple[str, str, str, object], ...] = (),
@@ -3264,7 +3265,9 @@ async def run_agent(
     _before = messages[_said[-1] - 1] if _said and _said[-1] > 0 else None
     guard_reply_before = _message_text(_before) if _before and _before.get("role") == "assistant" else ""
     from service.router.menu import FORGET_NOT_ASKED, asks_to_forget
-    forget_held = not asks_to_forget(guard_prompt, guard_reply_before)
+    from service.router.menu import forget_pick
+    forget_picked = forget_pick(guard_prompt, forget_choices)
+    forget_held = forget_picked is None and not asks_to_forget(guard_prompt, guard_reply_before)
     if forget_held:
         forbidden_tools = frozenset(forbidden_tools) | {"forget"}
     # "Delete that reminder" after one was made in this chat, and "Reply to
@@ -6012,6 +6015,13 @@ async def run_agent(
             if fixed := (tool_argument_bindings or {}).get(name):
                 args = {**args, **{key: value for key, value in fixed.items()
                                   if key != "_recipient_lookup"}}
+            if name == "forget" and isinstance(args, dict):
+                # A pick from forget's own list is bound to its id here; a model's "pick" never counts.
+                args = {key: value for key, value in args.items() if key != "pick"}
+                if forget_picked is not None:
+                    from service.tools.registry import host_bound_arg
+                    args["pick"] = host_bound_arg(json.dumps(
+                        {"id": forget_picked["id"], "listed": [item["id"] for item in forget_choices]}))
             if name != "commit_private_meeting" and _meeting_safe(args) != args:
                 result = "(error: Private meeting capabilities cannot be carried into another tool; no action ran.)"
                 await emit({"type": "tool_result", "id": cid, "result": result})
@@ -6282,7 +6292,8 @@ async def run_agent(
                 if result := intent_problem(tool, args, guard_prompt,
                                             previous_user=guard_previous_user,
                                             last_assistant=guard_last_assistant,
-                                            reply_before=guard_reply_before):
+                                            reply_before=guard_reply_before,
+                                            forget_picked=forget_picked):
                     audit("reject_intent_guard", tool=name, args=args)
                     hard_failed.add(name)
                     prev_step_refusals += 1
@@ -6371,7 +6382,7 @@ async def run_agent(
 
             fingerprint = _action_fingerprint(name, args)
             from service.tools.registry import _validate_args
-            if problem := _validate_args(tool, args):
+            if problem := _validate_args(tool, args, host_bound=True):
                 await emit({"type": "tool_result", "id": cid, "result": problem})
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": problem})
                 failed_tools.add(name)

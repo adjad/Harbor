@@ -4446,8 +4446,13 @@ async def agent(body: dict[str, Any]):
                              + "".join("\n" + guidance for guidance in synthesis_guidance)
                              + (workflow_turn.plan.prompt_block()
                                 if workflow_turn and workflow_turn.decision else ""))
+                forget_choices = None
+                if sess and not test_mode:
+                    from service.memory.subject import awaiting_forget
+                    forget_choices = awaiting_forget(store, sid)
                 final = await run_agent(turn_client, decision.model, messages, agent_emit, approver,
                                         tools=decision.tool_subset,
+                                        forget_choices=forget_choices,
                                         active_skill=active_skill,
                                         allow_skill_context=(not test_mode and (remote_only_profile() is None or cloud_everything_active())
                                                              and not literal_envelope),

@@ -532,7 +532,7 @@ def _answers_own_question(prompt: str, last_assistant: str) -> bool:
 
 
 def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assistant: str = "",
-            reply_before: str | None = None) -> str | None:
+            reply_before: str | None = None, forget_picked: dict | None = None) -> str | None:
     """Why this model-led call must not run, as a tool result, or None."""
     from service.router.model_led import effectful_call
     args = args if isinstance(args, dict) else {}
@@ -574,6 +574,8 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         # asked again here, at the call, so no other way in can skip it. `reply_before` is
         # Harbor's reply right before this message, the only one a yes can answer.
         from service.router.menu import FORGET_NOT_ASKED, forget_query_problem, forget_request
+        if forget_picked is not None:
+            return None     # bound to the one id the person picked from forget's own list (the loop)
         named = forget_request(prompt, last_assistant if reply_before is None else reply_before)
         if named is None:
             return stop(FORGET_NOT_ASKED,
@@ -582,9 +584,13 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         from service.utterance_shape import mask_quoted, quoted_spans
         # "all" in quoted words ('forget the note "all hands at 9"') names the fact, not its scope.
         reply = last_assistant if reply_before is None else reply_before
-        quoted = " ".join(t[a:b] for t in (prompt, reply) for a, b in quoted_spans(t)).casefold()
-        broad = [m.group(0) for t in (query, mask_quoted(named), mask_quoted(prompt)) for m in _BROAD_FORGET.finditer(t)]
-        if any(word.casefold() not in quoted for word in broad):
+        # Whole words, so "really" in a quote never makes "all" look quoted. The message and the object
+        # are checked with their quotes masked; only the model's query needs this.
+        quoted = set(re.findall(r"\w+", " ".join(t[a:b] for t in (prompt, reply) for a, b in quoted_spans(t)).casefold()))
+        broad = [m.group(0) for m in _BROAD_FORGET.finditer(query)
+                 if not set(re.findall(r"\w+", m.group(0).casefold())) <= quoted]
+        broad += [m.group(0) for t in (mask_quoted(named), mask_quoted(prompt)) for m in _BROAD_FORGET.finditer(t)]
+        if broad:
             return stop("forget removes one fact at a time; it cannot forget a whole source, topic or everything",
                         "Tell the user Harbor can forget one fact at a time, and offer to forget specific "
                         "facts one by one (they can review memories with /memory).")

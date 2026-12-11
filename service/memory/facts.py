@@ -433,6 +433,15 @@ class FactStore:
                 self.delete(targets[0]['id'])
             return targets
 
+    def delete_picked(self, fid, listed):
+        """Delete memory `fid`, the one the person picked from `listed` (the ids forget listed last
+        turn), only if every listed memory is still active: if any changed, nothing is deleted."""
+        with self._write():
+            rows = [self.get(i) for i in listed]
+            if fid not in listed or not all(r and r['status'] == 'active' for r in rows):
+                return False
+            return self.delete(fid)
+
     def delete_matching(self, query):
         tokens = terms(query)
         if not tokens:

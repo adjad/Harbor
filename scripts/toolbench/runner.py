@@ -1131,8 +1131,9 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
                                      test_mode=False,
                                      verified_results_only=decision.verified_results_only)
     messages.insert(0, {"role": "system", "content": UNVERIFIED_CONTEXT})
-    from service.memory.subject import system_message as subject_message
+    from service.memory.subject import awaiting_forget, system_message as subject_message
     subject_msg, subject_tools = subject_message(store, sid)
+    forget_choices = awaiting_forget(store, sid)
     if subject_msg:
         messages.insert(1, subject_msg)
     if pending_effects:
@@ -1194,6 +1195,7 @@ def prepare_turn(client, prompt: str, history=(), *, req_id: str | None = None) 
     fresh_scope = fresh_personal_obligation(prompt, last_tools or "")
     kwargs = dict(
         tools=decision.tool_subset,
+        forget_choices=forget_choices,
         active_skill=active_skill,
         allow_skill_context=not literal_envelope,
         include_identity_context=True,

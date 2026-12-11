@@ -205,28 +205,24 @@ def forget_request(text: str, reply_before: str = "") -> str | None:
         # "…your gate code and your birthday?" names two things: a yes cannot say which.
         if offer and not re.search(r"\b(?:or|and)\b", last, re.I):
             return _unmask((offer.group("forget") or offer.group("delete")).strip(), reply_before, last=True)
-    if reply_before:
-        return _picked(said, reply_before)
     return None
 
 
-# "Which one should I forget?" after a list of memories: "the gate code one", "Ana's".
-_LISTED_RE = re.compile(r"^\s*(?:[-•*]|\d+[.)])\s+(.+?)\s*$", re.M)
-_LIST_TAG_RE = re.compile(r"^\[memory [^\]]*\]\s*")
+# "Which one?" after forget listed several memories: "the gate code one", "Ana's".
 _PICK_EXTRA = frozenset("one ones mean yes ok okay sure the".split())
 
 
-def _picked(said: str, reply_before: str) -> str | None:
-    """The one memory the person names from the list in Harbor's reply right before, when that
-    reply is about forgetting: every word they use is in exactly one listed memory."""
-    if "?" in said or not re.search(r"\bforget", reply_before, re.I):
+def forget_pick(text: str, listed: list[dict] | None) -> dict | None:
+    """The one memory the person names from the list forget itself returned last turn
+    (service/memory/subject.awaiting_forget), or None. Never from words in Harbor's reply, an
+    agenda or an email: only that list's own ids. Every content word they use must be in
+    exactly one listed memory, and a question picks nothing."""
+    from service.utterance_shape import mask_quoted
+    said = mask_quoted(text or "")
+    if not listed or "?" in said or _FORGET_INTENT_RE.search(said):
         return None
-    items = [_LIST_TAG_RE.sub("", m.group(1)).strip().strip('"“”') for m in _LISTED_RE.finditer(reply_before)]
-    items = [item for item in items if item]
     named = forget_words(said) - _PICK_EXTRA
-    if len(items) < 2 or not named:
-        return None
-    hits = [item for item in items if named <= forget_words(item)]
+    hits = [item for item in listed if named and named <= forget_words(item["text"])]
     return hits[0] if len(hits) == 1 else None
 
 

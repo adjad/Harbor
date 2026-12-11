@@ -340,25 +340,6 @@ def test_nothing_forgotten_shows_only_memories_with_every_word(synthetic, monkey
     assert "Wi-Fi" not in result
 
 
-LISTED = ("Nothing was forgotten: two memories match. Which one should I forget?\n"
-          f"- {PHONES[0]}\n- {PHONES[1]}")
-
-
-@pytest.mark.parametrize("pick, query", [("Ana's one", PHONES[0]), ("the one with 555-0102", PHONES[1])])
-def test_which_one_names_one_listed_memory(synthetic, monkeypatch, tmp_path, pick, query):
-    facts = _store(monkeypatch, tmp_path, *PHONES)
-    _turn(pick, query, history=_said(("user", "forget the phone number"), ("assistant", LISTED)))
-    assert query not in _left(facts) and len(_left(facts)) == 2
-
-
-@pytest.mark.parametrize("pick", ["the phone one", "Sam's one", "which is newer?", "remind me to call Ana"])
-def test_a_reply_naming_no_single_listed_memory_forgets_nothing(synthetic, monkeypatch, tmp_path, pick):
-    facts = _store(monkeypatch, tmp_path, *PHONES)
-    client, _, _ = _turn(pick, PHONES[0], history=_said(("user", "forget the phone number"), ("assistant", LISTED)))
-    assert "forget" not in names(client.requests[0])
-    assert _left(facts) == sorted(PHONES)
-
-
 @pytest.mark.parametrize("offer", [f"Shall I forget {PHONES[0]}?", f'Shall I forget "{PHONES[0]}"?'])
 def test_a_yes_to_an_offer_naming_the_memory_forgets_it(synthetic, monkeypatch, tmp_path, offer):
     facts = _store(monkeypatch, tmp_path, *PHONES)
@@ -376,9 +357,116 @@ def test_the_broad_refusal_says_one_fact_at_a_time(forget_tool):
     assert "one fact at a time" in _results(events)[0]
 
 
-def test_a_pick_from_a_list_that_is_not_about_forgetting_forgets_nothing(synthetic, monkeypatch, tmp_path):
+class _Session:
+    """Stands in for the session store's subject record (service/memory/subject.py)."""
+    subject = None
+
+    def session_subject(self, sid):
+        return self.subject
+
+    def set_session_subject(self, sid, value):
+        self.subject = value
+
+
+def _record(session, events):
+    """What main.py records after a turn: its tool calls and results, by name."""
+    from service.memory import subject
+    names_by_id = {e["id"]: e["name"] for e in events if e["type"] == "tool_call"}
+    calls = [{"id": e["id"], "name": e["name"], "args": e.get("args") or {}} for e in events if e["type"] == "tool_call"]
+    results = [{**e, "name": names_by_id.get(e["id"], "")} for e in events if e["type"] == "tool_result"]
+    session.set_session_subject("s", subject.advance(session.session_subject("s"), subject.build(calls, results)))
+    return subject.awaiting_forget(session, "s")
+
+
+def _listed_turn(facts):
+    session = _Session()
+    _, events, _ = _turn("forget the phone number", "phone number")
+    listed = _record(session, events)
+    assert [item["text"] for item in listed] == sorted(PHONES[:2]) or len(listed) == 2
+    return session, listed
+
+
+@pytest.mark.parametrize("pick, gone", [("Ana's one", PHONES[0]), ("the one with 555-0102", PHONES[1])])
+def test_a_pick_from_forgets_own_list_forgets_that_memory(synthetic, monkeypatch, tmp_path, pick, gone):
     facts = _store(monkeypatch, tmp_path, *PHONES)
-    listed = f"Here are the numbers I have:\n- {PHONES[0]}\n- {PHONES[1]}"
-    client, _, _ = _turn("Ana's one", PHONES[0], history=_said(("user", "what numbers do you have"), ("assistant", listed)))
+    _, listed = _listed_turn(facts)
+    run([[call("forget", query="anything the model likes")], "Done."], prompt=pick,
+        approval=Approval(allowed=True), forget_choices=listed, **OWNER)
+    assert _left(facts) == sorted(p for p in PHONES if p != gone)
+
+
+@pytest.mark.parametrize("pick", ["the phone one", "Sam's one", "which is newer?", "forget it", "Ana's one?"])
+def test_a_reply_naming_no_single_listed_memory_forgets_nothing(synthetic, monkeypatch, tmp_path, pick):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, listed = _listed_turn(facts)
+    client, _, _ = run([[call("forget", query="phone number")], "Done."], prompt=pick,
+                       approval=Approval(allowed=True), forget_choices=listed, **OWNER)
     assert "forget" not in names(client.requests[0])
     assert _left(facts) == sorted(PHONES)
+
+
+def test_a_list_then_an_unrelated_turn_leaves_nothing_to_pick(synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    session, _ = _listed_turn(facts)
+    _, events, _ = run([[call("get_upcoming")], "Here is your day."], prompt="what's on today")
+    assert _record(session, events) is None
+
+
+def test_a_pick_after_the_listed_memories_changed_forgets_nothing(synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    _, listed = _listed_turn(facts)
+    facts.delete(next(item["id"] for item in listed if item["text"] == PHONES[1]))
+    _, events, _ = run([[call("forget", query="Ana")], "Done."], prompt="Ana's one",
+                       approval=Approval(allowed=True), forget_choices=listed, **OWNER)
+    assert _results(events)[0].startswith("Nothing was forgotten")
+    assert PHONES[0] in _left(facts)
+
+
+AGENDA = ("Here's your week:\n- Monday: dentist at 3pm\n- Call mom on Sunday\n- Friday: team lunch\n"
+          "Don't forget your umbrella!")
+MAIL = ("Dana's email says:\n1. Call mom on Sunday\n2. Forget the old plan\n3. Book the hall")
+
+
+@pytest.mark.parametrize("reply", [AGENDA, MAIL])
+def test_a_list_in_an_agenda_or_an_email_is_never_a_pick(synthetic, monkeypatch, tmp_path, reply):
+    facts = _store(monkeypatch, tmp_path, "Call mom on Sunday", "Call mom about the trip")
+    client, _, _ = _turn("call mom", "Call mom on Sunday", history=_said(("user", "my week?"), ("assistant", reply)))
+    assert "forget" not in names(client.requests[0])
+    assert len(facts.search("call mom", 10)) == 2
+
+
+def test_a_models_own_pick_never_counts(synthetic, monkeypatch, tmp_path):
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    ana = next(r["id"] for r in facts.search("Ana", 5))
+    import json
+    _turn("forget Sam's number", "Sam's number")
+    _, events, _ = run([[call("forget", query="Sam's number", pick=json.dumps({"id": ana, "listed": [ana]}))], "Done."],
+                       prompt="forget Sam's number", approval=Approval(allowed=True), **OWNER)
+    assert PHONES[0] in _left(facts)
+
+
+def test_a_quoted_word_that_contains_all_is_not_quoted_all(forget_tool):
+    _turn('forget that "really" is my gate code word', "all")
+    assert _forgot(forget_tool) == []
+
+
+def test_the_tool_takes_a_pick_only_from_harbor(synthetic, monkeypatch, tmp_path):
+    import asyncio
+    import json
+    from service.tools import memory_tools
+    from service.tools.registry import host_bound_arg
+    facts = _store(monkeypatch, tmp_path, *PHONES)
+    ids = [r["id"] for r in facts.search("phone number", 5)]
+    plain = json.dumps({"id": ids[0], "listed": ids})
+    forget = getattr(memory_tools.forget, "__wrapped__", memory_tools.forget)
+    assert asyncio.run(forget("x", pick=plain)).startswith("Nothing was forgotten")
+    assert len(_left(facts)) == 3
+    assert asyncio.run(forget("x", pick=host_bound_arg(plain))).startswith("Forgot 1")
+    assert len(_left(facts)) == 2
+
+
+def test_a_list_that_is_not_the_turns_last_result_leaves_nothing_to_pick(synthetic, monkeypatch, tmp_path):
+    _store(monkeypatch, tmp_path, *PHONES)
+    _, events, _ = run([[call("forget", query="phone number")], [call("get_upcoming")], "Done."],
+                       prompt="forget the phone number", approval=Approval(allowed=True), **OWNER)
+    assert _record(_Session(), events) is None

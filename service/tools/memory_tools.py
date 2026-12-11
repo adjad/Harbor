@@ -137,7 +137,16 @@ async def recall(query: str = '') -> str:
 
 @tool(name='forget', description="Forget the specific memories the user names, matching all meaningful query words, with their correction history: one named fact per call ('my gate code'). It cannot forget a whole source, topic or 'everything from mail'; say that broad scope is not supported here and offer to forget specific facts. Ambiguous or unmatched wording deletes nothing.",
       parameters={'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}, category='fs_delete')
-async def forget(query: str) -> str:
+async def forget(query: str, pick: str = '') -> str:
+    if pick:
+        # The memory the person picked from forget's own list last turn. Only Harbor's agent loop
+        # sets this (a HostBoundArg, which no model call can carry); it names ids, never words.
+        from service.tools.registry import is_host_bound
+        chosen = json.loads(pick) if is_host_bound(pick) else None
+        if not chosen or not store.delete_picked(chosen['id'], chosen['listed']):
+            return ('Nothing was forgotten: the memories listed last turn have changed since. '
+                    'Tell the user plainly that nothing was forgotten, and ask them to say which fact again.')
+        return 'Forgot 1 matching memory record, including correction history.'
     # Only one named fact: when several memories have every word of the query ("her phone number"
     # with two numbers saved), none is removed and the person is asked which one.
     matches = store.delete_only_match(query)
