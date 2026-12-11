@@ -90,12 +90,13 @@ def test_the_self_test_passes_on_the_processor_and_through_vulkan(home, pieces, 
         monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")
     target = devices.Device(device, "vulkan" if device != "none" else "cpu", "test", devices.CPU_KIND)
     result = selftest.check(lambda: process.Child(
-        pieces[0], selftest.check_arguments(pieces[1], target), name="check", socket=layout.socket_path("check"),
+        pieces[0], [*selftest.check_arguments(pieces[1], target), "-lv", "5"], name="check", socket=layout.socket_path("check"),
         log=home / "check.log"))
     log = (home / "check.log").read_text(errors="replace")
     assert result.ok, result.reason + log[-3000:]
     if device != "none":
-        assert "offloaded" in log and "Vulkan0" in log
+        # Every layer went through Vulkan: 6 of the story model's and its output.
+        assert "offloaded 7/7 layers" in log and "Vulkan0" in log, log[:6000]
 
 
 async def test_a_question_goes_over_the_private_socket_to_our_own_child(home):
