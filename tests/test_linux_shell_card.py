@@ -357,7 +357,10 @@ class FakeService(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server():
-    made = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeService)
+    try:
+        made = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeService)
+    except PermissionError:     # Simulation QA's; the Linux job counts a skip as a failure
+        pytest.skip("needs loopback sockets (refused by this sandbox)")
     made.daemon_threads = True
     made.seen, made.stop = [], threading.Event()
     threading.Thread(target=made.serve_forever, daemon=True).start()
@@ -700,12 +703,15 @@ def test_the_service_is_reached_over_its_socket(tmp_path):
             self.end_headers()
             self.wfile.write(data)
 
-    folder = tempfile.mkdtemp(dir="/tmp")       # a socket's path must be short
-    path = Path(folder) / "s"
+    folder = None
     try:
+        folder = tempfile.mkdtemp(dir="/tmp")       # a socket's path must be short
+        path = Path(folder) / "s"
         server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
     except PermissionError:
-        pytest.skip("this sandbox does not allow a socket here")
+        if folder:
+            os.rmdir(folder)
+        pytest.skip("needs a socket in /tmp (refused by this sandbox)")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         api = Api(lambda fn, *args: fn(*args))
