@@ -625,7 +625,13 @@ class Runtime:
             return
         self._reaped.add(name)
         for left in (CHAT, "check") if name == CHAT else (EMBED,):
-            process.reap_orphan(layout.socket_path(left).with_suffix(".pid"))
+            try:
+                record = layout.socket_path(left).with_suffix(".pid")
+            except layout.LayoutError:
+                # A socket path that long can't exist, so no engine was ever started there and
+                # there is nothing to end. Starting one still refuses, with the HARBOR_HOME sentence.
+                continue
+            process.reap_orphan(record)
 
     def needs_measuring(self) -> bool:
         return not self._closed and bool(self.installed()) and bool(self._unmeasured())

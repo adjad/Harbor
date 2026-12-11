@@ -33,8 +33,24 @@ CARD = "Vulkan0: AMD Radeon RX 1 (8192 MiB, 8000 MiB free)"
 CARD_KEY = "vulkan:AMD Radeon RX 1"
 
 
+def _short_folder() -> str | None:
+    """A new folder short enough for the engine's sockets (107 bytes with "/search.sock"):
+    under $TMPDIR, or under /tmp where $TMPDIR is long (Simulation QA's runner), else None."""
+    for where in (None, "/tmp"):
+        try:
+            folder = tempfile.mkdtemp(prefix="hb", dir=where)
+        except OSError:
+            continue
+        if len(os.fsencode(folder)) + len("/search.sock") <= layout.SOCKET_PATH_LIMIT:
+            return folder
+        shutil.rmtree(folder, ignore_errors=True)
+    return None
+
+
 def _refused() -> str | None:
-    folder = tempfile.mkdtemp(prefix="hb")
+    folder = _short_folder()
+    if folder is None:
+        return "needs a temporary folder short enough for a socket path"
     try:
         with socket.socket(socket.AF_UNIX) as probe:
             probe.bind(f"{folder}/s")
@@ -91,6 +107,8 @@ def bench(quiet_bench):
     """For tests that start an engine. Simulation QA on a Mac refuses its socket; Linux runs them."""
     if NO_SOCKETS:
         pytest.skip(NO_SOCKETS)
+    if len(os.fsencode(quiet_bench.folder)) + len("/search.sock") > layout.SOCKET_PATH_LIMIT:
+        pytest.skip("needs a temporary folder short enough for a socket path")
     return quiet_bench
 
 
@@ -98,7 +116,8 @@ def bench(quiet_bench):
 def quiet_bench(monkeypatch):
     """For tests in which no engine starts."""
     monkeypatch.setattr(layout, "only_looking", False)      # put back after a doctor test
-    folder = Path(tempfile.mkdtemp(prefix="hb"))       # short: a socket path has 107 bytes
+    # Short where it can be: a socket path has 107 bytes. Tests that start no engine run in a long one too.
+    folder = Path(_short_folder() or tempfile.mkdtemp(prefix="hb"))
     folder.chmod(0o700)
     found = Bench(folder, monkeypatch)
     yield found
@@ -1328,3 +1347,15 @@ def test_the_memory_report_sets_what_was_taken_beside_what_harbor_counts(bench, 
     status.write_text("Name:\tx\nVmHWM:\t 4096 kB\nRssAnon:\t 2048 kB\nRssFile:\t 1024 kB\nVmSwap:\t 0 kB\n")
     monkeypatch.undo()
     assert report._taken(7, tmp_path) == {"own": 2, "file": 1, "peak": 4, "swapped": 0}
+
+
+def test_clearing_leftovers_never_fails_on_a_socket_path_too_long(quiet_bench, monkeypatch):
+    # A runner's temporary folder can be long. No engine can have started at a socket path
+    # that can't exist, so there is nothing to end there. A start still refuses, with the
+    # sentence that says what to do (the start builds the same path).
+    long = quiet_bench.folder / ("x" * 120)
+    monkeypatch.setattr(layout, "run_dir", lambda: long)
+    for name in (runtime.CHAT, runtime.EMBED):
+        quiet_bench.runtime._clear_leftovers(name)
+    with pytest.raises(layout.LayoutError, match="Set HARBOR_HOME to a shorter one"):
+        layout.socket_path(runtime.CHAT)

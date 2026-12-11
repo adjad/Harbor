@@ -195,7 +195,7 @@ def _measure_memory(pinned, now, options, report: dict) -> int:
     if not options.no_download:
         _fetch([asset for model in pinned.models for asset in (model.file, model.projector) if asset])
     report["memory"] = []
-    with tempfile.TemporaryDirectory(prefix="hb") as name:
+    with tempfile.TemporaryDirectory(prefix="hb", dir=layout.run_dir()) as name:  # sockets: a short, private folder
         for model in pinned.models:
             for pictures in (False, True):
                 if not layout.installed(model.file) or (pictures and not (model.projector and layout.installed(model.projector))):
@@ -251,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     if not options.no_download:
         _fetch([pinned.selftest.file, *(model.file for model in models)])
     speeds, refused, report["results"] = {}, set(), []
-    with tempfile.TemporaryDirectory(prefix="hb") as name:
+    with tempfile.TemporaryDirectory(prefix="hb", dir=layout.run_dir()) as name:  # sockets: a short, private folder
         folder = Path(name)
         for device in (*found, CPU):
             if device is not CPU and layout.installed(pinned.selftest.file):
