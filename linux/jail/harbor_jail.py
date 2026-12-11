@@ -101,9 +101,13 @@ NEVER = ("io_uring_setup", "io_uring_enter", "io_uring_register", "open_tree", "
          "kexec_load", "kexec_file_load", "reboot", "swapon", "swapoff", "acct", "quotactl",
          "quotactl_fd", "settimeofday", "clock_settime", "adjtimex", "clock_adjtime", "iopl", "ioperm",
          "syslog", "sethostname", "setdomainname", "personality", "vhangup")
-# Landlock has no rule for modes and owners, so in that form a command could open Harbor's
-# hidden folder to other accounts by name. (Changing a file it has open still works.)
-NEVER_WITHOUT_BWRAP = ("chmod", "fchmodat", "fchmodat2", "chown", "lchown", "fchownat")
+# Landlock has no rule for modes and owners, so in that form a command can change them on a
+# file it can't read, by name. Owners are refused. Modes can't be (git needs chmod), only the
+# ones that would let other accounts write or run a file as this one; what a command did to
+# the mode of Harbor's own folders is put back afterwards (service/linux/sandbox.py watched).
+NEVER_WITHOUT_BWRAP = ("chown", "lchown", "fchownat")
+_MODE_ARGUMENT = {"chmod": 1, "fchmodat": 2, "fchmodat2": 2}
+_NEVER_MODES = 0o6002
 
 _LD, _AND, _JEQ, _JGE, _JSET, _RET = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
 ALLOW, _ERRNO = 0x7FFF0000, 0x00050000
@@ -154,6 +158,9 @@ def seccomp_rules(machine: str, *, network: bool, bwrap: bool) -> list[tuple]:
     for name in (*NEVER, *(() if bwrap else NEVER_WITHOUT_BWRAP)):
         if name in number:
             when(name, [_ret(_deny())])
+    for name, place in () if bwrap else _MODE_ARGUMENT.items():
+        if name in number:
+            when(name, [_arg(place), (_JSET, 0, 1, _NEVER_MODES), _ret(_deny()), _ret(ALLOW)])
     # clone3 keeps its flags in memory, where a filter can't read them. "No such call"
     # makes the C library use clone, whose flags it can.
     when("clone3", [_ret(_deny(_ENOSYS))])
@@ -506,30 +513,59 @@ def _run_inside(policy: dict, argv: list[str]) -> None:
         os._exit(126)
 
 
+def _code(status: int) -> int:
+    return 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+
+
 def _supervise(policy: dict, argv: list[str]) -> int:
-    """The landlock form's parent. There is no process namespace to end everything at once,
-    so it adopts what the command leaves behind and kills it when the command is done."""
+    """The landlock form's parents. There is no process namespace to end everything at once,
+    so a keeper adopts what the command leaves behind and kills it when the command is done.
+    The keeper is in a session of its own and hears when this process ends, so it does the
+    same when a caller kills this process or its whole group at a time limit."""
+    me = os.getpid()
+    keeper = os.fork()
+    if keeper == 0:
+        code = REFUSED
+        try:
+            code = _keep(policy, argv, me)
+        except BaseException as error:  # noqa: BLE001 - never return into the parent's code
+            print(f"harbor-jail: {error}", file=sys.stderr, flush=True)
+        os._exit(code)
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda *_: os.kill(keeper, signal.SIGTERM))
+    return _code(os.waitpid(keeper, 0)[1])
+
+
+def _keep(policy: dict, argv: list[str], parent: int) -> int:
+    os.setsid()
     _prctl(_PR_SET_CHILD_SUBREAPER, 1)
-    parent = os.getpid()
+
+    def stop(*_):
+        _end_the_rest()
+        os._exit(128 + signal.SIGKILL)
+    signal.signal(signal.SIGTERM, stop)
+    _prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
+    if os.getppid() != parent:
+        return REFUSED
+    keeper = os.getpid()
     child = os.fork()
     if child == 0:
         try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             _prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
-            if os.getppid() != parent:
+            if os.getppid() != keeper:
                 os._exit(REFUSED)
             os.chdir(policy["cwd"])
             _run_inside(policy, argv)
-        except BaseException as error:  # noqa: BLE001 - never return into the parent's code
+        except BaseException as error:  # noqa: BLE001
             print(f"harbor-jail: {error}", file=sys.stderr, flush=True)
         os._exit(REFUSED)
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(number, lambda *_: os.kill(child, signal.SIGKILL))
     while True:
         pid, status = os.waitpid(-1, 0)
         if pid == child:
             break
     _end_the_rest()
-    return 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+    return _code(status)
 
 
 def _children() -> list[int]:

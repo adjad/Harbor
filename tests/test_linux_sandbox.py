@@ -131,9 +131,13 @@ def test_filter_refuses_the_kernel_doors(machine):
     for name, place in (("sendto", 3), ("sendmsg", 2), ("sendmmsg", 3)):
         assert run_filter(machine, True, True, name, *[0] * place, 0x20004000) == EPERM
         assert run_filter(machine, True, True, name, *[0] * place, 0x4000) == ALLOW
-    for name in ("fchmodat", "fchmodat2", "fchownat"):
-        assert run_filter(machine, True, True, name) == ALLOW
-        assert run_filter(machine, True, False, name) == EPERM
+    assert run_filter(machine, True, True, "fchownat") == ALLOW
+    assert run_filter(machine, True, False, "fchownat") == EPERM
+    for name in ("fchmodat", "fchmodat2"):
+        assert run_filter(machine, True, True, name, 0, 0, 0o4777) == ALLOW
+        assert run_filter(machine, True, False, name, 0, 0, 0o664) == ALLOW
+        for mode in (0o777, 0o666, 0o4755, 0o2755):
+            assert run_filter(machine, True, False, name, 0, 0, mode) == EPERM
 
 
 def test_filter_refuses_other_numberings_and_newer_calls():
@@ -290,6 +294,13 @@ def test_a_changed_link_is_put_back(ready):
         (ready / ".bashrc").unlink()
         (ready / ".bashrc").write_text("theirs")
     assert os.readlink(ready / ".bashrc") == "dotfiles/rc" and len(said) == 1
+
+
+def test_the_mode_of_harbors_folder_is_put_back(ready):
+    (ready / ".moe").mkdir(mode=0o700)
+    with S.watched() as said:
+        (ready / ".moe").chmod(0o755)
+    assert (ready / ".moe").stat().st_mode & 0o777 == 0o700 and len(said) == 1
 
 
 def test_it_is_undone_when_the_command_runs_out_of_time(ready, monkeypatch):

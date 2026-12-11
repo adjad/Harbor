@@ -19,6 +19,7 @@ import os
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -239,8 +240,9 @@ def _real(path) -> str:
 def watched():
     """Around one shell command. A startup file that doesn't exist can't be made read-only,
     and neither can a link; a missing folder of Harbor's can't be covered. So each is looked at before and after: one that appeared or
-    changed is moved aside, where nothing runs it, and a link is put back. Yields a list
-    that holds a sentence for each afterwards."""
+    changed is moved aside, where nothing runs it, and a link is put back. So is the mode of
+    Harbor's own folders, which the landlock form can't guard. Yields a list that holds a
+    sentence for each afterwards."""
     said: list[str] = []
     before = {}
     places = [*_startup_roots(), *data_roots()]
@@ -248,6 +250,7 @@ def watched():
     for path in dict.fromkeys([*map(str, places), *links]):
         if (state := _state(path)) != "there":
             before[path] = state
+    modes = {path: mode for path in _places(data_roots())[0] if (mode := _mode(path)) is not None}
     try:
         yield said
     except BaseException:
@@ -258,6 +261,20 @@ def watched():
             if _state(path) == was:
                 continue
             said.append(_set_aside(path, was))
+        for path, mode in modes.items():
+            if _mode(path) not in (mode, None):
+                with contextlib.suppress(OSError):
+                    os.chmod(path, mode)
+                said.append(f"The command changed who may open {path}, so Harbor put that back.")
+
+
+def _mode(path: str) -> int | None:
+    """The mode of a folder of this person's, else None."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return stat.S_IMODE(info.st_mode) if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() else None
 
 
 def _state(path: str) -> str:
