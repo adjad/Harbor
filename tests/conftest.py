@@ -34,7 +34,7 @@ def no_real_keychain_for_legacy_names(monkeypatch):
         return subprocess.CompletedProcess(argv, keychain_legacy.NOT_FOUND, b"", b"not found")
     monkeypatch.setattr(keychain_legacy, "LAUNCH", no_old_item)
     # Backends and scripts a test starts inherit this, so their real launcher refuses
-    # too (it also refuses under PYTEST_CURRENT_TEST, which a test may clear).
+    # too. The root conftest.py sets it for the whole run; this puts it back for each test.
     monkeypatch.setenv("HARBOR_KEYCHAIN_LEGACY", "off")
 
 

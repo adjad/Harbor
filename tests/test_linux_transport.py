@@ -224,6 +224,21 @@ def test_a_frame_naming_another_process_never_serves(folder):
             made.stop()
 
 
+def test_a_card_hidden_in_proc_is_still_known_as_the_parent(monkeypatch):
+    """/proc mounted with hidepid: the card, closed to debuggers, has no entry to read."""
+    monkeypatch.setattr(peers, "boot_id", lambda proc=None: BOOT)
+    parents = []
+    monkeypatch.setattr(peers.os, "getppid", lambda: parents.pop(0))
+    monkeypatch.setattr(peers, "start_ticks", lambda pid, proc=None: None)
+    for seen, known in (([ME.pid, ME.pid], True), ([1], False),
+                        ([ME.pid, 1], False)):          # it ended while we looked
+        parents[:] = seen
+        assert peers.is_parent(ME) is known, seen
+    monkeypatch.setattr(peers, "start_ticks", lambda pid, proc=None: ME.start + 1)
+    parents[:] = [ME.pid, ME.pid]
+    assert peers.is_parent(ME) is False                 # readable and different is still refused
+
+
 # -- one service per data folder ---------------------------------------------------------------
 
 def test_the_service_never_runs_beside_another_harbor_on_the_same_data(folder, tmp_path):
@@ -248,6 +263,21 @@ def test_the_service_never_runs_beside_another_harbor_on_the_same_data(folder, t
     finally:
         for fd in (lock, other, stranger):
             os.close(fd)
+
+
+def test_nothing_the_service_runs_inherits_the_data_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(data_lock, "_home", lambda: tmp_path / "data")
+    monkeypatch.setattr(data_lock, "_held", {})
+    fd = os.open(data_lock.lock_path(tmp_path / "data"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.set_inheritable(fd, True)            # as the card hands it over
+        data_lock.adopt(fd)
+        # close_fds=False: only the descriptor's own flag keeps it from the child.
+        child = subprocess.run([sys.executable, "-c", "import os, sys; os.fstat(int(sys.argv[1]))", str(fd)],
+                               close_fds=False, capture_output=True, text=True)
+        assert "Bad file descriptor" in child.stderr
+    finally:
+        os.close(fd)
 
 
 # -- the daily workspace ------------------------------------------------------------------------
