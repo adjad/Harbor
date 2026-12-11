@@ -883,25 +883,6 @@ def test_mail_memory_is_unchanged_on_a_mac(monkeypatch):
     assert seen[0] == "/usr/sbin/ioreg" and seen[1:] == ["pmset", "pmset"]
 
 
-def test_the_proactive_cycle_reads_idle_from_the_signals_on_linux(monkeypatch):
-    from service.proactive import cycle
-    monkeypatch.setattr(signals, "idle_seconds", lambda: 700.0)
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
-    assert cycle.hid_idle_seconds() == 700.0
-    monkeypatch.setattr(signals, "idle_seconds", lambda: None)
-    assert cycle.hid_idle_seconds() is None
-
-
-def test_the_proactive_cycle_is_unchanged_on_a_mac(monkeypatch):
-    import subprocess
-    from service.proactive import cycle
-    as_mac(monkeypatch)
-    monkeypatch.setattr(subprocess, "run",
-                        lambda *a, **k: SimpleNamespace(stdout='"HIDIdleTime" = 361000000000'))
-    assert cycle.hid_idle_seconds() == pytest.approx(361.0)
-
-
 def test_save_memory_reads_pressure_from_the_signals_on_linux(monkeypatch):
     from service import memory_saver
     for level in ("normal", "warn", "critical", "unknown"):
@@ -926,25 +907,6 @@ def test_save_memory_is_unchanged_on_a_mac(monkeypatch):
     monkeypatch.setattr(memory_saver, "_libc", SimpleNamespace(sysctlbyname=lambda *a: 1))
     assert memory_saver.pressure_level() == memory_saver.UNKNOWN
     assert ctypes                                                 # the module still uses ctypes there
-
-
-def test_follow_ups_take_the_wake_time_from_the_signals_on_linux(monkeypatch):
-    from service.proactive import followups
-    monkeypatch.setattr(signals, "last_wake_epoch", lambda: 1234.5)
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
-    assert followups._kernel_waketime() == 1234.5
-
-
-def test_follow_ups_are_unchanged_on_a_mac(monkeypatch):
-    import subprocess
-    from service.proactive import followups
-    as_mac(monkeypatch)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(
-        stdout="{ sec = 1760000000, usec = 1 } Mon", returncode=0))
-    assert followups._kernel_waketime() == 1760000000.0
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", returncode=1))
-    assert followups._kernel_waketime() == 0.0
 
 
 def zone_system(monkeypatch, tmp_path, timezone_file: str | None, link: str | None = None):

@@ -48,7 +48,7 @@ import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service import brief_pace, hostplatform
+from service import brief_pace
 from service.proactive import (announce, gist as gist_mod, guard, handled, judge as judge_mod, prepare as prepare_mod,
                                sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
@@ -1395,9 +1395,6 @@ def hid_idle_seconds() -> float | None:
     """Seconds since the last keyboard, mouse or trackpad input (IOHIDSystem's
     HIDIdleTime, in nanoseconds), or None when it can't be read. A locked
     screen or an absent user reads as a long idle time."""
-    if hostplatform.IS_LINUX:
-        from service.linux import signals
-        return signals.idle_seconds()
     import subprocess
     try:
         out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1"],

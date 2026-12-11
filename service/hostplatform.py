@@ -151,6 +151,8 @@ MAC_ONLY_TOOLS = {
     "study_make": _NO_STUDY,
     "study_slides": _NO_STUDY,
 }
+# Registered only on Linux (the desktop part's tools), so the Mac's tool list stays as it is.
+LINUX_ONLY_TOOLS = frozenset({"set_level", "media_control", "lock_or_sleep"})
 
 def mac_only_reason(tool_name: str) -> str:
     """Why `tool_name` is unavailable on this machine now, or "" (always "" on macOS)."""
