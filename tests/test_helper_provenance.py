@@ -259,6 +259,23 @@ def _is_distribution_install(tokens, step_lines):
             and all(re.fullmatch(DISTRIBUTION_PACKAGE, name) for name in names))
 
 
+def _commands(script):
+    """A script's lines, with a quoted argument that spans lines kept whole. Each line is still read
+    alone when it can be, so a quote opened in a comment cannot hide what follows it."""
+    import shlex
+    pending = []
+    for line in script.splitlines():
+        pending.append(line)
+        try:
+            shlex.split('\n'.join(pending), comments=True)
+        except ValueError:
+            continue
+        yield '\n'.join(pending)
+        pending = []
+    if pending:
+        raise ValueError('a quote is never closed: ' + pending[0])
+
+
 def release_install_inventory(document, workflow=None):
     """Inventory workflow package installs; only the canonical locked form passes."""
     import re
@@ -271,7 +288,7 @@ def release_install_inventory(document, workflow=None):
             if 'uses' in step:
                 assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}', step['uses'])
             step_lines = []
-            for line in step.get('run', '').splitlines():
+            for line in _commands(step.get('run', '')) if linux else step.get('run', '').splitlines():
                 tokens = shlex.split(line, comments=True)
                 if not tokens: continue
                 step_lines.append(tokens)
@@ -411,6 +428,12 @@ def test_a_linux_job_installs_distribution_packages_only_once():
     apt = ' '.join(LINUX_APT_LINE)
     with pytest.raises(AssertionError):
         release_install_inventory(_linux_steps(apt, apt), LINUX_WORKFLOW)
+
+
+def test_an_install_inside_a_quoted_script_of_several_lines_is_refused():
+    with pytest.raises(AssertionError):
+        release_install_inventory(_linux_steps("bash -c '\n  sleep 1\n  sudo apt-get install -y curl'"), LINUX_WORKFLOW)
+    assert release_install_inventory(_linux_steps("bash -c '\n  sleep 1\n  echo ready'"), LINUX_WORKFLOW) == []
 
 
 @pytest.mark.parametrize('workflow', [None, 'harbor-build.yml', 'regression-gate.yml', 'linux-build.yaml', 'not-linux-build.yml'])

@@ -119,6 +119,12 @@ def test_an_unknown_distribution_gets_names_a_person_can_search_for(monkeypatch,
     assert "Install these with your package manager: PyGObject, GTK 4" in text
 
 
+def _runtime(tmp_path):
+    folder = tmp_path / "run"
+    folder.mkdir(mode=0o700)
+    return folder
+
+
 @pytest.mark.parametrize("before", [None, 0o775])
 def test_running_doctor_first_leaves_a_data_folder_harbor_accepts(tmp_path, before):
     """Under Ubuntu's umask 002 the folder used to be open to its group, and Harbor then refused to start."""
@@ -128,7 +134,8 @@ def test_running_doctor_first_leaves_a_data_folder_harbor_accepts(tmp_path, befo
         home.chmod(before)
     run = subprocess.run(
         [sys.executable, "-c", "import os, runpy; os.umask(0o002); runpy.run_module('harbor_doctor', run_name='__main__')"],
-        env={"HARBOR_HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+        # Its own HOME and runtime folder: without them it would make folders in the real home.
+        env={"HARBOR_HOME": str(home), "HOME": str(tmp_path / "user"), "XDG_RUNTIME_DIR": str(_runtime(tmp_path)), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
              "PYTHONPATH": f"{ROOT / 'linux'}{os.pathsep}{ROOT / 'linux' / 'doctor'}"},
         capture_output=True, text=True, timeout=120)
     assert "Private folder" in run.stdout, run.stderr

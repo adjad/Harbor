@@ -1114,6 +1114,15 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_shell_cli.py",
     "tests/test_linux_shell_launcher.py",
     "tests/test_linux_packaging.py",
+    # The Linux shell's page interface, its fake context, tokens and markdown: no GTK, no display.
+    "tests/test_linux_pages_interface.py",
+    "tests/test_linux_kit_markdown.py",
+    "tests/test_linux_pages_ask.py",
+    "tests/test_linux_pages_search.py",
+    "tests/test_linux_shell_card.py",
+    "tests/test_linux_shell_tray.py",
+    "tests/test_linux_surface_gnome.py",
+    "tests/test_linux_surface_hotkeys.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
     # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.
@@ -1122,6 +1131,12 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
+    "tests/test_linux_capabilities.py",
+    "tests/test_linux_dirs.py",
+    "tests/test_linux_hardware.py",
+    "tests/test_linux_signals.py",
+    "tests/test_linux_transport.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

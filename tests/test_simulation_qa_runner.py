@@ -750,7 +750,7 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 for path in gate._outside_simulation_qa(discovered)}
     expected = {"tests/test_bundled_attribution.py", "tests/test_bundled_engine.py",
                 "tests/test_linux_shell_client.py", "tests/test_linux_shell_launcher.py",
-                "tests/test_llama_server_engine.py",
+                "tests/test_linux_transport.py", "tests/test_llama_server_engine.py",
                 # Loopback listeners Simulation QA's no-network profile refuses.
                 "tests/test_bundled_engine_api.py", "tests/test_harbor_reset.py",
                 # Real kernel sandboxes, which macOS will not apply inside another one.
@@ -782,6 +782,8 @@ _SANDBOX_REFUSED_SKIP = re.compile(
 _RUN_FOR_REAL_ELSEWHERE = {
     # The Linux job runs the packaged scripts' shell tools on every pull request.
     "tests/test_linux_packaging.py",
+    # The same job, with a real socket between the Linux card and a service.
+    "tests/test_linux_shell_card.py",
     "tests/test_simulation_qa_runner.py",
 }
 

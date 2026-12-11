@@ -1,0 +1,396 @@
+"""Uses the real card the way a person does: it opens, answers, asks before it acts, and closes.
+
+    python3 tests/linux/shell/drive_card.py --rung window --keys wtype --shot 'grim {}' --out shots
+
+Everything is real but the service (fake_service.py) and the person. `--keys` is the program that
+presses keys on this display; without one the same steps are made from inside. Exit 0 when all pass.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import warnings
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "linux"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--rung", required=True)
+parser.add_argument("--keys", default="", choices=["", "xdotool", "wtype"])
+parser.add_argument("--shot", default="", help="a command that saves the screen to {}")
+parser.add_argument("--out", type=Path, default=Path("shots"))
+parser.add_argument("--point", default="", choices=["", "x11", "sway"], help="what moves the pointer here")
+parser.add_argument("--aloud", action="store_true", help="read the card as a screen reader does")
+parser.add_argument("--suffix", default="", help="added to the pictures' names")
+parser.add_argument("--still", action="store_true", help="with the desktop's animations off")
+parser.add_argument("--library", default="", help="the folder with Harbor's own gtk4-layer-shell")
+options = parser.parse_args()
+options.out.mkdir(parents=True, exist_ok=True)
+
+home = tempfile.mkdtemp(prefix="harbor-card-")
+os.environ.update(XDG_CONFIG_HOME=home + "/config", XDG_STATE_HOME=home + "/state")
+
+from harbor_shell.surface import layer  # noqa: E402
+
+layer.preload(options.library or None)
+
+from fake_service import FakeService  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
+
+from harbor_shell.card import ctl  # noqa: E402
+from harbor_shell.card.app import App  # noqa: E402
+from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
+
+failures: list[str] = []
+service = FakeService()
+
+
+def check(name: str, ok: object, detail: object = "") -> None:
+    print(("PASS " if ok else "FAIL ") + name + (f": {detail}" if detail and not ok else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def walk(widget):
+    yield widget
+    child = widget.get_first_child()
+    while child is not None:
+        yield from walk(child)
+        child = child.get_next_sibling()
+
+
+def words(widget) -> str:
+    return "\n".join(x.get_text() for x in walk(widget) if isinstance(x, Gtk.Label) and x.get_mapped())
+
+
+def on_screen() -> tuple[bool, object]:
+    """Asks sway where an ordinary window is; nothing else can say."""
+    if options.rung != "window" or not os.environ.get("SWAYSOCK"):
+        return True, ""
+    tree = json.loads(subprocess.run(["swaymsg", "-r", "-t", "get_tree"], capture_output=True, check=True).stdout)
+    found, left = [], [(tree, None)]
+    while left:
+        node, screen = left.pop()
+        screen = node["rect"] if node.get("type") == "output" else screen
+        if node.get("app_id") == "com.harbor.assistant":
+            found.append((node["rect"], screen))
+        left += [(n, screen) for n in node.get("nodes", []) + node.get("floating_nodes", [])]
+    return bool(found) and all(r["y"] >= s["y"] and r["y"] + r["height"] <= s["y"] + s["height"] for r, s in found), found
+
+
+def strips() -> list:
+    """What layer-shell has put on the screen, for a failure's own words."""
+    if not os.environ.get("SWAYSOCK"):
+        return []
+    said = subprocess.run(["swaymsg", "-r", "-t", "get_outputs"], capture_output=True, check=True).stdout
+    return [screen.get("layer_shell_surfaces") for screen in json.loads(said)]
+
+
+def button(widget, title: str):
+    return next((b for b in walk(widget) if isinstance(b, Gtk.Button) and b.get_mapped() and (
+        getattr(b, "text_label", None) and b.text_label.get_label() == title or b.get_tooltip_text() == title)), None)
+
+
+def key(name: str) -> None:
+    # GTK runs on this thread, so the program that presses the key must not be waited for.
+    if options.keys == "xdotool":
+        subprocess.Popen(["xdotool", "key", name])
+    elif options.keys == "wtype":
+        parts = name.split("+")
+        held = [a for m in parts[:-1] for a in ("-M", m)]
+        # Each wtype is a new keyboard. A key sent before the window has heard of it is lost.
+        subprocess.Popen(["wtype", "-s", "250", *held, "-k", parts[-1], *[a for m in parts[:-1] for a in ("-m", m)]])
+
+
+def type_in(text: str) -> subprocess.Popen:
+    return subprocess.Popen(["xdotool", "type", "--delay", "15", text] if options.keys == "xdotool"
+                            else ["wtype", "-s", "250", "-d", "15", text])
+
+
+def point(x: int, y: int) -> None:
+    if options.point == "sway":
+        pointer.stdin.write(f"{x} {y}\n")
+        pointer.stdin.flush()
+    else:       # a warp makes no raw motion, so the last pixel is a real movement
+        subprocess.run(["xdotool", "mousemove", str(x), str(y + 1), "mousemove_relative", "--", "0", "-1"], check=True)
+
+
+class Until:
+    """Yielded by the steps: wait for `ready` (or just for the time)."""
+
+    def __init__(self, ready=lambda: False, seconds: float = 10.0):
+        self.ready, self.end = ready, time.monotonic() + seconds
+
+
+def picture(name: str):
+    yield Until(lambda: not app.card.reveal.moving, 5)
+    yield Until(seconds=0.4)
+    if options.shot:
+        path = (options.out / f"card-{options.rung}-{name}{options.suffix}.png").resolve()
+        taken = subprocess.Popen([part.format(path) for part in shlex.split(options.shot)])
+        yield Until(lambda: taken.poll() is not None, 10)
+        check(f"a picture of {name}", path.is_file())
+
+
+def read_aloud(where: str, *expected: str):
+    """Every control on screen has a name a screen reader can say."""
+    if options.aloud:
+        app.card.hold("test")       # nobody touches it for longer than it would wait
+        reader = subprocess.Popen([sys.executable, str(Path(__file__).with_name("read_aloud.py")), "com.harbor.assistant",
+                                   "--expect", *expected])
+        yield Until(lambda: reader.poll() is not None, 25)
+        app.card.release("test")
+        check(f"a screen reader can name every control: {where}", reader.poll() == 0)
+
+
+def by_keyboard():
+    """Tab reaches every control once around, and shows where it is."""
+    if not options.keys:
+        return
+    window, seen = app.card.window, []
+    for _ in range(40):
+        before = window.get_focus()
+        key("Tab")
+        yield Until(lambda: window.get_focus() is not before, 2)
+        now = window.get_focus()
+        if now in seen:
+            break
+        seen.append(now)
+    print("  Tab went to", [f"{type(b).__name__} {b.get_tooltip_text() or ''}".strip() for b in seen], flush=True)
+    names = {(b.get_tooltip_text() or "").split(" (")[0] for b in seen if b is not None}
+    check("Tab reaches the header", {"New chat", "Close"} <= names, sorted(names))
+    check("Tab goes around the card", len(seen) >= 6 and None not in seen, len(seen))
+
+
+def send(text: str):
+    """Types a question and presses Return; from inside when nothing here can press keys."""
+    view = app.card.widget("ask")
+    if options.keys:
+        typing = type_in(text)
+        yield Until(lambda: view.model.box == text and typing.poll() is not None, 10)
+        check("what is typed lands in the box", view.model.box == text, repr(view.model.box))
+        key("Return")
+    if not options.keys or view.model.box != text:
+        view.model.box = text
+        view.model.submit()
+
+
+def one_question():
+    """The card's own question: nothing but a settled press on its yes is a yes."""
+    card, heard = app.card, []
+
+    def ask(title: str):
+        card.ask(ConfirmCard(title, "It can't be undone.", allow="Delete", danger=True), heard.append)
+        return button(card.window, "Delete")
+
+    yes = ask("Delete this?")
+    ask("And this?")
+    yes.emit("clicked")
+    check("a press before the question can be read does nothing", heard == [])
+    yield Until(seconds=0.5)
+    yield from picture("question")
+    yes.emit("clicked")
+    yes.emit("clicked")
+    check("a second press never answers the next question", heard == [Answer(True)], heard)
+    key("Escape") if options.keys else card._answer(card._questions.first[0], Answer())
+    yield Until(lambda: len(heard) == 2, 3)
+    check("Escape is a no, and leaves the card open", heard[1:] == [Answer()] and card.state.open, heard)
+    ask("One more?")
+    card.close()
+    check("closing the card is a no", heard[2:] == [Answer()], heard)
+    ask("Asked of a closed card?")
+    check("a question nobody can see is a no", heard[3:] == [Answer()], heard)
+
+
+def steps():
+    card, state = app.card, app.card.state
+    yield Until(lambda: app.service.state()["state"] == "ready")
+    yield Until(lambda: card.placement.rung == options.rung, 5)      # the GNOME extension answers later
+    check(f"the card uses {options.rung}", card.placement.rung == options.rung, card.placement.rung)
+    check("the card opens when Harbor is started", state.open)
+    if options.still:
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+        card.close()
+        check("with animations off it closes at once", not card.reveal.moving)
+        yield Until(lambda: not card.window.get_visible(), 3)
+        card.open("key")
+        yield Until(lambda: card.window.get_mapped(), 3)
+        yield Until(seconds=0.05)
+        check("and opens at once", not card.reveal.moving)
+    yield from picture("home")
+    yield Until(lambda: "What's due this week?" in words(card.window), 5)
+    check("the chats and starters loaded", "What's due this week?" in words(card.window))
+    width, height = card.window.get_width(), card.window.get_height()
+    yield from read_aloud("home", "New chat (Ctrl+N)", "Close (Esc)", "Ask Harbor")
+    yield from by_keyboard()
+    card.widget("ask").composer.focus()
+    check("the card is 640 wide", width == 640, (width, height))
+
+    yield from send("What's on today?")
+    view = card.widget("ask")
+    yield Until(lambda: "Priya" in words(view.talk) and not view.model.busy)
+    check("it answers", "2:00 PM:" in words(view.talk), words(view.talk))
+    check("the bold and the list are drawn, not typed", "**" not in words(view.talk))
+    yield from picture("answer")
+    check("the card grew for the answer", card.window.get_height() > height, card.window.get_height())
+
+    yield from send("Move my boat notes to Archive")
+    yield Until(lambda: view.model.pending is not None)
+    check("it asks before it acts", button(view, "Allow once") and not service.sent("/agent/approve"))
+    yield from picture("approval")
+    check("the whole card is on the screen", *on_screen())
+    yield from read_aloud("a question", "Deny", "Always allow", "Allow once")
+    button(view, "Allow once").emit("clicked")
+    yield Until(lambda: not view.model.busy)
+    approved = service.sent("/agent/approve")
+    check("one yes was sent", len(approved) == 1 and approved[0]["approved"] is True, approved)
+    yield Until(lambda: "I moved it to" in words(view.talk), 3)
+    check("it says what it did", "I moved it to" in words(view.talk))
+    yield from picture("done")
+
+    service.publish({"type": "recording", "recording": {"kind": "ask", "since": 0, "system": False}})
+    yield Until(lambda: card.recording.get_visible(), 3)
+    check("a recording shows its sign", card.recording.get_visible() and app._status.recording)
+    service.publish({"type": "recording", "recording": None})
+    yield Until(lambda: not card.recording.get_visible(), 3)
+
+    if options.keys:
+        key("Escape")
+    else:
+        card.close()
+    yield Until(lambda: not state.open and not card.window.get_visible(), 5)
+    check("Escape closes it", not state.open and not card.window.get_visible())
+    yield from picture("closed")
+
+    check("harbor ctl reaches the running Harbor", _ctl("toggle"))
+    yield Until(lambda: state.open, 5)
+    check("harbor ctl opens it", state.open and card.window.get_visible())
+    yield Until(lambda: not card.reveal.moving, 5)
+    _ctl("toggle")
+    yield Until(lambda: not card.window.get_visible(), 5)
+    check("harbor ctl closes it", not card.window.get_visible())
+
+    service.publish({"type": "reminder", "event_id": "e1", "title": "Call the library", "commitment_id": "c",
+                     "stage": "soon", "when_label": "at 2 PM"})
+    if app.notifier is not None and _owned("org.freedesktop.Notifications"):
+        yield Until(lambda: service.sent("/assistant/events/e1/ack"), 5)
+        check("a reminder is shown, and only then settled", service.sent("/assistant/events/e1/ack"))
+
+    card.open("key")
+    yield Until(lambda: not card.reveal.moving, 5)
+    if card.auto_close:
+        state.pointer(False)
+        card._watch()
+        yield Until(lambda: not card.window.get_visible(), 8)
+        check("it closes by itself when nobody is using it", not card.window.get_visible())
+
+    card.open("key")
+    yield Until(lambda: not card.reveal.moving, 5)
+    tall = card.window.get_height()
+    button(card.window, "New chat (Ctrl+N)").emit("clicked")
+    yield Until(lambda: card.window.get_height() < tall, 3)
+    check("the card shrinks when its page does", card.window.get_height() < tall, (tall, card.window.get_height()))
+    yield from one_question()
+    yield Until(lambda: not card.window.get_visible(), 5)
+
+    if options.point:
+        yield from push()
+    card.open("key")
+    yield Until(lambda: not card.reveal.moving, 5)
+    card.ask(ConfirmCard("Still here?"), at_quit.append)
+
+
+def push():
+    """The pointer rests at the top edge: the card opens there, and goes when the pointer does."""
+    card = app.card
+    middle = Gtk.Widget.get_display(card.window).get_monitors().get_item(0).get_geometry().width // 2
+    point(middle, 500)
+    yield Until(seconds=0.3)
+    point(middle, 0)
+    yield Until(seconds=0.1)
+    point(middle, 700)
+    yield Until(seconds=0.6)
+    check("brushing the edge does not open it", not card.state.open)
+    point(middle, 0)
+    yield Until(lambda: card.state.open, 3)
+    check("resting at the top edge opens it", card.state.open, strips())
+    yield from picture("pushed")
+    point(middle, 60)       # onto the card
+    yield Until(seconds=6)
+    check("it stays while the pointer is on it", card.state.open)
+    point(middle, 800)
+    yield Until(lambda: not card.window.get_visible(), 8)
+    check("it goes a moment after the pointer leaves", not card.window.get_visible())
+
+
+def _owned(name: str) -> bool:
+    return app.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                             GLib.Variant("(s)", (name,)), None, 0, 2000, None).unpack()[0]
+
+
+def _ctl(command: str) -> bool:
+    # In its own process, as a desktop's shortcut would run it. It must not be waited for here.
+    code = f"import sys; sys.path.insert(0, {str(ROOT / 'linux')!r})\n" \
+           f"from harbor_shell.card import ctl; sys.exit(ctl.send({command!r}, ['false']))"
+    subprocess.Popen([sys.executable, "-c", code])
+    return True
+
+
+def drive() -> bool:
+    global waiting
+    if waiting is not None and not waiting.ready() and time.monotonic() < waiting.end:
+        return True
+    try:
+        waiting = next(script)
+        return True
+    except StopIteration:
+        pass
+    except Exception:  # noqa: BLE001 - reported, and the app still ends
+        traceback.print_exc()
+        failures.append("the steps ended early")
+    app.quit()
+    return False
+
+
+at_quit: list = []
+complaints: list = []
+said = warnings.showwarning
+
+
+def complained(message, category, *where):
+    if "assertion" in str(message) or "CRITICAL" in str(message):
+        complaints.append(str(message))
+    said(message, category, *where)
+
+
+warnings.showwarning = complained
+warnings.simplefilter("always")
+pointer = None
+if options.point == "sway":
+    pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wayland_pointer.py")), "1440", "900"],
+                               stdin=subprocess.PIPE, text=True)
+app = App(lambda say, agreed: service)
+app.settings.set("setupFinished", True)
+script, waiting = steps(), None
+
+
+GLib.timeout_add(200, lambda: GLib.timeout_add(30, drive) and False)
+GLib.timeout_add_seconds(150, lambda: (failures.append("out of time"), app.gtk.quit()) and False)
+code = app.run()
+check("Harbor ends cleanly", code == 0, code)
+check("GTK had nothing to complain about", not complaints, complaints)
+check("quitting is a no", at_quit == [Answer()], at_quit)
+if pointer:
+    pointer.stdin.close()
+assert ctl.APP_ID == app.gtk.get_application_id()
+print("all passed" if not failures else f"{len(failures)} failed: {', '.join(failures)}", flush=True)
+sys.exit(1 if failures else 0)
