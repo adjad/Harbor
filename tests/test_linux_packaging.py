@@ -623,6 +623,47 @@ def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):
     assert os.readlink(home.current) == "versions/3.0-cccccccc"
 
 
+def test_installing_the_same_version_twice_keeps_the_one_before_it(home, tmp_path):
+    old = _fake_package(tmp_path / "1", "harbor-linux-1.0-x86_64", "a" * 40)
+    new = _fake_package(tmp_path / "2", "harbor-linux-2.0-x86_64", "b" * 40)
+    for package in (old, new, new, new):
+        assert home.run(package).returncode == 0
+    assert home.versions() == ["1.0-aaaaaaaa", "2.0-bbbbbbbb"]
+
+
+def test_a_reinstall_that_cannot_finish_leaves_the_version_that_was_there(home, tmp_path):
+    package = _fake_package(tmp_path / "new")
+    assert home.run(package).returncode == 0
+    tools = Path(home.env["PATH"].split(os.pathsep)[0])
+    (tools / "mv").write_text('#!/bin/sh\ncase "$*" in *.partial-*) echo "disk full" >&2; exit 1 ;; esac\nexec /bin/mv "$@"\n')
+    (tools / "mv").chmod(0o755)
+    result = home.run(package)
+    assert result.returncode == 1 and "the one before is back" in result.stderr
+    assert home.versions() == ["2.0-bbbbbbbb"]
+    assert subprocess.run([home.link, "x"], capture_output=True, text=True).stdout == "ran x\n"
+
+
+def test_what_a_killed_install_left_is_put_back_or_cleared(home, tmp_path):
+    """A process number above any a system gives out, so none of these installs is still running."""
+    old = _fake_package(tmp_path / "1", "harbor-linux-1.0-x86_64", "a" * 40)
+    new = _fake_package(tmp_path / "2", "harbor-linux-2.0-x86_64", "b" * 40)
+    assert home.run(old).returncode == 0
+    versions = home.data / "harbor" / "versions"
+
+    def killed() -> None:
+        (versions / "1.0-aaaaaaaa").rename(versions / ".replaced-99999999")
+        (versions / ".partial-99999999").mkdir()
+
+    killed()
+    assert home.run(new).returncode == 0
+    assert home.versions() == ["1.0-aaaaaaaa", "2.0-bbbbbbbb"]
+    killed()
+    running = versions / f".partial-{os.getpid()}"
+    running.mkdir()
+    assert home.run(new, "--uninstall").returncode == 0
+    assert home.versions() == [running.name]        # another install, still at work
+
+
 def test_installing_the_same_version_again_repairs_it(home, tmp_path):
     package = _fake_package(tmp_path)
     assert home.run(package).returncode == 0

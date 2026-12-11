@@ -6,7 +6,7 @@ not edit the same files.
 | File | Runs |
 |---|---|
 | `tests/linux/<part>/test_*.py` | In the whole suite (programs missing, so live tests skip) and in the `linux-live` job (programs installed). Python 3.13 with the service's packages. |
-| `tests/linux/<part>/check_*.py` | Only in `linux-live`, on `/usr/bin/python3`: for tests that import `gi`. The service's packages are not there. `harbor_shell` and `tests.linux` can be imported. |
+| `tests/linux/<part>/check_*.py` | Only in `linux-live`, on `/usr/bin/python3`: for tests that import `gi`. `DISPLAY` names an empty X screen (Xvfb) of the file's own; the `sway` and `x11` fixtures start others. The service's packages are not there. `harbor_shell` and `tests.linux` can be imported. |
 | `tests/linux/<part>/apt.txt` | Ubuntu 24.04 packages your live tests need beyond [apt.txt](apt.txt), one a line. |
 | `tests/linux/<part>/simqa.txt` | Every `test_*.py` you add anywhere, one path a line. This is your part of the Simulation QA manifest; a test not listed fails it. `check_*.py` files are not listed. |
 
@@ -42,7 +42,8 @@ gh run download <run id> -R adjad/Harbor -n linux-screenshots -D shots
 | Pull request, `linux/full`, `main` | yes | yes | yes | yes |
 
 A push to a branch that has an open pull request runs nothing twice: the push run stops, and
-the pull request's run checks the same commit. `linux-tests` is the one result to read for
+the pull request's run checks the same commit. **Such a push run is green and proves nothing: it ran only
+`plan`.** Read the pull request's run, and check that each job you rely on really ran. `linux-tests` is the one result to read for
 the suite and the live tests.
 
 ## The packages on real distributions

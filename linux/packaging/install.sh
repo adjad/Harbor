@@ -55,6 +55,29 @@ is_our_autostart() {
 # A version folder is one this script made: it holds Harbor's own build record.
 is_version_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/lib/harbor/build-info.json" ]; }
 
+version_name() {
+    printf '%s-%s' "$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/lib/harbor/build-info.json")" \
+        "$(sed -n 's/.*"commit": *"\([0-9a-f]\{8\}\).*/\1/p' "$1/lib/harbor/build-info.json")"
+}
+
+# What a stopped install left: .partial-<its process> is an unfinished copy, .replaced-<its
+# process> the version it was about to replace, which goes back if nothing took its place.
+# With "all" both go. An install that is still running is left alone.
+clear_leftovers() {
+    for left in "$versions"/.partial-* "$versions"/.replaced-*; do
+        if [ ! -d "$left" ] || [ -L "$left" ]; then continue; fi
+        if [ "${left##*-}" != $$ ] && kill -0 "${left##*-}" 2>/dev/null; then continue; fi
+        case "$left" in
+            */.replaced-*)
+                if [ "${1:-}" != all ] && is_version_dir "$left" && [ ! -e "$versions/$(version_name "$left")" ]; then
+                    mv -- "$left" "$versions/$(version_name "$left")"
+                    continue
+                fi ;;
+        esac
+        rm -rf -- "$left"
+    done
+}
+
 refresh_caches() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data_dir/applications" 2>/dev/null || true
     # Only a cache that is already there: without one the folder itself is read, and a new one
@@ -87,6 +110,7 @@ uninstall() {
     for icon in "$icons"/*/apps/"$app".png "$icons"/*/apps/"$app".svg "$icons"/*/apps/"$app"-symbolic.svg; do
         if [ -f "$icon" ]; then rm -f -- "$icon"; fi
     done
+    clear_leftovers all
     for version in "$versions"/*; do
         if is_version_dir "$version"; then
             rm -rf -- "$version"
@@ -134,26 +158,30 @@ if [ -e "$current" ] && [ ! -L "$current" ]; then
     fail "$current exists and is not a link; leaving it alone. Move it aside and run this again"
 fi
 
-name=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$root/lib/harbor/build-info.json")
-commit=$(sed -n 's/.*"commit": *"\([0-9a-f]\{8\}\).*/\1/p' "$root/lib/harbor/build-info.json")
-name="$name-$commit"
+name=$(version_name "$root")
 case "$name" in
     *[!A-Za-z0-9._+-]* | .* | -*) fail "the version in build-info.json is not usable: $name" ;;
 esac
 mkdir -p -- "$bin_dir" "$data_dir/applications" "$data_dir/dbus-1/services" "$versions"
 place="$versions/$name"
+clear_leftovers
 if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then
     # Copied beside its place and moved in whole, so a stopped copy is never used.
     partial="$versions/.partial-$$"
-    trap 'rm -rf -- "$partial"' EXIT
+    replaced="$versions/.replaced-$$"
+    # However this ends, the version that was there is there again unless the new one is.
+    trap 'rm -rf -- "$partial"
+        if [ -d "$replaced" ]; then
+            if [ -e "$place" ]; then rm -rf -- "$replaced"; else mv -- "$replaced" "$place"; fi
+        fi' EXIT
     trap 'exit 130' INT TERM HUP
     say "Copying Harbor to $place"
     mkdir -- "$partial"
     cp -R -p -- "$root/." "$partial/"
     if is_version_dir "$place"; then
-        mv -- "$place" "$versions/.replaced-$$"
-        mv -- "$partial" "$place"
-        rm -rf -- "$versions/.replaced-$$"
+        mv -- "$place" "$replaced"
+        mv -- "$partial" "$place" || fail "could not put the new copy at $place; the one before is back"
+        rm -rf -- "$replaced"
     else
         [ ! -e "$place" ] || fail "$place exists and is not a Harbor version; move it aside"
         mv -- "$partial" "$place"
@@ -178,12 +206,15 @@ fi
 refresh_caches
 say "Added Harbor to the applications menu"
 
-# The version used before this one stays, to go back to; older ones go.
-for version in "$versions"/*; do
-    if is_version_dir "$version" && [ "$version" != "$place" ] && [ "versions/${version##*/}" != "$before" ]; then
-        rm -rf -- "$version"
-    fi
-done
+# The version used before this one stays, to go back to; older ones go. Installing the version in
+# use once more, or after `current` was lost, does not say which came before, so then all stay.
+if [ -n "$before" ] && [ "$before" != "versions/$name" ] && is_version_dir "$store/$before"; then
+    for version in "$versions"/*; do
+        if is_version_dir "$version" && [ "$version" != "$place" ] && [ "versions/${version##*/}" != "$before" ]; then
+            rm -rf -- "$version"
+        fi
+    done
+fi
 
 say ""
 # What this computer still needs, with the command that adds it.

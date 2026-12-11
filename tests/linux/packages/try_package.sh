@@ -50,7 +50,7 @@ gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
 from gi.repository import Adw, Gtk
 print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), 'libadwaita', Adw.MINOR_VERSION)\""
 
-step "harbor doctor"
+step "harbor doctor, which only looks"
 as_person harbor doctor || [ $? = 1 ]
 as_person harbor doctor --json >/out/doctor.json || [ $? = 1 ]
 ! grep -q '"needed": true' /out/doctor.json || python3 - <<'PY'
@@ -58,6 +58,8 @@ import json
 bad = [r for r in json.load(open("/out/doctor.json"))["rows"] if r["needed"] and r["state"] == "missing"]
 raise SystemExit(f"a package install lacks: {bad}" if bad else 0)
 PY
+if [ -e /home/person/.moe ]; then echo "harbor doctor made the data folder" >&2; exit 1; fi
+if grep -q /home/person /out/doctor.json; then echo "harbor doctor gives the home folder away" >&2; exit 1; fi
 
 step "package names"
 python3 /repo/tests/linux/packages/package_names.py "$tree/shell"

@@ -106,13 +106,23 @@ def test_an_archive_with_two_folders_is_refused(tmp_path):
         packages.unpack(path, tmp_path / "into")
 
 
-@pytest.mark.parametrize("word", ["upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "1"])
-def test_an_upgrade_never_runs_the_removal(word, tmp_path):
-    """dpkg and rpm call the removal script for upgrades too; only "remove", "purge" and 0 are one."""
+@pytest.mark.parametrize("word", ["upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "1", "2", "10"])
+@pytest.mark.parametrize("script", ["preremove.sh", "postremove.sh"])
+def test_an_upgrade_never_runs_the_removal(word, script, tmp_path):
+    """dpkg and rpm call the removal script for upgrades too; only "remove", "purge", rpm's 0 and
+    Arch's version are one. Run with tracing: a removal goes past the first question."""
     fake = tmp_path / "rm"
     fake.write_text("#!/bin/sh\necho removed\n")
     fake.chmod(0o755)
-    script = ROOT / "linux" / "packaging" / "scripts" / "postremove.sh"
+    script = ROOT / "linux" / "packaging" / "scripts" / script
     env = {"PATH": str(tmp_path)}
-    assert subprocess.run(["/bin/sh", script, word], env=env, capture_output=True, text=True).stdout == ""
-    assert subprocess.run(["/bin/sh", script, "remove"], env=env, capture_output=True, text=True).stdout == "removed\n"
+
+    def run(argument: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["/bin/sh", "-x", script, argument], env=env, capture_output=True, text=True)
+
+    upgrade = run(word)
+    assert upgrade.returncode == 0 and upgrade.stdout == "" and "-f /" not in upgrade.stderr
+    for removal in ("remove", "purge", "0", "0.2.3-1", ""):
+        done = run(removal)
+        assert done.returncode == 0 and "-f /" in done.stderr
+        assert done.stdout == ("removed\n" if script.name == "postremove.sh" else "")
