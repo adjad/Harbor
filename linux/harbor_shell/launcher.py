@@ -45,10 +45,10 @@ RESERVED_PORTS = frozenset({8000, 8765, 8791})
 SOCKET_NAME = "backend.sock"
 ENGINE_START_TIMEOUT = 600      # loading 3 GB on a slow disk and CPU
 SERVICE_START_TIMEOUT = 180
-STOP_TIMEOUT = 8
-# How long a service whose launcher is gone may take to end (parent_watch's bound, 8 s,
+STOP_TIMEOUT = 12     # the service may take 3 s to finish a send, after 2 s for open requests
+# How long a service whose launcher is gone may take to end (parent_watch's bound, 12 s,
 # and a little more) before a new launcher gives up waiting for it.
-ORPHAN_TIMEOUT = 12
+ORPHAN_TIMEOUT = 16
 LOG_TAIL_LINES = 40
 MAX_THREADS = 8
 

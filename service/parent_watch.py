@@ -32,6 +32,7 @@ POLL_SECONDS = 1.0
 # How long the normal shutdown gets after SIGTERM before the hard exit. Longer
 # than the app's own wait on quit (5 s), which nobody is left to enforce.
 EXIT_BOUND_SECONDS = 8.0
+LINUX_ACTIONS_SECONDS = 4.0     # more on Linux, where a send under way may finish first
 ENGINE_GRACE_SECONDS = 2.0
 
 OFF, WATCH, GONE = "off", "watch", "gone"
@@ -95,7 +96,8 @@ def end_process(*, kill: Callable[[int, int], None] = os.kill, pid: int | None =
     engine and exit without waiting for anything else."""
     print("[parent-watch] Harbor is no longer running; stopping its service.", file=sys.stderr, flush=True)
     kill(os.getpid() if pid is None else pid, signal.SIGTERM)
-    sleep(bound)
+    from service import hostplatform
+    sleep(bound + (LINUX_ACTIONS_SECONDS if hostplatform.IS_LINUX else 0))
     try:
         stop_engine()
     except Exception:  # noqa: BLE001 — the exit below must still happen

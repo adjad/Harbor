@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import pkgutil
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -33,18 +34,24 @@ def as_linux(monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_MACOS", False)
     monkeypatch.setattr(hostplatform, "IS_INTEL_MAC", False)
     monkeypatch.setattr(executors, "_handlers", {})
+    monkeypatch.setattr(executors, "_running", set())
+    monkeypatch.setattr(executors, "_closing", False)
     monkeypatch.setattr(capabilities, "_tasks", [])
 
 
 class Feature(SimpleNamespace):
-    """A feature file: `state` is what tools() answers, and may be changed."""
+    """A feature file: `state` is what tools() answers, and may be changed. `owns` is what
+    it declares: the tools it first answers for, unless given."""
 
-    def __init__(self, state, **more):
-        super().__init__(state=state, asked=0, **more)
+    def __init__(self, state, owns=None, **more):
+        if owns is None:
+            owns = state if isinstance(state, dict) else ()
+        super().__init__(state=state, TOOLS=owns if isinstance(owns, dict) and owns is not state
+                         else dict.fromkeys(owns, ()), asked=0, **more)
 
     def tools(self):
         self.asked += 1
-        if isinstance(self.state, Exception):
+        if isinstance(self.state, BaseException):
             raise self.state
         return dict(self.state)
 
@@ -87,8 +94,9 @@ def test_changed_reads_one_area_again_and_tells_the_shell(monkeypatch):
     calendar.state = {"get_upcoming": NO_ACCOUNT}           # the account was removed
     capabilities.changed("calendar")
     assert REGISTRY["get_upcoming"].unavailable_reason == NO_ACCOUNT
-    with pytest.raises(KeyError):
-        capabilities.changed("no_such_area")
+    told.clear()
+    capabilities.changed("no_such_area")                    # its file couldn't load, say
+    assert told == []
 
 
 def test_a_tool_no_longer_named_goes_back_to_the_fallback():
@@ -121,7 +129,8 @@ def test_two_files_naming_one_tool_must_both_say_it_works():
     assert REGISTRY["get_upcoming"].unavailable_reason == "Invented."
 
 
-@pytest.mark.parametrize("answer", [RuntimeError("invented"), {"get_upcoming": None}, {"get_upcoming": False}])
+@pytest.mark.parametrize("answer", [RuntimeError("invented"), SystemExit(3), {"get_upcoming": None},
+                                    {"get_upcoming": False}])
 def test_a_broken_feature_hides_its_tools_and_not_the_others(answer):
     calendar = Feature({"get_upcoming": ""})
     use(calendar=calendar, mail=Feature({"view_emails": ""}))
@@ -135,9 +144,85 @@ def test_a_broken_feature_hides_its_tools_and_not_the_others(answer):
     assert REGISTRY["get_upcoming"].unavailable_reason == "" and capabilities.doctor() == []
 
 
-def test_a_feature_broken_from_the_start_leaves_the_fallback():
-    use(calendar=Feature(RuntimeError("invented")))
-    assert REGISTRY["get_upcoming"].unavailable_reason == hostplatform.MAC_ONLY_TOOLS["get_upcoming"]
+@pytest.mark.parametrize("error", [RuntimeError("invented"), SystemExit("invented")])
+def test_a_feature_broken_from_the_start_hides_all_it_declares(error):
+    # web_search stands for a Linux-only tool: no fallback list hides it.
+    use(calendar=Feature(error, owns=["get_upcoming", "web_search"]))
+    for name in ("get_upcoming", "web_search"):
+        assert "couldn't check" in REGISTRY[name].unavailable_reason
+        assert name not in routable_tool_names()
+
+
+def test_ctrl_c_and_a_cancelled_task_are_never_swallowed():
+    for stop in (KeyboardInterrupt, asyncio.CancelledError):
+        capabilities.use_features({"calendar": Feature(stop(), owns=["get_upcoming"])})
+        with pytest.raises(stop):
+            capabilities.states()
+
+
+def test_a_feature_cannot_turn_on_a_tool_it_does_not_declare():
+    area = Feature({"get_upcoming": ""})
+    use(calendar=area)
+    area.state = {"get_upcoming": "", "view_emails": "", "web_search": "Invented."}
+    capabilities.changed("calendar")
+    assert REGISTRY["view_emails"].unavailable_reason == hostplatform.MAC_ONLY_TOOLS["view_emails"]
+    assert REGISTRY["web_search"].unavailable_reason == ""          # nor off
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""        # its own still follow it
+    assert [row[:2] for row in capabilities.doctor()] == [("calendar", "missing")]
+
+
+def test_a_declared_tool_it_says_nothing_about_is_not_offered():
+    use(web=Feature({}, owns=["web_search"]))
+    assert "couldn't check" in REGISTRY["web_search"].unavailable_reason
+
+
+def test_a_tool_that_acts_waits_for_its_executors():
+    # send_email declares nothing: what it needs is known anyway (capabilities.NEEDS).
+    use(mail=Feature({"send_email": "", "schedule_send": ""}),
+        web=Feature({"web_search": ""}, owns={"web_search": ("invented_a", "invented_b|invented_c")}))
+
+    def offered():
+        return [name for name in ("send_email", "schedule_send", "web_search")
+                if not REGISTRY[name].unavailable_reason]
+    assert offered() == []
+    undo = executors.register("send_email", lambda event: {})
+    assert offered() == ["send_email", "schedule_send"]
+    undo()
+    assert offered() == [] and "isn't running" in REGISTRY["send_email"].unavailable_reason
+    executors.register("send_message", lambda event: {})
+    assert offered() == ["schedule_send"]
+    executors.register("invented_c", lambda event: {})
+    assert offered() == ["schedule_send"]
+    executors.register("invented_a", lambda event: {})
+    assert offered() == ["schedule_send", "web_search"]
+
+
+def test_the_known_needs_are_real_tools_and_real_actions():
+    for tool, kinds in capabilities.NEEDS.items():
+        assert tool in REGISTRY
+        assert {one for kind in kinds for one in kind.split("|")} <= outbox.OUTBOUND | outbox.NATIVE
+
+
+@pytest.mark.parametrize("error", [RuntimeError("invented"), SystemExit(1)])
+def test_a_feature_that_could_not_start_has_its_tools_hidden(error):
+    def start(_app):
+        raise error
+
+    async def scenario():
+        capabilities.start(object(), [])
+    use(web=Feature({"web_search": ""}, start=start), calendar=Feature({"get_upcoming": ""}))
+    assert REGISTRY["web_search"].unavailable_reason == ""
+    asyncio.run(scenario())
+    assert "couldn't check" in REGISTRY["web_search"].unavailable_reason
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""
+
+
+@pytest.mark.parametrize("step", ["tools", "doctor"])
+def test_a_slow_answer_is_logged_by_area(monkeypatch, caplog, step):
+    monkeypatch.setattr(capabilities, "_SLOW_S", 0.0)
+    use(calendar=Feature({"get_upcoming": ""}, doctor=lambda: []))
+    capabilities.doctor()
+    assert any("calendar" in line and f"{step}()" in line for line in caplog.messages)
 
 
 def test_a_late_answer_never_replaces_a_newer_one():
@@ -172,17 +257,49 @@ def test_a_mac_never_reads_a_feature_file(monkeypatch):
 
 # -- the feature files in the tree ---------------------------------------------------
 
-def test_features_are_found_by_file_name_and_a_bad_one_stops_nothing(tmp_path, monkeypatch):
+GOOD = "AREA = 'invented_good'\nTOOLS = {'get_upcoming': ()}\ndef tools(): return {'get_upcoming': ''}\n"
+
+
+def files(tmp_path, monkeypatch, **sources):
     from service.linux import features
-    (tmp_path / "invented_good.py").write_text("AREA = 'invented_good'\ndef tools(): return {'get_upcoming': ''}\n")
-    (tmp_path / "invented_bad.py").write_text("raise RuntimeError('invented')\n")
-    (tmp_path / "invented_misnamed.py").write_text("AREA = 'other'\ndef tools(): return {}\n")
-    (tmp_path / "_helper.py").write_text("raise RuntimeError('never imported')\n")
+    for name, source in sources.items():
+        (tmp_path / f"{name}.py").write_text(source)
+        monkeypatch.delitem(sys.modules, f"{features.__name__}.{name}", raising=False)
     monkeypatch.setattr(features, "__path__", [str(tmp_path)])
     capabilities.use_features(None)
+    hostplatform.hide_mac_only_tools()
+
+
+def test_features_are_found_by_file_name_and_a_bad_one_stops_nothing(tmp_path, monkeypatch):
+    files(tmp_path, monkeypatch, invented_good=GOOD,
+          invented_bad="raise RuntimeError('invented')\n",
+          invented_misnamed="AREA = 'other'\nTOOLS = {}\ndef tools(): return {}\n",
+          invented_silent="AREA = 'invented_silent'\ndef tools(): return {'view_emails': ''}\n",
+          invented_shifty="AREA = 'invented_shifty'\nTOOLS = {}\nTOOLS['view_emails'] = ()\n"
+                          "def tools(): return {'view_emails': ''}\n",
+          _helper="raise RuntimeError('never imported')\n")
     assert list(capabilities.features()) == ["invented_good"]
     assert capabilities.reason("get_upcoming") == ""
-    assert {row[0] for row in capabilities.doctor()} == {"invented_bad", "invented_misnamed"}
+    assert REGISTRY["view_emails"].unavailable_reason == hostplatform.MAC_ONLY_TOOLS["view_emails"]
+    assert {row[0] for row in capabilities.doctor()} == {
+        "invented_bad", "invented_misnamed", "invented_silent", "invented_shifty"}
+
+
+@pytest.mark.parametrize("trouble", ["raise SystemExit(1)", "import no_such_module_invented", "def broken(:"])
+def test_a_file_that_cannot_load_still_has_its_tools_hidden(tmp_path, monkeypatch, trouble):
+    files(tmp_path, monkeypatch, invented_good=GOOD, invented_web=f"""AREA = "invented_web"
+TOOLS: dict[str, tuple[str, ...]] = {{
+    "web_search": (),       # stands for a Linux-only tool
+
+    "view_emails": (),
+}}
+{trouble}
+def tools(): return dict.fromkeys(TOOLS, "")
+""")
+    assert capabilities.declared()["invented_web"] == {"web_search": (), "view_emails": ()}
+    for name in ("web_search", "view_emails"):
+        assert "couldn't check" in REGISTRY[name].unavailable_reason
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""
 
 
 def test_every_real_feature_file_keeps_to_the_interface():
@@ -193,10 +310,13 @@ def test_every_real_feature_file_keeps_to_the_interface():
     assert set(found) == names                               # every one imports
     owner: dict[str, str] = {}
     for area, module in found.items():
-        for tool, why in module.tools().items():
-            assert tool in REGISTRY, f"{area} names {tool}, which is not a tool"
-            assert tool not in owner, f"{area} and {owner.get(tool)} both name {tool}"
+        for tool in capabilities.declared()[area]:
+            assert tool not in owner, f"{area} and {owner.get(tool)} both declare {tool}"
             owner[tool] = area
+        answers = module.tools()
+        assert set(answers) == set(module.TOOLS), f"{area}: tools() and TOOLS differ"
+        for tool, why in answers.items():
+            assert tool in REGISTRY, f"{area} names {tool}, which is not a tool"
             assert why == "" or (why[0].isupper() and why.endswith(".")), f"{area}: {tool}: {why!r}"
         for name, state, text in module.doctor():
             assert name and state in {"ok", "limited", "missing"} and text.strip(), area
@@ -204,25 +324,99 @@ def test_every_real_feature_file_keeps_to_the_interface():
 
 # -- what the service does with them -------------------------------------------------
 
-def test_routers_are_mounted_after_the_services_own_routes():
+def routed(*paths, method="get", **more):
+    """A router answering each path with its own address."""
+    router = APIRouter(**more)
+    for path in paths:
+        getattr(router, method)(path)(lambda path=path: {"feature": path})
+    return router
+
+
+def served(monkeypatch=None, **features):
     from service import main
-    mine = APIRouter()
-    mine.get("/linux/invented")(lambda: {"invented": True})
-    mine.get("/taken")(lambda: {"owner": "feature"})
     app = FastAPI()
     app.get("/taken")(lambda: {"owner": "service"})
-    capabilities.use_features({
-        "invented": Feature({"get_upcoming": NO_ACCOUNT}, routers=lambda: [mine],
-                            doctor=lambda: [("calendar", "missing", NO_ACCOUNT)]),
-        "broken": Feature({}, routers=lambda: 1 / 0)})
+    app.get("/items/{item_id}")(lambda item_id: {"owner": "service"})
+    capabilities.use_features(features)
     main._mount_linux_routers(app)
-    client = TestClient(app)
-    assert client.get("/linux/invented").json() == {"invented": True}
+    return TestClient(app)
+
+
+def broken_areas():
+    return {name for name, state, _text in capabilities.doctor() if state == "missing"}
+
+
+def test_routers_are_mounted_after_the_services_own_routes():
+    client = served(
+        invented=Feature({"get_upcoming": NO_ACCOUNT}, routers=lambda: [routed("/linux/invented", "/taken")],
+                         doctor=lambda: [("calendar", "missing", NO_ACCOUNT)]),
+        broken=Feature({}, routers=lambda: 1 / 0))
+    assert client.get("/linux/invented").status_code == 200
     assert client.get("/taken").json() == {"owner": "service"}
     report = client.get("/linux/capabilities").json()
     assert report["tools"] == {"get_upcoming": {"available": False, "reason": NO_ACCOUNT}}
     assert {"name": "calendar", "state": "missing", "text": NO_ACCOUNT} in report["checks"]
     assert any(row["name"] == "broken" and row["state"] == "missing" for row in report["checks"])
+    assert any(row["name"] == "invented" and "/taken" in row["text"] for row in report["checks"])
+
+
+def _leaves():
+    raise SystemExit(1)
+
+
+@pytest.mark.parametrize("given", [
+    lambda: [object()], lambda: [None, routed("/linux/later")], lambda: None, _leaves,
+    lambda: [APIRouter(on_startup=[lambda: None])]])
+def test_a_router_that_cannot_be_mounted_stops_nothing(given):
+    client = served(bad=Feature({}, routers=given), good=Feature({}, routers=lambda: [routed("/linux/good")]))
+    with client:                                             # the service still starts
+        assert client.get("/linux/good").status_code == 200
+        assert broken_areas() == {"bad"}
+
+
+@pytest.mark.parametrize("method, path, refused", [
+    ("get", "/taken", True), ("post", "/taken", True), ("delete", "/items/{other}", True),
+    ("get", "/items/mine", True),                            # would hide behind the service's
+    ("post", "/items/mine", False), ("get", "/items/mine/more", False),
+    ("post", "/linux/capabilities", True)])
+def test_a_route_may_not_reuse_a_path_under_any_method(method, path, refused):
+    client = served(area=Feature({}, routers=lambda: [routed(path, method=method)]))
+    assert broken_areas() == ({"area"} if refused else set())
+    answer = getattr(client, method)(path.replace("{other}", "1"))
+    assert (answer.status_code == 200 and "feature" in answer.json()) is not refused
+
+
+def test_two_areas_may_not_share_a_path_and_routes_added_later_are_not_served():
+    first = routed("/linux/shared")
+    client = served(a=Feature({}, routers=lambda: [first]),
+                    b=Feature({}, routers=lambda: [routed("/linux/shared", method="post")]))
+    assert broken_areas() == {"b"}
+    first.get("/linux/late")(lambda: {})
+    assert client.get("/linux/late").status_code == 404
+    assert client.post("/linux/shared").status_code == 405
+
+
+def test_a_feature_routers_own_checks_still_guard_its_routes():
+    from fastapi import Depends, HTTPException
+    from fastapi.responses import PlainTextResponse
+
+    def app_only():
+        raise HTTPException(403, "Invented refusal.")
+    guarded = routed("/state", prefix="/linux/guarded", dependencies=[Depends(app_only)])
+    plain = routed("/state", prefix="/linux/plain", default_response_class=PlainTextResponse)
+    plain.get("/text")(lambda: "invented")
+    client = served(a=Feature({}, routers=lambda: [guarded, plain]))
+    assert client.get("/linux/guarded/state").status_code == 403
+    assert client.get("/linux/plain/text").headers["content-type"].startswith("text/plain")
+
+
+def test_no_real_feature_route_is_refused():
+    from service import main
+    capabilities.use_features(None)
+    app = FastAPI()
+    app.router.routes.extend(main.app.router.routes)
+    main._mount_linux_routers(app)
+    assert not [key for key in capabilities._broken if key[1] == "routes"]
 
 
 def test_start_runs_once_each_and_its_background_work_is_the_services():
@@ -257,6 +451,17 @@ def test_start_runs_once_each_and_its_background_work_is_the_services():
     asyncio.run(scenario())
 
 
+def test_background_work_cannot_end_the_service():
+    async def leaves():
+        raise SystemExit(1)
+
+    async def scenario():
+        task = capabilities.background(leaves(), "invented")
+        await asyncio.wait({task})
+        assert isinstance(task.exception(), RuntimeError)
+    asyncio.run(scenario())
+
+
 # -- what Harbor says about itself ---------------------------------------------------
 
 MINIMUM_NOTE = (
@@ -279,6 +484,8 @@ def test_the_note_and_the_about_text_follow_the_live_states():
     for text in (wording.index_note(), wording.about()):
         assert text.count(NO_ACCOUNT) == 1                   # once, not per tool
         assert "contacts, reminders" in text                 # calendar left the "not in this build" list
+    for kind in ("create_calendar_event", "move_calendar_event", "cancel_calendar_event"):
+        executors.register(kind, lambda event: {})
     calendar.state = dict.fromkeys(calendar.state, "")
     capabilities.changed("calendar")
     note, about = wording.index_note(), wording.about()
@@ -409,6 +616,222 @@ def test_a_result_that_is_not_valid_is_unknown(hub):
 
 
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
+def test_a_stop_or_a_timeout_never_cuts_a_send_in_half(hub, stop):
+    async def scenario():
+        started, release, sent = asyncio.Event(), asyncio.Event(), []
+
+        async def send(event):
+            started.set()
+            await release.wait()
+            sent.append(event["to"])
+            return {"ok": True}
+        executors.register("send_email", send)
+        asked = asyncio.create_task(outbox.request("send_email", {"to": "pat@example.com"},
+                                                   0.05 if stop == "timeout" else 30))
+        await started.wait()
+        if stop == "timeout":
+            result = await asked
+            assert (result["status"], result["dispatch_started"]) == ("unknown", True)
+        else:
+            asked.cancel()
+            assert isinstance((await asyncio.gather(asked, return_exceptions=True))[0], asyncio.CancelledError)
+        release.set()
+        await asyncio.gather(*executors._running)
+        assert sent == ["pat@example.com"] and not outbox._pending
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind, payload", [("send_email", {"to": "pat@example.com"}),
+                                           ("create_calendar_event", EVENT)])
+def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, payload):
+    async def scenario():
+        for enough in (True, False):
+            executors.bind(asyncio.get_running_loop())
+            started, ended = asyncio.Event(), []
+
+            async def work(event):
+                started.set()
+                try:
+                    await asyncio.sleep(0.05 if enough else 30)
+                    return dict(CREATED)
+                finally:
+                    ended.append(True)
+            undo = executors.register(kind, work)
+            asked = asyncio.create_task(outbox.request(kind, dict(payload)))
+            await started.wait()
+            assert await executors.finish(5 if enough else 0.05) == (0 if enough else 1)
+            result = await asyncio.wait_for(asked, 5)
+            assert result["status"] == ("succeeded" if enough else "unknown") and ended == [True]
+            # Nothing new starts while Harbor is closing, and that is said as it is.
+            late = await outbox.request(kind, dict(payload))
+            assert late["status"] in {"not_attempted", "failed"} and late["error"] == executors.CLOSING
+            assert ended == [True]
+            undo()
+        executors.bind(None)
+    asyncio.run(scenario())
+
+
+def test_shutdown_and_reset_both_let_actions_finish_first():
+    import inspect
+    from service import harbor_reset, main
+    shutdown = inspect.getsource(main.lifespan)
+    assert shutdown.index("executors.finish(") < shutdown.index("for task in (cache_sweep_task")
+    reset = inspect.getsource(harbor_reset._stop_background)
+    assert reset.index("executors.finish(") < reset.index("task.cancel()")
+
+
+def test_a_reset_reports_an_action_it_had_to_cut_off(hub, monkeypatch):
+    from service import harbor_reset
+    monkeypatch.setattr(harbor_reset, "ACTIONS_TIMEOUT", 0.05)
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def send(event):
+            started.set()
+            await asyncio.sleep(30)
+        executors.register("send_email", send)
+        asked = asyncio.create_task(outbox.request("send_email", {"to": "pat@example.com"}))
+        await started.wait()
+        problems = []
+        app = SimpleNamespace(state=SimpleNamespace(harbor_background_tasks=[asked]))
+        await harbor_reset._stop_background(app, problems)
+        assert (await asked)["status"] == "unknown"
+        assert [row["part"] for row in problems] == ["actions"]
+    asyncio.run(scenario())
+
+
+# -- what a shell that connects is shown ---------------------------------------------
+
+async def replayed(hub):
+    events = hub.events()
+    seen = []
+    try:
+        while True:
+            seen.append(await asyncio.wait_for(events.__anext__(), 0.05))
+    except TimeoutError:
+        return seen
+    finally:
+        await events.aclose()
+
+
+@pytest.mark.parametrize("outcome, state", [
+    (CREATED, "ack"), (executors.NotAttempted("Read only."), "ack"), (OSError("invented"), "ack"),
+    ("crash", "pending")])
+def test_a_calendar_change_is_never_replayed_to_a_shell(hub, outcome, state):
+    async def scenario():
+        during = []
+
+        async def write(event):
+            during.extend(await replayed(hub))
+            if outcome == "crash":
+                raise asyncio.CancelledError           # the process ended before the receipt
+            if isinstance(outcome, Exception):
+                raise outcome
+            return dict(outcome)
+        executors.register("create_calendar_event", write)
+        result = await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:seen")
+        assert during == [] and await replayed(hub) == [] and hub.store.pending_events() == []
+        [row] = hub.store.reminder_actions_by_prefix("capture:seen") or [
+            hub.store._event(one) for one in hub.store._db.execute("SELECT * FROM assistant_events")]
+        assert row["state"] == state
+        return result
+    result = asyncio.run(scenario())
+    if outcome == "crash":
+        assert result["status"] == "unknown"
+
+
+def test_a_crash_between_claim_and_receipt_is_never_tried_again(hub, tmp_path, monkeypatch):
+    calls = []
+
+    async def first():
+        async def write(event):
+            calls.append(event)
+            raise asyncio.CancelledError
+        executors.register("create_calendar_event", write)
+        await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:crash")
+    asyncio.run(first())
+    # The next start: a new store on the same file, the executor registered again.
+    monkeypatch.setattr(outbox, "hub", Hub(AssistantStore(tmp_path / "assistant.db")))
+    executors._handlers.clear()
+    executors.register("create_calendar_event", lambda event: pytest.fail("ran twice"))
+    again = asyncio.run(outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:crash"))
+    assert (again["ok"], again["status"]) == (False, "unknown") and len(calls) == 1
+
+
+def test_two_requests_for_one_reminder_share_one_write(hub):
+    due = 2_000_000_000.0
+    reminder = {"title": "Invented reminder", "commitment_kind": "reminder", "due_ts": due}
+
+    async def scenario():
+        started, release, calls = asyncio.Event(), asyncio.Event(), []
+
+        async def write(event):
+            calls.append(event)
+            started.set()
+            await release.wait()
+            return {"ok": True, "status": "succeeded", "error": "", "source_id": "invented-r1",
+                    "title": reminder["title"], "due_ts": due}
+        executors.register("create_reminder", write)
+        one = asyncio.create_task(outbox.request("create_reminder", dict(reminder)))
+        await started.wait()
+        two = asyncio.create_task(outbox.request("create_reminder", dict(reminder)))
+        await asyncio.sleep(0.02)
+        assert not two.done()                                # it waits for the same write
+        release.set()
+        first, second = await asyncio.gather(one, two)
+        assert first == second and first["ok"] is True and len(calls) == 1
+    asyncio.run(scenario())
+
+
+def test_a_refusal_just_before_dispatch_runs_no_executor(hub):
+    executors.register("send_email", lambda event: pytest.fail("sent without its approval"))
+    result = asyncio.run(outbox.request("send_email", {"to": "pat@example.com"},
+                                        before_dispatch=lambda: "The approval was withdrawn."))
+    assert (result["status"], result["error"]) == ("blocked", "The approval was withdrawn.")
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_an_action_is_confirmed_before_its_executor_runs(hub, monkeypatch, approved):
+    import json
+    import time
+    from datetime import datetime
+    from unittest.mock import AsyncMock
+    from service.agent import loop
+    order = []
+
+    class Model:
+        async def ensure_only(self, *args, **kwargs):
+            pass
+
+        async def stream_events(self, *args, **kwargs):
+            order.append("model")
+            message = {"role": "assistant", "content": "Finished."}
+            if len(order) == 1:
+                when = datetime.fromtimestamp(time.time() + 3 * 86400).strftime("%Y-%m-%dT10:00:00")
+                message = {"role": "assistant", "content": "", "tool_calls": [{
+                    "id": "invented-call", "type": "function", "function": {
+                        "name": "add_calendar_event", "arguments": json.dumps(
+                            {"title": "Invented workshop", "when_iso": when, "duration_min": 30})}}]}
+            yield {"kind": "final", "message": message}
+
+    class Approver:
+        async def confirm(self, *args, **kwargs):
+            order.append("confirm")
+            return approved
+
+    def write(event):
+        order.append("write")
+        return dict(CREATED)
+    use(calendar=Feature({"add_calendar_event": ""}))
+    executors.register("create_calendar_event", write)
+    asyncio.run(loop.run_agent(
+        Model(), "invented-model", [{"role": "user", "content": "Add an invented workshop to my calendar."}],
+        AsyncMock(), Approver(), tools=["add_calendar_event"], include_memory_context=False, max_steps=2))
+    assert [step for step in order if step != "model"] == (["confirm", "write"] if approved else ["confirm"])
+
+
+@pytest.mark.parametrize("stop", ["timeout", "cancel"])
 def test_a_stop_or_a_timeout_never_cuts_an_action_in_half(hub, stop):
     async def scenario():
         started, release = asyncio.Event(), asyncio.Event()
@@ -428,7 +851,7 @@ def test_a_stop_or_a_timeout_never_cuts_an_action_in_half(hub, stop):
             asked.cancel()
             await asyncio.gather(asked, return_exceptions=True)
         release.set()
-        await asyncio.gather(*capabilities._tasks)
+        await asyncio.gather(*executors._running)
         executors._handlers.clear()
         executors.register("create_calendar_event", lambda event: pytest.fail("ran twice"))
         # The late receipt was saved, and answers the next request.
@@ -498,6 +921,13 @@ def test_listeners_hear_events_without_counting_as_the_app(hub):
         await asyncio.sleep(0.05)
         assert len(heard) == 2
     asyncio.run(scenario())
+
+
+def test_a_reset_says_when_an_area_could_not_be_asked(tmp_path, monkeypatch):
+    files(tmp_path, monkeypatch, invented_good=GOOD + "def forget(): raise SystemExit(1)\n",
+          invented_bad="raise RuntimeError('invented')\n")
+    left = asyncio.run(capabilities.forget())
+    assert len(left) == 2 and all(any(area in line for line in left) for area in ("invented_bad", "invented_good"))
 
 
 def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch):
