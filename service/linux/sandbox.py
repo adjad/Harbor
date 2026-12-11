@@ -146,6 +146,29 @@ def work_root() -> Path:
     return root
 
 
+def forget_old_work() -> None:
+    """At the service's start, before any reader runs: what readers left behind goes. That is
+    each folder in work_root(), and the whole folder earlier builds used, ~/.cache/harbor/work,
+    which a vault never covered. A link is removed, never followed."""
+    import shutil
+    from service.paths import MOE_DIR
+    for root, whole in ((_xdg("XDG_CACHE_HOME", ".cache") / "harbor" / "work", True),
+                        (Path(MOE_DIR) / "reader-work", False)):
+        try:
+            if root.is_symlink():
+                root.unlink()
+                continue
+            if not root.is_dir():
+                continue
+            for each in ([root] if whole else list(root.iterdir())):
+                if each.is_symlink() or not each.is_dir():
+                    each.unlink()
+                else:
+                    shutil.rmtree(each)
+        except OSError as error:
+            log.warning("couldn't remove a reader's old work folder (%s)", type(error).__name__)
+
+
 def data_roots() -> list[Path]:
     """Harbor's own folders and the desktop's password files. No jailed program sees them."""
     from service.paths import MOE_DIR

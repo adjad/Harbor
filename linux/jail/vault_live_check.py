@@ -156,8 +156,9 @@ class Person:
         return V.Vault(self.layout, V.Keys(self.store), files=files or V.Files(), applies=lambda: True)
 
     def ask(self, *, on: bool) -> str | None:
+        """Asked in the window, and agreed to there at the next launch."""
         self.vault().request(on=on)
-        self.vault().prepare()
+        self.vault().prepare(agreed="on" if on else "off")
         return self.vault().last_problem()
 
     def refused(self, typed: str | None = None) -> str:
@@ -428,9 +429,15 @@ def the_command(root: Path) -> None:
         said.append(done.stdout + done.stderr)
         return done.returncode, json.loads(done.stdout or "{}")
 
-    check("command: asks for the vault", run("turn-on")[0] == 0)
+    check("command: nothing outside the window turns it on or off",
+          run("turn-on")[0] == 64 and run("turn-off")[0] == 64 and not one.layout.turn_on.exists())
+    one.vault().request(on=True)                        # what the window's route does
     status, answer = run("mount")
+    check("command: a request waits for the person's yes", status == 0 and answer.get("state") == "off"
+          and answer.get("pending") == "on", said[-1])
+    status, answer = run("mount", "--agreed-on")
     check("command: turns it on and opens it", status == 0 and answer.get("open") is True, said[-1])
+    reader_inside_the_vault(one, env)
     program = one.home / "engine" / "invented-program"
     program.parent.mkdir(exist_ok=True)
     shutil.copy("/usr/bin/env", program)
@@ -448,9 +455,54 @@ def the_command(root: Path) -> None:
     check("command: the recovery key opens it and is saved again",
           run("recover", typed=V.recovery_form(key or "0" * 64) + "\n")[0] == 0
           and secrets.get(V.SERVICE, V.ACCOUNT) == key and one.look() == one.before, said[-1])
-    check("command: turns it off", run("turn-off")[0] == 0 and run("mount")[1].get("state") == "off"
+    one.vault().request(on=False)
+    check("command: turns it off", run("mount", "--agreed-off")[1].get("state") == "off"
           and one.look() == one.before and secrets.get(V.SERVICE, V.ACCOUNT) is None, said[-1])
     check("command: nothing it said holds the key", bool(key) and not holds_key("".join(said).encode(), key))
+
+
+# A document's reader in the sandbox, with Harbor's folder the open vault: its work folder is in
+# the vault, it writes there, and it sees nothing else of Harbor's.
+_READER = r"""
+import asyncio, json, os, sys
+from pathlib import Path
+from service import documents, hostplatform
+from service.linux import sandbox
+from service.paths import MOE_DIR
+form = sandbox.check()
+if form is None:
+    print(json.dumps({"form": None, "why": sandbox.reason()}))
+    raise SystemExit
+(Path(MOE_DIR) / "act_for_me.json").write_text("invented")
+work = ("import os,json\nw=os.environ['TMPDIR']\nout={}\n"
+        "def t(n,f):\n  try: f(); out[n]=True\n  except Exception: out[n]=False\n"
+        "t('writes',lambda:open(w+'/page.png','w').write('x'))\n"
+        "t('reads Harbor data',lambda:open(" + repr(str(Path(MOE_DIR) / "act_for_me.json")) + ").read())\n"
+        "print(json.dumps({'out':out,'w':w}))")
+with documents._private_folder() as folder:
+    got = asyncio.run(documents.run_child(work, [], b"", timeout=60))
+    inside = Path(folder).resolve().is_relative_to(Path(MOE_DIR).resolve())
+(Path(MOE_DIR) / "act_for_me.json").unlink()
+print(json.dumps({"form": form.name, "got": got, "inside": inside, "gone": not Path(folder).exists(),
+                  "root": str(sandbox.work_root())}))
+"""
+
+
+def reader_inside_the_vault(one: "Person", env: dict) -> None:
+    done = subprocess.run([sys.executable, "-c", _READER], cwd=REPO, env=env, capture_output=True, text=True,
+                          timeout=300)
+    try:
+        said = json.loads(done.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        check("a reader runs in the sandbox inside the vault", False, done.stderr[-600:])
+        return
+    if said.get("form") is None:
+        print(f"skip a reader inside the vault: no sandbox here ({said.get('why')})")
+        return
+    out = said["got"]["out"]
+    check(f"a reader ({said['form']}) works in the open vault and sees none of Harbor's data",
+          out == {"writes": True, "reads Harbor data": False} and said["inside"] and said["gone"]
+          and one.vault().is_unlocked() and Path(said["root"]).is_relative_to(one.home), said)
 
 
 def main() -> int:

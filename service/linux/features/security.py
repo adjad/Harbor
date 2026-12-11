@@ -87,6 +87,7 @@ def start(app) -> None:
             loop.call_soon_threadsafe(lambda: capabilities.background(skills_again(), "skills after the sandbox"))
     if proven not in sandbox.on_ready:
         sandbox.on_ready[:] = [proven]
+    capabilities.background(asyncio.to_thread(sandbox.forget_old_work), "old reader folders")
     capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 

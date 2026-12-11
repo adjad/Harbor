@@ -75,7 +75,7 @@ def crash_once(world, at, after):
     world.count.names.clear()
     world.count.stop_at, world.count.after = at, after
     try:
-        world.vault().prepare()
+        world.launch()
         return False
     except Crash:
         return True
@@ -85,7 +85,7 @@ def crash_once(world, at, after):
 
 def actions(tmp_path, vault_on):
     world, before = make(tmp_path, vault_on)
-    world.vault().prepare()
+    world.launch()
     check_settled(world, before)
     assert bool(world.record()) is not vault_on
     return list(world.count.names)
@@ -114,11 +114,11 @@ def test_a_crash_at_every_action(tmp_path, vault_on, restart):
                 check_nothing_lost(world, before)
                 if restart:
                     world.reboot()
-                world.vault().prepare()
+                world.launch()
                 check_settled(world, before)
                 # And the next ordinary quit and launch.
                 assert world.vault().close()
-                world.vault().prepare()
+                world.launch()
                 check_settled(world, before)
             except (AssertionError, V.VaultError, OSError) as error:
                 raise AssertionError(f"{where}: {error}") from error
@@ -148,7 +148,7 @@ def test_a_crash_while_recovering_from_a_crash(tmp_path, vault_on):
                 check_nothing_lost(world, before)
                 if again % 4 == 0:
                     world.reboot()
-                world.vault().prepare()
+                world.launch()
                 check_settled(world, before)
             except (AssertionError, V.VaultError, OSError) as error:
                 raise AssertionError(f"crash at {at}, then at {again}: {error}") from error
@@ -167,7 +167,7 @@ def stop_at_step(world, step):
     V.Vault._record = record
     try:
         with pytest.raises(Crash):
-            world.vault().prepare()
+            world.launch()
     finally:
         V.Vault._record = real
 
@@ -182,7 +182,7 @@ def test_a_crash_at_every_recorded_state(tmp_path, vault_on, step):
     stop_at_step(world, step)
     assert world.record()["step"] == step
     check_nothing_lost(world, before)
-    world.vault().prepare()
+    world.launch()
     check_settled(world, before)
     # A turn-on goes back to plain; a turn-off goes back to the vault until the vault is closed.
     assert (world.record() is None) is (not vault_on or step == "detached")
@@ -194,10 +194,10 @@ def test_a_missing_plain_copy_never_costs_the_encrypted_one(tmp_path):
     stop_at_step(world, "mounted")
     os.rename(world.layout.staging, world.user / "moved by the person")
     with pytest.raises(V.VaultError, match="is missing"):
-        world.vault().prepare()
+        world.launch()
     assert world.layout.cipher.exists() and world.key()
     os.rename(world.user / "moved by the person", world.layout.staging)
-    world.vault().prepare()
+    world.launch()
     check_settled(world, before)
     clean(tmp_path)
 
@@ -206,7 +206,7 @@ def test_a_checked_vault_stays_on_when_the_plain_copy_has_gone(tmp_path):
     world, before = make(tmp_path, False)
     stop_at_step(world, "copied")
     os.rename(world.layout.staging, world.user / "moved by the person")
-    world.vault().prepare()
+    world.launch()
     assert world.record()["state"] == "active" and personal(snapshot(world.home)) == before
     assert world.vault().last_problem() == V.TURNED_ON_ANYWAY
     clean(tmp_path)
@@ -220,7 +220,7 @@ def test_a_turn_off_whose_plain_copy_was_taken_away_goes_back_to_the_vault(tmp_p
     if swapped:
         world.layout.returning.mkdir()
         (world.layout.returning / "mine").write_text("mine")
-    world.vault().prepare()
+    world.launch()
     assert world.record()["state"] == "active" and personal(snapshot(world.home)) == before
     assert world.vault().last_problem() == V.SWAPPED_COPY
     assert not swapped or (world.layout.returning / "mine").read_text() == "mine"
@@ -233,10 +233,37 @@ def test_a_half_deleted_vault_is_never_taken_for_a_whole_one(tmp_path):
     world, before = make(tmp_path, False)
     stop_at_step(world, "copied")
     stop_at_step(world, "undoing")
-    world.vault()._remove_tree(next(world.layout.cipher.glob("store-*")))
+    assert not world.layout.cipher.exists() and not world.layout.doomed.exists()    # gone before "undoing"
     os.rename(world.home, world.user / "moved by the person")
-    world.vault().prepare()
+    world.launch()
     assert world.record() is None and whole(world.user / "moved by the person", before)
+    clean(tmp_path)
+
+
+def test_a_vault_cut_short_while_being_deleted_is_never_taken_for_a_whole_one(tmp_path):
+    """The same, cut short before "undoing" could be saved: the encrypted copy is deleted first
+    now (a full disk), under a name that says so."""
+    world, before = make(tmp_path, False)
+    stop_at_step(world, "copied")
+    world.reboot()
+    real = V.Vault._remove_tree
+
+    def cut_short(self, path):
+        if path == self.layout.doomed:
+            real(self, next(path.glob("store-*")))
+            raise Crash("deleting")
+        return real(self, path)
+    V.Vault._remove_tree = cut_short
+    try:
+        with pytest.raises(Crash):
+            world.vault()._roll_back()
+    finally:
+        V.Vault._remove_tree = real
+    assert world.record()["step"] == "copied" and world.layout.doomed.exists() and not world.layout.cipher.exists()
+    os.rename(world.home, world.user / "moved by the person")
+    world.launch()
+    assert world.record() is None and not world.layout.doomed.exists()
+    assert whole(world.user / "moved by the person", before)
     clean(tmp_path)
 
 
@@ -251,7 +278,7 @@ def test_a_new_folder_with_the_old_ones_number_is_not_the_plain_copy(tmp_path):
     record["plain_copy_inode"] = os.lstat(world.home).st_ino
     world.vault()._write(record)
     with pytest.raises(V.VaultError, match="is missing"):
-        world.vault().prepare()
+        world.launch()
     assert world.layout.cipher.exists() and world.key()
     clean(tmp_path)
 
@@ -267,7 +294,7 @@ def test_models_in_both_places_are_never_merged_or_erased(tmp_path, vault_on):
         world.vault()._write({**world.record(), "state": "active", "step": None, "erase_pending": True})
         there.mkdir(parents=True)
     (there / "new.bin").write_bytes(b"new")
-    world.vault().prepare()
+    world.launch()
     assert personal(snapshot(world.home)) == before and world.vault().last_problem()
     assert (world.home / V.MODELS / "new.bin" if vault_on else there / "new.bin").read_bytes() == b"new"
     kept = world.layout.engine / "models" if vault_on else world.layout.staging / V.MODELS
@@ -280,11 +307,11 @@ def test_files_written_where_the_vault_was_survive_a_rollback(tmp_path):
     stop_at_step(world, "staged")
     (world.home / "stray").write_text("mine")
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "stray" and (world.home / "stray").read_text() == "mine"
     check_nothing_lost(world, before)
     (world.home / "stray").unlink()
-    world.vault().prepare()
+    world.launch()
     check_settled(world, before)
     clean(tmp_path)
 
@@ -299,11 +326,11 @@ def test_a_disk_too_full_to_record_the_end_of_a_turn_off_finishes_later(tmp_path
         real(self, record)
     monkeypatch.setattr(V.Vault, "_write", full)
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert str(error.value) == V.UNRECORDED and world.layout.cipher.exists()
     assert personal(snapshot(world.home)) == before
     monkeypatch.setattr(V.Vault, "_write", real)
-    world.vault().prepare()
+    world.launch()
     check_settled(world, before)
     assert world.record() is None and world.vault().last_problem() is None
     clean(tmp_path)
