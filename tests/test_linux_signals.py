@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import logging
 import sys
 import threading
@@ -403,7 +404,7 @@ def lock_bus(monkeypatch, hint, savers):
     return bus(monkeypatch, {key: value for key, value in {LOCKED_HINT: hint, **savers}.items() if value is not None})
 
 
-@pytest.mark.parametrize("hint, savers, locked", [
+LOCK_CASES = [
     (False, {}, False), (True, {GNOME: False}, True), (None, {GNOME: False}, False), (None, {}, None),
     (False, {KDE: error("NotSupported"), GNOME: False}, False),                 # GNOME's own answer
     (FakeBusError("org.freedesktop.login1.NoSessionForPID"), {}, None),
@@ -411,12 +412,49 @@ def lock_bus(monkeypatch, hint, savers):
     (False, {KDE: error("UnknownObject"), LIGHT: True}, True),
     (error("AccessDenied"), {GNOME: False}, True), (False, {GNOME: error("NoReply")}, True),
     (False, {GNOME: FakeBusError("", "the connection failed")}, True), (False, {GNOME: "yes"}, True),
-    (False, {GNOME: RuntimeError("a bug")}, True)])
+    (False, {GNOME: RuntimeError("a bug")}, True)]
+
+
+@pytest.mark.parametrize("hint, savers, locked", LOCK_CASES)
 def test_locked_when_any_source_says_so_or_refuses_to_say(monkeypatch, hint, savers, locked):
     lock_bus(monkeypatch, hint, savers)
     assert signals.screen_locked() is locked
     assert signals.session_state()[1] is locked             # one reading in the service
     assert signals.snapshot()["session"]["locked"] is locked
+
+
+ALOUD = Path(__file__).resolve().parents[1] / "linux" / "harbor_shell" / "card" / "aloud.py"
+
+
+@pytest.mark.skipif(not ALOUD.exists(), reason="the card doesn't read aloud yet")
+def test_the_card_goes_by_the_same_rule(monkeypatch):
+    """The card and the service are separate programs that share no code, so the rule is written
+    twice. Both go through the same cases here, and ask the same services."""
+    spec = importlib.util.spec_from_file_location("harbor_card_aloud", ALOUD)
+    aloud = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(aloud)
+    assert aloud.NOT_THERE == signals.NO_WORD and aloud.WAIT_MS == signals.LOCK_PROBE_S * 1000
+    assert {saver[:2] for saver in aloud.SAVERS} == set(signals.SCREEN_SAVERS)
+    assert aloud.LOGIND[:2] == LOCKED_HINT[1:3] and aloud.LOGIND[4][1] == LOCKED_HINT[3:]
+    each = [(False, {key: value}, locked) for key in SAVERS for value, locked in ((True, True), (False, False))]
+    unsaid = [(None, {GNOME: error(name.rpartition(".")[2])}, None) for name in signals.NO_WORD if "DBus" in name]
+    for hint, savers, locked in LOCK_CASES + each + unsaid:
+        def call(_bus, ask, done, hint=hint, savers=savers):
+            key = LOCKED_HINT if ask is aloud.LOGIND else ("session", ask[0], ask[1], ask[2], ask[3])
+            answer = {LOCKED_HINT: hint, **savers}.get(key)
+            if answer is None:
+                done(None, "org.freedesktop.DBus.Error.ServiceUnknown")     # it isn't running
+            elif isinstance(answer, Exception):
+                done(None, getattr(answer, "name", ""))
+            else:
+                done(answer)
+        monkeypatch.setattr(aloud, "_call", call)
+        spoken = []
+        aloud.Aloud(object(), object()).unlocked(lambda: spoken.append(True))
+        assert bool(spoken) is (locked is not True), (hint, savers)
+        signals.drop_caches()
+        lock_bus(monkeypatch, hint, savers)
+        assert signals.screen_locked() is locked, (hint, savers)
 
 
 @pytest.mark.parametrize("key", SAVERS, ids=lambda key: key[2])

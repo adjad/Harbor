@@ -124,3 +124,47 @@ def test_work_waits_for_the_app_only_on_a_mac(monkeypatch, linux):
     assert executors.ready(here, "send_email") is not linux  # a window can't send
     executors.register("send_email", lambda event: {}, calls_begin=True)
     assert executors.ready(away, "send_email") is linux
+
+
+@pytest.mark.parametrize("says, ready", [
+    (True, True), (False, False), (None, False), ("yes", False), (1, False),
+    (RuntimeError("locked"), False), (SystemExit(1), False)])
+def test_an_executor_can_say_not_now(caplog, says, ready):
+    """Calendar, reminders and mail register at start-up, also with no account connected."""
+    def can_run():
+        if isinstance(says, BaseException):
+            raise says
+        return says
+    away = SimpleNamespace(has_subscribers=False)
+    take_back = executors.register("send_email", lambda event: {}, calls_begin=True, can_run=can_run)
+    assert executors.ready(away, "send_email") is ready
+    assert executors.available("send_email") and executors.handler("send_email")    # a person may still ask
+    assert "locked" not in caplog.text
+    take_back()
+    assert executors.ready(away, "send_email") is False
+    executors._handlers["send_email"] = print               # as tests put a stand-in there
+    assert executors.ready(away, "send_email") is True      # a check speaks only for its own executor
+    del executors._handlers["send_email"]
+    executors.register("send_email", lambda event: {}, calls_begin=True)
+    assert executors.ready(away, "send_email") is True
+
+
+def test_the_answer_is_asked_for_each_time_and_never_on_a_mac(monkeypatch):
+    connected = []
+    here = SimpleNamespace(has_subscribers=True)
+    executors.register("send_email", lambda event: {}, calls_begin=True, can_run=lambda: bool(connected))
+    assert executors.ready(here, "send_email") is False
+    connected.append("an invented account")
+    assert executors.ready(here, "send_email") is True
+    connected.clear()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert executors.ready(here, "send_email") is True
+
+
+def test_the_check_must_be_a_plain_function():
+    async def later():
+        return False                                        # its coroutine would count as an answer
+    for wrong in (later, True):
+        with pytest.raises(TypeError):
+            executors.register("send_email", lambda event: {}, calls_begin=True, can_run=wrong)
+    assert executors.handler("send_email") is None
