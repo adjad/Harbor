@@ -14,8 +14,9 @@ import pytest
 
 from service.linux import bus
 
-pytestmark = pytest.mark.skipif(importlib.util.find_spec("jeepney") is None,
-                                reason="needs the jeepney D-Bus library")
+# Test by test, so a run without jeepney (the Mac's test packages) skips each and still passes.
+needs_jeepney = pytest.mark.skipif(importlib.util.find_spec("jeepney") is None,
+                                   reason="needs the jeepney D-Bus library")
 
 
 def _refusal() -> str | None:
@@ -124,6 +125,7 @@ def kind(error) -> str:
     return type(error.__context__).__name__ if error.__context__ is not None else "None"
 
 
+@needs_jeepney
 def test_each_missing_bus_says_why(folder, monkeypatch):
     made, _ = folder
     dead = os.path.join(made, "dead")
@@ -141,6 +143,7 @@ def test_each_missing_bus_says_why(folder, monkeypatch):
         assert took < 0.5, label
 
 
+@needs_jeepney
 def test_a_bus_that_is_there_but_wrong_is_not_called_missing(folder, monkeypatch):
     from jeepney.auth import AuthenticationError
     made, servers = folder
@@ -176,12 +179,14 @@ def test_a_bus_that_is_there_but_wrong_is_not_called_missing(folder, monkeypatch
         assert took < 2.0, (label, took)
 
 
+@needs_jeepney
 def test_a_bus_that_answers_hello_is_used(folder, monkeypatch):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", serve(folder, "ok", answers_hello))
     with bus.connect("session") as found:
         assert found.unique_name == ":1.7"
 
 
+@needs_jeepney
 def test_stopping_a_subscription_wakes_it_while_it_waits_for_hello(folder, monkeypatch):
     monkeypatch.setattr(bus, "HELLO_SECONDS", 30.0)
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", serve(folder, "slow", silent))
@@ -209,10 +214,13 @@ class Wire:
         self.waiting, self.owner, self.sent = deque(waiting), owner, []
         self._filters = MessageFilters()
 
-    from jeepney.io.blocking import DBusConnection
-    filter = DBusConnection.filter
-    recv_until_filtered = DBusConnection.recv_until_filtered
-    del DBusConnection
+    def filter(self, rule, **options):
+        from jeepney.io.blocking import DBusConnection
+        return DBusConnection.filter(self, rule, **options)
+
+    def recv_until_filtered(self, queue, **options):
+        from jeepney.io.blocking import DBusConnection
+        return DBusConnection.recv_until_filtered(self, queue, **options)
 
     def recv_messages(self, timeout=None):
         if not self.waiting:
@@ -239,6 +247,7 @@ def said_by(sender, path, member, interface, body=(), sig=""):
     return msg
 
 
+@needs_jeepney
 def test_only_the_named_sender_is_heard():
     path, iface = "/org/example/Invented", "org.example.Invented"
     wire = Wire([said_by(":1.66", path, "Said", iface, ("forged",), "s"),
@@ -250,6 +259,7 @@ def test_only_the_named_sender_is_heard():
     assert added, "the bus is asked for the sender's signals only"
 
 
+@needs_jeepney
 def test_waiting_without_a_sender_is_refused():
     with pytest.raises((TypeError, ValueError)):
         with bus.Bus(Wire([])).incoming(path="/p", member="Said", interface="org.example.Invented"):
@@ -260,6 +270,7 @@ def test_waiting_without_a_sender_is_refused():
             pass
 
 
+@needs_jeepney
 def test_a_portal_answer_from_another_program_is_not_taken():
     request = "org.freedesktop.portal.Request"
     token_path = []
