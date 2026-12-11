@@ -67,6 +67,16 @@ _NO_WORD = frozenset({*("org.freedesktop.DBus.Error." + name for name in (
 _NO_BUS = (ImportError, FileNotFoundError, ConnectionRefusedError)
 
 
+def _no_bus_at(which: str) -> bool:
+    """The address says there is no bus Harbor can use: none, switched off ("disabled:") or
+    only transports it can't speak (tcp:). As foundation's _no_bus_at in signals.py."""
+    try:
+        found = bus.address(which)
+    except BusError:
+        return True
+    return not any(entry.strip().startswith("unix:") for entry in str(found).split(";"))
+
+
 def screen_locked() -> bool:
     """Whether the screen may be locked now. Only "there is no bus" and "logind doesn't know"
     count as unlocked: a bus that refuses, fails or doesn't answer in time counts as locked. Lock
@@ -75,6 +85,8 @@ def screen_locked() -> bool:
     ask = getattr(signals, "screen_locked", None)
     if callable(ask):                       # foundation's check, with the screen savers too
         return ask() is True
+    if _no_bus_at("system"):
+        return False
     try:
         with bus.connect("system") as system:
             try:

@@ -399,3 +399,32 @@ def test_players_that_hang_get_one_time_limit_together(monkeypatch):
     assert media._players(session) == []
     assert clock[0] - 100.0 <= media.PLAYERS_SECONDS + 0.01
     assert len(session.asked) <= media.MAX_PLAYERS
+
+
+@pytest.mark.parametrize("address, locked", [
+    ("disabled:", False), ("tcp:host=127.0.0.1,port=1", False),
+    ("unix:path=/run/invented/bus", True), ("tcp:host=x,port=1;unix:path=/run/invented/bus", True)])
+def test_an_address_harbor_cannot_use_is_no_bus(monkeypatch, no_foundation_check, address, locked):
+    """With "disabled:" or only tcp:, nothing can ever answer: not locked for good."""
+    from service.linux import bus as real_bus
+    monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", address)
+
+    @contextlib.contextmanager
+    def connect(which="session", **_):
+        try:
+            raise RuntimeError("the library can't use this address")
+        except RuntimeError:
+            raise BusError("", "unreachable") from None
+        yield
+    monkeypatch.setattr(real_bus, "connect", connect)
+    assert power.screen_locked() is locked
+
+
+def test_no_address_at_all_is_no_bus(monkeypatch, no_foundation_check):
+    from service.linux import bus as real_bus
+
+    def nowhere(which):
+        raise BusError("", "no bus")
+    monkeypatch.setattr(real_bus, "address", nowhere)
+    monkeypatch.setattr(real_bus, "connect", lambda *a, **k: pytest.fail("asked a bus that isn't there"))
+    assert power.screen_locked() is False
