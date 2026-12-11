@@ -2111,7 +2111,7 @@ NEEDS_UNLOCK = "Your saved passwords are locked. Unlock them in Settings, then t
 NOT_READ_YET = "Harbor hasn't opened this account's saved sign-in yet. Try again in a moment."
 TOKEN_GONE = "This account's saved sign-in is no longer in your saved passwords. Connect Google again."
 GRANT_LEFT = ("Google may still list Harbor as connected. You can remove it at "
-              "myaccount.google.com/permissions.")
+              "myaccount.google.com/permissions, which also disconnects Harbor on your other computers.")
 
 _client_secrets: dict[str, str] = {}      # name -> client secret, as the store read it back
 _ended: dict[str, str] = {}               # token's name -> what Google last said about ending it
@@ -2710,10 +2710,9 @@ def _undo_unsaved_signin() -> None:
 
 
 def _still_used(client_id: str) -> bool | None:
-    """Whether a saved sign-in rests on the same consent as the one that just failed: Google
-    keeps one for each account and app, so ending it would end both. None: can't tell. Google
-    didn't say whose it was and another account uses this app, or the saved one can't be read.
-    Worker only."""
+    """Whether a saved sign-in rests on the same consent as the one that just failed: then Google
+    lists Harbor rightly. None: can't tell. Google didn't say whose it was and another account
+    uses this app, or the saved one can't be read. Worker only."""
     from service.config import google_tokens
     with _history_config_lock:
         raw = _read_file()
@@ -2728,14 +2727,13 @@ def _still_used(client_id: str) -> bool | None:
     return False
 
 
-async def _end_unused_signin(client_id: str) -> None:
-    """A sign-in Google agreed to and Harbor didn't keep: end it there too, or say it may be left."""
+async def _note_unused_signin(client_id: str) -> None:
+    """A sign-in Google agreed to and Harbor didn't keep: say that Google may list it. Harbor
+    doesn't end it. That would end every sign-in this person has with the same Google project,
+    the one on their Mac too, and nothing Google answers shows whether there is one. The token
+    was never saved, so nobody can use it."""
     global _signin_note
-    token = _answered.get("token")
-    if not token:
-        return
-    used = await asyncio.to_thread(_still_used, client_id)
-    if used or (used is False and await _revoke(token) in ENDED):
+    if not _answered.get("agreed") or await asyncio.to_thread(_still_used, client_id):
         return
     _signin_note = GRANT_LEFT
     if _authorization.get("state") == "cancelled":
@@ -2744,7 +2742,7 @@ async def _end_unused_signin(client_id: str) -> None:
 
 def _signin_or_nothing(finish):
     """On Linux one sign-in finishes at a time, and one that doesn't reach gmail.json leaves
-    nothing of itself in the password store, nor at Google if that can be helped."""
+    nothing of itself in the password store. What Google may still list is said."""
     @functools.wraps(finish)
     async def wrapped(client_id, *args, **kwargs):
         if not _linux():
@@ -2757,7 +2755,7 @@ def _signin_or_nothing(finish):
                 try:
                     await asyncio.to_thread(_undo_unsaved_signin)
                     if not _answered.get("saved"):
-                        await _end_unused_signin(client_id)
+                        await _note_unused_signin(client_id)
                 finally:
                     _answered.clear()
     return wrapped
@@ -2921,10 +2919,10 @@ async def begin_authorization(client_id: str, client_secret: str = "",
 
 
 def _note_answer(response: httpx.Response) -> None:
-    """What to end at Google should this sign-in come to nothing."""
+    """Google now lists Harbor, whatever becomes of this sign-in."""
     with contextlib.suppress(ValueError, AttributeError):
         body = response.json()
-        _answered["token"] = str(body.get("refresh_token") or body.get("access_token") or "")
+        _answered["agreed"] = bool(body.get("refresh_token") or body.get("access_token"))
 
 
 @_signin_or_nothing

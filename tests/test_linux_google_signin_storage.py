@@ -466,8 +466,8 @@ def test_with_a_locked_store_the_sign_in_stops_before_google(world):
 
 def test_a_store_that_fails_while_saving_fails_the_sign_in_in_its_own_words(world):
     world.google.during = world.store.lock
-    assert sign_in(world) == world.store.locked
-    assert only_left(ME, SECRET) and G.connected_accounts() == {} and world.google.asked_to_end == [NEW]
+    assert sign_in(world) == f"{world.store.locked} {G.GRANT_LEFT}"
+    assert only_left(ME, SECRET) and G.connected_accounts() == {} and world.google.asked_to_end == []
     world.store.unlock()
     G.load_config()
     assert not G.CONFIG_PATH.exists() and world.store.token() is None and world.store.secret() is None
@@ -491,7 +491,7 @@ def test_a_store_that_reads_back_a_wrong_value_fails_the_sign_in(world, monkeypa
         value = real(service, account, **kwargs)
         return value and value + "x"
     monkeypatch.setattr(S, "get", wrong)
-    assert sign_in(world) == G.SIGNIN_NOT_SAVED
+    assert sign_in(world) == f"{G.SIGNIN_NOT_SAVED} {G.GRANT_LEFT}"
     assert not G.CONFIG_PATH.exists()
     plain_bytes = plain(world)
     restart()
@@ -502,7 +502,7 @@ def test_a_store_error_nobody_planned_is_never_repeated(world, monkeypatch):
     def broken(service, account, value, *args, **kwargs):
         raise RuntimeError(f"the bus said {value}")
     monkeypatch.setattr(S, "set", broken)
-    assert sign_in(world) == G.SIGNIN_NOT_SAVED and not G.CONFIG_PATH.exists()
+    assert sign_in(world) == f"{G.SIGNIN_NOT_SAVED} {G.GRANT_LEFT}" and not G.CONFIG_PATH.exists()
 
 
 def test_a_file_that_cannot_be_written_undoes_what_was_stored(world, monkeypatch):
@@ -539,7 +539,7 @@ def test_a_crash_between_storing_and_writing(world, monkeypatch):
     monkeypatch.setattr(G, "_write_file", crash)
     with monkeypatch.context() as dead:        # nothing runs after a crash
         dead.setattr(G, "_undo_unsaved_signin", lambda: None)
-        dead.setattr(G, "_end_unused_signin", lambda client: asyncio.sleep(0))
+        dead.setattr(G, "_note_unused_signin", lambda client: asyncio.sleep(0))
         with pytest.raises(Crash):
             sign_in(world)
     monkeypatch.setattr(G, "_write_file", real)
@@ -558,18 +558,14 @@ def declined():
     return httpx.Response(403, json={"error": {"message": "The Gmail API is off."}})
 
 
-def test_a_failed_sign_in_is_ended_at_google(world):
+def test_a_failed_sign_in_is_never_ended_at_google_and_says_so(world):
+    """Ending it would also end this person's sign-in on a Mac, which Harbor can't see."""
     world.google.profile = declined
-    assert "Gmail API is off" in sign_in(world)
-    assert world.google.asked_to_end == [NEW] and not G.CONFIG_PATH.exists()
-    assert G.status()["last_error"] == ""
-
-
-def test_a_failed_sign_in_google_cannot_be_told_about_says_so(world):
-    world.google.profile, world.google.revoke = declined, unreachable
-    assert G.GRANT_LEFT in sign_in(world) and G.status()["last_error"] == G.GRANT_LEFT
-    world.google.profile, world.google.revoke = (
-        lambda: httpx.Response(200, json={"emailAddress": ME})), (lambda: httpx.Response(200))
+    shown = sign_in(world)
+    assert "Gmail API is off" in shown and G.GRANT_LEFT in shown and "other computers" in shown
+    assert world.google.asked_to_end == [] and not G.CONFIG_PATH.exists()
+    assert G.status()["last_error"] == G.GRANT_LEFT
+    world.google.profile = lambda: httpx.Response(200, json={"emailAddress": ME})
     assert sign_in(world) == "" and G.GRANT_LEFT not in G.status()["last_error"]
 
 
@@ -578,19 +574,19 @@ def test_a_failed_sign_in_never_ends_one_that_is_in_use(world, monkeypatch):
     sign_in(world, ME, OLD)
     with monkeypatch.context() as broken:
         broken.setattr(G, "_save_config", lambda *a, **k: (_ for _ in ()).throw(OSError("no space")))
-        assert sign_in(world, ME, NEW) != ""
+        assert sign_in(world, ME, NEW) != "" and G.GRANT_LEFT not in G.status()["last_error"]
     world.google.profile = declined            # whose it was is not known
     assert G.GRANT_LEFT in sign_in(world, OTHER, OLDER)
     assert world.google.asked_to_end == [] and tokens() == {ME: (OLD, SECRET)}
 
 
-def test_a_disconnect_while_google_answers_ends_that_sign_in_too(world):
+def test_a_disconnect_while_google_answers_keeps_nothing_of_that_sign_in(world):
     def stopped():
         G._flow_generation += 1
         G._authorization.update(state="cancelled", error="Sign-in cancelled by disconnect")
-    world.google.during, world.google.revoke = stopped, unreachable
+    world.google.during = stopped
     assert sign_in(world) == f"Sign-in cancelled by disconnect. {G.GRANT_LEFT}"
-    assert world.google.asked_to_end == [NEW] and G.connected_accounts() == {}
+    assert world.google.asked_to_end == [] and G.connected_accounts() == {} and world.store.token() is None
 
 
 def test_a_disconnect_during_the_store_check_stops_the_sign_in(world, monkeypatch):

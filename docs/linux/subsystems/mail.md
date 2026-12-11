@@ -157,6 +157,15 @@ the same challenge; Harbor would then connect that account, and shows its addres
 get the person's token or read their mail: the verifier never leaves Harbor, and a caught code is
 worth nothing without it. Until a connection shows the right `state`, it changes nothing.
 
+Ending a sign-in at Google ends more than that one. Google's revoke call takes back everything the
+person granted to the Google project, for all of its clients, so it also signs them out of Harbor
+on a Mac that uses the same project. Nothing Google answers shows whether there is such a sign-in.
+So Harbor asks Google to end one only when the person disconnects or resets Harbor. A sign-in that
+fails half-way is not ended: its token is dropped, and the person is told that Google may list
+Harbor and that removing it there disconnects their other computers too. One case remains: Harbor
+stops, or the store fails, after the token was stored and before `gmail.json` names the account.
+The token is then listed as left over and ended at Google on the next start.
+
 | Choice | Gmail scopes | Other scopes |
 |---|---|---|
 | Read | `https://www.googleapis.com/auth/gmail.readonly` | Read-only calendar, Drive and Tasks, and changing Google Tasks; Contacts once something on Linux uses it; never Docs, Sheets, Slides or Chat |
