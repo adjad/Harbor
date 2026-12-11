@@ -50,6 +50,8 @@ def authentic_completion_tool(tool) -> bool:
             and getattr(tool.func, "_harbor_completion", None) is _COMPLETION_TOKEN
             and getattr(tool.func, "_harbor_tool_name", None) == tool.name)
 
+# How Linux words a file the sandbox keeps from a tool: read-only, or no such rights.
+_LINUX_BLOCKED = re.compile(r"Permission denied|Read-only file system|Errno (?:13|30)(?!\d)")
 _PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
 _TIMEOUT_S = 120
 _MAX_OUTPUT = 8000
@@ -233,9 +235,17 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
             scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError as e:
             return f"(couldn't prepare this skill's scratch folder: {e})"
-        if not sandbox.available() and (why := sandbox.refusal()):
+        if hostplatform.IS_LINUX:
+            from service.linux import sandbox as linux_sandbox
+            try:
+                # Off the loop: the first use proves the sandbox, which takes a moment.
+                argv = await asyncio.to_thread(linux_sandbox.skill, argv, skill_dir, scratch,
+                                               read_scopes, write_scopes)
+            except linux_sandbox.Unavailable as e:
+                return f"(this skill's tool was not run: {e})"
+        elif not sandbox.available() and (why := sandbox.refusal()):
             return f"(this skill's tool was not run: {why})"
-        if sandbox.available():
+        elif sandbox.available():
             profile = sandbox.build_profile(skill_dir, read_scopes, write_scopes, apple_events)
             fd, profile_path = tempfile.mkstemp(suffix=".sb", prefix="harbor-skill-")
             with os.fdopen(fd, "w") as f:
@@ -246,7 +256,7 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *argv,
+                    *argv, **getattr(argv, "given", {}),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     cwd=str(skill_dir),
@@ -276,6 +286,7 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
             # the run is fully done — including the early-return paths above.
             if profile_file:
                 profile_file.unlink(missing_ok=True)
+            trouble = linux_sandbox.settle(argv) if hostplatform.IS_LINUX else ""
 
         text = (out or b"").decode(errors="replace").strip()
         # Judged on everything captured, before the text is shortened: the
@@ -283,7 +294,12 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
         # characters of a chatty tool and must still be named.
         denied = (proc.returncode != 0
                   and ("Operation not permitted" in text
-                       or re.search(r"Errno 1(?!\d)", text) is not None))
+                       or re.search(r"Errno 1(?!\d)", text) is not None
+                       or hostplatform.IS_LINUX and _LINUX_BLOCKED.search(text) is not None))
+        if trouble:
+            if trouble == linux_sandbox.FAILED:
+                return f"(this skill's tool was not run: {trouble})"
+            return f"({trouble})\n{text[-_MAX_OUTPUT:]}"
         if denied:
             allowed = scopes.describe(read_scopes, write_scopes)
             return (f"(blocked by the sandbox — this tool tried to reach a "
@@ -361,10 +377,10 @@ def plan_skill_tools(skills: dict) -> list[tuple]:
     privacy prompt (a scope inside Downloads, say), so it may run off the event loop. It
     only reads the registry and sets `error` on the skills given (not yet published);
     apply_skill_tools, on the loop, is what changes REGISTRY."""
-    # Linux has no sandbox for a skill's tool yet (sandbox.refusal), so a registered tool
-    # could only refuse; none is offered there.
     if hostplatform.IS_LINUX:
-        return []
+        from service.linux import sandbox as linux_sandbox
+        if linux_sandbox.COMMANDS_OFF or linux_sandbox.known()[0] == "missing":
+            return []                   # each could only refuse, so none is offered
     planned: list[tuple] = []
     # Tool names already claimed in this pass, by skill: a later skill may not
     # take one over (standing grants are keyed by tool name; pentest #23).
@@ -392,6 +408,8 @@ def plan_skill_tools(skills: dict) -> list[tuple]:
                 continue
             if not (spec.get("command") or spec.get("script")):
                 continue
+            if hostplatform.IS_LINUX and spec.get("apple_events"):
+                continue                # works by asking a Mac app
 
             props = spec.get("parameters") or {}
             if not isinstance(props, dict):

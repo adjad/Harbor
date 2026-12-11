@@ -11,7 +11,7 @@ stand_in_model() {
     as_person "/usr/bin/python3 -c \"
 import json, os, pathlib
 os.umask(0o077)
-lock = json.load(open('/usr/lib/harbor/share/harbor/engine.lock.json'))['model']
+lock = json.load(open('/usr/lib/harbor/share/harbor/engine.lock.json'))['models'][0]
 path = pathlib.Path.home() / '.moe/engine/models' / lock['file']
 path.parent.mkdir(parents=True, mode=0o700)
 path.touch(); os.truncate(path, lock['size'])

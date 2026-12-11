@@ -5,6 +5,7 @@ frame the launcher writes is checked by the same code the real service runs.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -113,10 +114,12 @@ from service import credential_pipe, hostplatform
 hostplatform.IS_LINUX = True            # the version 2 frame is read on Linux only
 values, generation = credential_pipe.consume("primary")
 required, key = credential_pipe.app_key_state()
-engine = os.environ["HARBOR_ENGINE_URL"].rsplit(":", 1)[1]
-conn = http.client.HTTPConnection("127.0.0.1", int(engine), timeout=5)
-conn.request("GET", "/health")
-engine_status = conn.getresponse().status
+engine_status = None
+if "HARBOR_ENGINE_URL" in os.environ:
+    engine = os.environ["HARBOR_ENGINE_URL"].rsplit(":", 1)[1]
+    conn = http.client.HTTPConnection("127.0.0.1", int(engine), timeout=5)
+    conn.request("GET", "/health")
+    engine_status = conn.getresponse().status
 mask = os.umask(0)
 os.umask(mask)
 with open(os.path.join(record, "service.json"), "w") as out:
@@ -397,6 +400,18 @@ def test_a_data_folder_on_a_disk_of_its_own_is_locked_inside_and_reset_keeps_tha
     assert launcher.INNER_LOCK == data_lock.INNER_LOCK and data_lock.INNER_LOCK not in harbor_reset._keep()
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     assert data_lock.INNER_LOCK in harbor_reset._keep()
+
+
+def test_a_disk_that_cannot_lock_is_named_with_what_to_do(setup, monkeypatch):
+    make, _, tmp = setup
+
+    def no_locks(_fd, _how):
+        raise OSError(errno.ENOLCK, "No locks available")
+    monkeypatch.setattr(launcher.fcntl, "flock", no_locks)
+    with pytest.raises(LaunchError) as caught:
+        Launcher(make()).start()
+    assert str(caught.value) == (f"the disk that holds {tmp / 'data'} can't lock files, so Harbor can't keep its "
+                                 "data safe there. Set HARBOR_HOME to a folder on this computer's own disk.")
 
 
 def test_the_card_and_the_service_name_the_same_lock(tmp_path):
@@ -1016,3 +1031,23 @@ def test_gui_needs_gtk4_and_doctor_names_what_is_missing(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_has_gtk4", lambda: True)
     assert cli.gui_available({"DISPLAY": ":0"}) is True
     assert cli.gui_available({}) is False
+
+
+def test_the_service_owns_the_engine_and_needs_no_model_to_start(setup):
+    make, record, _ = setup
+    settings = make(service_owns_engine=True)
+    settings.model.unlink()
+    with Launcher(settings) as running:
+        assert running.engine is None and running.service.poll() is None
+        assert not (record / "engine.json").exists()
+        env = _json(record / "service.json")["env"]
+    assert env["HARBOR_ENGINE_OWNER"] == "service"
+    assert not [name for name in env if name.startswith("HARBOR_ENGINE_") and name != "HARBOR_ENGINE_OWNER"]
+
+
+def test_the_service_owns_the_engine_unless_the_environment_says_otherwise(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_ENGINE_DIR", str(tmp_path))
+    place = paths.layout()
+    environ = {"HARBOR_HOME": str(tmp_path / "home"), "HOME": str(tmp_path)}
+    assert launcher.settings_from_layout(place, environ).service_owns_engine
+    assert not launcher.settings_from_layout(place, {**environ, "HARBOR_ENGINE_OWNER": "launcher"}).service_owns_engine

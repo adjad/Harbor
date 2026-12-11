@@ -445,6 +445,37 @@ def test_the_same_disguises_on_the_right_site_keep_their_link():
         assert md.link_allowed(label, "https://www.bank.example/")
 
 
+def test_one_site_written_two_ways_keeps_its_link():
+    for label, destination in [
+        ("m\u00fcnchen.de", "https://xn--mnchen-3ya.de/"), ("xn--mnchen-3ya.de", "https://m\u00fcnchen.de/"),
+        ("www.m\u00fcnchen.de", "https://shop.xn--mnchen-3ya.de/a"),
+        ("\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444", "https://xn--e1afmkfd.xn--p1ai/"),
+    ]:
+        assert md.link_allowed(label, destination), label
+    for label, destination in [
+        ("stra\u00dfe.de", "https://strasse.de/"),         # two sites: browsers stopped folding them together
+        ("m\u00fcnchen.de", "https://munchen.de/"),
+        ("b\u0430nk.example", "https://bank.example/"),
+        ("bank.xn--p1ai", "https://evil.example/"),         # an address too
+        ("ASP.NET Core", "https://learn.example.com/"),    # asp.net is a real site, so when in doubt, no link
+    ]:
+        assert not md.link_allowed(label, destination), label
+
+
+def test_a_character_newer_than_python_is_drawn_so_it_counts(monkeypatch):
+    new, letter = "\U0001fadd", "\U000323b0"
+    real = md.unicodedata.category
+    monkeypatch.setattr(md.unicodedata, "category", lambda ch: "Cn" if ch in (new, letter) else real(ch))
+    assert md.link_allowed(f"What is new {new}", "https://example.com/a")
+    assert md.may_open(f"https://example.com/{new}")
+    assert not md.may_open(f"https://ex{letter}mple.com/")
+    for label in (f"{letter}{letter}.com", f"ba{letter}nk.example", f"bank.example{new}"):
+        assert not md.link_allowed(label, "https://evil.example/"), label
+    for hidden in ("\u2065", "\ufff3", "\U000e0fff"):      # unassigned, but always drawn as nothing
+        assert not md.link_allowed(f"ba{hidden}nk.example", "https://evil.example/")
+        assert not md.may_open(f"https://example.com/{hidden}")
+
+
 # --- long input ------------------------------------------------------------------------
 
 REPEATED = ["[a]((", "[a](", "[a](b (", "x\n\\(\\(", "**\\(\\(**\n", "\\[ a \\](", "\\(x\n", "$$a ", "`$", "*_", "[",
@@ -452,17 +483,25 @@ REPEATED = ["[a]((", "[a](", "[a](b (", "x\n\\(\\(", "**\\(\\(**\n", "\\[ a \\](
 SPACES = " " * 50_000
 
 
-@pytest.mark.parametrize("text", [unit * (50_000 // len(unit)) for unit in REPEATED] + [
+LONG = {text: 1.0 for text in [unit * (50_000 // len(unit)) for unit in REPEATED] + [
     "# a" + SPACES + "x", "# " + SPACES + "\x85x", "- " + SPACES + "\x85x", "| a |\n" + SPACES + "| x |",
-    "| a |\n|--" + SPACES + "x|", "[" * 25_000 + "[a](b)" * 4_000], ids=lambda t: repr(t[:8]))
-def test_fifty_kilobytes_never_freeze_the_window(text):
-    # Each takes well under half a second; the old scans took from 12 seconds to minutes.
-    began = time.perf_counter()
+    "| a |\n|--" + SPACES + "x|"]}
+# Longer, so that work growing with the square of the length (4 seconds and up for these) stands clear
+# of a slow computer. In order: a title that never closes, links inside open brackets, marks that
+# never pair, and a formula that only goes deeper.
+LONG.update({"[a](b (" * 15_000: 1.5, "[" * 100_000 + "[a](b)" * 16_000: 2.5,
+             "*_" * 100_000: 2.5, "\\(_{_" * 40_000: 2.5})
+
+
+@pytest.mark.parametrize("text", LONG, ids=lambda t: f"{t[:8]!r}-{len(t) // 1000}k")
+def test_long_input_never_freezes_the_window(text):
+    """The limit is processor time, about ten times what each takes on a laptop."""
+    began = time.process_time()
     md.parse(text)
     md.inline_markup(text)
     md.without_open_bold(text)
     md.label_names_another_site(text, "https://bank.example/")
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < LONG[text]
 
 
 # --- streaming ---------------------------------------------------------------------------
@@ -643,3 +682,46 @@ def test_emphasis_rules():
     assert md.inline_markup("**a") == "**a"
     assert md.inline_markup("\\*a\\*") == "*a*"
     assert md.plain_text("[x](https://example.com) <https://a.example>") == "x https://a.example"
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("~/Notes/a.md\n\tDone", "~/Notes/a.md\n\tDone"),
+    ("invoice\u202efdp.exe", "invoice[U+202E]fdp.exe"),
+    ("rm a\u2066b\u2069\u200b\ufeff\u200f", "rm a[U+2066]b[U+2069][U+200B][U+FEFF][U+200F]"),
+    ("one\rtwo\x1b[0m", "one[U+000D]two[U+001B][0m"),
+    ("one\r\ntwo", "one\ntwo"),
+    ("ana@exa\u200cmple.com", "ana@exa[U+200C]mple.com"),
+    ("exa\u200dmple.com pay\ufe0fpal 1\ufe0f 2\u200d", "exa[U+200D]mple.com pay[U+FE0F]pal 1[U+FE0F] 2[U+200D]"),
+    ("https://بانک\u200cها.example", "https://بانک[U+200C]ها.example"),
+    ("سارا\u200cب@example.com", "سارا[U+200C]ب@example.com"),
+    ("❤\ufe0f\ufe0f 👩\u200d\u200d🚀 👩\u200dx", "❤\ufe0f[U+FE0F] 👩[U+200D][U+200D]🚀 👩[U+200D]x"),
+    ("می\u200c\u200cخواهم می\u200c \u200cمی", "می[U+200C][U+200C]خواهم می[U+200C] [U+200C]می"),
+    ("\u200d", "[U+200D]"),
+    ("🏴\U000e0067\U000e0062\U000e0078\U000e007f", "🏴[U+E0067][U+E0062][U+E0078][U+E007F]"),
+    ("half \ud83d an emoji", "half [U+D83D] an emoji"),
+])
+def test_what_a_person_says_yes_to_hides_nothing(text, shown):
+    assert md.exact(text) == shown
+
+
+@pytest.mark.parametrize("text", [
+    "שלום", "👩\u200d🚀", "👩🏽\u200d🚀", "👨\u200d👩\u200d👧\u200d👦", "🏳\ufe0f\u200d🌈", "🧔\u200d♂\ufe0f", "❤\ufe0f\u200d🔥",
+    "1\ufe0f\u20e3", "☺\ufe0e", "©\ufe0f", "🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f",
+    "می\u200cخواهم", "گزارش\u200cها.pdf", "۱۴۰۳ ه\u200d.", "क्\u200dष", "क्\u200c", "ന്\u200d", "ශ්\u200dරී", "র\u200d্য"])
+def test_emoji_and_scripts_that_need_a_joiner_are_shown_as_they_are(text):
+    assert md.exact(text) == text
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("plain 👩\u200d🚀", "plain 👩\u200d🚀"), ("a\ud83d", "a\ufffd"), ("\ude00b", "\ufffdb"), ("a\ud83d b", "a\ufffd b"),
+    ("\ud83d\ude00", "😀"), ("a\0b", "a\ufffdb"), ("caf\udce9.txt", "caf\ufffd.txt")])
+def test_any_text_can_be_given_to_gtk(text, shown):
+    assert md.whole(text) == shown
+    md.whole(text).encode()
+
+
+def test_an_answer_is_read_out_without_its_marks():
+    said = md.read_out("# Boat\n\nBring **two** [oars](https://example.com).\n\n1. Rope\n2. Map\n\n"
+                       "| When | Who |\n|---|---|\n| 2 PM | *Sam* |\n\n```sh\nls *\n```")
+    assert said.split("\n") == ["Boat", "Bring two oars.", "1. Rope", "2. Map", "When, Who", "2 PM, Sam", "ls *"]
+    assert md.read_out("") == "" and md.read_out("2 * 3 = 6") == "2 * 3 = 6"

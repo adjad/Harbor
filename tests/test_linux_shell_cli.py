@@ -27,7 +27,7 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 def entry(monkeypatch):
     """cli.main without touching the real signal handlers or finding a real install."""
     monkeypatch.setattr(signal, "signal", lambda *a: None)
-    monkeypatch.setattr(cli.paths, "layout", lambda: object())
+    monkeypatch.setattr(cli.paths, "layout", lambda: types.SimpleNamespace(packaged=False))
     monkeypatch.setattr(os, "umask", lambda mask: 0o022)
 
 
@@ -251,15 +251,15 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     """main() sets 077 for the launcher's own files; the mask it replaced goes to the
     service, which saves files for the user."""
     monkeypatch.setattr(signal, "signal", lambda *a: None)
-    monkeypatch.setattr(cli.paths, "layout", lambda: object())
+    monkeypatch.setattr(cli.paths, "layout", lambda: types.SimpleNamespace(packaged=False))
     monkeypatch.setattr(cli, "_started_umask", None)
     masks = []
     monkeypatch.setattr(os, "umask", lambda mask: masks.append(mask) or 0o002)
-    seen = {}
+    seen, made = {}, types.SimpleNamespace(service_owns_engine=True)
 
     def settings(layout, environ, *, service_umask):
         seen["service_umask"] = service_umask
-        return "settings"
+        return made
 
     class _Launcher:
         service_address, app_key = 1, "invented-key"
@@ -270,12 +270,11 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
         def start(self):
             raise LaunchError("stop here")
 
-    monkeypatch.setattr(cli, "ensure_model", lambda layout, environ, say: None)
     monkeypatch.setattr(cli, "settings_from_layout", settings)
     monkeypatch.setattr(cli, "Launcher", _Launcher)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
     assert masks == [0o077]
-    assert seen == {"service_umask": 0o002, "settings": "settings"}
+    assert seen == {"service_umask": 0o002, "settings": made}
     # A second main() in the same process reads back its own 077; the first mask stays.
     monkeypatch.setattr(os, "umask", lambda mask: 0o077)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
@@ -286,6 +285,98 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     monkeypatch.setattr(os, "umask", lambda mask: 0o227)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
     assert seen["service_umask"] == 0o027
+
+
+# -- the window's own start, and `harbor ctl` ----------------------------------------------------
+
+@pytest.fixture
+def window_start(monkeypatch, tmp_path):
+    """cli.start_for_window with nothing real behind it: (start, what happened)."""
+    happened = []
+    asset = types.SimpleNamespace(name="m.gguf", size=3_300_000_000)
+    lock = types.SimpleNamespace(model_asset=lambda: asset, allowed_urls=lambda: [])
+    settings = types.SimpleNamespace(service_owns_engine=False)
+
+    class _Launcher:
+        def __init__(self, _settings, say):
+            pass
+
+        def start(self):
+            happened.append("started")
+
+    def fetched(_asset, _dest, *, allowed, progress, waiting):
+        happened.append("downloaded")
+        progress(1_000_000_000, asset.size)
+
+    monkeypatch.setattr(cli, "settings_from_layout", lambda *a, **kw: settings)
+    monkeypatch.setattr(cli, "Launcher", _Launcher)
+    monkeypatch.setattr(cli.paths, "model_path", lambda *a: tmp_path / "m.gguf")
+    monkeypatch.setattr(cli.fetch, "verified", lambda *a: False)
+    monkeypatch.setattr(cli.fetch, "fetch", fetched)
+    said = []
+
+    def start(agreed):
+        return cli.start_for_window(types.SimpleNamespace(lock=lambda: lock), lambda *a: said.append(a), agreed, {})
+    return types.SimpleNamespace(start=start, happened=happened, said=said, settings=settings)
+
+
+def test_opening_the_window_never_starts_the_download_by_itself(window_start):
+    with pytest.raises(cli.ModelMissing) as caught:
+        window_start.start(False)
+    assert window_start.happened == [] and caught.value.download_gb == 3.3
+    assert "no model yet" in str(caught.value) and "3.3 GB" in str(caught.value)
+
+
+def test_after_a_yes_the_window_hears_how_far_the_download_is(window_start):
+    window_start.start(True)
+    assert window_start.happened == ["downloaded", "started"]
+    assert ("Downloading the model, 30% of 3.3 GB", 0.3) in window_start.said
+
+
+def test_no_model_is_needed_where_the_service_runs_the_engine(window_start):
+    window_start.settings.service_owns_engine = True
+    window_start.start(False)
+    assert window_start.happened == ["started"]
+
+
+def test_the_layer_library_is_loaded_before_gtk_and_only_for_the_window(entry, monkeypatch):
+    from harbor_shell import window
+    order = []
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setattr(window, "prepare", lambda layout: order.append("prepare"))
+    monkeypatch.setattr(cli, "_has_gtk4", lambda: order.append("gtk") or True)
+    monkeypatch.setattr(cli, "_gtk4_load_error", lambda: None)
+    monkeypatch.setattr(window, "run", lambda layout, **kw: order.append(kw["hidden"]) or 0)
+    assert cli.main(["window", "--hidden"]) == 0
+    assert order == ["prepare", "gtk", True]
+    order.clear()
+    assert cli.main([]) == 0 and order[0] == "prepare"
+    for name in ("cmd_ask", "cmd_chat", "cmd_setup", "cmd_doctor", "cmd_ctl"):
+        monkeypatch.setattr(cli, name, lambda *a: 0)
+    monkeypatch.setattr(cli, "version", lambda layout: "x")
+    order.clear()
+    for command in (["ask", "q"], ["chat"], ["setup"], ["doctor"], ["version"], ["ctl", "open"]):
+        assert cli.main(command) == 0
+    assert order == []
+
+
+def test_ctl_takes_only_its_own_words_and_starts_this_harbor(entry, monkeypatch, capsys, tmp_path):
+    from harbor_shell.card import ctl
+    sent = []
+    monkeypatch.setattr(ctl, "send", lambda what, start: sent.append((what, start)) or 0)
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
+    own = tmp_path / "bin" / "harbor"
+    own.parent.mkdir()
+    own.write_text("")
+    monkeypatch.setattr(cli.paths, "layout", lambda: types.SimpleNamespace(packaged=True, root=tmp_path))
+    assert cli.main(["ctl", "look"]) == 0
+    assert sent == [("look", [str(own), "window"])]
+    for words in (["ctl", "what is due?"], ["ctl", "ask", "what is due?"], ["ctl"]):
+        with pytest.raises(SystemExit):
+            cli.main(words)
+    assert len(sent) == 1
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
+    assert cli.main(["ctl", "open"]) == 1 and "python3-gi" in capsys.readouterr().err
 
 
 # -- bin/harbor ---------------------------------------------------------------------------------
@@ -362,3 +453,125 @@ def test_command_falls_back_to_the_first_python_in_path(tmp_path):
     shell_dir = command.resolve().parents[1] / "lib" / "harbor" / "shell"
     assert result.stdout.startswith("stub -I -c ")
     assert result.stdout.rstrip("\n").endswith(f" {shell_dir} harbor_shell chat")
+
+
+# -- no model yet, in a terminal ------------------------------------------------------------------
+
+class _Service:
+    """The service's answers for a computer with no model: what was asked of it is in `calls`."""
+
+    def __init__(self, *, choice="auto", recommended="small", answers=False):
+        self.calls, self.here, self.choice, self.recommended = [], answers, choice, recommended
+
+    def page(self, state=None):
+        rows = [{"id": name, "label": f"Model {name}", "size_gb": size} for name, size in (("small", 4.3), ("large", 6.1))]
+        return {"choice": {"model": self.choice}, "recommended": {"model": self.recommended} if self.recommended else None,
+                "models": rows, "search_model": {"installed": False, "size_gb": 0.6}, "no_local_reason": "Use a cloud provider.",
+                "downloads": [{"id": self.calls[-1][1], "state": state, "done_bytes": 5, "total_bytes": 10, "error": ""}] if state else []}
+
+    def request(self, method, path, body=None, *, timeout=30):
+        if path == "/engine/linux/download":
+            self.calls.append(("download", body["model"]))
+            return 200, self.page("downloading")
+        self.here = any(call[0] == "download" for call in self.calls)
+        return 200, self.page("done" if self.here else None)
+
+    def ask(self, question, session_id=None, on_event=None):
+        self.calls.append(("ask", question))
+        state = TurnState()
+        for event in ([{"type": "delta", "text": "An answer."}, {"type": "done"}] if self.here else
+                      [{"type": "error", "message": "The model isn't downloaded yet.", "code": "setup_needed"}, {"type": "done"}]):
+            on_event(state, state.apply(event), event)
+        return state
+
+
+def _terminal(monkeypatch, service, typed, tty=True):
+    monkeypatch.setattr(cli, "_start", lambda layout: _FakeLauncher([None] * 5))
+    monkeypatch.setattr(cli, "Client", lambda address, key: service)
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    for stream in (sys.stdin, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: tty, raising=False)
+    typed = iter(typed)
+
+    def read(prompt=""):
+        try:
+            return next(typed)
+        except StopIteration:
+            raise EOFError from None
+    monkeypatch.setattr("builtins.input", read)
+
+
+def test_ask_downloads_the_persons_model_only_after_a_yes(monkeypatch, capsys):
+    service = _Service(choice="large")
+    _terminal(monkeypatch, service, ["y"])
+    assert cli.cmd_ask(object(), "q") == 0
+    assert service.calls == [("ask", "q"), ("download", "large"), ("ask", "q")]
+    said = capsys.readouterr()
+    assert "Download Model large (6.7 GB) now? [y/N]" in said.err and said.out == "An answer.\n"
+
+
+@pytest.mark.parametrize("typed", [["n"], [""], []])
+def test_anything_but_a_yes_downloads_nothing(monkeypatch, capsys, typed):
+    service = _Service()
+    _terminal(monkeypatch, service, typed)
+    assert cli.cmd_ask(object(), "q") == EXIT_ERROR
+    assert service.calls == [("ask", "q")] and "Nothing was downloaded" in capsys.readouterr().err
+
+
+def test_a_script_is_told_what_to_run(monkeypatch, capsys):
+    service = _Service()
+    _terminal(monkeypatch, service, ["y"], tty=False)
+    assert cli.cmd_ask(object(), "q") == EXIT_ERROR
+    assert service.calls == [("ask", "q")] and "Run `harbor setup`" in capsys.readouterr().err
+
+
+def test_a_cloud_provider_is_asked_without_a_word_about_downloads(monkeypatch, capsys):
+    service = _Service(answers=True)
+    _terminal(monkeypatch, service, ["first"])
+    assert cli.cmd_chat(object()) == 0
+    assert service.calls == [("ask", "first")] and "model" not in capsys.readouterr().err
+
+
+def test_chat_goes_on_with_the_question_after_the_download(monkeypatch):
+    service = _Service()
+    _terminal(monkeypatch, service, ["first", "yes", "second"])
+    assert cli.cmd_chat(object()) == 0
+    assert service.calls == [("ask", "first"), ("download", "small"), ("ask", "first"), ("ask", "second")]
+
+
+def test_where_no_model_fits_the_terminal_offers_none(monkeypatch, capsys):
+    service = _Service(recommended=None)
+    _terminal(monkeypatch, service, ["y"])
+    assert cli.cmd_ask(object(), "q") == EXIT_ERROR
+    assert service.calls == [("ask", "q")] and "Use a cloud provider." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owned, tty, typed, happened", [
+    (True, False, [], ["started"]), (False, False, [], []), (False, True, ["n"], []),
+    (False, True, ["y"], ["downloaded", "started"])])
+def test_starting_for_the_terminal_never_downloads_unasked(window_start, monkeypatch, owned, tty, typed, happened):
+    window_start.settings.service_owns_engine = owned
+    _terminal_start = cli._start
+    _terminal(monkeypatch, None, typed, tty=tty)
+    layout = types.SimpleNamespace(lock=lambda: types.SimpleNamespace(
+        model_asset=lambda: types.SimpleNamespace(name="m.gguf", size=3_300_000_000), allowed_urls=lambda: []))
+    if happened:
+        _terminal_start(layout, {})
+    else:
+        with pytest.raises(cli.ModelMissing):
+            _terminal_start(layout, {})
+    assert window_start.happened == happened
+
+
+def test_doctor_says_whether_screen_readers_can_hear_harbor(tmp_path, capsys):
+    """An information row: Harbor works without it, so it is never counted as missing."""
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / ".moe"), "XDG_DATA_DIRS": f":{tmp_path / 'share'}"}
+
+    def row() -> str:
+        cli.cmd_doctor(paths.layout(environ), environ)
+        return next(line for line in capsys.readouterr().out.splitlines() if "screen readers" in line)
+    assert row() == "info    screen readers: cannot hear Harbor: install at-spi2-core"
+    services = tmp_path / "share" / "dbus-1" / "services"
+    services.mkdir(parents=True)
+    (services / "org.a11y.Bus.service").write_text("[D-BUS Service]\n")
+    assert row() == "info    screen readers: available"

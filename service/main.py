@@ -41,6 +41,7 @@ from service.assistant.verified_reminders import expected_date_fields
 import asyncio
 import contextvars
 import dataclasses
+from service.hostplatform import say as _say
 from service.inference.remote_policy import (cloud_everything_active, remote_only_profile,
                                              require_generation_role,
                                              require_local_models_disabled)
@@ -348,12 +349,12 @@ ROLE_SYSTEM = {
               "blocks with a language tag (e.g. ```python).",
     "reasoning": "You are a careful reasoner. Think step by step and give a clear, "
                  "well-justified answer.",
-    "fast": "You are Harbor, a gentle, calm assistant on the user's Mac. "
+    "fast": _say("You are Harbor, a gentle, calm assistant on the user's Mac. ") +
             "Answer kindly and clearly: specific and unhurried. Keep it organized "
             "and easy to scan: the direct answer first, then short paragraphs or "
             "a bullet list, with the key facts in **bold**. No emoji.",
-    "general": "You are Harbor, a gentle, calm local assistant on the user's "
-               "Mac. Give full, specific answers in a kind, unhurried voice. Keep "
+    "general": _say("You are Harbor, a gentle, calm local assistant on the user's Mac. ") +
+               "Give full, specific answers in a kind, unhurried voice. Keep "
                "them organized and easy to scan: the direct answer first, then "
                "short paragraphs, bullet or numbered lists for several items or "
                "steps, and **bold** for the key facts; never a wall of text.",
@@ -451,7 +452,8 @@ async def lifespan(app: FastAPI):
         from service import parent_watch
         parent_watch.start()
     global client
-    if hostplatform.IS_LINUX and remote_only_profile() is None:
+    from service.engine.linux import managed as service_owns_engine
+    if hostplatform.IS_LINUX and remote_only_profile() is None and not service_owns_engine():
         # The launcher's engine address, model, context and key file, checked before
         # anything else runs: a missing or unsafe one stops the service with the reason.
         try:
@@ -1113,6 +1115,11 @@ async def ensure_omlx() -> None:
     if not getattr(client, "managed", True):
         raise ModelLoadError("Remote inference cannot invoke local lifecycle commands")
     from service import hostplatform
+    from service.engine.linux import managed as service_owns_engine
+    if service_owns_engine():
+        from service.engine.linux import runtime as linux_runtime
+        await linux_runtime.ensure_chat()
+        return
     if hostplatform.IS_LINUX:
         # The Linux launcher owns llama-server: Harbor never starts, restarts or stops it.
         if await _await_omlx(2):
@@ -2389,7 +2396,7 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again, or type your question.") from None
 
 
-_VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
+_VOICE_TOO_SLOW = _say("That recording took longer than this Mac could hear in time. "
                    "Try a shorter one, or type your question.")
 _VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
                          "Try again, or type your question.")
@@ -2912,7 +2919,7 @@ def _managed_local_agent(client, target=None) -> bool:
 # Model cloud, a remote or unmanaged endpoint) never carries the reading, except
 # in cloud-everything mode with a model that reads pictures (_cloud_reads_pictures):
 # there the same chosen cloud model made the reading and answers the turn.
-PICTURE_LOCAL_ONLY_NOTICE = ("Pictures are only read on your Mac's local model, so this one wasn't used. "
+PICTURE_LOCAL_ONLY_NOTICE = _say("Pictures are only read on your Mac's local model, so this one wasn't used. "
                              "Nothing was done with it.")
 
 
@@ -5414,16 +5421,12 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     (gmail_source.resolve_client). `reconnect` names a connected account to
     sign in again (e.g. after its sign-in expired): it keeps that account's
     client and passes the account to Google as login_hint."""
-    from service import gmail_source, hostplatform
-    if hostplatform.IS_LINUX:
-        # gmail_source still writes the sign-in to a plain file before it moves it. Remove
-        # this with the change that stops that.
-        return {"ok": False, "error": "Harbor for Linux can't connect a Google account yet."}
+    from service import gmail_source
     reconnect = str(body.get("reconnect") or "").strip().lower()
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)
         if resolved is None:
-            return {"ok": False, "error": "That Google account isn't connected"}
+            return {"ok": False, "error": gmail_source.not_connected(reconnect)}
         client_id, secret, source = resolved
     else:
         client_id, secret, source = gmail_source.resolve_client(
@@ -5458,7 +5461,10 @@ async def gmail_workspace(body: dict[str, Any]) -> dict[str, Any]:
 async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_native_google_removal(request)
     from service import gmail_source
-    result = await gmail_source.disconnect(str(body.get("account") or ""))
+    try:
+        result = await gmail_source.disconnect(str(body.get("account") or ""))
+    except gmail_source.StoreRefused as exc:      # Linux only: nothing was disconnected
+        return {"ok": False, "error": str(exc)}
     if not isinstance(result, dict):
         return {"ok": True}
     # Disconnect & erase reports exactly what was erased per account
@@ -5466,8 +5472,11 @@ async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, 
     # "unavailable" (that part isn't in this build) or "failed: ...". The
     # account itself is always removed; `partial` means something remains.
     erased = result.get("erased") or {}
-    return {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
-            "removed": result.get("removed") or [], "erased": erased}
+    answer = {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
+              "removed": result.get("removed") or [], "erased": erased}
+    if "detail" in result:      # Linux: what Google said about ending each sign-in, and what is left to do
+        answer |= {"revoked": result["revoked"], "detail": result["detail"]}
+    return answer
 
 
 def _require_native_google_removal(request: Request) -> None:

@@ -301,7 +301,8 @@ def rolling_prefix(text: str, elapsed: float) -> str:
 # --- link rule ----------------------------------------------------------------------
 
 # Characters that draw nothing without being in Unicode's format or control categories.
-_BLANK = frozenset([0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810),
+_BLANK = frozenset([0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2065, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810),
+                    *range(0xFFF0, 0xFFF9), *range(0xFDD0, 0xFDF0),
                     *range(0xFE00, 0xFE10), *range(0xE0000, 0xE1000)])
 _HAIR_SPACES = frozenset((0x2006, 0x2008, 0x2009, 0x200A))      # too thin to see between letters
 # Dots browsers read as ".", and marks that look like one; Unicode's own folding does the rest.
@@ -311,7 +312,81 @@ _DIGIT_DOT = re.compile("(?<=[a-z0-9])[٠۰](?=[a-z])")   # an Arabic zero is dr
 
 
 def _unseen(ch: str) -> bool:
-    return ord(ch) in _BLANK or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn")
+    """Draws nothing. A character Unicode added after this Python was made is not one of these: it
+    is drawn, so in a label it counts as the letter or sign it is."""
+    return (ord(ch) in _BLANK or ord(ch) & 0xFFFE == 0xFFFE
+            or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co"))
+
+
+_BROKEN = re.compile("[\0\ud800-\udfff]")
+
+
+def whole(text: str) -> str:
+    """Text GTK can take. Half an emoji (a surrogate without its other half) would raise, and stop
+    everything after it on the page from being drawn; a NUL would end the text there. Both become
+    the sign for an unreadable character."""
+    if not _BROKEN.search(text):
+        return text
+    return text.replace("\0", "\ufffd").encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+ZWNJ, ZWJ = "\u200c", "\u200d"
+# Scripts whose letters change shape at a joiner: Arabic to Mandaic, the Indian ones, Tibetan to
+# Burmese, Khmer and Mongolian, and their later additions.
+_JOINING = ((0x0600, 0x08FF), (0x0900, 0x0DFF), (0x0F00, 0x109F), (0x1780, 0x18AF), (0xA840, 0xA87F),
+            (0xA8E0, 0xA8FF), (0xA980, 0xA9FF), (0xAA60, 0xAA7F), (0xFB50, 0xFDFF), (0xFE70, 0xFEFC),
+            (0x11000, 0x11FFF))
+_PICTURES = frozenset((0xA9, 0xAE, 0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D, 0x3297, 0x3299))
+# The only flags spelt with tags: England, Scotland and Wales.
+_FLAGS = re.compile("\U0001f3f4(?:%s)\U000e007f" % "|".join(
+    "".join(chr(0xE0000 + ord(c)) for c in name) for name in ("gbeng", "gbsct", "gbwls")))
+
+
+def _joins(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in "LM" and any(a <= ord(ch) <= b for a, b in _JOINING)
+
+
+def _picture(ch: str) -> bool:
+    """An emoji, or a sign that becomes one."""
+    o = ord(ch)
+    return 0x1F000 <= o <= 0x1FAFF or o in _PICTURES or 0x2190 <= o <= 0x2BFF and unicodedata.category(ch)[0] == "S"
+
+
+def _belongs(text: str, i: int) -> bool:
+    """Whether the joiner or variation selector at `i` does the one thing it is for there: it joins
+    two emoji, picks an emoji's form, or shapes a letter of a script that needs it."""
+    ch, before, after = text[i], text[i - 1:i], text[i + 1:i + 2]
+    if not before:
+        return False
+    if ch in "\ufe0e\ufe0f":
+        return _picture(before) or before in "0123456789#*" and after == "\u20e3"
+    if ch == ZWJ and after and _picture(after):
+        return _picture(before) or before == "\ufe0f" and i > 1 and _picture(text[i - 2])
+    if not _joins(before):
+        return False
+    # A letter after it, or the sign that silences a vowel before it: there it shows at a word's end too.
+    return ch == ZWJ or ch == ZWNJ and (bool(after) and _joins(after) or unicodedata.combining(before) == 9)
+
+
+def _address(word: str) -> bool:
+    return "@" in word or "://" in word or word.lower().startswith(("www.", "mailto:"))
+
+
+def exact(text: str) -> str:
+    """Text a person is about to say yes to, with nothing hidden: a character that draws nothing or
+    turns the writing direction round is shown by its number. "invoice\u202efdp.exe" would otherwise
+    read as "invoiceexe.pdf". Joiners stay where emoji, Persian or an Indian script need them, but
+    never in an address."""
+    text = text.replace("\r\n", "\n")
+    flags = {i for found in _FLAGS.finditer(text) for i in range(found.start() + 1, found.end())}
+    out: list[str] = []
+    for part in re.finditer(r"\s+|\S+", text):
+        address = _address(part[0])
+        for i in range(part.start(), part.end()):
+            ch = text[i]
+            hidden = ch not in "\n\t" and _unseen(ch) and i not in flags and (address or not _belongs(text, i))
+            out.append(f"[U+{ord(ch):04X}]" if hidden else ch)
+    return "".join(out)
 
 
 def _plain_host(host: str) -> str:
@@ -360,7 +435,12 @@ _HOST_RUN = re.compile(r"[^\s!\"#$%&'()*+,/:;<=>?@\[\]^`{|}~“”‘’]+")
 
 
 def _site(host: str) -> str:
+    """A host to compare: "münchen.de" and "xn--mnchen-3ya.de" are one site. Punycode alone, with
+    none of IDNA's older foldings, which take "straße.de" for "strasse.de", another site."""
     out = host.lower().rstrip(".")
+    if not out.isascii():
+        out = ".".join(part if part.isascii() or len(part) > 63 else "xn--" + part.encode("punycode").decode("ascii")
+                       for part in out.split("."))
     return out[4:] if out.startswith("www.") else out
 
 
@@ -376,11 +456,11 @@ def _as_seen(label: str) -> str:
 def _bare_domain(run: str) -> str | None:
     """The domain name a run of characters reads as, or None."""
     parts = run.strip(".").split(".")
-    ending = re.match(r"[^\W\d_]*", parts[-1]).group()
+    ending = re.match(r"xn--[a-z0-9-]+|[^\W\d_]*", parts[-1]).group()
     rest = parts[-1][len(ending):]
     if rest and (rest[0].isalnum() or rest[0] in "-_" or unicodedata.category(rest[0])[0] == "M"):
         return None
-    if len(parts) < 2 or not all(parts) or not 2 <= len(ending) <= 24 or ending in _FILE_ENDINGS:
+    if len(parts) < 2 or not all(parts) or not 2 <= len(ending) <= (63 if ending.startswith("xn--") else 24) or ending in _FILE_ENDINGS:
         return None
     return ".".join([*parts[:-1], ending])
 
@@ -448,7 +528,7 @@ def _esc(s: str) -> str:
 
 class _N:
     """An inline node, in a linked chain while the delimiters are matched."""
-    __slots__ = ("kind", "text", "children", "prev", "next", "ch", "count", "orig",
+    __slots__ = ("kind", "text", "children", "prev", "next", "before", "after", "ch", "count", "orig",
                  "can_open", "can_close", "seq", "active", "url")
 
     def __init__(self, kind: str, text: str = "") -> None:
@@ -457,6 +537,8 @@ class _N:
         self.children: list[_N] = []
         self.prev: _N | None = None
         self.next: _N | None = None
+        self.before: _N | None = None       # the delimiters either side, while they are matched
+        self.after: _N | None = None
         self.ch = ""
         self.count = self.orig = 0
         self.can_open = self.can_close = False
@@ -554,66 +636,67 @@ def _plain_nodes(nodes: list[_N]) -> str:
 
 
 def _process_emphasis(first: _N) -> None:
-    """CommonMark's delimiter matching over the chain after `first`, plus ~~strike~~."""
-    ds: list[_N] = []
+    """CommonMark's delimiter matching over the chain after `first`, plus ~~strike~~. The
+    delimiters are a chain of their own, so that taking one out costs the same in any answer."""
+    last = first
+    first.before = first.after = None
     x = first.next
     while x is not None:
         if x.kind == "delim":
-            ds.append(x)
+            x.before, x.after, last.after = last, None, x
+            last = x
         x = x.next
+
+    def drop(d: _N) -> None:
+        d.before.after = d.after
+        if d.after is not None:
+            d.after.before = d.before
+
     bottoms: dict[tuple, int] = {}
-    ci = 0
-    while ci < len(ds):
-        c = ds[ci]
+    c = first.after
+    while c is not None:
         if not c.can_close:
-            ci += 1
+            c = c.after
             continue
         key = (c.ch, c.can_open, c.orig % 3)
         bottom = bottoms.get(key, -1)
-        found = -1
-        j = ci - 1
-        while j >= 0 and ds[j].seq > bottom:
-            o = ds[j]
-            if o.ch == c.ch and o.can_open:
-                if c.ch == "~" or not ((o.can_close or c.can_open)
-                                       and (o.orig + c.orig) % 3 == 0
-                                       and not (o.orig % 3 == 0 and c.orig % 3 == 0)):
-                    found = j
-                    break
-            j -= 1
-        if found < 0:
-            bottoms[key] = ds[ci - 1].seq if ci > 0 else -1
+        o = c.before
+        while o is not first and o.seq > bottom:
+            if o.ch == c.ch and o.can_open and (
+                    c.ch == "~" or not ((o.can_close or c.can_open) and (o.orig + c.orig) % 3 == 0
+                                        and not (o.orig % 3 == 0 and c.orig % 3 == 0))):
+                break
+            o = o.before
+        else:
+            bottoms[key] = c.before.seq if c.before is not first else -1
             if not c.can_open:
                 c.kind, c.text = "text", c.ch * c.count
-                del ds[ci]
-            else:
-                ci += 1
+                drop(c)
+            c = c.after
             continue
-        o = ds[found]
         use = 2 if c.ch == "~" or (o.count >= 2 and c.count >= 2) else 1
         node = _N("strike" if c.ch == "~" else "strong" if use == 2 else "emph")
-        inner: list[_N] = []
         y = o.next
         while y is not c:
-            inner.append(y)
+            node.children.append(y)
             y = y.next
-        node.children = inner
         o.next, node.prev, node.next, c.prev = node, o, c, node
-        for d in ds[found + 1:ci]:
+        d = o.after
+        while d is not c:
             d.kind, d.text = "text", d.ch * d.count
-        del ds[found + 1:ci]
-        ci = found + 1
+            d = d.after
+        o.after, c.before = c, o
         o.count -= use
         c.count -= use
         if o.count == 0:
             o.prev.next, node.prev = node, o.prev
-            del ds[found]
-            ci -= 1
+            drop(o)
         if c.count == 0:
             node.next = c.next
             if c.next:
                 c.next.prev = node
-            del ds[ci]
+            drop(c)
+            c = c.after
 
 
 class _Parser:
@@ -846,6 +929,19 @@ def inline_markup(text: str, *, code_bg: str | None = "#ffffff1a", link_color: s
                        link_color if _valid_color(link_color) else None)
     except Exception:  # never fail a redraw over odd text
         return _esc(s)
+
+
+def read_out(text: str) -> str:
+    """An answer as a screen reader should say it: its words, without the marks that format them."""
+    said = []
+    for block in parse(text):
+        if block.kind == "table":
+            said += [", ".join(plain_text(cell) for cell in row if cell.strip()) for row in block.rows]
+        elif block.kind == "list":
+            said += [(marker + " " if marker != "•" else "") + plain_text(item) for marker, item in block.items]
+        else:
+            said.append(block.body if block.kind == "code" else plain_text(block.body))
+    return "\n".join(line for line in "\n".join(said).split("\n") if line.strip())
 
 
 def plain_text(text: str) -> str:

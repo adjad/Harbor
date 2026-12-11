@@ -685,12 +685,15 @@ async def prewarm(client) -> str:
     note_intent()
     if remote_only_profile() is not None or getattr(client, "managed", False) is not True:
         return "remote"
-    bundled = bundled_engine(client)
+    # On Linux the service runs its own engine, for Harbor alone, as the bundled one is.
+    bundled = bundled_engine(client) or getattr(client, "_owned_engine", False) is True
     if not bundled and not (omlx_app(client) and _state.parked):
         return "external"              # only a model Save memory parked comes back early there
     if idle.foreground_busy():
         return "busy"                  # the turn loads it
-    if pressure_level() == CRITICAL and not _stage_mode():
+    # Linux has no compressed memory to fall back on, so an early load stops sooner there.
+    tight = (WARN, CRITICAL) if getattr(client, "_owned_engine", False) is True else (CRITICAL,)
+    if pressure_level() in tight and not _stage_mode():
         return "pressure"              # leave it to a turn (Demo mode loads anyway)
     if _prewarm_task is not None and not _prewarm_task.done():
         return "loading"
@@ -739,7 +742,9 @@ async def load_for_brief(client, *, asked: bool) -> str:
             return "pressure"
         if not asked and save_memory() and _state.parked:
             return "parked"
-        if bundled_engine(client):
+        if getattr(client, "_owned_engine", False) is True:
+            pass                        # Linux: the only other model there is Harbor's own for search
+        elif bundled_engine(client):
             try:
                 warm = set(client.keep_warm())
             except Exception:  # noqa: BLE001 — unknown keep-warm set: allow nothing extra

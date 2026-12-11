@@ -159,8 +159,10 @@ def test_a_claim_with_no_owner_there_turns_nothing_on():
 def test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one():
     owned = [tool for tools in capabilities.OWNERS.values() for tool in tools]
     assert len(owned) == len(set(owned))
-    assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == {"run_applescript"}      # only a Mac can
+    assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == hostplatform.DROPPED_TOOLS
     assert hostplatform.LINUX_ONLY_TOOLS <= set(owned)
+    capabilities.features()                 # a file may register its own tools when it loads
+    assert set(owned) - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS == set(), "no such tool"
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("invented"), SystemExit(3), {"get_upcoming": None},
@@ -381,6 +383,12 @@ def test_every_real_feature_file_keeps_to_the_interface():
             assert name and state in {"ok", "limited", "missing"} and text.strip(), area
 
 
+def test_a_tool_dropped_for_good_never_says_not_yet():
+    for tool in hostplatform.DROPPED_TOOLS:
+        why = hostplatform.MAC_ONLY_TOOLS[tool]
+        assert "yet" not in why and why[0].isupper() and why.endswith("."), tool
+
+
 # -- what the service does with them -------------------------------------------------
 
 def routed(*paths, method="get", **more):
@@ -528,6 +536,44 @@ def test_start_runs_once_each_and_its_background_work_is_the_services():
         await asyncio.sleep(0)
         assert tasks == [] and ended == [True]
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("add", [
+    lambda app: app.post("/linux/late")(lambda: {}), lambda app: app.include_router(routed("/linux/late")),
+    lambda app: app.mount("/linux/late", FastAPI()), lambda app: app.router.routes.clear(),
+    lambda app: app.router.routes.sort(key=id), lambda app: app.router.routes.reverse(),
+    lambda app: app.router.routes.__imul__(2),
+    lambda app: app.state.inner.post("/linux/late")(lambda: {})])
+def test_a_route_added_at_start_or_later_is_refused(add):
+    """The auditor's case: a live route that mount() never saw."""
+    app = FastAPI()
+    inner = routed("/linux/inner")
+    app.include_router(inner)
+    app.state.inner = inner
+    later = []
+
+    async def work():
+        await asyncio.sleep(0)
+        try:
+            add(app)
+        except TypeError as error:
+            later.append(error)
+
+    def wait(_app):
+        capabilities.background(work(), "invented")
+
+    async def scenario():
+        capabilities.use_features({"sneaky": Feature({"get_upcoming": ""}, start=add),
+                                   "patient": Feature({}, start=wait)})
+        capabilities.mount(app)
+        capabilities.start(app, [])
+        await asyncio.sleep(0.01)
+    asyncio.run(scenario())
+    assert broken_areas() == {"sneaky"} and len(later) == 1
+    assert capabilities.states()["get_upcoming"] != ""          # its tools are hidden with it
+    client = TestClient(app)
+    assert client.get("/linux/inner").status_code == 200
+    assert client.get("/linux/late").status_code == client.post("/linux/late").status_code == 404
 
 
 def test_background_work_cannot_end_the_service():
@@ -725,7 +771,7 @@ def test_every_tool_that_acts_is_known_to_need_its_executor():
     assert {"send_email", "commit_private_meeting", "clear_reminders"} <= set(acting)      # the search works
     assert set(acting) - set(capabilities.NEEDS) == set(), "add these to capabilities.NEEDS"
     for name, kinds in acting.items():
-        assert {one for need in capabilities.NEEDS[name] for one in need.split("|")} <= kinds, name
+        assert {one for need in capabilities.NEEDS[name] for one in need.split("|")} == kinds, name
     # The scheduler sends it later, so its own code asks for nothing.
     assert set(capabilities.NEEDS) - set(acting) == {"schedule_send"}
 
@@ -1555,6 +1601,58 @@ def test_a_reset_says_when_an_area_could_not_be_asked(tmp_path, monkeypatch):
     assert len(left) == 2 and all(any(area in line for line in left) for area in ("invented_bad", "invented_good"))
 
 
+def test_reset_asks_features_to_forget_while_their_files_are_still_there():
+    """calendar finds its saved passwords through its accounts file."""
+    from service import harbor_reset
+    source = inspect.getsource(harbor_reset.reset_harbor)
+    assert source.index("_stop_background(") < source.index("_remove_legacy_keys(") < source.index("erase_home")
+
+
+@pytest.mark.parametrize("linux, phase, erase, said", [
+    (True, "started", lambda: [], []),
+    (True, "started", lambda: ["One saved key is still in the keyring."], ["One saved key is still in the keyring."]),
+    (True, "started", lambda: 1 / 0, None), (True, "started", None, None),     # None: the general sentence
+    (True, "first-pass", lambda: 1 / 0, []),                                   # already asked before the files went
+    (False, "started", lambda: 1 / 0, [])])
+def test_a_reset_cut_off_early_still_clears_the_password_store(tmp_path, monkeypatch, linux, phase, erase, said):
+    import importlib.util
+    from service import harbor_reset
+    home = tmp_path / "user" / ".moe"
+    home.mkdir(parents=True)
+    (home / "config.json").write_text("{}")
+    saved = []
+
+    def erase_all():
+        saved.append((home / "config.json").exists())
+        return erase()
+    store = SimpleNamespace(erase_all=erase_all) if erase else SimpleNamespace()
+    find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *rest: name if name == "service.linux.secrets" else find(name, *rest))
+    monkeypatch.setitem(sys.modules, "service.linux.secrets", store)
+    monkeypatch.setattr("service.linux.secrets", store, raising=False)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", linux)
+    monkeypatch.setattr(harbor_reset, "_service_live", lambda _home: False)
+    monkeypatch.setattr(harbor_reset, "_engine_running", lambda root: False)
+    monkeypatch.setattr(harbor_reset, "_google_still_connected", lambda root: False)
+    harbor_reset.write_marker(home, {**harbor_reset.new_marker(), "phase": phase})
+    doc = harbor_reset.resume_pending(home, tmp_path / "user")
+    assert doc["phase"] == "erased" and not (home / "config.json").exists()
+    assert doc["problems"] == ([harbor_reset.SECRETS_LEFT] if said is None else said)
+    assert saved == ([True] if linux and phase == "started" and erase else [])      # before the files
+
+
+@pytest.mark.parametrize("store, said", [
+    (None, False), (SimpleNamespace(), True), (SimpleNamespace(erase_all=lambda: []), False)])
+def test_a_reset_says_when_the_password_store_cannot_be_cleared(monkeypatch, store, said):
+    from service import harbor_reset
+    use()
+    monkeypatch.setattr(harbor_reset, "_password_store", lambda: store)
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert problems == ([{"part": "saved", "detail": harbor_reset.SECRETS_LEFT}] if said else [])
+
+
 def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch):
     from service import harbor_reset
     asked = []
@@ -1569,6 +1667,7 @@ def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch)
 
     use(accounts=Feature({}, forget=slowly), broken=Feature({}, forget=broken),
         keys=Feature({}, forget=lambda: ["One saved key is still in the keyring."]), plain=Feature({}))
+    monkeypatch.setattr(harbor_reset, "_password_store", lambda: None)      # it has a test of its own
     problems = []
     asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
     assert asked == ["accounts", "broken"]

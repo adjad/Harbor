@@ -67,6 +67,8 @@ _NOT_INHERITED = frozenset({
 })
 _PR_SET_PDEATHSIG, _PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 1, 3, 4
 PRIVATE_UMASK = 0o077
+# Who runs the engine: "service" (also when unset) or "launcher".
+ENGINE_OWNER = "HARBOR_ENGINE_OWNER"
 
 
 class LaunchError(RuntimeError):
@@ -361,8 +363,11 @@ def _open_data_lock(environ) -> int:
         raise LaunchError(f"cannot lock Harbor's data folder at {path}: {error}") from None
 
 
-def _take_lock(fd: int, refusal: str) -> int:
-    """`fd`, locked. When the launcher that had the lock is gone its service is ending, so
+_LOCK_UNSUPPORTED = (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL)
+
+
+def _take_lock(fd: int, folder: Path, refusal: str, advice: str) -> int:
+    """`fd`, a file in or for `folder`, locked. When the launcher that had the lock is gone its service is ending, so
     this waits for that; when it still runs, LaunchError(refusal)."""
     deadline = time.monotonic() + ORPHAN_TIMEOUT
     try:
@@ -378,7 +383,10 @@ def _take_lock(fd: int, refusal: str) -> int:
         os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
     except OSError as error:
         os.close(fd)
-        raise LaunchError(f"cannot lock Harbor's files: {error}") from None
+        if error.errno in _LOCK_UNSUPPORTED:
+            raise LaunchError(f"the disk that holds {folder} can't lock files, so Harbor can't keep its data "
+                              f"safe there. {advice}") from None
+        raise LaunchError(f"cannot lock {folder}: {error.strerror or error}") from None
     except LaunchError:
         os.close(fd)
         raise
@@ -466,6 +474,10 @@ class Settings:
     service_umask: int | None = None
     engine_timeout: float = ENGINE_START_TIMEOUT
     service_timeout: float = SERVICE_START_TIMEOUT
+    # The service starts, chooses and stops the engine itself (service/engine/linux). Then
+    # no model is needed to start: Harbor's setup downloads one. Otherwise this launcher
+    # starts one engine on a loopback port and the service only talks to it.
+    service_owns_engine: bool = False
     engine_command: Callable[..., list[str]] = engine_command
     service_command: Callable[[Path, int, int, int], list[str]] = service_command
 
@@ -479,7 +491,8 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
         backend_root=layout.backend_root, site_packages=layout.site_packages,
         runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
         environ=dict(environ), temperature=engine_temperature(environ),
-        service_umask=service_umask)
+        service_umask=service_umask,
+        service_owns_engine=(environ.get(ENGINE_OWNER) or "service") == "service")
 
 
 class Launcher:
@@ -528,14 +541,15 @@ class Launcher:
     def start(self) -> None:
         if not self.s.engine_server.is_file():
             raise LaunchError(f"llama-server not found at {self.s.engine_server}")
-        if not self.s.model.is_file():
+        if not self.s.service_owns_engine and not self.s.model.is_file():
             raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
         try:
             close_to_debuggers()                # before there is a key to find
             self._take_data_lock()
             self._take_runtime_lock()
             paths.private_dir(self.s.logs)      # Reset Harbor deletes it
-            self._start_engine()
+            if not self.s.service_owns_engine:
+                self._start_engine()
             self._start_service()
         except BaseException:
             self.stop()
@@ -547,8 +561,9 @@ class Launcher:
         databases."""
         root = paths.data_root(self.s.environ)
         self._data_lock_fd = _take_lock(
-            _open_data_lock(self.s.environ),
-            f"Harbor is already running with the same data ({root}). Ask there, or quit it and try again.")
+            _open_data_lock(self.s.environ), root,
+            f"Harbor is already running with the same data ({root}). Ask there, or quit it and try again.",
+            "Set HARBOR_HOME to a folder on this computer's own disk.")
 
     def _take_runtime_lock(self) -> None:
         """One launcher per runtime directory. Holding the lock also proves that key
@@ -557,8 +572,9 @@ class Launcher:
         The service holds the same lock until it has ended. When the launcher that took it
         is gone, its service is ending, so this waits for that rather than refusing."""
         self._lock_fd = _take_lock(
-            os.open(self.s.runtime / "launcher.lock", _LOCK_FLAGS, 0o600),
-            f"Harbor is already running with other data, and {self.s.runtime} has room for one. Quit it and try again.")
+            os.open(self.s.runtime / "launcher.lock", _LOCK_FLAGS, 0o600), self.s.runtime,
+            f"Harbor is already running with other data, and {self.s.runtime} has room for one. Quit it and try again.",
+            "Set XDG_STATE_HOME to a folder on this computer's own disk.")
         for name in ("engine.key", "app.key"):
             try:
                 os.unlink(self.s.runtime / name)
@@ -623,6 +639,12 @@ class Launcher:
                                   model_id=self.s.model_id, context=self.s.context,
                                   generation=generation, site_packages=self.s.site_packages,
                                   launch_nonce=self._launch_nonce, environ=self.s.environ)
+        env.pop(ENGINE_OWNER, None)
+        if self.s.service_owns_engine:
+            env = {name: value for name, value in env.items()
+                   if name not in ("HARBOR_ENGINE_URL", "HARBOR_ENGINE_KEY_FILE", "HARBOR_ENGINE_MODEL",
+                                   "HARBOR_ENGINE_CONTEXT")}
+            env[ENGINE_OWNER] = "service"
         self.say("Starting the service…")
         listener, path = listening_socket(self.s.runtime)
         self._secrets.append(path)      # removed with the keys

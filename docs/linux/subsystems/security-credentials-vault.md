@@ -531,8 +531,27 @@ This section adds the rules for the two forms and for the policy tables.
   the seccomp filter: it refuses creating or connecting `AF_UNIX` sockets, and any other socket
   family the profile does not allow. That filter is what keeps a tool off the session bus, the
   keyring socket and Harbor's own sockets (the backend socket and the engine socket).
-- **Neither works.** Skill tools and the attachment reader refuse and say why, and every shell
-  command asks. Full access is offered only after a probe passes (main design section 8).
+- **Neither works.** Commands, skill tools and document readers are refused and say why. Full
+  access is offered only after a probe passes (main design section 8).
+- **How a command is handed over.** In an open file with no name, never on a command line:
+  `systemd-run` expands `$` in its command line from v258, and any version writes that line to the
+  journal. The helper writes "started" to a second such file just before the command begins, and
+  seals it. "Nothing was run" is said only without that word, never from an exit code or a text.
+- **Known limits of what is built.**
+  - A startup file that isn't there can't be made read-only. One that appears while a command runs
+    is moved aside when the command ends, whoever made it, and the person is told. Until then
+    something that starts in that moment could read it. The same goes for a link on the way to a
+    startup file or to Harbor's data, which is pointed back.
+  - Data and keyring folders are never moved. Harbor makes its own before a command, so they are
+    hidden. A keyring folder that appears while a command runs can be seen by that one command.
+  - Landlock has no rule for modes and times. Where this form is used, a command can
+    `chmod` files in Harbor's folder while it runs. Harbor puts the modes back when it ends. In an
+    archive install the same holds for Harbor's program files, and there they are not put back:
+    the person installs Harbor again.
+  - Landlock can't hide that a file exists: names can be found by trying them.
+  - Neither form can tell this computer from the internet. A command can reach every local port
+    but Harbor's and the engine's. A skill's tool can reach ports 53, 80 and 443, and send UDP, on
+    this computer too. The Mac refuses a skill all of this computer. The card for a new tool says so.
 - **Resource limits.** A transient `systemd --user` scope (`systemd-run --user --scope`) sets
   memory, task and CPU limits. I/O limits are not set by default.
 - **Policy tables** (`service/safety/policy.py`, `config/policy.yaml`): already present and

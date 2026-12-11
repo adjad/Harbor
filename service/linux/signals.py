@@ -3,7 +3,8 @@
 Every reading comes from the first source that answers, and an answer nobody gave is None
 (or "unknown"), never 0: 0 idle seconds would mean "the person is here" and quietly stop
 all idle work. Nothing here raises. Polled sources are kept for 5 seconds and none may hold
-a caller for more than 2, because a stuck bus must not stall the service.
+a caller for more than 2, because a stuck bus must not stall the service. The lock is kept
+for half a second and answers within 1, because speech has to stop when the screen locks.
 
 The probes are synchronous: call them from a worker thread. D-Bus goes through
 service.linux.bus, imported when needed; a missing library, a refusal or a timeout all mean
@@ -19,6 +20,7 @@ import importlib
 import logging
 import math
 import os
+import queue
 import threading
 import time
 from pathlib import Path
@@ -34,6 +36,8 @@ SYS = Path("/sys")
 
 CACHE_S = 5.0                  # how long a polled reading is kept
 PROBE_S = 2.0                  # the longest any one source may take
+LOCK_CACHE_S = 0.5             # the same two for the lock, which is asked once a second
+LOCK_PROBE_S = 1.0
 TICK_S = 30.0                  # how often the clock is checked for a sleep
 SLEEP_GROWTH_S = 1.0           # more suspended time than this between ticks means it slept
 DEDUP_S = 60.0                 # a second notice of the same wake inside this is the same wake
@@ -55,6 +59,21 @@ MUTTER_DISPLAY = "org.gnome.Mutter.DisplayConfig"
 MUTTER_DISPLAY_PATH = "/org/gnome/Mutter/DisplayConfig"
 UPOWER_PATH = "/org/freedesktop/UPower"
 PROPERTIES = "org.freedesktop.DBus.Properties"
+# (D-Bus name and interface, path) of the screen savers that say whether they are on. The card
+# asks the same ones by the same rule: linux/harbor_shell/card/aloud.py.
+SCREEN_SAVERS = (
+    ("org.freedesktop.ScreenSaver", "/ScreenSaver"),                    # KDE
+    ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),    # light-locker
+    ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+    ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver"),
+    ("org.mate.ScreenSaver", "/org/mate/ScreenSaver"),
+    ("org.xfce.ScreenSaver", "/org/xfce/ScreenSaver"),
+)
+# "I am not here", "I have no such thing", and logind's "you have no session": no word about a lock.
+# GNOME answers NotSupported under the freedesktop name.
+NO_WORD = frozenset({*("org.freedesktop.DBus.Error." + name for name in (
+    "ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface", "UnknownMethod",
+    "UnknownProperty", "NotSupported")), "org.freedesktop.login1.NoSessionForPID"})
 # (D-Bus name and interface, path): the newer name first. tuned-ppd answers the same way.
 PROFILE_DAEMONS = (
     ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
@@ -63,6 +82,8 @@ PROFILE_DAEMONS = (
 
 _lock = threading.RLock()
 _cache: dict[str, tuple[float, object]] = {}
+_generation = 0                                 # drop_caches() adds one; older readings aren't kept
+_lock_probes: dict[str, threading.Thread] = {}  # the lock question still out, per source
 _idle_source: Callable[[], float | None] | None = None
 _critical_streak = 0
 _swapin: int | None = None
@@ -93,21 +114,26 @@ def _bounded(probe: Callable[[], object]):
     return box[0] if box else None
 
 
-def _cached(key: str, read: Callable[[], object]):
+def _cached(key: str, read: Callable[[], object], keep: float = CACHE_S):
     now = time.monotonic()
     with _lock:
         hit = _cache.get(key)
-        if hit and now - hit[0] < CACHE_S:
+        if hit and now - hit[0] < keep:
             return hit[1]
+        begun = _generation
     value = read()
     with _lock:
-        _cache[key] = (time.monotonic(), value)
+        if begun == _generation:            # a lock or a wake while reading makes it stale
+            _cache[key] = (time.monotonic(), value)
     return value
 
 
 def drop_caches() -> None:
-    """Forget kept readings, so the next question reads the system again."""
+    """Forget kept readings, so the next question reads the system again. A reading already
+    under way when this is called is not kept either."""
+    global _generation
     with _lock:
+        _generation += 1
         _cache.clear()
 
 
@@ -273,6 +299,120 @@ def idle_seconds() -> float | None:
     return _cached("idle", _read_idle)[0]
 
 
+# -- lock -----------------------------------------------------------------------------
+
+def _lock_answer(mod, ask: Callable[[], object]) -> bool | None:
+    """Whether this source says locked. An answer that isn't False, or a refusal, counts as
+    locked; only "I'm not here" and "I don't know that" are no word about it."""
+    try:
+        return ask() is not False
+    except mod.BusError as error:
+        return None if error.name in NO_WORD else True
+
+
+def _lock_logind(mod, bus) -> bool | None:
+    return _lock_answer(mod, lambda: bus.get(LOGIND, LOGIND_PATH + "/session/auto", LOGIND_SESSION,
+                                             "LockedHint", timeout=LOCK_PROBE_S))
+
+
+def _lock_savers(mod, bus) -> bool | None:
+    """One after another: a saver that keeps the rest waiting counts as locked anyway."""
+    running, found = set(bus.names()), None         # asking one that isn't running could start it
+    for name, path in SCREEN_SAVERS:
+        if name in running:
+            says = _lock_answer(mod, lambda name=name, path=path: bus.call(
+                name, path, name, "GetActive", timeout=LOCK_PROBE_S)[0])
+            if says:
+                return True
+            found = found if says is None else False
+    return found
+
+
+# Connecting failed because there is no bus to ask: no library, no socket file, or a socket
+# file nobody listens on. Anything else, such as a bus that refuses to let us in, may hide a lock.
+_NO_BUS = (ImportError, FileNotFoundError, ConnectionRefusedError)
+
+
+def _no_bus_at(mod, which: str) -> bool:
+    """Whether the address says there is no bus Harbor can reach: none set, switched off
+    ("disabled:"), or only transports the library can't use (tcp:). Only unix: is used."""
+    address = getattr(mod, "address", None)
+    if address is None:
+        return False
+    try:
+        found = address(which)
+    except mod.BusError:
+        return True
+    return not any(entry.strip().startswith("unix:") for entry in str(found).split(";"))
+
+
+def _ask_lock(which: str, ask: Callable) -> bool | None:
+    try:
+        mod = _bus_module()
+    except ImportError:
+        return None
+    if _no_bus_at(mod, which):
+        return None
+    connected = False
+    try:
+        with mod.connect(which) as bus:
+            connected = True
+            return ask(mod, bus)
+    except mod.BusError as error:
+        # No bus here is no word: nothing could ever tell. A bus that is there and turns us
+        # away, or fails later, counts as locked.
+        if connected or error.__context__ is None:
+            return True
+        return None if isinstance(error.__context__, _NO_BUS) else True
+
+
+def _read_lock() -> tuple[bool | None, str]:
+    """logind and the screen savers at once, within LOCK_PROBE_S. No answer by then is "locked"."""
+    said: queue.SimpleQueue = queue.SimpleQueue()
+
+    def ask(backend: str, which: str, probe: Callable) -> None:
+        locked: bool | None = True
+        try:
+            locked = _ask_lock(which, probe)
+        except Exception:  # noqa: BLE001 - what went wrong may be hiding a lock
+            log.debug("lock probe failed", exc_info=True)
+        said.put((backend, locked))
+
+    asks = (("logind", "system", _lock_logind), ("screensaver", "session", _lock_savers))
+    with _lock:
+        # One question out per source. One still waiting from before is a source that hasn't
+        # answered, which counts as locked; asking again would only pile up threads and sockets.
+        if any(thread.is_alive() for thread in _lock_probes.values()):
+            return True, "no answer"
+        for backend, which, probe in asks:
+            thread = threading.Thread(target=ask, args=(backend, which, probe),
+                                      name="harbor-signal-probe", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:                # no more threads: nothing can say it's unlocked
+                return True, "no answer"
+            _lock_probes[backend] = thread
+    until = time.monotonic() + LOCK_PROBE_S
+    found: tuple[bool | None, str] = (None, "none")
+    for _ in asks:
+        try:
+            backend, locked = said.get(timeout=max(until - time.monotonic(), 0.0))
+        except queue.Empty:
+            return True, "no answer"
+        if locked:
+            return True, backend
+        if locked is False:
+            found = (False, backend)
+    return found
+
+
+def screen_locked() -> bool | None:
+    """True when anything says the screen is locked, or is there and doesn't answer. False when
+    something says it isn't and nothing counts as locked. None when nothing here can tell. A locker
+    that tells nobody (swaylock on its own) can't be seen, so False is not a promise."""
+    return _cached("lock", _read_lock, LOCK_CACHE_S)[0]
+
+
 # -- session --------------------------------------------------------------------------
 
 def _screen_mutter() -> bool | None:
@@ -289,23 +429,25 @@ def _screen_x11() -> bool | None:
     return _x_query(_dpms_awake)
 
 
-def _read_session() -> tuple[tuple[bool | None, bool | None, bool | None], dict[str, str]]:
+def _read_session() -> tuple[tuple[bool | None, bool | None], dict[str, str]]:
+    """(active, screen awake). The lock has a reading of its own: see screen_locked()."""
     props = _logind_session()
-    flags = [props.get(key) if props else None for key in ("Active", "LockedHint")]
-    active, locked = (flag if isinstance(flag, bool) else None for flag in flags)
+    active = props.get("Active") if props else None
+    active = active if isinstance(active, bool) else None
     awake, screen_backend = None, "none"
     for backend, probe in (("mutter", _screen_mutter), ("dpms", _screen_x11)):
         value = _bounded(probe)
         if isinstance(value, bool):
             awake, screen_backend = value, backend
             break
-    return (active, locked, awake), {"session": "logind" if props else "none",
-                                     "screen": screen_backend}
+    return (active, awake), {"session": "logind" if props else "none",
+                             "screen": screen_backend}
 
 
 def session_state() -> tuple[bool | None, bool | None, bool | None]:
     """(active, locked, screen awake); each None where no source says."""
-    return _cached("session", _read_session)[0]
+    active, awake = _cached("session", _read_session)[0]
+    return active, screen_locked(), awake
 
 
 # -- power ----------------------------------------------------------------------------
@@ -577,8 +719,9 @@ def start() -> None:
         if _started:
             return
         _started = True
-    from service.linux import capabilities
+    from service.linux import capabilities, wl_helper
     capabilities.background(_run(), "linux-signals")
+    wl_helper.start()
 
 
 # -- for the route --------------------------------------------------------------------
@@ -586,13 +729,14 @@ def start() -> None:
 def snapshot() -> dict:
     """Every reading with the source that gave it ("none" where nothing did)."""
     idle, idle_backend = _cached("idle", _read_idle)
-    (active, locked, awake), session_backends = _cached("session", _read_session)
+    (active, awake), session_backends = _cached("session", _read_session)
+    locked, lock_backend = _cached("lock", _read_lock, LOCK_CACHE_S)
     info = _cached("power", _read_power)
     level, pressure_backend = _cached("pressure", _read_pressure)
     return {
         "idle": {"seconds": idle, "backend": idle_backend},
         "session": {"active": active, "locked": locked, "screen_awake": awake,
-                    "backends": session_backends},
+                    "backends": {**session_backends, "lock": lock_backend}},
         "power": {"on_ac": info["on_ac"], "percent": info["percent"],
                   "low_power": info["low_power"], "backend": info["backend"],
                   "profile_backend": info["profile_backend"]},

@@ -21,16 +21,102 @@ import cairo  # noqa: E402,F401  (GTK hands cairo contexts to icon drawing)
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
 from . import icons, theme, tokens  # noqa: E402
+from .markdown_text import whole  # noqa: E402
 
 Action = Callable[[], Any]
 
 
 def spoken(widget: Gtk.Widget, name: str, description: str = "") -> Gtk.Widget:
     """Sets what a screen reader says for this widget."""
-    widget.update_property([Gtk.AccessibleProperty.LABEL], [name])
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [whole(name)])
     if description:
-        widget.update_property([Gtk.AccessibleProperty.DESCRIPTION], [description])
+        widget.update_property([Gtk.AccessibleProperty.DESCRIPTION], [whole(description)])
     return widget
+
+
+def can_announce(widget: Gtk.Widget) -> bool:
+    """Whether GTK has a screen reader's bus to speak to. Without one it uses a stand-in that cannot
+    announce, and its `announce` then crashes (seen in GTK 4.14, still so in 4.20)."""
+    context = widget.get_at_context()
+    return context is not None and context.__gtype__.name != "GtkTestATContext"
+
+
+unlocked: Callable[[Callable[[], Any]], Any] = lambda then: then()
+"""Set by the card: runs `then` unless the screen is locked."""
+heard: Callable[[Callable[[], Any]], Any] = lambda then: then()
+"""Set by the card: runs `then` if the screen is not locked and a screen reader listens."""
+
+
+def announce(widget: Gtk.Widget, words: str, *, urgent: bool = False,
+             still: Callable[[], bool] = lambda: True) -> None:
+    """A screen reader says `words`, if one listens and the screen is not locked. `still` is asked
+    just before. Never call the widget's own `announce`: see `can_announce`."""
+    def say() -> None:
+        if still() and can_announce(widget):
+            priority = Gtk.AccessibleAnnouncementPriority
+            widget.announce(whole(words), priority.HIGH if urgent else priority.MEDIUM)
+
+    heard(say)
+
+
+readable: Callable[[], bool] = lambda: True
+"""Set by the card: False while it is still opening, when nothing on it can be read yet."""
+
+
+def when_painted(widget: Gtk.Widget, done: Action) -> Action:
+    """Runs `done` once `widget` has really been on the screen for a frame, which can be long after
+    it was made: the first frames on a new computer take half a second. Returns what cancels it."""
+    left, tick = [2], 0
+
+    def step(_widget, _clock) -> bool:
+        left[0] = left[0] - 1 if widget.get_mapped() and readable() else 2
+        if left[0] > 0:
+            return GLib.SOURCE_CONTINUE
+        done()
+        return GLib.SOURCE_REMOVE
+
+    def cancel() -> None:
+        if left[0] > 0:
+            left[0] = 0
+            widget.remove_tick_callback(tick)
+
+    tick = widget.add_tick_callback(step)
+    return cancel
+
+
+def set_waiting(button: Gtk.Widget, on: bool) -> None:
+    """A button whose press does not count yet: dimmed, and "unavailable" to a screen reader. It
+    keeps its place and the keyboard, and takes the press itself, so nothing under it gets one."""
+    toggle_class(button, "waiting", on)
+    button.update_state([Gtk.AccessibleState.DISABLED], [on or not button.get_sensitive()])
+
+
+def when_settled(widget: Gtk.Widget, buttons: Iterable[Gtk.Widget], seconds: float, painted: Action) -> Action:
+    """`buttons` show that they wait until `widget` has been in sight for `seconds`. `painted` runs
+    when that time starts, for whoever decides whether a press counts. Returns what cancels it."""
+    buttons, timer = list(buttons), [0]
+    for button in buttons:
+        set_waiting(button, True)
+
+    def over() -> bool:
+        timer[0] = 0
+        for button in buttons:
+            set_waiting(button, False)
+        return GLib.SOURCE_REMOVE
+
+    def seen() -> None:
+        painted()
+        timer[0] = GLib.timeout_add(int(seconds * 1000) + 5, over)      # never before a press counts
+
+    stop = when_painted(widget, seen)
+
+    def cancel() -> None:
+        stop()
+        if timer[0]:
+            GLib.source_remove(timer[0])
+            timer[0] = 0
+
+    return cancel
 
 
 def classes(widget: Gtk.Widget, *names: str) -> Gtk.Widget:
@@ -98,7 +184,7 @@ def divider(vertical: bool = False, margin: int = 0) -> Gtk.Widget:
     if vertical:
         line.set_margin_start(margin)
         line.set_margin_end(margin)
-        line.set_vexpand(True)
+        line.set_size_request(1, 16)
     else:
         line.set_margin_top(margin)
         line.set_margin_bottom(margin)
@@ -106,14 +192,85 @@ def divider(vertical: bool = False, margin: int = 0) -> Gtk.Widget:
     return line
 
 
-def flow(*children: Gtk.Widget, spacing: int = 6) -> Gtk.FlowBox:
-    """Chips and buttons that wrap onto further lines."""
-    box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=spacing, row_spacing=spacing,
-                      max_children_per_line=50, homogeneous=False, halign=Gtk.Align.START)
-    for child in children:
-        box.append(child)
-        child.get_parent().set_focusable(False)
-    return box
+def wrap_lines(width: int, gap: int, widths: list[int]) -> list[list[int]]:
+    """Which items share each line of `width`."""
+    lines: list[list[int]] = []
+    used = 0
+    for i, wide in enumerate(widths):
+        if lines and used + gap + wide <= width:
+            lines[-1].append(i)
+            used += gap + wide
+        else:
+            lines.append([i])
+            used = wide
+    return lines
+
+
+def children_of(widget: Gtk.Widget) -> list[Gtk.Widget]:
+    found, child = [], widget.get_first_child()
+    while child is not None:
+        found.append(child)
+        child = child.get_next_sibling()
+    return found
+
+
+class _FlowLayout(Gtk.LayoutManager):
+    __gtype_name__ = "HarborFlowLayout"
+    gap = 0
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _parts(self, widget) -> list[tuple[Gtk.Widget, int, int]]:
+        return [(c, c.measure(Gtk.Orientation.HORIZONTAL, -1)[1], c.measure(Gtk.Orientation.VERTICAL, -1)[1])
+                for c in children_of(widget) if c.should_layout()]
+
+    def _lines(self, parts, width: int) -> list[list[tuple[Gtk.Widget, int, int]]]:
+        return [[parts[i] for i in line] for line in wrap_lines(width, self.gap, [p[1] for p in parts])]
+
+    def do_measure(self, widget, orientation, for_size):
+        parts = self._parts(widget)
+        if not parts:
+            return 0, 0, -1, -1
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return (max(p[0].measure(orientation, -1)[0] for p in parts),
+                    sum(p[1] for p in parts) + self.gap * (len(parts) - 1), -1, -1)
+        lines = self._lines(parts, for_size) if for_size >= 0 else [parts]
+        tall = sum(max(p[2] for p in line) for line in lines) + self.gap * (len(lines) - 1)
+        return tall, tall, -1, -1
+
+    def do_allocate(self, widget, width, _height, _baseline):
+        y, mirrored = 0, widget.get_direction() == Gtk.TextDirection.RTL
+        for line in self._lines(self._parts(widget), width):
+            x, tall = 0, max(p[2] for p in line)
+            for child, wide, high in line:
+                wide = min(wide, width)
+                at = Gdk.Rectangle()
+                at.x, at.y = width - x - wide if mirrored else x, y + (tall - high) // 2
+                at.width, at.height = wide, high
+                child.size_allocate(at, -1)
+                x += wide + self.gap
+            y += tall + self.gap
+
+
+class Flow(Gtk.Box):
+    __gtype_name__ = "HarborFlow"
+
+    def __init__(self, *children: Gtk.Widget, spacing: int = 6):
+        super().__init__(hexpand=True)
+        layout = _FlowLayout()
+        layout.gap = spacing
+        self.set_layout_manager(layout)
+        for child in children:
+            self.append(child)
+
+
+def flow(*children: Gtk.Widget, spacing: int = 6) -> Flow:
+    """Chips and buttons on one line, going on to further lines when there is no room."""
+    return Flow(*children, spacing=spacing)
+
+
+BAR_ROOM = 10
 
 
 def scroll(child: Gtk.Widget, max_height: int = 0) -> Gtk.ScrolledWindow:
@@ -123,6 +280,21 @@ def scroll(child: Gtk.Widget, max_height: int = 0) -> Gtk.ScrolledWindow:
     if max_height:
         view.set_max_content_height(max_height)
     view.set_child(child)
+    bar = view.get_vadjustment()
+    due = [False]
+
+    def clear() -> bool:
+        """The bar is drawn over the content, so the content makes way while there is one."""
+        due[0] = False
+        child.set_margin_end(BAR_ROOM if bar.get_upper() > bar.get_page_size() + 1 else 0)
+        return GLib.SOURCE_REMOVE
+
+    def changed(*_: Any) -> None:
+        if not due[0]:          # not now: this can come in the middle of laying out
+            due[0] = True
+            GLib.idle_add(clear)
+
+    bar.connect("changed", changed)
     return view
 
 
@@ -167,6 +339,26 @@ class Pinned(Gtk.Box):
 TONES = ("primary", "secondary", "muted", "warn", "bad", "ok", "blue", "teal", "on-light")
 
 
+class Text(Gtk.Label):
+    """A label that can draw any text: see `markdown_text.whole`."""
+
+    __gtype_name__ = "HarborText"
+
+    def __init__(self, text: str = "", **options: Any):
+        super().__init__(**options)
+        if text:
+            self.set_text(text)
+
+    def set_text(self, text: str) -> None:
+        super().set_text(whole(text))
+
+    def set_label(self, text: str) -> None:
+        super().set_label(whole(text))
+
+    def set_markup(self, markup: str) -> None:
+        super().set_markup(whole(markup))
+
+
 def label(text: str, role: str = "body", *, tone: str = "primary", weight: str = "", mono: bool = False,
           wrap: bool = True, lines: int = 0, selectable: bool = False, markup: bool = False,
           align: str = "left", expand: bool = False) -> Gtk.Label:
@@ -174,7 +366,7 @@ def label(text: str, role: str = "body", *, tone: str = "primary", weight: str =
     `wrap=False` is cut at one line when there is no room."""
     if role not in tokens.TEXT or tone not in TONES:
         raise ValueError(f"unknown text role or tone: {role}, {tone}")
-    widget = Gtk.Label(xalign={"left": 0.0, "center": 0.5, "right": 1.0}[align], selectable=selectable,
+    widget = Text(xalign={"left": 0.0, "center": 0.5, "right": 1.0}[align], selectable=selectable,
                        css_classes=[f"h-text-{role}", f"h-{tone}"], hexpand=expand)
     (widget.set_markup if markup else widget.set_text)(text)
     if weight:
@@ -197,14 +389,14 @@ def label(text: str, role: str = "body", *, tone: str = "primary", weight: str =
 
 def heading(text: str, role: str = "headline") -> Gtk.Label:
     """A title. Screen readers can move between these."""
-    widget = Gtk.Label(label=text, xalign=0, wrap=True, accessible_role=Gtk.AccessibleRole.HEADING,
+    widget = Text(text, xalign=0, wrap=True, accessible_role=Gtk.AccessibleRole.HEADING,
                        css_classes=[f"h-text-{role}", "h-semibold"])
     return widget
 
 
 def section(title: str, trailing: Gtk.Widget | None = None, detail: str = "") -> Gtk.Box:
     """A small capitals line over a group: YOUR LISTS."""
-    name = Gtk.Label(label=title.upper(), xalign=0, accessible_role=Gtk.AccessibleRole.HEADING,
+    name = Text(title.upper(), xalign=0, accessible_role=Gtk.AccessibleRole.HEADING,
                      css_classes=["h-mono", "h-caps", "h-text-footnote", "h-muted"])
     spoken(name, title)
     return hbox(name, label(detail, "footnote", tone="muted", wrap=False) if detail else None,
@@ -244,13 +436,13 @@ def icon(name: str, size: float = tokens.ICON_GLYPH, tone: str = "") -> Icon:
 
 def badge(text: str | int, style: str = "") -> Gtk.Label:
     """A small count. Styles: "" (white), "ready" (amber outline), "on-light"."""
-    return Gtk.Label(label=str(text), css_classes=["h-badge", "h-tabular", *style.split()],
+    return Text(str(text), css_classes=["h-badge", "h-tabular", *style.split()],
                      valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
 
 
 def tag(text: str, style: str = "") -> Gtk.Label:
     """A boxed word: FOUND, REPLY. Styles: "", "warn", "bad", "strong"."""
-    widget = Gtk.Label(label=text.upper(), css_classes=["h-tag", *style.split()],
+    widget = Text(text.upper(), css_classes=["h-tag", *style.split()],
                        valign=Gtk.Align.CENTER, halign=Gtk.Align.START)
     return spoken(widget, text)
 
@@ -266,7 +458,7 @@ def button(title: str, on_click: Action | None = None, style: str = "quiet", *, 
     """A text button. `primary` is the one main action on a card; `say` replaces the spoken name."""
     if style not in BUTTONS:
         raise ValueError(f"unknown button style {style!r}")
-    text = Gtk.Label(label=title, xalign=0 if style == "suggestion" else 0.5)
+    text = Text(title, xalign=0 if style == "suggestion" else 0.5)
     if wrap or style == "suggestion":
         text.set_wrap(True)
         text.set_lines(2)
@@ -281,7 +473,7 @@ def button(title: str, on_click: Action | None = None, style: str = "quiet", *, 
     widget.set_cursor_from_name("pointer")
     spoken(widget, say or title)
     if tip:
-        widget.set_tooltip_text(tip)
+        widget.set_tooltip_text(whole(tip))
     if on_click:
         widget.connect("clicked", lambda _b: on_click())
     return widget
@@ -291,6 +483,12 @@ def set_title(widget: Gtk.Button, title: str) -> None:
     """Changes a `button`'s text ("Send" to "Sending…")."""
     widget.text_label.set_label(title)
     spoken(widget, title)
+
+
+def say_expanded(widget: Gtk.Widget, open: bool) -> None:
+    """Tells a screen reader whether what `widget` opens is showing. GTK reads this one as a whole
+    number, and takes a bool for "closed"."""
+    widget.update_state([Gtk.AccessibleState.EXPANDED], [int(open)])
 
 
 class IconButton(Gtk.Button):
@@ -312,7 +510,7 @@ class IconButton(Gtk.Button):
             self.connect("clicked", lambda _b: on_click())
 
     def set_tip(self, tip: str) -> None:
-        self.set_tooltip_text(tip)
+        self.set_tooltip_text(whole(tip))
         spoken(self, tip)
 
     def set_icon(self, name: str) -> None:
@@ -342,6 +540,10 @@ class MenuItem:
         self.enabled, self.danger, self.checked = enabled, danger, checked
 
 
+on_menu: "Callable[[Gtk.Popover], Any] | None" = None
+"""Set by the card, which stays open while a menu is."""
+
+
 def open_menu(anchor: Gtk.Widget, items: "Iterable[MenuItem | None]") -> Gtk.Popover:
     """Shows `items` under `anchor`; None draws a line between groups."""
     column = vbox()
@@ -355,7 +557,7 @@ def open_menu(anchor: Gtk.Widget, items: "Iterable[MenuItem | None]") -> Gtk.Pop
             popover.popdown()
             chosen.action()
 
-        text = Gtk.Label(label=item.title, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+        text = Text(item.title, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
                          max_width_chars=46)
         line = hbox(icon(item.icon_name) if item.icon_name else None, text,
                     icon("check", 11) if item.checked else None)
@@ -367,6 +569,8 @@ def open_menu(anchor: Gtk.Widget, items: "Iterable[MenuItem | None]") -> Gtk.Pop
         column.append(row)
     popover.set_child(scroll(column, 340))
     popover.set_parent(anchor)
+    if on_menu:
+        on_menu(popover)
     popover.connect("closed", lambda p: GLib.idle_add(lambda: p.unparent() if p.get_parent() else None))
     popover.popup()
     return popover
@@ -423,6 +627,7 @@ class Segmented(Gtk.Box):
         self._amber, self._changed, self._quiet = amber, changed, False
         self._buttons: dict[str, Gtk.ToggleButton] = {}
         self._badges: dict[str, Gtk.Label] = {}
+        self._marks: set[str] = set()
         self.selected = selected
         self._from: tuple[float, float] | None = None
         self._started = 0
@@ -439,7 +644,7 @@ class Segmented(Gtk.Box):
         for option in options:
             key, title = option[0], option[1]
             count = badge("", "")
-            inner = hbox(Gtk.Label(label=title), count, spacing=5)
+            inner = hbox(Text(title), count, spacing=5)
             toggle = Gtk.ToggleButton(child=inner, css_classes=["h-seg"], focus_on_click=False)
             toggle.title = title
             toggle.set_cursor_from_name("pointer")
@@ -465,7 +670,21 @@ class Segmented(Gtk.Box):
         mark, toggle = self._badges[key], self._buttons[key]
         mark.set_label(str(count))
         mark.set_visible(count > 0)
-        spoken(toggle, f"{toggle.title}, {count}" if count > 0 else toggle.title)
+        toggle.count = count
+        self._name(key)
+
+    def _name(self, key: str) -> None:
+        toggle = self._buttons[key]
+        spoken(toggle, ", ".join([toggle.title, *([str(toggle.count)] if toggle.count > 0 else []),
+                                  *(["waiting for you"] if key in self._marks else [])]))
+
+    def set_mark(self, key: str, on: bool) -> None:
+        """A dot on a choice that is waiting for the person. It takes no room, so nothing moves."""
+        if on != (key in self._marks):
+            (self._marks.add if on else self._marks.discard)(key)
+            if key in self._buttons:
+                self._name(key)
+            self.queue_draw()
 
     def select(self, key: str) -> None:
         """Moves the choice without calling `changed`."""
@@ -473,6 +692,16 @@ class Segmented(Gtk.Box):
             self._quiet = True
             self._buttons[key].set_active(True)
             self._quiet = False
+
+    def select_none(self) -> None:
+        """For a page that is in none of the tabs."""
+        self._quiet = True
+        for toggle in self._buttons.values():
+            toggle.set_active(False)
+        self._quiet = False
+        self.selected, self._from = "", None
+        self._restyle()
+        self.queue_draw()
 
     def _toggled(self, toggle: Gtk.ToggleButton, key: str) -> None:
         if not toggle.get_active() or key == self.selected:
@@ -529,6 +758,16 @@ class Segmented(Gtk.Box):
             snapshot.append_color(colour, rect)
             snapshot.pop()
         Gtk.Box.do_snapshot(self, snapshot)
+        for key in self._marks & self._buttons.keys():
+            ok, box = self._buttons[key].compute_bounds(self)
+            if ok:
+                dot = Gsk.RoundedRect()
+                dot.init_from_rect(Graphene.Rect().init(box.get_x() + box.get_width() - 10, 2, 7, 7), 3.5)
+                colour = Gdk.RGBA()
+                colour.parse(theme.current().warn)
+                snapshot.push_rounded_clip(dot)
+                snapshot.append_color(colour, dot.bounds)
+                snapshot.pop()
 
 
 class Pager(Gtk.Box):
@@ -612,7 +851,7 @@ class Disclosure(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._changed = changed
         self._arrow = Icon("chevron-right", 10)
-        self.header = Gtk.Button(child=hbox(self._arrow, Gtk.Label(label=title), spacing=5),
+        self.header = Gtk.Button(child=hbox(self._arrow, Text(title), spacing=5),
                                  css_classes=["h-button", style], halign=Gtk.Align.START)
         self.header.set_cursor_from_name("pointer")
         spoken(self.header, title)
@@ -626,7 +865,7 @@ class Disclosure(Gtk.Box):
         self.is_open = open
         self.child.set_visible(open)
         self._arrow.set_icon("chevron-down" if open else "chevron-right")
-        self.header.update_state([Gtk.AccessibleState.EXPANDED], [open])
+        say_expanded(self.header, open)
 
     def set_open(self, open: bool) -> None:
         if open != self.is_open:
@@ -711,7 +950,7 @@ class Field(Gtk.Box):
             self.view.connect("preedit-changed", self._preedit)
             self.buffer = self.view.get_buffer()
             self.buffer.connect("changed", self._edited)
-            self.hint = Gtk.Label(label=placeholder, xalign=0, yalign=0, css_classes=["placeholder"],
+            self.hint = Text(placeholder, xalign=0, yalign=0, css_classes=["placeholder"],
                                   can_target=False, halign=Gtk.Align.START, valign=Gtk.Align.START,
                                   ellipsize=Pango.EllipsizeMode.END)
             line = tokens.TEXT[role] * 1.36 * theme.current().scale
@@ -724,7 +963,7 @@ class Field(Gtk.Box):
             keys.connect("key-pressed", self._key, return_submits)
             self.view.add_controller(keys)
         else:
-            self.view = Gtk.Text(placeholder_text=placeholder, hexpand=True, visibility=not secret)
+            self.view = Gtk.Text(placeholder_text=whole(placeholder), hexpand=True, visibility=not secret)
             self.view.connect("changed", self._edited)
             self.view.connect("activate", lambda _t: self._submit())
             margins(self.view, pad_y, pad_x, pad_y, pad_x)
@@ -747,7 +986,7 @@ class Field(Gtk.Box):
     def set_text(self, text: str) -> None:
         """Replaces the text without calling `changed`, and puts the cursor at its end."""
         self._quiet = True
-        (self.buffer if self.multiline else self.view).set_text(text)
+        (self.buffer if self.multiline else self.view).set_text(whole(text))
         self._quiet = False
         if self.multiline:
             self.buffer.place_cursor(self.buffer.get_end_iter())
@@ -756,7 +995,7 @@ class Field(Gtk.Box):
             self.view.set_position(-1)
 
     def set_placeholder(self, text: str) -> None:
-        self.hint.set_label(text) if self.multiline else self.view.set_placeholder_text(text)
+        self.hint.set_label(text) if self.multiline else self.view.set_placeholder_text(whole(text))
 
     def set_error(self, wrong: bool) -> None:
         toggle_class(self, "error", wrong)

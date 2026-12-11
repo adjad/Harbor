@@ -13,6 +13,12 @@ through the handler a feature registered (service/assistant/outbox.py calls run(
 result has the same fields the Mac app reports for that kind. A tool that needs a kind is
 offered only while its executor is registered (service/linux/capabilities.py).
 
+- can_run=check, when registering, says whether it could work right now: calendar registers
+  at start-up, also with no account connected. `check()` returns True or False from what
+  Harbor already knows: quickly (it runs on the service's event loop), without the network
+  and without opening a locked store. Anything but True, an error included, is "not now".
+  Work Harbor starts by itself asks ready(); what a person asks for still runs, and the
+  handler tells them what is missing.
 - Raise NotAttempted("plain sentence") only when nothing can have been sent or changed.
 - Any other exception, or a result that isn't valid, is reported as unknown: it may have
   happened, so it is never tried again by itself.
@@ -62,6 +68,8 @@ log = logging.getLogger(__name__)
 Handler = Callable[[dict], "dict | Awaitable[dict]"]
 
 _handlers: dict[str, Handler] = {}
+_checks: dict[str, tuple[Handler, Callable[[], bool] | None]] = {}     # kind -> its handler, and can_run
+_unsure: set[str] = set()               # kinds whose can_run failed: logged once
 _service_loop: asyncio.AbstractEventLoop | None = None
 _running: dict[asyncio.Task, Start] = {}    # actions being carried out now
 _closing = False                        # Harbor is quitting or being reset: start nothing
@@ -187,20 +195,28 @@ def give_up(action_id: str) -> bool:
     return found is not None and found.give_up()
 
 
-def register(kind: str, handler: Handler, *, calls_begin: bool = False) -> Callable[[], None]:
+def register(kind: str, handler: Handler, *, calls_begin: bool = False,
+             can_run: Callable[[], bool] | None = None) -> Callable[[], None]:
     """Make `handler` carry out `kind`. Returns a function that takes it back. One
     handler per kind: a second one would leave it unclear which account acted.
 
     calls_begin=True declares that it calls begin() before anything can be sent or changed.
-    When the person is told that nothing was done, this is what that rests on."""
+    When the person is told that nothing was done, this is what that rests on.
+    can_run() says whether it could work right now; see ready()."""
     if not isinstance(kind, str) or not kind or not callable(handler):
         raise TypeError("register() needs an action name and a function")
+    if can_run is not None and (not callable(can_run) or inspect.iscoroutinefunction(can_run)
+                                or inspect.iscoroutinefunction(getattr(can_run, "__call__", None))):
+        raise TypeError(f"{kind}: can_run must be a plain function that returns True or False")
     if calls_begin is not True and _needs_begin(kind):
         raise ValueError(f"{kind} sends or changes something: its executor must call begin() "
                          "first, and say so with calls_begin=True")
     if _handlers.get(kind, handler) is not handler:
         raise ValueError(f"{kind} already has an executor")
+    if kind in _handlers and _checks.get(kind, (handler, None)) != (handler, can_run):
+        raise ValueError(f"{kind} already has an executor with another can_run")
     _handlers[kind] = handler
+    _checks[kind] = (handler, can_run)
     from service.linux import capabilities
     capabilities.executors_changed()
 
@@ -223,8 +239,38 @@ def handler(kind: str) -> Handler | None:
 
 
 def available(kind: str | None = None) -> bool:
-    """Whether `kind` can be carried out here (with no kind: whether anything can)."""
+    """Whether `kind` has an executor here (with no kind: whether anything has). It may still
+    have no account to use: ready() asks that."""
     return in_service() and (bool(_handlers) if kind is None else kind in _handlers)
+
+
+def ready(hub, kind: str | None = None) -> bool:
+    """Whether work that a Mac leaves until the Harbor app is connected may go ahead: there,
+    whether the app is on `hub`. Here the service reads and acts by itself, so reading never
+    waits for a window, and an action (`kind`) needs its executor, which must say that it
+    could work right now (can_run). No promise: the action can still fail."""
+    if not in_service():
+        return bool(hub.has_subscribers)
+    if kind is None:
+        return True
+    work = _handlers.get(kind)
+    if work is None:
+        return False
+    owner, can_run = _checks.get(kind, (None, None))
+    if owner is not work or can_run is None:
+        return True                         # it has no check, so being there is all there is
+    try:
+        answer = can_run()
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - it can't tell (also when cancelled), so not now
+        if kind not in _unsure:
+            _unsure.add(kind)
+            log.warning("the %s executor couldn't say whether it can run: %s", kind, where(exc))
+        return False
+    if inspect.iscoroutine(answer):
+        answer.close()                      # never awaited: it isn't an answer
+    return answer is True
 
 
 async def call(kind: str, event: dict) -> dict:
