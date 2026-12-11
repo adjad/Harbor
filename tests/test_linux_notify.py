@@ -3,6 +3,7 @@ leaves until the app is connected. A stand-in card, invented text, no D-Bus and 
 from __future__ import annotations
 
 import asyncio
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,8 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     monkeypatch.setattr(hostplatform, "IS_MACOS", False)
     monkeypatch.setattr(executors, "_handlers", {})
+    monkeypatch.setattr(executors, "_checks", {})
+    monkeypatch.setattr(executors, "_unsure", set())
     notify._notices.clear()
     yield made
     notify._notices.clear()
@@ -124,3 +127,94 @@ def test_work_waits_for_the_app_only_on_a_mac(monkeypatch, linux):
     assert executors.ready(here, "send_email") is not linux  # a window can't send
     executors.register("send_email", lambda event: {}, calls_begin=True)
     assert executors.ready(away, "send_email") is linux
+
+
+@pytest.mark.parametrize("says, ready", [
+    (True, True), (False, False), (None, False), ("yes", False), (1, False),
+    (RuntimeError("locked"), False), (SystemExit(1), False), (asyncio.CancelledError(), False)])
+def test_an_executor_can_say_not_now(caplog, says, ready):
+    """Calendar, reminders and mail register at start-up, also with no account connected."""
+    def can_run():
+        if isinstance(says, BaseException):
+            raise says
+        return says
+    away = SimpleNamespace(has_subscribers=False)
+    take_back = executors.register("send_email", lambda event: {}, calls_begin=True, can_run=can_run)
+    assert executors.ready(away, "send_email") is ready
+    assert executors.available("send_email") and executors.handler("send_email")    # a person may still ask
+    assert "locked" not in caplog.text
+    take_back()
+    assert executors.ready(away, "send_email") is False
+    executors._handlers["send_email"] = print               # as tests put a stand-in there
+    assert executors.ready(away, "send_email") is True      # a check speaks only for its own executor
+    del executors._handlers["send_email"]
+    executors.register("send_email", lambda event: {}, calls_begin=True)
+    assert executors.ready(away, "send_email") is True
+
+
+def test_the_answer_is_asked_for_each_time_and_never_on_a_mac(monkeypatch):
+    connected = []
+    here = SimpleNamespace(has_subscribers=True)
+    executors.register("send_email", lambda event: {}, calls_begin=True, can_run=lambda: bool(connected))
+    assert executors.ready(here, "send_email") is False
+    connected.append("an invented account")
+    assert executors.ready(here, "send_email") is True
+    connected.clear()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert executors.ready(here, "send_email") is True
+
+
+def test_a_failing_check_is_logged_once_and_never_its_words(caplog):
+    def broken():
+        raise RuntimeError("an invented address someone@example.invalid")
+    executors.register("send_email", lambda event: {}, calls_begin=True, can_run=broken)
+    for _ in range(3):
+        assert executors.ready(None, "send_email") is False
+    said = [record.getMessage() for record in caplog.records if "send_email" in record.getMessage()]
+    assert len(said) == 1 and "example" not in said[0] and "RuntimeError" in said[0]
+
+
+def test_ctrl_c_still_stops_it():
+    def interrupted():
+        raise KeyboardInterrupt
+    executors.register("send_email", lambda event: {}, calls_begin=True, can_run=interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        executors.ready(None, "send_email")
+
+
+def test_registering_again_keeps_the_check_or_is_refused():
+    def handle(event):
+        return {}
+    check = lambda: False  # noqa: E731
+    executors.register("send_email", handle, calls_begin=True, can_run=check)
+    executors.register("send_email", handle, calls_begin=True, can_run=check)      # the same: fine
+    for other in (None, lambda: True):
+        with pytest.raises(ValueError):
+            executors.register("send_email", handle, calls_begin=True, can_run=other)
+    assert executors.ready(None, "send_email") is False
+
+
+def test_a_check_that_hands_back_a_coroutine_is_not_ready():
+    async def later():
+        return True
+    made = []
+
+    def sneaky():
+        made.append(later())
+        return made[-1]
+    executors.register("send_email", lambda event: {}, calls_begin=True, can_run=sneaky)
+    assert executors.ready(None, "send_email") is False
+    assert inspect.getcoroutinestate(made[0]) == inspect.CORO_CLOSED     # not left to warn later
+
+
+def test_the_check_must_be_a_plain_function():
+    async def later():
+        return False                                        # its coroutine would count as an answer
+
+    class Waits:
+        async def __call__(self):
+            return True
+    for wrong in (later, True, Waits()):
+        with pytest.raises(TypeError):
+            executors.register("send_email", lambda event: {}, calls_begin=True, can_run=wrong)
+    assert executors.handler("send_email") is None
