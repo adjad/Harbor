@@ -545,7 +545,8 @@ class CapabilityCatalog:
                 lines.append(f"{family}: {FAMILIES[family]}. Tools: {', '.join(names)}")
         from service import hostplatform
         if hostplatform.IS_LINUX:
-            lines.append(hostplatform.LINUX_INDEX_NOTE)
+            from service.linux import wording
+            lines.append(wording.index_note())
         result = "\n".join(lines)
         if len(result.encode("utf-8")) > MAX_INDEX_BYTES:
             raise SelectionError("Capability index exceeds its bounded context budget")
