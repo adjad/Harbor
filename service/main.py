@@ -5391,11 +5391,7 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     (gmail_source.resolve_client). `reconnect` names a connected account to
     sign in again (e.g. after its sign-in expired): it keeps that account's
     client and passes the account to Google as login_hint."""
-    from service import gmail_source, hostplatform
-    if hostplatform.IS_LINUX:
-        # gmail_source still writes the sign-in to a plain file before it moves it. Remove
-        # this with the change that stops that.
-        return {"ok": False, "error": "Harbor for Linux can't connect a Google account yet."}
+    from service import gmail_source
     reconnect = str(body.get("reconnect") or "").strip().lower()
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)
@@ -5435,7 +5431,10 @@ async def gmail_workspace(body: dict[str, Any]) -> dict[str, Any]:
 async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_native_google_removal(request)
     from service import gmail_source
-    result = await gmail_source.disconnect(str(body.get("account") or ""))
+    try:
+        result = await gmail_source.disconnect(str(body.get("account") or ""))
+    except gmail_source.StoreRefused as exc:      # Linux only: nothing was disconnected
+        return {"ok": False, "error": str(exc)}
     if not isinstance(result, dict):
         return {"ok": True}
     # Disconnect & erase reports exactly what was erased per account

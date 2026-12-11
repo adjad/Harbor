@@ -603,6 +603,35 @@ def test_a_store_that_cannot_tell_is_never_taken_for_an_empty_one(world, monkeyp
 
 # --- mcp.json and the Workspace server ------------------------------------------------------------
 
+def test_the_disconnect_route_says_why_nothing_was_disconnected(world, monkeypatch):
+    from service import main
+    monkeypatch.setattr(main, "_require_native_google_removal", lambda request: None)
+    world.disk.seed(G.CONFIG_PATH, {"client_id": CLIENT, "client_secret": SECRET, "accounts": {
+        ME: {"refresh_token": OLD, "client_id": CLIENT, "client_secret": SECRET}}})
+    world.store.lock()
+    answer = asyncio.run(main.gmail_disconnect(None, {"account": ME}))
+    assert answer["ok"] is False and "nlock" in answer["error"]
+    assert json.loads(G.CONFIG_PATH.read_text())["accounts"][ME]["refresh_token"] == OLD
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_reset_leaves_no_google_secret_in_the_store_or_says_so(world, monkeypatch, locked):
+    from service import harbor_reset
+    sign_in(world)
+    assert world.store.secret() == SECRET and world.store.token() == NEW
+    if locked:
+        world.store.lock()
+    problems = []
+    asyncio.run(harbor_reset._disconnect_google(problems))
+    said = " ".join(p["detail"] for p in problems)
+    assert "Keychain" not in said
+    if locked:
+        assert "keyring under Harbor" in said
+        world.store.unlock()
+    else:
+        assert world.store.secret() is None and world.store.token() is None and not problems
+
+
 def server(**env):
     return {"servers": {W.SERVER: {"command": "/usr/bin/true", "args": [], "enabled": True, "env": {
         "GOOGLE_OAUTH_CLIENT_ID": CLIENT, "GOOGLE_OAUTH_CLIENT_SECRET": SECRET, **env}},

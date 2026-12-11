@@ -20,6 +20,15 @@ os.environ.setdefault("HARBOR_HOME", _scratch.name)
 from service import gmail_source as G  # noqa: E402
 from service.config import google_tokens as T  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _on_a_mac(monkeypatch):
+    """These are about macOS Keychain, whatever runs them. Linux keeps a sign-in
+    differently: tests/test_linux_google_signin_storage.py."""
+    from service import hostplatform
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+
+
 ANN = "ann.fixture@example.test"
 BEN = "ben.fixture@example.test"
 TOKEN_A = "1//0fake-refresh-token-ann_A1"

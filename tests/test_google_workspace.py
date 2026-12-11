@@ -14,7 +14,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 _scratch = tempfile.TemporaryDirectory(prefix="harbor-gws-")
 os.environ["HARBOR_HOME"] = _scratch.name
 
+import pytest
+
 from service import google_workspace as G
+
+
+@pytest.fixture(autouse=True)
+def _on_a_mac(monkeypatch):
+    """The Workspace server runs only there. That Linux never starts it is tested in
+    tests/test_linux_google_signin_storage.py."""
+    from service import hostplatform
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+
 
 _REAL_WARM = G._warm
 # The exact launch pin: the server version, its dependency tree as of a fixed

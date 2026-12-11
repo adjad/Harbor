@@ -2283,6 +2283,28 @@ def _delete_unused() -> None:
         _secret_deletes.discard(ref)
 
 
+def forget_clients() -> None:
+    """Reset Harbor: delete every Google client secret from the store. The files that name them
+    are deleted next. StoreRefused when the store can't; the rest are still tried. Worker only."""
+    from service import google_workspace
+    from service.config.google_tokens import SERVICE
+    with _sync_lock:
+        with _history_config_lock:
+            raw = _read_file()
+        refused = None
+        for ref in sorted((_secret_refs(raw) | _secret_deletes | {google_workspace.client_secret_ref()}) - {""}):
+            try:
+                with _store_errors() as store:
+                    store.delete(SERVICE, ref)
+            except StoreRefused as exc:
+                refused = refused or exc
+                continue
+            _client_secrets.pop(ref, None)
+            _secret_deletes.discard(ref)
+    if refused:
+        raise refused
+
+
 def _read_named() -> None:
     """Read every token and client secret that gmail.json and mcp.json name."""
     from service import google_workspace

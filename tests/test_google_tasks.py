@@ -566,7 +566,8 @@ def test_google_task_writes_keep_the_reminder_safety_categories():
 
 @pytest.fixture()
 def workspace_files(tmp_path, monkeypatch):
-    from service import google_workspace as W
+    from service import google_workspace as W, hostplatform
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)        # the Workspace server never runs on Linux
     monkeypatch.setattr(W, "CREDENTIALS_DIR", tmp_path / "google_workspace" / "credentials")
     accounts = {PAT: {"client_id": "synthetic", "client_secret": "synthetic-secret",
                       "refresh_token": "fake-refresh-pat", "workspace": True,

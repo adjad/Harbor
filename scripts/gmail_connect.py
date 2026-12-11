@@ -7,7 +7,7 @@ of type "Desktop app". Run:
 
     python scripts/gmail_connect.py <client_id> [client_secret]
 
-Your browser opens for consent; the token is stored in ~/.moe/gmail.json (0600).
+Your browser opens for consent; the sign-in is saved as Harbor saves its own.
 """
 import asyncio
 import sys

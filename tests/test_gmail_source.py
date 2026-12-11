@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 _scratch = tempfile.TemporaryDirectory(prefix="harbor-gmail-")
@@ -31,6 +32,30 @@ ME = "me@gmail.com"
 SCHOOL = "me@school.edu"
 # The real automatic Workspace setup; every test class replaces G._ensure_workspace.
 ENSURE_WORKSPACE = G._ensure_workspace
+
+
+# These save or remove a sign-in, or use the Workspace server, the Mac's way. Linux keeps a
+# sign-in differently: tests/test_linux_google_signin_storage.py.
+_MAC_STORAGE = {
+    "BuiltInGoogleClient", "GoogleConnectAndErase",
+    "test_atomic_connect_receipts_distinguish_superseding_http_flow",
+    "test_config_has_private_permissions_even_for_existing_tmp",
+    "test_failed_listener_start_has_terminal_feedback_without_pending_flow",
+    "test_oauth_timeout_fences_inflight_exchange_and_profile_dispatch",
+    "test_real_disconnect_invalidates_inflight_publication",
+    "test_superseded_listener_start_cannot_replace_or_close_newer_flow",
+    "test_unrelated_oauth_callback_cannot_finish_or_cancel_active_flow",
+    "test_authorization_begin_withdraws_history_before_its_first_await",
+    "test_disconnect_withdraws_public_bridge_before_revoke_and_keeps_native_cache",
+    "test_source_configuration_save_and_failed_save_withdraw_before_io",
+}
+
+
+@pytest.fixture(autouse=True)
+def _on_a_mac(request, monkeypatch):
+    if {request.node.name, getattr(request.cls, "__name__", "")} & _MAC_STORAGE:
+        from service import hostplatform
+        monkeypatch.setattr(hostplatform, "IS_LINUX", False)
 
 
 def msg(mid, subject="New email", unread=False, stamp=None):
