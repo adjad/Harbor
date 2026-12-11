@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 
 from service.linux import bus as real_bus
 from service.linux.bus import BusError
@@ -98,6 +99,14 @@ class FakeBus:
         yield lambda timeout: self.signals.pop(0) if self.signals else None
 
     portal = real_bus.Bus.portal
+    portal_call = real_bus.Bus.portal_call
+    portal_get = real_bus.Bus.portal_get
+    _portal_request = real_bus.Bus._portal_request
+
+    def _ask_portal(self, question, limit):
+        """The portal's program without the program; what it is told and answers stays JSON."""
+        answer = real_bus.answer_portal(json.loads(json.dumps(question)), self)
+        return real_bus._portal_value(json.loads(json.dumps(answer)))
 
 
 def use_buses(monkeypatch, session=None, system=None):

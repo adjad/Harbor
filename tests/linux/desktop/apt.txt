@@ -11,4 +11,5 @@ tracker-extract
 tracker-miner-fs
 wl-clipboard
 xclip
+xdg-desktop-portal
 xterm

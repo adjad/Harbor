@@ -143,13 +143,9 @@ def color_scheme() -> int | None:
     ask = ("org.freedesktop.appearance", "color-scheme")
     try:
         with bus.connect() as session:
-            for method in ("ReadOne", "Read"):         # Read wraps the value in two variants
-                try:
-                    found = session.call(bus.PORTAL, bus.PORTAL_PATH,
-                                         "org.freedesktop.portal.Settings", method, "ss", ask)[0]
-                except BusError:
-                    continue
-                return found if isinstance(found, int) and not isinstance(found, bool) else None
+            # Read, the older name, wraps the value in two variants.
+            found = session.portal_call("org.freedesktop.portal.Settings", ("ReadOne", "Read"), "ss", ask)
+            return found if isinstance(found, int) and not isinstance(found, bool) else None
     except BusError:
         pass
     return None

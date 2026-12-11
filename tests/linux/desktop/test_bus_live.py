@@ -98,3 +98,39 @@ def test_no_bus_is_an_error_not_a_crash(monkeypatch, tmp_path):
         with bus.connect():
             pass
     assert not bus.has_name(NAME) and bus.portal_version("org.freedesktop.portal.Screenshot") == 0
+
+
+# -- the portal's own program ----------------------------------------------------------
+
+def test_the_portal_program_gets_a_short_environment_and_the_question_on_its_input(monkeypatch):
+    seen = {}
+
+    def run(argv, **how):
+        seen.update(how, argv=argv)
+        return subprocess.CompletedProcess(argv, 0, '{"value": [0, {}]}', "")
+
+    monkeypatch.setattr(bus.subprocess, "run", run)
+    monkeypatch.setenv("HARBOR_APP_KEY", "invented-key")
+    options = {"body": ("s", "a private letter")}
+    assert bus.Bus(None).portal("org.example", "Compose", "s", ("",), options, 5) == (0, {})
+    assert set(seen["env"]) <= set(bus._PORTAL_ENV) and "invented-key" not in str(seen)
+    assert seen["argv"][1] == "-I" and "a private letter" not in " ".join(seen["argv"])
+    assert "a private letter" in seen["input"]
+
+
+@pytest.mark.parametrize("out, code", [("", 1), ("not json", 0), ("[]", 0), ('{"error": "no", "name": "n"}', 0)])
+def test_a_portal_program_that_fails_is_a_bus_error(monkeypatch, out, code):
+    monkeypatch.setattr(bus.subprocess, "run",
+                        lambda argv, **_: subprocess.CompletedProcess(argv, code, out, "a private letter"))
+    with pytest.raises(bus.BusError) as failed:
+        bus.Bus(None).portal_get("org.example", "version")
+    assert "private" not in failed.value.message
+
+
+def test_the_portal_program_really_runs(monkeypatch):
+    pytest.importorskip("jeepney")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere/bus")
+    with pytest.raises(bus.BusError, match="not reachable"):
+        bus.Bus(None).portal_get("org.example", "version")
+    with pytest.raises(TimeoutError):
+        bus._portal_value({"late": True})

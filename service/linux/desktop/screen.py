@@ -207,10 +207,10 @@ def _portal_take(region: str, dest: Path) -> str:
     options = {"interactive": ("b", interactive), "modal": ("b", True)}
     try:
         with bus.connect() as session_bus:
-            version = int(session_bus.get(bus.PORTAL, bus.PORTAL_PATH, _IFACE, "version"))
+            version = int(session_bus.portal_get(_IFACE, "version"))
             if version >= 3:
                 try:
-                    offered = int(session_bus.get(bus.PORTAL, bus.PORTAL_PATH, _IFACE, "AvailableTargets"))
+                    offered = int(session_bus.portal_get(_IFACE, "AvailableTargets"))
                 except (BusError, TypeError, ValueError):
                     offered = 0
                 wanted = {"screen": 1, "window": 2, "selection": 4}[region]

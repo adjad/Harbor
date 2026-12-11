@@ -8,11 +8,15 @@ signature (a struct whose first member is a string looks just like jeepney's var
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import secrets
 import socket
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from urllib.parse import quote
 
 log = logging.getLogger(__name__)
@@ -166,11 +170,34 @@ class Bus:
                         plain_body(fields.get(HeaderFields.signature, ""), msg.body))
             yield wait
 
+    # The portal looks at the process that asks, and the running service can't be looked at.
+    # So these three are asked by a program of their own (service/linux/portal_child.py).
+
     def portal(self, interface: str, method: str, sig: str, args: tuple, options: dict,
                timeout: float) -> tuple[int, dict]:
         """One portal request whose last argument is its options: (response, results), where
         response 0 is done, 1 cancelled by the person and 2 ended some other way. TimeoutError
         when nobody answered in time (the request is then closed)."""
+        response, results = self._ask_portal(
+            {"ask": "request", "interface": interface, "method": method, "sig": sig,
+             "args": args, "options": options, "timeout": timeout}, timeout + 30)
+        return response, results
+
+    def portal_call(self, interface: str, methods: tuple[str, ...], sig: str = "", args: tuple = (),
+                    timeout: float = 5.0):
+        """The first value answered by the first of `methods` this portal has."""
+        return self._ask_portal({"ask": "call", "interface": interface, "methods": methods, "sig": sig,
+                                 "args": args, "timeout": timeout}, timeout * len(methods) + 10)
+
+    def portal_get(self, interface: str, prop: str, timeout: float = 5.0):
+        return self._ask_portal({"ask": "get", "interface": interface, "prop": prop,
+                                 "timeout": timeout}, timeout + 10)
+
+    def _ask_portal(self, question: dict, limit: float):
+        return _portal_value(_portal_child(question, limit))
+
+    def _portal_request(self, interface: str, method: str, sig: str, args: tuple, options: dict,
+                        timeout: float) -> tuple[int, dict]:
         token = "harbor" + secrets.token_hex(8)
         sender = self.unique_name.lstrip(":").replace(".", "_")
         path = f"{PORTAL_PATH}/request/{sender}/{token}"
@@ -220,9 +247,65 @@ def portal_version(interface: str) -> int:
     """The portal's version of `interface`, or 0 when this desktop doesn't offer it."""
     try:
         with connect() as bus:
-            return int(bus.get(PORTAL, PORTAL_PATH, interface, "version", timeout=3.0))
+            return int(bus.portal_get(interface, "version", timeout=3.0))
     except (BusError, TypeError, ValueError):
         return 0
+
+
+_PORTAL_CHILD = Path(__file__).parent / "portal_child.py"
+# What the portal's program needs to find this session, and nothing else the service holds.
+_PORTAL_ENV = ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "PATH", "LANG", "LC_ALL")
+
+
+def _portal_child(question: dict, limit: float) -> dict:
+    env = {name: os.environ[name] for name in _PORTAL_ENV if name in os.environ}
+    try:
+        done = subprocess.run([sys.executable, "-I", str(_PORTAL_CHILD)], input=json.dumps(question),
+                              capture_output=True, text=True, timeout=limit, env=env)
+        answer = json.loads(done.stdout) if done.returncode == 0 else None
+    except subprocess.TimeoutExpired:
+        raise BusError("org.freedesktop.DBus.Error.NoReply", "the desktop's portal did not answer") from None
+    except (OSError, ValueError, TypeError) as exc:      # never the question: it may hold a letter
+        raise BusError("", f"Harbor couldn't ask the desktop's portal ({type(exc).__name__})") from None
+    if not isinstance(answer, dict):
+        raise BusError("", "Harbor couldn't ask the desktop's portal")
+    return answer
+
+
+def _portal_value(answer: dict):
+    if answer.get("late"):
+        raise TimeoutError("nobody answered the desktop's dialog")
+    if "error" in answer:
+        raise BusError(str(answer.get("name", "")), str(answer["error"]))
+    return answer.get("value")
+
+
+def answer_portal(question: dict, bus: Bus | None = None) -> dict:
+    """The portal's program: one question answered on its own connection (tests give `bus`)."""
+    try:
+        with connect() if bus is None else contextlib.nullcontext(bus) as on:
+            return {"value": _answer_portal(on, question)}
+    except TimeoutError:
+        return {"late": True}
+    except BusError as exc:
+        return {"error": exc.message, "name": exc.name}
+
+
+def _answer_portal(bus: Bus, q: dict):
+    if q["ask"] == "get":
+        return bus.get(PORTAL, PORTAL_PATH, q["interface"], q["prop"], q["timeout"])
+    if q["ask"] == "request":
+        options = {name: (sig, value) for name, (sig, value) in q["options"].items()}
+        return bus._portal_request(q["interface"], q["method"], q["sig"], tuple(q["args"]),
+                                   options, q["timeout"])
+    failed = BusError("", "no method was named")
+    for method in q["methods"]:
+        try:
+            return bus.call(PORTAL, PORTAL_PATH, q["interface"], method, q["sig"], tuple(q["args"]),
+                            q["timeout"])[0]
+        except BusError as exc:
+            failed = exc
+    raise failed
 
 
 # Between tries to reach a bus that went away (a user session that restarted).
