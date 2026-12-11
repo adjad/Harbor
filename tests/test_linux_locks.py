@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "build-support"
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.MULTILINE)
 APPLE_ONLY = {"laya-coreml", "coremltools"}
+# Direct dependencies only the Linux build has, each with its reason in the .in file.
+LINUX_ONLY = {"jeepney"}
 PAIRS = [("requirements-linux-runtime.lock", "requirements-runtime.lock"),
          ("requirements-linux-test.lock", "requirements-test.lock")]
 
@@ -48,6 +50,8 @@ def test_linux_locks_are_hash_pinned_registry_requirements(linux, _mac):
 @pytest.mark.parametrize("source,direct", [
     ("requirements-linux-runtime.in", ROOT / "requirements-runtime.txt"),
     ("requirements-linux-test.in", SUPPORT / "requirements-test.in")])
-def test_linux_inputs_are_the_macos_inputs_without_laya(source, direct):
+def test_linux_inputs_are_the_macos_inputs_without_laya_plus_the_named_additions(source, direct):
     linux, mac = pins(SUPPORT / source), pins(direct)
-    assert linux == {name: version for name, version in mac.items() if name not in APPLE_ONLY}
+    assert not LINUX_ONLY & mac.keys(), "in both builds: not a Linux addition any more"
+    assert {name: version for name, version in linux.items() if name not in LINUX_ONLY} == {
+        name: version for name, version in mac.items() if name not in APPLE_ONLY}

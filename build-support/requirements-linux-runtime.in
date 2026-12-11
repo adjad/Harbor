@@ -18,6 +18,9 @@ python-pptx==1.0.2
 pypdf==6.21.4
 # Slack Socket Mode and the Discord Gateway (service/platforms), as on macOS.
 websockets==17.1
+# D-Bus for the desktop, power, notification and keyring code (service/linux/bus.py).
+# Pure Python, MIT.
+jeepney==0.9.0
 # Security floors for transitive dependencies, as in requirements-runtime.txt
 # (filelock is left out: nothing on Linux pulls it in).
 pillow>=13.0.0
