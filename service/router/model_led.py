@@ -161,7 +161,7 @@ EFFECT_RECEIPTS = {
     "open_app": ("opened ",), "quit_app": ("asked ",),
     "window_control": ("minimized ", "closed ", "maximized ", "tiled ", "zoomed ", "entered full screen for ", "exited full screen for "),
     "create_tool": ("created '",),
-    "remember": ("saved memory ",), "forget": ("forgot ", "no exact matching memories were forgotten."),
+    "remember": ("saved memory ",), "forget": ("forgot ", "no exact matching memories were forgotten.", "nothing was forgotten: "),
     "text_to_speech": ("spoken.", "saved speech to "),
     "email_triage": ("marked as ", "moved to archive.", "flagged.", "unflagged."),
     "create_note": ("created the ",), "append_note": ("added it to ",),

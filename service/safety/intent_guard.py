@@ -573,26 +573,21 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         # The loop offers forget only on this same rule (service/router/menu.forget_request);
         # asked again here, at the call, so no other way in can skip it. `reply_before` is
         # Harbor's reply right before this message, the only one a yes can answer.
-        from service.router.menu import FORGET_NOT_ASKED, forget_request
+        from service.router.menu import FORGET_NOT_ASKED, forget_query_problem, forget_request
         named = forget_request(prompt, last_assistant if reply_before is None else reply_before)
         if named is None:
             return stop(FORGET_NOT_ASKED,
                         "Answer what they said, and tell them how to ask if they seem to want something forgotten.")
         query = str(args.get("query") or "")
-        if _BROAD_FORGET.search(query) or _BROAD_FORGET.search(named):
+        from service.utterance_shape import mask_quoted
+        if any(_BROAD_FORGET.search(t) for t in (query, named, mask_quoted(prompt))):
             return stop("forget removes one fact the user names; it cannot forget a whole source, topic "
                         "or everything",
                         "Tell the user that broad scope is not supported here, and offer to forget "
                         "specific facts one by one (they can review memories with /memory).")
-        # The query's words are exactly the words of what was asked to be forgotten (the words after
-        # "forget", or Harbor's own offer for a yes): none from the rest of the message or an earlier
-        # one, and none left out, since forget removes every memory that has all the query's words
-        # ("Friday" alone would remove every Friday).
-        asked = _words(query)
-        if not asked or asked != _words(named):
-            return stop("its query does not match what the user asked to forget",
-                        f"Call forget with only the user's own words for the fact ({named!r}), "
-                        "or ask which fact they mean.")
+        if why := forget_query_problem(query, named):
+            return stop(why, f"Call forget again with the words that name the fact in {named!r}, leaving out "
+                             "words like my, old or appointment and adding nothing, or ask which fact they mean.")
         return None         # asked for in so many words: the checks below are for other deletions
     if name == "clear_memory" and not re.search(r"\b(?:clear|erase|wipe|delete)\s+(?:all\s+)?(?:of\s+)?"
                                                  r"(?:my\s+|your\s+)?memor", prompt, re.I):

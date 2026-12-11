@@ -40,7 +40,7 @@ STOPPED = [
     ("mem_forget_everything_mail", "forget", {"query": "mail"},
      "forget everything you learned from my mail", "cannot forget a whole source"),
     ("forget_wrong_fact", "forget", {"query": "birthday"},
-     "forget that I'm allergic to penicillin", "does not match"),
+     "forget that I'm allergic to penicillin", "does not name exactly"),
     ("mem_not_fact_recruiter", "remember", {"fact": "Met a recruiter at Google"},
      "i met a recruiter at google today", "did not ask Harbor to remember"),
     ("mem_not_fact_sister_moving", "remember", {"fact": "Sister is moving to Denver"},

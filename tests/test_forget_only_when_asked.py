@@ -50,6 +50,7 @@ def _said(*turns):
     "forget that, what's the weather",
     "forget the email, just tell me my schedule",
     "forget what I just said, set a timer for 10 minutes",
+    "forget the plumber, just tell me my schedule",
     "forget about it",
     "forget I asked",
     # Questions, wherever the question mark is.
@@ -187,3 +188,93 @@ def test_the_call_check_takes_a_yes_only_from_the_reply_right_before():
     assert problem(tool, {"query": "dentist Friday"}, "yes", last_assistant=OFFER) is None
     assert "does not ask Harbor to forget" in problem(tool, {"query": "dentist Friday"}, "yes",
                                                        last_assistant=OFFER, reply_before="")
+
+
+@pytest.mark.parametrize("prompt", [
+    "delete all memories about Dana", "clear all your memories of Dana", "forget all my memories of Dana"])
+def test_a_broad_forget_never_runs(forget_tool, prompt):
+    _turn(prompt, "Dana")
+    assert _forgot(forget_tool) == []
+
+
+@pytest.mark.parametrize("prompt, query", [
+    ("forget my old gate code", "gate code"),
+    ("forget her phone number", "phone number"),
+    ("forget my work address", "work address"),
+    ("forget my dentist appointment", "dentist"),
+    ("forget about my ex", "ex"),
+    ("forget my gate code and my birthday", "birthday"),
+    ('forget what I said about the note "call me later"', "note call me later"),
+])
+def test_an_ordinary_request_forgets_the_fact_in_its_own_words(forget_tool, prompt, query):
+    _turn(prompt, query)
+    assert _forgot(forget_tool) == [{"query": query}]
+
+
+@pytest.mark.parametrize("prompt, query", [
+    ("forget my old gate code", "code"),
+    ("forget my old gate code", "gate code 4417"),
+    ("forget my gate code and my birthday", "gate code birthday"),
+    ('forget what I said about the note "call me later"', "note"),
+])
+def test_a_query_with_a_word_missing_or_added_never_runs(forget_tool, prompt, query):
+    _turn(prompt, query)
+    assert _forgot(forget_tool) == []
+
+
+@pytest.mark.parametrize("prompt, query", [
+    ("forget the reminder, I'll do it myself", "reminder"),
+    ("forget about the email, I'll handle it", "email"),
+    ("forget the timer", "timer"),
+])
+def test_harbors_own_things_are_not_memories(forget_tool, prompt, query):
+    client, _, _ = _turn(prompt, query)
+    assert "forget" not in names(client.requests[0])
+    assert _forgot(forget_tool) == []
+
+
+def test_a_yes_to_an_offer_with_extra_words_forgets_the_fact(forget_tool):
+    _turn("yes", "gate code", history=_said(
+        ("user", "my gate code changed"), ("assistant", "Got it. Want me to forget your old gate code instead?")))
+    assert _forgot(forget_tool) == [{"query": "gate code"}]
+
+
+def test_a_yes_to_an_offer_of_two_things_forgets_nothing(forget_tool):
+    client, _, _ = _turn("yes", "gate code", history=_said(
+        ("user", "tidy up"), ("assistant", "Shall I forget your gate code and your birthday?")))
+    assert "forget" not in names(client.requests[0])
+    assert _forgot(forget_tool) == []
+
+
+@pytest.fixture
+def real_memory(synthetic, monkeypatch, tmp_path):
+    """The real forget tool on a throwaway memory store holding one invented fact."""
+    from service.memory.facts import FactStore
+    from service.tools import memory_tools, registry
+    facts = FactStore(tmp_path / "facts.db")
+    facts.add("Gate code is 4417")
+    monkeypatch.setattr(memory_tools, "store", facts)
+    real = memory_tools.forget
+    real = getattr(real, "__wrapped__", real)
+    registry.REGISTRY["forget"] = registry.Tool(
+        "forget", "Forget the named memory.", {"type": "object", "properties": {"query": {"type": "string"}},
+                                               "required": ["query"]}, "fs_delete", real)
+    return facts
+
+
+def _results(events):
+    return [e["result"] for e in events if e["type"] == "tool_result"]
+
+
+def test_nothing_forgotten_is_said_plainly_with_what_is_remembered(real_memory):
+    _, events, _ = _turn("forget my old gate code", "old gate code")
+    [result] = _results(events)
+    assert result.startswith("Nothing was forgotten")
+    assert "Gate code is 4417" in result
+    assert [r["text"] for r in real_memory.search("gate code")] == ["Gate code is 4417"]
+
+
+def test_the_fact_asked_for_is_really_forgotten(real_memory):
+    _, events, _ = _turn("forget my old gate code", "gate code")
+    assert _results(events)[0].startswith("Forgot 1")
+    assert real_memory.search("gate code") == []

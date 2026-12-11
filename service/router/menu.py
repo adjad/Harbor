@@ -147,6 +147,16 @@ _FORGET_OFFER_RE = re.compile(
 _ASSENT_RE = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please(?:\s+do)?|do\s+it|go\s+ahead)"
                         r"(?:[\s,]+(?:please|thanks|thank\s+you|do\s+it|go\s+ahead))*\s*[.!]*\s*", re.I)
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Words that don't name the fact itself: "my OLD gate code", "HER phone number", "my dentist
+# APPOINTMENT", "your gate code INSTEAD". Dropped from both what was asked and the query, on top of the
+# memory store's own stop words (service/memory/facts.terms), which forget itself matches with.
+FORGET_FILLER = frozenset("her his their our its them they he she him old former previous current instead "
+                          "appointment memory memories just".split())
+# Harbor's own things, not memories: "forget the reminder, I'll do it myself", "forget about the email".
+_OWN_THINGS = frozenset("email emails mail mails reminder reminders timer timers alarm alarms draft drafts "
+                        "message messages text texts event events meeting meetings task tasks call calls "
+                        "search request question order list it that this".split())
+_MEMORY_WORD_RE = re.compile(r"\b(?:memor(?:y|ies)|remember\w*)\b", re.I)
 
 # What the model is told when it reaches for forget without the rule: true for typos, other
 # languages and questions too.
@@ -185,13 +195,51 @@ def forget_request(text: str, reply_before: str = "") -> str | None:
         obj = _FROM_MEMORY_RE.sub("", _FORGET_LEAD_RE.sub("", first, count=1)).strip()
         if not obj or _DISMISSAL_RE.fullmatch(obj):
             return None
+        obj = _unmask(obj, first, text or "")
+        named = forget_words(obj)
+        if named and named <= _OWN_THINGS and not _MEMORY_WORD_RE.search(said):
+            return None
         return obj
     if reply_before and _ASSENT_RE.fullmatch(said):
         last = _SENTENCE_END_RE.split(mask_quoted(reply_before).strip())[-1].strip()
         offer = _FORGET_OFFER_RE.fullmatch(last)
-        if offer and not re.search(r"\bor\b", last, re.I):
+        # "…your gate code and your birthday?" names two things: a yes cannot say which.
+        if offer and not re.search(r"\b(?:or|and)\b", last, re.I):
             return (offer.group("forget") or offer.group("delete")).strip()
     return None
+
+
+def _unmask(obj: str, first: str, text: str) -> str:
+    """Put the person's own quoted words back into the object, so "forget the note "call me later""
+    names the note and not every note."""
+    from service.utterance_shape import mask_quoted, quoted_spans
+    if '"…"' not in obj:
+        return obj
+    said = mask_quoted(text).strip()
+    before = said[:said.find(first) + max(first.find(obj), 0)].count('"…"')
+    quotes = [text[a:b] for a, b in quoted_spans(text)][before:]
+    parts = obj.split('"…"')
+    return parts[0] + "".join(q + rest for q, rest in zip(quotes, parts[1:]))
+
+
+def forget_words(text: str) -> frozenset[str]:
+    """The words that name the fact: the memory store's own terms, without FORGET_FILLER."""
+    from service.memory.facts import terms
+    return frozenset(t for t in terms(text or "") if t not in FORGET_FILLER)
+
+
+def forget_query_problem(query: str, named: str) -> str | None:
+    """Why `forget(query)` is not what the person asked for, or None. The query must name every
+    word of the fact that was asked (one part of "X and Y" at a time) and nothing else: "gate
+    code" for "forget my old gate code", but never "dentist" alone for "forget that my dentist is on
+    Friday", since forget removes every memory that has all of the query's words."""
+    asked = forget_words(query)
+    if not asked:
+        return "its query names no fact"
+    parts = [forget_words(p) for p in re.split(r"\s*,\s*|\s+and\s+", named)]
+    if any(part and asked == part for part in parts):
+        return None
+    return "its query does not name exactly what the user asked to forget"
 
 
 def asks_to_forget(text: str, reply_before: str = "") -> bool:
