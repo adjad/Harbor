@@ -73,7 +73,7 @@ HARBOR = Window("1", app_id="com.harbor.assistant", focused=True)
 
 def test_this_window_is_never_harbors_own():
     desk = Desk(HARBOR, Window("2", app_id="org.gnome.Nautilus"), Window("3", app_id="foot"))
-    assert windows.control("close", use=desk) == "Closed the front window."
+    assert windows.control("close", use=desk) == "Closed Nautilus's window."
     assert desk.acted == [("2", "close")]
     assert windows.control("close", use=Desk(HARBOR)) == "(No app has a window open right now.)"
 

@@ -678,6 +678,8 @@ def quit_app(name: str) -> str:
         return _windows_of(entry, {p.pid for p in mine()}, q)
 
     backend, shown = open_windows()
+    if entry is None and shown:
+        label = _text(name_of(shown[0].app_id), 60) or label
     over_dbus = _ask_to_quit_over_dbus(entry)
     if over_dbus is None and not shown and not mine():
         return f"({label} isn't running.)" if entry else _none(q)
@@ -794,15 +796,37 @@ def runs_what_it_is_given(name: str) -> bool:
         return True
 
 
+def _same_id(window: Window, wanted: str) -> bool:
+    """The window's id is exactly the name given, with or without ".desktop"; never a part of it."""
+    return bool(window.app_id) and bool(set(entries.forms(window.app_id)) & set(entries.forms(_fold(wanted))))
+
+
 def window_matches(window: Window, wanted: str) -> bool:
-    """The window belongs to the app the person named."""
-    q = _fold(wanted)
-    if not q or not window.app_id:
+    """The window belongs to the app the person named: the one installed app that name means,
+    or, when no installed app does, a window whose id is exactly that name."""
+    if not _fold(wanted) or not window.app_id:
         return False
-    if any(a == f or (len(f) >= 3 and f in a)
-           for a in entries.forms(window.app_id) for f in entries.forms(q)):
-        return True
-    return any(_window_is(window, e) for e in resolve(wanted, probe=False))
+    found = resolve(wanted, probe=False)
+    if found:
+        return len(found) == 1 and _window_is(window, found[0])
+    return _same_id(window, wanted)
+
+
+def windows_named(wanted: str, listed: list[Window], probe: bool = False) -> tuple[str, list[Window], str]:
+    """(the app's name, its windows, "") for the app `wanted` means, or ("", [], a whole sentence)
+    when it could mean more than one app. Harbor's own windows are never among them."""
+    others = [w for w in listed if not w.harbor and w.app_id]
+    found = resolve(wanted, probe=probe)
+    if len(found) > 1:
+        return "", [], _ask(wanted, found)
+    if found:
+        return _text(found[0].name, 60), [w for w in others if _window_is(w, found[0])], ""
+    mine = [w for w in others if _same_id(w, wanted)]
+    names = sorted({name_of(w.app_id) for w in mine})
+    if len(names) > 1:
+        return "", [], (f"(More than one app matches '{_text(wanted, 40)}': {', '.join(names[:5])}. "
+                        "Which one do you mean?)")
+    return (names[0] if names else _text(wanted, 60)), mine, ""
 
 
 # -- which tools work here ------------------------------------------------------------------------------------------------

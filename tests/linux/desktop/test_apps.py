@@ -620,11 +620,11 @@ def test_a_name_with_no_installed_app_never_signals_a_process(me, monkeypatch, d
 def test_a_name_with_no_installed_app_may_close_a_window_that_says_it_is_that_app(me, monkeypatch, desk):
     me.process(983, exe="oddball", comm="oddball")
     use_buses(monkeypatch)
-    back = desk(Desk(me, Window("1", "oddball-ui", pid=983), Window("2", "other"), closes=[983]))
+    back = desk(Desk(me, Window("1", "oddball", pid=983), Window("2", "oddball-ui"), closes=[983]))
     sent = []
     monkeypatch.setattr(apps, "_terminate", lambda p: sent.append(p.pid) or True)
     assert apps.quit_app("oddball") == "asked oddball to quit by closing its windows, and it closed."
-    assert back.acted == [("1", "close")] and sent == []
+    assert back.acted == [("1", "close")] and sent == []          # only the exact id, not oddball-ui
 
 
 def test_a_wrapper_program_does_not_stand_for_every_app_that_uses_it(me, monkeypatch, desk):
@@ -710,8 +710,9 @@ def test_a_window_belongs_to_the_app_the_person_named(tree):
     assert not apps.window_matches(nautilus, "firefox")
     assert not apps.window_matches(Window("2", ""), "files")
     assert not apps.window_matches(nautilus, "")
-    assert apps.window_matches(Window("3", "Navigator", pid=0), "navi")       # a plain part of the id
-    assert not apps.window_matches(Window("3", "Navigator"), "na")           # too short to count
+    assert apps.window_matches(Window("3", "Navigator", pid=0), "navigator")  # the whole id
+    assert not apps.window_matches(Window("3", "Navigator"), "navi")          # never a part of it
+    assert not apps.window_matches(Window("3", "org.mozilla.firefox"), "mozilla")
     assert apps.window_matches(Window("4", "firefox"), "Firefox")
 
 
@@ -829,3 +830,67 @@ def test_an_id_that_ends_in_desktop_is_matched_as_given_and_without_the_ending(t
     assert [e.id for e in apps.resolve("firefox.desktop", probe=False)] == ["firefox"]
     assert apps.name_of("com.bitwarden.desktop") == "Bitwarden"
     assert apps.name_of("org.unknown.Thing.desktop") == "Thing"
+
+
+# -- a word that is only part of some apps' ids (audit of PR 138) -----------------------------------
+
+def test_a_word_inside_several_apps_ids_quits_none_of_them(me, monkeypatch, desk):
+    me.entry("org.mozilla.firefox", "Firefox", exec="firefox %u")
+    me.entry("org.mozilla.Thunderbird", "Thunderbird", exec="thunderbird %u")
+    me.entry("org.gnome.TextEditor", "Text Editor", exec="gnome-text-editor %U")
+    me.entry("org.gnome.Nautilus", "Files", exec="nautilus %U")
+    use_buses(monkeypatch)
+    back = desk(Desk(me, Window("1", "org.mozilla.firefox"), Window("2", "org.mozilla.Thunderbird"),
+                     Window("3", "org.gnome.TextEditor"), Window("4", "org.gnome.Nautilus")))
+    for word in ("mozilla", "gnome", "org"):
+        said = apps.quit_app(word)
+        assert said.startswith("(") and back.acted == [], (word, said)
+
+
+def test_an_id_given_whole_quits_that_app_and_says_its_name(me, monkeypatch, desk):
+    me.entry("org.mozilla.firefox", "Firefox", exec="firefox %u")
+    use_buses(monkeypatch)
+    back = desk(Desk(me, Window("1", "org.mozilla.firefox"), Window("2", "org.mozilla.Thunderbird")))
+    said = apps.quit_app("org.mozilla.Thunderbird")          # not installed: only its exact id counts
+    assert back.acted == [("2", "close")] and said.startswith("asked Thunderbird to quit"), said
+
+
+def test_two_installed_apps_with_one_name_are_asked_about(me, monkeypatch, desk):
+    me.entry("org.a.Notes", "Notes", exec="notes-a")
+    me.entry("org.b.Notes", "Notes", exec="notes-b")
+    use_buses(monkeypatch)
+    back = desk(Desk(me, Window("1", "org.a.Notes"), Window("2", "org.b.Notes")))
+    said = apps.quit_app("notes")
+    assert said.startswith("(More than one app matches 'notes'") and back.acted == []
+
+
+def test_window_control_acts_only_on_the_app_named(tree):
+    from service.linux.desktop.windows import control
+    tree.entry("org.mozilla.firefox", "Firefox", exec="firefox %u")
+    tree.entry("org.mozilla.Thunderbird", "Thunderbird", exec="thunderbird %u")
+    tree.entry("org.a.Notes", "Notes", exec="notes-a")
+    tree.entry("org.b.Notes", "Notes", exec="notes-b")
+
+    class Many(windows.Backend):
+        name = "Test"
+        actions = frozenset({"close", "minimize"})
+
+        def __init__(self):
+            self.open = [Window("1", "org.mozilla.firefox", focused=True), Window("2", "org.mozilla.Thunderbird"),
+                         Window("3", "org.a.Notes"), Window("4", "org.b.Notes")]
+            self.acted = []
+
+        def list(self):
+            return list(self.open)
+
+        def act(self, window, action):
+            self.acted.append((window.id, action))
+            self.open = [w for w in self.open if w.id != window.id]
+
+    desk = Many()
+    for word in ("mozilla", "notes"):
+        assert control("close", word, use=desk).startswith("("), word
+    assert desk.acted == []
+    assert control("close", "Thunderbird", use=desk) == "Closed Thunderbird's window."
+    assert desk.acted == [("2", "close")]
+    assert control("close", use=desk) == "Closed Firefox's window."

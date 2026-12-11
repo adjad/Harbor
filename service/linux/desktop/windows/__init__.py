@@ -77,18 +77,21 @@ def control(action: str, app: str = "", *, use: Backend | None = None) -> str:
         found = use or backend()
         if action not in found.actions:
             return f"({found.limits.get(action) or f'{found.name} has no way to do that to a window.'})"
+        from service.linux.desktop import apps
         windows = found.list()
         wanted = app.strip()
         if wanted:
-            from service.linux.desktop import apps
-            mine = [w for w in windows if not w.harbor and apps.window_matches(w, wanted)]
+            label, mine, ask = apps.windows_named(wanted, windows)
+            if ask:
+                return ask
             target = front(mine)
             if target is None:
-                return f"({wanted} has no window open right now.)"
+                return f"({label} has no window open right now.)"
         else:
             target = front(windows)
             if target is None:
                 return "(No app has a window open right now.)"
+            label = apps.name_of(target.app_id)
         found.act(target, action)
         deadline = time.monotonic() + _SETTLE_SECONDS
         while True:
@@ -103,7 +106,8 @@ def control(action: str, app: str = "", *, use: Backend | None = None) -> str:
             time.sleep(_POLL_SECONDS)
     except WindowError as exc:
         return f"({exc})"
+    whose = f"{label}'s window" if label else "the front window"
     if action in ("left", "right"):
-        return f"Tiled the window to the {action} half."
+        return f"Tiled {whose} to the {action} half."
     note = found.notes.get(action, "")
-    return f"{_DONE[action]} the {wanted or 'front'} window." + (f" {note}" if note else "")
+    return f"{_DONE[action]} {whose}." + (f" {note}" if note else "")
