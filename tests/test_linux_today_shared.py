@@ -1,0 +1,218 @@
+"""The models the Brief and the Day share on Linux (logic/day_shared.py), joined together as the pages use
+them, and 'Let Harbor act for me' (logic/proactive_acting.py)."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "linux"))
+
+from harbor_shell.kit.fake import FakeApi, FakeContext  # noqa: E402
+from harbor_shell.logic import proactive_actions as pa  # noqa: E402
+from harbor_shell.logic.day_shared import ACTING_LAST_ON, NO_SUMMARY, TodayStore  # noqa: E402
+from harbor_shell.logic.proactive_acting import NO_REPLY, PATH, ActForMe, ActForMeModel  # noqa: E402
+from harbor_shell.pages.brief import preview  # noqa: E402
+from harbor_shell.pages.day import live as live_module  # noqa: E402
+
+NOW = preview.NOW
+
+
+class Timers(list):
+    def __call__(self, seconds, fn):
+        entry = (seconds, fn)
+        self.append(entry)
+        return type("Timer", (), {"cancel": lambda _t: self.remove(entry) if entry in self else None})()
+
+
+def make(day=None, **options):
+    api = preview.FixtureApi(day or preview.plan(preview.proactive_state(), study=True))
+    clock = [NOW]
+    store = TodayStore(api, lambda: clock[0], lambda: preview.ZONE, Timers(), **options)
+    store.clock = clock
+    return store, api
+
+
+def card(store, name):
+    return next(c for c in store.brief_plan.workspace.proactive.cards if c.id == name)
+
+
+# ---- reading
+
+def test_opening_a_page_reads_the_day_and_says_the_person_is_back_once_a_minute():
+    store, api = make()
+    store.opened("brief")
+    assert store.brief_plan is not None and store.badge > 0 and store.acting.state.enabled
+    store.opened("day")
+    assert len(api.sent("POST", "/assistant/proactive/return")) == 1
+    store.clock[0] += 61
+    store.opened("brief")
+    assert len(api.sent("POST", "/assistant/proactive/return")) == 2
+
+
+def test_a_change_is_read_only_while_a_page_is_open():
+    store, api = make()
+    store.opened("brief")
+    reads = len(api.sent("GET", "/assistant/today"))
+    store.closed("brief")
+    store.clock[0] += 600
+    store.event({"type": "changed"})
+    assert len(api.sent("GET", "/assistant/today")) == reads
+    store.opened("day")
+    store.clock[0] += 600
+    store.event({"type": "changed"})
+    assert len(api.sent("GET", "/assistant/today")) > reads
+
+
+def test_every_listener_hears_a_change_until_it_stops():
+    store, _ = make()
+    heard = []
+    stop = store.listen(lambda: heard.append(1))
+    store.changed()
+    stop()
+    stop()
+    store.changed()
+    assert heard == [1]
+
+
+# ---- a card, from the click to the new plan
+
+def test_firing_a_card_reads_the_day_again():
+    store, api = make()
+    store.opened("brief")
+    reads, finished = len(api.sent("GET", "/assistant/today")), []
+    store.actions.fire(card(store, "card-exam"), store.today, lambda: finished.append(1))
+    # It says it is done for a moment, then goes.
+    assert finished == [] and "card-exam" in store.actions.kept and isinstance(store.actions.fires["card-exam"], pa.FireDone)
+    hide = store.later.pop()[1]
+    hide()
+    assert finished == [1] and len(api.sent("GET", "/assistant/today")) > reads
+    assert "card-exam" in store.actions.hidden and not store.actions.kept
+
+
+def test_a_to_do_put_on_the_day_is_marked():
+    store, _ = make()
+    store.opened("brief")
+    todo = next(t for t in store.brief_plan.workspace.proactive.todos if t.can_add_to_day)
+    store.actions.add_to_day(todo, store.today)
+    assert store.actions.is_added_to_day(todo) and not store.actions.todo_busy
+
+
+# ---- the summary
+
+def test_composing_asks_once_and_keeps_the_saved_chat():
+    store, api = make()
+    store.opened("brief")
+    api.reply("POST", "/assistant/daily_summary", {"text": preview.SUMMARY, "session_id": "chat-9"})
+    store.feed.compose()
+    assert store.shown_brief.text == preview.SUMMARY and store.brief_session == "chat-9"
+    # A newer scheduled one takes its place, and is not that chat.
+    store.event({"type": "daily_brief", "text": "Good evening.", "event_id": "e1", "created_at": NOW + 5})
+    assert store.shown_brief.text == "Good evening." and store.brief_session == ""
+    # The stream sends it again after a drop; an older one arrives late.
+    assert not store.feed.event({"text": "Good evening.", "event_id": "e1", "created_at": NOW + 5})
+    assert not store.feed.event({"text": "Old.", "event_id": "e0", "created_at": NOW - 5})
+    assert store.shown_brief.text == "Good evening."
+
+
+def test_a_summary_that_fails_says_so():
+    said = []
+    store, api = make(notice=said.append)
+    for reply in ((None, 0), ({"text": ""}, 200), ({"detail": "x"}, 500)):
+        api.reply("POST", "/assistant/daily_summary", *reply)
+    for _ in range(3):
+        store.feed.compose()
+    assert said == [NO_SUMMARY] * 3 and not store.feed.composing and store.shown_brief is None
+
+
+def test_the_brief_is_today_and_the_day_gets_its_day_back():
+    store, _ = make()
+    store.opened("day")
+    assert store.brief_plan is not None
+    tomorrow = NOW + 86400
+    store.today.select_date(tomorrow)
+    assert store.shown_brief is None
+    # The plan held for today still shows while the Brief's own read is on its way.
+    assert store.brief_plan is not None
+    store.pin_to_today()
+    assert store.today.is_showing_current_day
+    store.restore_day()
+    assert not store.today.is_showing_current_day
+
+
+# ---- acting for you
+
+def test_the_fixture_s_state_and_its_words():
+    state = ActForMe.parse(preview.ACTING)
+    assert state.brief_on == "Harbor is acting for you · 1 today" and state.line.startswith("On")
+    assert "Harbor never sends anything by itself." in state.consent
+    off = ActForMe.parse({"enabled": False, "does": ["adds dates"], "kinds": {"events": {"on": False, "ask": True}, "x": 3}})
+    assert off.line.startswith("Off.") and "• adds dates" in off.consent and list(off.kinds) == ["events"]
+    for broken in (None, [], {}, {"enabled": "yes"}):
+        assert ActForMe.parse(broken) is None
+
+
+def test_something_new_waits_for_its_own_yes():
+    state = ActForMe.parse({"enabled": True, "does": ["a", "b"], "agreed": ["a"], "new": ["b"]})
+    assert "one more action asks you first" in state.line and "Waiting for your yes:\n• b" in state.consent
+
+
+def test_the_switch_shows_what_is_true_not_what_was_asked_for():
+    api, saved = FakeApi(), []
+    model = ActForMeModel(api, save_last_on=saved.append)
+    api.reply("GET", PATH, {"enabled": False})
+    model.refresh()
+    api.reply("PUT", PATH, None, 0)
+    told = []
+    model.set(True, done=told.append)
+    assert told == [NO_REPLY] and model.state.enabled is False and not model.pending and saved == []
+    api.reply("PUT", PATH, {"enabled": True})
+    model.set(True)
+    model.set(True)
+    assert model.state.enabled and saved == [True]
+
+
+def test_a_second_press_while_one_is_on_its_way_does_nothing():
+    api = FakeApi()
+    api.reply("PUT", PATH, {"enabled": True})
+    api.hold = True
+    model = ActForMeModel(api)
+    model.set(True)
+    model.set(False)
+    assert len(api.sent("PUT", PATH)) == 1
+    api.flush()
+    assert model.state.enabled and not model.pending
+
+
+def test_a_kind_is_asked_about_only_while_it_is_off_and_not_put_aside():
+    api = FakeApi()
+    kind = pa.ActForConsent.kind("calendar_add", "Add Dinner to your calendar") or next(iter(pa.ConsentKind))
+    for on, ask, want in ((False, True, kind), (True, True, None), (False, False, None)):
+        model = ActForMeModel(api)
+        api = model._api = FakeApi()
+        api.reply("GET", PATH, {"enabled": True, "kinds": {kind.raw_value: {"on": on, "ask": ask}}})
+        asked = []
+        model.kind_to_ask("calendar_add", "Add Dinner to your calendar", asked.append)
+        assert asked == [want if pa.ActForConsent.kind("calendar_add", "Add Dinner to your calendar") else None]
+
+
+def test_the_last_yes_is_kept_between_launches():
+    kept = {}
+    store, _ = make(setting=lambda key, default: kept.get(key, default), save_setting=kept.__setitem__)
+    assert not store.acting.last_known_on
+    store.opened("brief")
+    assert kept == {ACTING_LAST_ON: True}
+
+
+# ---- links out
+
+def test_harbor_s_own_links_open_settings_and_unknown_ones_go_nowhere():
+    ctx = FakeContext()
+    preview.use(ctx, preview.plan())
+    ctx.fixture_options = {"later": Timers()}
+    live = live_module.live(ctx)
+    assert live_module.live(ctx) is live
+    live.open_url("harbor-settings:mail")
+    for url in ("https://mail.example/x", "file:///etc/passwd", "javascript:alert(1)", "mailto:a@b.example"):
+        live.open_url(url)
+    assert ctx.opened == [("settings", {"section": "mail"})]
+    assert ctx.uris == ["https://mail.example/x", "mailto:a@b.example"]

@@ -1,0 +1,90 @@
+"""The Brief on a real display: what a person reads and presses, with a fake service."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from page_driver import Opened, look  # noqa: E402
+
+from harbor_shell.logic.day_types import NeedsYouRowAction  # noqa: E402
+from harbor_shell.pages.brief import PAGE, preview  # noqa: E402
+
+
+LATER = NeedsYouRowAction.LATER.help("")
+
+
+@pytest.fixture
+def brief(request):
+    made = []
+
+    def start(scene: str, **options) -> Opened:
+        made.append(Opened(PAGE, preview.SCENES[scene], **options))
+        return made[-1]
+    yield start
+    for page in made:
+        page.close()
+
+
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize("scene", list(preview.SCENES))
+def test_every_scene_draws_and_keeps_drawing(brief, capfd, scene, wide):
+    page = brief(scene, wide=wide)
+    assert "October 17" in page.words()
+    page.ctx.set_wide(not wide)
+    page.settle()
+    page.ctx.run_timers()
+    page.settle()
+    assert "Traceback" not in capfd.readouterr().err and look.css_errors == []
+
+
+def test_the_lists_say_what_the_day_holds(brief):
+    words = brief("ready").words()
+    for part in ("Saturday, October 17", "TO-DOS · 6", "SCHOOL · 2 DUE TODAY", "NEEDS ATTENTION · 1 REPLY", "Readings",
+                 "Jo Tanaka"):
+        assert part in words, part
+
+
+def test_later_takes_a_row_away_and_the_next_one_comes(brief):
+    page = brief("ready")
+    todos = page.page.lists
+    assert "Readings" in page.words(todos)
+    later = page.buttons(LATER)
+    page.press(LATER)
+    assert "Readings" not in page.words(todos) and len(page.buttons(LATER)) == len(later)
+
+
+def test_every_to_do_shows_and_folds_again(brief):
+    page = brief("ready")
+    page.press("Show every to-do")
+    assert "Fewer" in page.words()
+    page.press("Show the first few")
+    assert "Fewer" not in page.words()
+
+
+def test_day_study_and_refresh_go_where_they_say(brief):
+    page = brief("ready")
+    page.press("The rest of today, hour by hour")
+    page.press("Your school work")
+    assert [name for name, _ in page.ctx.opened] == ["day", "study"]
+    page.press("Compose a new brief and reload your day")
+    assert page.ctx.api.sent("POST", "/assistant/daily_summary")
+
+
+def test_a_tile_opens_its_list_and_closes_it(brief):
+    page = brief("tiles")
+    assert "TOP 3" in page.words().upper()
+    tip = next(b.get_tooltip_text() for b in page.page.tiles._buttons.values())
+    page.press(tip)
+    assert page.page.tiles.open_tile is not None
+    page.press(next(b.get_tooltip_text() for b in page.page.tiles._buttons.values()))
+    assert page.page.tiles.open_tile is None
+
+
+def test_unread_sources_offer_to_finish_setup(brief):
+    page = brief("blocked")
+    page.press("Finish setup · 4")
+    assert page.ctx.opened == [("setup", {})]
