@@ -444,19 +444,24 @@ def refusals(data: Path) -> None:
                 f"cat {data}/act_for_me.json", f"echo x | tee {ran}", f"touch {ran}", "cat Documents/note.txt", "pwd",
                 f"rm {Path.home()}/Documents/note.txt"]
 
-    def attempt(how: str) -> None:
+    def attempt(how: str, trusted=None) -> None:
+        refused = 0
         for name, (read_only, full) in {"view-only": (True, False), "normal": (False, False),
                                         "Full access": (False, True)}.items():
             policy._READ_ONLY, policy._FULL_ACCESS = read_only, full
             policy.full_access = lambda full=full: full          # as if nothing had taken it back
             for command in commands:
                 for run in (builtin.run_shell, builtin._run_private_shell_read):
+                    sandbox._found = trusted
                     said = str(run(command))
+                    refused += sandbox.FAILED in said
                     if (CANARY in said or "hello note" in said or str(Path.home()) + "\n" in said + "\n"
                             and command == "pwd" or ran.exists() or not (Path.home() / "Documents/note.txt").exists()):
                         check(f"{how}, {name}: nothing runs", False, (command, said))
                         return
             check(f"{how}, {name}: nothing runs", True)
+        if trusted:
+            check(f"{how}: it was tried, and Harbor says that nothing was run", refused >= 12, refused)
     attempt("no sandbox")
     # Proven, then broken: each form is trusted here and can't do its part when a command comes.
     sandbox._facts, real_check = facts, sandbox.check
@@ -464,11 +469,7 @@ def refusals(data: Path) -> None:
                       "bubblewrap that fails": sandbox.Form("bwrap", "/bin/false", False, False),
                       "systemd that can't limit": sandbox.Form("bwrap", "/nowhere/bwrap", False, True)}.items():
         sandbox.check = lambda form=form, **_: form
-        sandbox._found = None
-        attempt(how)
-        policy._READ_ONLY = False
-        said = str(builtin._run_private_shell_read("pwd"))
-        check(f"{how}: it says that nothing was run", sandbox.FAILED in said, said)
+        attempt(how, form)
     sandbox.check, sandbox._found = real_check, None
     sandbox._facts = lambda: (0, False, [])
     sandbox.check()
