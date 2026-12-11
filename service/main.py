@@ -5431,7 +5431,10 @@ async def gmail_workspace(body: dict[str, Any]) -> dict[str, Any]:
 async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_native_google_removal(request)
     from service import gmail_source
-    result = await gmail_source.disconnect(str(body.get("account") or ""))
+    try:
+        result = await gmail_source.disconnect(str(body.get("account") or ""))
+    except gmail_source.StoreRefused as exc:      # Linux only: nothing was disconnected
+        return {"ok": False, "error": str(exc)}
     if not isinstance(result, dict):
         return {"ok": True}
     # Disconnect & erase reports exactly what was erased per account

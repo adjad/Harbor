@@ -101,9 +101,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 # (gmail.json) and Study's prepare run (study.db). tests/test_use_log.py checks this
 # list against every thread service/ starts.
 _ONE_SHOT_WRITERS = frozenset({"use-log-latch", "harbor-behavior-card", "harbor-style-card",
-                               "gmail-keychain-sync", "study-prepare",
-                               # Linux: reading saved sign-ins (gmail.json), the client secret's move (mcp.json).
-                               "gmail-secret-read", "google-client-secret"})
+                               "gmail-keychain-sync", "study-prepare"})
 _WRITER_WAIT_S = 30.0
 
 

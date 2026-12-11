@@ -1129,6 +1129,12 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_mail_executor.py",
     "tests/test_linux_mail_autoconfig.py",
     "tests/test_linux_mail_accounts.py",
+    # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
+    "tests/test_linux_secrets.py",
+    # Google sign-ins on Linux: invented values, a stand-in keyring, a MockTransport Google.
+    "tests/test_linux_google_signin_storage.py",
+    # The real keyring library against a scripted session bus on a socket in /tmp.
+    "tests/test_linux_secrets_bus.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

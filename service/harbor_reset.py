@@ -1356,8 +1356,23 @@ async def _stop_background(app, problems: list[dict]) -> None:
         problems.append({"part": "learned", "detail": "Learning didn't stop in time; the next start erases again."})
 
 
+async def _forget_google_clients(problems: list[dict]) -> None:
+    """Linux: disconnecting keeps the person's own Google client for the next sign-in, and its
+    secret is in the password store, which deleting Harbor's files doesn't reach."""
+    from service import gmail_source, hostplatform
+    if not hostplatform.IS_LINUX:
+        return
+    try:
+        await asyncio.wait_for(asyncio.to_thread(gmail_source.forget_clients), timeout=30)
+    except Exception:  # noqa: BLE001 - reported; the files below still go
+        problems.append({"part": "google", "detail": "Your Google app's secret may be left in your keyring "
+                                                     "under Harbor."})
+
+
 async def _disconnect_google(problems: list[dict]) -> int:
-    from service import gmail_source
+    from service import gmail_source, hostplatform
+    left = ("Keychain Access under com.harbor.google" if not hostplatform.IS_LINUX
+            else "your keyring under Harbor")
     try:
         accounts = len(gmail_source.connected_accounts())
     except Exception:  # noqa: BLE001
@@ -1367,8 +1382,13 @@ async def _disconnect_google(problems: list[dict]) -> int:
     except Exception:  # noqa: BLE001 — the files below still go
         problems.append({"part": "google", "detail": "Google sign-out didn't finish. Google may still list Harbor "
                                                      "as connected (myaccount.google.com/permissions), and a sign-in "
-                                                     "may be left in Keychain Access under com.harbor.google."})
+                                                     f"may be left in {left}."})
+        await _forget_google_clients(problems)
         return accounts
+    await _forget_google_clients(problems)
+    if hostplatform.IS_LINUX and any(str(parts.get("saved_signin", "")).startswith("failed")
+                                     for parts in ((result or {}).get("erased") or {}).values()):
+        problems.append({"part": "google", "detail": f"A Google sign-in may be left in {left}."})
     revoked = (result or {}).get("revoked") or {}
     # "unreadable": its Keychain item couldn't be read, so Google was never asked.
     offline = sum(1 for v in revoked.values() if v in ("offline", "unreadable"))

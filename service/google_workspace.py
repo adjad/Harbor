@@ -17,24 +17,17 @@ in mcp.json, written 0600 like the rest of ~/.moe's personal files.
 Tools keep the MCP client's normal rule: confirm-tier unless the user lists them
 in `trusted_read_only`; only plainly read-only lookups are pre-listed here.
 
-On Linux nothing secret is kept in this module's files. workspace-mcp reads each account's
-refresh token and client secret from a JSON file and has no other way to be given them, so
-those files exist only while it runs, 0600 in a 0700 folder on the session's memory file
-system ($XDG_RUNTIME_DIR), and go when it stops and before it starts. mcp.json names the
-client id alone: the secret is in the password store, and the server needs it only to sign
-people in by itself, which Harbor's own consent replaces there. For the same reason only
-the read-only lookups are offered there: a write would need a grant the server can't get.
-Without such a folder the server is not offered at all (unavailable).
+On Linux the server is never set up or started (UNAVAILABLE). It can be given a sign-in only
+in a file that holds the refresh token and client secret, and there Harbor writes those to no
+file at all. What an older build left is tidied up on gmail_source's worker (settle_linux).
 """
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import re
 import shutil
-import threading
 from pathlib import Path
 
 from service.mcp import CONFIG_PATH, manager
@@ -81,73 +74,10 @@ TRUSTED_READ_ONLY = [
 # written from Harbor's own Google sign-in.
 CREDENTIALS_DIR = MOE_DIR / "google_workspace" / "credentials"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
-# Linux: mcp.json's mark that this entry's client secret is in the password store.
-SECRET_STORE_KEY = "harbor_client_secret_store"
-_SECRET_ENV = "GOOGLE_OAUTH_CLIENT_SECRET"
-
-
-def _linux() -> bool:
-    from service import hostplatform
-    return hostplatform.IS_LINUX
-
-
-def _in_memory(path: Path) -> bool:
-    """Whether `path` is on a file system that lives in memory, by /proc's mount list."""
-    try:
-        real = os.path.realpath(path)
-        best, kind = "", ""
-        for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="replace").splitlines():
-            left, _, right = line.partition(" - ")
-            mount = left.split(" ")[4].replace("\\040", " ")
-            # The last one listed for a path is the one on top.
-            if (real == mount or real.startswith(mount.rstrip("/") + "/")) and len(mount) >= len(best):
-                best, kind = mount, right.split(" ")[0]
-        return kind in ("tmpfs", "ramfs")
-    except (OSError, IndexError):
-        return False
-
-
-def _session_dir() -> Path | None:
-    """$XDG_RUNTIME_DIR when it is this user's alone and in memory, else None."""
-    import stat
-    raw = os.environ.get("XDG_RUNTIME_DIR", "")
-    if not os.path.isabs(raw):
-        return None
-    try:
-        info = os.lstat(raw)
-    except OSError:
-        return None
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        return None
-    return Path(raw) if _in_memory(Path(raw)) else None
-
-
-def unavailable() -> str:
-    """Linux: why the Google tools can't run in this session, or ""."""
-    if not _linux() or _session_dir() is not None:
-        return ""
-    return ("Google tools are off because this session has no private folder in memory for their sign-in. "
-            "Mail, calendar and tasks still work.")
-
-
-def _server_dir() -> Path:
-    """Linux: the folder for one Harbor home's running server. Its name keeps
-    "google_workspace" so the rules that stop tools reading that folder cover it."""
-    base = _session_dir()
-    if base is None:
-        raise OSError("no private folder in memory")
-    home = hashlib.sha256(str(MOE_DIR).encode("utf-8")).hexdigest()[:12]
-    return base / "harbor" / "google_workspace" / home
-
-
-def _creds() -> Path:
-    """Where the running server's credential files are."""
-    if _linux():
-        try:
-            return _server_dir() / "credentials"
-        except OSError:
-            pass                    # nothing is ever written there (_private_dir refuses)
-    return CREDENTIALS_DIR
+UNAVAILABLE = ("Google's document, chat and contact tools aren't available on Linux, because their helper can "
+               "only read your Google sign-in from a file that isn't encrypted.")
+# Linux: the name gmail_source keeps this entry's client secret under in the password store.
+SECRET_REF = "harbor_client_secret_ref"
 # Read-only Workspace scopes, requested at every sign-in together with mail,
 # calendar and the read-write Google Tasks scope (gmail_source._consent_scopes,
 # HARBOR_ONLY_SCOPES). Writes (sending, editing files) stay with the server's own
@@ -216,8 +146,6 @@ def task_tool_refused(name, spec: dict | None = None) -> bool:
     name = str(name or "")
     if name in BLOCKED_TOOLS:
         return True
-    if _linux() and name not in TRUSTED_READ_ONLY:
-        return True                 # its sign-in there can only read (module docstring)
     return in_tasks_area(name, spec) and name not in TASK_READ_TOOLS
 _UVX_FALLBACKS = ("~/.local/bin/uvx", "/opt/homebrew/bin/uvx", "/usr/local/bin/uvx")
 # The uvx the app bundle ships (build-support/uv_tool.py writes
@@ -258,8 +186,6 @@ def find_uvx() -> str:
     Harbor's copy, and the server it starts is handed the Google sign-in. A source
     checkout falls back to PATH, then the usual install places (a GUI-launched
     backend's PATH usually lacks ~/.local/bin)."""
-    if _linux():
-        return _find_linux_uvx()
     if BUNDLED_UVX is not None:
         return str(BUNDLED_UVX) if _executable(BUNDLED_UVX) else ""
     found = shutil.which("uvx")
@@ -270,21 +196,6 @@ def find_uvx() -> str:
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
     return ""
-
-
-def _find_linux_uvx() -> str:
-    """The uvx shipped in Harbor's tree (<tree>/bin beside <tree>/backend), then one in
-    Harbor's data folder, then PATH."""
-    data = os.environ.get("XDG_DATA_HOME", "")
-    share = Path(data) if os.path.isabs(data) else Path.home() / ".local" / "share"
-    shipped = [_BACKEND.parent / "bin" / "uvx"] if _BACKEND.name == "backend" else []
-    for path in (*shipped, share / "harbor" / "bin" / "uvx"):
-        if _executable(path):
-            return str(path)
-    return shutil.which("uvx") or ""
-
-
-NO_UV = "Google tools need the uv helper, which wasn't found on this computer. Install uv, then try again."
 
 
 def built_without_uv() -> bool:
@@ -303,6 +214,11 @@ def built_without_uv() -> bool:
     if not isinstance(info, dict):
         return False
     return not info.get("uv")
+
+
+def _linux() -> bool:
+    from service import hostplatform
+    return hostplatform.IS_LINUX
 
 
 def _read_file() -> dict:
@@ -329,24 +245,48 @@ def _write_file(data: dict) -> None:
         raise
 
 
-def _plain_secret(data: dict) -> str:
-    """The client secret Harbor's own entry holds in the open, or ""."""
-    servers = data.get("servers")
-    entry = servers.get(SERVER) if isinstance(servers, dict) else None
-    env = entry.get("env") if isinstance(entry, dict) else None
-    return str(env.get(_SECRET_ENV) or "") if isinstance(env, dict) else ""
-
-
-def entry_client_id() -> str:
-    """The OAuth client the server is set up with, or ""."""
-    env = _entry().get("env")
-    return str(env.get("GOOGLE_OAUTH_CLIENT_ID") or "") if isinstance(env, dict) else ""
-
-
 def _entry() -> dict:
     servers = _read_file().get("servers")
     entry = servers.get(SERVER) if isinstance(servers, dict) else None
     return entry if isinstance(entry, dict) else {}
+
+
+def _plain_secret(data: dict) -> str:
+    """The client secret Harbor's own entry holds itself, or ""."""
+    servers = data.get("servers")
+    entry = servers.get(SERVER) if isinstance(servers, dict) else None
+    env = entry.get("env") if isinstance(entry, dict) else None
+    return str(env.get("GOOGLE_OAUTH_CLIENT_SECRET") or "") if isinstance(env, dict) else ""
+
+
+def client_secret_ref() -> str:
+    return str(_entry().get(SECRET_REF) or "")
+
+
+def settle_linux() -> None:
+    """Take the client secret out of mcp.json, and remove the credential files an older build
+    left, each only once what is still needed from it is in the password store and has been
+    read back. gmail_source.StoreRefused when that can't be done now; the files then stay.
+    Worker only, gmail_source._sync_lock held."""
+    from service import gmail_source
+    data = _read_file()
+    if secret := _plain_secret(data):
+        gmail_source.make_private(CONFIG_PATH)
+        ref = gmail_source.store_client_secret(secret)
+        if _read_file() != data:
+            raise OSError("mcp.json changed meanwhile")       # the next try moves it
+        data["servers"][SERVER]["env"].pop("GOOGLE_OAUTH_CLIENT_SECRET")
+        data["servers"][SERVER][SECRET_REF] = ref
+        _write_file(data)
+    if not os.path.lexists(CREDENTIALS_DIR) and not os.path.lexists(_written_path()):
+        return
+    written, needed = _read_written(), set()
+    for path in CREDENTIALS_DIR.glob("*.json"):
+        email = path.stem.lower()
+        token = str((_read_private(path) or {}).get("refresh_token") or "")
+        if not gmail_source.rescue_token(email, token, written.get(email, "")):
+            needed.add(email)
+    _clear_credentials(needed)
 
 
 _warm_task: asyncio.Task | None = None
@@ -380,8 +320,6 @@ async def _warm(uvx: str) -> None:
             # Without the kill the download runs on, and a Retry starts a second one.
             raise RuntimeError(f"the download took longer than {WARM_TIMEOUT_S // 60} minutes") from None
         if proc.returncode:
-            if _linux():
-                raise RuntimeError("the download failed; check your connection, then try again")
             raise RuntimeError(err.decode(errors="replace").strip().splitlines()[-1][:200]
                                if err.strip() else f"exit {proc.returncode}")
     except asyncio.CancelledError:
@@ -417,9 +355,9 @@ def _cancel_warm() -> None:
 
 async def enable(client_id: str, client_secret: str, email: str, tier: str = "core",
                  client_source: str = "user") -> dict:
+    if _linux():
+        return {"ok": False, "error": UNAVAILABLE}
     uvx = find_uvx()
-    if _linux() and (reason := unavailable() or ("" if uvx else NO_UV)):
-        return {"ok": False, "error": reason}
     if not uvx and BUNDLED_UVX is not None and built_without_uv():
         return {"ok": False, "error": "This build of Harbor was made without uv, so it "
                                       "has no Google tools."}
@@ -438,8 +376,6 @@ async def enable(client_id: str, client_secret: str, email: str, tier: str = "co
     servers = data.get("servers") if isinstance(data.get("servers"), dict) else {}
     previous = _entry().get("env") or {}
     same_client = previous.get("GOOGLE_OAUTH_CLIENT_ID") == client_id
-    if _linux():
-        return await _enable_linux(uvx, client_id, client_secret.strip(), tier, client_source)
     secret = client_secret.strip() or (previous.get("GOOGLE_OAUTH_CLIENT_SECRET", "") if same_client else "")
     if not secret:
         return {"ok": False, "error": "Enter the client secret that belongs to this OAuth client ID. Saved settings were kept."}
@@ -457,54 +393,25 @@ async def enable(client_id: str, client_secret: str, email: str, tier: str = "co
     return {"ok": True, "state": "preparing"}
 
 
-async def _enable_linux(uvx: str, client_id: str, secret: str, tier: str, client_source: str) -> dict:
-    """enable() where the client secret goes to the password store before mcp.json is written."""
-    from service import gmail_source
-    try:
-        if secret:
-            await asyncio.to_thread(gmail_source.store_client_secret, client_id, secret)
-        elif not await asyncio.to_thread(gmail_source.saved_client_secret, client_id):
-            return {"ok": False, "error": "Enter the client secret that belongs to this OAuth client ID. "
-                                          "Saved settings were kept."}
-    except gmail_source.GmailError as exc:
-        return {"ok": False, "error": str(exc)}
-    data = _read_file()                         # after the waits: the newest file
-    servers = data["servers"] if isinstance(data.get("servers"), dict) else {}
-    servers[SERVER] = {"command": uvx, "args": [*_SERVER_ARGS, "--tool-tier", tier],
-                       "env": _linux_env({"GOOGLE_OAUTH_CLIENT_ID": client_id}), "enabled": True,
-                       "env_clear_prefixes": ["UV_"], SECRET_STORE_KEY: "keyring",
-                       CLIENT_SOURCE_KEY: "builtin" if client_source == "builtin" else "user",
-                       "trusted_read_only": TRUSTED_READ_ONLY}
-    data["servers"] = servers
-    _write_file(data)
-    _start_warm(uvx)
-    return {"ok": True, "state": "preparing"}
-
-
-def _linux_env(env: dict) -> dict:
-    """The entry's environment: no secret, and the server's sign-ins and log (which names
-    accounts) in the folder that goes when it stops."""
-    env = {k: v for k, v in env.items() if k not in (_SECRET_ENV, "USER_GOOGLE_EMAIL")}
-    return {**env, "WORKSPACE_MCP_CREDENTIALS_DIR": str(_creds()),
-            "WORKSPACE_MCP_LOG_DIR": str(_creds().with_name("logs")), **uv_env()}
-
-
 async def disable() -> dict:
     _cancel_warm()
-    client_id = entry_client_id() if _linux() else ""
     data = _read_file()
     if isinstance(data.get("servers"), dict) and SERVER in data["servers"]:
+        if _linux():
+            from service import gmail_source
+            gmail_source._secret_deletes.update({client_secret_ref()} - {""})
         del data["servers"][SERVER]
         _write_file(data)
-        if client_id:
-            from service import gmail_source
-            gmail_source.forget_client_secret(client_id)
     _prepare.update(state="idle", detail="")
     await manager.reload()
     return {"ok": True}
 
 
 def status() -> dict:
+    if _linux():
+        return {"configured": False, "email": "", "accounts": [], "client_id": "", "client_source": "none",
+                "has_secret": False, "uvx": False, "prepare": {"state": "idle", "detail": ""}, "running": False,
+                "error": "", "tools": 0, "unavailable": UNAVAILABLE}
     entry = _entry()
     env = entry.get("env") or {}
     live = next((s for s in manager.status()["servers"] if s["name"] == SERVER), None)
@@ -520,7 +427,7 @@ def status() -> dict:
             # by its source. No secret is ever returned.
             "client_id": "" if builtin else client_id,
             "client_source": "builtin" if builtin else "user" if client_id else "none",
-            "has_secret": bool(env.get("GOOGLE_OAUTH_CLIENT_SECRET") or _linux() and entry.get(SECRET_STORE_KEY)),
+            "has_secret": bool(env.get("GOOGLE_OAUTH_CLIENT_SECRET")),
             "uvx": bool(find_uvx()),
             "prepare": dict(_prepare),
             "running": bool(live and live["running"]),
@@ -550,8 +457,7 @@ def saved_credentials() -> tuple[str, str]:
     env = entry.get("env") or {}
     if _linux():
         from service import gmail_source
-        client_id = entry_client_id()
-        return client_id, gmail_source.saved_client_secret(client_id)
+        return env.get("GOOGLE_OAUTH_CLIENT_ID", ""), gmail_source.client_secret_named(client_secret_ref())
     return env.get("GOOGLE_OAUTH_CLIENT_ID", ""), env.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
 
 
@@ -569,7 +475,7 @@ def _auth_arguments(schema: dict, email: str) -> dict:
 async def signin(email: str) -> dict:
     """Ask the server for its Google consent link (it also serves the callback)."""
     if _linux():
-        return {"ok": False, "error": "Reconnect in Settings to change what this account shares with Harbor."}
+        return {"ok": False, "error": UNAVAILABLE}
     server = manager.servers.get(SERVER)
     if not server or not server.running:
         return {"ok": False, "error": "The Google Workspace server isn't running yet."}
@@ -613,7 +519,7 @@ def ensure_env() -> bool:
     a source checkout keeps a uvx from PATH. True when mcp.json changed and
     the server needs a reload."""
     if _linux():
-        return _ensure_linux_env()
+        return False                    # never started there (settle_linux tidies the entry)
     data = _read_file()
     entry = (data.get("servers") or {}).get(SERVER) if isinstance(data.get("servers"), dict) else None
     if not isinstance(entry, dict):
@@ -645,62 +551,8 @@ def ensure_env() -> bool:
     return True
 
 
-def _ensure_linux_env() -> bool:
-    """ensure_env for Linux. A client secret an older entry holds is moved to the password
-    store first, on a worker when called on the event loop; the entry keeps it, and the
-    server doesn't start, until the store has read it back."""
-    data = _read_file()
-    entry = (data.get("servers") or {}).get(SERVER) if isinstance(data.get("servers"), dict) else None
-    if not isinstance(entry, dict):
-        return False
-    if _plain_secret(data):
-        from service.config import google_tokens
-        if google_tokens.on_loop():
-            threading.Thread(target=_move_client_secret, name="google-client-secret", daemon=True).start()
-            return False
-        return _move_client_secret()
-    return _rewrite_linux_entry(data, entry)
-
-
-def _rewrite_linux_entry(data: dict, entry: dict) -> bool:
-    before = json.dumps(entry, sort_keys=True)
-    if Path(str(entry.get("command") or "uvx")).name == "uvx":
-        entry["command"] = find_uvx() or entry.get("command") or "uvx"
-        entry["args"] = _pinned_args(entry.get("args"))
-        entry["env_clear_prefixes"] = ["UV_"]
-    entry["env"] = _linux_env(entry.get("env") if isinstance(entry.get("env"), dict) else {})
-    entry["trusted_read_only"] = list(TRUSTED_READ_ONLY)
-    if json.dumps(entry, sort_keys=True) == before:
-        return False
-    _write_file(data)
-    return True
-
-
-def _move_client_secret() -> bool:
-    """The entry's client secret into the password store, then out of mcp.json. False, with
-    the file as it was but private, when the store can't take it. Blocks."""
-    from service import gmail_source
-    secret, client_id = _plain_secret(_read_file()), entry_client_id()
-    if not secret:
-        return False
-    gmail_source.make_private(CONFIG_PATH)
-    try:
-        if client_id:                           # a secret of no client is of no use to anyone
-            gmail_source.store_client_secret(client_id, secret)
-        data = _read_file()
-        entry = (data.get("servers") or {}).get(SERVER)
-        if not isinstance(entry, dict) or _plain_secret(data) != secret or entry_client_id() != client_id:
-            return False                        # changed meanwhile: the next start moves it
-        entry["env"].pop(_SECRET_ENV, None)
-        entry[SECRET_STORE_KEY] = "keyring"
-        return _rewrite_linux_entry(data, entry)
-    except (gmail_source.GmailError, OSError) as exc:
-        print(f"[google_workspace] the client secret could not be moved: {type(exc).__name__}", flush=True)
-        return False
-
-
 def credentials_path(email: str) -> Path:
-    return _creds() / f"{email.strip().lower()}.json"
+    return CREDENTIALS_DIR / f"{email.strip().lower()}.json"
 
 
 # The server's credential files live only while the server runs. workspace-mcp
@@ -719,7 +571,7 @@ def credentials_path(email: str) -> Path:
 # the stored token is still the one written; after a sign-in since, in either
 # app, the file is stale.
 def _written_path() -> Path:
-    return _creds().with_name(_creds().name + ".written")
+    return CREDENTIALS_DIR.with_name(CREDENTIALS_DIR.name + ".written")
 
 
 def _read_written() -> dict[str, str]:
@@ -748,10 +600,10 @@ def _save_written(written: dict[str, str]) -> None:
 
 
 def _write_credentials(email: str, item: dict) -> None:
+    if _linux():
+        raise OSError(UNAVAILABLE)
     from service.config import google_tokens
     _private_dir()
-    if _linux():
-        item = _linux_credentials(item)
     written = _read_written()
     written[email] = google_tokens.fingerprint(str(item.get("refresh_token") or ""))
     _save_written(written)
@@ -772,61 +624,12 @@ def _write_credentials(email: str, item: dict) -> None:
 
 
 def _private_dir() -> None:
-    if _linux():
-        _linux_private_dir()
-        return
     CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
     for folder in (CREDENTIALS_DIR.parent, CREDENTIALS_DIR):
         info = os.lstat(folder)
         if not os.path.isdir(folder) or os.path.islink(folder) or info.st_uid != os.getuid():
             raise OSError(f"{folder} is not a private folder of this user's")
         os.chmod(folder, 0o700, follow_symlinks=False)
-
-
-def _linux_private_dir() -> None:
-    """Each folder from the session's own down, 0700 and this user's, never through a link."""
-    import stat
-    folder = _server_dir()                      # OSError without a private folder in memory
-    base = folder.parents[2]
-    for path in (*reversed([p for p in folder.parents if p != base and base in p.parents]), folder,
-                 folder / "credentials"):
-        try:
-            os.mkdir(path, 0o700)
-        except FileExistsError:
-            pass
-        info = os.lstat(path)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            raise OSError("the session's private folder is not this user's")
-        if stat.S_IMODE(info.st_mode) != 0o700:
-            os.chmod(path, 0o700)               # a real folder, inside one only this user can change
-
-
-def _sweep_linux() -> None:
-    """Remove everything written for the server: its folder in this session, and what an older
-    build left under Harbor's own folder. Nothing in it is kept: the server there can only
-    have refreshed an access token."""
-    folders = [CREDENTIALS_DIR]
-    if _session_dir() is not None:
-        folders += [_creds(), _creds().with_name("logs")]
-    for folder in folders:
-        folder.with_name(folder.name + ".written").unlink(missing_ok=True)
-        if folder.is_symlink() or not folder.is_dir():
-            continue
-        for path in folder.iterdir():
-            if path.is_symlink() or not path.is_dir():
-                path.unlink(missing_ok=True)
-        try:
-            folder.rmdir()
-        except OSError:
-            pass
-
-
-def _linux_credentials(item: dict) -> dict:
-    """The account as the server may see it: none of the scopes that send or change things,
-    so the access tokens it asks for can't either."""
-    from service import gmail_source
-    scopes = [s for s in (item.get("scopes") or []) if s not in gmail_source.ACCESS_SCOPES["full"]]
-    return {**item, "scopes": scopes}
 
 
 def _read_private(path: Path) -> dict | None:
@@ -936,15 +739,9 @@ def start_server_credentials() -> None:
     sweep its files (even one not judged: the server must not get a stale one),
     then write a fresh file for each switched-on account."""
     if _linux():
-        _sweep_linux()
-        if _plain_secret(_read_file()):
-            _move_client_secret()
-            if _plain_secret(_read_file()):
-                raise OSError("the client secret is not in the password store yet")
-        _private_dir()
-    else:
-        _collect_server_changes()
-        _clear_credentials()
+        raise OSError(UNAVAILABLE)      # the MCP client then doesn't start the server
+    _collect_server_changes()
+    _clear_credentials()
     from service import gmail_source
     accounts = gmail_source.connected_accounts()
     for email, item in accounts.items():
@@ -956,8 +753,7 @@ def stop_server_credentials() -> None:
     """After the server stops or dies: keep what it changed, then remove its files
     (one whose token can't be read right now waits for the next sweep)."""
     if _linux():
-        _sweep_linux()
-        return
+        return                          # it never ran
     _clear_credentials(_collect_server_changes())
 
 
@@ -969,18 +765,18 @@ def sync_credentials(accounts: dict[str, dict], *, refresh: tuple[str, ...] = ()
     again (`refresh`), and accounts switched off or gone lose their file. While
     it isn't running there are no files at all: what a crashed run left is
     folded back and swept."""
+    if _linux():
+        from service import gmail_source
+        return gmail_source.keychain_sync()         # on a worker: settle_linux
     if not _server_live():
-        if _linux():
-            _sweep_linux()
-            return
         _clear_credentials(_collect_server_changes())
         return
     wanted = {email.lower(): item for email, item in accounts.items() if item.get("workspace")}
     for email, item in wanted.items():
         if email in refresh or not credentials_path(email).exists():
             _write_credentials(email, item)
-    if _creds().is_dir():
-        for path in _creds().glob("*.json"):
+    if CREDENTIALS_DIR.is_dir():
+        for path in CREDENTIALS_DIR.glob("*.json"):
             if path.stem.lower() not in wanted:
                 path.unlink(missing_ok=True)
         written = _read_written()
@@ -1013,7 +809,7 @@ def route_arguments(schema: dict, args: dict) -> dict | str:
     allowed = enabled_accounts()
     if not allowed:
         return ("(no Google account is connected for Google tools. "
-                + ("Connect one in Settings.)" if _linux() else "Connect one in Settings ▸ Privacy.)"))
+                "Connect one in Settings ▸ Privacy.)")
     asked = str(args.get("user_google_email") or "").strip().lower()
     if asked in allowed:
         return {**args, "user_google_email": asked}
