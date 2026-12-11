@@ -87,6 +87,33 @@ def run(event: dict, store: ReminderStore = reminders) -> dict:
         return _failed(str(exc))
 
 
+def look_up(event: dict, store: ReminderStore = reminders) -> dict | None:
+    """What became of a change Harbor started before it stopped (service/providers/readback.py).
+    Only reads. This file is the only copy, so "it isn't there" proves it was never made."""
+    kind = event["type"]
+    stopped = "Harbor stopped before this was done, so nothing was changed."
+    try:
+        row = store.by_action(event["action_id"]) if kind == "create_reminder" else store.get(event["source_id"])
+    except StoreError:
+        return None
+    if kind == "create_reminder":
+        return _failed(stopped) if row is None else _read_back(row, event)
+    done = {"ok": True, "status": "succeeded", "error": "", "source_id": event["source_id"]}
+    if kind == "delete_reminder" and row is None:
+        return {**done, "is_absent": True}
+    if row is not None:
+        if kind == "update_reminder" and (result := _read_back(row, event))["ok"]:
+            return result
+        if kind == "complete_reminder" and row.get("done_ts") is not None:
+            if row.get("completed_ts") is not None or (
+                    row.get("repeat") and _same_minute(row.get("done_due"), event.get("expected_due_ts"))):
+                return {**done, "is_completed": True}
+        if row.get("completed_ts") is None and _is_target(row, event):
+            return _failed(stopped)
+    return _unknown("Harbor stopped while changing this reminder and it has changed since, "
+                    "so Harbor can't say whether that was done.")
+
+
 async def handle(event: dict) -> dict:
     import asyncio
 

@@ -72,7 +72,13 @@ async def run(store=reminders) -> None:
     """The background loop: post, then wait for a change or the heartbeat."""
     global _wake, _loop, _posting
     _wake, _loop, _posting = asyncio.Event(), asyncio.get_running_loop(), asyncio.Lock()
+    from service.providers import readback
+    from service.providers.tasks import executor
     try:
+        try:
+            await readback.settle(executor.KINDS, lambda event: asyncio.to_thread(executor.look_up, event, store))
+        except Exception:  # noqa: BLE001 - those stay unconfirmed until the next start
+            _log.warning("unconfirmed reminder changes could not be looked up", exc_info=True)
         while True:
             _wake.clear()
             try:

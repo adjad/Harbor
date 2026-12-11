@@ -383,3 +383,83 @@ def test_the_mac_tools_are_untouched(monkeypatch):
     from service.providers.wording import say
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert say("in Apple Reminders and Harbor") == "in Apple Reminders and Harbor"
+
+
+# -- after a crash between the change and its receipt ----------------------------------
+
+@pytest.fixture
+def crash(monkeypatch):
+    """Harbor stops as soon as a change is claimed: before it is made, or after."""
+    async def stopped(kind, made, **payload):
+        if not made:
+            monkeypatch.setitem(executors._handlers, kind, lambda event: (_ for _ in ()).throw(SystemError("power cut")))
+        with monkeypatch.context() as cut:
+            cut.setattr(type(assistant_store), "complete_calendar_action",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("power cut")))
+            assert (await outbox.request(kind, payload))["status"] == "unknown"
+        monkeypatch.setitem(executors._handlers, kind, executor.handle)
+    return stopped
+
+
+async def look_again():
+    from service.providers import readback
+    left = await readback.settle(executor.KINDS, executor.look_up, before=time.time() + 1)
+    with assistant_store.transaction(write=False) as db:
+        row = db.execute("SELECT result FROM assistant_events WHERE claim_token IS NOT NULL "
+                         "ORDER BY claim_order DESC LIMIT 1").fetchone()
+    return left, json.loads(row["result"]) if row["result"] else None
+
+
+@pytest.mark.parametrize("made", [True, False])
+async def test_a_new_reminder_is_looked_up_after_a_crash_not_made_twice(crash, made):
+    when = float(int(time.time() // 60) * 60 + 7200)
+    ask = dict(title=f"Water plants {made}", due_ts=when, commitment_kind="reminder")
+    await crash("create_reminder", made, **ask)
+    left, result = await look_again()
+    assert left == 0 and result["status"] == ("succeeded" if made else "failed")
+    assert (await outbox.request("create_reminder", ask))["ok"] is True       # asked again by the person
+    assert [r["title"] for r in reminders.open()] == [ask["title"]]
+
+
+@pytest.mark.parametrize("made", [True, False])
+@pytest.mark.parametrize("kind", ["update_reminder", "complete_reminder", "delete_reminder"])
+async def test_a_change_to_a_reminder_is_settled_by_what_the_file_says(crash, kind, made):
+    when = float(int(time.time() // 60) * 60 + 7200)
+    row = reminders.create(f"Return book {kind} {made}", due_ts=when)
+    ask = dict(source_id=source_id(row), expected_title=row["title"], expected_due_ts=when)
+    if kind == "update_reminder":
+        ask.update(title=row["title"], due_ts=when + 3600)
+    await crash(kind, made, **ask)
+    before = reminders.open()
+    left, result = await look_again()
+    assert left == 0 and result["status"] == ("succeeded" if made else "failed"), result
+    assert reminders.open() == before                # looking changes nothing
+
+
+async def test_a_repeating_reminder_finished_before_the_crash_is_known_to_be(crash):
+    when = float(int(time.time() // 60) * 60 + 7200)
+    row = reminders.create("Take bins out", due_ts=when, repeat="FREQ=DAILY")
+    await crash("complete_reminder", True, source_id=source_id(row), expected_title=row["title"],
+                expected_due_ts=when)
+    assert (await look_again())[1]["status"] == "succeeded"
+
+
+async def test_a_reminder_changed_by_hand_since_is_unknown_never_guessed(crash):
+    when = float(int(time.time() // 60) * 60 + 7200)
+    row = reminders.create("Phone the bank", due_ts=when)
+    await crash("update_reminder", False, source_id=source_id(row), expected_title=row["title"],
+                expected_due_ts=when, title=row["title"], due_ts=when + 3600)
+    reminders.update(source_id(row), title="Phone the other bank", due_ts=when + 60)
+    assert (await look_again())[1]["status"] == "unknown"
+
+
+async def test_an_unreadable_file_is_looked_at_again_and_this_run_s_changes_are_left_alone(crash, monkeypatch):
+    from service.providers import readback
+    when = float(int(time.time() // 60) * 60 + 7200)
+    await crash("create_reminder", True, title="Buy stamps", due_ts=when, commitment_kind="reminder")
+    assert not any(r["payload"]["title"] == "Buy stamps" for r in readback.unconfirmed(executor.KINDS))
+    with monkeypatch.context() as broken:
+        broken.setattr(ReminderStore, "by_action", lambda *a: (_ for _ in ()).throw(StoreError("unreadable")))
+        left, result = await look_again()
+        assert left == 1 and result is None
+    assert (await look_again())[1]["status"] == "succeeded"

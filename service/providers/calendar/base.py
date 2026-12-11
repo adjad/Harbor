@@ -111,8 +111,8 @@ class Snapshot:
     (the calendar's name), account (the account's label), when_ts, end_ts, all_day,
     location, organizer (a name, only when it isn't the user), invitee_count (others, or
     None when the event has no attendee list), organizer_is_user, calendar_writable, url
-    (https link or ""), calendar_id, and harbor_block (the block id) when Harbor's marker
-    is on it. Declined and cancelled events are left out. Occurrences of one repeating
+    (https link or ""), calendar_id, and harbor_block ({"install", "block"}) when Harbor's
+    marker is on it. Declined and cancelled events are left out. Occurrences of one repeating
     event share source_id and differ by when_ts."""
     items: list[dict] = field(default_factory=list)
     calendars: list[CalendarInfo] = field(default_factory=list)
@@ -163,9 +163,10 @@ class CalendarProvider(ABC):
         is already there (raise NotWritten saying so)."""
 
     @abstractmethod
-    async def move(self, found: Found, start: float, end: float) -> None:
+    async def move(self, found: Found, start: float, end: float, title: str | None = None) -> None:
         """Change only the start and end of exactly this occurrence, only if it is still
-        the version that was found."""
+        the version that was found. `title` renames it in the same write; only Day's own
+        blocks use it, and None leaves the title alone."""
 
     @abstractmethod
     async def remove(self, found: Found) -> None:
