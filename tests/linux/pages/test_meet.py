@@ -8,7 +8,7 @@ from harbor_shell.pages.meet.model import MeetModel, notes_markdown  # noqa: E40
 from harbor_shell.pages.settings import spec  # noqa: E402
 
 IDLE = {"state": "idle", "id": "", "seconds": 0, "level": 0.0, "mic": True, "system": False,
-        "heard": "", "missed_s": 0.0, "detail": "", "audio_destination": None}
+        "heard": "", "missed_s": 0.0, "detail": "", "audio_destination": None, "notes_destination": None}
 
 
 def recording(mid="aaa", **more):
@@ -47,12 +47,40 @@ def test_start_view_says_the_four_things():
 
 
 def test_audio_that_leaves_is_named():
-    ctx, m, _ = page({"GET /meetings": {"meetings": [], "audio_destination": "OpenRouter"}})
-    assert "sent to OpenRouter" in said(m)
+    ctx, m, _ = page(state=TO_CLOUD)
+    assert "the audio and the words are sent to OpenRouter" in said(m) and HERE not in said(m)
 
 
-HERE, WAITS = "nothing leaves this computer", "Harbor is checking whether the audio leaves this computer."
-TO_CLOUD = {"meetings": [], "audio_destination": "OpenRouter"}
+def test_words_that_leave_are_named_though_the_audio_stays():
+    """Everything is on, and a speech model on this computer hears the meeting."""
+    ctx, m, box = page(state={**IDLE, "notes_destination": "OpenRouter"})
+    for state in (IDLE, recording()):
+        box["state"] = {**state, "notes_destination": "OpenRouter"}
+        ctx.events.send("recording", {})
+        text = said(m)
+        assert HERE not in text and "The words are sent to OpenRouter, which writes the notes." in text
+        assert "The audio stays on this computer." in text
+        check_words(m)
+    box["state"] = {**IDLE, "state": "writing", "id": "aaa", "notes_destination": "OpenRouter"}
+    ctx.tick()
+    assert "Writing the notes" in said(m) and "The words are sent to OpenRouter" in said(m)
+
+
+def test_writing_the_notes_again_says_where_the_words_go():
+    stopped = meeting(status="stopped", notes=None)
+    ctx, m, box = page({"GET /meetings/aaa": stopped}, past=[stopped],
+                       state={**IDLE, "notes_destination": "OpenRouter"})
+    press(m, "open", "aaa")
+    assert "The words are sent to OpenRouter" in said(m)
+    ctx.events.send("service", {"state": "starting"})
+    assert "The words are sent" not in said(m) and not spec.find(m.view(), "rewrite").enabled
+    m.act(("rewrite",))
+    assert not [s for s in ctx.sent if s[0] == "POST"]
+    check_words(m)
+
+
+HERE, WAITS = "nothing leaves this computer", "Harbor is checking whether the audio or the words leave this computer."
+TO_CLOUD = {**IDLE, "audio_destination": "OpenRouter", "notes_destination": "OpenRouter"}
 
 
 def may_start(m):
@@ -61,63 +89,74 @@ def may_start(m):
 
 def test_a_failed_read_after_a_restart_never_keeps_the_old_answer():
     """Everything was just turned on: the service restarts, and for a moment nothing answers."""
-    ctx, m, _ = page()
+    ctx, m, box = page()
     assert HERE in said(m) and may_start(m)
     ctx.events.send("service", {"state": "starting"})
     assert HERE not in said(m) and WAITS in said(m) and not may_start(m)
-    ctx.routes["GET /meetings"] = (503, {})
+    box["state"] = (503, {})
     ctx.events.send("service", {"state": "ready"})
     assert HERE not in said(m) and not may_start(m)
     m.act(("start",))                       # Enter in the title box asks for it too
     assert not [s for s in ctx.sent if s[0] == "POST"]
     check_words(m)
-    ctx.routes["GET /meetings"] = TO_CLOUD
+    box["state"] = TO_CLOUD
     ctx.tick()                              # it asks again by itself
     assert "sent to OpenRouter" in said(m) and may_start(m)
 
 
-@pytest.mark.parametrize("answer", [(0, None), (503, {}), {"meetings": []}, {"meetings": [], "audio_destination": " "}])
+def without(key):
+    return {k: v for k, v in IDLE.items() if k != key}
+
+
+@pytest.mark.parametrize("answer", [(0, None), (503, {}), without("audio_destination"), without("notes_destination"),
+                                    {**IDLE, "audio_destination": " "}, {**IDLE, "notes_destination": 0}])
 def test_showing_the_page_again_asks_afresh(answer):
-    ctx, m, _ = page()
+    ctx, m, box = page()
     ctx.hide()
-    ctx.routes["GET /meetings"] = answer
+    box["state"] = answer
     ctx.show()
-    assert HERE not in said(m) and WAITS in said(m) and not may_start(m)
+    assert HERE not in said(m) and WAITS in said(m) and not may_start(m) and ctx.timers
+
+
+def test_the_list_of_meetings_never_says_where_the_audio_goes():
+    """It knows nothing of the words."""
+    ctx, m, _ = page({"GET /meetings": {"meetings": [], "audio_destination": None}}, state=without("notes_destination"))
+    m.read_list()
+    assert HERE not in said(m) and not may_start(m)
 
 
 def test_an_answer_from_before_the_restart_does_not_count():
-    ctx, m, _ = page()
+    ctx, m, box = page()
     ctx.slow = True
-    m.read_list()
+    m.read_state()
     ctx.slow = False
-    ctx.routes["GET /meetings"] = (503, {})
+    box["state"] = (503, {})
     ctx.events.send("service", {"state": "starting"})
     ctx.answer()                            # the old "nothing leaves" arrives only now
     assert HERE not in said(m) and not may_start(m)
 
 
 def test_start_says_what_the_person_was_shown_and_a_refusal_shows_the_new_place():
-    ctx, m, _ = page()
-    ctx.routes["GET /meetings"] = TO_CLOUD
-    ctx.routes["POST /meetings/record"] = (409, {"detail": "Where the audio goes has changed. Check it first."})
+    ctx, m, box = page()
+    box["state"] = TO_CLOUD
+    ctx.routes["POST /meetings/record"] = (409, {"detail": "Where the audio goes has changed. Check it, then start again."})
     press(m, "start")
-    assert [b["audio_destination"] for method, _, b in ctx.sent if method == "POST"] == [None]
+    press(m, "start")
+    assert [b["audio_destination"] for method, _, b in ctx.sent if method == "POST"] == [None, "OpenRouter"]
     assert "has changed" in said(m) and "sent to OpenRouter" in said(m) and HERE not in said(m)
-    press(m, "start")
-    assert ctx.sent[-3][2]["audio_destination"] == "OpenRouter"
 
 
 def test_the_line_follows_a_change_during_a_recording():
     ctx, m, box = page(state=recording())
     assert HERE in said(m)
-    box["state"] = recording(audio_destination="OpenRouter")
+    box["state"] = recording(audio_destination="OpenRouter", notes_destination="OpenRouter")
     ctx.tick()
     assert "sent to OpenRouter" in said(m) and HERE not in said(m)
-    box["state"] = recording(audio_destination=None)
+    box["state"] = recording()
     ctx.tick()
-    assert "Some of this meeting was sent to OpenRouter" in said(m)
+    assert "Some of this meeting was sent to OpenRouter" in said(m) and "kept and nothing" not in said(m)
     check_words(m)
-    box["state"] = {k: v for k, v in recording().items() if k != "audio_destination"}
+    box["state"] = {**recording(), "audio_destination": ""}
     ctx.tick()
     assert WAITS in said(m) and HERE not in said(m)
     box["state"] = (503, {})

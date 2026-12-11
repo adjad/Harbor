@@ -17,7 +17,7 @@ PAST = {"meetings": [NOTES, {"id": "bbb", "title": "Book club", "status": "stopp
 
 
 def _with(ctx, record: dict) -> None:
-    ctx.api.reply("GET", "/meetings/record", record)
+    ctx.api.reply("GET", "/meetings/record", {"audio_destination": None, "notes_destination": None, **record})
     ctx.api.reply("GET", "/meetings", PAST)
     ctx.api.reply("GET", "/meetings/aaa", NOTES)
 
@@ -28,23 +28,26 @@ def start(ctx):
 
 def recording(ctx):
     _with(ctx, {"state": "recording", "id": "ccc", "seconds": 754, "level": 0.6, "mic": True, "system": True,
-                "heard": "So the venue holds forty people, and we have thirty-two who said yes.", "missed_s": 0,
-                "audio_destination": None})
+                "heard": "So the venue holds forty people, and we have thirty-two who said yes.", "missed_s": 0})
 
 
 def recording_to_a_provider(ctx):
     _with(ctx, {"state": "recording", "id": "ccc", "seconds": 754, "level": 0.6, "mic": True, "system": False,
-                "heard": "So the venue holds forty people.", "missed_s": 0, "audio_destination": "OpenRouter"})
+                "heard": "So the venue holds forty people.", "missed_s": 0, "audio_destination": "OpenRouter",
+                "notes_destination": "OpenRouter"})
+
+
+def words_to_a_provider(ctx):
+    _with(ctx, {"state": "idle", "notes_destination": "OpenRouter"})
 
 
 def unknown(ctx):
-    _with(ctx, {"state": "idle"})
-    ctx.api.reply("GET", "/meetings", {"detail": ""}, 503)
+    _with(ctx, {"state": "idle", "audio_destination": ""})
 
 
 def no_microphone(ctx):
     _with(ctx, {"state": "recording", "id": "ccc", "seconds": 4, "level": 0, "mic": False, "system": False,
-                "heard": "", "missed_s": 0, "audio_destination": None})
+                "heard": "", "missed_s": 0})
 
 
 def notes(ctx):
@@ -58,4 +61,4 @@ def delete(ctx):
 
 
 SCENES = {**whole({"start": start, "recording": recording, "recording-cloud": recording_to_a_provider,
-                   "unknown": unknown, "no-microphone": no_microphone, "notes": notes, "delete": delete}), "notes-short": short(notes)}
+                   "words-cloud": words_to_a_provider, "unknown": unknown, "no-microphone": no_microphone, "notes": notes, "delete": delete}), "notes-short": short(notes)}
