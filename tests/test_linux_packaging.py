@@ -196,6 +196,7 @@ def test_layout_and_metadata(inputs, tmp_path):
                      "lib/harbor/engine/llama-server", "lib/harbor/engine/libllama.so.1.1.1",
                      "share/harbor/engine.lock.json", "lib/harbor/shell/harbor_doctor/__main__.py",
                      "share/applications/com.harbor.assistant.desktop",
+                     "share/dbus-1/services/com.harbor.assistant.service",
                      "share/metainfo/com.harbor.assistant.metainfo.xml",
                      "share/icons/hicolor/256x256/apps/com.harbor.assistant.png",
                      "share/icons/hicolor/scalable/apps/com.harbor.assistant.svg",
@@ -643,9 +644,12 @@ def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
     other.parent.mkdir(parents=True)
     other.write_text("someone else's")
     assert home.run(package).returncode == 0
-    autostart = home.path / ".config" / "autostart" / f"{APP}.desktop"
-    autostart.parent.mkdir(parents=True)
-    autostart.write_text("[Desktop Entry]\nX-Harbor-Linux=true\n")
+    assert f'Exec="{home.current}/bin/harbor" window --hidden' in (
+        home.data / "dbus-1" / "services" / f"{APP}.service").read_text()
+    # What the card itself writes when somebody turns on starting at login.
+    from harbor_shell.card import autostart
+    assert autostart.set_enabled(True, {**home.env, "PATH": str(home.link.parent), "XDG_CURRENT_DESKTOP": "GNOME"}) == ""
+    assert (home.path / ".config" / "autostart" / f"{APP}.desktop").is_file()
     result = home.run(package, "--uninstall")
     assert result.returncode == 0, result.stderr
     assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe/kept.db"]

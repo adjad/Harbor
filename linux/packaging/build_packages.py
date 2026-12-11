@@ -100,15 +100,15 @@ def stage(tree: Path, into: Path) -> Path:
     shutil.move(str(tree), home)
     (home / "install.sh").unlink()          # the per-user installer; the package manager does its work here
     share = top / "usr" / "share"
-    for name in ("applications", "icons", "metainfo", "doc"):
+    for name in ("applications", "dbus-1", "icons", "metainfo", "doc"):
         source = home / "share" / name
         if source.is_dir():
             share.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), share / name)
     # The service and `harbor doctor` look for the documents beside the tree.
     (home / "share" / "doc").symlink_to("/usr/share/doc")
-    entry = share / "applications" / f"{APP_ID}.desktop"
-    entry.write_text(entry.read_text(encoding="utf-8").replace("@EXEC@", "/usr/bin/harbor"), encoding="utf-8")
+    for entry in (share / "applications" / f"{APP_ID}.desktop", share / "dbus-1" / "services" / f"{APP_ID}.service"):
+        entry.write_text(entry.read_text(encoding="utf-8").replace("@EXEC@", "/usr/bin/harbor"), encoding="utf-8")
     (top / "usr" / "bin").mkdir()
     (top / "usr" / "bin" / "harbor").symlink_to(f"{PREFIX}/bin/harbor")
     return top

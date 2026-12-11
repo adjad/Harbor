@@ -14,7 +14,7 @@ case "$ID" in
         apt-get -qq update
         apt-get -y -qq install --no-install-recommends /dist/*.deb >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { apt-get -y -qq install --no-install-recommends "$@" >>/out/install.log 2>&1; }
-        screen="xvfb imagemagick fonts-dejavu-core adwaita-icon-theme dbus"
+        screen="xvfb imagemagick fonts-dejavu-core adwaita-icon-theme dbus libglib2.0-bin"
         again() { apt-get -y -qq install --reinstall /dist/*.deb; }
         remove() { apt-get -y -qq remove harbor; } ;;
     fedora)         # util-linux: the container has no su
@@ -27,7 +27,7 @@ case "$ID" in
         zypper --non-interactive --quiet refresh
         zypper --non-interactive --quiet --no-gpg-checks install --no-recommends --allow-unsigned-rpm /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { zypper --non-interactive --quiet install --no-recommends "$@" >>/out/install.log 2>&1; }
-        screen="xorg-x11-server-Xvfb ImageMagick dejavu-fonts adwaita-icon-theme dbus-1-daemon"
+        screen="xorg-x11-server-Xvfb ImageMagick dejavu-fonts adwaita-icon-theme dbus-1-daemon glib2-tools"
         again() { rpm -U --replacepkgs /dist/*.rpm; }
         remove() { zypper --non-interactive --quiet remove harbor; } ;;
     arch)
@@ -81,6 +81,14 @@ as_person "Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     dbus-run-session -- harbor window >/tmp/window.log 2>&1 & sleep 25
     import -window root /tmp/window.png; cat /tmp/window.log"
 cp /tmp/window.png "/out/window-$ID.png"
+pkill -u person || true
+
+# A press on an old notification, or another program's call: nothing runs, and the bus starts it.
+step "the bus starts Harbor, and a command opens a page"
+as_person 'Xvfb :8 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
+    export DISPLAY=:8 GSK_RENDERER=cairo
+    dbus-run-session -- sh /repo/tests/linux/packages/bus_start.sh'
+for picture in bus search; do cp "/tmp/$picture.png" "/out/$picture-$ID.png"; done
 pkill -u person || true
 
 # The same scripts run as for a new version; what they must not do is clean up as for a removal.

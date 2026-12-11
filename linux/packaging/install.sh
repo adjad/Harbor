@@ -15,6 +15,7 @@ versions="$store/versions"
 current="$store/current"
 link="$bin_dir/harbor"
 desktop="$data_dir/applications/$app.desktop"
+bus_service="$data_dir/dbus-1/services/$app.service"
 old_desktop="$data_dir/applications/harbor.desktop"
 icons="$data_dir/icons/hicolor"
 
@@ -46,6 +47,11 @@ is_harbor_link() {
 
 is_our_desktop() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^X-Harbor-Linux=true$' "$1"; }
 
+# The file the card writes to start at login has no mark, only Harbor's own command.
+is_our_autostart() {
+    is_our_desktop "$1" || { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^Exec=.*/harbor"\{0,1\} window --hidden$' "$1"; }
+}
+
 # A version folder is one this script made: it holds Harbor's own build record.
 is_version_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/lib/harbor/build-info.json" ]; }
 
@@ -66,12 +72,18 @@ uninstall() {
             say "Left $link alone: it does not point at a Harbor package" >&2
         fi
     fi
-    for entry in "$desktop" "$old_desktop" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app.desktop"; do
+    for entry in "$desktop" "$old_desktop"; do
         if is_our_desktop "$entry"; then
             rm -f -- "$entry"
             say "Removed $entry"
         fi
     done
+    autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app.desktop"
+    if is_our_autostart "$autostart"; then
+        rm -f -- "$autostart"
+        say "Removed $autostart"
+    fi
+    if [ -f "$bus_service" ] && grep -qF "$current/bin/harbor" "$bus_service"; then rm -f -- "$bus_service"; fi
     for icon in "$icons"/*/apps/"$app".png "$icons"/*/apps/"$app".svg "$icons"/*/apps/"$app"-symbolic.svg; do
         if [ -f "$icon" ]; then rm -f -- "$icon"; fi
     done
@@ -128,7 +140,7 @@ name="$name-$commit"
 case "$name" in
     *[!A-Za-z0-9._+-]* | .* | -*) fail "the version in build-info.json is not usable: $name" ;;
 esac
-mkdir -p -- "$bin_dir" "$data_dir/applications" "$versions"
+mkdir -p -- "$bin_dir" "$data_dir/applications" "$data_dir/dbus-1/services" "$versions"
 place="$versions/$name"
 if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then
     # Copied beside its place and moved in whole, so a stopped copy is never used.
@@ -157,6 +169,8 @@ tmp="$desktop.tmp.$$"
 sed -e "s|@EXEC@|\"$current/bin/harbor\"|" "$root/share/applications/$app.desktop" > "$tmp"
 mv -f -- "$tmp" "$desktop"
 if is_our_desktop "$old_desktop"; then rm -f -- "$old_desktop"; fi
+sed -e "s|@EXEC@|\"$current/bin/harbor\"|" "$root/share/dbus-1/services/$app.service" > "$bus_service.tmp.$$"
+mv -f -- "$bus_service.tmp.$$" "$bus_service"
 if [ -d "$root/share/icons/hicolor" ]; then
     mkdir -p -- "$icons"
     cp -R -- "$root/share/icons/hicolor/." "$icons/"

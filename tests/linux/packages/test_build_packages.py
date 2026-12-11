@@ -24,6 +24,7 @@ def tarball(tmp_path):
                                                        "build_time": "2026-01-02T03:04:05Z"}),
              "lib/harbor/engine/libllama.so.1.1": "library",
              "share/applications/com.harbor.assistant.desktop": "[Desktop Entry]\nExec=@EXEC@ window\n",
+             "share/dbus-1/services/com.harbor.assistant.service": "[D-BUS Service]\nExec=@EXEC@ window --hidden\n",
              "share/icons/hicolor/48x48/apps/com.harbor.assistant.png": "png",
              "share/doc/harbor/LICENSE": "licence", "share/harbor/engine.lock.json": "{}"}
     for name, text in files.items():
@@ -76,6 +77,8 @@ def test_the_menu_entry_runs_the_installed_command(tarball, tmp_path):
     top = packages.stage(packages.unpack(tarball, tmp_path / "work" / "tree"), tmp_path / "work")
     entry = (top / "usr/share/applications/com.harbor.assistant.desktop").read_text()
     assert "Exec=/usr/bin/harbor window" in entry
+    service = (top / "usr/share/dbus-1/services/com.harbor.assistant.service").read_text()
+    assert "Exec=/usr/bin/harbor window --hidden" in service
     assert os.readlink(top / "usr/bin/harbor") == "/usr/lib/harbor/bin/harbor"
 
 

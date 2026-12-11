@@ -485,6 +485,8 @@ def copy_shell(dest: Path, source: Path | None = None) -> None:
 def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
     """The menu entry (its Exec is filled in where it is installed), icons and metainfo."""
     _copy(HERE / f"{APP_ID}.desktop", share / "applications" / f"{APP_ID}.desktop")
+    # Lets a press on an old notification start Harbor: the bus runs this, then passes the press on.
+    _copy(HERE / f"{APP_ID}.service", share / "dbus-1" / "services" / f"{APP_ID}.service")
     metainfo = (HERE / f"{APP_ID}.metainfo.xml").read_text(encoding="utf-8")
     _write(share / "metainfo" / f"{APP_ID}.metainfo.xml",
            metainfo.replace("@VERSION@", version).replace("@DATE@", build_time.strftime("%Y-%m-%d")))
