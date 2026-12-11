@@ -1,0 +1,197 @@
+"""Runs the speech models in processes of their own (service/linux/voice/worker.py).
+
+One process for hearing and one for speaking, each started on first use and ended after
+IDLE_S without work: a speech model shares a 16 GB computer with the chat model, so it stays
+only while it is being used. One job at a time per process; the next waits.
+
+A process that fails or stops answering is killed and the job ends with VoiceFailed.
+Nothing that was said or heard is logged.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncIterator
+
+from service.linux.voice.worker import _HEAD, MAX_FRAME
+
+log = logging.getLogger(__name__)
+
+IDLE_S = 90.0
+_LOAD_S = 60.0              # a cold 700 MB model from a slow disk
+_REPLY_S = 45.0
+_DRAIN_S = 8.0              # a stopped job may still be finishing one sentence
+_ROOT = str(Path(__file__).resolve().parents[3])
+_BOOT = ("import sys; sys.path.insert(0, %r); "
+         "from service.linux.voice.worker import main; main()") % _ROOT
+
+
+class VoiceFailed(Exception):
+    """The speech process could not do it. Says what kind of error, never what was said."""
+
+
+def threads() -> int:
+    """Four at most: more gains little, and the chat model is using the same cores."""
+    return max(1, min(4, (os.cpu_count() or 2) // 2 if (os.cpu_count() or 2) > 4 else (os.cpu_count() or 2)))
+
+
+def _environment() -> dict[str, str]:
+    """What the worker needs: no keys, proxies or PYTHON* settings."""
+    env = {"PATH": "/usr/bin:/bin", "OMP_WAIT_POLICY": "PASSIVE"}
+    return env | {name: os.environ[name] for name in ("LANG", "LC_ALL", "TMPDIR") if os.environ.get(name)}
+
+
+class Job:
+    """One exchange with a worker, from Engine.open()."""
+
+    def __init__(self, process: asyncio.subprocess.Process, rate: int) -> None:
+        self._process, self.rate = process, rate
+        self.over = False
+
+    async def send(self, message: dict) -> None:
+        await self._write(b"J", json.dumps(message).encode())
+
+    async def sound(self, pcm: bytes) -> None:
+        await self._write(b"A", pcm)
+
+    async def _write(self, kind: bytes, body: bytes) -> None:
+        try:
+            self._process.stdin.write(_HEAD.pack(kind, len(body)) + body)
+            await self._process.stdin.drain()
+        except (OSError, RuntimeError):
+            raise VoiceFailed("ended") from None
+
+    async def read(self, timeout: float = _REPLY_S) -> dict | bytes:
+        """The next answer: an object, or sound. VoiceFailed on an error or the process's end."""
+        out = self._process.stdout
+        try:
+            async with asyncio.timeout(timeout):
+                kind, size = _HEAD.unpack(await out.readexactly(_HEAD.size))
+                if size > MAX_FRAME:
+                    raise VoiceFailed("frame")
+                body = await out.readexactly(size)
+        except (asyncio.IncompleteReadError, TimeoutError, OSError) as error:
+            raise VoiceFailed(type(error).__name__) from None
+        if kind != b"J":
+            return body
+        message = json.loads(body)
+        if "error" in message:
+            raise VoiceFailed(str(message["error"]))
+        self.over = self.over or "final" in message or "end" in message
+        return message
+
+
+class Engine:
+    def __init__(self, name: str, *, command: list[str] | None = None, idle_s: float = IDLE_S) -> None:
+        self.name, self.idle_s = name, idle_s
+        self._command = command or [sys.executable, "-I", "-B", "-c", _BOOT]
+        self._process: asyncio.subprocess.Process | None = None
+        self._model: dict | None = None
+        self._rate = 16000
+        self._lock = asyncio.Lock()
+        self._waiting = 0
+        self._timer: asyncio.TimerHandle | None = None
+        self._closing: set[asyncio.Task] = set()
+
+    @property
+    def loaded(self) -> bool:
+        return self._process is not None and self._process.returncode is None and self._model is not None
+
+    @property
+    def busy(self) -> bool:
+        return self._lock.locked()
+
+    async def warm(self, model: dict) -> None:
+        """Load the model now, so the next job starts at once."""
+        async with self._turn():
+            await self._ready(model)
+
+    @asynccontextmanager
+    async def open(self, model: dict) -> AsyncIterator[Job]:
+        """The worker with `model` loaded, for one job. Leaving early stops the job."""
+        async with self._turn():
+            await self._ready(model)
+            job = Job(self._process, self._rate)
+            try:
+                yield job
+            except VoiceFailed:
+                await self._end()
+                raise
+            finally:
+                if self._process is not None and not job.over:
+                    await asyncio.shield(self._stop(job))
+
+    @asynccontextmanager
+    async def _turn(self) -> AsyncIterator[None]:
+        self._waiting += 1
+        try:
+            async with self._lock:
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+                yield
+        finally:
+            self._waiting -= 1
+            if self._process is not None and not self._waiting:
+                self._timer = asyncio.get_running_loop().call_later(self.idle_s, self._idle)
+
+    def _idle(self) -> None:
+        self._timer = None
+        if not self._waiting:
+            task = asyncio.get_running_loop().create_task(self.close())
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
+
+    async def close(self) -> None:
+        """End the process and free its memory, after the job it is doing."""
+        async with self._lock:
+            await self._end()
+
+    async def _ready(self, model: dict) -> None:
+        if self.loaded and self._model == model:
+            return
+        await self._end()
+        try:
+            self._process = await asyncio.create_subprocess_exec(
+                *self._command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env=_environment(), cwd="/")
+        except OSError as error:
+            raise VoiceFailed(type(error).__name__) from None
+        job = Job(self._process, 0)
+        try:
+            await job.send({"op": "load", "model": model})
+            answer = await job.read(_LOAD_S)
+        except BaseException:
+            await self._end()
+            raise
+        self._rate, self._model = int(answer.get("rate") or 16000), model
+        log.info("voice: %s model loaded", self.name)
+
+    async def _stop(self, job: Job) -> None:
+        try:
+            await job.send({"op": "stop"})
+            async with asyncio.timeout(_DRAIN_S):
+                while not job.over:
+                    await job.read(_DRAIN_S)
+        except (VoiceFailed, TimeoutError):
+            await self._end()
+
+    async def _end(self) -> None:
+        process, self._process, self._model = self._process, None, None
+        if process is None:
+            return
+        try:
+            if process.returncode is None:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        await asyncio.shield(process.wait())
+
+
+ears = Engine("hearing")
+mouth = Engine("speaking")

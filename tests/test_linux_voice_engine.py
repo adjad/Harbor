@@ -1,0 +1,226 @@
+"""The speech process (with a stand-in model), and the pinned downloads (with a stand-in server)."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import sys
+
+import httpx
+import pytest
+
+from service.linux.voice import engine, packs
+from service.linux.voice.engine import Engine, VoiceFailed
+
+ROOT = engine._ROOT
+STANDIN = f"""
+import sys, time; sys.path.insert(0, {ROOT!r})
+from service.linux.voice import worker
+class Ears:
+    def __init__(self, model):
+        if model.get("broken"): raise RuntimeError("secret words")
+    def begin(self): return []
+    def take(self, heard, pcm): heard.append(len(pcm)); return str(sum(heard))
+    def finish(self, heard): return "total " + str(sum(heard))
+class Mouth:
+    rate = 24000
+    def __init__(self, model): pass
+    def say(self, sentence, voice, speed):
+        if sentence == "crash": import os; os._exit(3)
+        print("noise from a library")
+        time.sleep(0.05); return bytes(60000)
+worker.BUILDERS.update(ears=Ears, mouth=Mouth)
+worker.main()
+"""
+EARS, MOUTH = {"kind": "ears"}, {"kind": "mouth"}
+
+
+def run(work):
+    async def go():
+        made = Engine("test", command=[sys.executable, "-I", "-B", "-c", STANDIN], idle_s=0.3)
+        try:
+            return await asyncio.wait_for(work(made), 30)
+        finally:
+            await made.close()
+    return asyncio.run(go())
+
+
+def test_words_arrive_while_the_person_talks():
+    async def work(ears):
+        async with ears.open(EARS) as job:
+            await job.send({"op": "listen"})
+            await job.sound(bytes(640))
+            first = await job.read()
+            await job.sound(bytes(640))
+            await job.send({"op": "end"})
+            seen = [first]
+            while not job.over:
+                seen.append(await job.read())
+            return seen
+    assert run(work) == [{"partial": "640"}, {"partial": "1280"}, {"final": "total 1280"}]
+
+
+def test_one_clip_and_the_same_process_again():
+    async def work(ears):
+        pids = []
+        for _ in range(2):
+            async with ears.open(EARS) as job:
+                await job.send({"op": "hear"})
+                await job.sound(bytes(10))
+                assert await job.read() == {"final": "total 10"}
+            pids.append(ears._process.pid)
+        return pids
+    first, second = run(work)
+    assert first == second
+
+
+def test_stopping_early_ends_speech_and_keeps_the_process():
+    async def work(mouth):
+        async with mouth.open(MOUTH) as job:
+            assert job.rate == 24000
+            await job.send({"op": "speak", "sentences": ["a"] * 200, "voice": {}, "speed": 1})
+            assert len(await job.read()) == 48000
+        assert mouth.loaded
+        async with mouth.open(MOUTH) as job:
+            await job.send({"op": "speak", "sentences": ["a"], "voice": {}, "speed": 1})
+            return [len(await job.read()), len(await job.read()), await job.read()]
+    assert run(work) == [48000, 12000, {"end": True}]
+
+
+def test_a_crash_is_a_failure_and_the_next_job_works():
+    async def work(mouth):
+        with pytest.raises(VoiceFailed):
+            async with mouth.open(MOUTH) as job:
+                await job.send({"op": "speak", "sentences": ["crash"], "voice": {}, "speed": 1})
+                await job.read()
+        assert not mouth.loaded
+        async with mouth.open(MOUTH) as job:
+            await job.send({"op": "speak", "sentences": [], "voice": {}, "speed": 1})
+            return await job.read()
+    assert run(work) == {"end": True}
+
+
+def test_a_model_that_will_not_load_says_only_what_kind_of_error():
+    async def work(ears):
+        with pytest.raises(VoiceFailed) as failed:
+            await ears.warm(EARS | {"broken": True})
+        assert not ears.loaded
+        return str(failed.value)
+    assert run(work) == "RuntimeError"
+
+
+def test_the_process_ends_when_idle():
+    async def work(ears):
+        await ears.warm(EARS)
+        process = ears._process
+        await asyncio.wait_for(process.wait(), 5)
+        assert not ears.loaded
+    run(work)
+
+
+def test_cancelling_a_job_leaves_no_job_behind():
+    async def work(mouth):
+        async def speak():
+            async with mouth.open(MOUTH) as job:
+                await job.send({"op": "speak", "sentences": ["a"] * 500, "voice": {}, "speed": 1})
+                while True:
+                    await job.read()
+        task = asyncio.create_task(speak())
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not mouth.busy
+        async with mouth.open(MOUTH) as job:
+            await job.send({"op": "speak", "sentences": [], "voice": {}, "speed": 1})
+            assert await job.read() == {"end": True}
+    run(work)
+
+
+# --- downloads ----------------------------------------------------------------------
+
+BODY = bytes(range(256)) * 4096
+
+
+def pack(body=BODY, digest=None):
+    return packs.Pack("test-1", (packs.File("a/model.bin", len(BODY), digest or hashlib.sha256(body).hexdigest(),
+                                            "https://models.invalid/model.bin"),))
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(packs, "_SPARE_BYTES", 0)
+
+    async def no_wait(_seconds):
+        return None
+    real = asyncio.sleep
+    monkeypatch.setattr(packs.asyncio, "sleep", lambda s: real(0))
+
+
+def fetch(serve, made=None, **more):
+    async def go():
+        download = packs.Download(lambda: made or pack(),
+                                  client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(serve),
+                                                                   headers=packs._HEADERS), **more)
+        assert download.state == "absent"
+        await download.get()
+        assert download.state == "getting"
+        await download.wait()
+        return download
+    return asyncio.run(go())
+
+
+def test_a_pack_is_fetched_checked_and_removed(home):
+    asked, changes = [], []
+
+    def serve(request):
+        asked.append(request)
+        return httpx.Response(200, content=BODY)
+    download = fetch(serve, changed=lambda: changes.append(1))
+    assert download.state == "ready" and pack().path("a/model.bin").read_bytes() == BODY
+    assert os.stat(pack().path("a/model.bin")).st_mode & 0o077 == 0
+    assert asked[0].headers["user-agent"] == "Harbor" and "cookie" not in asked[0].headers
+    asyncio.run(download.remove())
+    assert download.state == "absent" and not pack().folder.exists() and len(changes) == 2
+
+
+def test_a_broken_download_goes_on_from_where_it_was(home):
+    ranges = []
+
+    async def half():
+        yield BODY[:400_000]
+        raise httpx.ReadError("gone")
+
+    def serve(request):
+        ranges.append(request.headers.get("range"))
+        if len(ranges) == 1:
+            return httpx.Response(200, content=half())
+        at = int(ranges[-1][6:-1])
+        return httpx.Response(206, content=BODY[at:])
+    assert fetch(serve).state == "ready"
+    assert ranges[0] is None and ranges[1].startswith("bytes=")
+
+
+def test_a_wrong_file_is_never_kept(home):
+    for content in (bytes(len(BODY)), BODY + b"x"):
+        download = fetch(lambda request: httpx.Response(200, content=content))
+        assert download.state == "failed" and download.problem == packs.WRONG_FILE
+        assert not any(path.is_file() for path in pack().folder.rglob("*"))
+
+
+def test_no_network_and_no_room_are_said_plainly(home, monkeypatch):
+    def serve(request):
+        raise httpx.ConnectError("no route")
+    assert fetch(serve).problem == packs.NO_NETWORK
+    monkeypatch.setattr(packs, "_SPARE_BYTES", 1 << 60)
+    assert fetch(serve).problem == packs.NO_ROOM
+
+
+def test_a_shared_folder_keeps_other_files(home):
+    made = packs.Pack("ocr", (packs.File("eng.traineddata", 3, hashlib.sha256(b"abc").hexdigest(),
+                                         "https://models.invalid/eng"),), shared_folder=True)
+    fetch(lambda request: httpx.Response(200, content=b"abc"), made)
+    (made.folder / "deu.traineddata").write_bytes(b"mine")
+    packs._remove(made)
+    assert [path.name for path in made.folder.iterdir()] == ["deu.traineddata"]

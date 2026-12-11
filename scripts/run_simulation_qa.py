@@ -107,6 +107,9 @@ PROFILE_TESTS = {
         "tests/test_linux_voice_spoken.py",
         "tests/test_linux_voice_g2p.py",
         "tests/test_linux_voice_audio.py",
+        "tests/test_linux_voice_engine.py",
+        # Documents, recordings and clips on Linux: synthetic files, stand-in converter programs.
+        "tests/test_linux_readers.py",
         # Meeting notes: windows to transcript to notes, text only on disk, fenced transcript,
         # a reminder only on the person's press (stub client, tmp_path as the home folder).
         "tests/test_meetings.py",
