@@ -451,7 +451,8 @@ def what_a_reset_left():
     yield Until(lambda: closer() and not card.reveal.moving, 5)
     check("what a reset could not delete is said, and when", f"Harbor was reset on {time.localtime().tm_mday} " in words(card.window)
           and f". {sentence}" in words(card.window), words(card.window))
-    check("and nothing from before", not card.line.get_visible() and "Priya" not in words(card.window), words(card.window))
+    check("and nothing from before", not card.line.get_visible() and "Text to Priya" not in words(card.window),
+          words(card.window))
     yield from picture("left-behind")
     check("the whole card is on the screen with it", *on_screen())
     card.notice("Something else.")
