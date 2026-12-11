@@ -404,3 +404,19 @@ def test_nothing_changes_without_the_launchers_word(monkeypatch):
     assert managed()
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert not managed()
+
+
+def test_the_measuring_script_reports_every_device_and_nothing_private(bench, monkeypatch, capsys, tmp_path):
+    from service.engine.linux import report
+    bench.plan(devices=[CARD], speeds={"none": [100, 10], "Vulkan0": [900, 40]})
+    bench.here.add(layout.lock().selftest.file.name)
+    monkeypatch.setattr(report.memory, "read", lambda: bench.memory)
+    monkeypatch.setattr(report, "_tool_calls", lambda child: 7)
+    assert report.main(["--no-download", "--json", str(tmp_path / "r.json")]) == 0
+    done = json.loads((tmp_path / "r.json").read_text())
+    assert [(row["backend"], row["ok"], row["write_per_s"]) for row in done["results"]] == [
+        ("vulkan", True, 40), ("cpu", True, 10)]
+    assert done["choice"]["device"] == "AMD Radeon RX 1"
+    said = capsys.readouterr().out + json.dumps(done)
+    assert str(bench.folder) not in said and socket.gethostname() not in said
+    assert bench.runtime.state.results == {}                     # it keeps no results
