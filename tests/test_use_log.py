@@ -1915,6 +1915,7 @@ _THREADS_THE_GUARD_LEAVES = {
     "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
     "engine-spawner": "starts the Linux engine's processes for its callers; writes no file",
     "engine-measure-watch": "ends a Linux engine test early; joined by the test; writes no file",
+    "harbor-signal-probe": "Linux: reads idle time, power and the like; writes no file",
 }
 
 

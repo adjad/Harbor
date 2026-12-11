@@ -244,6 +244,7 @@ UNSANDBOXED_SOCKET_TESTS = frozenset({
     # The Linux build's engine, client and launcher checks, against stand-in servers.
     "tests/test_linux_shell_client.py",
     "tests/test_linux_shell_launcher.py",
+    "tests/test_linux_transport.py",
     "tests/test_llama_server_engine.py",
     "tests/test_linux_engine_runtime.py",
     # Loopback listeners: the engine's credential-free probe, the parent-app socket check.

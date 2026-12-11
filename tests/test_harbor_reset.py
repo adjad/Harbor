@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from service import harbor_reset as R
 
 REAL_ERASE = R.erase_home
+REAL_LIVE = R._service_live
 
 # Every kind of state Harbor keeps in its home, as top-level names.
 DELETED = {
@@ -1014,7 +1015,7 @@ def test_a_live_service_postpones_the_restart_pass_and_the_start(world, monkeypa
     home, user = world["home"], world["user"]
     _marker(home, phase="first-pass")
     monkeypatch.setattr(R, "_service_live", lambda port=8765: True)
-    with pytest.raises(R.ResetIncomplete, match="still answers on port 8765"):
+    with pytest.raises(R.ResetIncomplete, match="still answers on port 8765|another Harbor is still using"):
         R.resume_pending(home, user)
     with pytest.raises(SystemExit) as refused:
         R.resume_or_exit(home, user)
@@ -1068,6 +1069,35 @@ def test_a_marker_someone_else_owns_or_a_link_is_ignored(world, monkeypatch):
     assert isinstance(R.read_marker(home), R.InvalidMarker)
     assert R.resume_pending(home, user) is None and (home / "sessions.db").exists()
     assert (world["outside"] / "precious.txt").read_text() == "not Harbor's"
+
+
+def test_on_linux_a_live_service_is_one_that_holds_the_data_folders_lock(world, monkeypatch):
+    """There is no port to ask. The service this card started holds the lock itself, and its
+    restart pass runs; while another Harbor holds it, nothing is deleted."""
+    import subprocess
+    from service import hostplatform
+    from service.linux import data_lock
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(data_lock, "_held", {})
+    home, user = world["home"], world["user"]
+    held = subprocess.Popen([sys.executable, "-c", "import fcntl, sys; f = open(sys.argv[1], 'a'); "
+                             "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()",
+                             str(data_lock.lock_path(home))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert held.stdout.readline() == "held\n"
+        assert REAL_LIVE(home) is True
+        monkeypatch.setattr(R, "_service_live", REAL_LIVE)
+        _marker(home, phase="first-pass")
+        before = sorted(p.name for p in home.iterdir())
+        with pytest.raises(R.ResetIncomplete, match="another Harbor"):
+            R.resume_pending(home, user)
+        assert sorted(p.name for p in home.iterdir()) == before
+    finally:
+        held.communicate("")
+    assert REAL_LIVE(home) is False and str(data_lock.lock_path(home)) in data_lock._held
+    assert REAL_LIVE(home) is False                                  # ours from now on
+    for fd in data_lock._held.values():
+        os.close(fd)
 
 
 def test_importing_the_service_with_a_marker_does_nothing(world):

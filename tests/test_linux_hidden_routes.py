@@ -777,9 +777,12 @@ def test_every_route_that_changes_something_is_gated_or_checked():
 # The same, for the routes a Mac's service doesn't have: part -> its checked routes. Each part
 # fills in its own line in the change that adds the routes. A route a Mac also serves, even one that always
 # refuses there, goes in UNGATED_CHANGES.
-LINUX_ONLY_CHANGES: dict[str, set[str]] = {
+LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # service/linux/api.py
-    "foundation": set(),
+    "foundation": {
+        "POST /linux/local_port": "Only the card may open the port (peers.is_shell). Anything with the app key may "
+                                  "close it, which is always safe.",
+    },
     # calendar, reminders, notes and timers
     "calendar": set(),
     # mail and contacts
@@ -799,12 +802,18 @@ LINUX_ONLY_CHANGES: dict[str, set[str]] = {
     # service/engine/linux. None does a tool's work: no hidden tool loads, downloads or removes a
     # model. Each needs this launch's app key, like every route.
     "engine": {
-        "POST /engine/linux/choice",            # saves which pinned model and which device to use
-        "POST /engine/linux/download",          # fetches a pinned model the person picked, by its id only
-        "POST /engine/linux/download/stop",     # stops that download; what arrived is kept for later
-        "POST /engine/linux/test",              # forgets the speed results, so the devices are tested again
-        "POST /engine/linux/unload",            # stops the engine; the next question starts it again
-        "DELETE /engine/linux/models/{model_id}",   # deletes a downloaded pinned model, by its id only
+        "POST /engine/linux/choice":
+            "saves which pinned model and which device to use",
+        "POST /engine/linux/download":
+            "fetches a pinned model the person picked, by its id only",
+        "POST /engine/linux/download/stop":
+            "stops that download; what arrived is kept for later",
+        "POST /engine/linux/test":
+            "forgets the speed results, so the devices are tested again",
+        "POST /engine/linux/unload":
+            "stops the engine; the next question starts it again",
+        "DELETE /engine/linux/models/{model_id}":
+            "deletes a downloaded pinned model, by its id only",
     },
     # the card
     "shell": set(),
