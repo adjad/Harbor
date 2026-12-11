@@ -28,7 +28,9 @@ profile harbor-bwrap /usr/lib/harbor/harbor-bwrap flags=(attach_disconnected, me
   /{,**} rwlkm,
   # What it starts keeps this profile and gets the one below as well, so only what both
   # allow. The name is fixed: a program put at the path above can't take this profile.
-  /** px -> &harbor-bwrap-inside,
+  # (`px` would be refused here: Ubuntu 24.04's kernel looks for the stack as one profile. The
+  # fallback of `pix`, this profile alone, needs the one below to be missing; they load together.)
+  /** pix -> &harbor-bwrap-inside,
 
   include if exists <local/harbor-bwrap>
 }
