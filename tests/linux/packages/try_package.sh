@@ -17,7 +17,7 @@ case "$ID" in
         screen="xvfb imagemagick fonts-dejavu-core adwaita-icon-theme dbus"
         remove() { apt-get -y -qq remove harbor; } ;;
     fedora)         # util-linux: the container has no su
-        dnf -y -q install --setopt=install_weak_deps=False util-linux /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
+        dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { dnf -y -q install --setopt=install_weak_deps=False "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-sans-fonts adwaita-icon-theme dbus-daemon"
         remove() { dnf -y -q remove harbor; } ;;

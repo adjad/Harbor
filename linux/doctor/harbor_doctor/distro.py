@@ -8,7 +8,7 @@ import re
 import shlex
 
 # want: (Debian and Ubuntu, Fedora and RHEL, openSUSE, Arch). "" means the distribution has
-# no package for it. tests/linux/packages/ checks these names in each distribution's container.
+# no package for it; dnf also takes the name of a library. tests/linux/packages/ checks these names in each distribution's container.
 PACKAGES: dict[str, tuple[str, str, str, str]] = {
     "gi": ("python3-gi", "python3-gobject", "python3-gobject", "python-gobject"),
     "cairo": ("python3-gi-cairo", "python3-cairo", "python3-cairo", "python-cairo"),
@@ -20,8 +20,8 @@ PACKAGES: dict[str, tuple[str, str, str, str]] = {
     "libgomp.so.1": ("libgomp1", "libgomp", "libgomp1", "gcc-libs"),
     "libstdc++.so.6": ("libstdc++6", "libstdc++", "libstdc++6", "gcc-libs"),
     "libgcc_s.so.1": ("libgcc-s1", "libgcc", "libgcc_s1", "gcc-libs"),
-    "libssl.so.3": ("libssl3t64", "openssl-libs", "libopenssl3", "openssl"),
-    "libcrypto.so.3": ("libssl3t64", "openssl-libs", "libopenssl3", "openssl"),
+    "libssl.so.3": ("libssl3t64", "libssl.so.3()(64bit)", "libopenssl3", "openssl"),
+    "libcrypto.so.3": ("libssl3t64", "libcrypto.so.3()(64bit)", "libopenssl3", "openssl"),
     "libvulkan.so.1": ("libvulkan1", "vulkan-loader", "libvulkan1", "vulkan-icd-loader"),
     "vulkan-driver": ("mesa-vulkan-drivers", "mesa-vulkan-drivers", "libvulkan_lvp", "vulkan-swrast"),
     "secret-service": ("gnome-keyring", "gnome-keyring", "gnome-keyring", "gnome-keyring"),
