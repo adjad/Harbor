@@ -1101,16 +1101,22 @@ class ResetIncomplete(Exception):
 SECRETS_LEFT = "Harbor couldn't check whether its saved passwords and keys were deleted from this computer's keyring."
 
 
+def _password_store():
+    """service.linux.secrets, or None in a build without one, which saved nothing there."""
+    from importlib.util import find_spec
+    if find_spec("service.linux.secrets") is None:
+        return None
+    from service.linux import secrets
+    return secrets
+
+
 def _erase_saved_secrets() -> list[str]:
     """Linux, in the restart pass: a reset cut off before _remove_legacy_keys left what every
     part saved in the password store, which is outside Harbor's folder. Returns a sentence
     for each thing left. It opens none of Harbor's own stores."""
-    from importlib.util import find_spec
-    if find_spec("service.linux.secrets") is None:
-        return []                                   # a build with no password store saved nothing
     try:
-        from service.linux import secrets
-        return [line for line in secrets.erase_all() if isinstance(line, str)]
+        secrets = _password_store()
+        return [line for line in secrets.erase_all() if isinstance(line, str)] if secrets else []
     except Exception as exc:  # noqa: BLE001 — reported; the files still go
         _log(f"the password store wasn't cleared: {type(exc).__name__}")
         return [SECRETS_LEFT]
@@ -1484,6 +1490,13 @@ async def _remove_legacy_keys(home: Path, problems: list[dict]) -> None:
     if hostplatform.IS_LINUX:
         from service.linux import capabilities
         problems.extend({"part": "saved", "detail": line} for line in await capabilities.forget())
+        try:
+            # The store's own feature clears it in forget(), with this. Without it nothing did.
+            unchecked = (store := _password_store()) is not None and not hasattr(store, "erase_all")
+        except Exception:  # noqa: BLE001 — a store that can't be read wasn't cleared
+            unchecked = True
+        if unchecked:
+            problems.append({"part": "saved", "detail": SECRETS_LEFT})
         return
     try:
         ok = await asyncio.wait_for(asyncio.to_thread(_remove_legacy_keys_now, home), 30)

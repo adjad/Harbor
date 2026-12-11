@@ -1188,6 +1188,17 @@ def test_a_reset_cut_off_early_still_clears_the_password_store(tmp_path, monkeyp
     assert saved == ([True] if linux and phase == "started" and erase else [])      # before the files
 
 
+@pytest.mark.parametrize("store, said", [
+    (None, False), (SimpleNamespace(), True), (SimpleNamespace(erase_all=lambda: []), False)])
+def test_a_reset_says_when_the_password_store_cannot_be_cleared(monkeypatch, store, said):
+    from service import harbor_reset
+    use()
+    monkeypatch.setattr(harbor_reset, "_password_store", lambda: store)
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert problems == ([{"part": "saved", "detail": harbor_reset.SECRETS_LEFT}] if said else [])
+
+
 def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch):
     from service import harbor_reset
     asked = []
