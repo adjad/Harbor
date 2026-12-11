@@ -133,14 +133,16 @@ async def create_file(request: Request) -> dict[str, str]:
                       leave_keyring=body.get("leave_keyring") is True)
 
 
-def _from_the_card(request: Request) -> bool:
-    """Not just the app key: the connection itself is the card's. While this build can't tell
-    (service/linux/peers.py is foundation's), nobody is."""
+def _from_the_card(request: Request) -> None:
+    """Proven by the kernel, on a connection the card itself opened. Not being able to tell
+    is a refusal."""
     try:
-        from service.linux.peers import is_shell
-    except ImportError:
-        return False
-    return is_shell(request) is True
+        from service.harbor_reset import caller_is_shell
+        proven = caller_is_shell(request) is True
+    except Exception:  # noqa: BLE001 - unproven is refused
+        proven = False
+    if not proven or "origin" in request.headers:
+        raise HTTPException(status_code=403, detail=_NOT_THE_CARD)
 
 
 @router.delete("/keyring")
@@ -148,8 +150,7 @@ async def forget_keyring(request: Request) -> dict[str, str]:
     """With the encrypted file in use: remove from the keyring what the file holds too.
     `agreed`: true says the person was asked in Harbor's window and said yes. `kept` is a
     sentence when something stayed, or "". Only the card may ask."""
-    if not _from_the_card(request):
-        raise HTTPException(status_code=403, detail="Only Harbor's own window can do that.")
+    _from_the_card(request)
     if (await _body(request)).get("agreed") is not True:
         raise HTTPException(status_code=400, detail=_BAD_REQUEST)
     kept = await _run(secrets.forget_keyring)
@@ -218,18 +219,6 @@ async def remove_key(request: Request) -> None:
 
 
 # --- the encrypted folder ---------------------------------------------------------------
-
-def _from_the_card(request: Request) -> None:
-    """Proven by the kernel, on a connection the card itself opened. Not being able to tell
-    is a refusal: the recovery key opens everything."""
-    try:
-        from service.harbor_reset import caller_is_shell
-        proven = caller_is_shell(request) is True
-    except Exception:  # noqa: BLE001 - unproven is refused
-        proven = False
-    if not proven or "origin" in request.headers:
-        raise HTTPException(status_code=403, detail=_NOT_THE_CARD)
-
 
 def _vault_status() -> dict[str, Any]:
     from service.linux import vault
