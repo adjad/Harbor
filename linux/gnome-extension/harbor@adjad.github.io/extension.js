@@ -634,10 +634,11 @@ class Core {
         this._menu = new PopupMenu.PopupMenu(button, 0.5, St.Side.TOP);
         this._menu.actor.add_style_class_name('panel-menu');
         this._menu.actor.hide();
-        this._menu.connect('menu-closed', () => {
+        // A moment later: with animations off this comes before the menu counts as closed, and from within a row.
+        this._menu.connect('menu-closed', () => this._later(0, () => {
             if (this._nextRows)
                 this._setMenu(this._nextRows);
-        });
+        }));
         Main.uiGroup.add_child(this._menu.actor);
         Main.panel.menuManager.addMenu(this._menu);
         this._applyStatus('none', 0, 0, '');

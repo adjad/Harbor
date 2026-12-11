@@ -86,7 +86,7 @@ class Service:
 def test_a_page_that_was_thrown_away_hears_sends_and_saves_nothing():
     card, service = Card(), Service()
     card.service = type("Both", (), {"api": service, "events": service})
-    ctx, heard = context.Context(card, None), []
+    ctx, heard = context.Context(card, type("Page", (), {"id": "ask"})), []
     ctx.events.on("x", heard.append)
     ctx.api.get("/name", None, lambda *answer: heard.append(answer))
     stream = ctx.api.stream("/agent", {}, heard.append)
