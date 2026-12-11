@@ -1097,7 +1097,7 @@ def test_listeners_hear_events_without_counting_as_the_app(hub):
 
 
 def test_a_reset_says_when_an_area_could_not_be_asked(tmp_path, monkeypatch):
-    files(tmp_path, monkeypatch, invented_good=GOOD + "def forget(): raise SystemExit(1)\n",
+    files(tmp_path, monkeypatch, None, invented_good=GOOD + "def forget(): raise SystemExit(1)\n",
           invented_bad="raise RuntimeError('invented')\n")
     left = asyncio.run(capabilities.forget())
     assert len(left) == 2 and all(any(area in line for line in left) for area in ("invented_bad", "invented_good"))

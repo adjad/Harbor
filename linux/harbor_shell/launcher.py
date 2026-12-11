@@ -12,12 +12,14 @@ sends repeats, and says which process the launcher is; the service answers that 
 only (service/linux/peers.py).
 
 On exit the service stops first, then the engine; with PR_SET_PDEATHSIG both also die if
-the launcher is killed outright. The launcher's lock is shared with the service, so a new
-launcher can never run beside a service an earlier one left behind.
+the launcher is killed outright. The launcher holds two locks, one for the data folder and
+one for the runtime folder, and shares both with the service, so a new launcher can never
+run beside a service an earlier one left behind.
 """
 from __future__ import annotations
 
 import ctypes
+import errno
 import fcntl
 import json
 import math
@@ -38,7 +40,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import paths
-from .client import get_json
+from .client import NotHarborsService, ServiceAddress, get_json
 
 # The real app's backend, oMLX and the bundled engine. The engine never takes one.
 RESERVED_PORTS = frozenset({8000, 8765, 8791})
@@ -63,7 +65,7 @@ _NOT_INHERITED = frozenset({
     "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE",
     "PYTHONPYCACHEPREFIX", "PYTHONSAFEPATH", "PYTHONINSPECT",
 })
-_PR_SET_PDEATHSIG = 1
+_PR_SET_PDEATHSIG, _PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 1, 3, 4
 PRIVATE_UMASK = 0o077
 
 
@@ -82,6 +84,17 @@ class LaunchError(RuntimeError):
                 return "".join(deque(source, maxlen=lines))
         except OSError:
             return ""
+
+
+def close_to_debuggers() -> None:
+    """No other program of this person can attach to this process, read its memory or find
+    the app key in a core file. The service does the same (service/linux/peers.py). Children
+    are unaffected: it ends at exec."""
+    if not sys.platform.startswith("linux"):
+        return
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    if prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 or prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0) != 0:
+        raise LaunchError("this system does not let Harbor protect itself from other programs")
 
 
 def _child_hook(umask: int | None = None):
@@ -296,8 +309,9 @@ def engine_environment(environ=os.environ) -> dict:
     return env
 
 
-def service_command(python: Path, socket_fd: int, lock_fd: int) -> list[str]:
-    return [str(python), "-m", "service.linux.serve", "--fd", str(socket_fd), "--lock-fd", str(lock_fd)]
+def service_command(python: Path, socket_fd: int, lock_fd: int, data_lock_fd: int) -> list[str]:
+    return [str(python), "-m", "service.linux.serve", "--fd", str(socket_fd), "--lock-fd", str(lock_fd),
+            "--data-lock-fd", str(data_lock_fd)]
 
 
 def service_environment(*, engine_port: int, key_file: Path, model_id: str, context: int,
@@ -326,6 +340,49 @@ def service_environment(*, engine_port: int, key_file: Path, model_id: str, cont
         # The package's own dependencies, and nothing inherited (removed above).
         env["PYTHONPATH"] = str(site_packages)
     return env
+
+
+INNER_LOCK = ".harbor-lock"     # Reset Harbor keeps it (service/linux/data_lock.py)
+_LOCK_FLAGS = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_data_lock(environ) -> int:
+    path = paths.data_lock(environ)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            return os.open(path, _LOCK_FLAGS, 0o600)
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            # A data folder in a place this user can't write to, such as a disk of its own.
+            return os.open(paths.data_root(environ).resolve() / INNER_LOCK, _LOCK_FLAGS, 0o600)
+    except OSError as error:
+        raise LaunchError(f"cannot lock Harbor's data folder at {path}: {error}") from None
+
+
+def _take_lock(fd: int, refusal: str) -> int:
+    """`fd`, locked. When the launcher that had the lock is gone its service is ending, so
+    this waits for that; when it still runs, LaunchError(refusal)."""
+    deadline = time.monotonic() + ORPHAN_TIMEOUT
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if _launcher_alive(fd) or time.monotonic() > deadline:
+                    raise LaunchError(refusal) from None
+                time.sleep(0.2)
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
+    except OSError as error:
+        os.close(fd)
+        raise LaunchError(f"cannot lock Harbor's files: {error}") from None
+    except LaunchError:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _launcher_alive(lock_fd: int) -> bool:
@@ -410,7 +467,7 @@ class Settings:
     engine_timeout: float = ENGINE_START_TIMEOUT
     service_timeout: float = SERVICE_START_TIMEOUT
     engine_command: Callable[..., list[str]] = engine_command
-    service_command: Callable[[Path, int, int], list[str]] = service_command
+    service_command: Callable[[Path, int, int, int], list[str]] = service_command
 
 
 def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
@@ -432,13 +489,14 @@ class Launcher:
         self.engine: subprocess.Popen | None = None
         self.service: subprocess.Popen | None = None
         self.engine_port = 0
-        self.service_address: Path | None = None
+        self.service_address: ServiceAddress | None = None
         self.app_key: str | None = None
         # What an earlier Reset Harbor could not delete, for the card to show once; None
         # when this start did not finish a reset.
         self.reset_problems: list[str] | None = None
         self._launch_nonce = ""
         self._lock_fd: int | None = None
+        self._data_lock_fd: int | None = None
         self._engine_key_file: Path | None = None
         # The window may stop from its main thread while the backend thread also does.
         self._stop_lock = threading.Lock()
@@ -446,7 +504,7 @@ class Launcher:
         self._secrets: list[Path] = []
 
     @property
-    def service_port(self) -> Path | None:
+    def service_port(self) -> ServiceAddress | None:
         """The old name of service_address; window.py still reads it."""
         return self.service_address
 
@@ -473,6 +531,8 @@ class Launcher:
         if not self.s.model.is_file():
             raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
         try:
+            close_to_debuggers()                # before there is a key to find
+            self._take_data_lock()
             self._take_runtime_lock()
             paths.private_dir(self.s.logs)      # Reset Harbor deletes it
             self._start_engine()
@@ -481,28 +541,24 @@ class Launcher:
             self.stop()
             raise
 
+    def _take_data_lock(self) -> None:
+        """One Harbor per data folder. The runtime folder depends on XDG_RUNTIME_DIR, which cron
+        and `su` don't set, so its lock alone would let a second service open the same
+        databases."""
+        root = paths.data_root(self.s.environ)
+        self._data_lock_fd = _take_lock(
+            _open_data_lock(self.s.environ),
+            f"Harbor is already running with the same data ({root}). Ask there, or quit it and try again.")
+
     def _take_runtime_lock(self) -> None:
         """One launcher per runtime directory. Holding the lock also proves that key
         files left there belong to a launcher that is gone, so they can be removed.
 
         The service holds the same lock until it has ended. When the launcher that took it
         is gone, its service is ending, so this waits for that rather than refusing."""
-        fd = os.open(self.s.runtime / "launcher.lock",
-                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        deadline = time.monotonic() + ORPHAN_TIMEOUT
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if _launcher_alive(fd) or time.monotonic() > deadline:
-                    os.close(fd)
-                    raise LaunchError("Harbor is already running for this user (another launcher holds "
-                                      f"{self.s.runtime / 'launcher.lock'})") from None
-                time.sleep(0.2)
-        self._lock_fd = fd
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
+        self._lock_fd = _take_lock(
+            os.open(self.s.runtime / "launcher.lock", _LOCK_FLAGS, 0o600),
+            f"Harbor is already running with other data, and {self.s.runtime} has room for one. Quit it and try again.")
         for name in ("engine.key", "app.key"):
             try:
                 os.unlink(self.s.runtime / name)
@@ -568,12 +624,13 @@ class Launcher:
                                   generation=generation, site_packages=self.s.site_packages,
                                   launch_nonce=self._launch_nonce, environ=self.s.environ)
         self.say("Starting the service…")
-        listener, self.service_address = listening_socket(self.s.runtime)
-        self._secrets.append(self.service_address)      # removed with the keys
+        listener, path = listening_socket(self.s.runtime)
+        self._secrets.append(path)      # removed with the keys
         try:
-            fds = (listener.fileno(), self._lock_fd)
+            fds = (listener.fileno(), self._lock_fd, self._data_lock_fd)
             command = self.s.service_command(self.s.python, *fds)
             self.service = self._spawn_with_frame(command, env, generation, umask, fds)
+            self.service_address = ServiceAddress(path, self.service)
         finally:
             # Only the service listens from here on: once it ends, a request fails at once
             # instead of waiting in a queue nobody reads.
@@ -613,7 +670,11 @@ class Launcher:
     def _service_ready(self, pid: int) -> bool:
         # Only our child was given the listening socket. /identity repeats its pid and this
         # launch's nonce, which catches a wrapper that started the service on its behalf.
-        status, body = get_json(self.service_address, "/identity")
+        # ServiceAddress has already checked who holds the socket.
+        try:
+            status, body = get_json(self.service_address, "/identity")
+        except NotHarborsService as error:
+            raise LaunchError(str(error), self.service_log) from None
         if status != 200 or not isinstance(body, dict) or body.get("service") != "harbor-backend":
             return False
         if body.get("pid") != pid or body.get("launch_nonce") != self._launch_nonce:
@@ -683,6 +744,8 @@ class Launcher:
             except FileNotFoundError:
                 pass
         self._secrets.clear()
-        if self._lock_fd is not None:
-            os.close(self._lock_fd)
-            self._lock_fd = None
+        for attr in ("_lock_fd", "_data_lock_fd"):
+            fd = getattr(self, attr)
+            if fd is not None:
+                os.close(fd)
+                setattr(self, attr, None)

@@ -112,8 +112,12 @@ Harbor says the engine was refused, and you quit and start it again. A system th
 `/proc/net/tcp` cannot run Harbor's local engine. A program running as you is not told
 apart from the engine; it could read the key file anyway.
 
-With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
-other `HARBOR_HOME` it takes a free port instead.
+The window and the commands here talk to the service over a Unix socket in your runtime
+folder, and the service answers only the program that started it. Port 8765 stays closed
+unless you turn it on for development or pair a phone.
+
+One Harbor runs per data folder. While it is open, `harbor ask` says so and stops; ask in the
+window instead, or quit Harbor first.
 
 ## What Harbor can do here
 
