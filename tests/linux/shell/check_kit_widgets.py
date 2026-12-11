@@ -161,5 +161,6 @@ def test_an_answer_that_takes_focus_is_not_selected():
     window = shown(answer)
     label = next(child for child in walk(answer) if isinstance(child, Gtk.Label))
     label.grab_focus()
-    assert not label.get_selection_bounds()
+    bounds = label.get_selection_bounds()
+    assert not (bounds and bounds[0])
     window.destroy()
