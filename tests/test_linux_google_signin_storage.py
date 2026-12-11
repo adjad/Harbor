@@ -277,7 +277,8 @@ def sign_in(world, email=ME, token=NEW, secret=SECRET, **kwargs):
 
     async def go():
         url = await G.begin_authorization(CLIENT, secret, **kwargs)
-        state = parse_qs(urlparse(url).query)["state"][0]
+        world.asked = {key: value for key, [value] in parse_qs(urlparse(url).query).items()}
+        state = world.asked["state"]
         reader, page = asyncio.StreamReader(), Page()
         reader.feed_data(f"GET /?state={state}&code=invented-code HTTP/1.1\r\n".encode())
         await world.handler(reader, page)
@@ -306,6 +307,87 @@ def test_a_new_sign_in_a_second_account_and_a_reconnect(world):
     restart()
     assert tokens() == {ME: (NEW, SECRET), OTHER: (OLDER, SECRET_2)}
     world.disk.clean()
+
+
+# Written out, so a scope added or dropped anywhere is seen here: Google's review is of this list.
+AUTH = "https://www.googleapis.com/auth/"
+LINUX_ASKS = [AUTH + name for name in (
+    "gmail.readonly", "calendar.readonly", "drive.readonly", "contacts.readonly", "tasks.readonly", "tasks")]
+MAC_ASKS = [AUTH + name for name in (
+    "gmail.readonly", "calendar.readonly", "drive.readonly", "documents.readonly", "spreadsheets.readonly",
+    "presentations.readonly", "chat.messages.readonly", "chat.spaces.readonly", "tasks.readonly",
+    "contacts.readonly", "tasks")]
+
+
+def consent(secret=SECRET) -> dict:
+    """The page Google is asked to show."""
+    url = asyncio.run(G.begin_authorization(CLIENT, secret))
+    wait()
+    return {key: value for key, [value] in parse_qs(urlparse(url).query).items()}
+
+
+def test_linux_asks_for_exactly_these_scopes(world, monkeypatch):
+    assert consent()["scope"].split() == LINUX_ASKS
+    # One added for the Mac does not arrive here by itself.
+    monkeypatch.setattr(W, "WORKSPACE_SCOPES", (*W.WORKSPACE_SCOPES, AUTH + "new.readonly"))
+    assert consent()["scope"].split() == LINUX_ASKS
+
+
+def test_a_mac_asks_for_exactly_what_it_always_did(world, monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert consent()["scope"].split() == MAC_ASKS
+
+
+def test_only_what_was_asked_for_can_be_called_not_shared(world):
+    assert sign_in(world) == ""
+    [row] = G.status()["accounts"]
+    assert row["workspace_declined"] == [] and G.account_note(row) == ""
+    data = saved()
+    data["accounts"][ME]["scopes"].remove(AUTH + "drive.readonly")
+    G.CONFIG_PATH.write_text(json.dumps(data))
+    [row] = G.status()["accounts"]
+    assert row["workspace_declined"] == [AUTH + "drive.readonly"]
+    assert "Drive" in G.account_note(row) and "Docs" not in G.account_note(row)
+
+
+def test_the_answer_comes_back_to_this_computer_only_and_is_useless_to_anybody_else(world):
+    import base64
+    import hashlib
+    asked = consent()
+    assert asked["redirect_uri"] == "http://127.0.0.1:45678" and asked["code_challenge_method"] == "S256"
+    assert len(asked["state"]) >= 32 and not any(value in str(asked) for value in VALUES)
+    assert sign_in(world) == ""
+    [post] = world.google.posts
+    # The verifier, without which Google gives nothing for the code, was in no address.
+    digest = base64.urlsafe_b64encode(hashlib.sha256(post["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+    assert post["code_verifier"] not in str(world.asked) and world.asked["code_challenge"] == digest
+
+
+def test_an_answer_with_another_state_is_dropped_and_the_sign_in_goes_on(world):
+    class Page:
+        text, closed = b"", False
+
+        def write(self, data):
+            self.text += data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    async def go():
+        await G.begin_authorization(CLIENT, SECRET)
+        pages = []
+        for line in ("GET /?state=guess&code=stolen HTTP/1.1", "GET /?code=stolen HTTP/1.1", "GET / HTTP/1.1", "junk"):
+            reader, page = asyncio.StreamReader(), Page()
+            reader.feed_data(line.encode() + b"\r\n")
+            await world.handler(reader, page)
+            pages.append((page.text, page.closed))
+        return pages
+    assert asyncio.run(go()) == [(b"", True)] * 4
+    wait()
+    assert world.google.posts == [] and G._authorization["state"] == "authorizing"
 
 
 def test_a_replaced_client_secret_leaves_the_store(world):
@@ -561,6 +643,26 @@ def test_disconnecting_removes_the_account_from_the_file_and_the_store(world):
     world.disk.clean()
 
 
+def test_disconnecting_everything_while_locked_never_deletes_an_unmoved_sign_in(world):
+    """No client of the person's own, so this disconnect would remove the whole file."""
+    before = world.disk.seed(G.CONFIG_PATH, {"accounts": {ME: entry()}})
+    world.store.lock()
+    for account in (ME, ""):
+        with pytest.raises(G.GmailError):
+            asyncio.run(G.disconnect(account))
+    assert G.CONFIG_PATH.read_bytes() == before and not world.google.posts
+    world.store.unlock()
+    assert asyncio.run(G.disconnect())["revoked"] == {ME: "revoked"}
+    world.disk.clean()
+
+
+def test_the_built_in_apps_secret_goes_with_the_last_account(world):
+    assert sign_in(world, client_source="builtin") == "" and world.store.secret() == SECRET
+    asyncio.run(G.disconnect(ME))
+    wait()
+    assert world.store.secret() is None and world.store.token() is None and not G.CONFIG_PATH.exists()
+
+
 def test_disconnecting_while_locked_never_drops_another_accounts_plain_token(world):
     before = plain(world, {ME: entry(), OTHER: entry(OLDER, SECRET_2)})
     world.store.lock()
@@ -583,6 +685,7 @@ def test_a_disconnect_the_store_could_not_finish_says_so_and_is_finished_later(w
     result = asyncio.run(G.disconnect(ME))
     assert not result["complete"] and result["erased"][ME]["saved_signin"].startswith("failed")
     assert result["revoked"] == {ME: "unreadable"} and set(saved()["accounts"]) == {OTHER}
+    wait()                                     # a try that is still being refused ends first
     world.store.unlock()
     assert world.store.token() == NEW
     G.load_config()
