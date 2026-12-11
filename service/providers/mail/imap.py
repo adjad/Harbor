@@ -106,7 +106,8 @@ class _Text(bytes):
     """A quoted string or a literal: never a keyword, whatever it says."""
 
 
-_ATOM = re.compile(rb'[^\s()"\[]+')
+# Exactly the characters the loop below doesn't handle itself: one that neither took would stop it.
+_ATOM = re.compile(rb'[^ \t\r\n()"\[]+')
 _QUOTED = re.compile(rb'"((?:[^"\\]|\\.)*)"', re.DOTALL)
 
 
@@ -776,7 +777,10 @@ class _Connection(imaplib.IMAP4):
         wanted = set(uids)
         out: dict[int, dict] = {}
         for part in _sets(wanted):
-            self.need(b"UID FETCH", part, b"(UID " + items + b")", allow=each * len(wanted))
+            kind, words = self.run(b"UID FETCH", part, b"(UID " + items + b")", allow=each * len(wanted))
+            # RFC 5530: some of them were removed meanwhile; the others were still sent.
+            if kind != "OK" and not re.search(rb"(?i)\[(EXPUNGEISSUED|NONEXISTENT)\b", words):
+                raise _Malformed
             for uid, row in _fetched(self.answer("FETCH")).items():
                 if uid in wanted:
                     out.setdefault(uid, {}).update(row)
@@ -881,7 +885,8 @@ def _light(c: _Connection, uid: int, *, id: str, ts: float, labels: list[str]) -
             continue
         section = node.path or "TEXT"
         size = min(room, _TEXT_BYTES)
-        body = c.fetch([uid], f"BODY.PEEK[{section}]<0.{size}>".encode(), each=size).get(uid, {}).get(f"[{section}]", b"")
+        row = c.fetch([uid], f"BODY.PEEK[{section}]<0.{size}>".encode(), each=size).get(uid, {})
+        body = row.get(f"[{section}]", b"")
         room -= len(body)
         made[node.path].set_payload(body.decode("ascii", "surrogateescape"))
     shape = parse._shape(made[""], "", 0, [parse.MAX_PARTS], [0])
@@ -1013,7 +1018,7 @@ class ImapProvider(Provider):
                 except Exception as exc:  # noqa: BLE001 - dropped, or an answer that isn't IMAP
                     # A dropped connection is worth one more try; silence and nonsense are not.
                     self._drop()
-                    dropped = isinstance(exc, (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError, BrokenPipeError))
+                    dropped = isinstance(exc, (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError))
                     final = again or not dropped or connection.mutated
                     odd = isinstance(exc, (ValueError, imaplib.IMAP4.error, LookupError, TypeError))
                     problem = MailError(_ODD if odd else _LOST)
@@ -1137,8 +1142,8 @@ class ImapProvider(Provider):
         def job(batch):
             def fetch(c: _Connection) -> dict[int, dict]:
                 c.folder(folder.raw, validity=validity)
-                return c.fetch(batch, b"INTERNALDATE BODY.PEEK[HEADER.FIELDS (%s)]<0.%d>" % (_HEADER_FIELDS, _HEADER_BYTES),
-                               each=_HEADER_BYTES)
+                items = b"INTERNALDATE BODY.PEEK[HEADER.FIELDS (%s)]<0.%d>" % (_HEADER_FIELDS, _HEADER_BYTES)
+                return c.fetch(batch, items, each=_HEADER_BYTES)
             return fetch
         failed, queue = 0, [missing[i:i + _HEADER_BATCH] for i in range(0, len(missing), _HEADER_BATCH)]
         while queue:
@@ -1204,7 +1209,8 @@ class ImapProvider(Provider):
             # One range: the newest messages follow each other, and a range is a short command.
             rows = c.fetch(range(uids[0], uids[-1] + 1), b"FLAGS") if uids and uids[-1] - uids[0] < 10 ** 5 else (
                 c.fetch(uids, b"FLAGS") if uids else {})
-            return folder, c.validity, uids, c.exists, {u for u, row in rows.items() if b"\\seen" not in row.get("FLAGS", ())}
+            unread = {uid for uid, row in rows.items() if b"\\seen" not in row.get("FLAGS", ())}
+            return folder, c.validity, uids, c.exists, unread
         inbox, validity, uids, exists, unread = await self._run(listing)
         self._forget_old(inbox.raw, validity)
         skipped = await self._headers(inbox, validity, uids)
@@ -1235,7 +1241,8 @@ class ImapProvider(Provider):
                 return c.validity, {}
             uids = (c.search(b"UNSEEN UNDELETED UNDRAFT SINCE", _day(since - 86400)) or [])[-limit:]
             rows = c.fetch(uids, b"INTERNALDATE") if uids else {}
-            return c.validity, {uid: row["INTERNALDATE"] for uid, row in rows.items() if row.get("INTERNALDATE", 0) >= since}
+            return c.validity, {uid: row["INTERNALDATE"] for uid, row in rows.items()
+                                if row.get("INTERNALDATE", 0) >= since}
         return await self._run(job)
 
     async def _sync_folders(self, current) -> None:
@@ -1333,7 +1340,8 @@ class ImapProvider(Provider):
             self._records[key[uid]] = publish.record(self.address, message)
         if not current():
             return
-        records = {key[uid]: publish.with_read_state(self._records[key[uid]], b"\\seen" not in rows[uid].get("FLAGS", ()))
+        records = {key[uid]: publish.with_read_state(self._records[key[uid]],
+                                                     b"\\seen" not in rows[uid].get("FLAGS", ()))
                    for uid in order if key[uid] in self._records}
         self._records = records
         before = publish.last.get(self.address, {}).get("raw")
@@ -1370,7 +1378,8 @@ class ImapProvider(Provider):
         for uid in uids:
             if key[uid] not in self._meta and key[uid] in prior:
                 # After a restart: a header never changes under its id.
-                rows.append({**_line_message(prior[key[uid]]), "labelIds": _labels(inbox, () if uid in unread else (b"\\seen",))})
+                labels = _labels(inbox, () if uid in unread else (b"\\seen",))
+                rows.append({**_line_message(prior[key[uid]]), "labelIds": labels})
         rows.sort(key=lambda row: float(row["internalDate"]), reverse=True)
         partial = len(wanted) < len(missing)
         before = publish.last.get(self.address, {}).get("history")
@@ -1620,7 +1629,8 @@ class ImapProvider(Provider):
                 if c.run(b"UID COPY", these, _string(target.raw))[0] != "OK":
                     raise MailError("The mail server refused to archive that email.", "refused")
                 if c.run(b"UID STORE", these, b"+FLAGS.SILENT", b"(\\Deleted)")[0] != "OK":
-                    raise MailError("Harbor copied the email to Archive but couldn't take it out of the Inbox.", "refused")
+                    raise MailError("Harbor copied the email to Archive but couldn't take it out of the Inbox.",
+                                    "refused")
                 # A plain EXPUNGE would also remove whatever else is marked. Without UIDPLUS the
                 # marked message waits for the person's own mail app; Harbor already leaves it out.
                 if "UIDPLUS" in c.capabilities:

@@ -81,7 +81,8 @@ def structure(part: Message, text: bytes) -> bytes:
                                            parameters("content-type"), tail)
     kind, sub = part.get_content_maintype(), part.get_content_subtype()
     content_id = quoted(part["Content-ID"].encode()) if part["Content-ID"] else b"NIL"
-    out = b"(%s %s %s %s NIL %s %d" % (quoted(kind.encode()), quoted(sub.encode()), parameters("content-type"), content_id,
+    out = b"(%s %s %s %s NIL %s %d" % (quoted(kind.encode()), quoted(sub.encode()), parameters("content-type"),
+                                       content_id,
                                        quoted((part["Content-Transfer-Encoding"] or "7bit").encode()), len(text))
     if kind == "message" and sub == "rfc822" and part.is_multipart():
         child = part.get_payload()[0]
@@ -384,7 +385,7 @@ class _Session:
             return self.fetch(rest)
         if not self.writable:
             return b"NO [READ-ONLY] not allowed"
-        chosen = self.chosen(rest[0], by_uid=True)
+        chosen = self.chosen(rest[0], by_uid=True) if rest else []
         if verb == "UID STORE":
             flags, how = set(rest[2]), rest[1].upper()
             for mail in chosen:
@@ -494,7 +495,8 @@ class _Session:
                 elif name == b"INTERNALDATE":
                     moment = datetime.fromtimestamp(mail.ts, UTC)
                     out.append(b'INTERNALDATE "%2d-%s-%d %s +0000"' % (
-                        moment.day, MONTHS[moment.month - 1].encode(), moment.year, moment.strftime("%H:%M:%S").encode()))
+                        moment.day, MONTHS[moment.month - 1].encode(), moment.year,
+                        moment.strftime("%H:%M:%S").encode()))
                 elif name == b"RFC822.SIZE":
                     out.append(b"RFC822.SIZE %d" % len(mail.raw))
                 elif name == b"BODYSTRUCTURE":

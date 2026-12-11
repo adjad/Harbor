@@ -24,7 +24,7 @@ from service.providers.mail.base import (MODIFY, READ, SEND, SUCCEEDED, Account,
 from tests.fakes import imap_server, smtp_server
 from tests.fakes.imap_server import PASSWORD, USER, ImapServer
 
-pytestmark = pytest.mark.skipif(not smtp_server.have_openssl(), reason="needs the openssl command for a test certificate")
+pytestmark = pytest.mark.skipif(not smtp_server.have_openssl(), reason="needs the openssl command")
 NOW = time.time()
 DAY = 86400
 
@@ -40,7 +40,8 @@ def world(monkeypatch, certs):
     monkeypatch.setattr(tls, "EXTRA_CA_FILE", certs[0])
     state = types.SimpleNamespace(password=PASSWORD, expired=[], published={}, cloud=False, generation=1)
     monkeypatch.setattr(accounts, "secret", lambda address, kind: state.password)
-    monkeypatch.setattr(accounts, "mark_expired", lambda address, generation: state.expired.append((address, generation)))
+    monkeypatch.setattr(accounts, "mark_expired",
+                        lambda address, generation: state.expired.append((address, generation)))
     monkeypatch.setattr(accounts, "generation", lambda address: state.generation)
     monkeypatch.setattr(G, "_cloud", lambda: state.cloud)
     monkeypatch.setattr(G, "_cached_history_lines", lambda account: {})
@@ -84,10 +85,13 @@ def big(size=600_000, mid="big@example.org") -> bytes:
             + b">\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"aa\"\r\n\r\npreamble\r\n--aa\r\n"
             b"Content-Type: multipart/alternative; boundary=\"bb\"\r\n\r\n--bb\r\nContent-Type: text/plain; "
             b"charset=\"iso-8859-1\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nCaf=E9 at noon\r\n--bb\r\n"
-            b"Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPGI+Q2Fmw6k8L2I+\r\n--bb--\r\n"
-            b"\r\n--aa\r\nContent-Type: application/pdf; name*=utf-8''Pl%C3%A4ne.pdf\r\nContent-Transfer-Encoding: base64\r\n"
+            b"Content-Type: text/html; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: base64\r\n\r\nPGI+Q2Fmw6k8L2I+\r\n--bb--\r\n"
+            b"\r\n--aa\r\nContent-Type: application/pdf; name*=utf-8''Pl%C3%A4ne.pdf\r\n"
+            b"Content-Transfer-Encoding: base64\r\n"
             b"Content-Disposition: attachment;\r\n filename*=utf-8''Pl%C3%A4ne.pdf\r\n\r\n" + data
-            + b"--aa\r\nContent-Type: message/rfc822\r\n\r\nFrom: kim@example.org\r\nSubject: Inner\r\n\r\ninner text\r\n"
+            + b"--aa\r\nContent-Type: message/rfc822\r\n\r\nFrom: kim@example.org\r\n"
+            b"Subject: Inner\r\n\r\ninner text\r\n"
             b"--aa\r\nContent-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\na text file\r\n--aa--\r\n")
 
 
@@ -467,7 +471,8 @@ async def test_a_silent_server_is_left_and_the_caller_can_leave_first(server, bo
 async def test_jobs_wait_their_turn_on_one_connection(server, box):
     for n in range(20):
         server.folder("INBOX").add(mail(f"Note {n}", mid=f"n{n}@example.org"))
-    results = await asyncio.gather(*(box.find(f"<n{n}@example.org>") for n in range(10)), box.sync("raw"), box.sync("headers"))
+    results = await asyncio.gather(*(box.find(f"<n{n}@example.org>") for n in range(10)),
+                                   box.sync("raw"), box.sync("headers"))
     assert [G.parse_metadata(m)["subject"] for m in results[:10]] == [f"Note {n}" for n in range(10)]
     assert server.sessions == 1
 
@@ -508,11 +513,14 @@ async def test_more_than_was_asked_for_is_not_read(server, box, monkeypatch):
 
 def test_the_readers_survive_anything():
     chance = random.Random(7)
-    good = (b'1 (UID 1 FLAGS (\\Seen) BODYSTRUCTURE ((("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 5 1 NIL NIL NIL NIL)'
-            b'("text" "html" NIL NIL NIL "base64" 9 1) "alternative" ("boundary" "b")) ("application" "pdf" ("name" "a{3}.pdf")'
+    good = (b'1 (UID 1 FLAGS (\\Seen) BODYSTRUCTURE ((("text" "plain" ("charset" "utf-8") NIL NIL'
+            b' "7bit" 5 1 NIL NIL NIL NIL)'
+            b'("text" "html" NIL NIL NIL "base64" 9 1) "alternative" ("boundary" "b"))'
+            b' ("application" "pdf" ("name" "a{3}.pdf")'
             b' "<c@x>" NIL "base64" 780 NIL ("attachment" ("filename" "a.pdf")) NIL NIL) "mixed"))')
     root = imap._structure(imap._fetched([good])[1]["BODYSTRUCTURE"])
-    assert [(n.path, n.mime) for n in imap._leaves(root)] == [("1.1", "text/plain"), ("1.2", "text/html"), ("2", "application/pdf")]
+    assert [(n.path, n.mime) for n in imap._leaves(root)] == [
+        ("1.1", "text/plain"), ("1.2", "text/html"), ("2", "application/pdf")]
     assert imap._has_files(root) and imap._decoded_size(root.children[1]) == 570
     for _ in range(6000):
         data = bytearray(good)
@@ -545,8 +553,17 @@ def test_the_readers_survive_anything():
             imap._structure(wrong)
 
 
+def test_every_byte_moves_the_reader_on():
+    for code in range(256):
+        try:
+            assert len(imap._tokens([b"1 a" + bytes([code]) + b"b"])) <= 3
+        except imap._Malformed:
+            assert code in b'()"['
+
+
 def test_dates_in_every_zone():
-    assert imap._timestamp(b" 1-Mar-2026 12:00:00 +0130") == imap._timestamp(b"01-mar-2026 10:30:00 +0000") == 1772361000
+    for same in (b" 1-Mar-2026 12:00:00 +0130", b"01-mar-2026 10:30:00 +0000"):
+        assert imap._timestamp(same) == 1772361000
     for wrong in (b"31-Feb-2026 12:00:00 +0000", b"1-Mar-2026", b"", None, [b"x"], b"1-Mar-0000 00:00:00 +0000"):
         assert imap._timestamp(wrong) == 0.0
 
@@ -564,16 +581,20 @@ def roles(*rows: bytes) -> dict[str, str]:
 
 
 def test_what_each_folder_is_for():
-    assert roles(b'() "/" INBOX', b'(\\Sent) "/" "Outgoing"', b'() "/" "Sent"', b'() "/" "Trash"', b'() "/" "Trash/Old"',
+    assert roles(b'() "/" INBOX', b'(\\Sent) "/" "Outgoing"', b'() "/" "Sent"', b'() "/" "Trash"',
+                 b'() "/" "Trash/Old"',
                  b'(\\Noselect) "/" "[Gmail]"', b'(\\All) "/" "[Gmail]/All Mail"', b'() "/" "Projects/Sent"') == {
         "INBOX": "inbox", "Outgoing": "sent", "Sent": "", "Trash": "trash", "Trash/Old": "trash",
         "[Gmail]/All Mail": "all", "Projects/Sent": ""}
     assert roles(b'() "." inbox', b'() "." INBOX.Papierkorb', b'() "." INBOX.Entw&APw-rfe', b'() "." INBOX.Spam',
                  b'() "." INBOX.Junk', b'() "." INBOX.Archiv', b'() "." INBOX.Kunden.Neu') == {
-        "INBOX": "inbox", "Papierkorb": "trash", "Entwürfe": "drafts", "Spam": "junk", "Junk": "junk", "Archiv": "archive",
+        "INBOX": "inbox", "Papierkorb": "trash", "Entwürfe": "drafts", "Spam": "junk", "Junk": "junk",
+        "Archiv": "archive",
         "Kunden/Neu": ""}
-    assert roles(b"() NIL Odd", b"garbage (", b"", b'() "/" "two\r\nlines"', b'() "/" "nul\x00"') == {"INBOX": "inbox", "Odd": ""}
-    assert imap._utf7(b"&-&ZeVnLIqe-") == "&日本語" and imap._utf7(b"&2D0-") and imap._utf7(b"&AAAA-x") and imap._utf7(b"&")
+    assert roles(b"() NIL Odd", b"garbage (", b"", b'() "/" "two\r\nlines"', b'() "/" "nul\x00"') == {
+        "INBOX": "inbox", "Odd": ""}
+    assert imap._utf7(b"&-&ZeVnLIqe-") == "&日本語"
+    assert all(imap._utf7(odd) for odd in (b"&2D0-", b"&AAAA-x", b"&"))
 
 
 async def test_servers_that_mark_folders_only_when_asked_or_never(server, box, monkeypatch):
@@ -581,7 +602,8 @@ async def test_servers_that_mark_folders_only_when_asked_or_never(server, box, m
     real = imap._Connection.run
 
     def run(self, *words, allow=0):
-        server.raw_answers = {"LIST": first + b"\r\n" + (b'* LIST (\\Sent) "/" Postausgang' if b"SPECIAL" in words[0] else b"* 0 RECENT")}
+        second = b'* LIST (\\Sent) "/" Postausgang' if b"SPECIAL" in words[0] else b"* 0 RECENT"
+        server.raw_answers = {"LIST": first + b"\r\n" + second}
         return real(self, *words, allow=allow)
     monkeypatch.setattr(imap._Connection, "run", run)
     assert {f.name: f.role for f in await box._run(box._list)} == {"INBOX": "inbox", "Postausgang": "sent"}
@@ -595,6 +617,15 @@ async def test_folders_named_to_break_out_of_a_command(server, box):
     raw8.add(mail("Eight bit", "needle", mid="8@example.org"))
     assert len(await box.search(["needle"])) == 4
     assert (await box.find("8@example.org"))["payload"]["headers"]
+
+
+async def test_a_message_removed_while_it_is_asked_for_is_gone(server, box):
+    server.folder("INBOX").add(mail(mid="one@example.org"))
+    found = await box.find("<one@example.org>")
+    server.answers["UID FETCH"] = b"NO [EXPUNGEISSUED] some are gone"
+    with pytest.raises(MessageGone):
+        await box.raw(found["id"], 10_000)
+    await box.sync("raw")
 
 
 def test_a_line_break_never_reaches_the_server():
@@ -623,11 +654,13 @@ async def test_a_large_message_is_shown_without_its_files(server, box):
     assert found["payload"]["headers"] == whole["payload"]["headers"]
     assert G.extract_body(found["payload"]) == "Café at noon"
     sizes = [[a["size"] for a in G.attachment_parts(m["payload"])] for m in (found, whole)]
-    assert [a["name"] for a in G.attachment_parts(found["payload"])] == ["Pläne.pdf", "Attached email.eml", "attachment 1"]
+    assert [a["name"] for a in G.attachment_parts(found["payload"])] == [
+        "Pläne.pdf", "Attached email.eml", "attachment 1"]
     assert all(abs(a - b) < 60 for a, b in zip(*sizes, strict=True))
     for path in ("2", "3", "4"):
         assert await box.attachment(found["id"], path, 700_000) == parse.part_bytes(raw, path)
-    for path, kind in (("2", "too_large"), ("9", "not_found"), ("1.1\r\n", "invalid"), ("", "invalid"), ("HEADER", "invalid")):
+    for path, kind in (("2", "too_large"), ("9", "not_found"), ("1.1\r\n", "invalid"), ("", "invalid"),
+                       ("HEADER", "invalid")):
         with pytest.raises(MailError) as caught:
             await box.attachment(found["id"], path, 1000)
         assert caught.value.kind == kind
@@ -640,7 +673,8 @@ async def test_part_headers_the_server_wont_send_are_rebuilt(server, box, monkey
     real = imap._Connection.fetch
 
     def fetch(self, uids, items, *, each=0):
-        return {u: {k: v for k, v in row.items() if "MIME" not in k} for u, row in real(self, uids, items, each=each).items()}
+        rows = real(self, uids, items, each=each)
+        return {uid: {k: v for k, v in row.items() if "MIME" not in k} for uid, row in rows.items()}
     monkeypatch.setattr(imap._Connection, "fetch", fetch)
     found = await box.find("<big@example.org>")
     assert shape_of(found["payload"]) == shape_of(parse.gmail_shape(raw, id="", ts=0)["payload"])
@@ -651,8 +685,8 @@ async def test_large_messages_of_one_part_or_with_no_usable_description(server, 
     inbox = server.folder("INBOX")
     inbox.add(mail("Long", "word " * 80_000, mid="long@example.org"))
     inbox.add(big(mid="odd@example.org"))
-    inbox.add(mail("File", "QUJD\r\n" * 60_000, mid="file@example.org", extra="Content-Type: application/zip; name=a.zip\r\n"
-                                                                             "Content-Transfer-Encoding: base64\r\n"))
+    inbox.add(mail("File", "QUJD\r\n" * 60_000, mid="file@example.org",
+                   extra="Content-Type: application/zip; name=a.zip\r\nContent-Transfer-Encoding: base64\r\n"))
     found = await box.find("<long@example.org>")
     assert G.extract_body(found["payload"]).startswith("word word") and found["payload"]["partId"] == ""
     file = await box.find("<file@example.org>")
@@ -668,7 +702,8 @@ async def test_small_messages_and_their_files(server, box):
     raw = big(3000)
     server.folder("INBOX").add(raw)
     found = await box.find("big@example.org")
-    assert found == parse.gmail_shape(raw, id=found["id"], ts=int(found["internalDate"]) / 1000, labels=["INBOX", "UNREAD"])
+    assert found == parse.gmail_shape(raw, id=found["id"], ts=int(found["internalDate"]) / 1000,
+                                       labels=["INBOX", "UNREAD"])
     assert await box.attachment(found["id"], "2", 10_000) == b"\x01\x02" * 1500
     with pytest.raises(MailError):
         await box.attachment(found["id"], "2", 100)
@@ -708,7 +743,8 @@ async def test_search_reads_every_folder_but_the_hidden_ones(server, box):
 async def test_search_between_two_moments(server, box):
     for n in range(5):
         server.folder("INBOX").add(mail(f"Note {n}"), NOW - n * 3600)
-    assert subjects(await box.search(["note"], start=NOW - 3.5 * 3600, end=NOW - 1800)) == ["Note 1", "Note 2", "Note 3"]
+    found = await box.search(["note"], start=NOW - 3.5 * 3600, end=NOW - 1800)
+    assert subjects(found) == ["Note 1", "Note 2", "Note 3"]
 
 
 @pytest.mark.parametrize("plus", [True, False])
@@ -754,7 +790,8 @@ async def test_a_folder_of_all_mail_repeats_nothing(server, box):
     server.folder("[Gmail]/All Mail").add(mail("A draft", "needle"), NOW, {rb"\Draft"})
     server.make("Label").add(raw, NOW - 5)
     found = await box.search(["needle"])
-    assert [(s, m["labelIds"][0]) for s, m in zip(subjects(found), found, strict=True)] == [("Mine", "SENT"), ("Both", "INBOX")]
+    assert [(s, m["labelIds"][0]) for s, m in zip(subjects(found), found, strict=True)] == [
+        ("Mine", "SENT"), ("Both", "INBOX")]
 
 
 async def test_a_slow_search_answers_with_what_it_has(server, box, monkeypatch):
