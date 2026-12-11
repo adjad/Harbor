@@ -126,6 +126,31 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  # The card with the renderer GTK picks for itself, and no window manager: what most people get first.
+  steady:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install GTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 xvfb xauth dbus
+      - name: The same answer again and again
+        run: |
+          failed=0
+          for renderer in "" cairo; do
+            for how in "" --collect; do
+              echo "::group::renderer ${renderer:-GTK chooses} $how"
+              env ${renderer:+GSK_RENDERER=$renderer} xvfb-run -a python3 tests/linux/shell/stress_card.py --runs 24 $how || failed=1
+              echo "::endgroup::"
+            done
+          done
+          exit "$failed"
+
   gnome:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

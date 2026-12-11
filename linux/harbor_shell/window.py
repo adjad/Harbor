@@ -1,6 +1,7 @@
 """`harbor window`: what cli.py calls to open Harbor's card."""
 from __future__ import annotations
 
+import faulthandler
 import sys
 from typing import Callable
 
@@ -14,6 +15,10 @@ def prepare(layout) -> None:
     """Before anything imports `gi`: see surface/layer.py. cli.py calls it ahead of its own checks."""
     from .surface import layer
 
+    try:
+        faulthandler.enable()       # a crash in GTK's own code then names the line it came from
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        pass                        # started with nowhere to write
     layer.preload(layout.backend_root.parent / "layer-shell" if layout.packaged else None)
 
 
