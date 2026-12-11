@@ -1,0 +1,86 @@
+#!/bin/sh
+# Run as root in a container: Harbor's window on a real desktop's compositor, without a GPU
+# or a monitor. GNOME Shell and KWin each draw to a virtual screen; a picture of each is kept.
+#   /repo  this repository   /dist  the packages   /out  pictures and logs
+set -eu
+. /etc/os-release
+. /repo/tests/linux/packages/stand_in_model.sh
+step() { echo; echo "== $PRETTY_NAME: $*"; }
+
+step "install"
+case "$ID" in
+    ubuntu)
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -qq update
+        apt-get -y -qq install --no-install-recommends /dist/*.deb gnome-shell gnome-session-bin kwin-wayland \
+            kwin-wayland-backend-virtual breeze fonts-dejavu-core fonts-inter adwaita-icon-theme dbus dbus-x11 libgl1-mesa-dri \
+            >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
+    fedora)
+        dnf -y -q install --setopt=install_weak_deps=False /dist/*.rpm gnome-shell kwin-wayland plasma-breeze \
+            dejavu-sans-fonts rsms-inter-fonts adwaita-icon-theme dbus-daemon mesa-dri-drivers \
+            >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
+    *) echo "no recipe for $ID" >&2; exit 2 ;;
+esac
+id person >/dev/null 2>&1 || useradd -m person
+# gnome-shell looks for login sessions and the like on the system bus.
+mkdir -p /run/dbus && dbus-daemon --system --fork || true
+stand_in_model
+mkdir -p /run/user/1000 /tmp/shots
+chown person /run/user/1000 /tmp/shots
+chmod 700 /run/user/1000
+
+cat >/tmp/session.sh <<'SESSION'
+# The compositor's own private session bus; "$1" is gnome or kwin.
+set -eu
+export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo
+case "$1" in
+    gnome)
+        export XDG_CURRENT_DESKTOP=GNOME
+        gsettings set org.gnome.desktop.interface enable-animations false || true
+        gsettings set org.gnome.shell welcome-dialog-last-shown-version 999 || true
+        gnome-shell --headless --unsafe-mode --virtual-monitor 1440x900 --wayland-display harbor-test &
+        shot() { gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell/Screenshot \
+            --method org.gnome.Shell.Screenshot.Screenshot false false "$1"; }
+        # A session starts in the overview, over every window.
+        ready() { gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+            --method org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>'; } ;;
+    kwin)
+        export XDG_CURRENT_DESKTOP=KDE
+        KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_COMPOSE=Q kwin_wayland --virtual --no-lockscreen \
+            --width 1440 --height 900 --socket harbor-test &
+        shot() { /usr/bin/python3 /repo/tests/linux/packages/shot_kwin.py "$1"; }
+        ready() { :; } ;;
+esac
+compositor=$!
+tries=0
+until [ -S "$XDG_RUNTIME_DIR/harbor-test" ]; do
+    tries=$((tries + 1)); [ $tries -lt 60 ] || { echo "$1 did not start" >&2; exit 1; }
+    sleep 1
+done
+sleep 8
+ready || true
+export WAYLAND_DISPLAY=harbor-test GDK_BACKEND=wayland
+harbor window &
+window=$!
+sleep 25
+ready || true
+sleep 2
+shot "/tmp/shots/desktop-$1.png"
+kill $window $compositor 2>/dev/null || true
+SESSION
+
+failed=0
+for desktop in gnome kwin; do
+    step "$desktop"
+    rm -rf /run/user/1000/harbor-test*
+    as_person "timeout 180 dbus-run-session -- sh /tmp/session.sh $desktop" >"/out/$desktop.log" 2>&1 || true
+    pkill -u person || true
+    sleep 2
+    tail -25 "/out/$desktop.log"
+    if [ -s "/tmp/shots/desktop-$desktop.png" ]; then
+        cp "/tmp/shots/desktop-$desktop.png" "/out/$ID-$desktop.png"
+    else
+        echo "no picture from $desktop" >&2; failed=1
+    fi
+done
+exit $failed

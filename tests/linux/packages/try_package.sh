@@ -5,7 +5,7 @@
 set -eu
 . /etc/os-release
 step() { echo; echo "== $PRETTY_NAME: $*"; }
-as_person() { su person -s /bin/sh -c "cd /home/person && export HOME=/home/person LANG=C.UTF-8 && $*"; }
+. /repo/tests/linux/packages/stand_in_model.sh
 
 step "install"
 case "$ID" in
@@ -39,7 +39,6 @@ id person >/dev/null 2>&1 || useradd -m person
 
 step "the command, the engine's libraries, the window's libraries"
 as_person harbor version
-tree=/usr/lib/harbor/lib/harbor
 as_person "$tree/engine/llama-server --version"
 as_person "/usr/bin/python3 -c \"
 import gi, cairo
@@ -60,20 +59,7 @@ step "package names"
 python3 /repo/tests/linux/packages/package_names.py "$tree/shell"
 
 step "first answer, from a stand-in engine"
-mv "$tree/engine/llama-server" "$tree/engine/llama-server.real"
-cp /repo/tests/linux/packages/stand_in_engine.py "$tree/engine/llama-server"
-cp /repo/tests/linux/harness/openai_server.py "$tree/engine/openai_server.py"
-chmod 755 "$tree/engine/llama-server"
-# The model file only has to look like the checked download: right size, and its stamp.
-as_person "/usr/bin/python3 -c \"
-import json, os, pathlib
-lock = json.load(open('/usr/lib/harbor/share/harbor/engine.lock.json'))['model']
-path = pathlib.Path.home() / '.moe/engine/models' / lock['file']
-path.parent.mkdir(parents=True, mode=0o700)
-path.touch(); os.truncate(path, lock['size'])
-i = path.stat()
-path.with_name(path.name + '.verified').write_text(json.dumps(
-    {'size': i.st_size, 'mtime_ns': i.st_mtime_ns, 'ino': i.st_ino, 'sha256': lock['sha256']}))\""
+stand_in_model
 as_person "timeout 240 harbor ask 'Say something.'" | tee /out/answer.txt \
     || { cat /home/person/.moe/logs/*.log | tail -60; exit 1; }
 grep -q "test answer from the stand-in model" /out/answer.txt
