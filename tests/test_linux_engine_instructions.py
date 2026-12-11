@@ -25,7 +25,12 @@ SMALL, LARGE = (model.id for model in layout.lock().models)
     ("Harbor asks before a send or a risky command", "Harbor itself asks the user before it sends anything, "
                                                      "changes the calendar or runs a risky command"),
     ("nothing the user didn't ask for", "Never send, delete or change anything the user did not ask for"),
-    ("ask when the target is unclear", "If who, what or where is unclear, ask one short question first"),
+    ("what runs without asking", "Other actions, such as writing a file or changing a reminder, may run at once"),
+    ("ask when the target is unclear", "If it can't be done without knowing who, what or where, ask one short question"),
+    ("ideas don't search", "no web search or other tool unless the user asks to look something up, save it or"),
+    ("no guess about the user", "If no tool can know something about the user, say so; never estimate it"),
+    ("uncertainty is said", "If the result doesn't settle it, say what is uncertain"),
+    ("a finished action isn't pending", "Never say that something already done still needs confirming"),
     ("a refusal is final", "If an action is blocked or the user says no, accept it"),
     ("current data is read, not remembered", "must come from a tool this turn, never from memory or an earlier reply"),
     ("nothing invented", "Never invent facts, numbers, results, events or messages"),
@@ -41,7 +46,8 @@ def test_every_rule_that_limits_harbor_is_kept(rule, words):
 
 
 def test_the_tool_list_keeps_its_limits():
-    for words in ("At most two loading steps", "nothing runs", "is the user's contact, not news"):
+    for words in ("At most two loading steps", "may only load when you first call it", "is the user's contact, not news",
+                  "who said what"):
         assert words in instructions.TOOL_LIST
 
 
@@ -146,3 +152,7 @@ def test_sums_and_amounts_keep_their_tools_on_linux(monkeypatch, prompt):
 def test_ordinary_knowledge_questions_still_take_the_short_path(monkeypatch, prompt):
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     assert not instructions.needs_working_out(prompt)
+
+
+def test_the_style_keeps_to_the_days_asked_about():
+    assert 'never call a count over several days "today"' in instructions.STYLE
