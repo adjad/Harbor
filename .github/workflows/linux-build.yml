@@ -71,7 +71,7 @@ jobs:
               if ! grep -qE '^(linux/(bin|packaging|engine|harbor_shell|jail|doctor)/|linux/engine\.lock\.json|service/[^/]+\.py|service/(agent|assistant|config|engine|inference|linux|safety|tools|workflows)/|build-support/|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
                 smoke=false
               fi
-              if grep -qE '^(linux/(gnome-extension|wl-helper|harbor_shell/surface)/|tests/linux/packages/(try_|shot_|stand_in))' <<< "$changed"; then
+              if grep -qE '^(linux/(gnome-extension|wl-helper|harbor_shell/surface)/|tests/linux/packages/(try_|stand_in))' <<< "$changed"; then
                 desktops=true
               elif ! grep -qE '^(linux/(bin|packaging|doctor)/|tests/linux/(packages|harness)/|build-support/requirements-linux|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
                 distros=false

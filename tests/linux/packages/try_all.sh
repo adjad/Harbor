@@ -9,7 +9,7 @@ declare -A running
 for image in "$@"; do
     name=${image//[:\/]/-}
     mkdir -p "$out/$name"
-    docker run --rm --cap-add SYS_NICE -v "$repo:/repo:ro" -v "$dist:/dist:ro" -v "$(readlink -f "$out/$name"):/out" \
+    docker run --rm -v "$repo:/repo:ro" -v "$dist:/dist:ro" -v "$(readlink -f "$out/$name"):/out" \
         "$image" sh "/repo/tests/linux/packages/${TRY:-try_package.sh}" > "$out/$name/log.txt" 2>&1 &
     running[$image]=$!
 done

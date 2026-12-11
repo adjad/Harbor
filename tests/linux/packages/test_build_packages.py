@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,14 +40,15 @@ def tarball(tmp_path):
 def _configs(tarball, tmp_path, monkeypatch, formats):
     seen = {}
 
-    def run(command, check):
+    def start(command):
         config = json.loads(Path(command[command.index("--config") + 1]).read_text())
         for item in config["contents"]:          # every source exists while nfpm would read it
             if item.get("type") not in ("symlink", "dir"):
                 assert Path(item["src"]).is_file(), item
         seen[command[command.index("--packager") + 1]] = config
         Path(command[command.index("--target") + 1]).write_text("package")
-    monkeypatch.setattr(packages.subprocess, "run", run)
+        return SimpleNamespace(wait=lambda: 0)
+    monkeypatch.setattr(packages.subprocess, "Popen", start)
     made = packages.build(tarball=tarball, release=4, out=tmp_path / "dist", formats=formats, nfpm=Path("nfpm"))
     return seen, made
 

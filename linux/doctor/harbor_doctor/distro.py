@@ -7,12 +7,13 @@ from pathlib import Path
 import re
 import shlex
 
+# Fedora keeps the cairo bindings GTK's need in gobject-introspection.
 # want: (Debian and Ubuntu, Fedora and RHEL, openSUSE, Arch). "" means the distribution has
 # no package for it; dnf also takes the name of a library. tests/linux/packages/ checks these names in each distribution's container.
 PACKAGES: dict[str, tuple[str, str, str, str]] = {
     "gi": ("python3-gi", "python3-gobject", "python3-gobject", "python-gobject"),
     "cairo": ("python3-gi-cairo", "python3-cairo", "python3-cairo", "python-cairo"),
-    "Gtk-4.0": ("gir1.2-gtk-4.0", "gtk4", "typelib-1_0-Gtk-4_0", "gtk4"),
+    "Gtk-4.0": ("gir1.2-gtk-4.0", "gtk4 gobject-introspection", "typelib-1_0-Gtk-4_0", "gtk4"),
     "Adw-1": ("gir1.2-adw-1", "libadwaita", "typelib-1_0-Adw-1", "libadwaita"),
     "Gtk4LayerShell-1.0": ("gir1.2-gtk4layershell-1.0", "gtk4-layer-shell",
                            "typelib-1_0-Gtk4LayerShell-1_0", "gtk4-layer-shell"),
@@ -66,9 +67,9 @@ class Distro:
         column = FAMILIES.index(self.family)
         found: list[str] = []
         for want in wants:
-            name = PACKAGES.get(want, ("", "", "", ""))[column]
-            if name and name not in found:
-                found.append(name)
+            for name in PACKAGES.get(want, ("", "", "", ""))[column].split():
+                if name not in found:
+                    found.append(name)
         return found
 
     def command(self, wants) -> str:
