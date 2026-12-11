@@ -544,3 +544,43 @@ def test_the_two_commands_the_audit_named_never_run_unasked(linux, monkeypatch, 
     ("/h*/*/.local/share/*/a.txt", False), ("/h*/*/*/share/harbor/secrets.v1", False)])   # `*` never means `.local`
 def test_a_wildcard_for_the_home_folder_itself_is_worked_out(path, reaches):
     assert policy._linux_pattern_names(path, "/home/invented/.local/share", False) is reaches
+
+
+_SPEECH = [("a", "a"), ("a.txt", "a"), ("a.wav", "a"), ("sub/", "sub/Speech"), ("sub", "sub/Speech"), ("new/", "new/Speech")]
+
+
+@pytest.mark.parametrize("save_to, name", _SPEECH)
+def test_the_card_for_saved_speech_names_the_file_the_tool_writes(linux, monkeypatch, save_to, name):
+    """The Linux voice tool takes its name from speech_output_path too."""
+    mode(monkeypatch, "normal")
+    (linux / "sub").mkdir()
+    real = linux / f"{name}.wav"
+    args = {"text": "invented", "save_to": f"{linux}/{save_to}"}
+    assert policy.speech_output_path(args["save_to"]) == real
+    said = policy.decide("app_control", args, "text_to_speech")
+    assert said.tier is policy.Tier.CONFIRM and f"{name}.wav" in said.reason and ".aiff" not in said.reason
+    real.parent.mkdir(exist_ok=True)
+    real.write_bytes(b"x")
+    said = policy.decide("app_control", args, "text_to_speech")
+    assert said.tier is policy.Tier.DENY and f"refusing to overwrite {real}" in said.reason
+
+
+def test_a_backslash_is_part_of_a_name_on_linux_and_ends_a_folder_s_on_a_mac(linux, monkeypatch):
+    assert policy.speech_output_path("/x/a\\") == policy.Path("/x/a\\.wav")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert policy.speech_output_path("/x/a\\") == policy.Path("/x/a\\/Speech.aiff")
+
+
+@pytest.mark.parametrize("save_to, name", _SPEECH + [(" a.wav ", "a")])
+def test_the_mac_s_say_writes_the_file_its_card_names(monkeypatch, tmp_path, save_to, name):
+    from service.tools import speech_tools
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    seen = []
+    monkeypatch.setattr(speech_tools.subprocess, "run",
+                        lambda argv, **kw: seen.append(argv) or types.SimpleNamespace(returncode=0))
+    speech_tools.text_to_speech("invented", save_to=save_to)
+    written = seen[0][seen[0].index("-o") + 1]
+    assert written == f"{name}.aiff" == dict(policy._derived_path_operands(
+        "text_to_speech", {"save_to": save_to}))["derived output"]

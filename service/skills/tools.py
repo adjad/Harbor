@@ -379,7 +379,7 @@ def plan_skill_tools(skills: dict) -> list[tuple]:
     apply_skill_tools, on the loop, is what changes REGISTRY."""
     if hostplatform.IS_LINUX:
         from service.linux import sandbox as linux_sandbox
-        if linux_sandbox.COMMANDS_OFF or linux_sandbox.known()[0] == "missing":
+        if linux_sandbox.known()[0] == "missing":
             return []                   # each could only refuse, so none is offered
     planned: list[tuple] = []
     # Tool names already claimed in this pass, by skill: a later skill may not

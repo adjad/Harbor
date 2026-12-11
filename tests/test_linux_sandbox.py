@@ -726,29 +726,12 @@ def test_skill_tools_run_in_the_jail(ready, monkeypatch):
 
 def test_no_skill_tool_is_offered_once_no_sandbox_is_known(linux, monkeypatch):
     from service.skills import Skill, tools
-    monkeypatch.setattr(S, "COMMANDS_OFF", "")
     spec = {"name": "invented_tool", "description": "d", "command": "true"}
     skill = Skill(name="one", description="", body="", path=linux, tools=[spec, {**spec, "name": "asks_an_app",
                                                                              "apple_events": ["Music"]}])
     assert [each[0] for each in tools.plan_skill_tools({"one": skill})] == ["invented_tool"]
-    monkeypatch.setattr(S, "COMMANDS_OFF", "x")
-    assert tools.plan_skill_tools({"one": skill}) == []
-    monkeypatch.setattr(S, "COMMANDS_OFF", "")
     monkeypatch.setattr(S, "_checked_at", 1.0)
     assert tools.plan_skill_tools({"one": skill}) == []
-
-
-def test_commands_and_skills_stay_off_until_their_rules_are_in(ready, monkeypatch):
-    """Whatever the sandbox can do: PR #135 brings the Linux policy, and turns them on."""
-    from service.linux.features import security
-    tools = security.tools()
-    assert set(tools) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
-    assert S.COMMANDS_OFF and set(tools.values()) == {S.COMMANDS_OFF}
-    monkeypatch.setattr(security.secrets, "quick_status", lambda: {"state": "ready", "detail": "ok"})
-    for form in (BWRAP, LANDLOCK):
-        monkeypatch.setattr(S, "_found", form)
-        assert security.doctor()[1] == ("Command sandbox", "limited",
-                                        "Document readers run in a sandbox. " + S.COMMANDS_OFF)
 
 
 def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
@@ -798,12 +781,13 @@ def test_scopes_too_broad_on_linux(linux, path):
 
 def test_the_feature_says_what_works(linux, monkeypatch):
     from service.linux.features import security
-    monkeypatch.setattr(S, "COMMANDS_OFF", "")
     monkeypatch.setattr(security.secrets, "status", lambda: {"state": "ready", "detail": "ok"})
     assert set(security.tools()) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
     assert set(security.tools().values()) == {S.NOT_YET}
     monkeypatch.setattr(S, "_found", BWRAP)
-    assert set(security.tools().values()) == {""} and security.doctor()[1][1] == "ok"
+    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "",
+                                "create_tool": security.NO_NEW_TOOLS}         # its folder lists come later
+    assert security.doctor()[1][1] == "ok"
     monkeypatch.setattr(S, "_found", LANDLOCK)
     assert security.doctor()[1][1] == "limited" and "home folder" in security.doctor()[1][2]
 
