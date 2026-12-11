@@ -34,7 +34,7 @@ jobs:
       - name: Install the software Vulkan driver and qemu
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 qemu-user
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 vulkan-tools qemu-user
       - name: Fetch the pinned engine
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"

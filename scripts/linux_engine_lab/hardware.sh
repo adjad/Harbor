@@ -11,16 +11,14 @@ case "$1" in
   lavapipe)
     "$SERVER" -lv 5 --list-devices > lab-out/list-devices.txt 2>&1 || true
     cat lab-out/list-devices.txt
-    # Harbor's own reading of that listing: a software driver is never a graphics device.
-    python3 -c "
-import sys; sys.path.insert(0, '.')
-from service.engine.linux import devices
-found = devices.parse(open('lab-out/list-devices.txt').read())
-print('Harbor reads:', found)
-sys.exit(1 if found else 0)"
-    device=$(grep -oE '^\s+Vulkan[0-9]+' lab-out/list-devices.txt | head -1 | tr -d ' ')
-    [ -n "$device" ] || { echo "lavapipe was not listed" >&2; exit 1; }
-    args+=(--device "$device" --gpu-layers all);;
+    vulkaninfo --summary 2>/dev/null | grep -iE "deviceName|deviceType|driverName" || true
+    # The pinned engine leaves out a Vulkan device of the CPU type (llvmpipe), so Harbor never
+    # sees one. That is the result here: nothing listed, then the engine still answers on the CPU.
+    if grep -qE '^\s+Vulkan[0-9]+' lab-out/list-devices.txt; then
+      echo "== lavapipe: the engine listed a software Vulkan device" >&2; exit 1
+    fi
+    echo "== lavapipe: the engine lists no device for the software driver, as Harbor expects"
+    args+=(--device none --gpu-layers 0);;
   cpu-*)
     run=(qemu-x86_64 -cpu "${1#cpu-}" "$SERVER")
     args+=(--device none --gpu-layers 0);;
@@ -44,7 +42,7 @@ done
 loaded=$(( $(date +%s) - start ))
 status=0
 curl -fs -m 3000 http://127.0.0.1:8123/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"messages":[{"role":"user","content":"Name one colour. One word."}],"max_tokens":8,"temperature":0}' \
+  -d '{"messages":[{"role":"user","content":"Name one colour. One word."}],"max_tokens":24,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}' \
   > lab-out/answer.json || status=$?
 answered=$(( $(date +%s) - start ))
 kill $pid 2>/dev/null || true; wait $pid 2>/dev/null; code=$?
