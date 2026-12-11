@@ -1172,6 +1172,11 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/paths.py',
     'service/providers/__init__.py',
     'service/providers/mail/__init__.py',
+    # Which mailboxes there are, on Linux: read from a list in Harbor's folder. No provider's code.
+    'service/providers/mail/accounts.py',
+    'service/providers/mail/base.py',
+    'service/providers/mail/publish.py',
+    'service/providers/mail/reader.py',
     'service/providers/mail/wording.py',  # email_tools' sentences for Linux; text only, no effects
     'service/publication_authority.py',
     'service/gmail_behavior_history.py',

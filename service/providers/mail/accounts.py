@@ -69,11 +69,12 @@ def _account(address: str, item: dict) -> Account:
 def own() -> dict[str, Account]:
     """The accounts listed here (IMAP and Graph), without Google's. Microsoft's are left out
     while this build can't sign in to Microsoft."""
-    from service.providers import microsoft
     with _lock:
         found = {address: _account(address, item) for address, item in _read()["accounts"].items()}
-    if any(account.kind == "graph" for account in found.values()) and not microsoft.client_id():
-        found = {address: account for address, account in found.items() if account.kind != "graph"}
+    if any(account.kind == "graph" for account in found.values()):
+        from service.providers import microsoft
+        if not microsoft.client_id():
+            found = {address: account for address, account in found.items() if account.kind != "graph"}
     return found
 
 
