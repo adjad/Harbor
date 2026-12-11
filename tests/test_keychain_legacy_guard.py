@@ -54,6 +54,73 @@ def test_the_off_switch_refuses_outside_pytest(monkeypatch):
         legacy._real_launch(["/usr/bin/security", "help"])
 
 
+_OUTLIVES_ITS_TEST = """
+import json, os, subprocess, sys, threading, time
+from service.config import google_tokens, keychain_legacy
+from service.platforms import credentials
+from service.study import connector
+
+# The program is swapped for one that isn't there, so that nothing can reach a real
+# Keychain if the refusal is ever broken.
+real_run = subprocess.run
+def elsewhere(argv, **kwargs):
+    return real_run(["/invented/security", *argv[1:]], **kwargs)
+subprocess.run = elsewhere
+
+def after_the_test():
+    while "PYTEST_CURRENT_TEST" in os.environ:
+        time.sleep(0.01)
+    said = {}
+    for name, call in {
+            "google": lambda: google_tokens.LAUNCH(["/usr/bin/security", "help"]),
+            "legacy": lambda: keychain_legacy._real_launch(["/usr/bin/security", "help"]),
+            "platforms": lambda: credentials._security(["help"]),
+            "study": lambda: connector._security(["help"]),
+            "shell": lambda: os.system("/invented/security help")}.items():
+        try:
+            said[name] = f"started: {call()!r}"
+        except BaseException as error:
+            said[name] = type(error).__name__
+    with open(sys.argv[-1] + ".json", "w") as out:
+        json.dump(said, out)
+
+def test_starts_a_thread_and_ends():
+    threading.Thread(target=after_the_test).start()      # the process waits for it at its end
+"""
+
+
+def test_a_thread_that_outlives_its_test_is_refused(tmp_path):
+    """pytest takes PYTEST_CURRENT_TEST away when a test ends, and a worker thread may go on."""
+    import json
+    import os
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    file = tmp_path / "test_outlives.py"
+    file.write_text(_OUTLIVES_ITS_TEST)
+    env = {name: value for name, value in os.environ.items()
+           if name not in ("HARBOR_KEYCHAIN_LEGACY", "HARBOR_GOOGLE_KEYCHAIN", "PYTEST_CURRENT_TEST")}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(root), env.get("PYTHONPATH"))))
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p", "no:cacheprovider", str(file)],
+                         cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    switch, hook = "RealKeychainRefused", "KeychainProgramRefused"          # both halves of conftest.py
+    assert json.loads(Path(f"{file}.json").read_text()) == {
+        "google": switch, "legacy": switch, "platforms": hook, "study": hook, "shell": hook}
+
+
+@pytest.mark.parametrize("command", [
+    ["/invented/security", "help"], "/invented/security help", ["/bin/sh", "-c", "/usr/bin/security help"]])
+def test_no_caller_can_start_the_keychain_program(command):
+    with pytest.raises(PermissionError):
+        subprocess.run(command, shell=isinstance(command, str), capture_output=True)
+
+
+def test_other_programs_that_mention_security_still_run():
+    import sys
+    subprocess.run([sys.executable, "-c", "", "docs/security", "docs/security/notes.md"], check=True)
+
+
 @pytest.fixture
 def renamed(monkeypatch, tmp_path):
     """The renamed app's shape: current names differ from the pre-rename ones."""

@@ -72,9 +72,16 @@ def boot_id(proc: Path | None = None) -> str | None:
 
 def is_parent(shell: ShellIdentity) -> bool:
     """`shell` started this process and is still running. While it is our parent its pid
-    cannot be used again, so this is also what makes a peer's pid worth comparing."""
-    return (os.getppid() == shell.pid and start_ticks(shell.pid) == shell.start
-            and boot_id() == shell.boot)
+    cannot be used again, so this is also what makes a peer's pid worth comparing.
+
+    Where /proc is mounted with hidepid, the card's entry can't be read because the card is
+    closed to debuggers. Being our parent is proof enough then: a process whose parent has
+    ended is given another one at once. It is asked again after the read, so a card that ended
+    in between doesn't pass for a hidden one."""
+    if os.getppid() != shell.pid or boot_id() != shell.boot:
+        return False
+    start = start_ticks(shell.pid)
+    return os.getppid() == shell.pid if start is None else start == shell.start
 
 
 def peer_credentials(sock) -> tuple[int, int]:

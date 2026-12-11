@@ -107,6 +107,11 @@ def css(t: Tokens = Tokens()) -> str:
 .h-surface {{ background-color: {t.surface}; border-radius: {CARD_RADIUS}px; }}
 .h-surface.square {{ border-radius: 0; }}
 .h-surface.outlined {{ box-shadow: inset 0 0 0 1px {t.hairline}; }}
+window.h-card-window {{ background: none; box-shadow: none; border-radius: 0; }}
+/* Not `none`: GTK never shows a window that draws nothing, and the strip must be there to be felt. */
+window.h-sensor {{ background: {_white(0.01)}; box-shadow: none; border-radius: 0; }}
+.h-notice {{ font-size: {t.px(TEXT['body'])}; color: {t.secondary}; }}
+.h-notice.bad {{ color: {t.bad}; }}
 .h-mono {{ font-family: {MONO}; }}
 .h-tabular {{ font-feature-settings: "tnum"; }}
 .h-primary {{ color: {t.primary}; }} .h-secondary {{ color: {t.secondary}; }}
@@ -123,7 +128,7 @@ def css(t: Tokens = Tokens()) -> str:
     out.append(f"""
 .h-button {{ all: unset; {move} }}
 .h-button:focus-visible, .h-row:focus-visible, .h-seg:focus-visible, .h-switch:focus-visible {{ {ring} }}
-.h-button:disabled {{ opacity: 0.4; }}
+.h-button:disabled, .h-button.waiting {{ opacity: 0.4; }}
 
 .h-button.quiet, .h-button.primary, .h-button.danger {{ border-radius: 999px; padding: 5px 14px;
   font-size: {t.px(TEXT['body'])}; font-weight: 500; }}
@@ -167,11 +172,20 @@ def css(t: Tokens = Tokens()) -> str:
 .h-card.danger {{ box-shadow: inset 0 0 0 1px {t.bad}; }}
 
 .h-row {{ all: unset; padding: 7px 8px; border-radius: 8px; {move} }}
+.h-row.selected {{ background-color: {t.card_fill}; }}
 .h-row.clickable:hover {{ background-color: {t.card_fill}; }}
 .h-divider {{ background-color: {t.hairline}; min-height: 1px; min-width: 1px; }}
 
 .h-bubble {{ border-radius: 12px; padding: 7px 12px; background-color: {t.chip_fill};
   box-shadow: inset 0 0 0 1px {t.chip_stroke}; font-size: {t.px(TEXT['reading'])}; }}
+
+.h-fade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0), {t.surface}); min-height: 14px; }}
+.h-chip {{ border-radius: 999px; padding: 4px 4px 4px 10px; background-color: {t.chip_fill};
+  box-shadow: inset 0 0 0 1px {t.chip_stroke}; }}
+.h-keys {{ border-radius: 999px; padding: 3px 8px; background-color: {t.chip_fill}; color: {t.muted};
+  font-size: {t.px(TEXT['footnote'])}; }}
+.h-commands {{ border-radius: 10px; padding: 4px; background-color: {t.chip_fill};
+  box-shadow: inset 0 0 0 1px {t.chip_stroke}; }}
 
 .h-badge {{ border-radius: 999px; padding: 1px 5px; font-size: {t.px(TEXT['caption'])}; font-weight: 700;
   background-color: {_white(0.85)}; color: rgb(0,0,0); }}

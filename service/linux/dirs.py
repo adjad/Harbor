@@ -85,16 +85,45 @@ def user_dir(name: str) -> Path:
     return _configured().get(name) or _home() / _DIRS[name][1]
 
 
+def _localised(path: str) -> str | None:
+    """`path` with its English-named home folder replaced by the configured one, when the
+    English one is not there and the configured one is; None when that changes nothing. What
+    follows the folder stays as it was written: a "/" at the end means "into this folder"."""
+    first = path[2:].partition("/")[0] if path.startswith("~/") else ""
+    name = _BY_ENGLISH.get(first)
+    if name is None or (_home() / first).is_dir():
+        return None
+    configured = user_dir(name)
+    if configured == _home() / first or not configured.is_dir():
+        return None
+    return str(configured) + path[2 + len(first):]
+
+
 def resolve(path: str) -> Path:
     """`path` with ~ expanded. A path in one of the English-named home folders goes to the
     configured folder when the English one is not there and the configured one is."""
-    home = _home()
-    if path != "~" and not path.startswith("~/"):
-        return Path(os.path.expanduser(path))
-    first, _, rest = path[2:].partition("/")
-    name = _BY_ENGLISH.get(first)
-    if name is not None and not (home / first).is_dir():
-        configured = user_dir(name)
-        if configured != home / first and configured.is_dir():
-            return configured / rest if rest else configured
-    return home / path[2:]
+    return Path(_localised(path) or os.path.expanduser(path))
+
+
+# tool -> its arguments that hold a path on this computer, or a pattern that may start with one.
+# Whoever turns on another tool that takes a path adds it: open_app's target, create_tool's read_scopes.
+_PATH_ARGS = {
+    "list_dir": ("path",), "read_file": ("path",), "write_file": ("path",), "write_document": ("path",),
+    "spreadsheet_ops": ("path",), "screen_capture": ("path",), "move_path": ("source", "destination"),
+    "find_files": ("folder",), "organize_files": ("pattern", "folder", "destination"),
+    "save_email_attachment": ("folder",), "text_to_speech": ("save_to",),
+}
+
+
+def in_args(tool: str, args: object) -> object:
+    """`args` with "~/Downloads/..." pointing at this person's own Downloads folder, whatever it
+    is called. Done once, before the safety check, so the check, the card and the tool all see
+    the same real path. Anything else is returned as it came."""
+    if not isinstance(args, dict):
+        return args
+    moved = {}
+    for name in _PATH_ARGS.get(tool, ()):
+        value = args.get(name)
+        if isinstance(value, str) and (path := _localised(value)) is not None:
+            moved[name] = path
+    return {**args, **moved} if moved else args

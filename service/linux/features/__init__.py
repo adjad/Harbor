@@ -23,7 +23,11 @@ executor ("send_email|send_message": either). capabilities.NEEDS adds the kinds 
 built-in tools, so leaving one out here changes nothing.
 
 Anything a file raises, SystemExit too, hides its tools and is shown by `harbor doctor`; the
-service goes on. routers() returns plain APIRouters with HTTP routes, no WebSockets. A route whose path the service or an
+service goes on. routers() returns plain APIRouters with HTTP routes, no WebSockets.
+Routes come only from routers(): the service's routes are closed before start(app) runs, so a
+file that adds one there fails to start. GET never changes anything, not even a setting; what
+does is a POST, PUT, PATCH or DELETE, and is listed with the reason it is safe in
+LINUX_ONLY_CHANGES (tests/test_linux_hidden_routes.py). A route whose path the service or an
 earlier area already has, under any method, is refused.
 
 tools() and doctor() answer from what is already known: no network, no D-Bus call, no

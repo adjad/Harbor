@@ -45,12 +45,13 @@ NEEDS: Declared = {
     "add_calendar_event": ("create_calendar_event",),
     "commit_private_meeting": ("create_calendar_event",),
     "update_event": ("move_calendar_event",),
-    "cancel_event": ("cancel_calendar_event",),
+    # Harbor's own list holds events and reminders together, so each of these can meet either.
+    "cancel_event": ("cancel_calendar_event", "delete_reminder"),
     "add_reminder": ("create_reminder",),
     "update_reminder": ("update_reminder",),
     "complete_reminder": ("complete_reminder",),
-    "clear_reminders": ("delete_reminder",),
-    "clear_past_reminders": ("delete_reminder",),
+    "clear_reminders": ("cancel_calendar_event", "delete_reminder"),
+    "clear_past_reminders": ("cancel_calendar_event", "delete_reminder"),
 }
 
 # area -> the tools only its file may declare (docs/linux/BUILD_PLAN.md). In code, so that a
@@ -69,7 +70,7 @@ OWNERS: dict[str, tuple[str, ...]] = {
     "contacts": ("lookup_contact", "list_contacts", "contact_dates", "manage_contacts"),
     "messages": ("view_messages", "summarize_messages", "draft_message", "send_message", "read_message_attachments",
                  "schedule_send", "cancel_scheduled_send", "list_scheduled_sends"),
-    "browser": ("search_browser_history", "read_browser_page", "browser_action"),
+    "browser": ("search_browser_history",),
     "today": ("daily_brief", "get_my_day_plan", "get_recent_activity", "collect_task_evidence", "search_coverage",
               "predict_my_day", "my_patterns", "correct_pattern", "describe_me"),
     "study": ("study_make", "study_slides"),
@@ -451,6 +452,28 @@ def mount(app: Any) -> None:
                 _broken[area, "routes"] = problem
 
 
+class _Closed(list):
+    """A router's routes once the service is up: read as ever, changed never. This stops a
+    feature that adds a route by mistake. One that puts another list in its place, or goes
+    round this one with list.append(routes, ...), isn't stopped: that is for review to see."""
+
+    def _refuse(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise TypeError("routes are given by routers(), before the service starts")
+    append = extend = insert = remove = pop = clear = sort = reverse = _refuse     # type: ignore[assignment]
+    __iadd__ = __imul__ = __setitem__ = __delitem__ = _refuse                      # type: ignore[assignment]
+
+
+def _close_routes(router: Any) -> None:
+    """No feature can add, change or remove a route from here on, at start() or later: it
+    would be served without the checks mount() makes."""
+    for name in ("routes", "_low_priority_routes"):
+        routes = getattr(router, name, None)
+        if isinstance(routes, list) and not isinstance(routes, _Closed):
+            setattr(router, name, _Closed(routes))
+            for route in routes:
+                _close_routes(getattr(route, "original_router", None))
+
+
 def start(app: Any, tasks: list) -> None:
     """Call every feature's start(app) once, on the service's event loop, then offer the
     tools whose executors are now there. `tasks` is the service's list of background tasks:
@@ -459,6 +482,7 @@ def start(app: Any, tasks: list) -> None:
     from service.linux import executors
     _tasks = tasks
     executors.bind(asyncio.get_running_loop())
+    _close_routes(getattr(app, "router", None))
 
     def run(module: Any) -> None:
         result = module.start(app)
