@@ -190,3 +190,18 @@ def test_a_graphics_processor_too_small_for_a_model_leaves_the_processor():
     tiny = Device("Vulkan0", "vulkan", "Invented Graphics", devices.INTEGRATED, 1024, 900)
     plan = choose.recommend(MODELS, [tiny], gb(16), {tiny.key: FAST, CPU.key: SLOW})
     assert plan.model == SMALL and plan.device is CPU
+
+
+def test_the_data_folder_is_private_when_the_engine_makes_it(tmp_path, monkeypatch):
+    """Under Ubuntu's umask 002 its group could write to it, and Harbor then refused to start."""
+    import os
+    import stat
+    from service.engine.linux import layout
+    home = tmp_path / "home"
+    monkeypatch.setenv("HARBOR_HOME", str(home))
+    before = os.umask(0o002)
+    try:
+        layout.data_dir()
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(home.stat().st_mode) == 0o700
