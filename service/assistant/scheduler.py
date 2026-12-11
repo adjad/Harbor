@@ -428,7 +428,7 @@ async def _fire_scheduled_sends() -> None:
     not outlive a switch to View-only: a send due in that mode fails, and the
     user is told.
     """
-    from service.assistant.outbound_queue import outbound_queue
+    from service.assistant.outbound_queue import outbound_queue, sender_of
     from service.assistant.outbox import app_connected, request as app_request
     from service.safety import read_only
 
@@ -487,6 +487,7 @@ async def _fire_scheduled_sends() -> None:
             res = await app_request("send_email", {
                 "to": [row["recipient"]], "cc": [],
                 "subject": row["subject"] or "", "body": row["body"],
+                **({"account": account} if (account := sender_of(row)) else {}),
             })
         else:
             res = await app_request("send_message",

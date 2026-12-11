@@ -70,7 +70,7 @@ def box(monkeypatch):
     monkeypatch.setattr(accounts, "everyone", lambda: dict(made.everyone))
     monkeypatch.setattr(accounts, "provider", lambda a: made.providers[a])
     monkeypatch.setattr(accounts, "_read", lambda: {"default_sender": made.default, "google": {}, "accounts": {}})
-    monkeypatch.setattr(executor, "_holders", lambda _id: [])
+    monkeypatch.setattr(executor, "holders", lambda _id: [])
     return made
 
 

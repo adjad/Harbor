@@ -21,3 +21,4 @@ tests/test_linux_microsoft_signin.py
 tests/test_linux_graph_provider.py
 tests/test_linux_graph_send.py
 tests/test_linux_contacts_microsoft.py
+tests/test_linux_mail_scheduled.py

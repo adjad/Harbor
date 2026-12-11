@@ -86,15 +86,22 @@ class OutboundQueue:
         self._lock = threading.Lock()
 
     def add(self, *, channel: str, recipient: str, body: str, when_ts: float,
-            subject: str = "", display: str = "") -> str:
+            subject: str = "", display: str = "", sender: str = "") -> str:
+        """`sender` is the account the card said an email goes out from (Linux only)."""
         sid = uuid.uuid4().hex[:12]
         with self._lock:
+            # Added with the first row that has one, so a Mac's database never changes.
+            if sender and "sender" not in {
+                    r["name"] for r in self._db.execute("PRAGMA table_info(scheduled_sends)")}:
+                self._db.execute("ALTER TABLE scheduled_sends ADD COLUMN sender TEXT")
             self._db.execute(
                 "INSERT INTO scheduled_sends (id, channel, recipient, display, "
                 "subject, body, when_ts, status, created_at) "
                 "VALUES (?,?,?,?,?,?,?,'pending',?)",
                 (sid, channel, recipient, display or recipient, subject, body,
                  float(when_ts), time.time()))
+            if sender:
+                self._db.execute("UPDATE scheduled_sends SET sender=? WHERE id=?", (sender, sid))
             self._db.commit()
         return sid
 
@@ -250,6 +257,11 @@ class OutboundQueue:
                    if changed else None)
             self._db.commit()
         return row
+
+
+def sender_of(row: sqlite3.Row) -> str:
+    """The account a row was approved to go out from, or "" when none was recorded."""
+    return str(row["sender"] or "") if "sender" in row.keys() else ""
 
 
 outbound_queue = OutboundQueue()

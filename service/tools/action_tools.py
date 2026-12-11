@@ -280,7 +280,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         about = _forwarded_email_lines(args.get("message_id"))
         return ("".join(f"{line}\n" for line in about)
                 + f"Forward message {args.get('message_id', '?')}\n"
-                + ("" if about else _FORWARD_NOT_FOUND + "\n") + f"To: {to}"
+                + ("" if about else _FORWARD_NOT_FOUND + "\n")
+                + (f"Account: {account}\n" if (account := _bound_sender(args)) else "") + f"To: {to}"
                 + (f"\n\nNote:\n{_clip_preview(note)}\n\n{_forward_note_line()}" if note
                    else "\n\n(no note: the original goes with its formatting and attachments)"))
     if tool in ("send_message", "draft_message"):
@@ -335,6 +336,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
             str(args.get("body") or args.get("text") or "")
         ).strip() or "(empty)"
         header = f"Channel: {channel_label}\nTo: {to}\nDelivery time: {when}"
+        if channel == "email" and (sent_from := _bound_sender(args)):
+            header = header.replace("\nTo: ", f"\nFrom: {sent_from}\nTo: ", 1)
         if channel == "email":
             subject = _degarble(
                 str(args.get("subject", ""))
@@ -1064,6 +1067,18 @@ def _bound_sender(args: dict) -> str:
     return str(value) if is_host_bound(value) else ""
 
 
+def _settle_sender(args: dict, *, scheduled: bool = False) -> tuple[dict, str | None]:
+    """(args with the account this new email goes out from, problem), on Linux. The card shows
+    it, and the approved email goes out from it or not at all, whatever Settings says by then."""
+    from service.providers.mail import executor
+    from service.tools.registry import host_bound_arg
+    args = {k: v for k, v in args.items() if k != "sent_from"}
+    sender = executor.new_mail_sender()
+    if isinstance(sender, str):
+        return args, _not_sent(f"(NOT {'scheduled' if scheduled else 'sent'} — {sender})", question=sender)
+    return {**args, "sent_from": host_bound_arg(sender.address)}, None
+
+
 def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
     """(args, problem): settle a send's recipient once, BEFORE its card.
 
@@ -1119,15 +1134,9 @@ def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
                       or (_own_address_guard(handle, tool, confirmed, to)
                           if handle else None))
     if tool == "send_email" and hostplatform.IS_LINUX:
-        # Settled with the recipient: the card shows it, and the approved email goes out
-        # from it or not at all, whatever Settings says by then.
-        from service.providers.mail import executor
-        from service.tools.registry import host_bound_arg
-        args = {k: v for k, v in args.items() if k != "sent_from"}
-        sender = executor.new_mail_sender()
-        if isinstance(sender, str):
-            return args, _not_sent(f"(NOT sent — {sender})", question=sender)
-        args["sent_from"] = host_bound_arg(sender.address)
+        args, problem = _settle_sender(args)
+        if problem:
+            return args, problem
     resolved: list[str] = []
     for r in _split_recipients(to):
         if _EMAIL_RE.match(r):
@@ -1241,6 +1250,13 @@ def _prepare_forward(args: dict) -> tuple[dict, str | None]:
         resolved.append(handle)
     if not resolved:
         return args, None  # the tool's own "no recipient" answer covers it
+    if hostplatform.IS_LINUX:
+        # An email held by several accounts, or by none yet read, is settled when it is sent.
+        from service.providers.mail import executor
+        from service.tools.registry import host_bound_arg
+        args = {k: v for k, v in args.items() if k != "sent_from"}
+        if len(held := executor.holders(str(args.get("message_id") or ""))) == 1:
+            args["sent_from"] = host_bound_arg(held[0])
     bound = ", ".join(resolved)
     return {**args, "to": bound}, _own_address_guard(bound, "forward_email",
                                                    bool(args.get("confirmed_self_send")), to)
@@ -1282,6 +1298,10 @@ def _prepare_scheduled(args: dict) -> tuple[dict, str | None]:
         bound, problem = (typed, None) if _is_handle(typed) else _resolve_recipient(typed)
     if problem:
         return args, problem
+    if channel == "email" and hostplatform.IS_LINUX:
+        args, problem = _settle_sender(args, scheduled=True)
+        if problem:
+            return args, problem
     return {**args, "to": bound}, _own_address_guard(bound, "schedule_send",
                                                    bool(args.get("confirmed_self_send")), typed)
 
@@ -1418,7 +1438,8 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
     category="scheduled_send",
 )
 async def schedule_send(channel: str, to: str, when: str, body: str = "",
-                        text: str = "", subject: str = "", confirmed_self_send: bool = False) -> str:
+                        text: str = "", subject: str = "", confirmed_self_send: bool = False,
+                        sent_from: str = "") -> str:
     from service.assistant.outbound_queue import outbound_queue
     from service.tools.timeranges import BadWhen, resolve_when
 
@@ -1489,7 +1510,9 @@ async def schedule_send(channel: str, to: str, when: str, body: str = "",
     if (msg := _own_address_guard(recipient, "schedule_send", confirmed_self_send, typed if channel == "email" else recipients[0])):
         return msg
     sid = outbound_queue.add(channel=channel, recipient=recipient, body=body,
-                             when_ts=when_ts, subject=subject, display=display)
+                             when_ts=when_ts, subject=subject, display=display,
+                             **({"sender": account} if channel == "email" and (
+                                 account := _bound_sender({"sent_from": sent_from})) else {}))
     pretty = when_dt.strftime("%a %b %-d at %-I:%M %p")
     return (f"Scheduled: {'email' if channel == 'email' else 'text'} to {display} "
             f"on {pretty} (id {sid}). It sends automatically — Harbor needs to be "
@@ -1567,12 +1590,15 @@ def _scheduled_time(value) -> str:
 
 
 def _scheduled_send_record(row, *, full_body: bool) -> str:
+    from service.assistant.outbound_queue import sender_of
     status = row["status"]
     note = _SCHEDULED_STATUS_NOTES.get(status, "Unrecognized stored status; no delivery outcome can be established.")
     kind = {"email": "Email", "message": "Text"}.get(row["channel"], str(row["channel"]))
     lines = [f"[{row['id']}] {kind} to {row['display'] or row['recipient']}",
              f"Recipient: {row['recipient']}", f"Scheduled: {_scheduled_time(row['when_ts'])}",
              f"Recorded status: {status or 'unrecognized'} — {note}"]
+    if sender := sender_of(row):
+        lines.insert(2, f"From: {sender}")
     if row["fired_at"] is not None:
         lines.append(f"Last recorded send attempt/outcome: {_scheduled_time(row['fired_at'])}")
     if row["subject"]:
@@ -1973,7 +1999,7 @@ def _forward_confirmed(receipt, message_id: str, recipients: list[str]) -> bool:
 )
 @_tracked_send("forward_email")
 async def forward_email(message_id: str, to: str, note: str = "",
-                        confirmed_self_send: bool = False) -> str:
+                        confirmed_self_send: bool = False, sent_from: str = "") -> str:
     message_id = (message_id or "").strip()
     if not message_id:
         return _not_sent("(no message_id — call view_emails first and use the Message-ID "
@@ -1999,6 +2025,7 @@ async def forward_email(message_id: str, to: str, note: str = "",
     _dispatching(f"the forward to {', '.join(_named(r) for r in resolved)}")
     res = await app_request("forward_email", {
         "message_id": message_id, "to": resolved, "body": note,
+        **({"account": account} if (account := _bound_sender({"sent_from": sent_from})) else {}),
     })
     if res.get("ok") is not True or ("status" in res and res["status"] != "succeeded"):
         if not (res.get("ok") is False and res.get("status") == "not_attempted"

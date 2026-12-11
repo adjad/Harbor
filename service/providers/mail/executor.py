@@ -115,7 +115,7 @@ def _can_send(account: Account) -> dict | None:
     return None
 
 
-def _holders(message_id: str) -> list[str]:
+def holders(message_id: str) -> list[str]:
     """Connected accounts whose cached mail holds this Message-ID."""
     from service.tools import email_tools
     wanted = email_tools._norm_mid(message_id)
@@ -134,7 +134,7 @@ async def _find(message_id: str, account: str = "") -> tuple[Account, Provider, 
             raise MailError("That account isn't connected.", "not_connected")
         names = [account]
     else:
-        names = _holders(message_id) or sorted(everyone)
+        names = holders(message_id) or sorted(everyone)
     found: list[tuple[Account, Provider, dict]] = []
     problem: MailError | None = None
     for name in names:
