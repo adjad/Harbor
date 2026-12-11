@@ -249,9 +249,11 @@ def linux_workflow_is_harmless(document):
                and 'environment' not in job for job in document['jobs'].values())
 
 
-# The jobs that make what people download: the archive, then the .deb, .rpm and Arch packages. A
-# distribution package there would change what ships without showing in any lock.
-PACKAGING_JOBS = {'linux-package': 'build_tarball.py', 'linux-distros': 'build_packages.py'}
+# The jobs that make what people download: the compiled parts (in a pinned container), the archive, then
+# the .deb, .rpm and Arch packages. A distribution package there would change what ships without showing
+# in any lock. They are all in linux-build.yml; no other workflow may run these programs.
+PACKAGING_JOBS = {'linux-native': 'build_native.py', 'linux-package': 'build_tarball.py',
+                  'linux-distros': 'build_packages.py'}
 
 
 def assert_packaging_jobs_install_nothing(document):
@@ -271,6 +273,12 @@ def assert_packaging_jobs_install_nothing(document):
             assert name in PACKAGING_JOBS or program not in str(job), f'{name} builds a package too; add it here'
 
 
+def assert_builds_no_package(document):
+    for name, job in document['jobs'].items():
+        for program in PACKAGING_JOBS.values():
+            assert program not in str(job), f'{name} runs {program}: what people download is built in {LINUX_WORKFLOW}'
+
+
 def assert_no_job_calls_a_linux_workflow(document):
     for name, job in document['jobs'].items():
         called = str(job.get('uses', '')).split('@')[0].rsplit('/', 1)[-1].lower()
@@ -286,6 +294,23 @@ def _is_distribution_install(tokens, step_lines):
             and all(re.fullmatch(DISTRIBUTION_PACKAGE, name) for name in names))
 
 
+def _commands(script):
+    """A script's lines, with a quoted argument that spans lines kept whole. Each line is still read
+    alone when it can be, so a quote opened in a comment cannot hide what follows it."""
+    import shlex
+    pending = []
+    for line in script.splitlines():
+        pending.append(line)
+        try:
+            shlex.split('\n'.join(pending), comments=True)
+        except ValueError:
+            continue
+        yield '\n'.join(pending)
+        pending = []
+    if pending:
+        raise ValueError('a quote is never closed: ' + pending[0])
+
+
 def release_install_inventory(document, workflow=None):
     """Inventory workflow package installs; only the canonical locked form passes."""
     import re
@@ -298,7 +323,7 @@ def release_install_inventory(document, workflow=None):
             if 'uses' in step:
                 assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}', step['uses'])
             step_lines = []
-            for line in step.get('run', '').splitlines():
+            for line in _commands(step.get('run', '')) if linux else step.get('run', '').splitlines():
                 tokens = shlex.split(line, comments=True)
                 if not tokens: continue
                 step_lines.append(tokens)
@@ -329,12 +354,19 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
         document = yaml.safe_load(path.read_text())
         inventories[path.name] = release_install_inventory(document, path.name)
         assert_no_job_calls_a_linux_workflow(document)
+        if path.name == LINUX_WORKFLOW:
+            assert_packaging_jobs_install_nothing(document)
+        else:
+            assert_builds_no_package(document)
         if is_linux_workflow(path.name):
             assert linux_workflow_is_harmless(document), path.name
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
     linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
                      tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE)}
+    # The card's pictures and live tests. They need the distribution's GTK and nothing from PyPI.
+    shell = [tokens for _job, _step, tokens in inventories['linux-shell.yml']]
+    assert shell and all(tokens[:2] == ('sudo', 'apt-get') for tokens in shell), shell
 
 
 def _linux_build():
@@ -342,8 +374,15 @@ def _linux_build():
     return yaml.safe_load((ROOT / '.github/workflows' / LINUX_WORKFLOW).read_text())
 
 
-def test_the_jobs_that_build_the_download_install_nothing():
-    assert_packaging_jobs_install_nothing(_linux_build())
+@pytest.mark.parametrize('program', sorted(PACKAGING_JOBS.values()))
+@pytest.mark.parametrize('workflow', ['linux-shell.yml', 'harbor-build.yml'])
+def test_another_workflow_that_builds_a_package_is_refused(workflow, program):
+    import yaml
+    document = yaml.safe_load((ROOT / '.github/workflows' / workflow).read_text())
+    assert_builds_no_package(document)
+    next(job for job in document['jobs'].values() if 'steps' in job)['steps'].append({'run': f'python3 x/{program} --out y'})
+    with pytest.raises(AssertionError, match='runs build_'):
+        assert_builds_no_package(document)
 
 
 @pytest.mark.parametrize('job', sorted(PACKAGING_JOBS))
@@ -480,6 +519,12 @@ def test_a_linux_job_installs_distribution_packages_only_once():
     apt = ' '.join(LINUX_APT_LINE)
     with pytest.raises(AssertionError):
         release_install_inventory(_linux_steps(apt, apt), LINUX_WORKFLOW)
+
+
+def test_an_install_inside_a_quoted_script_of_several_lines_is_refused():
+    with pytest.raises(AssertionError):
+        release_install_inventory(_linux_steps("bash -c '\n  sleep 1\n  sudo apt-get install -y curl'"), LINUX_WORKFLOW)
+    assert release_install_inventory(_linux_steps("bash -c '\n  sleep 1\n  echo ready'"), LINUX_WORKFLOW) == []
 
 
 @pytest.mark.parametrize('workflow', [None, 'harbor-build.yml', 'regression-gate.yml', 'linux-build.yaml', 'not-linux-build.yml'])

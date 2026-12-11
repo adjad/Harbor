@@ -33,10 +33,6 @@ With the package for your system (not published yet; they are in the Linux workf
 | openSUSE | `sudo zypper install ./harbor-<version>-x86_64.rpm` |
 | Arch | `sudo pacman -U ./harbor-<version>-x86_64.pkg.tar.zst` |
 
-**Not proven: Fedora with KDE Plasma.** The package installs and answers on Fedora, and the window is
-tested on Fedora's GNOME and on Ubuntu's KDE compositor, but not on Fedora's: KWin 6.8 needs a
-graphics device that the test container does not have.
-
 Or for yourself only, without root, on any of them:
 
 ```sh
@@ -48,7 +44,8 @@ cd harbor-linux-<version>-x86_64
 That copies Harbor to `~/.local/share/harbor`, adds the `harbor` command and a menu entry, and
 says what your system still needs. You can delete the unpacked folder afterwards. To update, run
 the new version's `install.sh`; the version before is kept in `~/.local/share/harbor/versions`.
-`./install.sh --uninstall` removes all of it.
+`./install.sh --uninstall` removes all of it but the GNOME extension, if you added that:
+`gnome-extensions uninstall harbor@adjad.github.io` does.
 
 Your data in `~/.moe` stays when Harbor is updated or removed, whichever way you installed it.
 
@@ -151,4 +148,5 @@ HARBOR_ENGINE_DIR=/path/to/unpacked/llama-b12977 PYTHONPATH=linux python3 -m har
 
 The service then runs on the Python you use (it needs the packages from
 `build-support/requirements-linux-runtime.lock`). The package is built with
-`python3 linux/packaging/build_tarball.py --arch x86_64 --commit <sha> --out dist/`.
+`python3 linux/packaging/build_tarball.py --native <files> --arch x86_64 --commit <sha> --out dist/`,
+where `<files>` is the folder `linux/packaging/native/build_native.py` filled.
