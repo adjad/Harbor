@@ -85,7 +85,15 @@ KEYRING_GONE = ("Harbor kept passwords in a keyring on this computer, and that k
                 "there now. Start it, then try again.")
 LEAVES_KEYRING = ("Harbor kept passwords in a keyring on this computer, and that keyring isn't there "
                   "now. If you set a passphrase instead, Harbor no longer sees those passwords, and "
-                  "you will have to sign in and enter your keys again.")
+                  "you will have to sign in and enter your keys again. The old ones stay in that keyring, "
+                  "and Harbor would use them again if its password file were ever deleted. When the "
+                  "keyring is back, you can remove them in Settings.")
+OLD_IN_KEYRING = ("Passwords are kept in an encrypted file. Older ones that Harbor saved are still in your "
+                  "keyring, and Harbor would use them again if the file were deleted.")
+EMPTIED = ("Your keyring works, but the passwords Harbor saved in it are gone, perhaps because the keyring "
+           "was made anew. Sign in and enter your keys again.")
+KEPT_FOR_VAULT = ("The old passwords were removed from your keyring. The key to Harbor's encrypted folder "
+                  "stays there, because the password file doesn't hold it.")
 BUSY = "Harbor's saved passwords are in use by another program. Try again in a moment."
 FULL = "There is no room left for more passwords, so this one wasn't saved."
 WEAK = "Choose a passphrase of at least 10 characters, and not the same few repeated."
@@ -346,12 +354,19 @@ class _Keyring:
             if collection is not None:
                 for item in list(collection.search_items(self._attributes(service, account))):
                     item.delete()
+                if _keyring_used() and not self._any(collection):
+                    with contextlib.suppress(OSError):      # the last one, so nothing can go missing
+                        _used_mark().unlink(missing_ok=True)
 
-    def erase(self, keep: str, *, limit: float) -> bool:
+    @staticmethod
+    def _any(collection) -> bool:
+        return any(True for _ in collection.search_items({"xdg:schema": SCHEMA, "application": APP}))
+
+    def erase(self, keep: str, *, limit: float, prompt: bool = False) -> bool:
         """Delete every item Harbor saved except `keep`'s, and look again. True when nothing
-        at all is left. Never shows a dialog."""
+        at all is left. A dialog only with `prompt`."""
         with self._bus(limit) as bus:
-            collection = self._collection(bus, prompt=False)
+            collection = self._collection(bus, prompt=prompt)
             if collection is None:
                 return True
             ours = {"xdg:schema": SCHEMA, "application": APP}
@@ -392,8 +407,11 @@ class _Keyring:
         import secretstorage
         with self._bus(limit) as bus:
             try:
-                if secretstorage.Collection(bus).is_locked():
+                collection = secretstorage.Collection(bus)
+                if collection.is_locked():
                     return "locked", KEYRING_LOCKED
+                if _keyring_used() and not self._any(collection):
+                    return "ready", EMPTIED
             except secretstorage.ItemNotFoundException:
                 if _keyring_used():
                     return "locked", "Harbor can't see the keyring it saved your passwords in. Open it, or choose Unlock."
@@ -521,7 +539,7 @@ class _File:
             return {"salt": _unb64(data["salt"], 16), "wrap_nonce": _unb64(data["wrap_nonce"], 12),
                     "wrapped": _unb64(data["wrapped"], 48), "nonce": _unb64(data["nonce"], 12),
                     "box": _unb64(data["box"])}
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             raise SecretsUnavailable(DAMAGED) from None
 
     @staticmethod
@@ -538,7 +556,7 @@ class _File:
             if not isinstance(items, dict):
                 raise ValueError
             return items
-        except (InvalidTag, ValueError):
+        except (InvalidTag, ValueError, RecursionError):
             raise SecretsUnavailable(DAMAGED) from None
 
     def _write(self, data: dict, key: bytes, items: dict) -> None:
@@ -734,7 +752,9 @@ def status(*, fresh: bool = False) -> dict[str, str]:
     "unavailable", "detail": a sentence}. "setup": no keyring here, so the person can
     choose the encrypted file. With it, "leaves": "keyring" when Harbor kept passwords in a
     keyring here before: `detail` then says what the file would hide, and create_file wants
-    to be told the person agreed. Never raises and never shows a dialog."""
+    to be told the person agreed. With "file", "old": "keyring" when the keyring may still hold
+    what was saved before the file (forget_keyring removes it). With "keyring", "lost": "yes"
+    when what was saved in it is gone. Never raises and never shows a dialog."""
     global _status
     held = _status
     if not fresh and held is not None and time.monotonic() - held[0] < STATUS_CACHE_S:
@@ -745,6 +765,10 @@ def status(*, fresh: bool = False) -> dict[str, str]:
         name = store.name
         state, detail = store.state(limit=_limit(False)[0])
         answer = {"backend": name, "state": state, "detail": detail}
+        if detail == EMPTIED:
+            answer["lost"] = "yes"
+        if name == "file" and _keyring_used():
+            answer |= {"old": "keyring"} | ({"detail": OLD_IN_KEYRING} if state == "ready" else {})
     except NoKeyring as error:
         answer = {"backend": "none", "state": "setup", "detail": str(error)}
         if _keyring_used():
@@ -758,6 +782,25 @@ def status(*, fresh: bool = False) -> dict[str, str]:
         answer = {"backend": name, "state": "unavailable", "detail": DAMAGED if name == "file" else KEYRING_SILENT}
     _status = (time.monotonic(), answer)
     return dict(answer)
+
+
+_asking: threading.Thread | None = None
+NO_ANSWER_YET = "Harbor is waiting for your keyring to answer."
+
+
+def quick_status(wait: float = 0.2) -> dict[str, str]:
+    """status() for a caller that may not wait: the answer if it comes within `wait`, else
+    that there is none yet. One question at a time, however often this is called."""
+    global _asking
+    asking = _asking
+    if asking is None or not asking.is_alive():
+        asking = _asking = threading.Thread(target=status, name="keyring-status", daemon=True)
+        asking.start()
+    asking.join(wait)
+    held = _status
+    if asking.is_alive() or held is None:
+        return {"backend": "none", "state": "unavailable", "detail": NO_ANSWER_YET}
+    return dict(held[1])
 
 
 _listeners: list[Callable[[], None]] = []
@@ -808,6 +851,28 @@ def create_file(passphrase: str, *, leave_keyring: bool = False) -> dict[str, st
     return status(fresh=True)
 
 
+def forget_keyring(*, prompt: bool = True) -> str:
+    """The person's own button, once the encrypted file is the store: delete what Harbor saved
+    in the keyring before it. Returns "" or a sentence about what was kept on purpose."""
+    if not _FILE.present():
+        raise SecretsError("Your keyring is where Harbor keeps your passwords, so they stay there.")
+    if not _keyring_used():
+        return ""
+    limit, prompt = _limit(prompt)
+    keep = ""
+    if _vault_here() and not _FILE.exists(VAULT_SERVICE, VAULT_ACCOUNT, limit=limit):
+        keep = VAULT_SERVICE          # the only copy of the key to the encrypted folder
+    try:
+        emptied = _KEYRING.erase(keep, limit=limit, prompt=prompt)
+    except NoKeyring:
+        raise SecretsUnavailable(KEYRING_GONE) from None
+    if emptied:
+        with contextlib.suppress(OSError):
+            _used_mark().unlink(missing_ok=True)
+    _changed()
+    return "" if emptied else KEPT_FOR_VAULT
+
+
 def lock() -> None:
     """Forget the file's key for this run. The desktop locks its own keyring."""
     _FILE.forget()
@@ -816,7 +881,7 @@ def lock() -> None:
 
 # The encrypted folder outlives a reset, emptied, as on a Mac. Without its key Harbor could
 # not open its own folder again (service/linux/vault.py, SERVICE and its fixed place).
-VAULT_SERVICE = "com.harbor.assistant.vault"
+VAULT_SERVICE, VAULT_ACCOUNT = "com.harbor.assistant.vault", "vault-key-v1"
 ERASE_S = 8.0
 
 

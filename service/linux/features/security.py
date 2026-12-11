@@ -40,8 +40,10 @@ def tools() -> dict[str, str]:
 
 
 def doctor() -> list[tuple[str, str, str]]:
-    state = secrets.status()
+    state = secrets.quick_status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")
+    if grade == "ok" and ("lost" in state or "old" in state):
+        grade = "limited"
     return [("Passwords", grade, state["detail"]), _sandbox_row()]
 
 
@@ -129,6 +131,14 @@ async def create_file(request: Request) -> dict[str, str]:
     body = await _body(request)
     return await _run(secrets.create_file, _text(body, "passphrase"),
                       leave_keyring=body.get("leave_keyring") is True)
+
+
+@router.delete("/keyring")
+async def forget_keyring() -> dict[str, str]:
+    """With the encrypted file in use: remove what Harbor saved in the keyring before it.
+    `kept` is a sentence about what stayed on purpose, or ""."""
+    kept = await _run(secrets.forget_keyring)
+    return {**await asyncio.to_thread(secrets.status, fresh=True), "kept": kept}
 
 
 def _key_place(body: dict[str, Any]) -> tuple[str, str, str]:
