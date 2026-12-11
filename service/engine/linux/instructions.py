@@ -109,18 +109,31 @@ def needs_working_out(prompt: str) -> bool:
 # something, Gemma 4 E2B said so in 16 of 16 tries and had called nothing.
 _KEPT = re.compile(
     r"\b(?:i(?:'ve|\s+have|'ll|\s+will)?|it(?:'s|\s+is|\s+has\s+been)|that(?:'s|\s+is|\s+has\s+been)|(?:is|are)(?:\s+now)?)\s+"
-    r"(?:(?:now|just|also|successfully)\s+)*(?:remember(?:ed)?|sav(?:e|ed)|not(?:e|ed)|stor(?:e|ed)|record(?:ed)?"
+    r"(?:(?:now|just|also|already|successfully)\s+)*(?:remember(?:ed)?|sav(?:e|ed)|not(?:e|ed)|stor(?:e|ed)|record(?:ed)?"
     r"|ke(?:ep|pt)|memori[sz]ed?|updated?|added|made\s+a\s+note)\b"
     r"|^\W*(?:(?:ok(?:ay)?|got\s+it|sure|done|great)\W+)*(?:remembered|saved|noted|stored|recorded|done|got\s+it)\b", re.I)
-_ASKED_TO_KEEP = re.compile(r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|harbor|can\s+you|could\s+you|i\s+want\s+you\s+to)\W+)*"
-                            r"remember\b(?!\s+(?:when|how|what|where|who|why|if|the\s+time)\b)", re.I)
+# Only a statement to keep: not "Remember when...", "Remember to be brief", nor "Remember that
+# email from Pat? Reply to it".
+_ASKED_TO_KEEP = re.compile(
+    r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|harbor|i\s+want\s+you\s+to)\W+)*(?P<can>(?:can|could)\s+you\s+(?:please\s+)?)?"
+    r"remember\b(?!\s+(?:when|how|what|where|who|why|if|to|me|the\s+time)\b)(?P<rest>[^.!?\n]*)(?P<end>.?)", re.I)
+NOT_KEPT = "I haven't saved that. Nothing was added to what I remember."
 _DENIED = re.compile(r"\b(?:not|never|nothing|cannot|unable|failed)\b|n't\b|\?", re.I)
 
 
 def asks_to_keep(prompt: str) -> bool:
     """"Remember that my locker number is 4417." Linux only."""
     from service import hostplatform
-    return hostplatform.IS_LINUX and bool(_ASKED_TO_KEEP.search(prompt or ""))
+    asked = _ASKED_TO_KEEP.search(prompt or "") if hostplatform.IS_LINUX else None
+    return bool(asked and asked["rest"].strip() and (asked["can"] or asked["end"] != "?"))
+
+
+def already_known(prompt: str, memory: str) -> bool:
+    """What this message asks to keep is among what Harbor was already told: its words and
+    numbers are all in `memory`, the remembered facts in this turn's instructions."""
+    asked = _ASKED_TO_KEEP.search(prompt or "")
+    words = set(re.findall(r"\w{4,}|\d+", asked["rest"].lower())) - {"that"} if asked else set()
+    return bool(words) and words <= set(re.findall(r"\w+", (memory or "").lower()))
 
 
 def kept_claim(prompt: str, text: str) -> str:
