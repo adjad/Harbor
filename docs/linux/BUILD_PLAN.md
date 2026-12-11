@@ -36,16 +36,16 @@ that the owner agrees to. New files go under your own paths.
 |---|---|
 | `foundation` | `service/linux/__init__.py`, `service/linux/{features/__init__,capabilities,executors,peers,signals,hardware,notify,dirs,wording}.py`, `service/hostplatform.py`, `service/main.py`, `service/local_http.py`, `service/credential_pipe.py`, `service/parent_watch.py`, `service/agent/**`, `service/assistant/hub.py`, `linux/harbor_shell/{launcher,client,paths,cli}.py` |
 | `security` | `linux/jail/**`, `service/linux/{secrets,sandbox,vault}.py`, `service/safety/**`, `service/skills/**`, `service/documents.py`, `service/attachment_child.py`, `service/config/{provider_credentials,keychain_legacy,google_tokens}.py`, `service/config/policy*` |
-| `shell` | `linux/harbor_shell/card/**`, `linux/harbor_shell/kit/**`, `linux/harbor_shell/surface/**`, `linux/harbor_shell/pages/{__init__.py,ask}`, `linux/harbor_shell/window.py`, `linux/gnome-extension/**`, `linux/wl-helper/**` |
+| `shell` | `linux/harbor_shell/card/**`, `linux/harbor_shell/kit/**`, `linux/harbor_shell/surface/**`, `linux/harbor_shell/pages/{__init__.py,ask}`, `linux/harbor_shell/window.py`, `linux/gnome-extension/**`, `linux/wl-helper/**`, `.github/workflows/linux-shell.yml` |
 | `today` | `linux/harbor_shell/pages/{brief,day,emails,ready}/**`, `linux/harbor_shell/logic/{brief,day,proactive}*`, `service/proactive/**` |
 | `pages` | `linux/harbor_shell/pages/{settings,setup,ideate,study,meet,research,learned}/**`, `linux/harbor_shell/logic/study*`, `service/setup/**`, `service/study/**` |
 | `mail` | `service/providers/{mail,contacts}/**`, `service/linux/features/{mail,contacts}.py`, `service/mail_memory/**`, the existing mail, Gmail and contacts modules and tools |
 | `calendar` | `service/providers/{calendar,tasks,notes}/**`, `service/linux/features/{calendar,reminders,notes,timers}.py`, the existing calendar, reminder, Google Tasks, notes and timer modules and tools |
 | `engine` | `service/engine/**`, `service/inference/**`, `service/config/{endpoints,__init__}.py`, `linux/engine/**`, `linux/engine.lock.json`, `linux/harbor_shell/{fetch,lock}.py` |
-| `desktop` | `service/linux/desktop/**`, `service/linux/features/{system,files,screen}.py`, the existing system-control, window, clipboard, capture and file-search tools |
+| `desktop` | `service/linux/desktop/**`, `service/linux/bus.py` (the shared D-Bus helper), `linux/harbor_shell/desktop/**` (reads the on-screen document for Search), `service/linux/features/{system,files,screen}.py`, the existing system-control, window, clipboard, capture and file-search tools |
 | `voice` | `service/linux/voice/**`, `service/linux/features/{voice,meeting}.py`, the existing speech, OCR and meeting modules |
 | `connect` | `service/providers/messages/**`, `service/linux/features/{messages,browser}.py`, `service/platforms/**`, `service/phone_gateway/**`, `service/browser/**`, `browser-extension/**`, browser-history tools |
-| `release` | `linux/packaging/**`, `linux/bin/**`, `linux/README.md`, `linux/doctor/**`, `.github/workflows/linux-*.yml`, `build-support/requirements-linux-*`, `tests/linux_skips.py`, `tests/linux/**` shared fixtures, `CHANGELOG.md` for Linux |
+| `release` | `linux/packaging/**`, `linux/bin/**`, `linux/README.md`, `linux/doctor/**`, `.github/workflows/linux-*.yml` except `linux-shell.yml`, `build-support/requirements-linux-*`, `tests/linux_skips.py`, `tests/linux/**` shared fixtures, `CHANGELOG.md` for Linux |
 
 Dependencies: any part may add one to the `.in` file, in a commit of its own, with the lock
 recompiled. After a merge conflict in a lock, recompile it; never merge it by hand.
@@ -123,6 +123,8 @@ checks.
 - Engine order: Vulkan, then CPU; CUDA as an optional download. A cloud provider is offered where
   no local model fits. Default model is Google's Gemma 4 E2B or E4B by memory; the tuned model
   replaces it only after it passes the same safety checks as GGUF.
+- Linux has three tools the Mac does not: `set_level`, `media_control` and `lock_or_sleep`, because volume,
+  brightness, media keys, lock and sleep are not on/off switches. They are registered only on Linux.
 - Full access is off on a fresh Linux install, and is offered only where the sandbox works.
 - Ubuntu 24.04 x86-64 comes first, then Fedora, Debian 13 and Arch. arm64 is second tier.
 - Microsoft accounts are built but stay hidden until a Microsoft client id exists. IMAP, SMTP,
