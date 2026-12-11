@@ -791,12 +791,10 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "mail": set(),
     # messages, browser and phone
     "connect": {
-        # Lets Harbor read the browsers' history files, so only Harbor's own app may ask: its key, as JSON
-        # and with no Origin (service/browser/history_api.py). search_browser_history is offered only after it.
-        "PUT /browser-history",
-        # Reads open Canvas pages into Study, so only a request from the card's own connection, with the
-        # app key, gets through (service/browser/link/canvas.py).
-        "POST /browser/link/study",
+        "PUT /browser-history": "Only Harbor's own app: its key, as JSON and with no Origin, so no web page can let "
+                                "Harbor read the browsers' history files. search_browser_history stays hidden until then.",
+        "POST /browser/link/study": "Only the card's own connection, with the app key, because it reads the person's open "
+                                    "Canvas pages into Study. The key alone, or another program, is refused.",
     },
     # system, files and screen
     "desktop": set(),
