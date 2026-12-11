@@ -705,7 +705,10 @@ def test_shutdown_and_reset_both_let_actions_finish_first():
 
 def test_a_reset_reports_an_action_it_had_to_cut_off(hub, monkeypatch):
     from service import harbor_reset
+    from service.assistant import behavior_runtime
     monkeypatch.setattr(harbor_reset, "ACTIONS_TIMEOUT", 0.05)
+    # For good in a real reset; here it would leave the next forget_all() waiting forever.
+    monkeypatch.setattr(behavior_runtime, "stop_for_reset", lambda: None)
 
     async def scenario():
         started = asyncio.Event()
