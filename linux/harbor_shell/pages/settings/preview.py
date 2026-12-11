@@ -118,7 +118,12 @@ def _field(name, label, kind="text", **more):
             "advanced": False, "default": "", "choices": [], **more}
 
 
-def _privacy(ctx, kinds, secrets=KEYRING):
+VAULT = {"available": True, "detail": "", "state": "off", "open": False, "problem": None, "can_turn_on": True,
+         "can_turn_off": False, "pending": None}
+VAULT_ON = {**VAULT, "state": "active", "open": True, "can_turn_on": False, "can_turn_off": True}
+
+
+def _privacy(ctx, kinds, secrets=KEYRING, vault=VAULT, full=""):
     ctx.save_setting("harbor.quickSettings.section", "privacy")
     ctx.api.reply("GET", "/setup/accounts", {"kinds": kinds})
     ctx.api.reply("GET", "/linux/secrets", secrets)
@@ -127,7 +132,8 @@ def _privacy(ctx, kinds, secrets=KEYRING):
     ctx.api.reply("GET", "/linux/calendar/day", {"value": "", "choices": [
         {"value": "", "label": "Nowhere", "detail": ""}, {"value": "a", "label": "Home", "detail": ""}]})
     ctx.api.reply("GET", "/platforms", {"platforms": []})
-    ctx.api.reply("GET", "/mode", {"read_only": False, "full_access": False})
+    ctx.api.reply("GET", "/mode", {"read_only": False, "full_access": False, "full_access_unavailable": full})
+    ctx.api.reply("GET", "/linux/vault", vault)
     ctx.api.reply("GET", "/permissions", {"grants": {"add_event": {"allow": [{"scope": "*"}], "deny": []}}})
     ctx.api.reply("GET", "/behavior/settings", {"enabled": True})
     ctx.api.reply("GET", "/use_log", {"enabled": True})
@@ -138,6 +144,16 @@ def _privacy(ctx, kinds, secrets=KEYRING):
 
 def privacy(ctx):
     _privacy(ctx, [_kind("imap", "Email", "Any address with an app password.", [_account("sam@example.test")])])
+
+
+def vault_key(ctx):
+    _privacy(ctx, [], vault=VAULT_ON, full="Full access needs a sandbox, which this computer doesn't have.")
+    ctx.api.reply("POST", "/linux/vault/recovery_key", {"recovery_key": "-".join(["0a1b2c3d"] * 8)})
+    return lambda page: page.model.act(("vault_key",))
+
+
+def vault_waiting(ctx):
+    _privacy(ctx, [], vault={**VAULT, "pending": "on"})
 
 
 def accounts(ctx):
@@ -179,7 +195,8 @@ def keyring_leave(ctx):
     return lambda page: page.model.act(("cloud_leave_keyring",))
 
 
-SCENES = {**whole({"keyring-gone": keyring_gone, "keyring-leave": keyring_leave,
+SCENES = {**whole({"vault-key": vault_key, "vault-waiting": vault_waiting,
+                   "keyring-gone": keyring_gone, "keyring-leave": keyring_leave,
                    "general": general, "general-gnome": general_gnome, "brief": brief, "brief-act": brief_act,
                    "advanced": advanced, "models": models, "models-new": models_new, "models-none": models_none,
                    "privacy": privacy, "accounts": accounts, "accounts-pair": accounts_pair}), "brief-short": short(brief)}

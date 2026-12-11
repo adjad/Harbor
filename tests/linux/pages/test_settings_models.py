@@ -356,7 +356,8 @@ def test_the_page_empties_a_nested_parts_key():
 
 # --- Privacy
 
-MODE = {"read_only": False, "full_access": False}
+MODE = {"read_only": False, "full_access": False}       # a service that can't say whether it may be offered
+OFFERED = {**MODE, "full_access_unavailable": ""}
 PRIVACY = {"GET /setup/accounts": {"kinds": []}, "GET /mode": MODE,
            "GET /permissions": {"grants": {"add_event": {"allow": [{"scope": "*"}], "deny": []}}},
            "GET /behavior/settings": {"enabled": False}, "GET /use_log": {"enabled": True},
@@ -375,8 +376,8 @@ def test_nothing_is_said_of_a_sandbox_or_a_vault_that_is_not_there():
     assert "Browser history" not in said(part)
 
 
-def test_full_access_asks_and_is_offered_only_in_a_sandbox():
-    ctx, part = privacy({"POST /mode": lambda body: {**MODE, **body}}, sandbox=True)
+def test_full_access_asks_first():
+    ctx, part = privacy({"GET /mode": OFFERED, "POST /mode": lambda body: {**MODE, **body}})
     press(part, "privacy_full", value=True)
     assert "It still asks before it sends" in said(part) and not sent(ctx, "POST", "/mode")
     check_words(part)
@@ -391,9 +392,28 @@ def test_full_access_that_is_on_can_be_turned_off_without_a_sandbox():
     assert "Full access" not in said(part)
 
 
+def test_full_access_says_why_not_and_looks_again_for_a_while():
+    why = "Harbor is still checking its sandbox."
+    ctx, part = privacy({"GET /mode": {**MODE, "full_access_unavailable": why}})
+    assert why in said(part) and spec.find(part.view(), "privacy_full") is None
+    check_words(part)
+    ctx.routes["GET /mode"] = OFFERED
+    ctx.timers.pop()[1]()
+    assert spec.find(part.view(), "privacy_full") is not None and not ctx.timers
+    ctx.routes["GET /mode"] = {**MODE, "full_access_unavailable": why}
+    part.load()
+    for _ in range(50):
+        if ctx.timers:
+            ctx.timers.pop()[1]()
+    assert not ctx.timers and len(sent(ctx, "GET", "/mode")) < 20      # it gives up
+    part.load()
+    part.leave()
+    assert not ctx.timers
+
+
 def test_a_refused_change_goes_back_and_says_why():
-    _, part = privacy({"POST /mode": (403, {"detail": "Harbor couldn't confirm this came from the app."})},
-                      sandbox=True)
+    _, part = privacy({"GET /mode": OFFERED,
+                       "POST /mode": (403, {"detail": "Harbor couldn't confirm this came from the app."})})
     press(part, "privacy_full", value=True)
     press(part, "privacy_full_yes")
     assert not spec.find(part.view(), "privacy_full").on
@@ -401,7 +421,7 @@ def test_a_refused_change_goes_back_and_says_why():
 
 
 def test_an_unread_setting_is_never_shown_as_off():
-    ctx, part = privacy({"GET /mode": (0, None), "GET /use_log": (500, None), "POST /mode": MODE}, sandbox=True)
+    ctx, part = privacy({"GET /mode": (0, None), "GET /use_log": (500, None), "POST /mode": MODE})
     assert spec.find(part.view(), "privacy_log").label == "Turn off"
     press(part, "privacy_full", False)
     assert sent(ctx, "POST", "/mode") == [{"full_access": False}]
@@ -469,9 +489,7 @@ def test_a_failed_deletion_says_so():
     assert "Nothing was reset." in said(part)
 
 
-def test_an_injected_vault_draws_its_card():
-    class Vault(spec.Model):
-        def load(self): pass
-        def blocks(self): return (spec.Note("The store is locked with your key."),)
-    _, part = privacy(vault=Vault(FakeContext()))
-    assert "The store is locked with your key." in said(part)
+def test_privacy_draws_the_vault_when_the_service_offers_one():
+    _, part = privacy({"GET /linux/vault": {"available": True, "state": "off", "can_turn_on": True}})
+    assert "Encryption" in said(part) and spec.find(part.view(), "vault_turn", True) is not None
+    check_words(part)

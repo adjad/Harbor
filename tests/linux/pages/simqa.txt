@@ -12,6 +12,7 @@ tests/linux/pages/test_study.py
 tests/linux/pages/test_study_logic.py
 tests/linux/pages/test_settings_accounts.py
 tests/linux/pages/test_settings_models.py
+tests/linux/pages/test_settings_vault.py
 tests/linux/pages/test_setup.py
 tests/test_linux_pages_wording.py
 tests/test_linux_study_key.py

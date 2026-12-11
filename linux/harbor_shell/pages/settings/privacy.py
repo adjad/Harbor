@@ -4,8 +4,9 @@ and deleting what it keeps.
 IMPORTANT rules:
 - A setting that couldn't be read is never shown as off. It says so, and where the setting lets
   Harbor do or read something, it still offers to turn it off.
-- Full access is offered only when the service says commands run shut in (`sandbox`), and is
-  never drawn as on from a guess. One that is already on can always be turned off.
+- Full access is offered only when the service says it can be: its `full_access_unavailable` is
+  "". Missing means no. It is never drawn as on from a guess, and one that is on can always be
+  turned off.
 - Nothing is deleted without a question that names what goes and what stays.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ from urllib.parse import quote
 from . import spec
 from .accounts import AccountsPart, Nest, button, confirm
 from .model import CHECKING, Part
+from .vault import VaultPart
 
 FULL_ACCESS = ("Harbor will run commands on this computer, change and move files, write drafts and tidy your mailbox "
                "without asking. It still asks before it sends anything as you, changes your calendar or contacts, "
@@ -44,15 +46,16 @@ ROUTES = {"mode": "/mode", "rules": "/permissions", "learning": "/behavior/setti
 POLICY = "https://github.com/adjad/Harbor/blob/main/PRIVACY.md"
 
 
-class PrivacyPart(Nest, Part):
-    """`vault` is a part that draws the encrypted store's card. `sandbox` is the service's word
-    that commands run shut in. Without either, nothing is said about it."""
+LOOKS, LOOK_EVERY = 10, 3.0                  # the service checks Full access for a moment after it starts
 
-    def __init__(self, ctx: Any, vault: spec.Model | None = None, sandbox: bool | None = None):
+
+class PrivacyPart(Nest, Part):
+    def __init__(self, ctx: Any):
         super().__init__(ctx)
         self.accounts = self.adopt(AccountsPart(ctx))
-        self.vault = self.adopt(vault) if vault else None
-        self.sandbox = sandbox is True
+        self.vault = self.adopt(VaultPart(ctx))
+        self._looks = 0
+        self._stop_look: Any = None
         self.got: dict[str, dict] = {}              # the last answer of each route
         self.unread: dict[str, tuple[int, str]] = {}
         self._epoch = 0                             # raised with each press of the learning switch
@@ -62,10 +65,15 @@ class PrivacyPart(Nest, Part):
     def load(self) -> None:
         for part in self.parts:
             part.load()
+        self._looks = LOOKS
         for key in ROUTES:
             self._look(key)
 
     def leave(self) -> None:
+        self._looks = 0
+        if self._stop_look:
+            self._stop_look()
+            self._stop_look = None
         for part in self.parts:
             if hasattr(part, "leave"):
                 part.leave()
@@ -75,11 +83,22 @@ class PrivacyPart(Nest, Part):
         def done(data: dict) -> None:
             self.got[key] = data
             self.unread.pop(key, None)
+            if key == "mode" and data.get("full_access_unavailable"):
+                self._look_later()
 
         def failed(status: int, why: str) -> None:
             self.unread[key] = (status, why)
             self.got.pop(key, None)
         self.read(key, ROUTES[key], done, failed)
+
+    def _look_later(self) -> None:
+        if self._looks and not self._stop_look:
+            self._looks -= 1
+            self._stop_look = self.ctx.after(LOOK_EVERY, self._look_again)
+
+    def _look_again(self) -> None:
+        self._stop_look = None
+        self._look("mode")
 
     def do_privacy_check(self, key: str) -> None:
         self._look(key)
@@ -213,7 +232,7 @@ class PrivacyPart(Nest, Part):
     # --- drawing
 
     def blocks(self) -> tuple:
-        vault = self.vault.blocks() if self.vault else ()
+        vault = self.vault.blocks()
         return (spec.Group("Accounts", self.accounts.blocks()),
                 spec.Group("What Harbor may do", (spec.Card(self._may_rows(), key="may"), *self._rules())),
                 spec.Group("What Harbor reads", (spec.Card(self._read_rows(), key="reads"),)),
@@ -243,11 +262,13 @@ class PrivacyPart(Nest, Part):
         rows: list[Any] = []
         if self.asking == "privacy_full":
             rows.append(confirm("Turn on full access?", FULL_ACCESS, "Turn on", "privacy_full_yes", danger=False))
-        elif self.sandbox or mode["full_access"]:
+        elif mode["full_access"] or mode.get("full_access_unavailable") == "":
             detail = "Harbor works without asking first, except for the most serious things." if mode["full_access"] \
                 else "Harbor asks before it changes anything."
             rows.append(spec.Row("Full access", detail, controls=(
                 spec.Switch("Full access", mode["full_access"], ("privacy_full",), amber=True),)))
+        elif why := mode.get("full_access_unavailable"):
+            rows.append(spec.Row("Full access", str(why)))
         rows.append(spec.Row("Only look", "Harbor can read and answer, but changes nothing.", controls=(
             spec.Switch("Only look", mode["read_only"], ("privacy_read_only",)),)))
         return (*rows, *self.note("mode"))
