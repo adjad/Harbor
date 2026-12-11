@@ -15,7 +15,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import pages  # noqa: E402
 from ..kit import markdown, theme  # noqa: E402
-from ..surface import layer, placement as places  # noqa: E402
+from ..surface import layer, placement as places, portal_bus  # noqa: E402
 from ..surface.gnome import GnomeExtension, refresh_seen  # noqa: E402
 from ..surface.hotkeys import Hotkeys, own_connection  # noqa: E402
 from . import notices  # noqa: E402
@@ -54,6 +54,7 @@ class App:
         self.gtk = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE if alone
                                    else Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.bus: Any = None
+        self._keys_bus: Any = None
         self.card: Card | None = None
         self.hotkeys = Hotkeys()
         self.tray: Tray | None = None
@@ -96,7 +97,8 @@ class App:
             print("harbor: there is no display to draw on", file=sys.stderr)
             self.gtk.quit()
             return
-        theme.install(display)
+        looks, self._keys_bus = portal_bus.connections(2) or (None, None)
+        theme.install(display, bus=looks)
         self.bus = self.gtk.get_dbus_connection()
         shell = Shell(self)
         shell.apply_text_size()
@@ -244,7 +246,8 @@ class App:
 
     def _listen_for_keys(self) -> None:
         chosen = self.settings.get("hotkeys")
-        self.hotkeys = Hotkeys(own_connection(self.bus) if self.bus is not None else None, self._xd,
+        bus = self._keys_bus or (own_connection(self.bus) if self.bus is not None else None)
+        self.hotkeys = Hotkeys(bus, self._xd,
                                chosen if isinstance(chosen, dict) else {}, self._save_key,
                                answered=self._keys_answered)
         self.hotkeys.fired = self._key

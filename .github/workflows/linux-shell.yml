@@ -55,7 +55,7 @@ jobs:
       - name: Install GTK and the headless displays
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pytest xvfb xauth sway dbus openbox xdotool gcc make libwayland-dev libwayland-bin wayland-protocols grim wtype imagemagick at-spi2-core gir1.2-atspi-2.0 git meson ninja-build pkg-config libgtk-4-dev gobject-introspection libgirepository1.0-dev fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
+          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pytest xvfb xauth sway dbus openbox xdotool gcc make libwayland-dev libwayland-bin wayland-protocols grim wtype imagemagick at-spi2-core gir1.2-atspi-2.0 xdg-desktop-portal xdg-desktop-portal-gtk git meson ninja-build pkg-config libgtk-4-dev gobject-introspection libgirepository1.0-dev fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
       - name: Kit and page tests
         run: |
           # --noconftest: the repository's conftest needs the service's packages; these tests do not.

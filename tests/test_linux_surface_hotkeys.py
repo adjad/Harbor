@@ -313,3 +313,18 @@ def test_a_plain_window_never_grows_past_the_bottom_of_the_screen():
         assert top + WindowPlacement().tallest(screen, opened) <= screen
     for at_the_top in (GnomePlacement(None), X11Placement(None)):
         assert at_the_top.tallest(600, 248) == 600
+
+
+def test_the_session_bus_is_found_as_the_bus_itself_names_it():
+    from harbor_shell.surface.portal_bus import bus_socket
+
+    def at(address, **more):
+        return bus_socket({"DBUS_SESSION_BUS_ADDRESS": address, **more})
+
+    assert at("unix:path=/run/user/1000/bus") == "/run/user/1000/bus"
+    assert at("unix:path=/tmp/a%20b,guid=0f") == "/tmp/a b"
+    assert at("unix:abstract=/tmp/dbus-x,guid=0f") == "\0/tmp/dbus-x"
+    assert at("tcp:host=localhost,port=1;unix:path=/b") == "/b"
+    assert at("unixexec:path=ssh", XDG_RUNTIME_DIR="/run/user/1000") is None
+    assert bus_socket({"XDG_RUNTIME_DIR": "/run/user/1000"}) == "/run/user/1000/bus"
+    assert bus_socket({}) is None
