@@ -73,6 +73,8 @@ jobs:
             open="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq length)" || open=unknown
             if [[ "$open" =~ ^[1-9][0-9]*$ ]]; then run=false; fi
             if [ -n "$changed" ]; then
+              # Their sums are kept for each processor, so a change is built on both.
+              if grep -qE '^linux/(wl-helper|packaging/native)/' <<< "$changed"; then arches="$both"; fi
               if ! grep -qE '^(linux/(bin|packaging|engine|harbor_shell|jail|doctor)/|linux/engine\.lock\.json|service/[^/]+\.py|service/(agent|assistant|config|engine|inference|linux|safety|tools|workflows)/|build-support/|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
                 smoke=false
               fi
@@ -216,8 +218,42 @@ jobs:
           echo "$RESULTS"
           test "$RESULTS" = 'success success success'
 
-  linux-package:
+  # Harbor's own compiled parts, in a pinned container from pinned sources: the same bytes every
+  # time, or this fails. See linux/packaging/native/build_native.py.
+  linux-native:
     needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.arches) }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Build the compiled parts
+        run: python3 linux/packaging/native/build_native.py --out "$RUNNER_TEMP/native"
+      # Also when the sums do not match: what differs is in here.
+      - name: Upload the compiled parts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-native-${{ matrix.arch }}
+          path: ${{ runner.temp }}/native
+          retention-days: 14
+          if-no-files-found: warn
+
+  linux-package:
+    needs: [plan, linux-native]
     if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
@@ -243,10 +279,11 @@ jobs:
         with:
           path: dist/.downloads
           key: harbor-linux-archives-${{ matrix.arch }}-${{ hashFiles('linux/engine.lock.json') }}
-      - name: Install what Harbor's compiled parts need
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y gcc make meson ninja-build pkg-config libgtk-4-dev libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev
+      - name: Download the compiled parts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harbor-native-${{ matrix.arch }}
+          path: ${{ runner.temp }}/native
       # The commit recorded is the checked-out candidate, not the pull request's
       # merge commit that GITHUB_SHA names.
       - name: Build the package
@@ -255,8 +292,8 @@ jobs:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
-          linux/packaging/build_native.sh "$RUNNER_TEMP/native"
-          python3 linux/packaging/build_tarball.py --native "$RUNNER_TEMP/native" --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
+          # It holds the compiled parts to the SHA-256 sums in the repository before it uses them.
+          python3 linux/packaging/build_tarball.py --native "$RUNNER_TEMP/native/files" --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
           tarball="dist/harbor-linux-$version-$ARCH.tar.xz"
           test -f "$tarball"
           (cd dist && sha256sum "$(basename "$tarball")") | tee "$tarball.sha256"

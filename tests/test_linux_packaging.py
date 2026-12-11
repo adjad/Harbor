@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux" / "packaging"))
 import build_tarball  # noqa: E402
+import build_native  # noqa: E402  (build_tarball put its folder on the path)
 import check_python_licences as licence_check  # noqa: E402
 from harbor_shell import lock as shell_lock  # noqa: E402  (build_tarball put linux/ on the path)
 
@@ -116,36 +118,61 @@ def test_the_shell_package_tree_ships_with_its_data_files_and_without_developmen
 
 NATIVE_PARTS = ("harbor-wl-helper", "layer-shell/libgtk4-layer-shell.so.0",
                 "layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib", "licenses/gtk4-layer-shell.txt",
-                "licenses/ext-idle-notify-v1.txt", "licenses/idle-inhibit-unstable-v1.txt",
-                "licenses/wlr-foreign-toplevel-management-unstable-v1.txt")
+                "licenses/wayland.txt")
 
 
-def _native(folder: Path) -> Path:
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    """Compiled parts, and a repository that names exactly these."""
+    files, sums = tmp_path / "native", tmp_path / "sums"
+    sums.mkdir()
     for name in NATIVE_PARTS:
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(name)
-    return folder
+        (files / name).parent.mkdir(parents=True, exist_ok=True)
+        (files / name).write_text(name)
+    (sums / "SHA256SUMS.x86_64").write_text(build_native.written(build_native.sums(files)))
+    monkeypatch.setattr(build_native.check, "__defaults__", (sums,))
+    return files
 
 
-def test_the_compiled_parts_ship_with_their_notices(inputs, tmp_path):
-    tarball, _ = _build(inputs, tmp_path / "dist", native=_native(tmp_path / "native"))
+def test_the_compiled_parts_ship_with_their_notices(inputs, tmp_path, native):
+    tarball, _ = _build(inputs, tmp_path / "dist", native=native)
     with tarfile.open(tarball) as tar:
         top = "harbor-linux-9.8.7-x86_64"
         assert tar.getmember(f"{top}/lib/harbor/harbor-wl-helper").mode == 0o755
         tar.getmember(f"{top}/lib/harbor/layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib")
-        tar.getmember(f"{top}/share/doc/harbor/native-licenses/gtk4-layer-shell.txt")
+        tar.getmember(f"{top}/share/doc/harbor/native-licenses/wayland.txt")
         assert "gtk4-layer-shell 1.3.0" in tar.extractfile(f"{top}/share/doc/harbor/THIRD-PARTY-NOTICES.md").read().decode()
 
 
-@pytest.mark.parametrize("change", ["missing", "extra"])
-def test_compiled_parts_that_are_not_the_expected_ones_stop_the_build(inputs, tmp_path, change):
-    native = _native(tmp_path / "native")
+@pytest.mark.parametrize("change", ["missing", "extra", "changed", "link", "no sums"])
+def test_compiled_parts_the_repository_does_not_name_stop_the_build(inputs, tmp_path, native, change):
+    helper = native / "harbor-wl-helper"
     if change == "missing":
-        (native / "licenses" / "gtk4-layer-shell.txt").unlink()
-    else:
+        (native / "licenses" / "wayland.txt").unlink()
+    elif change == "extra":
         (native / "harbor-other").write_text("")
-    with pytest.raises(build_tarball.BuildError, match="native parts"):
+    elif change == "changed":
+        helper.write_text("other bytes")
+    elif change == "link":
+        helper.unlink()
+        helper.symlink_to("/bin/sh")
+    else:
+        (tmp_path / "sums" / "SHA256SUMS.x86_64").unlink()
+    with pytest.raises(build_tarball.BuildError):
         _build(inputs, tmp_path / "dist", native=native)
+    assert not list((tmp_path / "dist").glob("*.tar.xz"))
+
+
+def test_everything_the_compiled_parts_are_made_from_is_pinned(tmp_path, monkeypatch):
+    pins = json.loads((ROOT / "linux/packaging/native/pins.json").read_text())
+    assert re.fullmatch(r"ubuntu@sha256:[0-9a-f]{64}", pins["image"])
+    assert re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", pins["snapshot"])
+    pin = pins["gtk4-layer-shell"]
+    assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]) and re.search(r"/[0-9a-f]{40}\.tar\.gz$", pin["url"])
+    monkeypatch.setattr(build_native.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(b"something else"))
+    with pytest.raises(build_native.NativeError, match="not the pinned source"):
+        build_native.source(pin, tmp_path / "source")
+    assert not (tmp_path / "source").exists()
 
 
 def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path):

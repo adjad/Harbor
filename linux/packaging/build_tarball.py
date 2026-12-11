@@ -30,7 +30,8 @@ from typing import Callable
 
 REPO = Path(__file__).resolve().parents[2]
 LINUX = REPO / "linux"
-sys.path[:0] = [str(LINUX), str(LINUX / "packaging")]
+sys.path[:0] = [str(LINUX), str(LINUX / "packaging"), str(LINUX / "packaging" / "native")]
+import build_native  # noqa: E402
 import wheel_licences  # noqa: E402
 from harbor_shell import fetch  # noqa: E402
 from harbor_shell.lock import ARCHES, Asset, Lock, host_arch, load  # noqa: E402
@@ -398,7 +399,9 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
             "## Compiled parts",
             "",
             "lib/harbor/layer-shell/ holds gtk4-layer-shell 1.3.0 (MIT), used where the distribution has none.",
-            "lib/harbor/harbor-wl-helper is Harbor's own and has three Wayland protocol definitions compiled in.",
+            "A part of it comes from libwayland (MIT).",
+            "lib/harbor/harbor-wl-helper is Harbor's own and is under Harbor's licence.",
+            "Both have Wayland protocol definitions compiled in.",
             "Their notices are in native-licenses/ beside this file.",
             "",
         ]
@@ -497,20 +500,18 @@ def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
     _copy(HERE / "harbor-symbolic.svg", icons / "symbolic" / "apps" / f"{APP_ID}-symbolic.svg")
 
 
-def copy_native(native: Path, lib: Path, doc: Path) -> None:
-    """What build_native.sh compiled: exactly these files, and a notice for each thing in them."""
-    programs = {"harbor-wl-helper": 0o755, "layer-shell/libgtk4-layer-shell.so.0": 0o644,
-                "layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib": 0o644}
-    notices = {f"licenses/{name}.txt" for name in (
-        "gtk4-layer-shell", "ext-idle-notify-v1", "idle-inhibit-unstable-v1",
-        "wlr-foreign-toplevel-management-unstable-v1")}
-    found = {path.relative_to(native).as_posix() for path in native.rglob("*") if not path.is_dir()}
-    if found != notices | set(programs):
-        raise BuildError(f"the native parts are not the expected ones: {sorted(found ^ (notices | set(programs)))}")
-    for name, mode in programs.items():
-        _copy(native / name, lib / name, mode)
-    for name in sorted(notices):
-        _copy(native / name, doc / "native-licenses" / Path(name).name)
+def copy_native(native: Path, arch: str, lib: Path, doc: Path) -> None:
+    """What native/build_native.py compiled, whoever ran it: the files are held to the sums in the
+    repository here, not to what that build said of itself."""
+    try:
+        names = build_native.check(native, arch)
+    except build_native.NativeError as error:
+        raise BuildError(str(error)) from error
+    for name in names:
+        if name.startswith("licenses/"):
+            _copy(native / name, doc / "native-licenses" / Path(name).name)
+        else:
+            _copy(native / name, lib / name, 0o755 if name == "harbor-wl-helper" else 0o644)
 
 
 def compile_bytecode(python_dir: Path, stage: Path, folders: list[Path]) -> None:
@@ -584,7 +585,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         if (LINUX / "gnome-extension").is_dir():
             copy_tree(LINUX / "gnome-extension", lib / "gnome-extension", EXTENSION_SUFFIXES)
         if native is not None:
-            copy_native(native, lib, stage / "share" / "doc" / "harbor")
+            copy_native(native, arch, lib, stage / "share" / "doc" / "harbor")
         copy_sources(repo, sources, lib / "backend")
         if not (lib / "backend" / "service" / "main.py").is_file():
             raise BuildError("service/main.py is not among the packaged sources")
@@ -671,7 +672,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python-archive", type=Path)
     parser.add_argument("--engine-archive", type=Path)
     parser.add_argument("--wheel-dir", type=Path)
-    parser.add_argument("--native", type=Path, help="the folder build_native.sh filled")
+    parser.add_argument("--native", type=Path, help="the files folder native/build_native.py filled; without it those parts are left out")
     parser.add_argument("--build-time", help="ISO-8601; default SOURCE_DATE_EPOCH, else now")
     args = parser.parse_args(argv)
     try:

@@ -249,9 +249,9 @@ def linux_workflow_is_harmless(document):
                and 'environment' not in job for job in document['jobs'].values())
 
 
-# The jobs that make what people download: the archive, then the .deb, .rpm and Arch packages. A
+# The jobs that make what people download: the compiled parts (in a pinned container), the archive, then the .deb, .rpm and Arch packages. A
 # distribution package there would change what ships without showing in any lock.
-PACKAGING_JOBS = {'linux-package': 'build_tarball.py', 'linux-distros': 'build_packages.py'}
+PACKAGING_JOBS = {'linux-native': 'build_native.py', 'linux-package': 'build_tarball.py', 'linux-distros': 'build_packages.py'}
 
 
 def assert_packaging_jobs_install_nothing(document):

@@ -50,6 +50,14 @@ gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
 from gi.repository import Adw, Gtk
 print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), 'libadwaita', Adw.MINOR_VERSION)\""
 
+step "the compiled parts load"
+# 3 is its own answer for "no Wayland display"; a missing library would be 127.
+code=0; as_person "$tree/harbor-wl-helper" </dev/null || code=$?; [ "$code" = 3 ]
+case "$ID" in
+    debian | ubuntu) as_person "/usr/bin/python3 -c \"import ctypes; ctypes.CDLL('$tree/layer-shell/libgtk4-layer-shell.so.0')\"" ;;
+    *) test ! -e "$tree/layer-shell" ;;
+esac
+
 step "harbor doctor, which only looks"
 as_person harbor doctor || [ $? = 1 ]
 as_person harbor doctor --json >/out/doctor.json || [ $? = 1 ]

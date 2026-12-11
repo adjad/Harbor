@@ -22,7 +22,7 @@ def tarball(tmp_path):
     files = {"bin/harbor": "#!/bin/sh\n", "install.sh": "#!/bin/sh\n",
              "lib/harbor/build-info.json": json.dumps({"version": "9.8.7", "arch": "x86_64",
                                                        "build_time": "2026-01-02T03:04:05Z"}),
-             "lib/harbor/engine/libllama.so.1.1": "library",
+             "lib/harbor/engine/libllama.so.1.1": "library", "lib/harbor/layer-shell/LIB": "library",
              "share/applications/com.harbor.assistant.desktop": "[Desktop Entry]\nExec=@EXEC@ window\n",
              "share/dbus-1/services/com.harbor.assistant.service": "[D-BUS Service]\nExec=@EXEC@ window --hidden\n",
              "share/icons/hicolor/48x48/apps/com.harbor.assistant.png": "png",
@@ -58,6 +58,9 @@ def test_a_package_holds_the_tree_and_the_desktops_files(tarball, tmp_path, monk
     seen, made = _configs(tarball, tmp_path, monkeypatch, ["deb", "rpm", "archlinux"])
     assert [path.name for path in made] == ["harbor-9.8.7-4-x86_64.deb", "harbor-9.8.7-4-x86_64.rpm",
                                             "harbor-9.8.7-4-x86_64.pkg.tar.zst"]
+    # Harbor's own gtk4-layer-shell is for the distributions without a package of it.
+    own = "/usr/lib/harbor/lib/harbor/layer-shell"
+    assert {fmt for fmt, config in seen.items() if any(item["dst"].startswith(own) for item in config["contents"])} == {"deb"}
     for config in seen.values():
         held = {item["dst"]: item for item in config["contents"]}
         assert held["/usr/bin/harbor"] == {"type": "symlink", "src": "/usr/lib/harbor/bin/harbor", "dst": "/usr/bin/harbor"}
