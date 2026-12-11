@@ -1,0 +1,93 @@
+# The encrypted vault on Linux
+
+Off by default. When it is on, everything under `~/.moe` except the engine's models is
+encrypted on disk whenever Harbor is closed. `docs/vault.md` describes the Mac's vault; this
+page says what is different here. The code is `service/linux/vault.py`.
+
+## How it works
+
+- `~/.moe` becomes the mount point of a [gocryptfs](https://nuetzlich.net/gocryptfs/)
+  folder: AES-256-GCM for content, AES-256-EME for names, through FUSE, without root. It
+  needs the `gocryptfs` (2.x) and `fuse3` packages. `availability()` says in one sentence
+  what is missing.
+- The encrypted files are in `$XDG_DATA_HOME/harbor/vault/cipher` (normally
+  `~/.local/share/harbor/vault/cipher`), and the record is `vault.json` beside it, 0600 in
+  a 0700 folder. If that isn't the usual folder, a small file in the usual one names it, so
+  a launch without the same variable doesn't take the vault for "off".
+- The models stay outside, in `$XDG_DATA_HOME/harbor/engine/models`.
+- With `HARBOR_HOME` set there is no vault.
+- Open means that the kernel's mount table shows a gocryptfs mount of our own encrypted
+  folder on exactly `~/.moe`, and the vault's marker is in it. A marker in a plain folder
+  doesn't count.
+
+## The key and the recovery key
+
+Harbor makes 256 random bits and keeps them with the saved passwords
+(`service/linux/secrets.py`). The same 64 hex digits are the gocryptfs master key and the
+password in front of it, and the recovery key is those digits in groups of four. So the
+recovery key opens the files when the saved key is lost, when `gocryptfs.conf` is lost, and
+without Harbor:
+
+    gocryptfs -masterkey=stdin -- CIPHER_FOLDER EMPTY_FOLDER
+
+`gocryptfs -init -masterkey=...` is not used. Before 2.5 (Ubuntu 24.04 has 2.4.0) it accepts
+the option and makes a random key instead, so the recovery key would recover nothing. Harbor
+runs `-init` with a throwaway password, then `-passwd -masterkey=stdin` with the real key,
+and proves it: the copy is compared through a mount made from the key alone, before the plain
+files are erased.
+
+The key reaches gocryptfs on standard input only. It is never in an argument, the
+environment, a file or a log, and gocryptfs's own messages are thrown away, because they can
+hold file names.
+
+## On, off and crashes
+
+Settings writes a request, and the next launch acts on it before the service starts. Each
+step is recorded, and on the disk, before it is taken.
+
+**On:** `start`, `key` (saved and read back), `cipher`, `moving`, `staged` (the plain folder is
+now `~/.moe-vault-migrating`), `mounted`, copy, compare every file by SHA-256, `copied`, then
+`active`. Only then are the models taken out of the plain copy and the copy erased; that is
+tried at every launch until it works. Anything that fails or is cut short before `active` goes
+back: the plain folder returns in one rename, and then (`undoing`) the vault and its key go.
+
+**Off:** `copying-out` to `~/.moe-vault-returning`, compare every file by SHA-256, close the
+vault, `detached`, rename the copy to `~/.moe`, put the models back, `off`, then delete the
+encrypted files and the key. Cut short before `detached`, the vault is on again and the copy
+goes. After it, the next launch finishes.
+
+A folder is erased only if it is the one the record names, by inode number. Harbor never
+mounts over a folder with files in it, never follows a link in place of one of these folders,
+and never forces an unmount, except of a mount whose gocryptfs has died.
+
+Not kept when files move in or out: extended attributes, access lists, hard links between
+files (each becomes its own file) and holes in sparse files. Pipes, sockets and devices are refused, except sockets a killed engine left behind.
+
+At every launch a self-test tries in the open vault what Harbor's stores rely on (SQLite in
+WAL mode, replacing a file, permissions, links, locks, shortening an open file). If it fails,
+the vault is closed and Harbor doesn't start.
+
+## What it doesn't hide or protect
+
+- **The number of files, their sizes to the byte, their times and permissions, and the shape
+  of the folders.** Only names and content are encrypted. Names over 175 bytes or so are
+  stored in separate files, which shows that they are long.
+- **Anything while the vault is open.** Every program you run can then read `~/.moe`.
+- **More than your login does.** The key is as strong as the login password that opens the
+  keyring, or the passphrase of Harbor's own password file. Someone with a copy of the disk
+  has both the files and the keyring and can guess offline. Linux keyrings have no rule per
+  program: while the keyring is open, any program you run can read the key.
+- **What was there before.** Erasing the plain copy doesn't overwrite it. Snapshots (Btrfs,
+  ZFS, Timeshift), backups, the spare blocks of an SSD and swap can still hold plain files.
+  Turning the vault off leaves the encrypted ones in the same places.
+- **Being changed on purpose.** Content is authenticated block by block, but someone who can
+  write to the disk can put back an older copy of a file or delete files unnoticed.
+
+Encrypting the disk or the home folder covers more than this does. The vault is for computers
+where that isn't an option, or as well.
+
+## Checks
+
+`tests/test_linux_vault.py` and `tests/test_linux_vault_crashes.py` run everywhere with a
+stand-in for gocryptfs, and stop before and after every action. `linux/jail/vault_live_check.py`
+runs the real one on Ubuntu in CI. Neither cuts the power.
