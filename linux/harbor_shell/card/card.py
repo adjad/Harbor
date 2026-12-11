@@ -101,6 +101,7 @@ class Card:
                                             child=self.reveal, css_classes=["h-card-window"], hide_on_close=True)
         self.window.connect("close-request", lambda *_: self.close() or True)
         self.window.connect("map", lambda *_: GLib.idle_add(self._mapped))
+        self.window.connect("notify::is-active", self._active)
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.BUBBLE)
         keys.connect("key-pressed", self._key)
         self.window.add_controller(keys)
@@ -321,6 +322,11 @@ class Card:
         self.state.pointer(inside)
         self._watch()
 
+    def _active(self, window: Gtk.Window, _what: Any) -> None:
+        if not window.is_active():
+            self.state.turned_away()
+            self._watch()
+
     def _used(self) -> bool:
         self.state.used()
         self._watch()
@@ -424,8 +430,7 @@ class Card:
     # ---- what the card says and asks
 
     def say(self, sentence: str, *, urgent: bool = False) -> None:
-        priority = Gtk.AccessibleAnnouncementPriority
-        self.window.announce(sentence, priority.HIGH if urgent else priority.MEDIUM)
+        w.announce(self.window, sentence, urgent=urgent)
 
     def notice(self, text: str, *, bad: bool = False) -> None:
         self.line.set_text(text)

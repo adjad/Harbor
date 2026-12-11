@@ -20,7 +20,7 @@ from harbor_shell.card import autostart, backend, notices  # noqa: E402
 from harbor_shell.card.backend import Api, Service  # noqa: E402
 from harbor_shell.card.clipboard import READ, WRITE, Clipboard  # noqa: E402
 from harbor_shell.card.settings import Settings  # noqa: E402
-from harbor_shell.card.state import CardState, Questions, strip  # noqa: E402
+from harbor_shell.card.state import READING_SECONDS, CardState, Questions, strip  # noqa: E402
 from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
 from harbor_shell.surface import motion  # noqa: E402
 
@@ -54,6 +54,28 @@ def test_the_card_closes_five_seconds_after_the_pointer_leaves(clock):
     assert card.wait() == 5
 
 
+def test_opened_on_purpose_it_waits_to_be_read_until_the_person_turns_away(clock):
+    card = CardState(clock)
+    card.opened("icon")
+    assert card.wait() == READING_SECONDS
+    clock.now += 20
+    card.used()             # the keyboard alone is enough to stay
+    assert card.wait() == READING_SECONDS
+    card.turned_away()
+    assert card.wait() == 5
+    card.pointer(True)
+    card.turned_away()
+    assert card.wait() is None, "the pointer is still on it"
+
+
+def test_a_card_nobody_asked_for_goes_after_five_seconds(clock):
+    card = CardState(clock)
+    card.opened("attention")
+    assert card.wait() == 5
+    card.used()
+    assert card.wait() == READING_SECONDS
+
+
 def test_a_hold_or_a_pin_keeps_it_open_and_the_wait_starts_when_the_last_one_goes(clock):
     card = CardState(clock)
     card.opened("key")
@@ -64,7 +86,7 @@ def test_a_hold_or_a_pin_keeps_it_open_and_the_wait_starts_when_the_last_one_goe
     card.release("ask:typed")
     assert card.wait() is None
     card.release("ask:answer")
-    assert card.wait() == 5
+    assert card.wait() == READING_SECONDS
     card.pinned = True
     assert card.wait() is None
 
@@ -702,6 +724,8 @@ def test_a_delete_carries_its_body_as_json_and_a_slow_answer_is_waited_for(serve
     api = Api(lambda fn, *args: fn(*args))
     api.connect_to(server.server_port, "k")
     assert api.call("DELETE", "/data", {"confirm": True}) == (200, {"deleted": {"confirm": True}, "as": "application/json"})
+    # An empty body is still a body: some of the service's routes answer 415 without one.
+    assert api.call("DELETE", "/data", {}) == (200, {"deleted": {}, "as": "application/json"})
     assert api.call("DELETE", "/data") == (200, {"deleted": None, "as": None})
     assert backend.REQUEST_TIMEOUT >= 15 * 60
     api.disconnect()

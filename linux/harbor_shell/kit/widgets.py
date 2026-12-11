@@ -33,6 +33,20 @@ def spoken(widget: Gtk.Widget, name: str, description: str = "") -> Gtk.Widget:
     return widget
 
 
+def can_announce(widget: Gtk.Widget) -> bool:
+    """Whether GTK has a screen reader's bus to speak to. Without one it uses a stand-in that cannot
+    announce, and its `announce` then crashes (seen in GTK 4.14, still so in 4.20)."""
+    context = widget.get_at_context()
+    return context is not None and context.__gtype__.name != "GtkTestATContext"
+
+
+def announce(widget: Gtk.Widget, words: str, *, urgent: bool = False) -> None:
+    """A screen reader says `words`. Never call the widget's own `announce`: see `can_announce`."""
+    if can_announce(widget):
+        priority = Gtk.AccessibleAnnouncementPriority
+        widget.announce(words, priority.HIGH if urgent else priority.MEDIUM)
+
+
 def classes(widget: Gtk.Widget, *names: str) -> Gtk.Widget:
     for name in " ".join(names).split():
         widget.add_css_class(name)
