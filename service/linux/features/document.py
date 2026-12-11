@@ -12,6 +12,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 AREA = "document"
+TOOLS = {}
 
 _MISSING = "Harbor can't find that file any more."
 _PRIVATE = "Harbor doesn't read files where passwords, keys or app data are kept."
