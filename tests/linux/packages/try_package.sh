@@ -16,8 +16,8 @@ case "$ID" in
         more() { apt-get -y -qq install --no-install-recommends "$@" >>/out/install.log 2>&1; }
         screen="xvfb imagemagick fonts-dejavu-core adwaita-icon-theme dbus"
         remove() { apt-get -y -qq remove harbor; } ;;
-    fedora)
-        dnf -y -q install --setopt=install_weak_deps=False /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
+    fedora)         # util-linux: the container has no su
+        dnf -y -q install --setopt=install_weak_deps=False util-linux /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { dnf -y -q install --setopt=install_weak_deps=False "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-sans-fonts adwaita-icon-theme dbus-daemon"
         remove() { dnf -y -q remove harbor; } ;;
@@ -60,9 +60,14 @@ python3 /repo/tests/linux/packages/package_names.py "$tree/shell"
 
 step "first answer, from a stand-in engine"
 stand_in_model
-as_person "timeout 240 harbor ask 'Say something.'" | tee /out/answer.txt \
-    || { cat /home/person/.moe/logs/*.log | tail -60; exit 1; }
-grep -q "test answer from the stand-in model" /out/answer.txt
+code=0
+as_person "timeout 240 harbor ask 'Say something.'" >/out/answer.txt 2>/out/ask.log || code=$?
+cat /out/answer.txt /out/ask.log
+grep -q "test answer from the stand-in model" /out/answer.txt || {
+    echo "harbor ask ended with $code and no answer" >&2
+    for log in /home/person/.moe/logs/*; do echo "-- $log"; tail -40 "$log"; done
+    exit 1
+}
 
 step "the window"
 # shellcheck disable=SC2086 # a list of package names

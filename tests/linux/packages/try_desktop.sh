@@ -16,7 +16,7 @@ case "$ID" in
             kwin-wayland-backend-virtual breeze fonts-dejavu-core fonts-inter adwaita-icon-theme dbus dbus-x11 libgl1-mesa-dri \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     fedora)
-        dnf -y -q install --setopt=install_weak_deps=False /dist/*.rpm gnome-shell kwin-wayland plasma-breeze \
+        dnf -y -q install --setopt=install_weak_deps=False util-linux /dist/*.rpm gnome-shell kwin-wayland plasma-breeze \
             dejavu-sans-fonts rsms-inter-fonts adwaita-icon-theme dbus-daemon mesa-dri-drivers \
             >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; } ;;
     *) echo "no recipe for $ID" >&2; exit 2 ;;
