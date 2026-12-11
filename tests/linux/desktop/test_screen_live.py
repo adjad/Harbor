@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from service.linux.desktop import clipboard, screen, wayland_globals
+from service.linux.desktop import clipboard, screen, wayland_globals, windows
 from service.linux.desktop import session as sessions
-from tests.linux.harness import need
+from tests.linux.harness import Child, need, wait_for
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux desktop session")
 
@@ -37,6 +37,53 @@ def inside(monkeypatch, display, tmp_path):
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
         return run
     return Path(display.env["XDG_RUNTIME_DIR"])
+
+
+ORANGE = (230, 120, 20)
+
+
+@pytest.fixture
+def window(tmp_path):
+    """Open a real window of one known color: window(display, app id) -> its Child."""
+    started = []
+
+    def show(display, app_id):
+        colour = "%02x%02x%02x" % ORANGE
+        if display.kind == "wayland":
+            need("foot")
+            argv = ["foot", "--app-id", app_id, "-o", f"colors.background={colour}", "sleep", "600"]
+        else:
+            need("xterm")
+            argv = ["xterm", "-class", app_id, "-bg", f"#{colour}", "-e", "sleep", "600"]
+        child = Child(argv, log=tmp_path / f"window-{len(started)}.log",
+                      env={**os.environ, **display.env})
+        started.append(child)
+        wait_for(lambda: any(w.app_id.casefold() == app_id.casefold() and w.visible
+                             for w in windows.backend().list()), app_id, child.process, child.log)
+        return child
+    yield show
+    for child in started:
+        child.stop()
+
+
+def orange(path) -> float:
+    """How much of the picture is the window's color, 0 to 1."""
+    from PIL import Image
+    with Image.open(path) as picture:
+        pixels = picture.convert("RGB")
+        same = sum(count for count, colour in pixels.getcolors(pixels.width * pixels.height)
+                   if all(abs(a - b) <= 8 for a, b in zip(colour, ORANGE)))
+        return same / (pixels.width * pixels.height)
+
+
+def drawn(take, target) -> float:
+    """The window is listed before it has drawn itself: take pictures until it shows."""
+    def shot():
+        Path(target).unlink(missing_ok=True)
+        said = take()
+        assert said.startswith("Saved "), said
+        return orange(target)
+    return wait_for(lambda: (share := shot()) > 0.02 and share, "the window in the picture")
 
 
 @pytest.fixture
@@ -78,6 +125,34 @@ def test_sway_look_keeps_a_picture_and_discard_removes_it(wayland):
     assert Path(got.image).read_bytes().startswith(PNG_SIGNATURE)
     keep(got.image, "desktop-look-grim")
     assert screen.discard(got.image) and not Path(got.image).exists()
+
+
+def check_windows_in_pictures(display, window, out):
+    """What is on screen is in the picture, and a password manager's window never is."""
+    window(display, "harbor-live")
+    assert drawn(lambda: screen.capture("screen", str(out)), out) > 0.02
+    keep(out, f"desktop-window-{display.kind}")
+    seen = screen.look("screen")
+    assert seen.blocked == "" and orange(seen.image) > 0.02
+    screen.discard(seen.image)
+
+    vault = window(display, "org.keepassxc.KeePassXC")
+    out.unlink()
+    said = screen.capture("screen", str(out))
+    assert "Close or hide KeePassXC first." in said and not out.exists()
+    refused = screen.look("screen")
+    assert refused.blocked == "Close or hide KeePassXC first." and not refused.image
+    assert list(sessions.private_dir().glob("*.png")) == []
+    vault.stop()
+    wait_for(lambda: screen.look("screen").blocked == "", "Look to work again")
+
+
+def test_sway_pictures_hold_the_windows_but_never_a_password_manager(wayland, window, tmp_path):
+    check_windows_in_pictures(wayland, window, tmp_path / "w.png")
+
+
+def test_x11_pictures_hold_the_windows_but_never_a_password_manager(xorg, window, tmp_path):
+    check_windows_in_pictures(xorg, window, tmp_path / "w.png")
 
 
 def test_sway_clipboard_round_trip_and_an_image_is_not_text(wayland, tmp_path):
