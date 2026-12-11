@@ -271,7 +271,7 @@ def connect(which: str = "session", *, on_socket=None):
     except BusError:
         raise
     except Exception as exc:  # noqa: BLE001 - refused, unreadable socket, failed sign-in, no Hello
-        raise BusError("", f"the {which} D-Bus is not reachable: {exc or type(exc).__name__}") from None
+        raise BusError("", f"the {which} D-Bus is not reachable: {str(exc) or type(exc).__name__}") from None
     try:
         yield Bus(conn)
     finally:

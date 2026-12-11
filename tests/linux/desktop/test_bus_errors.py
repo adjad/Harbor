@@ -176,6 +176,9 @@ def test_a_bus_that_is_there_but_wrong_is_not_called_missing(folder, monkeypatch
     for label, (where, expected) in cases.items():
         error, took = failed(monkeypatch, where)
         assert isinstance(error.__context__, expected), (label, kind(error))
+        assert not error.message.endswith(": "), (label, error.message)       # never an empty reason
+        if label == "signed in, never answers Hello":
+            assert error.message.endswith("TimeoutError"), error.message
         assert took < 2.0, (label, took)
 
 
