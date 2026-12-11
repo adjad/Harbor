@@ -1,0 +1,316 @@
+"""The shell's side of the optional GNOME Shell extension.
+
+`GnomeExtension` talks to the extension over the session bus; `extension_state` and `install` answer
+the setup questions ("is it offered, installed, on, does it need a log-out"). Nothing here imports
+`gi` at module load, so the pure parts run anywhere.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+UUID = "harbor@adjad.github.io"
+SCHEMA = "org.gnome.shell.extensions.harbor"
+
+HARBOR_NAME = "com.harbor.assistant"
+SHELL_NAME = "com.harbor.assistant.Shell"
+SHELL_PATH = "/com/harbor/assistant/Shell"
+SHELL_IFACE = "com.harbor.assistant.Shell1"
+WINDOWS_PATH = "/com/harbor/assistant/Windows"
+WINDOWS_IFACE = "com.harbor.assistant.Windows1"
+
+TIMEOUT_MS = 2000
+KEY_ACTIONS = ("ask", "ask-voice", "look", "search")
+
+# GNOME's own manager, which says which extensions the running shell has seen.
+_MANAGER = ("org.gnome.Shell.Extensions", "/org/gnome/Shell/Extensions", "org.gnome.Shell.Extensions")
+
+# Uuids the running shell has listed; None until someone asked.
+_seen: Optional[frozenset] = None
+
+
+def _user_dir(home: os.PathLike) -> Path:
+    return Path(home) / ".local" / "share" / "gnome-shell" / "extensions" / UUID
+
+
+def _read_enabled() -> Optional[tuple]:
+    """(enabled-extensions, disabled-extensions, user extensions allowed), or None when unreadable."""
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+
+        source = Gio.SettingsSchemaSource.get_default()
+        if source is None or source.lookup("org.gnome.shell", True) is None:
+            return None
+        s = Gio.Settings.new("org.gnome.shell")
+        return (
+            list(s.get_strv("enabled-extensions")),
+            list(s.get_strv("disabled-extensions")),
+            not s.get_boolean("disable-user-extensions"),
+        )
+    except Exception:
+        return None
+
+
+def extension_state(
+    home: os.PathLike,
+    data_dirs: Iterable[os.PathLike],
+    *,
+    enabled: Optional[tuple] = None,
+    seen: Optional[Iterable[str]] = None,
+    environ: Optional[dict] = None,
+) -> dict:
+    """{"offered", "installed", "enabled", "needs_logout"}, all bool.
+
+    `enabled` is (enabled uuids, disabled uuids, user extensions allowed) and defaults to GNOME's
+    settings; `seen` is the uuids the running shell knows and defaults to the last answer it gave.
+    A shell that has not been asked yet is not assumed to be missing the extension."""
+    env = os.environ if environ is None else environ
+    offered = "GNOME" in str(env.get("XDG_CURRENT_DESKTOP", "")).upper()
+    places = [_user_dir(home)] + [Path(d) / "gnome-shell" / "extensions" / UUID for d in data_dirs]
+    installed = any((p / "metadata.json").is_file() for p in places)
+    if enabled is None:
+        enabled = _read_enabled()
+    is_on = False
+    if enabled is not None:
+        on, off, allowed = enabled
+        is_on = UUID in on and UUID not in off and allowed
+    known = _seen if seen is None else frozenset(seen)
+    needs_logout = bool(installed and known is not None and UUID not in known)
+    return {"offered": offered, "installed": installed, "enabled": is_on, "needs_logout": needs_logout}
+
+
+def _variant(signature: str, *args: Any) -> Any:
+    from gi.repository import GLib
+
+    return GLib.Variant(signature, tuple(args))
+
+
+def refresh_seen(connection: Any, done: Callable[[bool], Any] = lambda _ok: None) -> None:
+    """Ask the shell which extensions it has loaded; `done(True)` when it answered."""
+    from gi.repository import Gio, GLib
+
+    def finished(conn: Any, result: Any) -> None:
+        global _seen
+        try:
+            listing = conn.call_finish(result).unpack()[0]
+        except Exception:
+            done(False)
+            return
+        _seen = frozenset(listing)
+        done(True)
+
+    connection.call(
+        _MANAGER[0], _MANAGER[1], _MANAGER[2], "ListExtensions", None,
+        GLib.VariantType("(a{sa{sv}})"), Gio.DBusCallFlags.NONE, TIMEOUT_MS, None, finished,
+    )
+
+
+def _remember_enabled(uuid: str) -> None:
+    """Add the extension to GNOME's list so it loads at the next log-in."""
+    try:
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+
+        s = Gio.Settings.new("org.gnome.shell")
+        current = list(s.get_strv("enabled-extensions"))
+        if uuid not in current:
+            s.set_strv("enabled-extensions", current + [uuid])
+        s.set_strv("disabled-extensions", [u for u in s.get_strv("disabled-extensions") if u != uuid])
+    except Exception:
+        pass
+
+
+def _copy_in(source_dir: Path, home: Path) -> str:
+    """Copy the bundled extension into place and compile its settings. "" or one sentence."""
+    try:
+        meta = json.loads((source_dir / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "The bundled GNOME extension is missing or damaged."
+    if meta.get("uuid") != UUID:
+        return "The bundled GNOME extension is not Harbor's."
+    dest = _user_dir(home)
+    try:
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source_dir, dest, ignore=shutil.ignore_patterns("__pycache__", "*.compiled"))
+    except OSError:
+        return "Harbor could not copy its GNOME extension into your home folder."
+    compiler = shutil.which("glib-compile-schemas")
+    if compiler and (dest / "schemas").is_dir():
+        try:
+            subprocess.run([compiler, str(dest / "schemas")], check=True, timeout=20,
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        except (OSError, subprocess.SubprocessError):
+            pass  # installed without its keys; the extension still places the card
+    return ""
+
+
+def install(
+    source_dir: os.PathLike,
+    done: Callable[[str], Any],
+    *,
+    connection: Any = None,
+    home: Optional[os.PathLike] = None,
+) -> None:
+    """Copy the bundled extension to ~/.local/share/gnome-shell/extensions and turn it on.
+
+    `done("")` when it worked, else one sentence. When GNOME has not seen the extension yet (a first
+    install on Wayland) it is still switched on for the next log-in, and `extension_state` then says
+    `needs_logout`. `connection` is the session bus; without one the files are copied and the rest
+    waits for a log-in."""
+    from gi.repository import Gio, GLib
+
+    home_path = Path(home) if home else Path(os.environ.get("HOME") or Path.home())
+
+    def after_copy(problem: str) -> bool:
+        if problem:
+            done(problem)
+            return False
+        if connection is None:
+            _remember_enabled(UUID)
+            done("")
+            return False
+
+        def enabled(conn: Any, result: Any) -> None:
+            def listed(ok: bool) -> None:
+                if not (ok and _seen is not None and UUID in _seen):
+                    _remember_enabled(UUID)
+                done("")
+
+            try:
+                conn.call_finish(result)
+            except Exception:
+                pass
+            refresh_seen(connection, listed)
+
+        connection.call(
+            _MANAGER[0], _MANAGER[1], _MANAGER[2], "EnableExtension", _variant("(s)", UUID),
+            GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, TIMEOUT_MS, None, enabled,
+        )
+        return False
+
+    def work() -> None:
+        problem = _copy_in(Path(source_dir), home_path)
+        GLib.idle_add(after_copy, problem)
+
+    threading.Thread(target=work, name="harbor-gnome-install", daemon=True).start()
+
+
+class GnomeExtension:
+    """The extension's bus object, from Harbor's side. Every call is asynchronous and quiet when the
+    extension is not there."""
+
+    def __init__(
+        self,
+        connection: Any,
+        *,
+        edge: Callable[[int], Any],
+        key: Callable[[str], Any],
+        button: Callable[[int, int], Any],
+        changed: Callable[[bool], Any],
+    ) -> None:
+        from gi.repository import Gio
+
+        self._conn = connection
+        self._edge, self._key, self._button, self._changed = edge, key, button, changed
+        self.present = False
+        self._keys_wanted = False
+        self._sub = connection.signal_subscribe(
+            SHELL_NAME, SHELL_IFACE, None, SHELL_PATH, None, Gio.DBusSignalFlags.NONE, self._signal
+        )
+        self._watch = Gio.bus_watch_name_on_connection(
+            connection, SHELL_NAME, Gio.BusNameWatcherFlags.NONE, self._appeared, self._vanished
+        )
+
+    def _appeared(self, *_args: Any) -> None:
+        self.present = True
+        if self._keys_wanted:
+            self.grab_keys(True)
+        self._changed(True)
+
+    def _vanished(self, *_args: Any) -> None:
+        was, self.present = self.present, False
+        if was:
+            self._changed(False)
+
+    def _signal(self, _conn: Any, _sender: Any, _path: Any, _iface: Any, name: str, params: Any) -> None:
+        args = params.unpack()
+        try:
+            if name == "EdgeTriggered":
+                self._edge(int(args[0]))
+            elif name == "KeyActivated":
+                self._key(str(args[0]))
+            elif name == "ButtonClicked":
+                self._button(int(args[0]), int(args[1]))
+        except Exception:
+            pass  # a handler's mistake must not stop the next signal
+
+    def _call(self, method: str, signature: Optional[str], *args: Any, reply: Optional[str] = None,
+              done: Optional[Callable[[Any], Any]] = None, path: str = SHELL_PATH,
+              iface: str = SHELL_IFACE) -> None:
+        if not self.present:
+            if done:
+                done(None)
+            return
+        from gi.repository import Gio, GLib
+
+        def finished(conn: Any, result: Any) -> None:
+            try:
+                value = conn.call_finish(result).unpack()
+            except Exception:
+                value = None
+            if done:
+                done(value)
+
+        self._conn.call(
+            SHELL_NAME, path, iface, method, GLib.Variant(signature, args) if signature else None,
+            GLib.VariantType(reply) if reply else None, Gio.DBusCallFlags.NONE, TIMEOUT_MS, None, finished,
+        )
+
+    def place(self, monitor: int, focus: bool) -> None:
+        self._call("PlaceCard", "(ib)", int(monitor), bool(focus))
+
+    def clear(self) -> None:
+        self._call("ClearCard", None)
+
+    def set_status(self, kind: str, count: int, progress: float, label: str) -> None:
+        self._call("SetStatus", "(sids)", kind, int(count), float(progress), label)
+
+    def grab_keys(self, on: bool) -> None:
+        self._keys_wanted = bool(on)
+        self._call("GrabKeys", "(b)", bool(on))
+
+    def work_areas(self, done: Callable[[list], Any]) -> None:
+        """`done([(x, y, width, height), ...])` per monitor, or [] when unavailable."""
+        self._call("WorkAreas", None, reply="(a(iiii))",
+                   done=lambda v: done([tuple(a) for a in v[0]] if v else []))
+
+    def focused_monitor(self, done: Callable[[int], Any]) -> None:
+        """`done(index)`, or -1 when unavailable."""
+        self._call("FocusedMonitor", None, reply="(i)", done=lambda v: done(v[0] if v else -1))
+
+    def version(self, done: Callable[[int], Any]) -> None:
+        """`done(protocol version)`, or 0 when unavailable."""
+        self._call("Version", None, reply="(i)", done=lambda v: done(v[0] if v else 0))
+
+    def close(self) -> None:
+        from gi.repository import Gio
+
+        self._keys_wanted = False
+        if self.present:
+            self._call("GrabKeys", "(b)", False)
+            self._call("ClearCard", None)
+        self._conn.signal_unsubscribe(self._sub)
+        Gio.bus_unwatch_name(self._watch)
+        self.present = False

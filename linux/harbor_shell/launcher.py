@@ -361,8 +361,11 @@ def _open_data_lock(environ) -> int:
         raise LaunchError(f"cannot lock Harbor's data folder at {path}: {error}") from None
 
 
-def _take_lock(fd: int, refusal: str) -> int:
-    """`fd`, locked. When the launcher that had the lock is gone its service is ending, so
+_LOCK_UNSUPPORTED = (errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL)
+
+
+def _take_lock(fd: int, folder: Path, refusal: str, advice: str) -> int:
+    """`fd`, a file in or for `folder`, locked. When the launcher that had the lock is gone its service is ending, so
     this waits for that; when it still runs, LaunchError(refusal)."""
     deadline = time.monotonic() + ORPHAN_TIMEOUT
     try:
@@ -378,7 +381,10 @@ def _take_lock(fd: int, refusal: str) -> int:
         os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
     except OSError as error:
         os.close(fd)
-        raise LaunchError(f"cannot lock Harbor's files: {error}") from None
+        if error.errno in _LOCK_UNSUPPORTED:
+            raise LaunchError(f"the disk that holds {folder} can't lock files, so Harbor can't keep its data "
+                              f"safe there. {advice}") from None
+        raise LaunchError(f"cannot lock {folder}: {error.strerror or error}") from None
     except LaunchError:
         os.close(fd)
         raise
@@ -547,8 +553,9 @@ class Launcher:
         databases."""
         root = paths.data_root(self.s.environ)
         self._data_lock_fd = _take_lock(
-            _open_data_lock(self.s.environ),
-            f"Harbor is already running with the same data ({root}). Ask there, or quit it and try again.")
+            _open_data_lock(self.s.environ), root,
+            f"Harbor is already running with the same data ({root}). Ask there, or quit it and try again.",
+            "Set HARBOR_HOME to a folder on this computer's own disk.")
 
     def _take_runtime_lock(self) -> None:
         """One launcher per runtime directory. Holding the lock also proves that key
@@ -557,8 +564,9 @@ class Launcher:
         The service holds the same lock until it has ended. When the launcher that took it
         is gone, its service is ending, so this waits for that rather than refusing."""
         self._lock_fd = _take_lock(
-            os.open(self.s.runtime / "launcher.lock", _LOCK_FLAGS, 0o600),
-            f"Harbor is already running with other data, and {self.s.runtime} has room for one. Quit it and try again.")
+            os.open(self.s.runtime / "launcher.lock", _LOCK_FLAGS, 0o600), self.s.runtime,
+            f"Harbor is already running with other data, and {self.s.runtime} has room for one. Quit it and try again.",
+            "Set XDG_STATE_HOME to a folder on this computer's own disk.")
         for name in ("engine.key", "app.key"):
             try:
                 os.unlink(self.s.runtime / name)

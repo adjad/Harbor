@@ -777,9 +777,14 @@ def test_every_route_that_changes_something_is_gated_or_checked():
 # The same, for the routes a Mac's service doesn't have: part -> its checked routes. Each part
 # fills in its own line in the change that adds the routes. A route a Mac also serves, even one that always
 # refuses there, goes in UNGATED_CHANGES.
+# Write {"POST /linux/x": "why it is safe"}: the hidden tool it is refused with, or who may call
+# it and why that is enough. GET is not here because GET never changes anything; no test can
+# tell, so review has to.
 LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # service/linux/api.py
     "foundation": {
+        "POST /linux/notify": "Only the card, which shows the notifications, may say a button on one was pressed "
+                              "(peers.is_shell).",
         "POST /linux/local_port": "Only the card may open the port (peers.is_shell). Anything with the app key may "
                                   "close it, which is always safe.",
     },
@@ -793,10 +798,10 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "desktop": set(),
     # secrets, vault and sandbox. Each needs this launch's app key, and no answer holds a password.
     "security": {
-        "POST /linux/secrets/unlock",        # opens the person's own password store, with their passphrase or dialog
-        "POST /linux/secrets/file",          # makes the encrypted file; refused while there is a keyring
-        "POST /linux/secrets/key",           # saves a cloud provider's or Study key, and no other password
-        "DELETE /linux/secrets/key",         # removes one of those, and no other password
+        "POST /linux/secrets/unlock": "Opens the person's own password store, with their passphrase or dialog.",
+        "POST /linux/secrets/file": "Makes the encrypted file, and is refused while there is a keyring.",
+        "POST /linux/secrets/key": "Saves a cloud provider's or Study key, and no other password.",
+        "DELETE /linux/secrets/key": "Removes a cloud provider's or Study key, and no other password.",
     },
     # voice and meetings
     "voice": set(),
@@ -845,6 +850,14 @@ def test_every_linux_only_route_that_changes_something_is_listed():
     # Decide whether a new one does a hidden tool's work and who may call it, then list it.
     assert sorted(served - set(listed)) == []
     assert sorted(set(listed) - served) == []
+
+
+def test_every_listed_linux_only_route_says_why_it_is_safe():
+    for part, routes in LINUX_ONLY_CHANGES.items():
+        assert not routes or isinstance(routes, dict), f"{part}: write each route with its reason"
+        for route in routes:
+            why = routes[route]
+            assert len(why.split()) >= 5 and why[0].isupper() and why.endswith("."), route
 
 
 def test_a_new_feature_route_is_noticed_even_one_left_out_of_the_schema():
