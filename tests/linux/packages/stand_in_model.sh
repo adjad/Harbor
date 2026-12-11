@@ -10,7 +10,7 @@ stand_in_model() {
     # The model file only has to look like the checked download: right size, and its stamp.
     as_person "/usr/bin/python3 -c \"
 import json, os, pathlib
-lock = json.load(open('/usr/lib/harbor/share/harbor/engine.lock.json'))['model']
+lock = json.load(open('/usr/lib/harbor/share/harbor/engine.lock.json'))['models'][0]
 path = pathlib.Path.home() / '.moe/engine/models' / lock['file']
 path.parent.mkdir(parents=True, mode=0o700)
 path.touch(); os.truncate(path, lock['size'])

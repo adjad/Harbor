@@ -7,6 +7,7 @@ from service import hostplatform
 from service.engine.linux import OWNER_ENV, managed
 
 AREA = "engine"
+TOOLS = {}
 
 
 def tools() -> dict[str, str]:
