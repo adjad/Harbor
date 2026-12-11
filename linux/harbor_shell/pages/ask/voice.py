@@ -11,6 +11,8 @@ class Voice:
         self.ctx, self._changed, self._said = ctx, changed, said
         self.state = self.heard = ""
         self.level = 0.0
+        self.speaking = False
+        """An answer is being read aloud."""
         self._stream: Any = None
         self._run = 0
 
@@ -19,8 +21,15 @@ class Voice:
         return {"loading": "Getting the microphone ready…", "listening": self.heard or "Listening…",
                 "finishing": self.heard or "One moment…"}.get(self.state, "")
 
+    def spoke(self, event: dict) -> None:
+        """The hub's "speaking" event."""
+        self.speaking = isinstance(event.get("speaking"), dict)
+        self._changed()
+
     def toggle(self) -> None:
-        if not self.state:
+        if self.speaking and not self.state:
+            self.ctx.api.post("/voice/speak/stop", {})
+        elif not self.state:
             self.start()
         elif self.state == "listening":
             self.state = "finishing"

@@ -38,6 +38,7 @@ class AskView(Gtk.Box):
         self._again: list[str] = []
         self._build()
         ctx.events.on("service", self._service)
+        ctx.events.on("speaking", self.voice.spoke)
         ctx.events.on("abilities", self._abilities)
         ctx.on_show(self._show)
         ctx.on_hide(self._hide)
@@ -130,6 +131,8 @@ class AskView(Gtk.Box):
         self.composer.focus()
 
     def _service(self, event: dict) -> None:
+        if event.get("state") != "ready":
+            self.voice.speaking = False
         self.model.service_changed(event.get("state", "starting"), event.get("detail", ""))
 
     def _restart(self) -> None:
@@ -154,7 +157,7 @@ class AskView(Gtk.Box):
             self._changed()
             return
         self.model.box = text
-        self.model.submit()
+        self.model.submit(by_voice=True)
 
     def _choose(self) -> None:
         self.ctx.choose_files("Attach a file", self._files, patterns=attachments.PATTERNS)
@@ -255,7 +258,7 @@ class AskView(Gtk.Box):
     def _holds(self) -> None:
         m = self.model
         for reason, on in (("answer", m.in_flight), ("typed", bool(m.box.strip() or m.attachment or m.reading)),
-                           ("draft", bool(m.draft and m.draft.editing)), ("voice", bool(self.voice.state)),
+                           ("draft", bool(m.draft and m.draft.editing)), ("voice", bool(self.voice.state or self.voice.speaking)),
                            ("report", self._report is not None)):
             (self.ctx.hold if on else self.ctx.release)(reason)
 
@@ -263,9 +266,10 @@ class AskView(Gtk.Box):
         state = self.voice.state
         self.hearing.set_visible(bool(state))
         self.hearing.words.set_text(self.voice.line)
-        self.mic.set_active(bool(state))
-        self.mic.set_icon("stop" if state == "listening" else "mic")
-        self.mic.set_tip("Finish" if state == "listening" else "Cancel" if state else "Ask by voice")
+        reading = self.voice.speaking and not state
+        self.mic.set_active(bool(state) or reading)
+        self.mic.set_icon("stop" if state == "listening" or reading else "mic")
+        self.mic.set_tip("Stop reading aloud" if reading else "Finish" if state == "listening" else "Cancel" if state else "Ask by voice")
 
     def _draw_commands(self) -> None:
         m = self.model

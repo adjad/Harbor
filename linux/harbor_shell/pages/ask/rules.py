@@ -42,6 +42,7 @@ SERVICE_MARKERS = ("[image attached]", "[document attached]", "[video clip attac
 class Prompt:
     text: str
     attachment: Attachment | None = None
+    by_voice: bool = False
 
     @property
     def shown(self) -> str:

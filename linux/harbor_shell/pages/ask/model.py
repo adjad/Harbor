@@ -148,6 +148,7 @@ class AskModel:
         self.loop_turn = False
         self.details = Details()
         self.trace = ""
+        self._spoken = False
         self.started = 0.0
 
     # ---- what the view asks
@@ -251,7 +252,7 @@ class AskModel:
 
     # ---- sending
 
-    def submit(self) -> None:
+    def submit(self, by_voice: bool = False) -> None:
         """Return, and the send button."""
         text = self.box.strip()
         if self.reading:
@@ -280,7 +281,7 @@ class AskModel:
             if not body:
                 return
             text = body
-        prompt = Prompt(text, self.attachment)
+        prompt = Prompt(text, self.attachment, by_voice)
         self.box, self.attachment = "", None
         self.recall.end()
         if self.service != "ready":
@@ -355,6 +356,9 @@ class AskModel:
         self.pending = self.draft = None
         self.phase, self.started = ROUTING, self._now()
         self.details.started = self.started
+        self._spoken = prompt.by_voice
+        if self.ctx.can("voice"):
+            self.ctx.api.post("/voice/speak/stop", {})      # the last answer, if it is still being read
         self._open(turn, prompt, again=True)
 
     def _open(self, turn: int, prompt: Prompt, *, again: bool) -> None:
@@ -457,6 +461,9 @@ class AskModel:
                          self.activity, draft=self.draft.id)
         else:
             reply = Turn("assistant", "The model returned an empty answer.", self.activity, error=True)
+        if not reply.error and self.ctx.can("voice"):
+            # The service knows whether the person wants answers read aloud.
+            self.ctx.api.post("/voice/speak", {"text": reply.text, "asked_by_voice": self._spoken})
         self._finish(turn, reply)
 
     def _finish(self, turn: int, reply: Turn) -> None:

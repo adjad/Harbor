@@ -465,3 +465,32 @@ def test_a_report_never_holds_the_conversation(ask, tmp_path):
     assert report.save(str(path), text) == "" and path.read_text() == text
     assert path.stat().st_mode & 0o077 == 0
     assert "Pick another folder" in report.save(str(tmp_path / "no" / "r.json"), text)
+
+
+# ---- answers read aloud
+
+def test_an_answer_is_offered_to_be_read_aloud_and_says_if_the_question_was_spoken(ask):
+    ask.ctx.abilities |= {"voice"}
+    ask.box = "What is due?"
+    ask.submit(by_voice=True)
+    assert ask.ctx.api.sent("POST", "/voice/speak/stop") == [{}], "a new question quiets the last answer"
+    ask.ctx.api.streams[-1].send({"type": "delta", "text": "Two things."}, {"type": "done"})
+    send(ask, "And tomorrow?").send({"type": "delta", "text": "Nothing."}, {"type": "done"})
+    assert ask.ctx.api.sent("POST", "/voice/speak") == [{"text": "Two things.", "asked_by_voice": True},
+                                                        {"text": "Nothing.", "asked_by_voice": False}]
+
+
+def test_errors_and_computers_without_a_voice_stay_quiet(ask):
+    send(ask, "What is due?").send({"type": "delta", "text": "Two things."}, {"type": "done"})
+    ask.ctx.abilities |= {"voice"}
+    send(ask, "And tomorrow?").send({"type": "done"})
+    assert ask.turns[-1].error and ask.ctx.api.sent("POST", "/voice/speak") == []
+
+
+def test_the_microphone_button_stops_the_reading_first(voice):
+    voice.spoke({"type": "speaking", "speaking": {"id": "s1"}})
+    voice.toggle()
+    assert voice.ctx.api.sent("POST", "/voice/speak/stop") == [{}] and voice.state == ""
+    voice.spoke({"type": "speaking", "speaking": None})
+    voice.toggle()
+    assert voice.state == "loading"
