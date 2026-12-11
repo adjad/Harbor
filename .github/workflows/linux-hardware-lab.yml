@@ -1,0 +1,68 @@
+name: Linux hardware lab
+
+# Measurements only, on this lab branch. Never a gate and never a release path.
+on:
+  push:
+    branches: ['lab/linux-hardware']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-hardware-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # lavapipe: Vulkan in software. qemu: Nehalem has SSE4.2 and no AVX; SandyBridge has AVX
+        # and no AVX2; qemu64 is plain x86-64. no-avx2: natively, with every AVX2+ variant removed.
+        case: [lavapipe, cpu-Nehalem, cpu-SandyBridge, cpu-qemu64, no-avx2]
+    name: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the software Vulkan driver and qemu
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan1 qemu-user
+      - name: Fetch the pinned engine
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"
+          import json
+          e = json.load(open("linux/engine.lock.json"))["engine"]; a = e["assets"]["x86_64"]
+          print(e["base_url"] + a["name"], a["sha256"], a["name"], e["root"])
+          PY
+          read -r url sha name root < "$RUNNER_TEMP/engine.txt"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/$name" "$url"
+          echo "$sha  $RUNNER_TEMP/$name" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/engine" && tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/engine"
+          echo "SERVER=$RUNNER_TEMP/engine/$root/llama-server" >> "$GITHUB_ENV"
+      - name: Fetch the pinned small model
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/model.txt"
+          import json
+          m = json.load(open("linux/engine.lock.json"))["models"][0]
+          print(f"https://huggingface.co/{m['repo']}/resolve/{m['revision']}/{m['file']}", m["sha256"], m["file"], m["id"])
+          PY
+          read -r url sha file id < "$RUNNER_TEMP/model.txt"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/$file" "$url"
+          echo "$sha  $RUNNER_TEMP/$file" | sha256sum -c -
+          echo "MODEL_FILE=$RUNNER_TEMP/$file" >> "$GITHUB_ENV"; echo "MODEL_ID=$id" >> "$GITHUB_ENV"
+      - name: Run
+        run: bash scripts/linux_engine_lab/hardware.sh "${{ matrix.case }}"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hardware-${{ matrix.case }}
+          path: lab-out
+          retention-days: 30
