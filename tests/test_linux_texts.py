@@ -92,7 +92,9 @@ class Phone:
         for t in rows[:count]:
             self.say("conversationUpdated", wire(t))
 
-    def send(self, device, number, body):
+    def send(self, device, number, body, wanted=lambda: True):
+        if not wanted():
+            raise Unavailable(kdeconnect.STOPPED)
         self.sent.append((number, body))
         for make in self.after_send:
             self.say("conversationUpdated", wire(make(number, body)))
@@ -134,11 +136,10 @@ async def ready(phone):
 
 # -- numbers ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("bad", ["", "Ana", "ana@example.com", None, 5, "+1 (202) 555-01", "12025550123;ext=4",
+@pytest.mark.parametrize("bad", ["", "Ana", "ana@example.com", None, 5, "12025550123;ext=4",
+                                 "555-0123/0188", "5550123\n5550188", "5550123\u20285550188", "+44 (0)7700 900123",
                                  "+12025550123\n+12025550188", "tel:+12025550123", "٠١٢٣٤٥٦٧٨٩"])
 def test_a_text_goes_only_to_something_that_is_a_phone_number(bad):
-    if bad == "+1 (202) 555-01":
-        pytest.importorskip("phonenumbers")
     with pytest.raises(ValueError):
         numbers.dialable(bad)
 
@@ -290,8 +291,8 @@ def test_a_text_the_phone_marks_failed_is_reported_failed(phone):
 
 @pytest.mark.parametrize("what", [
     [], [copy(OUTBOX)], [copy(feed.QUEUED)], [copy(INBOX)], [copy(people=(BEN,))], [copy(body="Something else")],
-    [copy(ago=600)], [copy(people=(ANA, BEN), group=True)]],
-    ids=["nothing", "outbox", "queued", "incoming", "other person", "other words", "old", "group"])
+    [copy(ago=600)], [copy(ago=30)], [copy(people=(ANA, BEN), group=True)]],
+    ids=["nothing", "outbox", "queued", "incoming", "other person", "other words", "old", "a little old", "group"])
 def test_anything_less_is_left_open_and_never_sent_twice(phone, what):
     phone.after_send = what
     assert sent(phone)["delivery"] == "uncertain"
@@ -358,7 +359,7 @@ def test_a_disconnected_phone_sends_nothing(phone):
 
 
 def test_a_failure_after_the_handover_is_unknown_to_the_caller(phone):
-    def broken(device, number, body):
+    def broken(device, number, body, wanted):
         phone.sent.append((number, body))
         raise bus.BusError("org.freedesktop.DBus.Error.NoReply", "no answer")
 
@@ -385,6 +386,131 @@ def test_a_refusal_reaches_the_caller_as_not_attempted(phone):
     finally:
         stop()
     assert (result["status"], result["dispatch_started"]) == ("not_attempted", False)
+
+
+async def _read_first():
+    """A source that hears the phone but has not read it yet."""
+    src = source.SOURCE
+    src._owner, src._stop_listening = src.link.owner(), src.link.listen(DEVICE, src.heard)
+    return src
+
+
+def test_nothing_is_sent_before_the_phone_was_read_once(phone):
+    async def go():
+        await _read_first()
+        await send.send_message(event())
+    with pytest.raises(executors.NotAttempted):
+        asyncio.run(go())
+    assert phone.sent == []
+
+
+def test_the_same_words_typed_on_the_phone_before_the_send_prove_nothing(phone):
+    """Harbor had not heard of it: the copy is found by reading the conversation again."""
+    typed = text("On my way", uid=80, ago=2, kind=SENT, read=True)
+
+    async def go():
+        await ready(phone)
+        phone.held.append(typed)
+        phone.after_send = [lambda number, body: typed]
+        return await send.send_message(event())
+    assert asyncio.run(go())["delivery"] == "uncertain"
+
+
+def test_with_the_conversation_unread_a_copy_proves_nothing_but_is_still_claimed(phone):
+    async def go():
+        await ready(phone)
+        answer, phone.request = phone.request, lambda *a: None      # the phone says nothing back
+        phone.after_send = [copy()]
+        first = await send.send_message(event())
+        phone.request = answer
+        assert send._open == []
+        return first
+    source.REFRESH_S, before = 0.05, source.REFRESH_S
+    try:
+        assert asyncio.run(go())["delivery"] == "uncertain"
+    finally:
+        source.REFRESH_S = before
+    assert len(phone.sent) == 1
+
+
+def test_disconnecting_stops_a_send_that_has_not_left(phone):
+    async def go():
+        await ready(phone)
+        loop = asyncio.get_running_loop()
+        real = phone.send
+
+        def slow(device, number, body, wanted):
+            asyncio.run_coroutine_threadsafe(source.SOURCE.disconnect(), loop).result(5)
+            real(device, number, body, wanted)
+        phone.send = slow
+        await send.send_message(event())
+    with pytest.raises(executors.NotAttempted) as why:
+        asyncio.run(go())
+    assert phone.sent == [] and str(why.value) == kdeconnect.WHY[kdeconnect.STOPPED]
+    assert send._open == []
+
+
+def test_disconnecting_ends_the_wait_for_a_copy(phone, monkeypatch):
+    monkeypatch.setattr(send, "WAIT_S", 30)
+
+    async def go():
+        await ready(phone)
+        task = asyncio.create_task(send.send_message(event()))
+        while not phone.sent:
+            await asyncio.sleep(0.01)
+        await source.SOURCE.disconnect()
+        phone.asked.clear()
+        result = await asyncio.wait_for(task, 3)
+        return result
+    assert asyncio.run(go())["delivery"] == "uncertain"
+    assert phone.asked.count(("all",)) <= 1
+
+
+def test_a_feed_being_saved_never_lands_after_the_erase(phone, monkeypatch):
+    import threading
+    started, go_on, order = threading.Event(), threading.Event(), []
+    real = imessage_tools.cache_messages
+
+    def slow(lines, available, *a, **k):
+        if available:
+            started.set()
+            go_on.wait(5)
+        order.append(available)
+        return real(lines, available, *a, **k)
+
+    async def go():
+        source.SOURCE.start()
+        await asyncio.to_thread(started.wait, 5)
+        stopping = asyncio.create_task(source.SOURCE.disconnect())
+        await asyncio.sleep(0.1)
+        assert not stopping.done()
+        go_on.set()
+        await stopping
+    monkeypatch.setattr(imessage_tools, "cache_messages", slow)
+    asyncio.run(go())
+    assert order[-1] is False and "Lunch" not in imessage_tools._lines
+
+
+def test_a_text_that_comes_during_a_round_is_published_soon(phone, monkeypatch):
+    monkeypatch.setattr(source, "ROUND_S", 30)
+
+    async def go():
+        src = source.SOURCE
+        save, late = src._save, [text("late one", uid=70, ago=1)]
+
+        async def saving(write):
+            await save(write)
+            if late and src._loaded:
+                phone.say("conversationUpdated", wire(late.pop()))
+        src._save = saving
+        src.start()
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if "late one" in imessage_tools._lines:
+                break
+        await src.stop()
+    asyncio.run(go())
+    assert "late one" in imessage_tools._lines
 
 
 # -- what KDE Connect is asked ---------------------------------------------------------
@@ -432,6 +558,13 @@ def test_an_older_kde_connect_is_refused_before_anything_is_handed_over():
     with pytest.raises(Unavailable) as why:
         kde(link).send(DEVICE, ANA, "hi")
     assert why.value.kind == kdeconnect.TOO_OLD and "sendSms" not in [c[1] for c in link.calls]
+
+
+def test_a_send_no_longer_wanted_is_dropped_at_the_last_moment():
+    link = Link()
+    with pytest.raises(Unavailable):
+        kde(link).send(DEVICE, ANA, "hi", lambda: False)
+    assert "sendSms" not in [c[1] for c in link.calls]
 
 
 @pytest.mark.parametrize("name,proves_nothing_left", [
@@ -515,6 +648,32 @@ def test_an_unreachable_phone_holds_texts_and_not_mail(phone, monkeypatch):
     finally:
         for stop in stops:
             stop()
+
+
+def test_scheduled_texts_to_one_person_stay_in_order(phone, monkeypatch):
+    from service.assistant import scheduler
+    from service.assistant.outbound_queue import outbound_queue
+    rows = [{"id": n, "channel": c, "recipient": "x", "display": "x", "subject": "", "body": n, "when_ts": 1}
+            for n, c in (("t1", "message"), ("m1", "email"), ("t2", "message"))]
+    done, near = [], iter([True, False])
+    for name, value in {"sweep_stale": lambda: [], "recover_in_flight": lambda: None, "due": lambda: rows,
+                        "unacknowledged_unknown": lambda: [], "claim": lambda i: True,
+                        "release": lambda i: done.append(("back", i)),
+                        "mark": lambda i, *a: done.append((a[0], i))}.items():
+        monkeypatch.setattr(outbound_queue, name, value)
+
+    async def can(channel):
+        return True if channel == "email" else next(near)
+
+    async def carry_out(kind, payload, *a, **k):
+        if kind == "send_email":
+            return {"ok": True, "status": "succeeded", "error": ""}
+        return {"ok": False, "status": "not_attempted", "dispatch_started": False, "error": "x"}
+    monkeypatch.setattr(scheduler, "_can_send", can)
+    monkeypatch.setattr("service.assistant.outbox.request", carry_out)
+    monkeypatch.setattr("service.safety.read_only", lambda: False)
+    asyncio.run(scheduler._fire_scheduled_sends())
+    assert done[0] == ("back", "t1") and [i for _, i in done] == ["t1", "m1"]
 
 
 def test_text_me_needs_a_connected_phone_and_a_number(phone):

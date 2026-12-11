@@ -38,6 +38,10 @@ from service.platforms.base import words as chat_words
 from service.tools.registry import not_done, register
 from service.tools.timeranges import WHEN_ARG
 
+# What the model is told a text is: there is no iMessage on Linux.
+_TEXTS = "texts (SMS)" if hostplatform.IS_LINUX else "iMessage/SMS"
+_OR_ADDRESS = "" if hostplatform.IS_LINUX else ", iMessage address,"
+
 _MAX_RESPONSE_CHARS = 3000
 _EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 
@@ -1322,7 +1326,7 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
     {"type": "object",
      "properties": {
          "channel": {"type": "string", "enum": ["email", "message"],
-                     "description": "'email' for mail, 'message' for iMessage/SMS"},
+                     "description": "'email' for mail, 'message' for " + _TEXTS},
          "to": {"type": "string",
                 "description": "exactly one email address, phone number, or "
                                "contact name; use a separate schedule_send "
@@ -1765,7 +1769,7 @@ async def draft_email(to: str, subject: str, body: str, cc: str = "") -> str:
     {"type": "object",
      "properties": {
          "to": {"type": "string",
-                "description": "phone number, iMessage address, or contact name"},
+                "description": f"phone number{_OR_ADDRESS} or contact name"},
          "text": {"type": "string", "description": "the message to prefill"},
      },
      "required": ["to", "text"]},
@@ -1973,14 +1977,15 @@ TEXT_FORWARDING_HINT = ("To send SMS texts from this Mac, turn on Text Message F
     "it: don't stop at a draft or a contact lookup (draft_message only if they say draft / "
     "don't send; schedule_send only for a later time they name). If the text needs facts "
     "(schedule, weather, a price), read them first, then call this in the same turn. `to`: a "
-    "phone, iMessage email or saved contact NAME, resolved automatically; view_messages never "
+    + ("phone number" if hostplatform.IS_LINUX else "phone, iMessage email")
+    + " or saved contact NAME, resolved automatically; view_messages never "
     "shows numbers. Put the full text in `text` once, short, in the user's voice, no "
     "sign-off; the confirmation card shows it. To the user's OWN address it is refused once; "
     "retry with confirmed_self_send=true only if their own words just confirmed it.",
     {"type": "object",
      "properties": {
          "to": {"type": "string",
-                "description": "phone number or iMessage email address"},
+                "description": "phone number" if hostplatform.IS_LINUX else "phone number or iMessage email address"},
          "text": {"type": "string", "description": "the message to send"},
          "confirmed_self_send": {"type": "boolean",
                                  "description": "set true ONLY on a retry, after the user has explicitly confirmed they mean to message themselves"},
@@ -2133,7 +2138,7 @@ def _chat_preview(args: dict) -> str:
 @register(
     "send_chat",
     f"Send a {chat_app_names()} message to a chat the user picked; always confirmed first. "
-    "`app` required. Short `text`, in the user's voice. iMessage/SMS: send_message.",
+    "`app` required. Short `text`, in the user's voice. " + _TEXTS + ": send_message.",
     {"type": "object",
      "properties": {
          "app": {"type": "string", "enum": list(PLATFORM_IDS)},

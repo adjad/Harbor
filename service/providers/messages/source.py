@@ -27,10 +27,12 @@ from service.providers.messages.kdeconnect import WHY, KdeConnect, Unavailable, 
 log = logging.getLogger(__name__)
 
 ROUND_S = 240.0             # a publication expires after 600 s, so never longer than half that
+RETRY_S = 60.0              # after a round that failed
 SETTLE_S = 2.0              # quiet time after a signal before reading
 THREADS = 300
 DEEP_THREADS, DEEP, SHALLOW, AGAIN = 25, 200, 50, 30
 LOAD_WAIT_S = 8.0
+REFRESH_S = 4.0
 
 OFF = "No phone is connected for texts. Connect one in Harbor's Settings."
 STARTING = "Harbor is still reading the texts on your phone."
@@ -65,13 +67,15 @@ class Source:
         self._loaded: dict[int, tuple] = {}     # thread -> its newest text when last loaded
         self._more: set[int] = set()            # threads that hold more than was read
         self._owner = ""
+        self._read_once = False                 # every conversation was read since the daemon started
+        self._unpublished = False               # a new text came after the last feed was built
+        self._writing: asyncio.Future | None = None     # the thread now saving a feed
         self._watchers: list[Callable[[Text], None]] = []
         self._file_watchers: list[Callable[[str, str], None]] = []
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake = asyncio.Event()
         self._stop_listening = None
-        self._heard = 0.0
 
     # -- on and off ------------------------------------------------------------------
 
@@ -83,7 +87,8 @@ class Source:
         self._loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
         self._set("working", STARTING)
-        self._task = self._loop.create_task(self._run(phone["device"]), name="phone texts")
+        from service.linux import capabilities
+        self._task = capabilities.background(self._run(phone["device"]), "phone-texts")
 
     async def stop(self) -> None:
         task, self._task = self._task, None
@@ -92,12 +97,18 @@ class Source:
             await asyncio.gather(task, return_exceptions=True)
         self._quiet()
         self._forget()
+        # Cancelling the task doesn't stop a thread that is saving a feed. Whoever erases the
+        # texts next must come after it.
+        if self._writing is not None:
+            await asyncio.wait({self._writing})
 
     async def disconnect(self) -> None:
         """Stop, forget the phone and erase the texts read from it."""
+        from service.providers.messages import send
         from service.tools import cache_store, imessage_tools
         _settings_path().unlink(missing_ok=True)
         await self.stop()
+        send.forget()
         self._set("off", OFF)
         await asyncio.to_thread(imessage_tools.cache_messages, "", False, OFF, "not_paired")
         await asyncio.to_thread(cache_store.save, "messages", "")
@@ -111,7 +122,7 @@ class Source:
         with self._lock:
             for held in (self._texts, self._held, self._loaded, self._more):
                 held.clear()
-            self._owner = ""
+            self._owner, self._read_once, self._unpublished = "", False, False
 
     def _set(self, kind: str, detail: str) -> None:
         changed = self.state[0] != kind
@@ -124,8 +135,8 @@ class Source:
 
     @property
     def listening(self) -> bool:
-        """Whether the phone's own copy of a text would be heard now."""
-        return bool(self._owner) and self._stop_listening is not None
+        """Whether what the phone held was read, and its copy of a new text would be heard."""
+        return self._read_once and bool(self._owner) and self._stop_listening is not None
 
     def texts(self) -> list[Text]:
         with self._lock:
@@ -154,11 +165,12 @@ class Source:
             text = parse(values[0])
             if text is None:
                 return
-            new = self._keep(text)
+            new = self._keep(text, sender)
+            if new is None:
+                return
             for seen in list(self._watchers):
                 seen(text)
-            if new and time.monotonic() - self._heard > 1:
-                self._heard = time.monotonic()
+            if new:
                 self.wake()
         elif member == "conversationLoaded" and len(values) >= 2:
             with self._lock:
@@ -167,18 +179,25 @@ class Source:
             for seen in list(self._file_watchers):
                 seen(str(values[0]), str(values[1]))
 
-    def _keep(self, text: Text) -> bool:
+    def _keep(self, text: Text, owner: str) -> bool | None:
+        """Whether it is new; None when the phone was let go while the text was on its way."""
         with self._lock:
+            if not owner or owner != self._owner:
+                return None
             new = text.key not in self._texts
             self._texts[text.key] = text
+            self._unpublished = self._unpublished or new
             return new
 
     # -- reading ---------------------------------------------------------------------
 
     async def _run(self, device: str) -> None:
         while True:
+            self._wake.clear()          # before the round: a text that comes during it counts
+            worked = False
             try:
                 await self._round(device)
+                worked = True
             except Unavailable as why:
                 await self._publish_failure(why.kind, str(why))
             except asyncio.CancelledError:
@@ -186,9 +205,10 @@ class Source:
             except Exception as error:  # noqa: BLE001 - the next round tries again
                 log.warning("phone texts: a read failed (%s)", type(error).__name__)
                 await self._publish_failure("unreadable", FAILED)
-            self._wake.clear()
+            if worked and not self._unpublished:
+                self._wake.clear()      # what was heard is already in the feed
             try:
-                await asyncio.wait_for(self._wake.wait(), ROUND_S)
+                await asyncio.wait_for(self._wake.wait(), ROUND_S if worked else RETRY_S)
                 await asyncio.sleep(SETTLE_S)
             except asyncio.TimeoutError:
                 pass
@@ -206,12 +226,29 @@ class Source:
         await asyncio.to_thread(link.request_all, device)
         await asyncio.sleep(SETTLE_S)
         for text in await asyncio.to_thread(link.newest, device):
-            self._keep(text)
+            self._keep(text, self._owner)
         first = not self._loaded
         if first:
             await self._publish()
-        if await self._load(device) or not first:
+        loaded = await self._load(device)
+        self._read_once = True
+        if loaded or not first:
             await self._publish()
+
+    async def refresh(self, device: str, person: str) -> bool:
+        """Read one person's newest texts again, so that everything already on the phone is
+        known. False when the phone didn't answer in time."""
+        mine = [t for t in self._newest() if t.people == (person,) and not t.group]
+        if not mine:
+            # No conversation was found by the last full reading. One begun since then
+            # announces itself, and asking for all of them brings back any that did not.
+            await asyncio.to_thread(self.link.request_all, device)
+            await asyncio.sleep(min(SETTLE_S, REFRESH_S))
+            mine = [t for t in self._newest() if t.people == (person,) and not t.group]
+        for top in mine:
+            if await self._load_thread(device, top.thread, AGAIN, REFRESH_S) is None:
+                return False
+        return True
 
     def _newest(self) -> list[Text]:
         """Each conversation's newest text, newest first."""
@@ -241,17 +278,18 @@ class Source:
             loaded = True
         return loaded
 
-    async def _load_thread(self, device: str, thread: int, want: int) -> int | None:
+    async def _load_thread(self, device: str, thread: int, want: int, wait: float | None = None) -> int | None:
         """How many texts KDE Connect now holds of it, or None when the phone didn't answer."""
+        wait = LOAD_WAIT_S if wait is None else wait
         with self._lock:
             self._held.pop(thread, None)
         await asyncio.to_thread(self.link.request, device, thread, want)
-        if not await self._until(lambda: thread in self._held, LOAD_WAIT_S):
+        if not await self._until(lambda: thread in self._held, wait):
             return None
         count = min(self._held[thread], want)
         if count:
             await asyncio.to_thread(self.link.page, device, thread, count)
-            await self._until(lambda: sum(t.thread == thread for t in self.texts()) >= count, LOAD_WAIT_S / 2)
+            await self._until(lambda: sum(t.thread == thread for t in self.texts()) >= count, wait / 2)
         return self._held.get(thread, 0)
 
     @staticmethod
@@ -266,7 +304,8 @@ class Source:
     # -- publishing ------------------------------------------------------------------
 
     def lines(self) -> str:
-        texts = self.texts()
+        with self._lock:
+            texts, self._unpublished = list(self._texts.values()), False
         answered: dict[int, int] = {}
         for text in texts:
             if not text.incoming and text.kind != feed.DRAFT:
@@ -280,13 +319,17 @@ class Source:
 
         def write() -> None:
             cache_messages(self.lines(), True, defer_lane_hash=True)
-        await asyncio.to_thread(write)
+        await self._save(write)
         self._set("ok", "")
+
+    async def _save(self, write: Callable[[], None]) -> None:
+        self._writing = asyncio.get_running_loop().run_in_executor(None, write)
+        await asyncio.shield(self._writing)
 
     async def _publish_failure(self, kind: str, reason: str) -> None:
         from service.tools.imessage_tools import cache_messages
         self._set(kind, reason)
-        await asyncio.to_thread(cache_messages, "", False, reason, kind)
+        await self._save(lambda: cache_messages("", False, reason, kind))
 
 
 SOURCE = Source()

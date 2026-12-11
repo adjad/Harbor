@@ -49,7 +49,12 @@ def canonical(raw: str, country: str | None = None) -> str:
 def dialable(raw: str) -> str:
     """The number as KDE Connect is given it. Raises ValueError, with a sentence, for
     anything that isn't plainly one phone number."""
-    compact = _SPACING.sub("", raw.strip()) if isinstance(raw, str) else ""
+    raw = raw.strip() if isinstance(raw, str) else ""
+    # "555-0123/0188" and two lines are two numbers, and the "(0)" of "+44 (0)77..." is not
+    # dialled after the country code. Joining the digits would make some other number.
+    if re.search(r"[/\n\r\t\v\f\x85\u2028\u2029]", raw) or (raw.startswith("+") and re.search(r"\(\s*0\s*\)", raw)):
+        raise ValueError("Write the number as one full phone number, such as +15550100199.")
+    compact = _SPACING.sub("", raw)
     if not re.fullmatch(r"\+[1-9][0-9]{6,14}|[0-9]{3,15}", compact):
         raise ValueError("Texts from this computer go to phone numbers only.")
     return compact

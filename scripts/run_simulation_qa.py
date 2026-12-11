@@ -949,6 +949,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_browser_history.py",
     # Texts on Linux: an invented phone in plain Python, no D-Bus, no real send.
     "tests/test_linux_texts.py",
+    "tests/test_linux_phone_accounts.py",
     # Discord adapter: a faked Gateway and an httpx MockTransport; no network or Keychain.
     "tests/test_platform_discord.py",
     "tests/test_platform_slack.py",   # faked Slack Web API and Socket Mode; no network or Keychain

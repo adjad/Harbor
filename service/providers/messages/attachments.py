@@ -75,10 +75,12 @@ def _cache_root() -> Path:
 
 def _read(path: str, part: Part) -> bytes | str:
     """The file's bytes, or why not."""
-    root = os.path.realpath(_cache_root())
-    real = os.path.realpath(path)
-    if (not os.path.isabs(path) or os.path.normpath(path) != path or not real.startswith(root + os.sep)
-            or not os.path.relpath(real, root).startswith("kdeconnect")
+    given = str(_cache_root())
+    root = os.path.realpath(given)
+    inside = os.path.relpath(path, given) if os.path.isabs(path) else ""
+    real = os.path.join(root, inside)
+    if (not inside.startswith("kdeconnect") or os.path.normpath(path) != path
+            or os.path.realpath(path) != real           # a link somewhere below the cache folder
             or unquote(os.path.basename(real)) != unquote(part.key)):
         return "unreadable"
     try:

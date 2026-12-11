@@ -4,7 +4,9 @@ IMPORTANT rules:
 - NotAttempted is raised only before KDE Connect was given the text. From then on every
   failure is unknown, and nothing here or above sends it again.
 - "sent" is said only when the phone's own copy of this text comes back as a sent message:
-  same number, same words, not seen before, and newer than the moment of sending.
+  same number, same words, dated no earlier than the sending, and not among the texts the
+  phone held just before. Those are read again right before the send; if that fails, the
+  text still goes, and its outcome is left open.
 - "delivered" is never said. KDE Connect has no delivery reports.
 - The event's number is used as it was approved. Nothing is looked up or guessed here.
 """
@@ -26,7 +28,7 @@ MAX_CHARS = 5000
 START_WITHIN_S = 12.0       # the caller stops waiting after 45 s: a send that starts late is refused
 WAIT_S = 22.0
 ASK_AGAIN_S = 6.0           # phones don't always announce their own texts, so they are asked
-CLOCK_SLACK_MS = 120_000    # how far the phone's clock may run behind this computer's
+CLOCK_SLACK_MS = 5_000      # how far the phone's clock may run behind this computer's
 
 KEEP_OPEN_S = 900.0         # how long an unproven send still claims a late copy
 
@@ -40,7 +42,8 @@ def _words(text: str) -> str:
 class _Proof:
     """One text handed to the phone, waiting for the phone's own copy of it."""
 
-    def __init__(self, number: str, text: str, known: list[Text]):
+    def __init__(self, number: str, text: str, known: list[Text], certain: bool = True):
+        self.certain = certain      # every text already on the phone is in `known`
         self.number, self.words = canonical(number), _words(text)
         self.known = {t.key for t in known}
         mine = [t.date_ms for t in known if t.people == (self.number,)]
@@ -67,6 +70,11 @@ def _take(text: Text) -> None:
             proof.found = text
             proof.seen.set()
             return
+
+
+def forget() -> None:
+    """Drop the numbers and words of sends still waiting. The phone was disconnected."""
+    _open.clear()
 
 
 def _watch(texts) -> None:
@@ -97,22 +105,31 @@ async def send_message(event: dict) -> dict:
         raise NotAttempted(str(why)) from None
     except Exception:  # noqa: BLE001 - only the check ran
         raise NotAttempted("Harbor couldn't check your phone, so nothing was sent.") from None
-    if time.monotonic() - began > START_WITHIN_S or source.chosen() != phone:
-        raise NotAttempted("Your phone took too long to answer, so nothing was sent.")
     if not texts.listening:
-        raise NotAttempted("Harbor is still connecting to your phone. Try again in a moment.")
+        raise NotAttempted("Harbor is still reading the texts on your phone. Try again in a moment.")
     _watch(texts)
-    proof = _Proof(number, body, texts.texts())
+    try:
+        certain = await texts.refresh(phone["device"], canonical(number))
+    except Exception as error:  # noqa: BLE001 - only reading was tried
+        log.info("phone texts: could not read before a send (%s)", type(error).__name__)
+        certain = False
+
+    def wanted() -> bool:
+        return source.chosen() == phone and time.monotonic() - began <= START_WITHIN_S
+    if not wanted():
+        raise NotAttempted("Your phone took too long to answer, so nothing was sent.")
+    proof = _Proof(number, body, texts.texts(), certain)
     _open.append(proof)
     try:
-        await asyncio.to_thread(texts.link.send, phone["device"], number, body)
+        await asyncio.to_thread(texts.link.send, phone["device"], number, body, wanted)
     except Unavailable as why:
-        _open.remove(proof)
+        if proof in _open:
+            _open.remove(proof)
         raise NotAttempted(str(why)) from None
     await _wait(texts, phone["device"], proof)
     texts.wake()
     result = {"ok": True, "status": "succeeded", "error": "", "delivery_service": "SMS"}
-    if proof.found is None:
+    if proof.found is None or not proof.certain:
         return {**result, "delivery": "uncertain"}
     if proof.found.kind == feed.FAILED:
         return {**result, "delivery": "failed", "delivery_error": "The phone shows it as not sent."}
@@ -121,7 +138,7 @@ async def send_message(event: dict) -> dict:
 
 async def _wait(texts, device: str, proof: _Proof) -> None:
     ends = time.monotonic() + WAIT_S
-    while (left := ends - time.monotonic()) > 0:
+    while (left := ends - time.monotonic()) > 0 and proof in _open:     # gone after forget()
         try:
             await asyncio.wait_for(proof.seen.wait(), min(left, ASK_AGAIN_S))
             return

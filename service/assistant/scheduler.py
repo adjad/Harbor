@@ -481,7 +481,10 @@ async def _fire_scheduled_sends() -> None:
         rows = [row for row in rows if ready[row["channel"]]]
     elif rows and not await app_connected():
         return
+    held: set[str] = set()          # Linux: kinds whose way out was lost during this pass
     for row in rows:
+        if row["channel"] in held:
+            continue                # in order: a later one never overtakes the one put back
         if not outbound_queue.claim(row["id"]):
             continue
         if read_only():
@@ -516,6 +519,7 @@ async def _fire_scheduled_sends() -> None:
             # tick. The rest of this pass would only meet the same absence.
             outbound_queue.release(row["id"])
             if hostplatform.IS_LINUX:
+                held.add(row["channel"])
                 continue
             break
         # Messages accepting a text is not the text going out: the app reads

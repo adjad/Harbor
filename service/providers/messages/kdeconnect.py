@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 from xml.etree import ElementTree
 
 from service.linux import bus
@@ -25,12 +26,14 @@ PLUGIN = "kdeconnect_sms"
 MISSING, NOT_PAIRED, OFFLINE, PLUGIN_OFF, NO_PERMISSION, TOO_OLD = (
     "kdeconnect_missing", "not_paired", "phone_offline", "plugin_disabled", "permission_missing",
     "kdeconnect_too_old")
+STOPPED = "stopped"
 WHY = {
     MISSING: "KDE Connect isn't running on this computer. Install it, then open it once.",
     NOT_PAIRED: "Your phone isn't paired with KDE Connect any more. Pair it again in KDE Connect.",
     OFFLINE: "Harbor can't reach your phone. Check that it is on, on the same network and has KDE Connect open.",
     PLUGIN_OFF: "Texts are turned off for your phone in KDE Connect. Turn on the SMS plugin there.",
     NO_PERMISSION: "Your phone isn't sharing its texts. Open KDE Connect on the phone and allow SMS.",
+    STOPPED: "The text was stopped before it reached your phone, so nothing was sent.",
     TOO_OLD: "This version of KDE Connect can't send texts for Harbor. Update it.",
 }
 # Errors that prove the call reached nothing that could act on it.
@@ -141,8 +144,9 @@ class KdeConnect:
         """Ask for one attached file; the attachmentReceived signal says where it is."""
         self._sms(device, "getAttachment", "xs", (part.id, part.key))
 
-    def send(self, device: str, number: str, text: str) -> None:
-        """Hand one text to the phone. Unavailable proves nothing was handed over. Any other
+    def send(self, device: str, number: str, text: str, wanted: Callable[[], bool] = lambda: True) -> None:
+        """Hand one text to the phone, if `wanted()` still holds at the last moment.
+        Unavailable proves nothing was handed over. Any other
         exception, and a plain return, leave open whether it goes out."""
         handed_over = False
         try:
@@ -151,6 +155,8 @@ class KdeConnect:
                 path = device_path(device) + "/sms"
                 if "avsavx" not in _methods(link, path, SMS).get("sendSms", set()):
                     raise Unavailable(TOO_OLD)
+                if not wanted():
+                    raise Unavailable(STOPPED)
                 handed_over = True
                 link.call(SERVICE, path, SMS, "sendSms", "avsavx",
                           ([("(s)", (number,))], text, [], -1), timeout=10.0)
