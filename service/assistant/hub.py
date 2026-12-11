@@ -11,6 +11,8 @@ import asyncio
 import time
 import threading
 import json
+import logging
+from typing import Callable
 
 from service import quiet_hold
 
@@ -28,6 +30,8 @@ class Hub:
         self._sub_loops: dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
         self._waiters: set[asyncio.Future] = set()
         self._last_unsubscribed: float | None = None
+        # The service's own listeners (listen): never subscribers.
+        self._listeners: dict[str, list[tuple[asyncio.AbstractEventLoop, Callable[[dict], None]]]] = {}
         self._owner_loop = None
         self._owner_thread = None
 
@@ -60,6 +64,31 @@ class Hub:
             self._subs.discard(q)
             if not self._subs:
                 self._last_unsubscribed = time.monotonic()
+
+    def listen(self, event_type: str, callback: Callable[[dict], None]) -> Callable[[], None]:
+        """Call `callback(event)` on this loop for every event of that type published here,
+        saved or not, until the returned function is called. For the Linux service's own
+        sources, which the Mac app asks over its stream. A listener is not a subscriber:
+        has_subscribers means the app. Committed nudges don't come this way."""
+        entry = (asyncio.get_running_loop(), callback)
+        self._listeners.setdefault(event_type, []).append(entry)
+
+        def stop() -> None:
+            if entry in (rows := self._listeners.get(event_type, [])):
+                rows.remove(entry)
+        return stop
+
+    def _tell_listeners(self, event: dict) -> None:
+        def tell(callback) -> None:
+            try:
+                callback(dict(event))
+            except Exception:  # noqa: BLE001 - a listener never breaks the publisher or the next one
+                logging.getLogger(__name__).exception("a listener for %s failed", event.get("type"))
+        for loop, callback in list(self._listeners.get(event.get("type"), ())):
+            try:
+                loop.call_soon_threadsafe(tell, callback)
+            except RuntimeError:
+                pass        # its loop closed
 
     async def wait_for_subscriber(self, timeout: float) -> bool:
         """True once the app is subscribed, waiting only across a reconnect.
@@ -114,6 +143,7 @@ class Hub:
         asyncio.Queue is not thread-safe: from another thread, put_nowait does
         not reliably wake the stream waiting in get(), so the put is handed to
         the queue's own loop. On that loop it happens at once, as before."""
+        self._tell_listeners(event)
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:

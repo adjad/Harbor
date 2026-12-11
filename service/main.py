@@ -387,6 +387,14 @@ def _linux_host() -> bool:
     return hostplatform.IS_LINUX
 
 
+def _fresh_personal_scope(prompt: str, last_tools: str) -> dict | None:
+    """What personal source this answer must be read from, or None where this computer has
+    no such source to read (a Linux Harbor with no calendar, say; never a Mac)."""
+    from service import hostplatform
+    scope = fresh_personal_obligation(prompt, last_tools)
+    return scope if hostplatform.personal_source(scope.get("scope", "")) else None
+
+
 def _refuse_hidden_tool(tool_name: str) -> None:
     """Refuse a route that does a tool's work without the tool dispatch when this
     build hides that tool, with the tool's own reason, before anything runs. The
@@ -658,6 +666,10 @@ async def lifespan(app: FastAPI):
             started_tasks.append(asyncio.create_task(gmail_source.run()))
             from service.memory.api import worker as memory_worker
             started_tasks.append(asyncio.create_task(memory_worker.run(client)))
+    if hostplatform.IS_LINUX and app is not None:
+        # Each feature's own start(app); what they run in the background joins started_tasks.
+        from service.linux import capabilities
+        capabilities.start(app, started_tasks)
     # /resetharbor stops these before it deletes anything (service/harbor_reset.py).
     if app is not None:    # tests drive lifespan(None)
         app.state.harbor_background_tasks = started_tasks
@@ -4475,10 +4487,8 @@ async def agent(body: dict[str, Any]):
                                         earlier_effects=bool(ask_quality and sess
                                                              and _earlier_effects(sid)),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
-                                        # Linux has no calendar, mail or messages source to be fresh from.
-                                        fresh_personal_scope=(fresh_personal_obligation(prompt, last_tools or "")
-                                                              if model_led_turn and not _linux_host()
-                                                              else None),
+                                        fresh_personal_scope=(_fresh_personal_scope(prompt, last_tools or "")
+                                                              if model_led_turn else None),
                                         claim_effect=claim_model_action if model_led_turn else None,
                                         finish_effect=finish_model_action if model_led_turn else None,
                                         include_memory_context=not test_mode and (_agent_memory_context_allowed(
@@ -6232,3 +6242,16 @@ async def research_export(job_id: str):
     filename = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(job["plan"].get("title") or "research"))[:60]
     return Response(job["report_md"], media_type="text/markdown",
                     headers={"Content-Disposition": f'attachment; filename="{filename}.md"'})
+
+
+def _mount_linux_routers(target: FastAPI) -> None:
+    """The Linux build's own routes and each feature's (service/linux/features). Last, so
+    none of them can take over a route above."""
+    from service.linux import capabilities
+    from service.linux.api import router as linux_router
+    for linux_route in (linux_router, *capabilities.routers()):
+        target.include_router(linux_route)
+
+
+if _linux_host():
+    _mount_linux_routers(app)
