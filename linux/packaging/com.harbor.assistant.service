@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=com.harbor.assistant
+Exec=@EXEC@ window --hidden

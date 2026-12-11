@@ -8,26 +8,40 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 
-from service.linux import secrets
+from service.linux import sandbox, secrets
 
 AREA = "security"
-TOOLS = {}
+TOOLS = {"run_shell": (), "use_skill": (), "create_tool": (), "harbor_skills": ()}
+# Its card names folders. Until "~/Downloads" is turned into the person's own folder in lists
+# too (service/linux/dirs.py), the card could name one folder and the tool get another.
+NO_NEW_TOOLS = "Harbor can't make new tools on Linux yet."
 _BODY_LIMIT = 16 * 1024
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
 _BAD_KEY = "That doesn't look like a key. Copy it again from the provider's page."
 _NOT_THE_CARD = "Only Harbor's own window can do that."
 
+_NOT_THE_CARD = "Only Harbor's own window can do that."
+# Set for the service by a launcher that opens the vault before it and closes it after. Without
+# one a request to turn the vault on would wait for ever, so none is offered.
+VAULT_STEP = "HARBOR_VAULT_STEP"
+_NO_VAULT_STEP = "This version of Harbor can't open an encrypted folder when it starts."
+
 router = APIRouter(prefix="/linux/secrets")
+vault_router = APIRouter(prefix="/linux/vault")
 
 
 def tools() -> dict[str, str]:
-    return {}
+    """Everything that runs a program the model or somebody else chose."""
+    why = sandbox.reason()
+    return {**dict.fromkeys(TOOLS, why), "create_tool": why or NO_NEW_TOOLS}
 
 
 def doctor() -> list[tuple[str, str, str]]:
@@ -35,7 +49,46 @@ def doctor() -> list[tuple[str, str, str]]:
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")
     if grade == "ok" and ("lost" in state or "old" in state):
         grade = "limited"
-    return [("Passwords", grade, state["detail"])]
+    return [("Passwords", grade, state["detail"]), _sandbox_row()]
+
+
+def _sandbox_row() -> tuple[str, str, str]:
+    state, form = sandbox.known()
+    if form is None:
+        said = sandbox.NOT_YET if state == "checking" else sandbox.NOT_HERE
+        return ("Command sandbox", "limited" if state == "checking" else "missing", said)
+    limits = []
+    if not form.ports:
+        limits.append("this system is too old to let commands and skills use the internet safely, so they can't")
+    if form.name == "landlock":
+        limits.append("commands can't make new files directly in your home folder, only in the folders inside it; "
+                      "installing bubblewrap lifts that where the system allows it")
+    if not form.scope:
+        limits.append("a command's total memory isn't limited")
+    if not limits:
+        return ("Command sandbox", "ok", "Commands, skills and document readers run in a sandbox.")
+    return ("Command sandbox", "limited", "Commands, skills and document readers run in a sandbox, but "
+            + "; ".join(limits) + ".")
+
+
+def start(app) -> None:
+    """Prove the sandbox in the background; check() tells the tool list when it knows. Skills'
+    own tools left out while it was unproven are read again once it is."""
+    from service.linux import capabilities
+    loop = asyncio.get_running_loop()
+
+    async def skills_again() -> None:
+        from service import skills
+        skills.publish(*await asyncio.to_thread(skills.scan))
+
+    def proven() -> None:
+        from service.skills import tools as skill_tools
+        if skill_tools.held_back:
+            loop.call_soon_threadsafe(lambda: capabilities.background(skills_again(), "skills after the sandbox"))
+    if proven not in sandbox.on_ready:
+        sandbox.on_ready[:] = [proven]
+    capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
+
 
 
 def forget() -> list[str]:
@@ -44,7 +97,7 @@ def forget() -> list[str]:
 
 
 def routers() -> list:
-    return [router]
+    return [router, vault_router]
 
 
 async def _body(request: Request) -> dict[str, Any]:
@@ -182,3 +235,78 @@ async def remove_key(request: Request) -> None:
     service, account, _ = _key_place(body)
     await _run(secrets.delete, service, account, prompt=True)
     _forget(body, account)
+
+
+# --- the encrypted folder ---------------------------------------------------------------
+
+def _from_the_card(request: Request) -> None:
+    """Proven by the kernel, on a connection the card itself opened. Not being able to tell
+    is a refusal: the recovery key opens everything."""
+    try:
+        from service.harbor_reset import caller_is_shell
+        proven = caller_is_shell(request) is True
+    except Exception:  # noqa: BLE001 - unproven is refused
+        proven = False
+    if not proven or "origin" in request.headers:
+        raise HTTPException(status_code=403, detail=_NOT_THE_CARD)
+
+
+def _vault_status() -> dict[str, Any]:
+    from service.linux import vault
+    offered, detail = vault.availability()
+    if offered and os.environ.get(VAULT_STEP) != "1":
+        offered, detail = False, _NO_VAULT_STEP
+    try:
+        now = vault.Vault.standard().status()
+    except (vault.VaultError, OSError) as error:
+        now = {"state": "unreadable", "open": False, "problem": vault.plain_words(error), "pending": None,
+               "can_turn_on": False, "can_turn_off": False}
+    shown = ("state", "open", "problem", "pending", "can_turn_on", "can_turn_off")
+    return {"available": offered, "detail": detail, **{name: now[name] for name in shown}}
+
+
+def _ask_vault(on: bool) -> dict[str, Any]:
+    from service.linux import vault
+    now = _vault_status()
+    if now["pending"] != ("off" if on else "on"):          # taking a request back is always fine
+        if on and not now["available"]:
+            raise HTTPException(status_code=409, detail=now["detail"])
+        if not now["can_turn_on" if on else "can_turn_off"] and now["pending"] is None:
+            raise HTTPException(status_code=409, detail=now["problem"] or "Harbor can't do that right now.")
+    try:
+        vault.Vault.standard().request(on=on)
+    except (vault.VaultError, OSError) as error:
+        raise HTTPException(status_code=409, detail=vault.plain_words(error)) from None
+    return _vault_status()
+
+
+def _recovery_key() -> str:
+    from service.linux import vault
+    try:
+        here = vault.Vault.standard()
+        if here.status()["state"] != "active":
+            raise HTTPException(status_code=409, detail="Harbor's vault is off, so it has no recovery key.")
+        return here.recovery_key()
+    except (vault.VaultError, OSError) as error:
+        raise HTTPException(status_code=409, detail=vault.plain_words(error)) from None
+
+
+@vault_router.get("")
+async def get_vault() -> dict[str, Any]:
+    return await asyncio.to_thread(_vault_status)
+
+
+@vault_router.post("")
+async def ask_vault(request: Request) -> dict[str, Any]:
+    _from_the_card(request)
+    on = (await _body(request)).get("on")
+    if type(on) is not bool:
+        raise HTTPException(status_code=400, detail=_BAD_REQUEST)
+    return await asyncio.to_thread(_ask_vault, on)
+
+
+@vault_router.post("/recovery_key")
+async def show_recovery_key(request: Request) -> JSONResponse:
+    _from_the_card(request)
+    key = await asyncio.to_thread(_recovery_key)
+    return JSONResponse({"recovery_key": key}, headers={"Cache-Control": "no-store"})

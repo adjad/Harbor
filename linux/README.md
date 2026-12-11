@@ -23,29 +23,41 @@ The model is **not** in the package. `harbor setup` downloads Google's Gemma 4 E
 
 ## Install
 
+With the package for your system (not published yet; they are in the Linux workflow's
+`harbor-linux-packages-x86_64` artifact):
+
+| System | Command |
+| --- | --- |
+| Ubuntu 24.04 and later, Debian 13, Mint | `sudo apt install ./harbor-<version>-x86_64.deb` |
+| Fedora | `sudo dnf install ./harbor-<version>-x86_64.rpm` |
+| openSUSE | `sudo zypper install ./harbor-<version>-x86_64.rpm` |
+| Arch | `sudo pacman -U ./harbor-<version>-x86_64.pkg.tar.zst` |
+
+Or for yourself only, without root, on any of them:
+
 ```sh
 tar -xf harbor-linux-<version>-x86_64.tar.xz
 cd harbor-linux-<version>-x86_64
-./install.sh          # adds ~/.local/bin/harbor and a menu entry
-harbor setup          # downloads the model
-harbor                # opens the window, or a terminal chat without a display
+./install.sh
 ```
 
-The folder can live anywhere, including a path with spaces. If you move it, run
-`./install.sh` again. `./install.sh --uninstall` removes the command and the menu
-entry; your data in `~/.moe` stays.
+That copies Harbor to `~/.local/share/harbor`, adds the `harbor` command and a menu entry, and
+says what your system still needs. You can delete the unpacked folder afterwards. To update, run
+the new version's `install.sh`; the version before is kept in `~/.local/share/harbor/versions`.
+`./install.sh --uninstall` removes all of it but the GNOME extension, if you added that:
+`gnome-extensions uninstall harbor@adjad.github.io` does.
 
-System packages:
+Your data in `~/.moe` stays when Harbor is updated or removed, whichever way you installed it.
 
-- The engine needs `libgomp1`, `libssl3` and the C++ runtime (`libstdc++6`), which a
-  normal Ubuntu desktop has. `harbor doctor` lists anything missing.
-- The window needs GTK 4 and PyGObject for the system Python:
-  `sudo apt install python3-gi gir1.2-gtk-4.0`. Without them, `harbor` falls back to the
-  terminal chat, and `harbor window` says what is missing.
+Then run `harbor setup` once to download the model, and open Harbor from the applications menu.
 
-The `harbor` command itself runs on `/usr/bin/python3`, because that is the Python those
-packages are installed for; a pyenv, conda or venv `python3` earlier in your `PATH` is not
-used. `harbor doctor` shows which Python is running it.
+`harbor doctor` lists what works on this computer and what does not, and ends with the one command
+that installs what is missing. `harbor doctor --brief` shows only the problems, and
+`harbor doctor --json` is for a bug report: your home folder is written as `~` in it. Doctor only looks:
+Harbor creates and changes nothing while it runs.
+
+The `harbor` command runs on `/usr/bin/python3`, because that is the Python the window's
+libraries are installed for; a pyenv, conda or venv `python3` earlier in your `PATH` is not used.
 
 ## Commands
 
@@ -101,8 +113,12 @@ Harbor says the engine was refused, and you quit and start it again. A system th
 `/proc/net/tcp` cannot run Harbor's local engine. A program running as you is not told
 apart from the engine; it could read the key file anyway.
 
-With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
-other `HARBOR_HOME` it takes a free port instead.
+The window and the commands here talk to the service over a Unix socket in your runtime
+folder, and the service answers only the program that started it. Port 8765 stays closed
+unless you turn it on for development or pair a phone.
+
+One Harbor runs per data folder. While it is open, `harbor ask` says so and stops; ask in the
+window instead, or quit Harbor first.
 
 ## What Harbor can do here
 
@@ -121,7 +137,7 @@ files and documents in your home folder, and remember things you ask it to keep.
 - Approving actions: a request that needs confirmation is not approved.
 - Shell commands, document conversion and skills that need the macOS sandbox are
   refused instead of running unguarded.
-- GPU (Vulkan or CUDA) engines, other models, automatic updates and a .deb or Flatpak.
+- GPU (Vulkan or CUDA) engines, other models, automatic updates and a Flatpak.
 - Running two Harbors for one user at the same time.
 
 ## From a source checkout
@@ -132,4 +148,5 @@ HARBOR_ENGINE_DIR=/path/to/unpacked/llama-b12977 PYTHONPATH=linux python3 -m har
 
 The service then runs on the Python you use (it needs the packages from
 `build-support/requirements-linux-runtime.lock`). The package is built with
-`python3 linux/packaging/build_tarball.py --arch x86_64 --commit <sha> --out dist/`.
+`python3 linux/packaging/build_tarball.py --native <files> --arch x86_64 --commit <sha> --out dist/`,
+where `<files>` is the folder `linux/packaging/native/build_native.py` filled.

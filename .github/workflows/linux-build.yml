@@ -11,6 +11,10 @@ on:
     # linux/** holds the full Linux build while it is made (docs/linux/BUILD_PLAN.md): a push
     # there runs this workflow alone, without the macOS checks a pull request starts.
     branches: [main, 'linux/**']
+  # Nightly on main, with the GNOME and KDE screens too. (GitHub reads this from main only;
+  # until the Linux build is there, every push to linux/full runs them.)
+  schedule:
+    - cron: '17 9 * * *'
 
 permissions:
   contents: read
@@ -25,9 +29,81 @@ defaults:
     shell: bash
 
 jobs:
-  linux-tests:
+  # What this run needs. Pull requests, main and linux/full always run everything. A push
+  # to a part's own branch leaves out the arm64 build, and the model smoke when nothing
+  # the model or the launcher uses has changed since linux/full. When that branch already
+  # has an open pull request, its run checks the same commit, so the push run stops here.
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      smoke: ${{ steps.plan.outputs.smoke }}
+      distros: ${{ steps.plan.outputs.distros }}
+      desktops: ${{ steps.plan.outputs.desktops }}
+      arches: ${{ steps.plan.outputs.arches }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          both='[{"arch":"x86_64","runner":"ubuntu-24.04","experimental":false},{"arch":"aarch64","runner":"ubuntu-24.04-arm","experimental":true}]'
+          one='[{"arch":"x86_64","runner":"ubuntu-24.04","experimental":false}]'
+          run=true smoke=true distros=true desktops=false arches="$both"
+          if [ "$EVENT" = schedule ] || { [ "$EVENT" = push ] && [ "$BRANCH" = linux/full ]; }; then desktops=true; fi
+          changed=
+          if base="$(git merge-base HEAD origin/linux/full)"; then changed="$(git diff --name-only "$base" HEAD)"; fi
+          if grep -qE '^(linux/(gnome-extension|wl-helper|harbor_shell/surface)/|tests/linux/packages/(try_|stand_in|bus_start|pictures\.sh|window_opens\.sh|kwin_shot\.py|harbor_shown\.py))' <<< "$changed"; then
+            desktops=true
+          fi
+          if [ "$EVENT" = push ] && [ "$BRANCH" != main ] && [ "$BRANCH" != linux/full ]; then
+            arches="$one"
+            # Anything unclear (no answer, no common commit) runs more, never less.
+            open="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq length)" || open=unknown
+            if [[ "$open" =~ ^[1-9][0-9]*$ ]]; then run=false; fi
+            if [ -n "$changed" ]; then
+              # Their sums are kept for each processor, so a change is built on both.
+              if grep -qE '^linux/(wl-helper|packaging/native)/' <<< "$changed"; then arches="$both"; fi
+              if ! grep -qE '^(linux/(bin|packaging|engine|harbor_shell|jail|doctor)/|linux/engine\.lock\.json|service/[^/]+\.py|service/(agent|assistant|config|engine|inference|linux|safety|tools|workflows)/|build-support/|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
+                smoke=false
+              fi
+              if [ "$desktops" = false ] && ! grep -qE '^(linux/(bin|packaging|doctor)/|tests/linux/(packages|harness)/|build-support/requirements-linux|\.github/workflows/linux-build\.yml)' <<< "$changed"; then
+                distros=false
+              fi
+            fi
+          fi
+          {
+            echo "run=$run"
+            echo "smoke=$smoke"
+            echo "distros=$distros"
+            echo "desktops=$desktops"
+            echo "arches=$arches"
+          } | tee -a "$GITHUB_OUTPUT"
+          if [ "$run" = false ]; then
+            echo 'This branch has an open pull request; its run checks this commit.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # The whole Python suite in three shares of about equal time (tests/linux/run.py).
+  linux-suite:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
         with:
@@ -49,14 +125,18 @@ jobs:
       # Modules that need macOS are skipped with their reason (tests/linux_skips.py).
       # Every other failure fails the job; the end of the output lists each failed
       # module with its first failing line, and the per-module logs are uploaded.
-      - name: Run the Python suite on Linux
+      - name: Run this share of the Python suite
+        env:
+          SHARE: ${{ matrix.share }}/3
         run: |
-          python scripts/test_replay_failure_fixes.py --log-dir "$RUNNER_TEMP/linux-test-logs" 2>&1 | tee "$RUNNER_TEMP/linux-tests.out"
+          python tests/linux/run.py suite --shard "$SHARE" --log-dir "$RUNNER_TEMP/linux-test-logs" 2>&1 | tee "$RUNNER_TEMP/linux-tests.out"
       - name: Summarize
         if: always()
+        env:
+          SHARE: ${{ matrix.share }}/3
         run: |
           {
-            echo '### Python suite on Linux'
+            echo "### Python suite on Linux, share $SHARE"
             echo '```'
             sed -n '/^Regression gate: [0-9]*\/[0-9]* /,$p' "$RUNNER_TEMP/linux-tests.out" 2>/dev/null || true
             echo '```'
@@ -65,24 +145,121 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-test-logs
+          name: linux-test-logs-${{ matrix.share }}
           path: ${{ runner.temp }}/linux-test-logs
           retention-days: 14
           if-no-files-found: warn
 
-  linux-package:
+  # tests/linux/** again with the desktop and account programs installed: D-Bus mocks,
+  # Dovecot, Radicale, headless sway and Xvfb. A missing program fails here.
+  linux-live:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: build-support/requirements-linux-test.lock
+      - name: Install test dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Install the desktop and account programs
+        run: |
+          sudo apt-get update
+          packages="$(python tests/linux/run.py packages)"
+          # shellcheck disable=SC2086 # a list of package names, checked by run.py
+          sudo apt-get install --no-install-recommends -y $packages
+      - name: Run the live tests
+        env:
+          LINUX_SHOTS: ${{ runner.temp }}/shots
+        run: |
+          mkdir -p "$LINUX_SHOTS"
+          python tests/linux/run.py live --log-dir "$RUNNER_TEMP/linux-live-logs" 2>&1 | tee "$RUNNER_TEMP/linux-live.out"
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-live-logs
+          path: ${{ runner.temp }}/linux-live-logs
+          retention-days: 14
+          if-no-files-found: warn
+
+  # One name for "the Linux tests passed", whatever the number of shares.
+  linux-tests:
+    needs: [plan, linux-suite, linux-live]
+    if: always() && needs.plan.outputs.run != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every share and the live tests passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          test "$RESULTS" = 'success success success'
+
+  # Harbor's own compiled parts, in a pinned container from pinned sources: the same bytes every
+  # time, or this fails. See linux/packaging/native/build_native.py.
+  linux-native:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            experimental: false
-          # aarch64 is built and smoke-tested for information only; it is not
-          # required yet, so a failure here does not fail the workflow.
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            experimental: true
+        include: ${{ fromJSON(needs.plan.outputs.arches) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20     # no continue-on-error: other bytes are a failure on either processor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Build the compiled parts
+        run: python3 linux/packaging/native/build_native.py --out "$RUNNER_TEMP/native"
+      # Also when the sums do not match: what differs is in here.
+      - name: Upload the compiled parts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-native-${{ matrix.arch }}
+          path: ${{ runner.temp }}/native
+          retention-days: 14
+          if-no-files-found: warn
+
+  linux-package:
+    needs: [plan, linux-native]
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # aarch64 is built and smoke-tested for information only; it is not
+        # required yet, so a failure there does not fail the workflow.
+        include: ${{ fromJSON(needs.plan.outputs.arches) }}
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 30
@@ -96,6 +273,16 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Keep the pinned Python and engine archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/.downloads
+          key: harbor-linux-archives-${{ matrix.arch }}-${{ hashFiles('linux/engine.lock.json') }}
+      - name: Download the compiled parts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harbor-native-${{ matrix.arch }}
+          path: ${{ runner.temp }}/native
       # The commit recorded is the checked-out candidate, not the pull request's
       # merge commit that GITHUB_SHA names.
       - name: Build the package
@@ -104,7 +291,8 @@ jobs:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
-          python3 linux/packaging/build_tarball.py --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
+          # It holds the compiled parts to the SHA-256 sums in the repository before it uses them.
+          python3 linux/packaging/build_tarball.py --native "$RUNNER_TEMP/native/files" --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
           tarball="dist/harbor-linux-$version-$ARCH.tar.xz"
           test -f "$tarball"
           (cd dist && sha256sum "$(basename "$tarball")") | tee "$tarball.sha256"
@@ -124,19 +312,68 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # The .deb, .rpm and Arch packages, each installed, used and removed in containers of the
+  # distributions it is for. The first answer comes from a stand-in engine; linux-smoke has
+  # the real model.
+  linux-distros:
+    needs: [plan, linux-package]
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.distros == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Download the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harbor-linux-x86_64
+          path: dist
+      - name: Build the packages
+        run: |
+          python3 linux/packaging/build_packages.py --tarball dist/harbor-linux-*-x86_64.tar.xz --out packages
+          ls -l packages
+      - name: Install, use and remove them on each distribution
+        run: |
+          tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros"
+      # GNOME Shell and KWin on virtual screens, with the oldest and the newest desktop supported.
+      - name: Open the window on GNOME and on KDE's compositor
+        if: always() && needs.plan.outputs.desktops == 'true'
+        run: |
+          sudo modprobe vgem        # a simulated graphics device, which Fedora's KWin cannot draw without
+          TRY=try_desktop.sh tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros/desktops" ubuntu:24.04 fedora:latest
+      - name: Upload the packages
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-linux-packages-x86_64
+          path: packages/harbor-*
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload pictures and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-distros
+          path: ${{ runner.temp }}/distros
+          retention-days: 14
+          if-no-files-found: warn
+
   linux-smoke:
-    needs: linux-package
+    needs: [plan, linux-package]
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.smoke == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            experimental: false
-          # Not required yet; see linux-package.
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            experimental: true
+        # aarch64 is built and smoke-tested for information only; it is not
+        # required yet, so a failure there does not fail the workflow.
+        include: ${{ fromJSON(needs.plan.outputs.arches) }}
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental }}
     # Room for every step to use its own limit: the model download, three launches
@@ -201,7 +438,9 @@ jobs:
           echo "$MODEL_SHA256  $HARBOR_MODEL_DIR/$MODEL_FILE.part" | sha256sum -c -
           mv "$HARBOR_MODEL_DIR/$MODEL_FILE.part" "$HARBOR_MODEL_DIR/$MODEL_FILE"
       - name: Save the model
-        if: steps.model-cache.outputs.cache-hit != 'true'
+        # Branches and pull requests read these two branches' copy; a copy of their own
+        # (3.2 GB each) would push it out of the repository's cache.
+        if: steps.model-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/linux/full')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: model-cache
@@ -215,7 +454,7 @@ jobs:
       - name: Install the window toolkit
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth
+          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 xvfb xauth
       - name: harbor doctor
         run: |
           "$HARBOR_PKG/bin/harbor" doctor

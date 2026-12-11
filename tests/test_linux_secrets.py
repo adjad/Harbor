@@ -1049,3 +1049,43 @@ def test_a_box_belongs_to_the_header_it_was_written_under(no_ring, crypto):
     with pytest.raises(S.SecretsUnavailable) as caught:
         S.unlock(other)
     assert str(caught.value) == S.DAMAGED
+
+
+def test_reset_works_before_the_service_has_started(no_ring, crypto):
+    """harbor_reset calls it from service.main's first lines when a reset was cut off: the real
+    function and libraries, in a process with no feature, no store of Harbor's and no event loop."""
+    S._mark_used()
+    S.create_file("an invented passphrase", leave_keyring=True)
+    _save_three()
+    kept = S.data_dir() / "somebody-elses"
+    kept.write_text("stays")
+    code = ("import json, sys, time\n"
+            "from service import hostplatform as h\nh.IS_LINUX, h.IS_MACOS = True, False\n"
+            "began = time.monotonic()\nfrom service.linux import secrets\nleft = secrets.erase_all()\n"
+            "print(json.dumps([left, time.monotonic() - began, sorted(m for m in sys.modules if\n"
+            "    m.startswith('service.') or m in ('sqlite3', 'fastapi', 'httpx', 'gi'))]))")
+    env = {**{k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"},
+           "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-600:]
+    left, took, loaded = json.loads(done.stdout)
+    # The file went, locked as it was; the keyring that isn't there is named, and keeps its mark.
+    assert left == [S.LEFT_IN_KEYRING] and took < 2 * S.ERASE_S
+    assert not S.file_path().exists() and S._keyring_used() and kept.exists()
+    assert loaded == ["service.hostplatform", "service.linux", "service.linux.secrets", "service.paths"]
+
+
+def test_with_this_store_a_reset_no_longer_says_it_could_not_check(monkeypatch):
+    """foundation-3's reset said so while no store could erase everything; this one can."""
+    from service import harbor_reset, hostplatform
+    from service.linux import capabilities
+
+    async def forgotten():
+        return []
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(capabilities, "forget", forgotten)
+    assert harbor_reset._password_store() is S
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert problems == []

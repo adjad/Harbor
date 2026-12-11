@@ -1,20 +1,32 @@
 #!/bin/sh
-# Install Harbor for this user only: a `harbor` command in ~/.local/bin and a menu entry.
-# The unpacked tree stays where it is and is used in place; move it, then run this again.
-#   ./install.sh              install (or refresh) the command and the menu entry
-#   ./install.sh --uninstall  remove them (your data in ~/.moe is left alone)
+# Install Harbor for this user only. No root needed.
+#   ./install.sh              install, or update an installed copy
+#   ./install.sh --uninstall  remove it (your data in ~/.moe is left alone)
+# Harbor is copied to ~/.local/share/harbor/versions/<version> and `current` points at the
+# copy in use, so this folder can be deleted afterwards. The version before is kept.
 set -eu
 
+app=com.harbor.assistant
 root=$(dirname -- "$(readlink -f -- "$0")")
 bin_dir="$HOME/.local/bin"
-apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+store="$data_dir/harbor"
+versions="$store/versions"
+current="$store/current"
 link="$bin_dir/harbor"
-desktop="$apps_dir/harbor.desktop"
+desktop="$data_dir/applications/$app.desktop"
+bus_service="$data_dir/dbus-1/services/$app.service"
+extension=harbor@adjad.github.io
+old_desktop="$data_dir/applications/harbor.desktop"
+icons="$data_dir/icons/hicolor"
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
 # Succeeds when the link at $1 belongs to a Harbor package: it resolves to <pkg>/bin/harbor
 # with the shell package beside it, or it is dangling (an old package was deleted) and its
-# text names bin/harbor in a folder whose name starts with harbor-linux-. Someone else's
-# program called harbor fails.
+# text names bin/harbor in a folder whose name starts with harbor-linux-, or this
+# installer's own `current`. Someone else's program called harbor fails.
 is_harbor_link() {
     candidate=$1
     [ -L "$candidate" ] || return 1
@@ -26,6 +38,7 @@ is_harbor_link() {
             [ -d "$pkg/lib/harbor/shell/harbor_shell" ] && return 0 ;;
     esac
     if [ ! -e "$candidate" ]; then
+        [ "$target" = "$current/bin/harbor" ] && return 0
         case "$target" in
             */harbor-linux-*/bin/harbor | harbor-linux-*/bin/harbor) return 0 ;;
         esac
@@ -33,72 +46,220 @@ is_harbor_link() {
     return 1
 }
 
+is_our_desktop() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^X-Harbor-Linux=true$' "$1"; }
+
+# The file the card writes to start at login names the harbor command it starts. The package for
+# everyone has the same file in the same place, so it is ours only when that command is.
+is_our_autostart() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    command=$(sed -n 's/^Exec="\{0,1\}\(.*harbor\)"\{0,1\} window --hidden$/\1/p' "$1" | head -n 1)
+    case "$command" in
+        "$store"/*) return 0 ;;
+        "$link") { [ ! -e "$link" ] && [ ! -L "$link" ]; } || is_harbor_link "$link" ;;
+        # Written while the command was not on the PATH: ours when no other harbor answers to it.
+        harbor) found=$(command -v harbor || true); [ -z "$found" ] || { [ "$found" = "$link" ] && is_harbor_link "$link"; } ;;
+        *) return 1 ;;
+    esac
+}
+
+# A version folder is one this script made: it holds Harbor's own build record.
+is_version_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/lib/harbor/build-info.json" ]; }
+
+# One install or removal at a time; a second one waits. The lock is on the folder itself, so no
+# file is left behind, and it ends with this script however that ends.
+lock() {
+    command -v flock >/dev/null 2>&1 || fail "the program flock is missing; install util-linux"
+    exec 9< "$data_dir"
+    code=0
+    flock -w 300 9 || code=$?
+    case "$code" in
+        0) ;;
+        1) fail "another install or removal of Harbor is still running; try again when it is done" ;;
+        *) say "Could not lock $data_dir, as on some network folders. Run only one install or removal of Harbor at a time: two at once can delete the version the other just put in, and the harbor command then finds nothing until you install again. Your data in ~/.moe is not affected." >&2 ;;
+    esac
+}
+
+version_name() {
+    printf '%s-%s' "$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/lib/harbor/build-info.json")" \
+        "$(sed -n 's/.*"commit": *"\([0-9a-f]\{8\}\).*/\1/p' "$1/lib/harbor/build-info.json")"
+}
+
+# What a stopped install left: .partial-<its process> is an unfinished copy, .replaced-<its
+# process> the version it was about to replace, which goes back if nothing took its place.
+# With "all" both go. An install that is still running is left alone.
+clear_leftovers() {
+    for left in "$versions"/.partial-* "$versions"/.replaced-*; do
+        if [ ! -d "$left" ] || [ -L "$left" ]; then continue; fi
+        if [ "${left##*-}" != $$ ] && kill -0 "${left##*-}" 2>/dev/null; then continue; fi
+        case "$left" in
+            */.replaced-*)
+                if [ "${1:-}" != all ] && is_version_dir "$left" && [ ! -e "$versions/$(version_name "$left")" ]; then
+                    mv -- "$left" "$versions/$(version_name "$left")"
+                    continue
+                fi ;;
+        esac
+        rm -rf -- "$left"
+    done
+}
+
+refresh_caches() {
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data_dir/applications" 2>/dev/null || true
+    # Only a cache that is already there: without one the folder itself is read, and a new one
+    # would stay behind after --uninstall.
+    [ -f "$icons/icon-theme.cache" ] || return 0
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$icons" 2>/dev/null || true
+}
+
 uninstall() {
+    if [ -d "$data_dir" ]; then lock; fi
+    autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app.desktop"
+    if is_our_autostart "$autostart"; then
+        rm -f -- "$autostart"
+        say "Removed $autostart"
+    fi
     if [ -L "$link" ]; then
-        # Only a link into a Harbor package: someone else's ~/.local/bin/harbor stays.
         if is_harbor_link "$link"; then
-            ours=1
-        else
-            ours=0
-        fi
-        if [ "$ours" = 1 ]; then
             rm -f -- "$link"
-            echo "Removed $link"
+            say "Removed $link"
         else
-            echo "Left $link alone: it does not point at a Harbor package" >&2
+            say "Left $link alone: it does not point at a Harbor package" >&2
         fi
     fi
-    if [ -f "$desktop" ] && grep -q '^X-Harbor-Linux=true$' "$desktop"; then
-        rm -f -- "$desktop"
-        echo "Removed $desktop"
-    fi
+    for entry in "$desktop" "$old_desktop"; do
+        if is_our_desktop "$entry"; then
+            rm -f -- "$entry"
+            say "Removed $entry"
+        fi
+    done
+    if [ -f "$bus_service" ] && grep -qF "$current/bin/harbor" "$bus_service"; then rm -f -- "$bus_service"; fi
+    for icon in "$icons"/*/apps/"$app".png "$icons"/*/apps/"$app".svg "$icons"/*/apps/"$app"-symbolic.svg; do
+        if [ -f "$icon" ]; then rm -f -- "$icon"; fi
+    done
+    clear_leftovers all
+    for version in "$versions"/*; do
+        if is_version_dir "$version"; then
+            rm -rf -- "$version"
+            say "Removed $version"
+        fi
+    done
+    if [ -L "$current" ]; then rm -f -- "$current"; fi
+    rmdir -- "$versions" "$store" 2>/dev/null || true
+    refresh_caches
+    say "Harbor is uninstalled. Your data was not touched. To remove it too, delete what is there of:"
+    say "  $HOME/.moe"
+    for folder in "${XDG_CONFIG_HOME:-$HOME/.config}/harbor" "${XDG_STATE_HOME:-$HOME/.local/state}/harbor" "$store"; do
+        if [ -d "$folder" ]; then say "  $folder"; fi
+    done
+    for folder in "$data_dir" "$HOME/.local/share"; do
+        if [ -d "$folder/gnome-shell/extensions/$extension" ]; then
+            say "Harbor's GNOME extension is still there. To remove it: gnome-extensions uninstall $extension"
+            break
+        fi
+    done
 }
 
 case "${1:-}" in
-    --uninstall) uninstall; exit 0 ;;
-    "") ;;
-    *) echo "usage: $0 [--uninstall]" >&2; exit 2 ;;
+    --uninstall | "") ;;
+    *) printf 'usage: %s [--uninstall]\n' "$0" >&2; exit 2 ;;
 esac
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root: it installs and removes Harbor for one person. The .deb, .rpm and Arch packages are for everyone, and your package manager removes them"
+if [ "${1:-}" = --uninstall ]; then uninstall; exit 0; fi
 
-if [ ! -x "$root/bin/harbor" ]; then
-    echo "install.sh: $root/bin/harbor is missing; run this from the unpacked Harbor folder" >&2
-    exit 1
-fi
+[ -x "$root/bin/harbor" ] || fail "$root/bin/harbor is missing; run this from the unpacked Harbor folder"
+[ -f "$root/lib/harbor/build-info.json" ] || fail "$root/lib/harbor/build-info.json is missing; unpack the archive again"
+machine=$(sed -n 's/.*"arch": *"\([^"]*\)".*/\1/p' "$root/lib/harbor/build-info.json")
+case "$(uname -s)-$(uname -m)" in
+    "Linux-$machine") ;;
+    Linux-*) fail "this is the $machine build, and this computer is $(uname -m); download the $(uname -m) one" ;;
+esac
 # The menu entry quotes the path, and sed writes it in; these characters would need
 # escaping in one or the other, so refuse them.
-case "$root" in
+case "$store" in
     *'"'* | *'`'* | *'$'* | *'\'* | *'%'* | *'|'* | *'&'*)
-        echo "install.sh: move Harbor to a folder whose path has none of these: \" \` \$ \\ % | &" >&2
-        exit 1 ;;
+        fail "the folder $store has one of these in its path: \" \` \$ \\ % | &. Set XDG_DATA_HOME to another folder" ;;
 esac
 
-mkdir -p -- "$bin_dir" "$apps_dir"
+mkdir -p -- "$data_dir"
+lock
+
+# Everything that could refuse is checked before anything changes.
 if [ -e "$link" ] && [ ! -L "$link" ]; then
-    echo "install.sh: $link exists and is not a link; leaving it alone. Move it aside, or run $root/bin/harbor directly" >&2
-    exit 1
+    fail "$link exists and is not a link; leaving it alone. Move it aside and run this again"
 fi
 if [ -L "$link" ] && ! is_harbor_link "$link"; then
-    echo "install.sh: $link points at $(readlink -- "$link" || true), which is not a Harbor package; leaving it alone. If it is an old Harbor link, remove it and run this again; otherwise run $root/bin/harbor directly" >&2
-    exit 1
+    fail "$link points at $(readlink -- "$link" || true), which is not a Harbor package; leaving it alone. If it is an old Harbor link, remove it and run this again"
 fi
-# A menu entry without Harbor's marker belongs to another program; checked before anything changes.
-if { [ -e "$desktop" ] || [ -L "$desktop" ]; } && ! { [ -f "$desktop" ] && grep -q '^X-Harbor-Linux=true$' "$desktop"; }; then
-    echo "install.sh: $desktop is another program's menu entry; leaving it alone. Move it aside and run this again for a Harbor menu entry" >&2
-    exit 1
+if { [ -e "$desktop" ] || [ -L "$desktop" ]; } && ! is_our_desktop "$desktop"; then
+    fail "$desktop is another program's menu entry; leaving it alone. Move it aside and run this again"
 fi
-ln -sfn -- "$root/bin/harbor" "$link"
-echo "Linked $link -> $root/bin/harbor"
+if [ -e "$current" ] && [ ! -L "$current" ]; then
+    fail "$current exists and is not a link; leaving it alone. Move it aside and run this again"
+fi
 
-icon="$root/share/icons/harbor.png"
-[ -f "$icon" ] || icon=utilities-terminal
-tmp="$desktop.tmp.$$"
-sed -e "s|@EXEC@|\"$root/bin/harbor\"|" -e "s|@ICON@|$icon|" \
-    "$root/share/applications/harbor.desktop" > "$tmp"
-mv -f -- "$tmp" "$desktop"
-echo "Added the menu entry $desktop"
-
-case ":$PATH:" in
-    *":$bin_dir:"*) ;;
-    *) echo "Note: $bin_dir is not on your PATH; add it, or run $link directly." ;;
+name=$(version_name "$root")
+case "$name" in
+    *[!A-Za-z0-9._+-]* | .* | -*) fail "the version in build-info.json is not usable: $name" ;;
 esac
-echo "Next: run 'harbor setup' to download the model (about 3.3 GB), then 'harbor'."
+mkdir -p -- "$bin_dir" "$data_dir/applications" "$data_dir/dbus-1/services" "$versions"
+place="$versions/$name"
+clear_leftovers
+if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then
+    # Copied beside its place and moved in whole, so a stopped copy is never used.
+    partial="$versions/.partial-$$"
+    replaced="$versions/.replaced-$$"
+    # However this ends, the version that was there is there again unless the new one is.
+    trap 'rm -rf -- "$partial"
+        if [ -d "$replaced" ]; then
+            if [ -e "$place" ]; then rm -rf -- "$replaced"; else mv -- "$replaced" "$place"; fi
+        fi' EXIT
+    trap 'exit 130' INT TERM HUP
+    say "Copying Harbor to $place"
+    mkdir -- "$partial"
+    cp -R -p -- "$root/." "$partial/"
+    if is_version_dir "$place"; then
+        mv -- "$place" "$replaced"
+        mv -- "$partial" "$place" || fail "could not put the new copy at $place; the one before is back"
+        rm -rf -- "$replaced"
+    else
+        [ ! -e "$place" ] || fail "$place exists and is not a Harbor version; move it aside"
+        mv -- "$partial" "$place"
+    fi
+fi
+
+before=$(readlink -- "$current" 2>/dev/null || true)
+ln -sfn -- "versions/$name" "$current"
+ln -sfn -- "$current/bin/harbor" "$link"
+say "Installed the harbor command: $link"
+
+tmp="$desktop.tmp.$$"
+sed -e "s|@EXEC@|\"$current/bin/harbor\"|" "$root/share/applications/$app.desktop" > "$tmp"
+mv -f -- "$tmp" "$desktop"
+if is_our_desktop "$old_desktop"; then rm -f -- "$old_desktop"; fi
+sed -e "s|@EXEC@|\"$current/bin/harbor\"|" "$root/share/dbus-1/services/$app.service" > "$bus_service.tmp.$$"
+mv -f -- "$bus_service.tmp.$$" "$bus_service"
+if [ -d "$root/share/icons/hicolor" ]; then
+    mkdir -p -- "$icons"
+    cp -R -- "$root/share/icons/hicolor/." "$icons/"
+fi
+refresh_caches
+say "Added Harbor to the applications menu"
+
+# The version used before this one stays, to go back to; older ones go. Installing the version in
+# use once more, or after `current` was lost, does not say which came before, so then all stay.
+if [ -n "$before" ] && [ "$before" != "versions/$name" ] && is_version_dir "$store/$before"; then
+    for version in "$versions"/*; do
+        if is_version_dir "$version" && [ "$version" != "$place" ] && [ "versions/${version##*/}" != "$before" ]; then
+            rm -rf -- "$version"
+        fi
+    done
+fi
+
+exec 9<&-       # done: nothing started from here on may hold the lock
+say ""
+# What this computer still needs, with the command that adds it.
+"$link" doctor --brief || true
+case ":$PATH:" in
+    *":$bin_dir:"*) say "Open Harbor from the applications menu, or run: harbor" ;;
+    *) say "Open Harbor from the applications menu, or run: $link"
+       say "($bin_dir is not on your PATH yet; on most systems it is after you log in again.)" ;;
+esac

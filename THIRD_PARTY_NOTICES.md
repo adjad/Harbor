@@ -190,10 +190,12 @@ CPython from python-build-standalone (PSF-2.0) and the service's Python packages
 `build-support/requirements-linux-runtime.lock` (each package's dist-info folder is kept, with the
 licence files its wheel carries; certifi is MPL-2.0). `harbor setup` downloads the Gemma 4 E2B model below. The package's own notice ships as
 `share/doc/harbor/THIRD-PARTY-NOTICES.md`; the same folder also carries `llama.cpp/LICENSE`
-and `python-licenses/`. llama.cpp builds in JSON for Modern C++ (nlohmann/json, MIT, copyright
-Niels Lohmann); that licence file (`licenses/LICENSE-jsonhpp` in llama.cpp's source at the same
-tag) is kept unchanged in `linux/packaging/llama.cpp-licenses/` and ships in the package as
-`llama.cpp/LICENSE-jsonhpp`, with its text in the package's notices.
+and `python-licenses/`. Of llama.cpp only its server and the
+libraries that loads are in the package. Built into those are cpp-httplib (MIT, copyright yhirose), JSON for
+Modern C++ (MIT, copyright Niels Lohmann), rotate-bits (MIT, copyright William Casarin), llamafile's matrix
+code (MIT, copyright Mozilla Foundation) and YaRN (MIT, copyright Jeffrey Quesnelle and Bowen Peng). Their
+licences are kept unchanged in `linux/packaging/llama.cpp-licenses/` and ship in the package's `llama.cpp/`,
+with their texts in its notices.
 
 **Python on Linux:** CPython 3.13.18 from python-build-standalone (release 20261201). Its own
 licence ships inside the interpreter (`lib/harbor/python/lib/python3.13/LICENSE.txt`) and in full

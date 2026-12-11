@@ -71,6 +71,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import JSONResponse
 
+from service.hostplatform import say
+
 APP_BUNDLE_ID = "com.harbor.assistant"
 ROUTE = "/assistant/reset_harbor"
 # The app sends exactly this; a generic {"confirm": true} from elsewhere is not enough.
@@ -106,6 +108,18 @@ KEEP_ENTRIES = frozenset({
     # kept as folders, emptied (VOLUME_HOUSEKEEPING).
     ".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100",
 })
+
+
+def _keep() -> frozenset[str]:
+    """KEEP_ENTRIES, and on Linux the lock that keeps this folder to one Harbor, where it is
+    in the folder: deleting it while it is held would let a second one start."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return KEEP_ENTRIES
+    from service.linux.data_lock import INNER_LOCK
+    return KEEP_ENTRIES | {INNER_LOCK}
+
+
 # The folders macOS keeps at the root of a volume, which with the vault on is ~/.moe.
 # macOS needs the folders, so they stay, but each can hold a copy or a trace of what
 # Harbor wrote, so a reset empties them. Per folder: whether it holds one folder per
@@ -578,7 +592,7 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     device = root.lstat().st_dev
     out: dict[str, list[str]] = {"removed": [], "failed": [], "trashed": [], "stuck": [], "emptied": [],
                                  "unreachable": []}
-    names = [entry.name for entry in os.scandir(root) if entry.name not in KEEP_ENTRIES]
+    names = [entry.name for entry in os.scandir(root) if entry.name not in _keep()]
     _erase_names(root, names, device, trash_id, "", out)
     _empty_housekeeping(root, device, out)
     doomed = sorted(ENGINE_DELETE) + (list(ENGINE_CACHES) if engine_caches else [])
@@ -593,7 +607,7 @@ def erase_home(home: Path, user_home: Path, *, engine_caches: bool = False,
     except Exception:  # noqa: BLE001 — reported, never fatal to the rest of the reset
         out["failed"].append("config.yaml")
         out["stuck"].append("config.yaml")     # never retried: a later trim would drop new settings
-    kept = sorted(name for name in os.listdir(root) if name in KEEP_ENTRIES)
+    kept = sorted(name for name in os.listdir(root) if name in _keep())
     return {"removed": sorted(set(out["removed"])), "failed": sorted(set(out["failed"])), "kept": kept,
             "trashed": sorted(out["trashed"]), "stuck": sorted(set(out["stuck"])),
             "emptied": sorted(out["emptied"]), "unreachable": sorted(out["unreachable"])}
@@ -695,7 +709,7 @@ def _engine_trash_folders(root: Path, user_home: Path,
 
 def leftover_entries(home: Path) -> list[str]:
     """Entries of the home that a reset would delete (empty right after one)."""
-    return sorted(name for name in os.listdir(home) if name not in KEEP_ENTRIES)
+    return sorted(name for name in os.listdir(home) if name not in _keep())
 
 
 # --------------------------------------------------------------------------
@@ -764,6 +778,17 @@ def names_another_caller(request: Request) -> bool:
         return True
 
 
+def caller_is_shell(request: Request) -> bool:
+    """Linux: the request came over the Unix socket, on a connection Harbor's card opened
+    (service/linux/peers.py). Nothing sits between the two, so a request that names
+    another caller is not the card's."""
+    try:
+        from service.linux.peers import is_shell
+        return is_shell(request) and not names_another_caller(request)
+    except Exception:  # noqa: BLE001 — unproven is refused
+        return False
+
+
 def require_app_caller(request: Request) -> None:
     """The app's own JSON request, from the app that launched this service.
 
@@ -771,10 +796,15 @@ def require_app_caller(request: Request) -> None:
     refused, and so is a non-JSON body). On top of that the caller must be the
     parent app process itself, proven from the kernel's socket table."""
     if "origin" in request.headers or names_another_caller(request):
-        raise HTTPException(403, "Reset Harbor from its notch with /resetharbor.")
+        raise HTTPException(403, say("Reset Harbor from its notch with /resetharbor."))
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        if not caller_is_shell(request):
+            raise HTTPException(403, "Only the Harbor app can reset Harbor.")
+        return
     client, server = request.scope.get("client"), request.scope.get("server")
     if (not client or not server or client[0] != "127.0.0.1" or server[0] != "127.0.0.1"
             or not caller_is_parent_app((client[0], int(client[1])), (server[0], int(server[1])))):
@@ -1030,9 +1060,15 @@ def _engine_running(home: Path) -> bool:
     return False
 
 
-def _service_live(port: int = 8765) -> bool:
+def _service_live(home: Path, port: int = 8765) -> bool:
     """Whether a Harbor service already answers on its port (an old backend still
     stopping): the restart pass waits for the next start instead of racing it."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # No port to ask. A card and its service hold the data folder's lock until both have
+        # ended, so another service on this folder is alive exactly when the lock isn't ours.
+        from service.linux import data_lock
+        return not data_lock.hold(home)
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.2):
             return True
@@ -1075,6 +1111,31 @@ class ResetIncomplete(Exception):
     not start, because anything it wrote could be erased by a later pass."""
 
 
+# Not "keyring": they can be in Harbor's encrypted file instead.
+SECRETS_LEFT = "Harbor couldn't check whether your saved passwords and keys were deleted."
+
+
+def _password_store():
+    """service.linux.secrets, or None in a build without one, which saved nothing there."""
+    from importlib.util import find_spec
+    if find_spec("service.linux.secrets") is None:
+        return None
+    from service.linux import secrets
+    return secrets
+
+
+def _erase_saved_secrets() -> list[str]:
+    """Linux, in the restart pass: a reset cut off before _remove_legacy_keys left what every
+    part saved in the password store, which is outside Harbor's folder. Returns a sentence
+    for each thing left. It opens none of Harbor's own stores."""
+    try:
+        secrets = _password_store()
+        return [line for line in secrets.erase_all() if isinstance(line, str)] if secrets else []
+    except Exception as exc:  # noqa: BLE001 — reported; the files still go
+        _log(f"the password store wasn't cleared: {type(exc).__name__}")
+        return [SECRETS_LEFT]
+
+
 def resume_pending(home: Path | None = None, user_home: Path | None = None) -> dict | None:
     """The restart pass: run by the backend the app launched, before any other
     import (service/main.py via resume_or_exit), so no store is open.
@@ -1100,8 +1161,10 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
     if isinstance(marker, InvalidMarker):
         _log(f"ignored a reset marker: {marker['reason']}")
         return None
-    if _service_live():
-        raise ResetIncomplete("an earlier Harbor service still answers on port 8765")
+    if _service_live(home):
+        from service import hostplatform
+        raise ResetIncomplete("another Harbor is still using this data folder" if hostplatform.IS_LINUX
+                              else "an earlier Harbor service still answers on port 8765")
     try:
         root = checked_home(home, user_home)
     except ResetRefused as exc:
@@ -1129,6 +1192,11 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
             try:
                 if _google_still_connected(root):
                     note(GOOGLE_NOT_REVOKED)
+                from service import hostplatform
+                if hostplatform.IS_LINUX and not doc["full_pass"] and doc["phase"] == "started":
+                    # Before the files: once they are gone nothing would try this again.
+                    for line in _erase_saved_secrets():
+                        note(line)
                 engine_stopped = not _engine_running(root)
                 if doc["full_pass"]:
                     # Also this reset's engine trash a killed cache-only pass moved but
@@ -1327,9 +1395,8 @@ async def _stop_background(app, problems: list[dict]) -> None:
     if hostplatform.IS_LINUX:
         # First, while whoever asked for it can still record the outcome.
         from service.linux import executors
-        if await executors.finish(ACTIONS_TIMEOUT):
-            problems.append({"part": "actions", "detail": "Something Harbor was sending or changing didn't finish in "
-                                                          "time. Check whether it went through."})
+        if cut_off := await executors.finish(ACTIONS_TIMEOUT):
+            problems.append({"part": "actions", "detail": executors.unfinished(cut_off)})
     tasks = [t for t in getattr(app.state, "harbor_background_tasks", ()) or () if not t.done()]
     # The scheduler's own runs: a Daily Summary (or its day-one recompose) and a behavior tick.
     tasks += [t for t in (getattr(scheduler, "_brief_task", None), getattr(scheduler, "_behavior_task", None))
@@ -1373,9 +1440,9 @@ async def _disconnect_google(problems: list[dict]) -> int:
     try:
         result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=30)
     except Exception:  # noqa: BLE001 — the files below still go
-        problems.append({"part": "google", "detail": "Google sign-out didn't finish. Google may still list Harbor "
-                                                     "as connected (myaccount.google.com/permissions), and a sign-in "
-                                                     "may be left in Keychain Access under com.harbor.google."})
+        problems.append({"part": "google", "detail": say(
+            "Google sign-out didn't finish. Google may still list Harbor as connected "
+            "(myaccount.google.com/permissions), and a sign-in may be left in Keychain Access under com.harbor.google.")})
         return accounts
     revoked = (result or {}).get("revoked") or {}
     # "unreadable": its Keychain item couldn't be read, so Google was never asked.
@@ -1431,7 +1498,22 @@ def _remove_legacy_keys_now(home: Path) -> bool:
 
 async def _remove_legacy_keys(home: Path, problems: list[dict]) -> None:
     """The app deletes Harbor's provider keys; their copies under the names from
-    before the rename go here, or the next use would copy a deleted key back."""
+    before the rename go here, or the next use would copy a deleted key back.
+
+    On Linux nothing predates the rename, and no app has a part of its own: what each
+    feature keeps outside Harbor's folder (the keyring) goes here instead."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux import capabilities
+        problems.extend({"part": "saved", "detail": line} for line in await capabilities.forget())
+        try:
+            # The store's own feature clears it in forget(), with this. Without it nothing did.
+            unchecked = (store := _password_store()) is not None and not hasattr(store, "erase_all")
+        except Exception:  # noqa: BLE001 — a store that can't be read wasn't cleared
+            unchecked = True
+        if unchecked:
+            problems.append({"part": "saved", "detail": SECRETS_LEFT})
+        return
     try:
         ok = await asyncio.wait_for(asyncio.to_thread(_remove_legacy_keys_now, home), 30)
     except Exception:  # noqa: BLE001 — reported; the files below still go

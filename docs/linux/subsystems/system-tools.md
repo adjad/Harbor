@@ -590,7 +590,7 @@ category `system_write`, so there is no Apple-events key and no always-confirm s
 `text_to_speech` calls the voice backend chosen in [voice-vision-screen](voice-vision-screen.md)
 (Harbor voice, or System voice through speech-dispatcher). Saving to a file is separate: `espeak-ng
 -w <file>.wav -v <voice> -s <wpm> --stdin`, because the default voice engines are not file encoders.
-The policy's speech-target suffix check (`_speech_target`) changes from `.aiff` to `.wav`, and its
+The policy's speech-target suffix check (`speech_output_path`) changes from `.aiff` to `.wav`, and its
 default name `Speech.aiff` for a folder target changes with it. Text goes on stdin (`--stdin`), never
 into a shell string or argv. The man page does not say whether `--` ends option parsing, so it is not
 used. With no voice backend installed the tool is

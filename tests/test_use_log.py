@@ -1914,7 +1914,13 @@ _THREADS_THE_GUARD_LEAVES = {
     "google-token-read": "reads the Keychain into memory; writes no file",
     "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
     "keyring-status": "asks the Linux keyring for its state; writes no file",
+    "harbor-signal-probe": "Linux: reads idle time, power and the like; writes no file",
 }
+# A part of the Linux build adds its own to tests/linux/<part>/threads.txt, and a file that
+# starts a Timer to timers.txt beside it, never here (scripts/linux_part_lists.py).
+from scripts import linux_part_lists                                # noqa: E402
+_LINUX_PART_THREADS = linux_part_lists.reasons("threads.txt")
+_LINUX_PART_TIMERS = linux_part_lists.reasons("timers.txt")
 
 
 def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
@@ -1939,12 +1945,19 @@ def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
                     named[name.value] = rel
                 else:
                     unnamed.append(f"{rel}:{node.lineno}")
+    for part_thread in _LINUX_PART_THREADS:
+        assert part_thread not in _THREADS_THE_GUARD_LEAVES and named.pop(part_thread, None), part_thread
+    assert timers >= set(_LINUX_PART_TIMERS), "a part's timers.txt names a file that starts no Timer"
+    timers -= set(_LINUX_PART_TIMERS)
     waited = _root_conftest()._ONE_SHOT_WRITERS
     assert unnamed == []                                   # the guard finds writers by name
     assert set(named) == set(waited) | set(_THREADS_THE_GUARD_LEAVES), named
     assert not set(waited) & set(_THREADS_THE_GUARD_LEAVES)
     # The Linux keyring's timer only closes a connection that went quiet; it writes nothing.
-    assert timers == {"service/linux/secrets.py", "service/platforms/store.py"}
+    # The Linux sandbox's asks again whether it works, and the document reader's ends a child
+    # that takes too long: neither writes.
+    assert timers == {"service/documents.py", "service/linux/sandbox.py", "service/linux/secrets.py",
+                      "service/platforms/store.py"}
 
 
 # -- the latch blanks the lines written before it, at once --
