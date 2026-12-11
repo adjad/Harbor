@@ -105,5 +105,5 @@ def test_work_waits_for_the_app_only_on_a_mac(monkeypatch, linux):
     assert executors.ready(away) is linux and executors.ready(here) is True
     assert executors.ready(away, "send_email") is False
     assert executors.ready(here, "send_email") is not linux  # a window can't send
-    executors.register("send_email", lambda event: {})
+    executors.register("send_email", lambda event: {}, calls_begin=True)
     assert executors.ready(away, "send_email") is linux
