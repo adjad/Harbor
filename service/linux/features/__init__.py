@@ -1,5 +1,7 @@
 """One file per area, found by name: service/linux/features/<area>.py. Adding the file
-is all it takes; there is no list to edit (service/linux/capabilities.py reads them).
+is all it takes (service/linux/capabilities.py reads them). capabilities.OWNERS gives each
+tool its one area, and a file that declares another area's tool is refused that tool. A new
+tool, or one that changes hands, is a line there.
 
     AREA = "calendar"                          # the file's name
     TOOLS = {                                  # every tool the area owns -> executor kinds it needs

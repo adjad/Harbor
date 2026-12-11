@@ -109,14 +109,14 @@ def run(work: Coroutine, name: str) -> None:
     task.add_done_callback(_running.discard)
 
 
-async def finish(seconds: float) -> int:
+async def finish(seconds: float) -> list[str]:
     """Harbor is quitting or being reset: start no more actions, give the running ones
     `seconds` to finish, then cut off the rest, whose callers are told the outcome is
-    unknown. Returns how many were cut off. A plain function's thread can't be stopped."""
+    unknown. Returns the kinds that were cut off. A plain function's thread can't be stopped."""
     global _closing
     _closing = True
     if not _running:
-        return 0
+        return []
     _done, left = await asyncio.wait(set(_running), timeout=seconds)
     for task in left:
         task.cancel()
@@ -124,7 +124,23 @@ async def finish(seconds: float) -> int:
         log.warning("%d action(s) didn't finish before Harbor stopped", len(left))
         await asyncio.wait(left, timeout=0.5)
     await asyncio.sleep(0)                  # the requests waiting for them hear first
-    return len(left)
+    return sorted(task.get_name() for task in left)
+
+
+_WHAT = {
+    "send_email": "Sending an email", "reply_to_email": "Sending an email reply",
+    "forward_email": "Forwarding an email", "send_message": "Sending a message",
+    "create_calendar_event": "Adding a calendar event", "move_calendar_event": "Changing a calendar event",
+    "cancel_calendar_event": "Canceling a calendar event", "delete_calendar_event": "Deleting a calendar event",
+    "create_reminder": "Adding a reminder", "update_reminder": "Changing a reminder",
+    "complete_reminder": "Completing a reminder", "delete_reminder": "Deleting a reminder",
+}
+
+
+def unfinished(kinds: list[str]) -> str:
+    """What finish() cut off, for the person: which actions, and nothing that was in them."""
+    said = [_WHAT.get(kind, "Something Harbor was doing") for kind in dict.fromkeys(kinds)]
+    return " ".join(f"{what} didn't finish in time. Check whether it went through." for what in said)
 
 
 def where(error: BaseException) -> str:
