@@ -791,3 +791,36 @@ def test_nothing_offers_to_take_a_schools_quiz():
     for words in ("take the quiz", "take quiz", "start the quiz", "answer the quiz", "submit"):
         assert words not in labels
     assert "Practice quiz" in said(model)
+
+
+# --- buttons on other pages -----------------------------------------------------------------
+
+CARDS = material("flashcards", {"cards": [{"front": "What is a pointer?", "back": "An address."}]})
+SLIDES = [{"source_id": "s1", "page": 2}, {"source_id": "s1", "page": 3}]
+
+
+def test_flash_cards_asked_for_on_another_page_are_made_once():
+    args = {"make": "flashcards", "pages": [*SLIDES, {"source_id": 7, "page": 1}], "title": "Quiz 3", "count": 8}
+    ctx, model = page(args=args, **{"POST /study/generate": CARDS})
+    assert bodies(ctx, "POST", "/study/generate") == [
+        {"kind": "flashcards", "pages": SLIDES, "topic": "Quiz 3", "count": 8}]
+    assert "What is a pointer?" in said(model)
+    model._shown()                      # the card was closed and opened again, with nothing new asked
+    assert len(bodies(ctx, "POST", "/study/generate")) == 1
+
+
+def test_a_guide_asked_for_on_another_page_is_for_its_assignment():
+    ctx, _ = page(args={"make": "guide", "assignment": "a1"}, **{"POST /study/generate": QUIZ})
+    assert [(b["kind"], b["assignment_id"]) for b in bodies(ctx, "POST", "/study/generate")] == [("guide", "a1")]
+
+
+@pytest.mark.parametrize("args", [{"make": "poem", "pages": SLIDES}, {"make": "flashcards"},
+                                  {"make": "flashcards", "pages": "all"}, {"make": "guide", "assignment": "gone"}])
+def test_a_link_study_cannot_follow_only_opens_study(args):
+    ctx, model = page(args=args)
+    assert not bodies(ctx, "POST", "/study/generate") and "Coming up" in said(model)
+
+
+def test_asking_from_another_page_without_a_key_opens_the_key_first():
+    ctx, model = page({**FULL, "connector": connector(ready=False)}, args={"make": "flashcards", "pages": SLIDES})
+    assert not bodies(ctx, "POST", "/study/generate") and model.screen == "key"

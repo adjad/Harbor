@@ -133,6 +133,10 @@ MAKERS: dict[str, Callable[[Any], spec.Model]] = {
     "general": _general, "brief": _brief, "models": _models, "privacy": _privacy, "advanced": _advanced}
 
 
+# Names other pages link to that are no section of their own here: all of them are accounts.
+ALSO = dict.fromkeys(("accounts", "calendar", "reminders", "notes", "mail"), "privacy")
+
+
 class SettingsModel(spec.Model):
     def __init__(self, ctx: Any, makers: dict[str, Callable[[Any], spec.Model]] | None = None):
         super().__init__(ctx)
@@ -147,6 +151,7 @@ class SettingsModel(spec.Model):
     def _on_show(self) -> None:
         self._shown = True
         asked = self.ctx.args.get("section")
+        asked = ALSO.get(asked, asked)
         if asked in MAKERS:
             self._turn_to(asked)
         self._part().load()

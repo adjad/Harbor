@@ -124,10 +124,14 @@ class StudyModel(Part):
     def _shown(self) -> None:
         if self.tone == "warn":
             self.notice = ""
-        self.load()
-        self._load_settings()
         args = self.ctx.args
-        if args and args is not self.seen_args:
+        new = bool(args) and args is not self.seen_args
+        if new and args.get("make"):
+            self.go_to("home")
+        # What to make needs the courses and the key's state, so it waits for them.
+        self.load(after=(lambda: self._make_asked(args)) if new and args.get("make") else None)
+        self._load_settings()
+        if new:
             self.seen_args = args
             if isinstance(args.get("material"), str):
                 self.reader.do_material_show(args["material"])
@@ -135,6 +139,26 @@ class StudyModel(Part):
                 self.go_to("home")
                 self.course_id, self.expanded = None, args["assignment"]
                 self.open.add("due")
+
+    def _make_asked(self, args: dict) -> None:
+        """Another page's button, such as the Brief's "Make flash cards": `make` is the kind, from an
+        `assignment` or from slide `pages` ({"source_id", "page"}), with a `title` and a `count`."""
+        kind = args["make"]
+        if self.state is None or kind not in study.KINDS:
+            return
+        if isinstance(args.get("assignment"), str):
+            self.do_make_for(args["assignment"], kind)
+            return
+        pages = [{"source_id": p["source_id"], "page": p["page"]} for p in study.rows(args, "pages")
+                 if isinstance(p.get("source_id"), str) and type(p.get("page")) is int]
+        if not pages:
+            return
+        body: dict[str, Any] = {"kind": kind, "pages": pages[:study.MAX_PAGES]}
+        if topic := str(args.get("title") or "").strip()[:300]:
+            body["topic"] = topic
+        if type(args.get("count")) is int and 1 <= args["count"] <= 30:
+            body["count"] = args["count"]
+        self.generate(body, study.VERBS[kind])
 
     def _hidden(self) -> None:
         self.looking, self.looks = False, 0

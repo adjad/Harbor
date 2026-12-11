@@ -545,3 +545,13 @@ def test_a_file_that_was_not_saved_says_so(tmp_path, path, route, says):
     ctx.save_path = str(tmp_path / path)
     press(part, "advanced_report")
     assert says in said(part) and not list(tmp_path.iterdir()) and control(part, "advanced_report").enabled
+
+
+@pytest.mark.parametrize("asked, section", [
+    ("accounts", "privacy"), ("calendar", "privacy"), ("reminders", "privacy"), ("notes", "privacy"),
+    ("mail", "privacy"), ("privacy", "privacy"), ("models", "models"), ("gone", "general")])
+def test_links_from_other_pages_open_the_right_section(asked, section):
+    ctx = FakeContext()
+    model = SettingsModel(ctx)
+    ctx.show(section=asked)
+    assert model.section == section
