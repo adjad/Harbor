@@ -424,7 +424,9 @@ class App:
         first = "setup" if self.card.can("setup") else "ask"
         self.card.forget_pages(first)       # they still hold what was deleted, and could save it again
         self.card.open("key", first)
-        self.card.notice(" ".join(["Harbor was reset.", *left]), bad=bool(left))
+        self.card.keep(" ".join(["Harbor was reset.", *left]) if left else "")     # nothing else says what is left
+        if not left:
+            self.card.notice("Harbor was reset.")
 
     @staticmethod
     def _paste(done: Callable[[Any], Any]) -> None:

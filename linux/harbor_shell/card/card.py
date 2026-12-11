@@ -18,6 +18,8 @@ from .reveal import Reveal
 from .state import CardState, Questions, strip
 
 NOTICE_SECONDS = 6
+KEPT = "resetLeft"
+"""The setting that holds what a reset could not delete, until the person has closed that message."""
 BOTTOM_MARGIN = 12
 CALL_ROOM = 44
 """Kept free under the tallest page for the line that leads to a waiting page, so it moves nothing."""
@@ -96,6 +98,11 @@ class Card:
         self.tabs.set_margin_start(8)
         self.line = w.label("", "body", tone="secondary")
         w.classes(self.line, "h-notice")
+        self.kept_words = w.label("", "body", tone="bad", selectable=True)
+        self.kept = w.hbox(w.icon("warning", 14, "bad"), w.scroll(self.kept_words, 120),
+                           w.icon_button("close", "Close this message", self._seen_it))
+        self.kept_words.set_hexpand(True)
+        self.kept.set_visible(False)
         self.slot = w.vbox()
         self.stack = Gtk.Stack(vhomogeneous=False, hhomogeneous=False, vexpand=True,
                                transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
@@ -105,7 +112,7 @@ class Card:
         self.call_button = w.button("Open", lambda: self._waiting and self.show_page(next(iter(self._waiting)), {}), "primary")
         self.call = w.hbox(w.icon("shield", 14, "warn"), self.call_words, self.call_button)
         self.call.set_visible(False)
-        self.body = w.vbox(header, self.line, self.slot, self.stack, self.call, spacing=10, css="harbor")
+        self.body = w.vbox(header, self.kept, self.line, self.slot, self.stack, self.call, spacing=10, css="harbor")
         w.margins(self.body, PAD - 4, PAD, PAD - 2, PAD)
         self.reveal = Reveal(self.body)
         self.reveal.resized = self._resized
@@ -127,6 +134,7 @@ class Card:
         press = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
         press.connect("pressed", lambda *_: self._used())
         self.window.add_controller(press)
+        self.keep(self.settings.get(KEPT))
 
     def place(self, placement: Any) -> None:
         """Before the window is first shown."""
@@ -524,6 +532,23 @@ class Card:
 
         self._notice_timer = GLib.timeout_add_seconds(NOTICE_SECONDS + len(text) // 40, over)
         self.fit_soon()
+
+    def keep(self, text: Any) -> None:
+        """Says `text` until the person closes it, also after Harbor has been started again."""
+        text = text if isinstance(text, str) else ""
+        if text != self.settings.get(KEPT, ""):
+            self.settings.set(KEPT, text or None)
+        self.kept_words.set_text(text)
+        if bool(text) != self.kept.get_visible():
+            self.kept.set_visible(bool(text))
+            self.came_back()
+        if text:
+            self.say(text)
+        self.fit_soon()
+
+    def _seen_it(self) -> None:
+        self.window.child_focus(Gtk.DirectionType.TAB_FORWARD)      # or the keyboard would be nowhere
+        self.keep("")
 
     def set_recording(self, on: bool) -> None:
         self.recording.set_visible(on)

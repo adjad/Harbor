@@ -48,6 +48,7 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
+from harbor_shell.card.settings import Settings  # noqa: E402
 from harbor_shell.kit import widgets  # noqa: E402
 from harbor_shell.pages import Answer, ConfirmCard, PageSpec, discover  # noqa: E402
 
@@ -420,6 +421,42 @@ def after_a_reset():
     new.model.submit()
     yield Until(lambda: len(new.model.turns) == 2 and not new.model.busy)
     check("the new page answers", len(new.model.turns) == 2 and "Harbor was reset" in card.line.get_text(), card.line.get_text())
+    card.close()
+    yield Until(lambda: not card.window.get_visible(), 5)
+    yield from what_a_reset_left()
+
+
+def what_a_reset_left():
+    """Nothing else says it, so it stays until the person closes it."""
+    card, sentence = app.card, "Your passwords could not be deleted: the keyring is locked."
+    closer = lambda: button(card.window, "Close this message")      # noqa: E731
+    app.service.events.emit({"type": "was_reset", "left": [sentence]})
+    yield Until(lambda: closer() and not card.reveal.moving, 5)
+    check("what a reset could not delete is said", f"Harbor was reset. {sentence}" in words(card.window), words(card.window))
+    yield from picture("left-behind")
+    check("the whole card is on the screen with it", *on_screen())
+    card.notice("Something else.")
+    card.show_page("day")
+    yield Until(seconds=10)         # longer than any other notice
+    card.open("key")
+    yield Until(lambda: closer() and not card.reveal.moving, 5)
+    check("the whole card is on the screen, also with a tall page", *on_screen())
+    check("it outlasts other notices and pages", sentence in words(card.window) and "Something else" not in words(card.window))
+    card.close()
+    yield Until(lambda: not card.window.get_visible(), 5)
+    card.open("key")
+    yield Until(lambda: closer() and not card.reveal.moving, 5)
+    check("and the card being closed", sentence in words(card.window))
+    check("and Harbor being quit", sentence in (Settings().get("resetLeft") or ""))
+    closer().grab_focus()
+    closer().emit("clicked")
+    yield Until(lambda: not card.reveal.moving, 5)
+    check("the person closes it, and it is gone for good", sentence not in words(card.window) and not Settings().get("resetLeft"))
+    check("the keyboard is still somewhere", card.window.get_focus() is not None and card.window.get_focus().get_mapped())
+    app.service.events.emit({"type": "was_reset", "left": [sentence]})
+    app.service.events.emit({"type": "was_reset", "left": []})
+    check("a later reset that deleted everything takes it away", not card.kept.get_visible() and not Settings().get("resetLeft"))
+    card.show_page("ask")
     card.close()
     yield Until(lambda: not card.window.get_visible(), 5)
 
