@@ -3273,9 +3273,11 @@ async def agent(body: dict[str, Any]):
     persisted_user_idx: int | None = None
     # forget's list from the last assistant turn, read before this turn's message is saved, which clears it.
     forget_listed = None
+    turns_at_start = 0
     if sess and not test_mode:
         from service.memory.subject import awaiting_forget
         forget_listed = awaiting_forget(store, sid, stored_prompt)
+        turns_at_start = store.turn_count(sid)
 
     def persist_user_turn() -> int:
         nonlocal persisted_user_idx
@@ -4694,6 +4696,11 @@ async def agent(body: dict[str, Any]):
                 if model_led_turn:
                     from service.memory.subject import record_turn
                     record_turn(store, sid, captured["tool_calls"], captured["tool_results"])
+                    if store.turn_count(sid) != turns_at_start + 2:
+                        # Another message in this chat was saved while this turn ran: a forget list
+                        # recorded now would serve a message after both, so it is not kept.
+                        from service.memory.subject import clear_awaiting_forget
+                        clear_awaiting_forget(store, sid)
                 # Rolling conversation summaries contain prior user turns and
                 # are a local memory operation even when this turn used cloud
                 # inference. Never reuse the remote turn client here.

@@ -6024,7 +6024,7 @@ async def run_agent(
                     # nothing, whatever its query.
                     from service.tools import memory_tools as _memory   # the store forget itself used
                     row = _memory.store.get(forget_picked["id"])
-                    gone = not row or row.get("status") != "active"
+                    gone = bool(row) and row.get("status") == "forgotten"   # corrected is not forgotten
                     result = (f"Already forgotten earlier in this turn: {json.dumps(forget_picked['text'])}. "
                               "This call forgot nothing more." if gone else
                               "Nothing was forgotten by this call: the memory picked from last turn's list "
