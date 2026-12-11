@@ -173,7 +173,13 @@ async def set_act_kind(request: Request):
 
 
 def _require_app(request: Request) -> None:
+    from service import hostplatform
     from service.harbor_reset import caller_is_parent_app
+    if hostplatform.IS_LINUX:
+        from service.harbor_reset import caller_is_shell
+        if not caller_is_shell(request):
+            raise HTTPException(403, "Only the Harbor app can turn this on.")
+        return
     client, server = request.scope.get("client"), request.scope.get("server")
     try:
         from service.harbor_reset import names_another_caller

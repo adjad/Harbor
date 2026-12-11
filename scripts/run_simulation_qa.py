@@ -1131,6 +1131,10 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_secrets.py",
     # The real keyring library against a scripted session bus on a socket in /tmp.
     "tests/test_linux_secrets_bus.py",
+    "tests/test_linux_dirs.py",
+    "tests/test_linux_hardware.py",
+    "tests/test_linux_signals.py",
+    "tests/test_linux_transport.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

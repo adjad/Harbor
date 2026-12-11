@@ -4,7 +4,8 @@
         One share of the whole suite, through scripts/test_replay_failure_fixes.py.
     python tests/linux/run.py live --log-dir DIR
         tests/linux/** with every stand-in program installed: test_*.py on this Python,
-        then check_*.py (tests that need ``gi``) on /usr/bin/python3.
+        then check_*.py (tests that need ``gi``) on /usr/bin/python3, each with an X screen
+        of its own in DISPLAY.
     python tests/linux/run.py packages
         The apt packages those tests want: the shared list and each part's apt.txt.
     python tests/linux/run.py timings DIR
@@ -50,7 +51,7 @@ def apt_packages() -> list[str]:
             if not name:
                 continue
             # The list reaches a root command line, so only a package name passes.
-            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*[a-z0-9+.]", name):
                 raise SystemExit(f"{path}: not a package name: {name!r}")
             found.add(name)
     return sorted(found)
@@ -88,7 +89,7 @@ def live(log_dir: Path) -> int:
             # The service's packages are not installed here, so the conftest files above
             # tests/linux (which import the service) stay out.
             done = subprocess.run(
-                ["/usr/bin/python3", "-m", "pytest", "-q", "-rs", "--confcutdir", str(HERE), relative],
+                ["xvfb-run", "-a", "-s", "-screen 0 1440x900x24", "/usr/bin/python3", "-m", "pytest", "-q", "-rs", "--confcutdir", str(HERE), relative],
                 cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(done.stdout, flush=True)
         (log_dir / (relative.replace("/", "__") + ".log")).write_text(done.stdout, encoding="utf-8")

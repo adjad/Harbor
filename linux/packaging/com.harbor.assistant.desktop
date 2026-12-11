@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Harbor
+GenericName=Assistant
+Comment=A private assistant that runs on this computer
+Exec=@EXEC@ window
+Icon=com.harbor.assistant
+Terminal=false
+Categories=Utility;Office;
+Keywords=assistant;ask;mail;calendar;brief;notes;
+StartupNotify=true
+StartupWMClass=com.harbor.assistant
+X-Harbor-Linux=true
