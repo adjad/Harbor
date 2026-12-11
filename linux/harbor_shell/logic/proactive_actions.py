@@ -606,7 +606,8 @@ class ProactiveActions:
 
     @staticmethod
     def _refresh(today: Any, done: Callable[[], None]) -> None:
-        today.refresh(after_mutation=True, done=done)
+        # The day's own model answers with a result; nothing here needs it.
+        today.refresh(after_mutation=True, done=lambda *_result: done())
 
     def fire(self, card: ProactiveCard, today: Any, done: Callable[[], None] = _noop) -> None:
         """Fire a card with the (possibly edited) draft. The card stays until the service reports success; a

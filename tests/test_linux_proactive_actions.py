@@ -76,7 +76,7 @@ class Today:
 
     def refresh(self, after_mutation: bool = False, done=lambda: None) -> None:
         self.refreshes += 1
-        done()
+        done(None)  # the day's own model answers with a result
 
     def edit(self, task, values, done) -> None:
         self.edits.append((task, values))
