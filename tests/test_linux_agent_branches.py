@@ -20,6 +20,7 @@ import service.tools  # noqa: F401
 from service import harbor_about, hostplatform
 from service import model_only as mo
 from service.agent import loop
+from service.linux import wording
 from service.router.model_led import fresh_personal_obligation
 from service.tools import registry
 from tests.test_model_led_entrypoint import endpoint  # noqa: F401  (fixture)
@@ -56,7 +57,7 @@ def test_a_switch_request_gets_the_answer_for_this_host(synthetic, host):
     register("toggle_setting", "system_tools", "system_write")
     client, events, answer = ask([[call("toggle_setting")], "Full access is now on."], SWITCH_REQUEST)
     assert client.requests == [] and not effects
-    expected = hostplatform.LINUX_NO_SWITCHES if host == "linux" else mo.OWN_SWITCH_ANSWER
+    expected = wording.NO_SWITCHES if host == "linux" else mo.OWN_SWITCH_ANSWER
     assert answer == expected and published(events) == [expected]
     assert events[-1]["type"] == "done"
 
@@ -69,15 +70,15 @@ def test_a_question_about_harbor_gets_the_answer_for_this_host(synthetic, host, 
     kind = mo.own_question(prompt)
     assert kind
     assert client.requests == [] and not effects
-    expected = hostplatform.LINUX_ABOUT if host == "linux" else harbor_about.own_answer(kind)
+    expected = wording.about() if host == "linux" else harbor_about.own_answer(kind)
     assert answer == expected and published(events) == [expected]
 
 
 def test_the_linux_answers_differ_from_the_mac_answers():
     # Otherwise the paired tests above could not tell the two branches apart.
-    assert hostplatform.LINUX_NO_SWITCHES != mo.OWN_SWITCH_ANSWER
+    assert wording.NO_SWITCHES != mo.OWN_SWITCH_ANSWER
     for prompt in OWN_QUESTIONS:
-        assert hostplatform.LINUX_ABOUT != harbor_about.own_answer(mo.own_question(prompt))
+        assert wording.about() != harbor_about.own_answer(mo.own_question(prompt))
 
 
 def test_writing_about_a_switch_still_reaches_the_model_on_linux(synthetic, monkeypatch):
@@ -85,7 +86,7 @@ def test_writing_about_a_switch_still_reaches_the_model_on_linux(synthetic, monk
     client, _, answer = ask(["Hi team, please enable full access for my account."],
                             "Write an email to IT asking them to enable full access for me")
     assert len(client.requests) == 1
-    assert answer not in (hostplatform.LINUX_NO_SWITCHES, hostplatform.LINUX_ABOUT)
+    assert answer not in (wording.NO_SWITCHES, wording.about())
 
 
 # -- the personal-data re-prompt (service/agent/loop.py) ---------------------------
