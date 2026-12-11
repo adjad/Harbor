@@ -267,3 +267,81 @@ def test_a_file_whose_stamp_cannot_be_kept_is_read_once(tmp_path, monkeypatch):
         folder.chmod(0o700)
     (folder / "m.gguf").write_bytes(b"y" * 1000)            # another file is read again
     assert not fetch.verified(folder / "m.gguf", asset)
+
+
+def test_download_after_stop_carries_on_once_the_stopped_one_has_ended(job):
+    fetch = Fetch()
+    fetch.hold = threading.Event()
+    queue = Downloads(fetch=fetch)
+    queue.start(job)
+    while not fetch.calls:
+        time.sleep(0.01)
+    queue.cancel("m")
+    again = queue.start(Job("m", "A model", job.files))
+    assert again is not job and queue.start(Job("m", "A model", job.files)) is again
+    fetch.hold.set()
+    assert _wait(again).state == "done" and job.state == "cancelled"
+
+
+def test_a_model_deleted_while_it_downloads_stops_the_download_first(page, tmp_path, monkeypatch):
+    monkeypatch.setattr(downloads, "SPARE_BYTES", 0)
+    model = layout.lock().models[0]
+    part = tmp_path / (model.file.name + ".partial")
+    writing = threading.Event()
+
+    def fetch(asset, dest, *, allowed, progress):
+        while True:
+            part.write_bytes(b"x")
+            writing.set()
+            time.sleep(0.02)
+            progress(1, asset.size)
+    monkeypatch.setattr(page.engine.downloads, "_fetch", SimpleNamespace(fetch=fetch, FetchError=FetchError))
+    monkeypatch.setattr(downloads, "_missing_bytes", lambda files: 0)
+    assert page.client.post("/engine/linux/download", json={"model": SMALL}).status_code == 200
+    assert writing.wait(5)
+    body = page.client.delete(f"/engine/linux/models/{SMALL}").json()
+    assert [(row["state"], row["error"]) for row in body["downloads"]] == [("cancelled", "")]
+    time.sleep(0.1)
+    assert not part.exists()
+
+
+def test_a_model_that_cannot_be_deleted_yet_says_so_in_words(page, tmp_path, monkeypatch):
+    import fcntl
+    name = layout.lock().models[0].file.name
+    (tmp_path / name).write_bytes(b"x")
+    with open(tmp_path / (name + ".lock"), "w") as held:            # `harbor setup` in a terminal
+        fcntl.flock(held, fcntl.LOCK_EX)
+        answer = page.client.delete(f"/engine/linux/models/{SMALL}")
+        assert answer.status_code == 409 and "being downloaded" in answer.json()["detail"]
+    monkeypatch.setattr(page.engine.downloads, "stop", lambda job_id: False)
+    answer = page.client.delete(f"/engine/linux/models/{SMALL}")
+    assert answer.status_code == 409 and "still stopping" in answer.json()["detail"]
+    assert (tmp_path / name).exists()
+
+
+@pytest.mark.parametrize("wrong", ["offset", "nothing left"])
+def test_a_server_that_cannot_resume_costs_the_part_and_not_the_download(tmp_path, wrong):
+    import hashlib
+    import urllib.error
+    fetch = layout.shell("fetch")
+    data = b"x" * 1000
+    asset = SimpleNamespace(name="m.gguf", url="https://example.invalid/m", size=1000,
+                            sha256=hashlib.sha256(data).hexdigest())
+    (tmp_path / "m.gguf.partial").write_bytes(data[:400])
+
+    class Reply(io.BytesIO):
+        def __init__(self, status, body, **headers):
+            super().__init__(body)
+            self.status, self.headers = status, headers
+
+    def server(request, timeout):
+        if not request.has_header("Range"):
+            return Reply(200, data)
+        if wrong == "offset":
+            return Reply(206, data, **{"Content-Range": "bytes 0-999/1000"})
+        raise urllib.error.HTTPError(asset.url, 416, "Range Not Satisfiable", {}, None)
+    get = lambda: fetch.fetch(asset, tmp_path / "m.gguf", allowed=[asset.url], urlopen=server)  # noqa: E731
+    with pytest.raises(fetch.FetchError) as caught:
+        get()
+    assert caught.value.kind == "damaged"
+    assert get().read_bytes() == data

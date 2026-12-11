@@ -7,6 +7,9 @@
   fails. It tests again when the driver changes.
 - Models download in the background, carry on after a lost connection, and are checked before use.
 - The model loads when you ask something and leaves memory when it isn't used for a while.
+- Harbor loads a model only when there is enough free memory for it. If there isn't, it says how much it needs
+  instead of slowing the computer down, or uses the smaller model if that one fits.
+- You can delete a model while it downloads, and start a stopped download again at once.
 - Harbor starts without a model, so setup can download one. Where no model fits, it offers a cloud provider.
 - On a computer with a suitable NVIDIA card, setup offers an optional engine made for it (824 MB to download).
 
@@ -17,4 +20,5 @@
 - Leaves this computer: only download requests, when you download a model or the NVIDIA engine. They go to
   huggingface.co and github.com and the hosts those two redirect to. They carry no account and nothing about
   you beyond what any download shows, such as your internet address.
+- If the engine crashes, no core file with your conversation in it is written.
 - Questions to a local model go to a program on this computer over a private socket, not over the network.

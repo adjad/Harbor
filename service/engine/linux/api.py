@@ -48,8 +48,15 @@ def device_view() -> dict[str, Any]:
     view = {"name": plan.device.label, "kind": "cpu" if plan.device.kind == CPU_KIND else "gpu",
             "tokens_per_second": round(speed.write_tps, 1) if speed else None, "detail": "",
             "recommend": "local", "why": plan.reason}
+    short = engine.short
+    if running is not None and short is not None and short.model != plan.model:
+        names = {model.id: model.label for model in layout.lock().models}
+        view["detail"] = (f"There wasn't enough free memory for {names[short.model]}, "
+                          f"so Harbor is using {names[plan.model]}.")
     if engine.testing:
         view.update(state="testing", detail=f"Testing {engine.testing}.")
+    elif lacking := engine.lacks_memory():
+        view.update(state="failed", detail=lacking)
     elif engine.last_error:
         view.update(state="failed", detail=engine.last_error)
     elif speed is None:

@@ -25,7 +25,7 @@ from service.engine.linux import choose, cuda, devices, layout, memory, process,
 from service.engine.linux.downloads import Job
 from service.engine.linux.memory import Memory
 from service.inference import linux_transport
-from service.inference.inference_errors import ModelLoadError, ModelNotDownloadedError
+from service.inference.inference_errors import ModelLoadError, ModelMemoryLimitError, ModelNotDownloadedError
 
 FAKE = Path(__file__).with_name("linux_engine_fake.py")
 SMALL, LARGE = (model.id for model in layout.lock().models)
@@ -540,7 +540,7 @@ def test_making_room_leaves_the_next_search_engine_whole(bench, monkeypatch):
             go.wait(20)
         return real(self, *args, **kwargs)
     monkeypatch.setattr(process.Child, "stop", slow)
-    bench.memory = Memory(16384, 2000)                          # no room for both
+    bench.runtime._read_memory = lambda: Memory(16384, 4000 if go.is_set() else 2000)      # no room for both
     chat = threading.Thread(target=lambda: bench.runtime.lease().close())
     chat.start()
     assert stopping.wait(10)
@@ -963,17 +963,25 @@ def test_a_chosen_device_that_is_gone_leaves_the_choice_to_harbor(bench):
 def test_an_engine_that_cannot_be_ended_holds_nothing_up(bench, monkeypatch):
     import subprocess
     monkeypatch.setattr(process, "KILL_TIMEOUT", 0.2)
+    bench.here.add(SEARCH)
     bench.runtime.lease().close()
     stuck = bench.runtime.engine().child
-    real = stuck.process.wait
+    wait, poll = stuck.process.wait, stuck.process.poll
 
-    def wait(timeout=None):
+    def never(timeout=None):
         assert timeout is not None, "an endless wait"
         raise subprocess.TimeoutExpired("engine", timeout)
-    stuck.process.wait = wait
+    stuck.process.wait, stuck.process.poll = never, lambda: None
     assert bench.runtime.unload()
-    assert bench.runtime.lease().child is not stuck
-    real(10)
+    with pytest.raises(process.StillThere, match="Restart the computer"):    # never a second one beside it
+        bench.runtime.lease()
+    bench.runtime.measure()
+    assert len(bench.starts()) == 1 and "Restart" in bench.runtime.last_error
+    assert json.loads(stuck.record.read_text())["pid"] == stuck.pid         # for Harbor after a restart
+    bench.runtime.lease(runtime.EMBED).close()                              # search is no chat model
+    stuck.process.wait, stuck.process.poll = wait, poll
+    wait(10)
+    assert bench.runtime.lease().child is not stuck and bench.runtime.last_error == ""
 
 
 def test_closing_gives_all_engines_one_deadline(bench):
@@ -985,3 +993,232 @@ def test_closing_gives_all_engines_one_deadline(bench):
     bench.runtime.close()
     assert time.monotonic() - began < runtime.CLOSE_S + 2
     assert not any(hold.child.alive() for hold in holds)
+
+
+# -- memory -----------------------------------------------------------------------------------------
+
+PICTURES = layout.lock().models[0].projector.name
+
+
+def test_no_model_loads_without_the_memory_for_it_and_the_person_is_told(bench):
+    from service.engine.linux import api
+    bench.memory = Memory(7700, 250)
+    with pytest.raises(runtime.NotEnoughMemory, match="isn't enough free memory to run Harbor's model.*2.9 GB"):
+        bench.runtime.lease()
+    assert bench.starts() == []
+    assert isinstance(runtime.as_load_error(runtime.NotEnoughMemory("x")), ModelMemoryLimitError)
+    shown = api.device_view()
+    assert shown["state"] == "failed" and "Close some programs" in shown["detail"]
+    bench.memory = Memory(7700, 4000)
+    assert api.device_view()["state"] != "failed"               # it was true then, not now
+    bench.runtime.lease().close()
+    assert bench.starts() == ["none"]
+
+
+@pytest.mark.parametrize("now, level", [(Memory(7700, 250), memory.NORMAL), (Memory(16384, 12000), memory.WARN)])
+async def test_opening_harbor_loads_nothing_when_memory_is_short(owned, monkeypatch, now, level):
+    from service import memory_saver
+    from service.inference.omlx_client import OMLXClient
+    monkeypatch.setattr(memory_saver, "pressure_level", lambda: level)
+    owned.memory = now
+    client = OMLXClient()
+    try:
+        answer = await memory_saver.prewarm(client)
+        await memory_saver.settle_prewarm()
+        assert owned.starts() == [] and (answer == "pressure" or level == memory.NORMAL)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize("after, starts", [(3200, 2), (2400, 1)])
+def test_memory_is_measured_again_after_search_made_room(bench, after, starts):
+    bench.here.add(SEARCH)
+    bench.runtime.lease(runtime.EMBED).close()
+    bench.runtime._read_memory = lambda: Memory(7700, 2100 if bench.runtime.engine(runtime.EMBED) else after)
+    if starts == 2:
+        bench.runtime.lease().close()
+    else:
+        with pytest.raises(runtime.NotEnoughMemory):
+            bench.runtime.lease()
+    assert len(bench.starts()) == starts and bench.runtime.engine(runtime.EMBED) is None
+
+
+def test_pictures_need_room_of_their_own_and_a_refusal_keeps_the_running_engine(bench):
+    bench.here.add(PICTURES)
+    bench.memory = Memory(8000, 3400)
+    bench.runtime.lease().close()
+    running = bench.runtime.engine()
+    bench.memory = Memory(8000, 500)                            # less than the picture reader takes
+    with pytest.raises(runtime.NotEnoughMemory, match="look at pictures"):
+        bench.runtime.lease(vision=True)
+    assert bench.runtime.engine() is running
+    bench.memory = Memory(8000, 1500)                           # beside what the running one gives back
+    bench.runtime._read_memory = lambda: Memory(8000, 1500 if bench.runtime.engine() else 4500)
+    assert bench.runtime.lease(vision=True).engine.plan.projector
+
+
+def test_the_picture_reader_stays_out_where_only_the_text_model_fits(bench):
+    bench.here.add(PICTURES)
+    bench.memory = Memory(16384, 3100)
+    assert not bench.runtime.lease().engine.plan.projector
+
+
+def test_a_card_still_needs_some_system_memory(bench):
+    bench.plan(devices=[CARD])
+    bench.memory = Memory(16384, 200)
+    with pytest.raises(runtime.NotEnoughMemory):
+        bench.runtime.lease()
+    assert bench.starts() == []
+
+
+def _cache(bench) -> int:
+    arguments = json.loads((bench.folder / "starts.jsonl").read_text().splitlines()[-1])["arguments"]
+    return int(arguments[arguments.index("--cache-ram") + 1])
+
+
+@pytest.mark.parametrize("now, most", [(Memory(7700, 6000), 256), (Memory(16384, 12000), 512),
+                                       (Memory(32768, 30000), 1024), (Memory(32768, 3100), 370)])
+def test_earlier_conversations_get_what_the_computer_can_spare(bench, now, most):
+    bench.memory = now
+    bench.runtime.lease().close()
+    assert _cache(bench) == pytest.approx(most, abs=20)
+
+
+def test_the_smaller_model_stands_in_for_one_there_is_no_memory_for(bench):
+    from service.engine.linux import api
+    bench.here |= {SMALL, LARGE}
+    bench.memory = Memory(16384, 3500)
+    bench.runtime.choose(model=LARGE)
+    bench.runtime.lease().close()
+    assert bench.runtime.engine().plan.model == SMALL
+    assert "Gemma 4 E4B, so Harbor is using Gemma 4 E2B" in api.device_view()["detail"]
+    bench.memory = Memory(16384, 600)                           # with the smaller one loaded
+    assert bench.runtime.settle() is False and bench.runtime.engine() is not None      # it would only come back
+    bench.memory = Memory(16384, 9000)
+    assert bench.runtime.settle() and bench.runtime.lease().engine.plan.model == LARGE
+    assert api.device_view()["detail"] == ""
+
+
+def test_search_does_not_start_without_the_memory_for_it(bench):
+    bench.here.add(SEARCH)
+    bench.memory = Memory(7700, 900)
+    with pytest.raises(runtime.NotEnoughMemory, match="search by meaning"):
+        bench.runtime.lease(runtime.EMBED)
+    assert bench.starts() == []
+
+
+# -- one chat model, and nothing left behind ---------------------------------------------------------
+
+LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux's /proc and prctl")
+
+
+def test_a_question_before_the_startup_work_ends_the_old_engine_first(bench, monkeypatch):
+    order, real = [], bench.runtime._child
+    monkeypatch.setattr(process, "reap_orphan", lambda record: order.append(record.stem))
+    monkeypatch.setattr(bench.runtime, "_child", lambda *a, **kw: order.append("start") or real(*a, **kw))
+    hold = bench.runtime.lease()
+    assert order == ["chat", "check", "start"]
+    bench.runtime.prepare()
+    assert order == ["chat", "check", "start", "search"]        # and never the one that runs now
+    assert hold.child.alive()
+
+
+def test_an_old_engine_that_cannot_be_ended_keeps_a_new_one_away(bench, monkeypatch, tmp_path):
+    proc, pid, sent = tmp_path / "proc", 4_000_001, []
+    (proc / str(pid)).mkdir(parents=True)
+    stat_file = proc / str(pid) / "stat"
+    stat_file.write_text(f"{pid} (llama-server) " + " ".join(["D"] + ["0"] * 18 + ["777"]))
+    (proc / str(pid) / "exe").symlink_to(os.path.realpath(bench.server))
+    record = bench.folder / "chat.pid"
+    record.write_text(json.dumps({"pid": pid, "started": "777", "server": str(bench.server)}))
+    for name in ("STOP_TIMEOUT", "KILL_TIMEOUT"):
+        monkeypatch.setattr(process, name, 0.1)
+    real = process.reap_orphan
+    with monkeypatch.context() as patch:
+        patch.setattr(process, "reap_orphan", lambda path: real(path, proc))
+        patch.setattr(process.os, "kill", lambda *args: sent.append(args))
+        with pytest.raises(process.StillThere):
+            bench.runtime.lease()
+    assert sent == [(pid, signal.SIGTERM), (pid, signal.SIGKILL)] and record.exists() and bench.starts() == []
+    stat_file.write_text(stat_file.read_text().replace(") D", ") Z"))      # ended; only its entry is left
+    assert bench.runtime.lease().child.alive()
+
+
+@LINUX_ONLY
+def test_a_real_engine_left_behind_is_gone_before_a_question_starts_one(bench):
+    old = process.Child(bench.server, ["--model", "x"], name="chat", socket=layout.socket_path("chat"),
+                        log=bench.folder / "old.log")
+    old.wait_ready(10)
+    record = json.loads(old.record.read_text())
+    old.record.write_text(json.dumps({**record, "server": os.path.realpath(f"/proc/{old.pid}/exe")}))
+    hold = bench.runtime.lease()
+    assert not process.start_time(old.pid) and hold.child.alive() and hold.child.record.exists()
+    old.process.wait(5)
+
+
+def test_an_engine_never_leaves_a_core_file(bench):
+    bench.runtime.lease().close()
+    soft, hard = json.loads((bench.folder / "starts.jsonl").read_text())["core"]
+    assert soft == hard and soft in (0, 1)
+
+
+def test_the_child_asks_to_end_with_the_service(monkeypatch):
+    from types import SimpleNamespace
+    asked, left = [], []
+    monkeypatch.setattr(process.sys, "platform", "linux")
+    monkeypatch.setattr(process.ctypes, "CDLL", lambda *a, **kw: SimpleNamespace(prctl=lambda *a: asked.append(a)))
+    monkeypatch.setattr(process.os, "umask", lambda mask: 0)
+    monkeypatch.setattr(process.resource, "setrlimit", lambda *a: None)
+    monkeypatch.setattr(process.os, "_exit", left.append)
+    hook = process._child_hook()
+    monkeypatch.setattr(process.os, "getppid", os.getpid)
+    hook()
+    assert asked == [(1, signal.SIGTERM, 0, 0, 0)] and left == []
+    monkeypatch.setattr(process.os, "getppid", lambda: 1)       # the service ended before it could ask
+    hook()
+    assert left == [1]
+
+
+@LINUX_ONLY
+def test_the_engine_ends_with_the_service_and_not_with_the_thread_that_started_it(bench):
+    import subprocess
+    import textwrap
+    service = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
+        import threading, time
+        from pathlib import Path
+        from service.engine.linux import process
+        made = []
+        def start():
+            made.append(process.Child(Path({str(bench.server)!r}), ["--model", "x"], name="o",
+                                      socket=Path({str(bench.folder / 'o.sock')!r}), log=Path({str(bench.folder / 'o.log')!r})))
+        starter = threading.Thread(target=start)
+        starter.start()
+        starter.join()
+        made[0].wait_ready(20)
+        time.sleep(0.5)
+        print(made[0].pid, made[0].alive(), flush=True)
+        time.sleep(60)""")], stdout=subprocess.PIPE, text=True, cwd=Path(__file__).parent.parent)
+    try:
+        pid, alive = service.stdout.readline().split()
+        assert alive == "True" and process.start_time(int(pid))
+    finally:
+        service.kill()
+        service.wait()
+    _until(lambda: not process.start_time(int(pid)), 10)
+
+
+def test_the_memory_report_sets_what_was_taken_beside_what_harbor_counts(bench, monkeypatch, capsys, tmp_path):
+    from service.engine.linux import report
+    taken = iter(range(1000, 9000, 100))
+    monkeypatch.setattr(report.memory, "read", lambda: bench.memory)
+    monkeypatch.setattr(report, "_taken", lambda pid: {"own": next(taken), "file": 5, "peak": 4000, "swapped": 0})
+    bench.here.add(PICTURES)
+    assert report.main(["--memory", "--no-download", "--json", str(tmp_path / "r.json")]) == 0
+    done = json.loads((tmp_path / "r.json").read_text())["memory"]
+    assert [(row["pictures"], row["ok"], len(row["steps"])) for row in done] == [(False, True, 6), (True, True, 7)]
+    assert done[0]["counted_mb"] == 3242 and "Harbor counts on 3242 MB. It took 1500 MB" in capsys.readouterr().out
+    status = tmp_path / "7" / "status"
+    status.parent.mkdir()
+    status.write_text("Name:\tx\nVmHWM:\t 4096 kB\nRssAnon:\t 2048 kB\nRssFile:\t 1024 kB\nVmSwap:\t 0 kB\n")
+    monkeypatch.undo()
+    assert report._taken(7, tmp_path) == {"own": 2, "file": 1, "peak": 4, "swapped": 0}

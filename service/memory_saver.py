@@ -691,7 +691,9 @@ async def prewarm(client) -> str:
         return "external"              # only a model Save memory parked comes back early there
     if idle.foreground_busy():
         return "busy"                  # the turn loads it
-    if pressure_level() == CRITICAL and not _stage_mode():
+    # Linux has no compressed memory to fall back on, so an early load stops sooner there.
+    tight = (WARN, CRITICAL) if getattr(client, "_owned_engine", False) is True else (CRITICAL,)
+    if pressure_level() in tight and not _stage_mode():
         return "pressure"              # leave it to a turn (Demo mode loads anyway)
     if _prewarm_task is not None and not _prewarm_task.done():
         return "loading"

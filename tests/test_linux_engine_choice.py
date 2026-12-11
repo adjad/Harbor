@@ -206,3 +206,41 @@ def test_the_data_folder_is_private_when_the_engine_makes_it(tmp_path, monkeypat
     finally:
         os.umask(before)
     assert stat.S_IMODE(home.stat().st_mode) == 0o700
+
+
+def test_files_a_container_has_read_are_not_memory_in_use(tmp_path, monkeypatch):
+    monkeypatch.delenv("HARBOR_SIMULATE_MEMORY_GB", raising=False)
+    proc, sysfs = tmp_path / "proc", tmp_path / "sys"
+    (proc / "self").mkdir(parents=True)
+    (proc / "meminfo").write_text("MemTotal: 33554432 kB\nMemAvailable: 20971520 kB\nSwapFree: 8388608 kB\n")
+    (proc / "self" / "cgroup").write_text("0::/box\n")
+    folder = sysfs / "fs/cgroup/box"
+    folder.mkdir(parents=True)
+    for name, gigabytes in (("memory.max", 8), ("memory.current", 7), ("memory.swap.max", 1), ("memory.swap.current", 0)):
+        (folder / name).write_text(f"{gigabytes * 2**30}\n")
+    (folder / "memory.stat").write_text(f"anon 1\nfile {6 * 2**30}\nactive_file 1\ninactive_file {5 * 2**30}\n")
+    assert memory.read(proc, sysfs) == Memory(8192, 6144, 1024)
+
+
+def test_only_a_little_swap_counts_as_room():
+    assert Memory(8192, 1000).usable_mb == 1000
+    assert Memory(8192, 1000, 800).usable_mb == 1400
+    assert Memory(8192, 1000, 64000).usable_mb == 1000 + memory.SWAP_COUNTED_MB
+
+
+def test_what_is_offered_can_also_load_beside_a_desktop_with_a_browser():
+    """The offer and the refusal before a load use the same sums (runtime._fitted)."""
+    offered = set()
+    for total in range(4000, 34000, 100):
+        now = Memory(total, max(0, total - choose.SYSTEM_RESERVE_MB))
+        for found in ([], [BUILT_IN], [card(2048)], [card(8192)]):
+            for speeds in ({}, {CPU.key: FAST, BUILT_IN.key: FAST}):
+                plan = choose.recommend(MODELS, found, now, speeds)
+                if plan is None:
+                    continue
+                offered.add(plan.model)
+                model = next(model for model in MODELS if model.id == plan.model)
+                text = choose.replace(plan, projector=False, projector_on_device=False)
+                assert choose.system_need_mb(model, text) <= now.usable_mb, (total, plan)
+    assert offered == {SMALL, LARGE}
+    assert choose.fits(MODELS[0], CPU, Memory(7100, 0)) and not choose.fits(MODELS[-1], CPU, Memory(7100, 0))

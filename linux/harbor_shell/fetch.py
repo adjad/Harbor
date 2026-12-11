@@ -174,8 +174,11 @@ def _download(asset: Asset, partial: Path, have: int, urlopen: Callable,
         response = urlopen(request, READ_TIMEOUT)
     except urllib.error.HTTPError as error:
         if error.code == 416 and have:
-            # The server says nothing is left past `have`: let the size check decide.
-            return
+            # It has nothing past `have`, and the pinned file does: kept, this part would end
+            # every later try the same way.
+            partial.unlink(missing_ok=True)
+            raise FetchError(f"{asset.name}: the server has less than the pinned {asset.size} bytes",
+                             "damaged") from None
         raise FetchError(f"{asset.name}: HTTP {error.code}", _status_kind(error.code)) from None
     except (urllib.error.URLError, OSError) as error:
         raise FetchError(f"{asset.name}: {error}", "offline") from None
@@ -185,6 +188,8 @@ def _download(asset: Asset, partial: Path, have: int, urlopen: Callable,
         if status == 206:
             match = re.match(r"bytes (\d+)-", response.headers.get("Content-Range", ""))
             if not match or int(match.group(1)) != have:
+                # A server that does this does it every time: the next try starts over.
+                partial.unlink(missing_ok=True)
                 raise FetchError(f"{asset.name}: the server resumed at the wrong offset", "damaged")
         elif status == 200:
             mode, have = "wb", 0          # no resume support: start over

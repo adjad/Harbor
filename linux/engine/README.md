@@ -14,6 +14,8 @@ picks both, and every choice has a next step down.
    come from them. A question stops a measurement at once.
 4. **Run.** The first question starts the engine. If a start fails, the next way is tried: the
    smaller model on the card, shared between card and processor, then the processor alone.
+   Nothing starts without the memory for it. A smaller model stands in, or Harbor says how much
+   is missing and asks you to close some programs.
 5. **Rest.** One chat model at most is loaded. It goes after 30 minutes unused, after 5 when memory
    is short, and within seconds when the computer is very short of it. Reading Harbor's instructions
    again takes up to a minute on a processor, so it doesn't go sooner.
@@ -48,6 +50,18 @@ HARBOR_ROOT=/path/to/harbor linux/engine/measure.sh --models all --json report.j
 
 It tests every device with the real models, prints speeds, memory use and tool calls, and says what
 Harbor would choose. It changes no setting and reports no names or paths.
+
+### What the models really take
+
+Harbor's memory figures (`service/engine/linux/choose.py`) are worked out from file sizes, not
+measured. This measures them on the processor, with the 16k context full:
+
+```sh
+HARBOR_ROOT=/path/to/harbor linux/engine/measure.sh --memory --json memory.json
+```
+
+It downloads up to 9.5 GB and can take an hour. Close Harbor first. For each model it prints what Harbor
+counts on and what the engine took.
 
 ## Before changing the engine or a model
 

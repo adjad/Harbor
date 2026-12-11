@@ -24,9 +24,16 @@ _KV_MB_PER_1K = {"gemma-4-E2B-it-qat-q4_0": 6, "gemma-4-E4B-it-qat-q4_0": 14}
 _SCRATCH_MB = 700
 _PROJECTOR_SCRATCH_MB = 250
 
-# Left for the desktop on a separate card, and for everything else in system memory.
+# What the engine takes of system memory beside a model that is on a separate card.
+_HOST_MB = 300
+# Conversations read earlier, kept so that returning to one is quick: how much at most, by the
+# computer's memory, and the least that still holds a whole one.
+CACHE_MB, CACHE_FLOOR_MB = ((24000, 1024), (12000, 512), (0, 256)), 256
+
+# Left for the desktop on a separate card, and for a desktop with a browser open in system
+# memory. What is offered leaves this much, so that Harbor doesn't then refuse to load it.
 CARD_RESERVE_MB = 500
-SYSTEM_RESERVE_MB = 1500
+SYSTEM_RESERVE_MB = 3500
 # Computers sold as 8 GB report a little less; below this nothing local is offered.
 LOCAL_FLOOR_MB = 7000
 # The larger model on shared memory needs room for the person's other programs too.
@@ -63,6 +70,7 @@ class Plan:
     projector: bool = False         # keep the picture reader loaded
     projector_on_device: bool = False
     reason: str = ""
+    cache_mb: int = CACHE_FLOOR_MB  # earlier conversations; not part of what makes a plan another one
 
     @property
     def key(self) -> str:
@@ -78,21 +86,44 @@ def projector_mb(model) -> int:
     return model.projector.size // MB + _PROJECTOR_SCRATCH_MB if model.projector else 0
 
 
+def cache_mb(memory: Memory) -> int:
+    return next(most for total, most in CACHE_MB if memory.total_mb >= total)
+
+
+def system_room_mb(memory: Memory, *, now: bool = False) -> int:
+    """System memory a model may use: what is free at this moment, or what a desktop with a
+    browser open can be expected to leave."""
+    return max(0, memory.usable_mb if now else memory.total_mb - SYSTEM_RESERVE_MB)
+
+
 def room_mb(device: Device, memory: Memory, *, now: bool = False) -> int:
-    """What the model may use there. `now` counts what is free at this moment (before a
-    load); otherwise what the computer can be expected to free up."""
+    """What the model may use on `device`, which shares system memory unless it is a card."""
     if device.kind == DISCRETE:
         return max(0, (device.free_mb if now else device.total_mb) - CARD_RESERVE_MB)
-    system = memory.available_mb if now else memory.total_mb - SYSTEM_RESERVE_MB
-    if device.kind == INTEGRATED and device.total_mb:
-        system = min(system, device.total_mb)
-    return max(0, system)
+    system = system_room_mb(memory, now=now)
+    return min(system, device.total_mb) if device.kind == INTEGRATED and device.total_mb else system
+
+
+def system_need_mb(model, plan: Plan) -> int:
+    """The system memory `plan` takes, with the smallest store of earlier conversations.
+    The one sum behind both what is offered and what is refused."""
+    pictures = projector_mb(model) if plan.projector else 0
+    if plan.device.kind != DISCRETE:
+        return working_mb(model, plan.context) + pictures + CACHE_FLOOR_MB
+    here = _HOST_MB + CACHE_FLOOR_MB + (0 if plan.projector_on_device else pictures)
+    if plan.layers == "all":
+        return here
+    # Shared: the card takes what it has free, and the rest stays here.
+    return here + max(0, working_mb(model, plan.context) - room_mb(plan.device, Memory(0, 0), now=True))
 
 
 def fits(model, device: Device, memory: Memory, context: int = CONTEXT, *, now: bool = False) -> bool:
+    """Whether the whole model goes on `device`, without its picture reader."""
     if device.kind != DISCRETE and memory.total_mb < LOCAL_FLOOR_MB:
         return False
-    return working_mb(model, context) <= room_mb(device, memory, now=now)
+    plan = Plan(model.id, device, context)
+    return (working_mb(model, context) <= room_mb(device, memory, now=now)
+            and system_need_mb(model, plan) <= system_room_mb(memory, now=now))
 
 
 def _plan(model, device: Device, memory: Memory, reason: str) -> Plan:
@@ -100,7 +131,7 @@ def _plan(model, device: Device, memory: Memory, reason: str) -> Plan:
     room = room_mb(device, memory)
     if device.kind == DISCRETE and room >= working_mb(model, LONG_CONTEXT) + projector_mb(model) + 2000:
         context = LONG_CONTEXT
-    spare = room - working_mb(model, context)
+    spare = room - working_mb(model, context) - (0 if device.kind == DISCRETE else CACHE_FLOOR_MB)
     on_device = device.kind != CPU_KIND and spare >= projector_mb(model)
     # Elsewhere the projector sits in system memory: kept loaded only where that is easy.
     keep = bool(model.projector) and (on_device or memory.total_mb >= LARGE_SHARED_MB)

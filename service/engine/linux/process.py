@@ -10,6 +10,7 @@ import ctypes
 import json
 import logging
 import os
+import resource
 import secrets
 import signal
 import subprocess
@@ -37,6 +38,31 @@ class EngineStartError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None, log: Path | None = None):
         super().__init__(message)
         self.status, self.log = status, log
+
+
+class StillThere(EngineStartError):
+    """An engine that even a kill didn't end, so its memory is still taken."""
+
+    def __init__(self):
+        super().__init__("An earlier run of Harbor's engine is stuck and can't be ended, so its memory is still "
+                         "in use. Restart the computer, then try again.")
+
+
+# Engines that outlasted a kill: (name, whether it is still there).
+_unended: list[tuple[str, Callable[[], bool]]] = []
+_unended_lock = threading.Lock()
+
+
+def _note_unended(name: str, there: Callable[[], bool]) -> None:
+    log.warning("an engine (%s) could not be ended", name)
+    with _unended_lock:
+        _unended.append((name, there))
+
+
+def unended(name: str) -> bool:
+    with _unended_lock:
+        _unended[:] = [(held, there) for held, there in _unended if there()]
+        return any(held == name for held, _ in _unended)
 
 
 def engine_environment(environ=os.environ) -> dict:
@@ -107,9 +133,14 @@ def _child_hook():
     # Loaded before the fork, so the child only makes calls.
     prctl = ctypes.CDLL(None, use_errno=True).prctl if sys.platform.startswith("linux") else None
     parent = os.getpid()
+    # No core file: it would hold the conversation. 1 and not 0, because Linux hands a core to
+    # a crash reporter (systemd-coredump, apport) even at 0, and only 1 stops that too; no file
+    # fits in one byte.
+    core = min(1, most) if (most := resource.getrlimit(resource.RLIMIT_CORE)[1]) >= 0 else 1
 
     def hook() -> None:
         os.umask(0o077)
+        resource.setrlimit(resource.RLIMIT_CORE, (core, core))
         if prctl is not None:
             prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
             if os.getppid() != parent:
@@ -139,10 +170,12 @@ def _open_log(path: Path):
 
 
 def start_time(pid: int, proc: Path = Path("/proc")) -> str:
-    """When `pid` started, in clock ticks since boot: with the pid it names one process."""
+    """When `pid` started, in clock ticks since boot: with the pid it names one process.
+    Empty when there is none, or only the entry of one that has ended."""
     try:
         # The command name, in parentheses, can hold spaces and parentheses.
-        return (proc / str(pid) / "stat").read_text().rpartition(")")[2].split()[19]
+        fields = (proc / str(pid) / "stat").read_text().rpartition(")")[2].split()
+        return "" if fields[0] in ("Z", "X") else fields[19]
     except (OSError, IndexError):
         return ""
 
@@ -272,8 +305,12 @@ class Child:
                 try:
                     self.process.wait(KILL_TIMEOUT)
                 except subprocess.TimeoutExpired:
-                    # Nothing more can be done; the next engine makes its own socket and key.
-                    log.warning("the engine (%s) could not be ended", self.name)
+                    # Nothing more can be done. Its record stays, so that Harbor still knows
+                    # about it after a restart, and no other chat model starts beside it.
+                    _note_unended(self.name, self.alive)
+                    for path in (self.socket, self.key_file):
+                        path.unlink(missing_ok=True)
+                    return
         else:
             self.process.wait()
         for path in (self.socket, self.key_file, self.record):
@@ -292,12 +329,16 @@ def reap_orphan(record: Path, proc: Path = Path("/proc")) -> bool:
     try:
         if (pid > 1 and started and start_time(pid, proc) == started
                 and os.readlink(proc / str(pid) / "exe") == os.path.realpath(server)):
-            os.kill(pid, signal.SIGTERM)
-            deadline = time.monotonic() + STOP_TIMEOUT
-            while start_time(pid, proc) == started and time.monotonic() < deadline:
-                time.sleep(0.05)
-            if start_time(pid, proc) == started:
-                os.kill(pid, signal.SIGKILL)
+            for sent, limit in ((signal.SIGTERM, STOP_TIMEOUT), (signal.SIGKILL, KILL_TIMEOUT)):
+                os.kill(pid, sent)
+                deadline = time.monotonic() + limit
+                while (there := start_time(pid, proc) == started) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not there:
+                    break
+            else:
+                _note_unended(record.stem, lambda: start_time(pid, proc) == started)
+                return False
             stopped = True
     except OSError:
         pass
