@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 
+from service.linux.desktop.watch import Found, Watch
+
 log = logging.getLogger(__name__)
 AREA = "system"
 
@@ -34,18 +36,18 @@ def _clipboard() -> dict[str, str]:
     return clipboard.available()
 
 
-def settings_state() -> dict[str, str]:
+def _settings() -> dict[str, str]:
     from service.linux.desktop import settings
     from service.linux.desktop.tools import SETTINGS
     return _ask(settings.available, tuple(SETTINGS))
 
 
-def levels_state() -> dict[str, str]:
+def _levels() -> dict[str, str]:
     from service.linux.desktop import levels
     return _ask(levels.available, ("volume", "brightness"))
 
 
-def power_state() -> dict[str, str]:
+def _power() -> dict[str, str]:
     from service.linux.desktop import power
     return _ask(power.available, ("lock", "sleep"))
 
@@ -63,30 +65,37 @@ def _choices(tool: str, parameter: str, state: dict[str, str]) -> str:
     return "" if working else next(iter(state.values()))
 
 
-def tools() -> dict[str, str]:
-    return {
-        **_ask(_apps, ("open_app", "quit_app", "list_running_apps")),
-        **_ask(_windows, ("window_control",)),
-        **_ask(_clipboard, ("clipboard_read", "clipboard_write")),
-        **_ask(_media, ("media_control",)),
-        "toggle_setting": _choices("toggle_setting", "setting", settings_state()),
-        "set_level": _choices("set_level", "setting", levels_state()),
-        "lock_or_sleep": _choices("lock_or_sleep", "action", power_state()),
-        "system_status": "",
-    }
-
-
 _TITLES = {"open_app": "Opening apps", "quit_app": "Quitting apps",
            "list_running_apps": "Listing open apps", "window_control": "Moving windows",
            "clipboard_read": "Reading the clipboard", "clipboard_write": "Copying to the clipboard",
            "media_control": "Media keys"}
 
 
-def doctor() -> list[tuple[str, str, str]]:
+def _look() -> Found:
     from service.linux.desktop.tools import SETTINGS
-    states = tools()
-    rows = [(title, states[name]) for name, title in _TITLES.items()]
-    rows += [(SETTINGS[k][0].upper() + SETTINGS[k][1:], v) for k, v in settings_state().items()]
-    rows += [(k.capitalize(), v) for k, v in {**levels_state(), **power_state()}.items()]
-    return [(title, "missing" if reason else "ok", reason or "Works on this desktop.")
-            for title, reason in rows]
+    single = {
+        **_ask(_apps, ("open_app", "quit_app", "list_running_apps")),
+        **_ask(_windows, ("window_control",)),
+        **_ask(_clipboard, ("clipboard_read", "clipboard_write")),
+        **_ask(_media, ("media_control",)),
+    }
+    settings, levels, power = _settings(), _levels(), _power()
+    rows = [(title, single[name]) for name, title in _TITLES.items()]
+    rows += [(SETTINGS[k][0].upper() + SETTINGS[k][1:], v) for k, v in settings.items()]
+    rows += [(k.capitalize(), v) for k, v in {**levels, **power}.items()]
+    return Found(
+        tools={**single,
+               "toggle_setting": _choices("toggle_setting", "setting", settings),
+               "set_level": _choices("set_level", "setting", levels),
+               "lock_or_sleep": _choices("lock_or_sleep", "action", power),
+               "system_status": ""},
+        rows=[(title, "missing" if reason else "ok", reason or "Works on this desktop.")
+              for title, reason in rows])
+
+
+watch = Watch(AREA, (*_TITLES, "toggle_setting", "set_level", "lock_or_sleep", "system_status"), _look)
+tools, doctor = watch.tools, watch.rows
+
+
+def start(app) -> None:
+    watch.start()

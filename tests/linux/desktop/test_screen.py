@@ -585,7 +585,9 @@ def test_the_feature_reports_what_is_missing(home, monkeypatch):
     on_desktop(monkeypatch, session("sway"), windows_=[])
     monkeypatch.setattr(bus, "portal_version", lambda *_: 0)
     Programs(monkeypatch, {})
+    feature.watch.refresh()
     assert feature.tools() == {"screen_capture": "Harbor needs the grim package to take screenshots on Sway."}
     assert [row[1] for row in feature.doctor()] == ["missing", "missing"]
     Programs(monkeypatch, {("grim",): grim})
+    assert feature.watch.refresh()
     assert feature.tools() == {"screen_capture": ""}

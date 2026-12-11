@@ -11,6 +11,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from service.linux.desktop.watch import Found, Watch
+
 log = logging.getLogger(__name__)
 AREA = "screen"
 
@@ -33,15 +35,20 @@ def _state() -> dict[str, str]:
         return {"screen_capture": broken, "look": broken}
 
 
-def tools() -> dict[str, str]:
-    return {"screen_capture": _state()["screen_capture"]}
-
-
-def doctor() -> list[tuple[str, str, str]]:
+def _look_for() -> Found:
     state = _state()
     titles = {"screen_capture": "Screenshots", "look": "Looking at the screen"}
-    return [(title, "missing" if state[key] else "ok", state[key] or "Works on this desktop.")
-            for key, title in titles.items()]
+    return Found({"screen_capture": state["screen_capture"]},
+                 [(title, "missing" if state[key] else "ok", state[key] or "Works on this desktop.")
+                  for key, title in titles.items()])
+
+
+watch = Watch(AREA, ("screen_capture",), _look_for)
+tools, doctor = watch.tools, watch.rows
+
+
+def start(app) -> None:
+    watch.start()
 
 
 def _forget_expired() -> None:
