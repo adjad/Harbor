@@ -248,9 +248,12 @@ class ClaimingChannel:
         self.store, self.receipts, self.published = store, list(receipts), []
 
     async def publish(self, payload, **kwargs):
-        row = self.store.enqueue_event(payload, **kwargs)
+        # This app always claims in time, so a test's short wait for the answer can't also
+        # expire the action on a busy machine.
+        row = self.store.enqueue_event(payload, **{**kwargs, 'expires_at': time.time() + 600})
         self.published.append(payload['action_id'])
         claim = self.store.claim_calendar_action(row['id'], payload['type'], payload['action_id'], payload)
+        assert claim['execute'] is True
         receipt = self.receipts.pop(0)
         if receipt is not None:
             self.store.complete_calendar_action(row['id'], payload['type'], claim['claim_token'], receipt)
@@ -298,6 +301,37 @@ async def test_capture_expired_before_execution_is_tried_again(tmp_path, monkeyp
     monkeypatch.setattr(outbox, 'hub', channel)
     try:
         assert await outbox.request('create_calendar_event', payload, idempotency_key=key) == ADDED
+        assert channel.published == [action + ':1']
+    finally:
+        store._db.close()
+
+
+@pytest.mark.asyncio
+async def test_capture_the_app_reaches_too_late_runs_nothing_and_is_tried_once_more(tmp_path, monkeypatch):
+    # The person was answered before the app got to the action. From then on it may not run.
+    store = AssistantStore(tmp_path / 'assistant.db')
+    waiting = []
+
+    async def publish(body, **kwargs):
+        waiting.append((store.enqueue_event(body, **kwargs), body))
+    monkeypatch.setattr(outbox, 'hub', SimpleNamespace(store=store, has_subscribers=True, publish=publish))
+    payload, key = event_payload(), 'capture:late-fixture'
+    action = 'calendar-capture:' + hashlib.sha256(key.encode()).hexdigest()
+    try:
+        answer = await outbox.request('create_calendar_event', payload, timeout=.01, idempotency_key=key)
+        assert answer['ok'] is False and answer['status'] == 'unknown'
+        [(row, body)] = waiting
+        while time.time() <= row['expires_at']:             # at most the 10 ms above
+            time.sleep(.001)
+        for _ in range(2):
+            late = store.claim_calendar_action(row['id'], body['type'], action, body)
+            assert late['execute'] is False and 'claim_token' not in late
+            assert late['result'] == {'ok': False, 'status': 'failed',
+                                      'error': 'action expired before native execution'}
+        channel = ClaimingChannel(store, [ADDED])
+        monkeypatch.setattr(outbox, 'hub', channel)
+        for _ in range(2):                                  # the second reuses the saved receipt
+            assert await outbox.request('create_calendar_event', payload, idempotency_key=key) == ADDED
         assert channel.published == [action + ':1']
     finally:
         store._db.close()
