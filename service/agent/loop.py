@@ -2091,13 +2091,17 @@ def mark_attachment_turn(tool_name: str, args: dict) -> None:
     mark_picture_turn()
 
 
-async def settle_save_card(tier, name: str, args: dict) -> tuple[dict, str | None]:
-    """Settle ONE attachment before its card: (args to show, None), or (args, the
+async def settle_save_card(tier, name: str, args: dict, client=None) -> tuple[dict, str | None]:
+    """Settle ONE attachment, or one action in the browser, before its card: (args to show, None), or (args, the
     typed not-done result when no file can be settled, so no card is shown).
     Every path that can raise a confirmation card calls this beside it."""
     if tier is Tier.CONFIRM and name == "save_email_attachment":
         from service.tools.attachment_actions import prepare_save_args
         return await prepare_save_args(args)
+    if tier is Tier.CONFIRM and name == "browser_action":
+        from service.browser.link import tools, turn
+        with turn.running(get_tool(name), client):
+            return await tools.settle(args)
     return args, None
 
 
@@ -3031,7 +3035,8 @@ async def run_agent(
             # sizes itself to it instead of being head-cut mid-email.
             from service.model_only import ask_result_limit, tool_result_budget
             result_cap = ask_result_limit(tool.name) if ask_quality else _MAX_TOOL_RESULT_CHARS
-            with strict_host_fetch(strict_fetch), tool_result_budget(result_cap):
+            from service.browser.link.turn import running
+            with strict_host_fetch(strict_fetch), tool_result_budget(result_cap), running(tool, client):
                 if private_shell_read_only:
                     result = await run_tool(tool, args, private_shell_read_only=True)
                 else:
@@ -4248,7 +4253,7 @@ async def run_agent(
                     **({"test_mode": True} if test_mode else {})})
         _save_stopped = None
         if not test_mode:
-            _args, _save_stopped = await settle_save_card(_dec.tier, _name, _args)
+            _args, _save_stopped = await settle_save_card(_dec.tier, _name, _args, client)
         if test_mode:
             # Same contract as the loop's own dry run: report what WOULD happen,
             # execute nothing (see _TEST_MODE_STUB / the endpoint docstring).
@@ -6452,7 +6457,7 @@ async def run_agent(
                     args, _no_recipient = prepare_send_recipient(tool, args)
                 # Settle ONE attachment before its card: a file that cannot be
                 # settled is the tool result, with no card to approve.
-                args, _save_stopped = await settle_save_card(dec.tier, name, args)
+                args, _save_stopped = await settle_save_card(dec.tier, name, args, client)
 
                 if dec.tier is Tier.DENY:
                     result = f"BLOCKED by safety policy: {dec.reason}"

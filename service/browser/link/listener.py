@@ -91,7 +91,9 @@ class Listener:
         self.port: int | None = None
         self.sessions: dict[str, Session] = {}
         self.paired: asyncio.Event = asyncio.Event()    # set when the code on the card was used
-        self._known: dict[str, pairings.Pairing] = {}
+        self.known: dict[str, pairings.Pairing] = {}        # the paired browsers
+        self.no_keys = ""               # why the keys can't be read now, for Settings
+        self.on_change = lambda: None                       # told when that changes
         self._code: _Code | None = None
         self._server = None
         self._unproven = 0
@@ -113,8 +115,11 @@ class Listener:
     async def _settle(self) -> None:
         """Open or close the port to match whether anything may use it."""
         async with self._changing:
-            self._known = {p.id: p for p in await asyncio.to_thread(pairings.listed)}
-            if self._known or self._showing():
+            before = set(self.known)
+            self.known = {p.id: p for p in await asyncio.to_thread(pairings.listed)}
+            if set(self.known) != before:
+                self.on_change()
+            if self.known or self._showing():
                 await self._open_port()
             else:
                 await self._close_port()
@@ -145,7 +150,7 @@ class Listener:
         """Before the upgrade. Anything else on this port is a 404, with no header that
         would let a page read even that."""
         hosts, origins = request.headers.get_all("Host"), request.headers.get_all("Origin")
-        wanted = {p.origin for p in self._known.values()}
+        wanted = {p.origin for p in self.known.values()}
         if (request.path != "/link" or hosts != [f"127.0.0.1:{self.port}"] or len(origins) != 1
                 or not (origins[0] in wanted or (self._showing() and pairings.ORIGIN.fullmatch(origins[0])))
                 or self._unproven >= MAX_UNPROVEN):
@@ -249,11 +254,17 @@ class Listener:
     # -- a paired browser ------------------------------------------------------------
 
     async def _greet(self, socket, origin: str, said: dict) -> Session:
-        pairing = self._known.get(said["id"]) if isinstance(said["id"], str) else None
+        pairing = self.known.get(said["id"]) if isinstance(said["id"], str) else None
         if said["v"] != 1 or pairing is None or pairing.origin != origin:
             raise WireError("not paired")
         theirs = wire.unb64(said["nonce"], wire.NONCE)
-        key = await asyncio.to_thread(pairings.key, pairing.id, origin)
+        from service.linux.secrets import SecretsError
+        try:
+            key = await asyncio.to_thread(pairings.key, pairing.id, origin)
+        except SecretsError as why:
+            self.no_keys = str(why)         # such as a locked keyring: still paired, it tries again
+            raise
+        self.no_keys = ""
         if key is None:
             raise WireError("no key")
         mine = secrets.token_bytes(wire.NONCE)
@@ -261,7 +272,7 @@ class Listener:
         await socket.send(json.dumps({"t": "hello", "nonce": wire.b64(mine),
                                       "mac": wire.b64(wire.proof(proof_key, HARBOR, words))}))
         sent = wire.unb64(_read(await socket.recv(), "proof", {"mac"})["mac"], 32)
-        if not wire.same(sent, wire.proof(proof_key, EXTENSION, words)) or pairing.id not in self._known:
+        if not wire.same(sent, wire.proof(proof_key, EXTENSION, words)) or pairing.id not in self.known:
             raise WireError("wrong proof")
         return Session(pairing, socket, sealer, opener)
 
@@ -324,7 +335,8 @@ class Listener:
     async def remove(self, pairing_id: str) -> None:
         """Disconnect a browser for good: the key, the record, the connection, and the port
         when none is left."""
-        self._known.pop(pairing_id, None)
+        if self.known.pop(pairing_id, None) is not None:
+            self.on_change()
         session = self.sessions.pop(pairing_id, None)
         try:
             await asyncio.to_thread(pairings.remove, pairing_id)
@@ -338,3 +350,6 @@ _QUIET = logging.getLogger("service.browser.link.socket")       # the library lo
 _QUIET.addHandler(logging.NullHandler())
 _QUIET.propagate = False
 _QUIET.setLevel(logging.CRITICAL)
+
+
+LINK = Listener()

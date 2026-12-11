@@ -131,6 +131,7 @@ from service.tasks.executor import execute_task
 from service.assistant import assistant_store, scheduler as assistant_scheduler
 from service.assistant.hub import hub as assistant_hub
 from service import skills
+from service.browser.link import turn as browser_turn
 from service.mcp import manager as mcp_manager
 from service.search import engine as search_engine, embedder as search_embedder
 from service.research import ResearchManager
@@ -4127,6 +4128,8 @@ async def agent(body: dict[str, Any]):
                 if (decision.force_first_tool in _skill_tools
                         or (_subset and _subset <= _skill_tools)):
                     skill_turn = "skill_local"
+            if skill_turn:
+                browser_turn.refuse_for_skill()
             if skill_turn and target.endpoint.name == "local_provider":
                 # A skill may contain local file content or private workflow state.
                 # Keep its instructions and execution on the managed model.
@@ -4464,7 +4467,7 @@ async def agent(body: dict[str, Any]):
                              + "".join("\n" + guidance for guidance in synthesis_guidance)
                              + (workflow_turn.plan.prompt_block()
                                 if workflow_turn and workflow_turn.decision else ""))
-                final = await run_agent(turn_client, decision.model, messages, agent_emit, approver,
+                final = await run_agent(turn_client, decision.model, messages, browser_turn.naming(agent_emit), approver,
                                         tools=decision.tool_subset,
                                         active_skill=active_skill,
                                         allow_skill_context=(not test_mode and (remote_only_profile() is None or cloud_everything_active())

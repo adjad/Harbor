@@ -177,7 +177,7 @@ missing field or an extra one is `unsupported`.
 | do | args | data |
 |---|---|---|
 | `tabs` | `{}` | `[{tab, title, url, active}]`, allowed sites only, at most 50 |
-| `read` | `{tab}` (`null`: the active one) | `{tab, page, url, title, text, partial, removed, elements}` |
+| `read` | `{tab}` (`null`: the active one) | `{tab, page, url, title, text, next, partial, removed, elements}`; `next`: where `more` goes on, `null` when `text` is all |
 | `more` | `{tab, page, from}` | `{text, next}`: at most 128 KB of the same reading, `next` null at its end |
 | `describe` | `{tab, page, ref}` | One element as it is now, with `form` when it submits one |
 | `open` | `{url}` | `{tab, url}`: a new tab, after loading, with the final address. Nothing of the page |
@@ -188,6 +188,8 @@ missing field or an extra one is `unsupported`.
 | `school` | `{}` | `[{tab, title, url}]` of allowed tabs that look like a school site |
 | `forget` | `{}` | `{}`; the extension drops its key and the connection |
 
+- `site` is the page's origin, such as `https://example.com`. Harbor's card shows the origin it
+  checked itself when the page was read, and refuses an element that names another.
 - `page` is a random name for one load of one page. After a navigation every use of it is `changed`.
 - `elements` are `{ref, kind, label, site, url?, options?, submits}`. `kind` is `link`, `button`,
   `field` or `choice`; a link has its full address, a choice its options. `submits` is true for

@@ -54,7 +54,7 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 READ_CATEGORIES = frozenset({
     "fs_read", "screen", "assistant_read", "email_read", "messages_read",
     "notes_read", "browser_history_read", "web_read", "mcp_read", "system_read", "compute",
-    "chats_read",
+    "chats_read", "browser_read",
 })
 PRIVATE_EGRESS_TOOLS = frozenset({
     "web_search", "web_fetch", "http_request", "run_shell", "run_applescript",
@@ -221,6 +221,7 @@ def opaque_effect(category: str) -> bool:
             "app_control", "clipboard", "calendar_write", "reminders_write",
             "email_draft", "email_triage", "messages_draft", "scheduled_send",
             "timer_write", "network_active", "harbor_admin", "chats_send",
+            "browser_action",
         })
 
 

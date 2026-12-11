@@ -411,11 +411,11 @@ async def _stop_scheduled_sends() -> None:
 
 async def _can_send(channel: str) -> bool:
     """Linux: whether a send of this kind could go out at this moment."""
-    from service.assistant.outbox import app_connected
+    from service.linux import executors
     if channel == "email":
-        return await app_connected(0, kind="send_email")
+        return executors.available("send_email")
     from service.providers.messages import source
-    return await app_connected(0, kind="send_message") and await source.can_text_now()
+    return executors.available("send_message") and await source.can_text_now()
 
 
 async def _fire_scheduled_sends_quietly() -> None:

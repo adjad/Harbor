@@ -965,7 +965,9 @@ _QUOTED_SEMICOLON = re.compile(r"\\;|';'|\";\"")
 _ALWAYS_CONFIRM_OUTBOUND = {"email_send", "messages_send", "network_write",
                             "scheduled_send",
                             # send_chat: WhatsApp, Slack, Discord (service/platforms)
-                            "chats_send"}
+                            "chats_send",
+                            # browser_action: the paired browser (service/browser/link)
+                            "browser_action"}
 
 # add_calendar_event / cancel_event. Same always-confirm, never-grantable
 # treatment as the outbound-send categories above, for a comparable reason:
@@ -4785,6 +4787,11 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if category == "chats_read":
         return Decision(Tier.ALLOW, "reading chats to summarize")
 
+    # A page of the paired browser (read_browser_page), on a site the person allowed there.
+    # The tool itself refuses every turn the person did not start (browser/link/turn.py).
+    if category == "browser_read":
+        return Decision(Tier.ALLOW, "reading a page in your browser")
+
     # Reading Notes.app content is likewise read-only.
     if category == "notes_read":
         return Decision(Tier.ALLOW, "reading notes")
@@ -4893,7 +4900,7 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
 UNTRUSTED_CONTENT_CATEGORIES = frozenset({
     "fs_read", "web_read", "email_read", "messages_read", "notes_read", "assistant_read",
     "browser_history_read", "screen", "mcp_read", "mcp_action", "skill_tool",
-    "chats_read",
+    "chats_read", "browser_read",
 })
 # Window titles, and text other people wrote (installed skills, MCP servers).
 UNTRUSTED_CONTENT_TOOLS = frozenset({"clipboard_read", "list_running_apps", "harbor_skills", "harbor_mcp"})

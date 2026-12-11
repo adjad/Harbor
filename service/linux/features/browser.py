@@ -1,17 +1,23 @@
-"""Linux: searching the person's browser history (service/browser/history_reader.py).
+"""Linux: searching the person's browser history (service/browser/history_reader.py), and the
+link to Harbor's browser extension (service/browser/link).
 
-It is off until the person turns it on, and the tool says so until then.
+Both are off until the person turns them on, and the tools say so until then.
 """
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import logging
 
 AREA = "browser"
+TOOLS = {"search_browser_history": (), "read_browser_page": (), "browser_action": ()}
 
 log = logging.getLogger(__name__)
 
 _OFF = "Browser history is turned off; turn it on in Harbor's Settings, under Privacy, to use it."
+
+
+_NOT_PAIRED = "No browser is connected to Harbor. Connect one in Harbor's Settings to use this."
 
 
 def _reader():
@@ -20,10 +26,28 @@ def _reader():
 
 
 def tools() -> dict[str, str]:
-    return {"search_browser_history": "" if _reader().is_enabled() else _OFF}
+    from service.browser.link.listener import LINK
+    link = "" if LINK.known else _NOT_PAIRED
+    return {"search_browser_history": "" if _reader().is_enabled() else _OFF,
+            "read_browser_page": link, "browser_action": link}
 
 
 def doctor() -> list[tuple[str, str, str]]:
+    return [*_history(), _link()]
+
+
+def _link() -> tuple[str, str, str]:
+    from service.browser.link.listener import LINK
+    if not LINK.known:
+        return ("Browser link", "ok", "No browser is connected, and no port is open for one.")
+    if LINK.port is None:
+        return ("Browser link", "missing", "Other programs are using the ports the browser link needs.")
+    if not LINK.sessions:
+        return ("Browser link", "limited", "Harbor is waiting for the connected browser to open.")
+    return ("Browser link", "ok", "Harbor can read pages on the sites allowed in the extension.")
+
+
+def _history() -> list[tuple[str, str, str]]:
     reader = _reader()
     if not reader.is_enabled():
         return [("Browser history", "ok", "Browser history is turned off. Turn it on in Harbor's Settings.")]
@@ -41,11 +65,34 @@ def _moved() -> None:
 def start(app) -> None:
     importlib.import_module("service.linux.capabilities").background(
         _reader().run_forever(), "browser-history")
+    from service.browser.link.listener import LINK
+    LINK.on_change = _moved
+    importlib.import_module("service.linux.capabilities").background(_run_link(LINK), "browser-link")
+    if importlib.util.find_spec("service.setup") is not None:     # the Settings screens' part
+        from service.browser.link import setup
+        setup.register()
+
+
+async def _run_link(link) -> None:
+    """The port is open only while a browser is paired, or being paired."""
+    import asyncio
+    try:
+        await link.start()
+        await asyncio.Event().wait()
+    finally:
+        await link.stop()
 
 
 def routers() -> list:
     from service.browser import history_api
-    return [history_api.router]
+    from service.browser.link import canvas
+    return [history_api.router, canvas.router]
 
 
+def _install() -> None:
+    from service.browser.link import tools as link_tools
+    link_tools.install()
+
+
+_install()
 _reader().add_listener(_moved)
