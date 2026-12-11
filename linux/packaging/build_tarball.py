@@ -433,11 +433,7 @@ def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     os.chmod(target, mode)
 
 
-# Python, and what a window draws with. Anything else in these folders is a mistake.
-SHELL_FILES = (".py", ".css", ".svg", ".png", ".json", ".js", ".ui", ".xml", ".typelib")
-
-
-def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] | None = SHELL_FILES) -> None:
+def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] | None = (".py",)) -> None:
     """Every file of one of linux/'s folders, caches and tests left out."""
     for path in sorted(source.rglob("*")):
         inside = path.relative_to(source)
@@ -449,10 +445,27 @@ def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] | None = SHELL
             _copy(path, dest / inside, 0o755 if path.stat().st_mode & 0o111 else 0o644)
 
 
-def copy_shell(dest: Path) -> None:
-    """The shell and `harbor doctor`, side by side on the system Python's path."""
-    copy_tree(LINUX / "harbor_shell", dest / "harbor_shell")
-    copy_tree(LINUX / "doctor" / "harbor_doctor", dest / "harbor_doctor")
+# The shell's package tree: its Python, and the data files its pages and kit load.
+SHELL_SUFFIXES = {".py", ".css", ".svg", ".png", ".json"}
+# Only for tests and for drawing pictures of the pages in CI.
+SHELL_DEVELOPMENT_FILES = {"kit/fake.py", "kit/gallery.py", "kit/preview.py", "kit/shot.py"}
+SHELL_DEVELOPMENT_NAMES = {"__pycache__", "tests", "fixtures"}
+
+
+def ships_in_shell(relative: Path) -> bool:
+    if relative.suffix not in SHELL_SUFFIXES or SHELL_DEVELOPMENT_NAMES & set(relative.parts):
+        return False
+    if relative.as_posix() in SHELL_DEVELOPMENT_FILES:
+        return False
+    return not (relative.parts[0] == "pages" and relative.name == "preview.py")
+
+
+def copy_shell(dest: Path, source: Path | None = None) -> None:
+    source = source or LINUX / "harbor_shell"
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if path.is_file() and not path.is_symlink() and ships_in_shell(relative):
+            _copy(path, dest / relative)
 
 
 def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
@@ -532,7 +545,8 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         lib.mkdir(parents=True)
 
         _copy(LINUX / "bin" / "harbor", stage / "bin" / "harbor", 0o755)
-        copy_shell(lib / "shell")
+        copy_shell(lib / "shell" / "harbor_shell")
+        copy_tree(LINUX / "doctor" / "harbor_doctor", lib / "shell" / "harbor_doctor")
         if (LINUX / "jail").is_dir():
             copy_tree(LINUX / "jail", lib / "jail", suffixes=None)
         copy_sources(repo, sources, lib / "backend")

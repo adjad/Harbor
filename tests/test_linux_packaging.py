@@ -96,6 +96,23 @@ def _build(inputs, out: Path, **overrides):
     return build_tarball.build(**values)
 
 
+def test_the_shell_package_tree_ships_with_its_data_files_and_without_development_ones(tmp_path):
+    shell = tmp_path / "harbor_shell"
+    ships = {"cli.py", "pages/__init__.py", "pages/day/__init__.py", "pages/day/view.py", "pages/day/look.css",
+             "kit/widgets.py", "kit/images/mark.svg", "card/preview.py"}
+    stays = {"pages/day/preview.py", "pages/day/fixtures/day.json", "pages/day/tests/test_day.py",
+             "pages/day/__pycache__/view.cpython-312.pyc", "kit/fake.py", "kit/gallery.py", "kit/preview.py",
+             "kit/shot.py", "kit/notes.txt"}
+    for name in ships | stays:
+        (shell / name).parent.mkdir(parents=True, exist_ok=True)
+        (shell / name).write_text(name)
+    (shell / "kit" / "link.py").symlink_to(shell / "cli.py")
+    out = tmp_path / "out"
+    build_tarball.copy_shell(out, shell)
+    assert {str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()} == ships
+    assert (out / "pages/day/look.css").read_text() == "pages/day/look.css"
+
+
 def test_layout_and_metadata(inputs, tmp_path):
     tarball, digest = _build(inputs, tmp_path / "dist")
     assert tarball.name == "harbor-linux-9.8.7-x86_64.tar.xz"
