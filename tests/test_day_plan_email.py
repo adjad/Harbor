@@ -516,6 +516,15 @@ def _linux_daily(store, monkeypatch):
     monkeypatch.setattr(delivery.time, "time", lambda: made.now)
     monkeypatch.setattr(delivery, "_policy_allows", lambda _: True)
     monkeypatch.setattr(importlib.import_module("service.assistant.hub"), "hub", SimpleNamespace(has_subscribers=True))
+    # On Linux the service sends by itself: a send needs its executor (the mail part registers
+    # one at start), not a connected app. A stand-in is there; the outbox below records the send.
+    from service.linux import executors
+    for name in ("_handlers", "_checks"):
+        monkeypatch.setattr(executors, name, {})
+
+    async def executor(_payload, _start):
+        raise AssertionError("the outbox stand-in carries the send")
+    executors.register("send_email", executor, calls_begin=True)
 
     async def native(operation, payload):
         made.calls.append(payload)
