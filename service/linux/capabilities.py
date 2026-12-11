@@ -1,8 +1,8 @@
 """What this Linux machine can do, read from the feature files (service/linux/features).
 
-Each file declares the tools its area owns in TOOLS, and only those can be turned on or
-off by it. A tool no file declares keeps the reason in hostplatform.MAC_ONLY_TOOLS. The
-answers are kept until changed(area) is called, and applied to the tool registry, so the
+OWNERS below gives each tool one area. Its file declares it in TOOLS, and no other file can
+turn it on or off. A tool its file doesn't declare keeps the reason in
+hostplatform.MAC_ONLY_TOOLS, or is hidden when it has none there. The answers are kept until changed(area) is called, and applied to the tool registry, so the
 model is never offered a tool that would fail.
 
 A feature that breaks never stops the service and never leaves its tools on offer. TOOLS
@@ -30,6 +30,7 @@ OK, LIMITED, MISSING = "ok", "limited", "missing"
 _UNCHECKED = "Harbor couldn't check whether this works on this computer, so it is turned off for now."
 _NO_EXECUTOR = "The part of Harbor that does this isn't running, so it is turned off for now."
 _SLOW_S = 0.25          # tools() and doctor() answer from what is known; longer is logged
+_SLOW_LOAD_S = 1.0      # importing a feature file holds up the service's start
 
 Declared = dict[str, tuple[str, ...]]       # tool -> the executor kinds it needs
 
@@ -42,6 +43,7 @@ NEEDS: Declared = {
     "send_message": ("send_message",),
     "schedule_send": ("send_email|send_message",),
     "add_calendar_event": ("create_calendar_event",),
+    "commit_private_meeting": ("create_calendar_event",),
     "update_event": ("move_calendar_event",),
     "cancel_event": ("cancel_calendar_event",),
     "add_reminder": ("create_reminder",),
@@ -51,8 +53,37 @@ NEEDS: Declared = {
     "clear_past_reminders": ("delete_reminder",),
 }
 
+# area -> the tools only its file may declare (docs/linux/BUILD_PLAN.md). In code, so that a
+# file that claims another area's tool is refused, and one whose TOOLS can't be read still
+# has its tools hidden.
+OWNERS: dict[str, tuple[str, ...]] = {
+    "calendar": ("get_upcoming", "get_past_events", "find_free_time", "plan_meeting", "add_calendar_event",
+                 "commit_private_meeting", "update_event", "cancel_event", "route_to_arrive"),
+    "reminders": ("add_reminder", "update_reminder", "complete_reminder", "search_reminders", "clear_reminders",
+                  "clear_past_reminders"),
+    "notes": ("create_note", "append_note", "delete_note", "search_notes"),
+    "timers": ("set_timer", "manage_timers"),
+    "mail": ("view_emails", "summarize_emails", "triage_inbox", "email_triage", "scan_subscriptions",
+             "read_email_attachments", "save_email_attachment", "draft_email", "send_email", "reply_to_email",
+             "forward_email"),
+    "contacts": ("lookup_contact", "list_contacts", "contact_dates", "manage_contacts"),
+    "messages": ("view_messages", "summarize_messages", "draft_message", "send_message", "read_message_attachments",
+                 "schedule_send", "cancel_scheduled_send", "list_scheduled_sends"),
+    "browser": ("search_browser_history", "read_browser_page", "browser_action"),
+    "today": ("daily_brief", "get_my_day_plan", "get_recent_activity", "collect_task_evidence", "search_coverage",
+              "predict_my_day", "my_patterns", "correct_pattern", "describe_me"),
+    "study": ("study_make", "study_slides"),
+    "voice": ("text_to_speech",),
+    "system": ("open_app", "quit_app", "list_running_apps", "window_control", "clipboard_read", "clipboard_write",
+               "toggle_setting", "system_status", "set_level", "media_control", "lock_or_sleep"),
+    "files": ("find_files", "organize_files"),
+    "screen": ("screen_capture",),
+    "security": ("run_shell", "use_skill", "create_tool", "harbor_skills"),
+}
+
 _lock = threading.RLock()               # guards the dicts below; never held while a feature runs
 _features: dict[str, Any] | None = None     # area -> module
+_owners: Mapping[str, tuple[str, ...]] = OWNERS
 _declared: dict[str, Declared] = {}         # area -> TOOLS, for the broken ones too
 _broken: dict[tuple[str, str], str] = {}    # (area, which step) -> what went wrong, for doctor()
 _states: dict[str, dict[str, str]] = {}     # area -> its tools' answers
@@ -77,6 +108,8 @@ def _guarded(area: str, step: str, work: Callable[[], Any]) -> str:
         if step in {"tools", "doctor"} and took > _SLOW_S:
             log.warning("Linux feature %s took %.1f s to answer %s(); it must not wait for anything",
                         area, took, step)
+        elif step == "load" and took > _SLOW_LOAD_S:
+            log.warning("Linux feature %s took %.1f s to load; importing it must do no work", area, took)
     return ""
 
 
@@ -105,6 +138,16 @@ def declared_in(source: str) -> Declared:
     raise TypeError("a feature file needs TOOLS = {...}, written out")
 
 
+def _own(area: str, claimed: Declared) -> Declared:
+    """What `area` may declare of `claimed`. The rest is refused, and said in doctor()."""
+    mine = _owners.get(area, ())
+    others = sorted(set(claimed) - set(mine))
+    if others:
+        log.error("Linux feature %s declares tools it doesn't own: %s", area, ", ".join(others))
+        _broken[area, "owner"] = "it claimed tools it doesn't own"
+    return {tool: kinds for tool, kinds in claimed.items() if tool in mine}
+
+
 def _discover() -> None:
     from service.linux import features as package
     global _features
@@ -113,16 +156,18 @@ def _discover() -> None:
         if info.name.startswith("_"):
             continue
         name = f"{package.__name__}.{info.name}"
+        written: Declared = {}
 
-        def declare(info: Any = info, name: str = name) -> None:
+        def declare(info: Any = info, name: str = name, written: Declared = written) -> None:
             origin = info.module_finder.find_spec(name).origin
-            _declared[info.name] = declared_in(Path(origin).read_text(encoding="utf-8"))
+            written.update(declared_in(Path(origin).read_text(encoding="utf-8")))
+            _declared[info.name] = _own(info.name, written)
 
-        def load(area: str = info.name, name: str = name) -> None:
+        def load(area: str = info.name, name: str = name, written: Declared = written) -> None:
             module = importlib.import_module(name)
             if getattr(module, "AREA", None) != area or not callable(getattr(module, "tools", None)):
                 raise TypeError(f"features/{area}.py needs AREA = {area!r} and tools()")
-            if _checked(getattr(module, "TOOLS", None)) != _declared[area]:
+            if _checked(getattr(module, "TOOLS", None)) != written:
                 raise TypeError(f"features/{area}.py changes TOOLS after declaring it")
             _features[area] = module
         _declared[info.name] = {}
@@ -146,18 +191,26 @@ def declared() -> dict[str, Declared]:
         return dict(_declared)
 
 
-def use_features(modules: Mapping[str, Any] | None) -> None:
+def use_features(modules: Mapping[str, Any] | None, owners: Mapping[str, tuple[str, ...]] | None = None) -> None:
     """Forget everything known, give every tool hidden here its own reason back, and use
-    exactly `modules` (None: find them again). Tests."""
-    global _features
+    exactly `modules` (None: find them again). Tests. With no `owners`, made-up modules own
+    what they declare, the first one where two declare the same; real files answer to OWNERS."""
+    global _features, _owners
     given = {} if modules is None else {area: _checked(module.TOOLS) for area, module in modules.items()}
+    if owners is None and modules is not None:
+        left: set[str] = set()
+        owners = {}
+        for area, claimed in given.items():
+            owners[area] = tuple(tool for tool in claimed if tool not in left)
+            left.update(claimed)
     with _lock:
         for tool, set_here, before in _applied.values():
             if tool.unavailable_reason == set_here:
                 tool.unavailable_reason = before
         for known in (_broken, _states, _applied, _declared):
             known.clear()
-        _declared.update(given)
+        _owners = OWNERS if owners is None else owners
+        _declared.update({area: _own(area, claimed) for area, claimed in given.items()})
         _features = None if modules is None else dict(modules)
 
 
@@ -202,8 +255,8 @@ def _missing_executor(tool: str, needs: tuple[str, ...]) -> bool:
 
 
 def states() -> dict[str, str]:
-    """Every declared tool -> "" or why it doesn't work now. A tool two files declare works
-    only if both say so."""
+    """Every owned tool -> "" or why it doesn't work now. A tool its owner's file doesn't
+    declare, or whose owner has no file, isn't offered."""
     from service import hostplatform
     for area, module in features().items():
         with _lock:
@@ -222,7 +275,12 @@ def states() -> dict[str, str]:
                     why = hostplatform.MAC_ONLY_TOOLS.get(name, _UNCHECKED)
                 else:
                     why = answers[name] or (_NO_EXECUTOR if _missing_executor(name, needs) else "")
-                merged[name] = merged.get(name) or why
+                merged[name] = why
+        for area, tools in _owners.items():
+            for name in tools:
+                if name not in merged:
+                    merged[name] = (_UNCHECKED if (area, "load") in _broken
+                                    else hostplatform.MAC_ONLY_TOOLS.get(name, _UNCHECKED))
     return merged
 
 
@@ -350,7 +408,7 @@ def mount(app: Any) -> None:
     a different answer than the one that path is known and guarded for. What is refused is
     recorded against its area, and the rest still works."""
     from fastapi import APIRouter
-    from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
+    from fastapi.routing import APIRoute, iter_route_contexts
 
     def known() -> list[tuple[str, set[str]]]:
         return [(route.path, set(route.methods or {"WEBSOCKET"}))
@@ -363,9 +421,12 @@ def mount(app: Any) -> None:
             raise TypeError("a feature's router can't have startup work; use start(app)")
         taken, fine, refused = known(), [], []
         for route in router.routes:
-            if not isinstance(route, (APIRoute, APIWebSocketRoute)):
-                raise TypeError("routers() must return each router itself, not one inside another")
-            clash = _clash(route.path, set(getattr(route, "methods", None) or {"WEBSOCKET"}), taken)
+            # No WebSockets either: once included, FastAPI no longer says which path one has,
+            # so a second area taking the same path would go unseen.
+            if not isinstance(route, APIRoute):
+                raise TypeError("routers() must return each router itself, not one inside another, "
+                                "with plain HTTP routes only")
+            clash = _clash(route.path, set(route.methods), taken)
             if clash:
                 refused.append(f"{route.path} is already used by {clash}")
             else:
