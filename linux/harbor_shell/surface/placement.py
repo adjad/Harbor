@@ -85,6 +85,9 @@ class X11Placement(WindowPlacement):
     def _scale(self) -> int:
         return self.window.get_scale_factor()
 
+    def tallest(self, screen: int, opened: int) -> int:
+        return screen
+
     def prepare(self, window: Any) -> None:
         super().prepare(window)
         window.realize()
