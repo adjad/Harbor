@@ -19,6 +19,11 @@ REFUSED = re.compile(r"(?<![A-Za-z])A?GPL|General Public License|non-?commercial
 # The shared libraries each wheel bundles, and the line that names each in the wheel's licence
 # files (or in wheel-licenses/<package>/). Read from the files themselves, not from memory.
 NATIVE = {
+    # The Apache text is the wheel's own licence file. The parts built into these libraries have
+    # their texts in wheel-licenses too.
+    "sherpa-onnx": {"libasound": "ALSA-LIB"},
+    "sherpa-onnx-core": {"libonnxruntime": "ONNXRUNTIME", "libsherpa-onnx-c-api": "Apache License",
+                         "libsherpa-onnx-cxx-api": "Apache License"},
     "pillow": {
         "libXau": "XAU", "libavif": "LIBAVIF", "libbrotlicommon": "BROTLI", "libbrotlidec": "BROTLI",
         "libfreetype": "FREETYPE2", "libharfbuzz": "HARFBUZZ", "libjpeg": "LIBJPEG", "liblcms2": "LCMS2",

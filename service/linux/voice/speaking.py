@@ -9,6 +9,7 @@ Harbor's voices speak English only. Text in another language goes to the system 
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import secrets
 import shutil
@@ -16,6 +17,8 @@ from contextlib import aclosing
 from pathlib import Path
 
 from service.linux.voice import audio, capture, engine, models, prefs, sign, spoken
+
+log = logging.getLogger(__name__)
 
 SAMPLE = "Hi, I'm Harbor. This is how I'll read your answers."
 IN_MEETING = "Harbor doesn't speak while it is recording a meeting."
@@ -102,6 +105,16 @@ async def start(markdown: str, *, asked_by_voice: bool = False, force: bool = Fa
     if not text:
         return {"speaking": False, "detail": "There is nothing to read aloud."}
     return await _begin(text)
+
+
+async def warm() -> None:
+    """Load Harbor's voice for an answer that is coming to a spoken question. Never fails."""
+    if prefs.load()["replies"] == "off" or using() in ("", "system"):
+        return
+    try:
+        await engine.mouth.warm(models.mouth())
+    except engine.VoiceFailed as error:
+        log.info("voice: could not warm up the voice (%s)", error)
 
 
 async def sample(voice: str) -> dict:

@@ -12,6 +12,7 @@ from contextlib import aclosing
 from typing import AsyncIterator
 
 from service import idle
+from service.linux import capabilities
 from service.linux.voice import audio, capture, engine, hearing, models, sign, speaking
 from service.linux.voice.audio import Endpointer
 
@@ -89,6 +90,7 @@ async def listen() -> AsyncIterator[dict]:
     finally:
         _stop = None
         if heard:
+            capabilities.background(speaking.warm(), "load the voice")
             asyncio.get_running_loop().call_later(_HANDOFF_S, idle.end_foreground)
         else:
             idle.end_foreground()

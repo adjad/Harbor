@@ -1,0 +1,11 @@
+ALSA-LIB-SOURCE
+
+alsa-lib 1.2.12 (libasound), licensed LGPL-2.1-or-later (see ALSA-LIB-LICENSE.txt).
+The sherpa-onnx 2.0.4 Linux wheels bundle this library as a separate shared object
+(sherpa_onnx.libs/libasound-*.so.2.0.0), built from the git tag v1.2.12.
+Corresponding source for that exact version:
+  https://github.com/alsa-project/alsa-lib/tree/v1.2.12
+  https://github.com/alsa-project/alsa-lib/archive/refs/tags/v1.2.12.tar.gz
+  https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.12.tar.bz2
+Build recipe used by the wheel (git clone --branch v1.2.12 ... ./gitcompile):
+  https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/.github/workflows/build-wheels-linux.yaml

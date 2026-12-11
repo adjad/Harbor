@@ -129,6 +129,23 @@ def test_a_question_becomes_words_and_the_microphone_closes(computer):
     assert [e["recording"] and e["recording"]["kind"] for e in computer.told] == ["ask", None]
 
 
+@pytest.mark.parametrize("replies, voice, loads", [
+    ("afterVoice", True, True), ("off", True, False), ("afterVoice", False, False)])
+def test_the_voice_is_loaded_while_the_answer_is_written(monkeypatch, replies, voice, loads):
+    monkeypatch.setattr(models, "voices_ready", lambda: voice)
+    prefs.save(replies=replies)
+    Microphone.frames = [LOUD] * 60
+
+    async def go():
+        await all_events()
+        for _ in range(100):
+            if engine.mouth.loaded:
+                break
+            await asyncio.sleep(0.02)
+        return engine.mouth.loaded
+    assert run(go()) is loads
+
+
 def test_silence_is_said_and_nothing_is_sent():
     assert run(all_events())[-1] == {"type": "nothing", "detail": listening.NO_SOUND}
 
