@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -726,7 +727,7 @@ from service import credential_pipe, gateway_link, main
 from service.linux import secrets
 from starlette.testclient import TestClient
 reached = []
-for name in ("status", "unlock", "create_file", "set", "delete"):
+for name in ("status", "unlock", "create_file", "set", "delete", "forget_keyring"):
     setattr(secrets, name, lambda *a, _name=name, **k: reached.append(_name) or {})
 credential_pipe._app_key, credential_pipe._app_launch = "k" * 64, True
 phone = gateway_link.start_secret()
@@ -761,7 +762,7 @@ def test_only_harbor_s_own_window_reaches_these_routes(tmp_path):
     said = json.loads(done.stdout.splitlines()[-1])
     assert {name.split(",")[0] for name in said["asked"]} == {
         "GET /linux/secrets", "POST /linux/secrets/unlock", "POST /linux/secrets/file",
-        "POST /linux/secrets/key", "DELETE /linux/secrets/key"}
+        "POST /linux/secrets/key", "DELETE /linux/secrets/key", "DELETE /linux/secrets/keyring"}
     # A page never has the key; given it here, reading the state is all it can do.
     read = said["asked"].pop("GET /linux/secrets, a web page")
     assert read == 200 and set(said["asked"].values()) == {403}, said["asked"]
@@ -867,3 +868,122 @@ def test_the_feature_hands_reset_the_whole_store(ring):
     from service.linux.features import security
     _save_three()
     assert security.forget() == [] and not ring.items
+
+
+# --- what a store leaves behind, or loses -----------------------------------------------
+
+def _switch_to_the_file(ring):
+    """Three values saved in the keyring, which then goes; the person chooses a passphrase; it
+    comes back."""
+    _save_three()
+    ring.present = False
+    assert S.OLD_IN_KEYRING != S.LEAVES_KEYRING == S.status(fresh=True)["detail"]
+    S.create_file(PASSPHRASE, leave_keyring=True)
+    ring.present = True
+
+
+def test_the_warning_says_the_old_values_stay_and_come_back(ring, crypto, client):
+    assert "stay in that keyring" in S.LEAVES_KEYRING and "ever deleted" in S.LEAVES_KEYRING
+    _switch_to_the_file(ring)
+    now = client.get("/linux/secrets").json()
+    assert (now["backend"], now["state"], now["old"], now["detail"]) == ("file", "ready", "keyring", S.OLD_IN_KEYRING)
+    # What the warning is about: without the file the old value is back.
+    S.file_path().unlink()
+    assert S.get("com.harbor.assistant.mail", "a") == "invented-mail"
+
+
+def test_the_old_values_can_be_removed_once_the_file_is_the_store(ring, crypto, client):
+    _switch_to_the_file(ring)
+    theirs = ring.Item({"xdg:schema": "org.example.Other", "application": "other"}, b"theirs", "Other", 9)
+    ring.items.append(theirs)
+    S.set("com.harbor.assistant.mail", "a", "a newer one")
+    now = client.delete("/linux/secrets/keyring").json()
+    assert now["kept"] == "" and "old" not in now and ring.items == [theirs]
+    assert not S._keyring_used() and S.get("com.harbor.assistant.mail", "a") == "a newer one"
+    S.file_path().unlink()
+    assert S.get("com.harbor.assistant.mail", "a") is None
+
+
+def test_removing_them_never_costs_the_key_of_the_encrypted_folder(ring, crypto, client):
+    _switch_to_the_file(ring)
+    _vault_folder()
+    now = client.delete("/linux/secrets/keyring").json()
+    assert now["kept"] == S.KEPT_FOR_VAULT and now["old"] == "keyring"
+    assert [item.attributes["service"] for item in ring.items] == [S.VAULT_SERVICE]
+    S.set(S.VAULT_SERVICE, S.VAULT_ACCOUNT, "invented-vault")      # the file has it now
+    assert client.delete("/linux/secrets/keyring").json()["kept"] == "" and not ring.items
+
+
+def test_they_are_not_removed_while_the_keyring_is_the_store_or_gone(ring, crypto, client):
+    _save_three()
+    assert client.delete("/linux/secrets/keyring").status_code == 409 and len(ring.items) == 3
+    ring.present = False
+    S.create_file(PASSPHRASE, leave_keyring=True)
+    gone = client.delete("/linux/secrets/keyring")
+    assert gone.status_code == 409 and gone.json()["detail"] == S.KEYRING_GONE and len(ring.items) == 3
+    ring.present = ring.locked = ring.dismiss = True
+    assert client.delete("/linux/secrets/keyring").status_code == 423 and len(ring.items) == 3
+
+
+def test_a_keyring_made_anew_is_not_taken_for_one_that_never_held_anything(ring, client):
+    from service.linux.features import security
+    assert S.status(fresh=True) == {"backend": "keyring", "state": "ready",
+                                    "detail": "Passwords are kept in your desktop's keyring."}
+    _save_three()
+    assert "lost" not in S.status(fresh=True)
+    ring.items.clear()                     # login.keyring was deleted; the desktop made a new one
+    now = S.status(fresh=True)
+    assert (now["state"], now["detail"], now["lost"]) == ("ready", S.EMPTIED, "yes")
+    assert security.doctor() == [("Passwords", "limited", S.EMPTIED)]
+    assert S.get("com.harbor.assistant.mail", "a") is None      # so the person can sign in again
+    S.set("com.harbor.assistant.mail", "a", "invented-again")
+    assert "lost" not in S.status(fresh=True)
+
+
+def test_removing_the_last_password_yourself_is_not_a_loss(ring):
+    _save_three()
+    for item in list(ring.items):
+        S.delete(item.attributes["service"], item.attributes["account"])
+    assert not S._keyring_used() and "lost" not in S.status(fresh=True)
+
+
+def test_a_deeply_nested_file_is_damaged_not_a_crash(no_ring, crypto):
+    S.create_file(PASSPHRASE)
+    for raw in (b"[" * 200_000, b'{"version":' * 100_000):
+        S.file_path().write_bytes(raw)
+        for call in (lambda: S.unlock(PASSPHRASE), lambda: S.get("a", "b"), lambda: S.set("a", "b", "c")):
+            with pytest.raises(S.SecretsUnavailable) as caught:
+                call()
+            assert str(caught.value) == S.DAMAGED
+        assert S.status(fresh=True)["state"] == "unavailable"
+
+
+def test_the_folder_is_synced_after_the_file_is_in_place(no_ring, crypto, monkeypatch):
+    S.create_file(PASSPHRASE)
+    synced, real = [], os.fsync
+
+    def fsync(fd):
+        info = os.fstat(fd)
+        synced.append((stat.S_ISDIR(info.st_mode), info.st_ino, S.file_path().stat().st_ino))
+        return real(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    S.set("a", "b", "invented")
+    folder, number, file_then = synced[-1]
+    # The last sync is the folder's, and the new file was already there under its name.
+    assert folder and number == S.data_dir().stat().st_ino and file_then == S.file_path().stat().st_ino
+
+
+def test_a_box_belongs_to_the_header_it_was_written_under(no_ring, crypto):
+    """The same box and key under another passphrase's header: each part is sound by itself."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    S.create_file(PASSPHRASE)
+    S.set("a", "b", "invented")
+    key, body, other = S._FILE._key, json.loads(S.file_path().read_bytes()), "another invented passphrase"
+    salt, nonce = os.urandom(16), os.urandom(12)
+    wrapped = AESGCM(S._passphrase_key(other.encode(), salt)).encrypt(nonce, key, S._FILE._header(salt))
+    body |= {"salt": S._b64(salt), "wrap_nonce": S._b64(nonce), "wrapped": S._b64(wrapped)}
+    S.file_path().write_text(json.dumps(body))
+    S.lock()
+    with pytest.raises(S.SecretsUnavailable) as caught:
+        S.unlock(other)
+    assert str(caught.value) == S.DAMAGED
