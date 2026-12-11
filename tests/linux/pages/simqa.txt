@@ -9,3 +9,8 @@ tests/linux/pages/test_previews.py
 tests/linux/pages/test_research.py
 tests/linux/pages/test_saving.py
 tests/linux/pages/test_settings.py
+tests/linux/pages/test_study.py
+tests/linux/pages/test_study_logic.py
+tests/linux/pages/test_settings_accounts.py
+tests/linux/pages/test_settings_models.py
+tests/linux/pages/test_setup.py

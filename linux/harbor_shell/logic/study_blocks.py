@@ -61,7 +61,8 @@ def outcome(operation: str, status: int, data: Any) -> Outcome:
 
 
 class Ledger:
-    """Every block's add this session. A phase is idle, adding, added, add_failed, undoing, undone or undo_failed."""
+    """Every block's add this session. A phase is idle, adding, added, add_failed, undoing, undone or
+    undo_failed."""
 
     def __init__(self):
         self.phases: dict[str, tuple[str, str | None]] = {}     # phase, and its event id or error
@@ -73,7 +74,8 @@ class Ledger:
 
     def show(self, block: dict, now: float) -> Show:
         added = block.get("added")
-        if block.get("kind") != "study" or not str(block.get("id")).startswith(PREFIX) or not isinstance(added, bool):
+        ours = block.get("kind") == "study" and str(block.get("id")).startswith(PREFIX)
+        if not ours or not isinstance(added, bool):
             return Show()
         phase, extra = self.phases.get(block["id"], ("idle", None))
         can_act = not self.route_missing

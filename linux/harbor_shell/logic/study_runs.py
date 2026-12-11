@@ -41,7 +41,8 @@ class QuizRun:
     @property
     def missed(self) -> list[int]:
         """Answered wrong. A question with no answer is not a miss."""
-        return [i for i, (a, q) in enumerate(zip(self.answers, self.questions)) if a is not None and a != q["answer"]]
+        return [i for i, (a, q) in enumerate(zip(self.answers, self.questions))
+                if a is not None and a != q["answer"]]
 
     @property
     def fraction(self) -> float:
@@ -160,11 +161,12 @@ class LessonRun:
 
     @property
     def missed(self) -> list[int]:
-        return [i for i in self.checks if i in self.answers and self.answers[i] != self.steps[i]["check"]["answer"]]
+        return [i for i in self.checks
+                if i in self.answers and self.answers[i] != self.steps[i]["check"]["answer"]]
 
     def choose(self, choice: int) -> None:
-        step = self.current
-        if step and step["check"] and self.index not in self.answers and 0 <= choice < len(step["check"]["choices"]):
+        check = (self.current or {}).get("check")
+        if check and self.index not in self.answers and 0 <= choice < len(check["choices"]):
             self.answers[self.index] = choice
 
     def next(self) -> None:

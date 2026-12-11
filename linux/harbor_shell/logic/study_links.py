@@ -98,12 +98,12 @@ _PAYMENT, _MEETING = "payment or enrolment", "meeting or live session"
 _ACCOUNT, _UNKNOWN = "account or settings", "unknown address"
 
 _WORD_RULES = tuple((reason, frozenset(words.split())) for reason, words in (
-    (_QUIZ, "test tests pretest posttest quiz quizzes quizzing exam exams midterm midterms final finals assessment "
-            "assessments assessing examination examinations pretests posttests placement examsoft"),
+    (_QUIZ, "test tests pretest posttest quiz quizzes quizzing exam exams midterm midterms final finals "
+            "assessment assessments assessing examination examinations pretests posttests placement examsoft"),
     (_SURVEY, "survey surveys evaluation evaluations eval evals questionnaire questionnaires poll polls polling "
               "feedback"),
-    (_GRADED, "graded grading proctor proctored proctoring proctorio honorlock respondus lockdown examity turnitin "
-              "gradescope proctoru"),
+    (_GRADED, "graded grading proctor proctored proctoring proctorio honorlock respondus lockdown examity "
+              "turnitin gradescope proctoru"),
     (_SUBMIT, "submit submits submission submissions upload uploads uploading dropbox"),
     (_STARTS, "attempt attempts start starts begin resume launch take retake"),
     (_TIMED, "timed timer countdown"),
@@ -111,14 +111,15 @@ _WORD_RULES = tuple((reason, frozenset(words.split())) for reason, words in (
                "enrols enrollment enrolment enrollments enrolments register registration subscribe subscription"),
     (_MEETING, "meeting meetings zoom webex teams meet live webinar conference conferences livestream join "
                "collaborate"),
-    (_ACCOUNT, "account accounts settings profile password login logout signin signout sso preferences notifications "
-               "permissions passwords"),
+    (_ACCOUNT, "account accounts settings profile password login logout signin signout sso preferences "
+               "notifications permissions passwords"),
 ))
 
 # Sites that only hold forms, meetings, proctoring, graded homework or payments.
 _HOST_RULES = tuple((reason, tuple(hosts.split())) for reason, hosts in (
     (_SURVEY, "forms.gle forms.office.com forms.microsoft.com qualtrics.com surveymonkey.com typeform.com "
-              "jotform.com menti.com mentimeter.com polleverywhere.com slido.com evaluationkit.com explorance.com"),
+              "jotform.com menti.com mentimeter.com polleverywhere.com slido.com evaluationkit.com "
+              "explorance.com"),
     (_MEETING, "zoom.us zoom.com meet.google.com teams.microsoft.com teams.live.com webex.com gotomeeting.com "
                "bigbluebutton.org collaborate.blackboard.com"),
     (_GRADED, "proctorio.com honorlock.com examity.com respondus.com proctoru.com gradescope.com turnitin.com "
@@ -146,7 +147,8 @@ def type_key(kind: str) -> str:
 
 def _tokens(text: str) -> tuple[str, list[str]]:
     """Lower case with camelCase taken apart ("MidtermReview"), and its words."""
-    spaced = "".join(" " + ch if i and ch.isupper() and text[i - 1].islower() else ch for i, ch in enumerate(text))
+    spaced = "".join(" " + ch if before.islower() and ch.isupper() else ch
+                     for before, ch in zip(" " + text, text))
     return spaced.lower(), re.findall(r"[a-z]+", spaced.lower())
 
 

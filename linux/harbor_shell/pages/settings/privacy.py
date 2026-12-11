@@ -1,0 +1,333 @@
+"""Settings › Privacy: accounts, what Harbor may do without asking, what it reads and learns,
+and deleting what it keeps.
+
+IMPORTANT rules:
+- A setting that couldn't be read is never shown as off. It says so, and where the setting lets
+  Harbor do or read something, it still offers to turn it off.
+- Full access is offered only when the service says commands run shut in (`sandbox`), and is
+  never drawn as on from a guess. One that is already on can always be turned off.
+- Nothing is deleted without a question that names what goes and what stays.
+"""
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+from . import spec
+from .accounts import AccountsPart, Nest, button, confirm
+from .model import CHECKING, Part
+
+FULL_ACCESS = ("Harbor will run commands on this computer, change and move files, write drafts and tidy your mailbox "
+               "without asking. It still asks before it sends anything as you, changes your calendar or contacts, "
+               "deletes a folder or many files at once, or touches saved passwords. You can turn it off here at "
+               "any time.")
+FORGET_LEARNED = ("This deletes your learned routines and patterns, and the reminders and holds Harbor added on its "
+                  "own. Anything you edited or finished stays. If Harbor may still learn, it starts again from "
+                  "nothing.")
+FORGET_LOG = "This deletes the private log of your requests on this computer. It can't be undone."
+FORGET_FACTS = ("This deletes what Harbor learned from your mail and the text it kept from attachments. Your mail "
+                "isn't changed.")
+RESET = ("This signs Harbor out of your accounts. It deletes its copies of your mail, messages, notes, calendar and "
+         "reminders, your chats, what it learned, its saved keys and its settings. The downloaded model stays, and so "
+         "does everything outside Harbor. It can't be undone.")
+MAIL_LINES = {"live": "Finds dates and deadlines in older mail and shows the important ones on the Brief.",
+              "shadow": "Finds them but shows nothing, so you can check them first.",
+              "off": "Harbor doesn't read older mail for suggestions."}
+READS = {                                   # key: (path, title, what it does)
+    "attachments": ("/assistant/attachments/background", "Read new attachments",
+                    "Lets Harbor find a file by what's inside it. The text is kept for 30 days."),
+    "history": ("/browser-history", "Browser history",
+                "Lets Harbor answer questions about sites you visited. It keeps the site, the page and the title."),
+}
+ROUTES = {"mode": "/mode", "rules": "/permissions", "learning": "/behavior/settings", "log": "/use_log",
+          "mail": "/assistant/mail_memory", **{key: row[0] for key, row in READS.items()}}
+POLICY = "https://github.com/adjad/Harbor/blob/main/PRIVACY.md"
+
+
+class PrivacyPart(Nest, Part):
+    """`vault` is a part that draws the encrypted store's card. `sandbox` is the service's word
+    that commands run shut in. Without either, nothing is said about it."""
+
+    def __init__(self, ctx: Any, vault: spec.Model | None = None, sandbox: bool | None = None):
+        super().__init__(ctx)
+        self.accounts = self.adopt(AccountsPart(ctx))
+        self.vault = self.adopt(vault) if vault else None
+        self.sandbox = sandbox is True
+        self.got: dict[str, dict] = {}              # the last answer of each route
+        self.unread: dict[str, tuple[int, str]] = {}
+        self._epoch = 0                             # raised with each press of the learning switch
+        self.working = ""                           # the deletion being done
+        self.said: dict[str, tuple[str, str]] = {}  # deletion -> (what happened, tone)
+
+    def load(self) -> None:
+        for part in self.parts:
+            part.load()
+        for key in ROUTES:
+            self._look(key)
+
+    def leave(self) -> None:
+        for part in self.parts:
+            if hasattr(part, "leave"):
+                part.leave()
+        self.said.clear()
+
+    def _look(self, key: str) -> None:
+        def done(data: dict) -> None:
+            self.got[key] = data
+            self.unread.pop(key, None)
+
+        def failed(status: int, why: str) -> None:
+            self.unread[key] = (status, why)
+            self.got.pop(key, None)
+        self.read(key, ROUTES[key], done, failed)
+
+    def do_privacy_check(self, key: str) -> None:
+        self._look(key)
+        self.changed()
+
+    def _keep(self, key: str) -> Any:
+        return lambda data: self.got.update({key: {**self.got.get(key, {}), **data}})
+
+    # --- what Harbor may do
+
+    def do_privacy_full(self, on: bool) -> None:
+        if on:
+            self.asking = "privacy_full"
+            self.changed()
+        else:
+            self._set_mode({"full_access": False})
+
+    def do_privacy_full_yes(self) -> None:
+        self.asking = ""
+        self._set_mode({"full_access": True})
+
+    def do_privacy_read_only(self, on: bool) -> None:
+        self._set_mode({"read_only": on})
+
+    def _set_mode(self, body: dict) -> None:
+        shown = {**self.got.get("mode", {}), **body}
+        self.change("mode", shown, "post", "/mode", body, self._keep("mode"), lambda _why: self._look("mode"))
+
+    def do_privacy_rule(self, tool: str, scope: str) -> None:
+        def done(_data: dict) -> None:
+            self._look("rules")
+        self.change("rules", self.got.get("rules"), "delete", f"/permissions/{quote(tool, safe='')}"
+                    f"?scope={quote(scope, safe='')}", None, done, lambda _why: self._look("rules"))
+
+    # --- what it reads and learns
+
+    def do_privacy_read(self, key: str, on: bool) -> None:
+        self.change(key, on, "put", READS[key][0], {"enabled": on}, self._keep(key), lambda _why: self._look(key))
+
+    def do_privacy_mail(self, mode: str) -> None:
+        self.change("mail", mode, "put", "/assistant/mail_memory/settings", {"mode": mode}, self._keep("mail"),
+                    lambda _why: self._look("mail"))
+
+    def do_privacy_facts(self, on: bool) -> None:
+        def done(_data: dict) -> None:
+            self.got["mail"] = {**self.got.get("mail", {}), "facts": {"enabled": on}}
+        self.change("facts", on, "put", "/assistant/mail_memory/facts", {"enabled": on}, done,
+                    lambda _why: self._look("mail"))
+
+    def do_privacy_log(self, on: bool) -> None:
+        self.change("log", on, "post", "/use_log", {"enabled": on}, self._keep("log"), lambda _why: self._look("log"))
+
+    def do_privacy_learning(self, on: bool) -> None:
+        if not on:
+            return self._set_learning({"enabled": False})
+        # Turning it on takes a check first; its number proves nothing changed in between.
+        self._epoch += 1
+        epoch, self._wanted["learning"] = self._epoch, True
+        self.problems.pop("learning", None)
+
+        def answer(status: int, data: Any) -> None:
+            if epoch != self._epoch:
+                return                              # turned off again meanwhile
+            if 200 <= status < 300 and isinstance(data, dict):
+                return self._set_learning({"enabled": True, "control_epoch": data.get("control_epoch")})
+            self._wanted.pop("learning", None)
+            self.problems["learning"] = spec.problem(status, data)
+            self.changed()
+        self.ctx.api.post("/behavior/settings/check", {}, answer)
+        self.changed()
+
+    def _set_learning(self, body: dict) -> None:
+        self._epoch += 1
+        self.change("learning", body["enabled"], "put", "/behavior/settings", body, self._keep("learning"),
+                    lambda _why: self._look("learning"))
+
+    # --- deleting
+
+    def _delete(self, key: str, method: str, path: str, body: dict, done: Any) -> None:
+        if self.working:
+            return
+        self.asking, self.working = "", key
+        self.said.pop(key, None)
+
+        def answer(status: int, data: Any) -> None:
+            self.working = ""
+            if 200 <= status < 300:
+                self.said[key] = done(data if isinstance(data, dict) else {})
+            else:
+                self.said[key] = (spec.problem(status, data), "bad")
+            self.changed()
+        getattr(self.ctx.api, method)(path, body, answer)
+        self.changed()
+
+    def do_privacy_forget(self) -> None:
+        def done(data: dict) -> tuple[str, str]:
+            if data.get("files_failed"):
+                return "Some files couldn't be deleted. Try again.", "warn"
+            return "Harbor forgot what it learned.", "good"
+        self._delete("learned", "delete", "/behavior/data", {"confirm": True}, done)
+
+    def do_privacy_forget_log(self) -> None:
+        def done(_data: dict) -> tuple[str, str]:
+            self._look("log")
+            return "The log is deleted.", "good"
+        self._delete("log", "post", "/use_log/delete", {}, done)
+
+    def do_privacy_forget_facts(self) -> None:
+        def done(data: dict) -> tuple[str, str]:
+            self._look("mail")
+            if data.get("complete") is False or data.get("ok") is False:
+                return "Some of it couldn't be deleted. Try again.", "warn"
+            return "Harbor forgot what it learned from your mail.", "good"
+        self._delete("facts", "post", "/assistant/mail_memory/forget_facts", {}, done)
+
+    def do_privacy_reset(self) -> None:
+        def done(data: dict) -> tuple[str, str]:
+            self.ctx.shell.restart_service(self._restarted)
+            if data.get("problems"):
+                return "Harbor was reset, but some of it couldn't be deleted. Try again after it restarts.", "warn"
+            return "Harbor was reset. It starts again now.", "good"
+        self._delete("reset", "post", "/assistant/reset_harbor", {"confirm": "reset harbor"}, done)
+
+    def _restarted(self, problem: str) -> None:
+        if problem:
+            self.said["reset"] = (f"Harbor was reset, but it didn't start again. {problem}", "warn")
+        else:
+            self.load()
+        self.changed()
+
+    # --- drawing
+
+    def blocks(self) -> tuple:
+        vault = self.vault.blocks() if self.vault else ()
+        return (spec.Group("Accounts", self.accounts.blocks()),
+                spec.Group("What Harbor may do", (spec.Card(self._may_rows(), key="may"), *self._rules())),
+                spec.Group("What Harbor reads", (spec.Card(self._read_rows(), key="reads"),)),
+                spec.Group("What Harbor learns", (spec.Card(self._learn_rows(), key="learns"),)),
+                *((spec.Group("Encryption", vault),) if vault else ()),
+                spec.Group("Delete what Harbor keeps", (spec.Card(self._delete_rows(), key="delete"),)),
+                spec.Card((spec.Row("Privacy policy", "What Harbor keeps, and what can leave this computer.",
+                                    controls=(button("Read it", "open_link", POLICY, style="link"),)),), key="policy"))
+
+    def _unknown(self, key: str, title: str, *off: Any) -> tuple:
+        """The row for a setting not read yet, or not readable. `off` turns it off all the same."""
+        if key not in self.unread:
+            return (spec.Row(title, CHECKING),)
+        controls = [button("Check again", "privacy_check", key)]
+        if off:
+            controls.append(button("Turn off", *off))
+        return (spec.Row(title, f"Harbor couldn't check this. {self.unread[key][1]}", "warn", tuple(controls)),
+                *self.note(key))
+
+    def _switch(self, key: str, title: str, detail: str, on: bool, *action: Any, amber: bool = False) -> tuple:
+        return (spec.Row(title, detail, controls=(spec.Switch(title, on, action, amber=amber),)), *self.note(key))
+
+    def _may_rows(self) -> tuple:
+        mode = self.wanted("mode", self.got.get("mode"))
+        if not mode or "full_access" not in mode:
+            return self._unknown("mode", "What Harbor may do", "privacy_full", False)
+        rows: list[Any] = []
+        if self.asking == "privacy_full":
+            rows.append(confirm("Turn on full access?", FULL_ACCESS, "Turn on", "privacy_full_yes", danger=False))
+        elif self.sandbox or mode["full_access"]:
+            detail = "Harbor works without asking first, except for the most serious things." if mode["full_access"] \
+                else "Harbor asks before it changes anything."
+            rows.append(spec.Row("Full access", detail, controls=(
+                spec.Switch("Full access", mode["full_access"], ("privacy_full",), amber=True),)))
+        rows.append(spec.Row("Only look", "Harbor can read and answer, but changes nothing.", controls=(
+            spec.Switch("Only look", mode["read_only"], ("privacy_read_only",)),)))
+        return (*rows, *self.note("mode"))
+
+    def _rules(self) -> tuple:
+        """The "always allow" and "always block" answers given so far, each with a way back."""
+        rules = self.got.get("rules")
+        if rules is None:
+            return (spec.Card(self._unknown("rules", "Your standing answers"), key="rules"),) \
+                if "rules" in self.unread else ()
+        rows = []
+        for tool, answers in sorted((rules.get("grants") or {}).items()):
+            for kind, words in (("allow", "Always allowed"), ("deny", "Always blocked")):
+                for rule in answers.get(kind) or ():
+                    scope = rule.get("scope") or "*"
+                    what = rule.get("summary") or ("" if scope == "*" else f"Only {scope}")
+                    rows.append(spec.Row(tool.replace("_", " ").capitalize(), f"{words}. {what}".rstrip(" ."),
+                                         controls=(button("Remove", "privacy_rule", tool, scope),),
+                                         key=f"rule:{tool}:{kind}:{scope}"))
+        head = spec.Row("Your standing answers", "Harbor asks again after you remove one." if rows else
+                        "None. When Harbor asks, you can tell it to always allow or always block something.")
+        return (spec.Card((head, *rows, *self.note("rules")), key="rules"),)
+
+    def _read_rows(self) -> tuple:
+        rows = list(self._mail_rows())
+        for key, (_, title, detail) in READS.items():
+            if key in self.got:
+                on = self.wanted(key, self.got[key].get("enabled") is True)
+                rows += self._switch(key, title, detail, on, "privacy_read", key)
+            elif self.unread.get(key, (0, ""))[0] != 404:       # 404: this computer's Harbor has no such thing
+                rows += self._unknown(key, title, "privacy_read", key, False)
+        return tuple(rows)
+
+    def _mail_rows(self) -> tuple:
+        mail = self.got.get("mail")
+        if mail is None:
+            return self._unknown("mail", "Suggestions from mail", "privacy_mail", "off")
+        mode = self.wanted("mail", mail.get("mode"))
+        facts = self.wanted("facts", (mail.get("facts") or {}).get("enabled") is True)
+        return (spec.Row("Suggestions from mail", f"{MAIL_LINES.get(mode, '')} It reads your last 90 days of mail on "
+                         "this computer, while you're away from it.".strip(), under=True, controls=(
+                             spec.Chips("Suggestions from mail", (("live", "Show important"), ("shadow", "Only record"),
+                                                                  ("off", "Off")), mode, ("privacy_mail",)),)),
+                *self.note("mail"),
+                *self._switch("facts", "Learn facts from mail", "Trips, bills, people and plans, so you can ask "
+                              "about them later.", facts, "privacy_facts"))
+
+    def _learn_rows(self) -> tuple:
+        learning, log = self.got.get("learning"), self.got.get("log")
+        rows: list[Any] = []
+        if learning is None:
+            rows += self._unknown("learning", "Learn my routines", "privacy_learning", False)
+        else:
+            rows += self._switch("learning", "Learn my routines", "Harbor notices what you do at the same time each "
+                                 "week and helps with it.", self.wanted("learning", learning.get("enabled") is True),
+                                 "privacy_learning")
+        if log is None:
+            rows += self._unknown("log", "Keep a log of my requests", "privacy_log", False)
+        else:
+            rows += self._switch("log", "Keep a log of my requests", "It stays on this computer, and each day's log "
+                                 "is deleted after 90 days.", self.wanted("log", log.get("enabled") is True),
+                                 "privacy_log")
+        return (*rows, spec.Row("What Harbor learned", "See it, change it or remove it.", action=("go", "learned")))
+
+    def _delete_rows(self) -> tuple:
+        return (*self._deletion("learned", "What Harbor learned", "Routines, patterns, and what it added on its own.",
+                                "Forget", "Forget what Harbor learned?", FORGET_LEARNED, "privacy_forget"),
+                *self._deletion("facts", "What it learned from mail", "Facts from mail and text from attachments.",
+                                "Forget", "Forget what Harbor learned from mail?", FORGET_FACTS,
+                                "privacy_forget_facts"),
+                *self._deletion("log", "The log of your requests", "Kept on this computer for up to 90 days.",
+                                "Delete", "Delete the log?", FORGET_LOG, "privacy_forget_log"),
+                *self._deletion("reset", "Everything", "Start again as if Harbor was new.", "Reset Harbor",
+                                "Reset Harbor?", RESET, "privacy_reset"))
+
+    def _deletion(self, key: str, title: str, detail: str, label: str, question: str, message: str,
+                  verb: str) -> tuple:
+        if self.asking == f"privacy_delete:{key}":
+            return (confirm(question, message, label, verb),)
+        control: Any = spec.Spinner("Deleting…") if self.working == key else \
+            button(label, "ask", f"privacy_delete:{key}", enabled=not self.working)
+        note = (spec.Note(*self.said[key]),) if key in self.said else ()
+        return (spec.Row(title, detail, controls=(control,), key=f"delete:{key}"), *note)

@@ -86,7 +86,8 @@ def source(raw: dict) -> dict:
     reason = next((r.strip() for r in (raw.get("deck_error"), raw.get("deck_message"))
                    if isinstance(r, str) and r.strip()), None)
     return {"id": raw["id"], "course_id": maybe(raw, "course_id"), "kind": text(raw, "kind", "drive"),
-            "title": text(raw, "title", "Untitled"), "url": maybe(raw, "url"), "chars": max(0, whole(raw, "chars")),
+            "title": text(raw, "title", "Untitled"), "url": maybe(raw, "url"),
+            "chars": max(0, whole(raw, "chars")),
             "created_at": number(raw, "created_at") or 0.0, "pages": max(0, whole(raw, "pages")),
             "deck_status": text(raw, "deck_status", "none"), "deck_error": reason}
 
@@ -99,9 +100,9 @@ def connector(raw: Any) -> dict:
         providers.append({"id": p["id"], "label": text(p, "label", p["id"]), "models": models,
                           "default_model": text(p, "default_model"), "key_url": text(p, "key_url"),
                           "key_hint": text(p, "key_hint")})
-    return {"provider": text(raw, "provider"), "model_id": text(raw, "model_id"), "ready": raw.get("ready") is True,
-            "source": text(raw, "source", "none"), "long_context": raw.get("long_context") is True,
-            "providers": providers}
+    return {"provider": text(raw, "provider"), "model_id": text(raw, "model_id"),
+            "ready": raw.get("ready") is True, "source": text(raw, "source", "none"),
+            "long_context": raw.get("long_context") is True, "providers": providers}
 
 
 def state(raw: Any) -> dict:
@@ -150,12 +151,14 @@ def _body(kind: str, raw: dict) -> dict:
         return {"cards": [{"front": text(c, "front"), "back": text(c, "back"), "slide": slide(c.get("slide"))}
                           for c in rows(raw, "cards")]}
     if kind == "lesson":
-        return {"steps": [{"title": text(s, "title"), "explain": text(s, "explain"), "example": maybe(s, "example"),
-                           "check": question(s.get("check"))} for s in rows(raw, "steps")]}
+        return {"steps": [{"title": text(s, "title"), "explain": text(s, "explain"),
+                           "example": maybe(s, "example"), "check": question(s.get("check"))}
+                          for s in rows(raw, "steps")]}
     return {"summary": text(raw, "summary"), "practice": strings(raw, "practice"),
             "sections": [{"heading": text(s, "heading"), "points": strings(s, "points")}
                          for s in rows(raw, "sections")],
-            "key_terms": [{"term": text(t, "term"), "meaning": text(t, "meaning")} for t in rows(raw, "key_terms")]}
+            "key_terms": [{"term": text(t, "term"), "meaning": text(t, "meaning")}
+                          for t in rows(raw, "key_terms")]}
 
 
 PARTS = {"guide": "sections", "quiz": "questions", "lesson": "steps", "flashcards": "cards"}
@@ -195,7 +198,8 @@ def short_name(name: str, limit: int = 22) -> str:
 
 
 def grouped_sources(now: dict, course_id: str | None = None) -> list[tuple[str, list[dict]]]:
-    """Each course that has any, in course order, then the loose ones. With a course: its group and the loose one."""
+    """Each course that has any, in course order, then the loose ones. With a course, its group and the
+    loose one."""
     known = {c["id"] for c in now["courses"]}
     groups = [(c["short"], [s for s in now["sources"] if s["course_id"] == c["id"]])
               for c in now["courses"] if course_id in (None, c["id"])]
@@ -527,7 +531,8 @@ PROBLEMS = {
 _ITS_WORDS = ("google_error", "drive_off")
 NOT_CONNECTED = ("google_missing", "drive_off")
 
-_OTHER_COMPUTER = re.compile(r"\b(?:mac|macos|keychain|notch|safari|finder|apple|system settings|menu bar)\b", re.I)
+_OTHER_COMPUTER = re.compile(
+    r"\b(?:mac|macos|keychain|notch|safari|finder|apple|system settings|menu bar)\b", re.I)
 
 
 def plain(said: str) -> str:
