@@ -69,7 +69,7 @@ def test_a_text_arrives_with_its_number_and_only_the_phones_copy_proves_it(daemo
 def test_a_phone_out_of_reach_is_never_handed_a_text(daemon):
     daemon(reachable=False)
     with pytest.raises(kdeconnect.Unavailable) as why:
-        source.SOURCE.link.send(DEVICE, NUMBER, "hi")
+        source.SOURCE.link.send(DEVICE, NUMBER, "hi", lambda: True)
     assert why.value.kind == kdeconnect.OFFLINE
 
 
