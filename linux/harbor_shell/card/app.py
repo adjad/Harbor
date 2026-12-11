@@ -16,7 +16,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from .. import pages  # noqa: E402
 from ..kit import markdown, theme  # noqa: E402
 from ..surface import layer, placement as places  # noqa: E402
-from ..surface.gnome import GnomeExtension  # noqa: E402
+from ..surface.gnome import GnomeExtension, refresh_seen  # noqa: E402
 from ..surface.hotkeys import Hotkeys, own_connection  # noqa: E402
 from . import notices  # noqa: E402
 from .backend import Service  # noqa: E402
@@ -111,6 +111,7 @@ class App:
                              items=self._menu, chosen=self._chosen, menu_opening=lambda: None, hosted=self._hosted)
             self.tray.set_reduced_motion(theme.current().reduced_motion)
             theme.on_change(lambda: self.tray and self.tray.set_reduced_motion(theme.current().reduced_motion))
+        self._setup_shown()
         self.gtk.hold()         # Harbor runs on with its card closed
         self.service.begin()
 
@@ -160,10 +161,21 @@ class App:
             if self.bus is not None and "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
                 self.extension = GnomeExtension(self.bus, edge=self._pushed_gnome, key=self._extension_key,
                                                 button=self._extension_button, changed=self._extension_changed)
+                refresh_seen(self.bus)      # whether a log-out is still due after adding the extension
         self.card.place(chosen)
-        self.card.closed = lambda: self._edge.card_closed() if self._edge is not None else None
+        self.card.closed = self._closed
         if self._edge is not None:
             self._edge.start()
+
+    def _closed(self) -> None:
+        if self._edge is not None:
+            self._edge.card_closed()
+        self._setup_shown()
+
+    def _setup_shown(self) -> None:
+        """Setup left unfinished shows on the icon, with a way back to it in the menu."""
+        unfinished = self.card.shell.first_run and self.card.can("setup")
+        self._change_status(setup_needed=unfinished, setup_aside=unfinished)
 
     def _window_place(self) -> Any:
         wayland = bool(os.environ.get("WAYLAND_DISPLAY"))

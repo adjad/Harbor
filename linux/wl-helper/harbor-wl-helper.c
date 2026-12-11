@@ -20,9 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 
 #include <wayland-client.h>
 #include "ext-idle-notify-v1-client-protocol.h"
@@ -483,11 +480,8 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Not PR_SET_PDEATHSIG: that fires when the thread that started us ends, not the program. */
     pid_t parent = getppid();
-#ifdef __linux__
-    prctl(PR_SET_PDEATHSIG, SIGTERM);
-#endif
-    if (getppid() != parent) return 0; /* the parent died before the prctl took effect */
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
