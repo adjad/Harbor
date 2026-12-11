@@ -73,6 +73,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from service import hostplatform
 from service.proactive import guard, host
 from service.proactive.wording import said
 
@@ -906,6 +907,13 @@ def _still_ok(action: str = "add") -> str | None:
     return None
 
 
+def nothing_writes(write) -> bool:
+    """Whether `write` (create_event or create_reminder) has no account on this Linux computer to
+    write to. Always False on a Mac, and for any other function."""
+    kind = {create_event: "create_calendar_event", create_reminder: "create_reminder"}.get(write)
+    return bool(hostplatform.IS_LINUX and kind and not _app_connected_now(kind))
+
+
 async def create_event(plan: dict) -> dict:
     """The verified EventKit create: attention_calendar.create_calendar, for
     exactly this plan. The person's yes to "Let Harbor act for me" is the standing approval
@@ -1509,8 +1517,19 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
             # nothing of its words recorded.
             note(item, "chat no longer picked")
             continue
-        attempts += 1
         write = writers["calendar" if plan["kind"] == "calendar" else "reminder"]
+        if nothing_writes(write):
+            # No account on this computer can take it, which may stay so: the person gets the card,
+            # and the record and its audit line are written once, not on every pass.
+            offer(plan, survivor)
+            note(item, "nothing here can write it: tap to add")
+            if record.get("status") != "blocked":
+                store.auto_add_put(fp, {**_record(plan, now), "status": "blocked",
+                                        "attempts": int(record.get("attempts") or 0)})
+                _audit("proactive_auto_add", source="proactive_auto_add", status="blocked", ok=False,
+                       args={"fingerprint": fp, "reason": "nothing on this computer can write it"})
+            continue
+        attempts += 1
         # Recorded BEFORE the write: if this cycle is cancelled or times out while Calendar or
         # Reminders is answering, the next one finds "dispatching", reads it as a write that may
         # have landed (see the top of this function), and never writes it again.

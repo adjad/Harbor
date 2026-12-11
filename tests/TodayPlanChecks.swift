@@ -1893,7 +1893,7 @@ struct TodayPlanChecks {
             try await windowChecks()
         }
         print("\(count) passed, 0 failed, 0 skipped")
-        LinuxVectors.finish("today_plan")
+        LinuxVectors.finish("today_plan", floor: 540)
     }
 
     @MainActor

@@ -5,7 +5,7 @@
 //
 //     check(vector("DayTimeline.length", ["minutes": 25], DayTimeline.length(25)) == "25 min", "…")
 //
-// and ends with LinuxVectors.finish("notch_day"). With HARBOR_VECTORS_WRITE naming a folder, that
+// and ends with LinuxVectors.finish("notch_day", floor: 2300), the floor a little under its real count. With HARBOR_VECTORS_WRITE naming a folder, that
 // writes <folder>/<name>.json (scripts/export_linux_vectors.sh). Otherwise it compares what it
 // recorded with tests/linux/vectors/<name>.json and fails when they differ, so a change to the
 // app's behaviour says that the Linux port has to follow.
@@ -36,7 +36,7 @@ enum LinuxVectors {
 
     /// Writes the cases or compares them, and starts again for the next file. `systemData` is for
     /// answers that come from macOS and not from Harbor: another macOS may differ, so that is only said.
-    static func finish(_ name: String, floor: Int = 1, systemData: Bool = false) {
+    static func finish(_ name: String, floor: Int, systemData: Bool = false) {
         let recorded = cases
         cases = []
         seen = []
@@ -52,10 +52,10 @@ enum LinuxVectors {
             print("Linux vectors: wrote \(recorded.count) cases to \(name).json")
             return
         }
-        // A check run away from the repository has nothing to compare with.
+        // Every runner starts in the repository, so no file means no check, not a pass.
         guard let kept = try? String(contentsOfFile: "tests/linux/vectors/" + name + ".json", encoding: .utf8) else {
-            print("Linux vectors: \(name).json is not here, nothing compared")
-            return
+            fail("tests/linux/vectors/\(name).json is missing or unreadable, so nothing was compared. " +
+                 "Run the check from the repository, or record it with scripts/export_linux_vectors.sh.")
         }
         guard kept != body else {
             print("Linux vectors: \(name).json matches, \(recorded.count) cases")

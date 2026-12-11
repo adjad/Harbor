@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 from harbor_shell.logic import proactive_actions as pa  # noqa: E402
 from harbor_shell.logic import proactive_models as pm  # noqa: E402
@@ -380,10 +382,28 @@ def ProactiveOutcome_hold_line() -> str:
 def test_a_handed_back_step_opens_the_url_and_stays() -> None:
     w, card = make(), plain_card()
     w.actions.fire(card, w.today)
-    w.api.answer(0, 200, {"ok": True, "open_url": "https://example.org/finish"})
-    assert w.opened == ["https://example.org/finish"]
+    w.api.answer(0, 200, {"ok": True, "open_url": pm.GMAIL_LINK + "0/#search/x"})
+    assert w.opened == [pm.GMAIL_LINK + "0/#search/x"]
     assert w.actions.fires["c2"] == FireDone("Opened to finish")
     assert w.clock.pending() == [] and "c2" not in w.actions.hidden
+
+
+NOT_HARBORS = ["file:///etc/passwd", "message://%3Cx%40y%3E", "https://example.org/x", "http://mail.google.com/mail/u/0/",
+               "https://mail.google.com.example.org/mail/u/0/", " https://mail.google.com/mail/u/0/", 7, None]
+
+
+@pytest.mark.parametrize("url", NOT_HARBORS)
+def test_only_harbors_own_gmail_link_is_ever_opened(url) -> None:
+    assert pm.ProactiveOutcome.from_value({"ok": True, "open_url": url, "url": url}).url == ""
+    w, card = make(), plain_card()
+    w.actions.fire(card, w.today)
+    w.api.answer(0, 200, {"ok": True, "open_url": url, "result": "open_in_mail"})
+    assert w.opened == [] and w.actions.fires["c2"] == FireFailed(w.actions.NO_LINK)
+    w = make()
+    model = reply_model(w)
+    model.load_draft()
+    w.api.answer(0, 200, {"ok": True, "draft": "x", "can_send": False, "reason": "Not from here.", "open_url": url})
+    assert model.open_url is None and model.status == "Not from here."
 
 
 def test_a_calendar_hand_off_opens_the_calendar() -> None:
@@ -650,7 +670,7 @@ def test_a_draft_that_cannot_be_sent_offers_no_send_and_a_blank_one_neither() ->
     w = make()
     model = reply_model(w)
     model.load_draft()
-    w.api.answer(0, 200, {"ok": True, "draft": "x", "can_send": False, "reason": "Not from here.", "open_url": "https://example.org/m", "envelope": "e"})
+    w.api.answer(0, 200, {"ok": True, "draft": "x", "can_send": False, "reason": "Not from here.", "open_url": pm.GMAIL_LINK + "0/#search/m", "envelope": "e"})
     assert not model.send_enabled and model.status == "Not from here. The draft is copied when you open it."
     assert model.copy_draft() == "x" and not model.holds_panel_open
     w2 = make()

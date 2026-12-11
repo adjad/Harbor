@@ -982,6 +982,15 @@ def _is_sentence(text: str) -> bool:
     return " " in text
 
 
+GMAIL_LINK = "https://mail.google.com/mail/u/"
+
+
+def own_email_link(value: Any) -> str | None:
+    """The link to an email, only in the one shape the service builds for Linux. Anything else (a file, a Mac's
+    message:// link, another site) opens nothing."""
+    return value if isinstance(value, str) and value.startswith(GMAIL_LINK) else None
+
+
 @dataclass(frozen=True)
 class ProactiveOutcome:
     """What the service said about a fire, dismiss or to-do change."""
@@ -1027,6 +1036,7 @@ class ProactiveOutcome:
         handoff = next((s for s in (obj.get("result"), obj.get("handoff")) if isinstance(s, str)
                         and s.startswith("open_")), "")
         url = next((s for s in (obj.get("open_url"), obj.get("url")) if isinstance(s, str) and s), "")
+        url = own_email_link(url) or ""
         if not ok and not _is_sentence(message):
             # A reply that wasn't sent names a code in `error` ("recipients_changed", "unconfirmed") and says
             # it in `result`. A card never shows the code.

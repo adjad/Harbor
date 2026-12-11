@@ -1217,7 +1217,9 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
         debug.extend({"item": k, "follow_up": v} for k, v in why.items())
     if write is None:
         from functools import partial
-        from service.proactive.autoadd import create_reminder
+        from service.proactive.autoadd import create_reminder, nothing_writes
+        if nothing_writes(create_reminder):
+            return {"added": []}         # nothing to try, and nothing to record on every pass
         # The write's own last check asks about THIS action, not auto-add's.
         write = partial(create_reminder, action=ACTION)
     added = []

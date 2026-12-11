@@ -186,10 +186,30 @@ def test_text_problems_are_unchanged_on_a_mac(mac):
         "Messages shows it as Not Delivered. Check Messages before trying again.")
 
 
+NOT_HARBORS = ["message://%3Cc1%40x%3E", "https://example.org/x", "http://mail.google.com/mail/u/0/", "file:///etc/passwd",
+               "https://mail.google.com.example.org/mail/u/0/", "https://mail.google.com/other", "", None]
+
+
+def test_a_reply_harbor_cant_send_offers_only_its_own_link_on_linux(linux, monkeypatch):
+    from service.assistant import email_reply_api
+    for link, kept in [(GMAIL["open_url"], GMAIL["open_url"]), *((other, "") for other in NOT_HARBORS)]:
+        monkeypatch.setattr(email_reply_api, "freeze_reply", lambda ref, link=link: {"ok": True, "can_send": False, "open_url": link})
+        got = asyncio.run(executor._email_reply({"id": "c-own-link", "action": {"reply_ref": {}}}, "Hi"))
+        assert got["status"] == "send_unavailable" and got["open_url"] == kept, link
+
+
+def test_a_reply_the_mac_cant_send_still_opens_in_mail(mac, monkeypatch):
+    from service.assistant import email_reply_api
+    monkeypatch.setattr(email_reply_api, "freeze_reply", lambda ref: {"ok": True, "can_send": False, "open_url": "message://%3Cx%3E"})
+    got = asyncio.run(executor._email_reply({"id": "c-own-link", "action": {"reply_ref": {}}}, "Hi"))
+    assert got["open_url"] == "message://%3Cx%3E"
+
+
 def test_only_gmails_link_is_harbors_own_on_linux(linux):
     gmail = "https://mail.google.com/mail/u/0/?authuser=me@gmail.com#search/rfc822msgid%3Ac1%40x"
     assert executor._own_open_url(gmail) == gmail
-    assert executor._own_open_url("message://%3Cc1%40x%3E") == ""
+    for other in NOT_HARBORS:
+        assert executor._own_open_url(other) == "", other
 
 
 def test_both_links_are_harbors_own_on_a_mac(mac):
@@ -202,7 +222,9 @@ MESSAGE = {"ok": True, "open_url": "message://%3Cx%3E", "open_label": "Open in M
 GMAIL = {"ok": True, "open_url": "https://mail.google.com/mail/u/0/#search/x", "open_label": "Open in Gmail"}
 
 
-def test_open_link_on_linux_keeps_only_https(linux):
+def test_open_link_on_linux_keeps_only_gmails(linux):
+    for other in NOT_HARBORS:
+        assert wording.open_link({"open_url": other, "open_label": "Open"}) == ("", ""), other
     assert wording.open_link(MESSAGE) == ("", "")
     assert wording.open_link({"open_url": "", "open_label": ""}) == ("", "")
     assert wording.open_link(None) == ("", "")

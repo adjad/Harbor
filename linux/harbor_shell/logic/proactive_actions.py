@@ -302,8 +302,7 @@ class BriefReplyModel:
         envelope = obj.get("envelope")
         self._envelope = envelope if isinstance(envelope, str) else None
         self.can_send = _flag(obj.get("can_send")) is True and self._envelope is not None
-        url = obj.get("open_url")
-        self.open_url = url if isinstance(url, str) and url else None
+        self.open_url = pm.own_email_link(obj.get("open_url"))
         label = obj.get("open_label")
         self.open_label = label if isinstance(label, str) else ""
         if not self.can_send:
@@ -410,6 +409,7 @@ class ProactiveActions:
     # How long a fired card stays before it goes, and how long a calendar-hold warning stays up.
     HIDE_DELAY = 1.4
     WARNING_HOLD = 8.0
+    NO_LINK = "Harbor has no link to this email. Open it in your mail app."
     CONSENT_YES_DELAY = 0.9
     CONSENT_NO_DELAY = 0.2
     # Analyze now counts as pending this long, and settles after this long ready.
@@ -698,6 +698,11 @@ class ProactiveActions:
 
     def _succeeded(self, card: ProactiveCard, action: CardAction, outcome: ProactiveOutcome, today: Any,
                    end: Callable[[], None], keep_shown: list[bool]) -> None:
+        if outcome.handoff in ("open_in_mail", "open_in_gmail") and not outcome.url:
+            self.fires[card.id] = FireFailed(self.NO_LINK)          # nothing opened, so it isn't said
+            self._changed()
+            end()
+            return
         if outcome.url:
             if self._open_url is not None:
                 self._open_url(outcome.url)

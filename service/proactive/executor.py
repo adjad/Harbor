@@ -33,7 +33,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from service import hostplatform
-from service.proactive.wording import said
+from service.proactive.wording import GMAIL_LINK, said
 
 _in_flight: set[str] = set()
 
@@ -86,7 +86,7 @@ def _own_open_url(url) -> str:
     (email_reply_api.open_url): Mail's message:// and Gmail's rfc822msgid search."""
     url = str(url or "")
     # On Linux a message:// link opens nothing: only Gmail's link is Harbor's own.
-    if (url.startswith("message://%3C") and not hostplatform.IS_LINUX) or url.startswith("https://mail.google.com/mail/u/"):
+    if (url.startswith("message://%3C") and not hostplatform.IS_LINUX) or url.startswith(GMAIL_LINK):
         return url
     return ""
 
@@ -109,9 +109,10 @@ async def _email_reply(card: dict, draft: str, store=None) -> dict:
     if held is None or held[1] - time.time() < _FRESH_MARGIN_S:
         view = freeze_reply(action.get("reply_ref"))
         if not (isinstance(view, dict) and view.get("ok") and view.get("can_send") and view.get("envelope")):
+            link = (view or {}).get("open_url", "")
             return {"ok": False, "status": "send_unavailable",
                     "error": (view or {}).get("reason") or "This email can't be replied to from Harbor.",
-                    "open_url": (view or {}).get("open_url", "")}
+                    "open_url": _own_open_url(link) if hostplatform.IS_LINUX else link}
         before = _shown(action)
         shown = _show(card, view, store)
         if _shown(action) != before:

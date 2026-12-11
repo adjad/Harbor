@@ -5,12 +5,17 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+import types
 
 import pytest
 
 from service import brief_pace, hostplatform
 from service.assistant.hub import hub
 from service.proactive import autoadd, cycle, followups, host
+from service.proactive.store import ProactiveStore
+from tests import test_followups_cycle as fc
+from tests import test_proactive_auto_add as aa
+from tests.test_followups_cycle import native  # noqa: F401 (a fixture)
 
 
 @pytest.fixture
@@ -154,3 +159,125 @@ def test_linux_runs_no_mac_program(linux, monkeypatch):
     cycle.hid_idle_seconds()
     followups._kernel_waketime()
     followups.apple_mail_current(read_at=time.time())
+
+
+REMINDER = {"fingerprint": "f2", "title": "Reply to Maya", "due_ts": time.time() + 86400, "timezone": "UTC"}
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """Every request that reaches the outbox."""
+    from service.assistant import outbox
+    kinds = []
+
+    async def request(kind, payload, **_kwargs):
+        kinds.append(kind)
+        return {"ok": True, "status": "succeeded", "source_id": "S-1", "title": payload.get("title", "")}
+    monkeypatch.setattr(outbox, "request", request)
+    monkeypatch.setattr(autoadd, "_reminder_problem", lambda *a: None)
+    return kinds
+
+
+def test_a_reminder_needs_something_to_carry_it_out(linux, monkeypatch, asked):
+    from service.linux import executors
+    _executors(monkeypatch, "create_calendar_event")
+    result = asyncio.run(autoadd.create_reminder(dict(REMINDER)))
+    assert result == {"ok": False, "status": "blocked", "error": executors.NOTHING_SET_UP} and asked == []
+
+
+def test_a_reminder_needs_the_app_on_a_mac(mac, asked):
+    result = asyncio.run(autoadd.create_reminder(dict(REMINDER)))
+    assert result == {"ok": False, "status": "blocked", "error": "The Harbor app isn't connected"} and asked == []
+
+
+@pytest.fixture
+def adds(monkeypatch, tmp_path):
+    """Several passes over one dated text, with acting on and the real writers."""
+    monkeypatch.setattr(autoadd, "_contact_name", lambda handle: "Saved Contact" if handle == aa.SAVED else "")
+    from service.memory import identity
+    monkeypatch.setattr(identity, "user_name", lambda: "Test Owner")
+    audits = []
+    monkeypatch.setattr(autoadd, "_audit", lambda event, **fields: audits.append(fields["status"]))
+    store = ProactiveStore(tmp_path / "proactive")
+
+    def passes(n, line=aa.RECITAL):
+        items = aa.survivors(aa.text("Maya", line))
+        return [asyncio.run(autoadd.step(items, {"calendar": [], "reminders": []}, now=aa.NOW + 60 * i, tz=aa.TZ, store=store,
+                                         abort=lambda: False, existing=lambda n: [], is_enabled=lambda: True,
+                                         allows=lambda arrived: True)) for i in range(n)]
+    return passes, store, audits
+
+
+def test_the_card_to_tap_stays_while_nothing_can_write_it(linux, monkeypatch, adds, asked):
+    _executors(monkeypatch)
+    passes, store, audits = adds
+    results = passes(12)
+    assert [len(r["tap"]) for r in results] == [1] * 12 and not any(r["added"] for r in results)
+    [record] = store.auto_added().values()
+    assert record["status"] == "blocked" and record["attempts"] == 0
+    assert audits == ["blocked"] and asked == []                  # one line, not one a pass
+
+
+def test_an_add_that_was_waiting_is_made_once_something_can_write_it(linux, monkeypatch, adds):
+    passes, store, audits = adds
+    _executors(monkeypatch)
+    passes(2)
+    _executors(monkeypatch, "create_calendar_event")
+    made = []
+
+    async def create(plan):
+        made.append(plan["title"])
+        return {"ok": True, "status": "succeeded", "source_id": "EV-1"}
+    monkeypatch.setattr(autoadd, "create_event", create)
+    monkeypatch.setitem(autoadd.WRITERS, "calendar", create)
+    [result] = passes(1)
+    assert len(made) == 1 and len(result["added"]) == 1 and result["tap"] == []
+    assert audits == ["blocked", "added"]
+
+
+def test_the_mac_still_tries_the_write_while_its_app_is_away(mac, adds, asked):
+    passes, _store, audits = adds
+    results = passes(2)
+    assert [r["tap"] for r in results] == [[], []] and audits == ["blocked", "blocked"]
+
+
+def test_a_reply_reminder_is_not_tried_on_every_pass_while_nothing_can_write_it(linux, monkeypatch, tmp_path, native):
+    store = ProactiveStore(tmp_path / "proactive")
+    fc.acting.set_enabled(True, now=fc.NOW - 2 * fc.D)
+    _executors(monkeypatch, "create_calendar_event")
+    for _ in range(3):
+        assert asyncio.run(fc.step(store, write=None)) == {"added": []}
+    assert native.writes == [] and fc.follow_ups(store) == []
+    _executors(monkeypatch, "create_reminder")
+    assert len(asyncio.run(fc.step(store, write=None))["added"]) == 1 and len(native.writes) == 1
+
+
+@pytest.mark.parametrize("gecos, name", [("Ada Lovelace,Room 1,,", "Ada Lovelace"), ("Ada Lovelace", "Ada Lovelace"),
+                                         ("", ""), (",,,", ""), ("ada", "")])
+def test_your_name_comes_from_the_login_account_on_linux(linux, monkeypatch, gecos, name):
+    import pwd
+    import subprocess
+    from service.memory import identity
+    monkeypatch.setattr(identity, "_full_name", None)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: types.SimpleNamespace(pw_gecos=gecos, pw_name="ada"))
+    assert identity.user_name() == name
+
+
+def test_an_account_with_no_record_has_no_name(linux, monkeypatch):
+    import pwd
+    from service.memory import identity
+
+    def missing(uid):
+        raise KeyError(uid)
+    monkeypatch.setattr(identity, "_full_name", None)
+    monkeypatch.setattr(pwd, "getpwuid", missing)
+    assert identity.user_name() == ""
+
+
+def test_the_mac_still_asks_id_for_your_name(mac, monkeypatch):
+    import subprocess
+    from service.memory import identity
+    monkeypatch.setattr(identity, "_full_name", None)
+    monkeypatch.setattr(subprocess, "run", lambda args, **k: types.SimpleNamespace(stdout="Ada Lovelace\n" if args == ["id", "-F"] else ""))
+    assert identity.user_name() == "Ada Lovelace"

@@ -1326,7 +1326,7 @@ struct ProactiveChecks {
         let outcomeJSON = [
             #"{"ok":true}"#, "{}", #"{"ok":false,"error":"Mail isn't set up"}"#, #"{"ok":1}"#, #"{"ok":0}"#, #"{"ok":2}"#,
             #"{"error":"send_unavailable"}"#, #"{"ok":true,"result":"open_in_calendar","detail":"Finish in Calendar"}"#,
-            #"{"ok":true,"open_url":"https://example.org/x"}"#, #"{"ok":true,"url":""}"#, "not json", "[]", "5",
+            #"{"ok":true,"open_url":"https://mail.google.com/mail/u/0/#search/x"}"#, #"{"ok":true,"url":""}"#, "not json", "[]", "5",
             #"{"ok":false,"status":"confirm","error":"recipients_changed","result":"Mail will send this to a@b.c. Tap Send to confirm.","recipient":"a@b.c"}"#,
             #"{"ok":false,"status":"confirm"}"#, #"{"ok":false,"status":"unknown","error":"unconfirmed","result":"Mail didn't confirm the reply. Check Mail before trying again."}"#,
             #"{"ok":false,"status":"locked","error":"Check Messages before sending again: the last send wasn't confirmed."}"#,
@@ -1697,7 +1697,7 @@ struct ProactiveChecks {
             vector("BriefReady.senderSpoken", ["name": name, "address": address], BriefReady.senderSpoken(name: name, address: address))
         }
         for time in ["9:14 AM", "", "  ", "Mon"] { vector("BriefReady.arrivedLine", ["time": time], BriefReady.arrivedLine(time)) }
-        LinuxVectors.finish("proactive")
+        LinuxVectors.finish("proactive", floor: 1850)
         print("Proactive checks: \(count) passed")
     }
 }

@@ -9,7 +9,7 @@ import Foundation
     static func main() async {
         await MainActor.run { mappingChecks() }
         await queueChecks()
-        LinuxVectors.finish("checkin_cancel")
+        LinuxVectors.finish("checkin_cancel", floor: 85)
         print("CheckInCancel checks passed")
     }
 

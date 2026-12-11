@@ -97,17 +97,20 @@ def said(text: str) -> str:
     return text
 
 
+GMAIL_LINK = "https://mail.google.com/mail/u/"     # email_reply_api.open_url's shape
+
+
 def open_link(view) -> tuple[str, str]:
     """(url, label) of a view's "open the email" link.
 
     On a Mac this is the view's own link and label ("Open in Mail" when it has none).
-    On Linux only an https link (Gmail's) opens anything: a message:// link opens
-    nothing, so there is no link and no label."""
+    On Linux only Harbor's own link to Gmail opens anything: a message:// link opens
+    nothing, and no other address is Harbor's, so there is no link and no label."""
     view = view if isinstance(view, dict) else {}
     url = view.get("open_url")
     label = view.get("open_label") or "Open in Mail"
     if not hostplatform.IS_LINUX:
         return url, label
-    if not (isinstance(url, str) and url.startswith("https://")):
+    if not (isinstance(url, str) and url.startswith(GMAIL_LINK)):
         return "", ""
     return url, said(label)
