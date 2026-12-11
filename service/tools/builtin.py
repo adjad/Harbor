@@ -232,7 +232,7 @@ def run_shell(cmd: str) -> str:
         note = ""
         if decision.shell_argv is not None:
             p = subprocess.run(
-                decision.shell_argv, shell=False, capture_output=True, text=True,
+                _contained_read(decision.shell_argv), shell=False, capture_output=True, text=True,
                 timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
         else:
@@ -242,10 +242,11 @@ def run_shell(cmd: str) -> str:
             # Harbor's own folder: the policy above reads the command's text, and a name built
             # at run time is not in the text.
             argv, contained = shell_sandbox.contain(["/bin/sh", "-c", cmd])
-            p = subprocess.run(argv, shell=False, capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL,
-                               timeout=120, cwd=str(Path.home()), env=child_environment())
-            note = shell_sandbox.explain(contained, p.returncode, p.stderr)
+            with shell_sandbox.watched() as undone:
+                p = subprocess.run(argv, shell=False, capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL,
+                                   timeout=120, cwd=str(Path.home()), env=child_environment())
+            note = "\n".join([*filter(None, [shell_sandbox.explain(contained, p.returncode, p.stderr)]), *undone])
         out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
         out = _clip(out.strip() or f"(exit {p.returncode}, no output)")
         return BuiltinCompletion(out + ("\n" + note if note else ""),
@@ -255,6 +256,16 @@ def run_shell(cmd: str) -> str:
         return "(command timed out after 120s)"
     except Exception as e:  # noqa: BLE001
         return f"(error running command: {e})"
+
+
+def _contained_read(argv) -> list[str]:
+    """One of the fixed read-only commands (policy.read_only_shell_argv), which a Mac runs as
+    it is. On Linux nothing the model asks for runs outside the sandbox."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return argv
+    from service.safety import shell_sandbox
+    return shell_sandbox.contain(list(argv), read_only=True)[0]
 
 
 def _run_plain_delete(cmd: str, judged) -> str:
@@ -304,7 +315,7 @@ def _run_private_shell_read(cmd: str) -> str:
     if decision.tier is Tier.DENY:
         return f"(error: blocked by safety policy: {decision.reason})"
     try:
-        p = subprocess.run(argv, shell=False, capture_output=True, text=True,
+        p = subprocess.run(_contained_read(argv), shell=False, capture_output=True, text=True,
                            timeout=120, cwd=str(Path.home()), stdin=subprocess.DEVNULL,
                            env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
         out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr else "")
