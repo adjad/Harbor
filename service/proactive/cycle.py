@@ -48,8 +48,8 @@ import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service import brief_pace
-from service.proactive import (announce, gist as gist_mod, guard, handled, judge as judge_mod, prepare as prepare_mod,
+from service import brief_pace, hostplatform
+from service.proactive import (announce, gist as gist_mod, guard, handled, host, judge as judge_mod, prepare as prepare_mod,
                                sent_check, sources, stable, triage)
 from service.proactive.prepare import todo_id
 
@@ -1394,7 +1394,10 @@ def _default_schedule(now: float, tz: str, *, own: str, linked: set[str], counts
 def hid_idle_seconds() -> float | None:
     """Seconds since the last keyboard, mouse or trackpad input (IOHIDSystem's
     HIDIdleTime, in nanoseconds), or None when it can't be read. A locked
-    screen or an absent user reads as a long idle time."""
+    screen or an absent user reads as a long idle time. On Linux, the desktop's
+    own idle time (service/linux/signals.py)."""
+    if hostplatform.IS_LINUX:
+        return host.linux_idle_seconds()
     import subprocess
     try:
         out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1"],
@@ -1657,7 +1660,6 @@ def _spend_warm(warm: bool) -> None:
 def schedule_tick() -> asyncio.Task | None:
     """Single-flight background tick for the scheduler loop; never awaited there."""
     global _task, _rerun
-    from service.assistant.hub import hub
     warm = defer = False
     try:
         # A launch or wake after a long gap opens the Brief's building window
@@ -1718,7 +1720,7 @@ def schedule_tick() -> asyncio.Task | None:
         if _foreground():
             _stood_down("a turn is in progress")
             return None
-        if not hub.has_subscribers:
+        if not host.background_allowed():
             _stood_down("the app isn't connected to the event stream")
             return None
         _spend_warm(warm)
@@ -1736,7 +1738,7 @@ def schedule_tick() -> asyncio.Task | None:
     if not brief_pace.may_start("cycle") or in_turn:
         _stood_down("a turn is in progress" if in_turn else "the user was just chatting")
         return None
-    if not hub.has_subscribers:
+    if not host.background_allowed():
         _stood_down("the app isn't connected to the event stream")
         return None
     try:

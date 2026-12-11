@@ -73,7 +73,9 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from service.proactive import guard
+from service import hostplatform
+from service.proactive import guard, host
+from service.proactive.wording import said
 
 MAX_PER_CYCLE = 10
 DAY_S = 86400
@@ -406,14 +408,14 @@ def contacts_note() -> str:
     try:
         from service.tools import imessage_tools as im
         if getattr(im, "_contacts_not_allowed", False):
-            return ("Harbor can't read Contacts, so it can't tell who is a saved contact: a text with a date gets a "
-                    "card to tap. Allow Contacts for Harbor in System Settings › Privacy & Security.")
+            return said("Harbor can't read Contacts, so it can't tell who is a saved contact: a text with a date gets a "
+                        "card to tap. Allow Contacts for Harbor in System Settings › Privacy & Security.")
         if not getattr(im, "_contacts_privacy_current", False):
-            return ("Harbor hasn't read Contacts since it started, so for now a text with a date gets a card to "
-                    "tap. This clears by itself once Contacts has synced.")
+            return said("Harbor hasn't read Contacts since it started, so for now a text with a date gets a card to "
+                        "tap. This clears by itself once Contacts has synced.")
         if not (im._name_handles or {}):
-            return ("Harbor has no contacts to check senders against (Contacts is empty or turned off for Harbor), "
-                    "so a text with a date gets a card to tap.")
+            return said("Harbor has no contacts to check senders against (Contacts is empty or turned off for Harbor), "
+                        "so a text with a date gets a card to tap.")
     except Exception:  # noqa: BLE001 — a note is a courtesy
         return ""
     return ""
@@ -872,12 +874,12 @@ def deadline_alerts(due: float, now: float, tz: str) -> list[float]:
     return times or [due]
 
 
-def _app_connected_now() -> bool:
-    """Only while the app is subscribed: a background cycle never waits out a
-    reconnect grace with a write pending."""
+def _app_connected_now(kind: str) -> bool:
+    """Whether `kind` can be carried out right now. On a Mac, only while the app is
+    subscribed: a background cycle never waits out a reconnect grace with a write
+    pending."""
     try:
-        from service.assistant.hub import hub
-        return bool(hub.has_subscribers)
+        return host.can_write(kind)
     except Exception:  # noqa: BLE001
         return False
 
@@ -905,13 +907,20 @@ def _still_ok(action: str = "add") -> str | None:
     return None
 
 
+def nothing_writes(write) -> bool:
+    """Whether `write` (create_event or create_reminder) has no account on this Linux computer to
+    write to. Always False on a Mac, and for any other function."""
+    kind = {create_event: "create_calendar_event", create_reminder: "create_reminder"}.get(write)
+    return bool(hostplatform.IS_LINUX and kind and not _app_connected_now(kind))
+
+
 async def create_event(plan: dict) -> dict:
     """The verified EventKit create: attention_calendar.create_calendar, for
     exactly this plan. The person's yes to "Let Harbor act for me" is the standing approval
     (checked again at dispatch); view-only mode and the calendar_write policy
     are enforced inside create_calendar."""
-    if not _app_connected_now():
-        return {"ok": False, "status": "blocked", "error": "The Harbor app isn't connected"}
+    if not _app_connected_now("create_calendar_event"):
+        return {"ok": False, "status": "blocked", "error": host.cannot_write_reason("create_calendar_event")}
     from service.assistant.attention_calendar import approve_capture, create_calendar
     capture = {"capture_key": "capture:" + plan["fingerprint"], "source_id": "proactive:" + plan["fingerprint"],
                "title": plan["title"], "day": plan["day"], "timezone": plan["timezone"],
@@ -932,8 +941,8 @@ async def create_reminder(plan: dict, *, action: str = "add") -> dict:
     uses: the outbox's create_reminder with a policy check just before dispatch.
     `action` is the acting.ACTIONS key the caller acts under: the check right before
     dispatch asks whether THAT action is still agreed to (follow-ups pass their own)."""
-    if not _app_connected_now():
-        return {"ok": False, "status": "blocked", "error": "The Harbor app isn't connected"}
+    if not _app_connected_now("create_reminder"):
+        return {"ok": False, "status": "blocked", "error": host.cannot_write_reason("create_reminder")}
     check = _reminder_problem if action == "add" else (lambda: _reminder_problem(action))
     if problem := check():
         return {"ok": False, "status": "blocked", "error": problem}
@@ -964,7 +973,7 @@ async def delete_event(record: dict) -> dict:
     reads back that it is gone."""
     from service.safety import read_only
     if read_only():
-        return {"ok": False, "status": "blocked", "error": "View-only mode: Calendar can't be changed."}
+        return {"ok": False, "status": "blocked", "error": said("View-only mode: Calendar can't be changed.")}
     from service.assistant.outbox import request
     return await request("cancel_calendar_event", {
         "source_id": record["source_id"], "expected_title": record["title"],
@@ -1194,11 +1203,12 @@ def group_done(cards: list[dict], store, now: float, tz: str) -> list[dict]:
     notes = {"today": [], "earlier": []}
     try:
         from service.proactive import acting
-        where = {"calendar": "Calendar", "reminder": "Reminders", "follow_up": "Reminders", "hold": "your Day plan"}
+        where = {"calendar": said("Calendar"), "reminder": said("Reminders"), "follow_up": said("Reminders"),
+                 "hold": "your Day plan"}
         for record in acting.records(store, statuses=("unknown",), since=now - DONE_SHOWN_S):
             title = guard.clean_title(str(record.get("title") or ""))
             if title:
-                line = f"May have added “{title}”: check {where.get(record.get('kind'), 'Calendar and Reminders')}"
+                line = f"May have added “{title}”: check {where.get(record.get('kind'), said('Calendar and Reminders'))}"
                 notes["today" if local_day(record.get("at")) == today else "earlier"].append(line)
     except Exception:  # noqa: BLE001 — the notes are a courtesy
         notes = {"today": [], "earlier": []}
@@ -1507,8 +1517,19 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
             # nothing of its words recorded.
             note(item, "chat no longer picked")
             continue
-        attempts += 1
         write = writers["calendar" if plan["kind"] == "calendar" else "reminder"]
+        if nothing_writes(write):
+            # No account on this computer can take it, which may stay so: the person gets the card,
+            # and the record and its audit line are written once, not on every pass.
+            offer(plan, survivor)
+            note(item, "nothing here can write it: tap to add")
+            if record.get("status") != "blocked":
+                store.auto_add_put(fp, {**_record(plan, now), "status": "blocked",
+                                        "attempts": int(record.get("attempts") or 0)})
+                _audit("proactive_auto_add", source="proactive_auto_add", status="blocked", ok=False,
+                       args={"fingerprint": fp, "reason": "nothing on this computer can write it"})
+            continue
+        attempts += 1
         # Recorded BEFORE the write: if this cycle is cancelled or times out while Calendar or
         # Reminders is answering, the next one finds "dispatching", reads it as a write that may
         # have landed (see the top of this function), and never writes it again.
