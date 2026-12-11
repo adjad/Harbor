@@ -129,3 +129,47 @@ def test_an_upgrade_never_runs_the_removal(word, script, tmp_path):
         done = run(removal)
         assert done.returncode == 0 and "-f /" in done.stderr
         assert done.stdout == ("removed\n" if script.name == "postremove.sh" else "")
+
+
+def _postinstall(tmp_path, *, group=True, fails="", word="configure"):
+    """postinstall.sh on a made-up system under tmp_path, with stand-ins for what needs root."""
+    system, tools = tmp_path / "system", tmp_path / "tools"
+    for name, text in {"usr/bin/bwrap": "bubblewrap", "etc/apparmor.d/harbor-bwrap": "profile"}.items():
+        (system / name).parent.mkdir(parents=True, exist_ok=True)
+        (system / name).write_text(text)
+    (system / "usr/bin/bwrap").chmod(0o755)
+    (system / "usr/lib/harbor").mkdir(parents=True, exist_ok=True)
+    (system / "sys/kernel/security/apparmor").mkdir(parents=True, exist_ok=True)
+    tools.mkdir(exist_ok=True)
+    log = tmp_path / "log"
+    log.write_text("")
+    # chown notes the mode the file had until then: nobody else may open it before it has its owner.
+    for name, body in {"getent": f"exit {0 if group else 2}",
+                       "chown": f'echo "chown $1 $(ls -l "$2" | cut -c1-10)" >> "{log}"; exit {int(fails == "chown")}',
+                       "apparmor_parser": f'echo "parser $1" >> "{log}"'}.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+    script = (ROOT / "linux/packaging/scripts/postinstall.sh").read_text()
+    for folder in ("/etc/", "/usr/", "/sys/"):
+        script = script.replace(f" {folder}", f" {system}{folder}").replace(f"={folder}", f"={system}{folder}")
+    done = subprocess.run(["/bin/sh", "-c", script, "postinst", word], capture_output=True, text=True,
+                          env={"PATH": f"{tools}:/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr
+    return system / "usr/lib/harbor", log.read_text().splitlines()
+
+
+@pytest.mark.parametrize("word", ["configure", "triggered"])
+def test_only_root_and_the_sudo_group_can_start_the_sandbox_copy(tmp_path, word):
+    folder, log = _postinstall(tmp_path, word=word)
+    assert [path.name for path in folder.iterdir()] == ["harbor-bwrap"]
+    assert (folder / "harbor-bwrap").stat().st_mode & 0o7777 == 0o750
+    assert log == ["chown root:sudo -rwx------"] + (["parser -r"] if word == "configure" else [])
+
+
+@pytest.mark.parametrize("how", [{"group": False}, {"fails": "chown"}])
+def test_without_a_closed_copy_there_is_no_copy_and_no_profile(tmp_path, how):
+    (tmp_path / "system/usr/lib/harbor").mkdir(parents=True)
+    (tmp_path / "system/usr/lib/harbor/harbor-bwrap").write_text("an earlier copy")
+    folder, log = _postinstall(tmp_path, **how)
+    assert not list(folder.iterdir())
+    assert not any(line.startswith("parser") for line in log)

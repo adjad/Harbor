@@ -109,10 +109,15 @@ as_person harbor version
 as_person "$tree/engine/llama-server --version"
 test -f /usr/share/applications/com.harbor.assistant.desktop
 if [ -f /etc/apparmor.d/harbor-bwrap ]; then
-    cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+    closed() {
+        cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+        [ "$(stat -c '%U:%G %a' /usr/lib/harbor/harbor-bwrap)" = "root:sudo 750" ]
+        if as_person "/usr/lib/harbor/harbor-bwrap --version"; then echo "an ordinary account can start harbor-bwrap" >&2; exit 1; fi
+    }
+    closed
     rm /usr/lib/harbor/harbor-bwrap
     apt-get -y -qq install --reinstall bubblewrap >>/out/install.log 2>&1      # as an update would
-    cmp /usr/bin/bwrap /usr/lib/harbor/harbor-bwrap
+    closed
 fi
 
 step "remove"
