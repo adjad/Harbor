@@ -48,9 +48,24 @@ def test_every_route_fits_beside_the_services_own(ours):
             "/setup/progress", "/setup/computer"} <= paths
 
 
-CHANGES = {("POST", "/setup/accounts/{kind}"), ("DELETE", "/setup/accounts/{kind}/{account}"),
-           ("POST", "/setup/accounts/{kind}/{account}/option"), ("POST", "/setup/extras/{extra}"),
-           ("PUT", "/setup/progress")}
+# Also the "pages" lines of tests/test_linux_hidden_routes.py (LINUX_ONLY_CHANGES).
+CHANGES = {
+    "POST /setup/accounts/{kind}":
+        "Only the card, with this launch's app key and its own JSON, may connect an account with what the person typed; "
+        "it sends nothing as them, and reading or sending later is each tool's own gate.",
+    "DELETE /setup/accounts/{kind}/{account}":
+        "Only the card, with this launch's app key and its own JSON, may disconnect an account; it only takes access "
+        "away, and works for a kind that is hidden now.",
+    "POST /setup/accounts/{kind}/{account}/option":
+        "Only the card, with this launch's app key and its own JSON, may change one setting of a connected account, to "
+        "one of the choices the service offered; a hidden kind is refused.",
+    "POST /setup/extras/{extra}":
+        "Only the card, with this launch's app key and its own JSON, may get, stop or remove a download the service "
+        "lists itself; the request can't name a file or an address.",
+    "PUT /setup/progress":
+        "Only the card, with this launch's app key and its own JSON, may save which setup step the person is on; it "
+        "writes one small file and does no tool's work.",
+}
 
 
 def test_only_the_card_can_change_anything(monkeypatch):
@@ -65,7 +80,7 @@ def test_only_the_card_can_change_anything(monkeypatch):
     for router in accounts.routers():
         for route in router.routes:
             for method in route.methods - {"GET", "HEAD", "OPTIONS"}:
-                found.add((method, route.path))
+                found.add(f"{method} {route.path}")
                 assert native_only in [need.dependency for need in route.dependencies], route.path
                 path = route.path.format_map({"kind": "imap", "account": "a", "extra": "speech"})
                 for sent in ({}, {local_http.APP_KEY_HEADER: "wrong"},
@@ -73,7 +88,7 @@ def test_only_the_card_can_change_anything(monkeypatch):
                     assert local_http.app_key_problem(path, Headers(sent), method)
                 assert local_http.app_key_problem(path, Headers({local_http.APP_KEY_HEADER: "the-launch-key"}),
                                                   method) is None
-    assert found == CHANGES
+    assert found == set(CHANGES)
 
 
 def test_studys_tools_are_offered_on_linux(ours):
