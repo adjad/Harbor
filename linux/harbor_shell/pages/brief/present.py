@@ -13,7 +13,7 @@ from ...logic import proactive_models as pm
 from ...logic.brief_content import day_clock, long_date
 from ...logic.brief_summary import BriefLists, BriefMail, BriefPlate
 from ...logic.day_plan import TodayPlan
-from ...logic.day_sources import SourceState
+from ...logic.day_sources import LINUX_KINDS, SourceState
 from ...logic.day_study import due_short
 from ...logic.day_timeline import DayTimeline, InNeedsYou, Unscheduled
 from ...logic.day_types import DayBlockInput, DayCalendar, DayTitle, NeedsYouRow, NeedsYouRowAction
@@ -107,7 +107,7 @@ def foot(state: pm.ProactiveState) -> tuple[str, str] | None:
 # The reasons a person fixes with a permission or an account (SourceAccess.blocked). A read that failed
 # this once is not a setup row.
 _SETUP_BLOCKS = {"calendar_access", "reminders_access", "full_disk_access", "mail_automation", "mail_closed",
-                 "notes_closed", "contacts_access"}
+                 "notes_closed", "contacts_access"} | LINUX_KINDS
 FINISH_HELP = "Harbor can't see some of your things yet. Open setup to connect them."
 
 

@@ -127,6 +127,22 @@ def test_the_linux_sentences_name_settings_not_a_permission():
     assert SourceAccess.cant_see(["calendar", "reminders"]) == "Harbor can't see your calendar and reminders yet."
 
 
+def test_the_reasons_only_linux_names_say_what_to_do():
+    from harbor_shell.logic import day_sources
+
+    for kind in day_sources.LINUX_KINDS:
+        a = SourceAccess.make("calendar", False, "unavailable", kind)
+        assert a.headline and a.detail.endswith(".") and a.fix.url.startswith("harbor-settings:"), kind
+        # The service's own sentence comes first.
+        assert SourceAccess.make("calendar", False, "unavailable", kind, "Said here.").detail == "Said here."
+    expired = SourceAccess.make("calendar", False, "unavailable", "oauth_expired")
+    assert (expired.headline, expired.detail) == ("Google sign-in has expired", "Reconnect Google in Harbor's Settings.")
+    # Out of reach: nothing to press, and Harbor tries again by itself.
+    offline = SourceAccess.make("calendar", False, "unavailable", day_sources.OFFLINE)
+    assert offline.headline == "Harbor can't reach your calendar right now"
+    assert offline.fix is None and offline.detail == "Harbor will try again in a minute."
+
+
 @pytest.mark.parametrize("name,want", [
     ("en_US", False), ("en_GB", True), ("en-GB", True), ("en_GB.UTF-8", True), ("en_US.UTF-8", False), ("C", False),
     ("POSIX", False), ("", False), ("en", False), ("de_DE.UTF-8@euro", True), ("fr_CA", True), ("ja_JP", True),

@@ -78,6 +78,22 @@ class SourceState(enum.Enum):
     UNAVAILABLE = "unavailable"
 
 
+# Reasons only the Linux service names, for accounts it reads itself: the short line ("" for the usual one)
+# and what to do. An account that is only out of reach (OFFLINE) has nothing to press.
+_LINUX_FIXES = {
+    "calendar_not_connected": ("No calendar connected", "Connect a calendar in Harbor's Settings."),
+    "oauth_expired": ("Google sign-in has expired", "Reconnect Google in Harbor's Settings."),
+    "calendar_scope_missing": ("", "Reconnect Google in Harbor's Settings and allow it to see your calendar."),
+    "caldav_auth_failed": ("", "Connect the calendar account again in Harbor's Settings."),
+    "keyring_locked": ("", "Unlock your keyring in Harbor's Settings."),
+    "eds_unavailable": ("", "Harbor's Settings show what this computer's calendars need."),
+    "notes_folder_not_set": ("No notes folder chosen", "Choose a notes folder in Harbor's Settings."),
+    "notes_folder_unreadable": ("", "Check that your notes folder still exists, or choose it again in Harbor's Settings."),
+}
+LINUX_KINDS = frozenset(_LINUX_FIXES)
+OFFLINE = "caldav_unreachable"
+
+
 @dataclass
 class SourceAccess:
     """From the plan's `sources` (calendar, reminders) or the workspace's `source_coverage` (every source)."""
@@ -179,6 +195,10 @@ class SourceAccess:
             return "Harbor can't read your notes right now"
         if self.blocked == "google_mail":
             return self.unchecked.headline
+        if self.blocked in _LINUX_FIXES and _LINUX_FIXES[self.blocked][0]:
+            return _LINUX_FIXES[self.blocked][0]
+        if self.blocked == OFFLINE:
+            return f"Harbor can't reach your {self.noun} right now"
         if self.blocked is not None:
             return f"Harbor can't see your {self.noun} yet"
         return f"Harbor couldn't read your {self.noun} just now"
@@ -192,6 +212,8 @@ class SourceAccess:
             return ""
         if self.state == SourceState.SYNCING:
             return "This takes a few seconds after Harbor starts."
+        if self.blocked in _LINUX_FIXES:
+            return _LINUX_FIXES[self.blocked][1]
         return {
             "calendar_access": "Connect a calendar account in Harbor's Settings.",
             "reminders_access": "Connect a reminders account in Harbor's Settings.",
@@ -223,6 +245,8 @@ class SourceAccess:
             return BriefDetail.automation_access
         if blocked in ("mail_not_configured", "no_accounts"):
             return BriefDetail.internet_accounts
+        if blocked in _LINUX_FIXES:
+            return BriefDetail.notes_access if blocked.startswith("notes_") else BriefDetail.calendars_access
         return None
 
 
