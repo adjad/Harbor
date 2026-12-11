@@ -57,6 +57,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import secrets
@@ -1087,7 +1088,7 @@ def _google_still_connected(home: Path) -> bool:
     accounts = doc.get("accounts") if isinstance(doc, dict) else None
     # Linux: a disconnect the password store couldn't finish (gmail_source.LEFT_KEY).
     left = doc.get("left_in_store") if isinstance(doc, dict) else None
-    if isinstance(left, list) and any(str(name).startswith("google:") for name in left):
+    if isinstance(left, list) and any(re.fullmatch("google:[0-9a-f]{64}", str(name)) for name in left):
         return True
     # A token is in the file, or in the login Keychain with the file's marker
     # (gmail_source.TOKEN_STORE_KEY).
@@ -1454,15 +1455,16 @@ async def _disconnect_google_linux(problems: list[dict]) -> int:
     unended = 0
     try:
         result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=GOOGLE_TIMEOUT)
-        # "unreadable": still in the store, so empty_store tries it and counts it.
-        unended = sum(answer not in (*gmail_source.ENDED, "unreadable") for answer in result["revoked"].values())
+        # "unreadable", "elsewhere": still listed as left, so empty_store counts it.
+        unended = sum(answer not in (*gmail_source.ENDED, "unreadable", "elsewhere")
+                      for answer in result["revoked"].values())
     except Exception as exc:  # noqa: BLE001 — the files below still go
         # What it had done by then is lost, and empty_store can't see it any more.
         _log(f"Google sign-out didn't finish: {type(exc).__name__}")
         problems.append({"part": "google", "detail": "Google sign-out didn't finish, so Google may still list Harbor as "
                                                      f"connected. {remove}"})
     try:
-        kept, more, secret = await asyncio.wait_for(asyncio.to_thread(gmail_source.empty_store),
+        kept, missing, more, secret = await asyncio.wait_for(asyncio.to_thread(gmail_source.empty_store),
                                                     timeout=GOOGLE_TIMEOUT)
     except Exception as exc:  # noqa: BLE001
         _log(f"Google sign-ins weren't cleared: {type(exc).__name__}")
@@ -1473,6 +1475,11 @@ async def _disconnect_google_linux(problems: list[dict]) -> int:
         problems.append({"part": "google", "detail": f"Harbor couldn't open your saved passwords, so {_signins(kept)} may "
                                                      f"be left there, and Google may not have ended "
                                                      f"{'it' if kept == 1 else 'them'}. {remove}"})
+    if missing:
+        problems.append({"part": "google", "detail": f"{_signins(missing)} {'was' if missing == 1 else 'were'} not in your "
+                                                     f"saved passwords any more and may be left in a keyring Harbor used "
+                                                     f"before. Google may not have ended {'it' if missing == 1 else 'them'}. "
+                                                     f"{remove}"})
     if secret:
         problems.append({"part": "google", "detail": "Your Google app's secret may be left in your saved passwords."})
     if unended + more:

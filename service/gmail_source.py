@@ -2101,6 +2101,7 @@ async def run() -> None:
 
 CLIENT_SECRET_REF = "client_secret_ref"
 LEFT_KEY = "left_in_store"
+LEFT_NAME = re.compile(r"google(?:-client)?:[0-9a-f]{64}")      # anything else in that list is dropped
 LINUX_HOLD_S = 30.0           # between tries that nobody asked for
 REVOKE_HOLD_S = 600.0         # the same, for asking a Google that couldn't be reached
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
@@ -2115,6 +2116,8 @@ GRANT_LEFT = ("Google may still list Harbor as connected. You can remove it at "
 _client_secrets: dict[str, str] = {}      # name -> client secret, as the store read it back
 _ended: dict[str, str] = {}               # token's name -> what Google last said about ending it
 _tokens_gone: set[str] = set()            # addresses whose token the store says it doesn't have
+_secrets_gone: set[str] = set()           # names of client secrets the store says it doesn't have
+_elsewhere: set[str] = set()              # left names this store doesn't have and the one before it may
 _signin_note = ""                         # a sign-in that came to nothing and may still be listed at Google
 _linux_problem = ""                       # why the last try left something undone
 _linux_hold_until = 0.0
@@ -2162,6 +2165,7 @@ def store_client_secret(secret: str) -> str:
         if store.get(SERVICE, ref) != secret:
             raise StoreRefused(SIGNIN_NOT_SAVED)
     _client_secrets[ref] = secret
+    _secrets_gone.discard(ref)
     return ref
 
 
@@ -2214,7 +2218,15 @@ def _names(raw: dict) -> set[str]:
 def _left(raw: dict) -> set[str]:
     """What gmail.json says is still to be deleted from the store."""
     names = raw.get(LEFT_KEY)
-    return {name for name in names if isinstance(name, str)} if isinstance(names, list) else set()
+    return {name for name in names if isinstance(name, str) and LEFT_NAME.fullmatch(name)} if isinstance(
+        names, list) else set()
+
+
+def _keyring_hidden() -> bool:
+    """Whether the encrypted file is in use where Harbor kept passwords in a keyring before: what
+    this store doesn't have may still be in that keyring, which Harbor no longer opens."""
+    from service.linux import secrets as store
+    return os.path.lexists(store.file_path()) and os.path.lexists(store.data_dir() / "keyring-used")
 
 
 def _write_names(out: dict, old: dict, add: set[str] | frozenset[str] = frozenset()) -> None:
@@ -2256,7 +2268,9 @@ def make_private(path: Path) -> None:
 
 def _linux_waiting(raw: dict) -> bool:
     """Whether a worker has something to move, delete or read (asks the store nothing)."""
-    left = _left(raw)
+    left = _left(raw) - _elsewhere             # asked once each time the store opens
+    if raw.get(LEFT_KEY, []) != sorted(_left(raw)):
+        return True                            # something in the list isn't a name
     if left:
         from service import google_workspace
         left -= {google_workspace.client_secret_ref()}       # kept while mcp.json uses it
@@ -2304,6 +2318,7 @@ def _store_opened() -> None:
 def _ask_again() -> None:
     global _linux_hold_until, _revoke_hold_until
     _linux_hold_until = _revoke_hold_until = 0.0
+    _elsewhere.clear()
     if "service.config.google_tokens" in sys.modules:
         from service.config import google_tokens
         google_tokens.forget_failures()
@@ -2381,15 +2396,25 @@ def _delete_unused(last_try: set[str] | frozenset[str] = frozenset()) -> None:
     `last_try`. One name the store refuses doesn't stop the others. Worker only, _sync_lock held."""
     with _history_config_lock:
         raw = _read_file()
+    if _plain_secrets(raw):
+        return                                 # the file can't be written until those are moved
     left = _left(raw)
+    if raw.get(LEFT_KEY, []) != sorted(left):
+        with _history_config_lock, _file_lock():
+            old = _read_file()
+            _write_names(dict(old), old)
     if not left:
         return
     from service import google_workspace
     from service.config.google_tokens import SERVICE, forget_item
     saving = _saving_names()
     done, refused = left & _names(raw) - saving, None
-    for name in sorted(left - _names(raw) - saving - {google_workspace.client_secret_ref()}):
+    for name in sorted(left - _names(raw) - saving - _elsewhere - {google_workspace.client_secret_ref()}):
         try:
+            with _store_errors() as store:
+                if _keyring_hidden() and not store.exists(SERVICE, name):
+                    _elsewhere.add(name)       # stays listed, so Reset can say so
+                    continue
             if name.startswith(TOKEN_PREFIX) and not _end_signin(name, name in last_try):
                 continue
             with _store_errors() as store:
@@ -2448,32 +2473,39 @@ async def _revoke(token: str) -> str:
         return "offline"
 
 
-def empty_store() -> tuple[int, int, bool]:
+def empty_store() -> tuple[int, int, int, bool]:
     """Reset Harbor: end and delete every Google sign-in and client secret still in the store,
     and end each one an older file still holds in the clear; the files are deleted next.
-    (sign-ins that couldn't be deleted, sign-ins deleted without Google ending them, whether a
-    client secret is left.) Worker only."""
+    (sign-ins that couldn't be deleted, sign-ins that weren't in the store, sign-ins deleted
+    without Google ending them, whether a client secret may be left.) Worker only.
+
+    Nothing tries again after this, so what can't be read is deleted all the same."""
     from service import google_workspace
     from service.config.google_tokens import SERVICE, forget_item
     with _sync_lock:
         _ask_again()
         with _history_config_lock:
             raw = _read_file()
-        kept = unended = 0
+        kept = missing = unended = 0
         secret_kept = False
         for name in sorted((_left(raw) | _names(raw) | {google_workspace.client_secret_ref()}) - {""}):
             signin = name.startswith(TOKEN_PREFIX)
             try:
-                _ended.pop(name, None)
-                if signin:
-                    _end_signin(name, True)
                 with _store_errors() as store:
-                    store.delete(SERVICE, name)
+                    found = store.exists(SERVICE, name)
+                    if found:
+                        _ended[name] = "unreadable"
+                        if signin:
+                            with contextlib.suppress(StoreRefused):
+                                _end_signin(name, True)
+                        store.delete(SERVICE, name)
             except StoreRefused:
                 kept += signin
                 secret_kept = secret_kept or not signin
                 continue
-            unended += signin and _ended.get(name, "ended") not in ENDED
+            missing += signin and not found
+            secret_kept = secret_kept or (not signin and not found and _keyring_hidden())
+            unended += signin and found and _ended.get(name) not in ENDED
             forget_item(name)
             _client_secrets.pop(name, None)
         # Never moved into the store, because it was locked or isn't there.
@@ -2482,7 +2514,7 @@ def empty_store() -> tuple[int, int, bool]:
             if answer != "offline":            # asking again for each one would outlast the reset's wait
                 answer = asyncio.run(_revoke(token))
             unended += answer not in ENDED
-    return kept, unended, secret_kept
+    return kept, missing, unended, secret_kept
 
 
 def _read_named() -> None:
@@ -2501,6 +2533,9 @@ def _read_named() -> None:
             continue
         if value and _secret_ref(value) == ref:
             _client_secrets[ref] = value
+            _secrets_gone.discard(ref)
+        else:
+            _secrets_gone.add(ref)
     for item, email in _token_slots(raw):
         if item.get(TOKEN_STORE_KEY) == KEYCHAIN and not _being_saved(email):
             try:
@@ -2543,7 +2578,11 @@ def unread_accounts() -> dict[str, str]:
     if not _linux():
         return {}
     usable = connected_accounts()
-    return {email: TOKEN_GONE if email in _tokens_gone else _linux_problem or NOT_READ_YET
+    with _history_config_lock:
+        raw = _read_file()
+    gone = _tokens_gone | {email for item, email in _token_slots(raw)
+                           if (item.get(CLIENT_SECRET_REF) or raw.get(CLIENT_SECRET_REF)) in _secrets_gone}
+    return {email: TOKEN_GONE if email in gone else _linux_problem or NOT_READ_YET
             for email in sorted(named_accounts() - set(usable))}
 
 
@@ -3192,6 +3231,12 @@ async def disconnect(account: str = "") -> dict:
     cannot restore access. Every removed account's derived data is erased
     (`erase_account_data`) before its token is revoked with Google."""
     global _pending_flow, _flow_generation
+    earlier: set[str] = set()                  # Linux: what a disconnect before this one left to do
+    if _linux():
+        with _history_config_lock:
+            earlier = _left(_read_file())
+        for name in earlier:
+            _ended.pop(name, None)
     # Read every Keychain item off the event loop first, so no account looks
     # unreadable (and gets forgotten unrevoked) only because Keychain was busy.
     # On Linux that is asked again now, whatever an earlier try ended in.
@@ -3226,8 +3271,11 @@ async def disconnect(account: str = "") -> dict:
         unreadable = wanted - set(removed)
         forget = set(removed) | unreadable
         names = {_token_name(email): email for email in forget} if _linux() else {}
-        for name in names:
+        for name in set(names) - earlier:
             _ended.pop(name, None)
+        # Disconnected before, and not finished then: this answer says where that stands now.
+        if account and _linux() and (again := _token_name(account)) in earlier:
+            names.setdefault(again, account.strip().lower())
         for email in forget:
             accounts.pop(email, None)
             _epochs[email] = _epochs.get(email, 0) + 1
@@ -3266,18 +3314,26 @@ async def disconnect(account: str = "") -> dict:
     for email, parts in erased.items():     # the store may wait up to 30 s for a lock: off the event loop
         parts["attachment_text"] = await asyncio.to_thread(_erase_attachment_text, email)
         if _linux():        # the password store couldn't be asked: tried again while Harbor runs
-            parts["saved_signin"] = "failed: still in the password store" if _token_name(email) in left else "erased"
+            parts["saved_signin"] = ("failed: may be in the keyring used before" if _token_name(email) in _elsewhere
+                                     else "failed: still in the password store" if _token_name(email) in left
+                                     else "erased")
     # Revocation is best effort: the local disconnect already succeeded. Each
     # account says whether Google confirmed it ("revoked"), refused the token
     # ("rejected", e.g. already revoked) or could not be reached ("offline").
     # "unreadable": its Keychain item couldn't be read, so Google wasn't asked.
     if _linux():
-        revoked = {email: _ended.get(name) or ("unreadable" if name in left else "missing")
-                   for name, email in names.items()}
+        revoked = {email: "elsewhere" if name in _elsewhere else _ended.get(name) or (
+            "unreadable" if name in left else "missing") for name, email in names.items()}
+        others = len({name for name in left & earlier if name.startswith(TOKEN_PREFIX)} - set(names))
         complete = (all(str(value).startswith("erased") for parts in erased.values() for value in parts.values())
-                    and all(value in ENDED for value in revoked.values()))
+                    and all(value in ENDED for value in revoked.values())
+                    and not left & set(names) and not (others and not account))
+        detail = _disconnect_detail(revoked, {email for name, email in names.items() if name in left - _elsewhere})
+        if others:
+            detail += (f" {others} sign-in{'' if others == 1 else 's'} you disconnected earlier may still be in your saved "
+                       f"passwords. {GRANT_LEFT}")
         return {"removed": sorted(forget), "erased": erased, "complete": complete, "revoked": revoked,
-                "detail": _disconnect_detail(revoked, {email for name, email in names.items() if name in left})}
+                "detail": detail.strip()}
     revoked: dict[str, str] = {email: "unreadable" for email in unreadable}
     for email, item in removed.items():
         try:
@@ -3297,12 +3353,14 @@ def _disconnect_detail(revoked: dict[str, str], left: set[str]) -> str:
     lines = []
     for email, answer in sorted(revoked.items()):
         if email in left:
+            waits = "Google can be reached" if answer == "offline" else "your saved passwords can be opened"
             lines.append(f"{email}: Harbor couldn't delete its saved sign-in yet"
                          + ("" if answer in ENDED else ", and Google hasn't ended it")
-                         + ". Harbor finishes this once your saved passwords can be opened.")
+                         + f". Harbor finishes this once {waits}.")
         elif answer not in ENDED:
-            why = {"offline": "Google couldn't be reached", "missing": "its saved sign-in was already gone"}.get(
-                answer, "Google didn't accept the request")
+            why = {"offline": "Google couldn't be reached", "missing": "its saved sign-in was already gone",
+                   "elsewhere": "its saved sign-in may be in the keyring Harbor used before, which it no longer opens",
+                   }.get(answer, "Google didn't accept the request")
             lines.append(f"{email}: {why}, so Google may still list Harbor. You can remove it at "
                          "myaccount.google.com/permissions.")
     return " ".join(lines)

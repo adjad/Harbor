@@ -186,7 +186,7 @@ def restart():
     wait()
     T.forget_cache()
     G._pending_deletes.clear()
-    for name in ("_client_secrets", "_ended", "_tokens_gone", "_answered"):
+    for name in ("_client_secrets", "_ended", "_tokens_gone", "_secrets_gone", "_elsewhere", "_answered"):
         getattr(G, name).clear()
     G._linux_problem, G._linux_hold_until, G._unsaved_signin = "", 0.0, None
     G._revoke_hold_until, G._signin_note = 0.0, ""
@@ -691,6 +691,18 @@ def test_a_token_the_store_no_longer_has_is_said_to_be_gone(world):
     assert G.status()["accounts"][0]["message"] == G.TOKEN_GONE
 
 
+def test_a_client_secret_the_store_no_longer_has_is_said_to_be_gone(world):
+    """Waiting never brings it back, so "try again in a moment" would be wrong."""
+    sign_in(world)
+    sign_in(world, OTHER, OLDER, SECRET_2)
+    S.delete(T.SERVICE, G._secret_ref(SECRET_2))
+    restart()
+    G.load_config()
+    assert G.unread_accounts() == {OTHER: G.TOKEN_GONE} and tokens() == {ME: (NEW, SECRET)}
+    assert G.not_connected(OTHER) == G.TOKEN_GONE
+    assert sign_in(world, OTHER, OLDER, SECRET_2) == "" and G.unread_accounts() == {}
+
+
 def test_linux_names_only_what_it_asks_for(world, monkeypatch):
     sign_in(world)
     monkeypatch.setattr(W, "has_full_scopes", lambda *a: False)
@@ -872,6 +884,130 @@ def test_a_disconnect_the_store_could_not_finish_says_so_and_is_finished_later(w
     G.load_config()
     assert world.google.asked_to_end == [NEW] and world.store.token() is None
     assert tokens() == {OTHER: (OLDER, SECRET)} and G.LEFT_KEY not in saved()
+
+
+def disconnect_route(monkeypatch, account):
+    from service import main
+    monkeypatch.setattr(main, "_require_native_google_removal", lambda request: None)
+    return asyncio.run(main.gmail_disconnect(None, {"account": account}))
+
+
+def test_a_second_disconnect_says_what_the_first_left(world, monkeypatch):
+    sign_in(world)
+    sign_in(world, OTHER, OLDER)
+    world.store.lock()
+    restart()
+    for _ in range(2):                         # the second has no account left to remove
+        answer = disconnect_route(monkeypatch, ME)
+        assert not answer["ok"] and answer["partial"] and answer["revoked"] == {ME: "unreadable"}
+        assert ME in answer["detail"] and "couldn't delete its saved sign-in yet" in answer["detail"]
+    restart()
+    answer = disconnect_route(monkeypatch, OTHER)
+    assert answer["revoked"] == {OTHER: "unreadable"} and "1 sign-in you disconnected earlier" in answer["detail"]
+    answer = disconnect_route(monkeypatch, "")
+    assert not answer["ok"] and "2 sign-ins you disconnected earlier" in answer["detail"]
+    assert "myaccount.google.com/permissions" in answer["detail"]
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_a_second_disconnect_once_the_store_is_open_finishes_the_first(world, monkeypatch, online):
+    sign_in(world)
+    world.store.lock()
+    restart()
+    disconnect_route(monkeypatch, ME)
+    if world.store.kind == "file":
+        S._FILE.unlock(PASSPHRASE)             # elsewhere, so nothing told Harbor
+    world.store.fake.locked = False
+    if not online:
+        world.google.revoke = unreachable
+    answer = disconnect_route(monkeypatch, ME)
+    assert answer["ok"] is online and answer["revoked"] == {ME: "revoked" if online else "offline"}
+    assert (answer["detail"] == "") is online and ("once Google can be reached" in answer["detail"]) is not online
+    assert (world.store.token() is None) is online
+    world.google.revoke = lambda: httpx.Response(200)
+    assert disconnect_route(monkeypatch, ME)["ok"]
+
+
+def test_names_the_list_could_not_have_are_dropped(world):
+    sign_in(world)
+    for odd in (["google:short", "google:" + "Z" * 64, "google-client:", "com.other.app", 7, None], "google:x", {}):
+        G.CONFIG_PATH.write_text(json.dumps({**saved(), G.LEFT_KEY: odd}))
+        restart()
+        assert tokens() == {ME: (NEW, SECRET)} and G.LEFT_KEY not in saved()
+    from service import harbor_reset
+    G.CONFIG_PATH.write_text(json.dumps({G.LEFT_KEY: ["google:short"]}))
+    assert not harbor_reset._google_still_connected(world.home)
+
+
+def test_odd_names_beside_a_plain_sign_in_stop_nothing(world):
+    before = plain(world, left_in_store=["google:short", T.account_name(OTHER)])
+    world.store.lock()
+    G.keychain_sync()
+    assert G.CONFIG_PATH.read_bytes() == before
+    world.store.unlock()
+    assert tokens() == {ME: (OLD, SECRET)} and G.LEFT_KEY not in saved()
+
+
+def test_changing_from_the_keyring_to_the_file_forgets_nothing(world, monkeypatch):
+    """What the keyring holds is out of sight from then on, not gone."""
+    if world.store.kind != "keyring":
+        pytest.skip("starts from the keyring")
+    if sys.platform.startswith("linux"):
+        import cryptography  # noqa: F401
+    pytest.importorskip("cryptography")
+    sign_in(world, client_source="builtin")
+    sign_in(world, OTHER, OLDER, client_source="builtin")
+    world.store.lock()
+    restart()
+    disconnect_route(monkeypatch, ME)
+    world.store.fake.present = False
+    S._status = None
+    S.create_file(PASSPHRASE, leave_keyring=True)
+    wait()
+    for _ in range(2):
+        restart()
+        G.load_config()
+        assert T.account_name(ME) in saved()[G.LEFT_KEY]
+    asked, real = [], S.exists
+    monkeypatch.setattr(S, "exists", lambda *a: asked.append(a) or real(*a))
+    G._linux_hold_until = 0.0
+    G.load_config()
+    assert T.account_name(ME) not in [name for _, name in asked]           # asked once, not again and again
+    answer = disconnect_route(monkeypatch, OTHER)
+    assert not answer["ok"] and answer["revoked"] == {OTHER: "elsewhere"}
+    assert "keyring Harbor used before" in answer["detail"] and "still in" not in answer["erased"][OTHER]["saved_signin"]
+    count, said = reset_google()
+    assert "2 Google sign-ins were not in your saved passwords any more" in said and "keyring Harbor used before" in said
+    assert "secret may be left" in said and "is deleted" not in said and not world.google.asked_to_end
+
+
+def test_reset_says_so_of_any_sign_in_the_store_no_longer_has(world, monkeypatch):
+    sign_in(world)
+    S.delete(T.SERVICE, T.account_name(ME))
+
+    async def refused(_account):
+        raise G.StoreRefused("invented")
+    monkeypatch.setattr(G, "disconnect", refused)
+    assert "1 Google sign-in was not in your saved passwords any more" in reset_google()[1]
+
+
+def test_reset_deletes_a_sign_in_it_cannot_read_and_says_google_was_not_asked(world, monkeypatch):
+    """Only Reset: nothing tries again after it, so the item would stay for good."""
+    sign_in(world)
+    restart()
+    real = S.get
+
+    def broken(service, account, **kwargs):
+        if account == T.account_name(ME):
+            raise S.SecretsUnavailable(S.DAMAGED)
+        return real(service, account, **kwargs)
+    with monkeypatch.context() as odd:
+        odd.setattr(S, "get", broken)
+        assert not disconnect_route(monkeypatch, ME)["ok"]
+        assert S.exists(T.SERVICE, T.account_name(ME))                     # a disconnect keeps it
+        _, said = reset_google()
+    assert "didn't confirm that 1 Google sign-in ended" in said and "may be left" not in said
+    assert world.store.token() is None and not world.google.asked_to_end
 
 
 @pytest.mark.parametrize("reachable", [True, False])
