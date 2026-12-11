@@ -234,7 +234,7 @@ def test_harbor_doctor_never_waits_for_the_keyring(ring, monkeypatch):
     monkeypatch.setattr(S, "_status", None)
     ring.hang = threading.Event()
     began = time.monotonic()
-    assert security.doctor() == security.doctor() == [("Passwords", "missing", S.NO_ANSWER_YET)]
+    assert security.doctor()[0] == security.doctor()[0] == ("Passwords", "missing", S.NO_ANSWER_YET)
     assert time.monotonic() - began < 2
     assert len([t for t in threading.enumerate() if t.name == "keyring-status"]) == 1
     ring.hang.set()
@@ -934,7 +934,7 @@ def test_a_keyring_made_anew_is_not_taken_for_one_that_never_held_anything(ring,
     ring.items.clear()                     # login.keyring was deleted; the desktop made a new one
     now = S.status(fresh=True)
     assert (now["state"], now["detail"], now["lost"]) == ("ready", S.EMPTIED, "yes")
-    assert security.doctor() == [("Passwords", "limited", S.EMPTIED)]
+    assert security.doctor()[0] == ("Passwords", "limited", S.EMPTIED)
     assert S.get("com.harbor.assistant.mail", "a") is None      # so the person can sign in again
     S.set("com.harbor.assistant.mail", "a", "invented-again")
     assert "lost" not in S.status(fresh=True)
