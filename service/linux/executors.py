@@ -32,6 +32,10 @@ offered only while its executor is registered (service/linux/capabilities.py).
   then be asked for again. It must be true of every request the action made: one that timed
   out or lost its connection makes the whole change unknown. A send can't return this.
 - Once the handler has returned or raised, nothing it left behind can begin().
+- unwaited() is for Harbor's own background writes. Never enter it in anything an action's
+  handler waits for: not in a child task, which looks like a background one, and not in a raw
+  thread (run_in_executor, Thread), which inherits no action to recognise. Code can't catch
+  either, nor a calls_begin=True that isn't so; both are for review to check.
 - A handler past begin() when the caller stops waiting is left to finish, and the person is
   told the outcome is unknown. Before begin(), they are told that nothing was done. When
   Harbor quits or is reset, what is running gets a few seconds and nothing new starts; what
@@ -154,8 +158,9 @@ def unwaited():
 
     NotNow when Harbor is quitting, and inside an action's own handler, where it would get
     round the check that the person is still waiting. A thread can't tell the two apart, so
-    one that inherited an action is refused as well. Nor can a child task the handler waits
-    for be told from a background one: never enter it there."""
+    one that inherited an action is refused as well. Neither a child task the handler waits
+    for nor a raw thread (run_in_executor, Thread), which inherits nothing, can be told from
+    a background write: never enter it there."""
     outer = _current.get(None)
     if outer is not None and not outer._unwaited:
         try:
