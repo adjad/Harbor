@@ -780,8 +780,23 @@ def test_every_route_that_changes_something_is_gated_or_checked():
 LINUX_ONLY_CHANGES: dict[str, set[str]] = {
     # service/linux/api.py
     "foundation": set(),
-    # calendar, reminders, notes and timers
-    "calendar": set(),
+    # calendar, reminders, notes and timers. "The person's own choice": only Harbor's own
+    # windows can call it, with this launch's app key, and no tool does the same.
+    "calendar": {
+        "POST /providers/calendar/caldav": "The person's own choice: signs in to the server they typed, and saves the password only in the secrets store.",
+        "POST /providers/calendar/address": "The person's own choice: a calendar link Harbor only reads; https only, and never shown again.",
+        "POST /providers/calendar/folder": "The person's own choice: a folder of calendar files Harbor only reads.",
+        "POST /providers/calendar/evolution": "The person's own choice: this computer's calendars, which Harbor only reads.",
+        "DELETE /providers/calendar/accounts/{key}": "The person's own choice: forgets the account here; nothing on the server changes.",
+        "POST /providers/calendar/default": "The person's own choice of where new events go; adding one still needs the tool.",
+        "POST /providers/calendar/shown": "The person's own choice of which calendars Harbor reads.",
+        "POST /providers/calendar/day": "The person's own choice: Day's blocks in a calendar, off until then; it changes only events Harbor made.",
+        "POST /providers/reminders/sync": "The person's own choice: the to-do list to keep reminders the same as, off until then.",
+        "POST /providers/reminders/{reminder_id}/snooze": "Refused with update_reminder's reason while that tool is hidden.",
+        "POST /providers/reminders/{reminder_id}/repeat": "Refused with update_reminder's reason while that tool is hidden.",
+        "POST /providers/notes": "The person's own choice of a notes folder; it can make one empty folder and writes no note.",
+        "DELETE /providers/notes": "The person's own choice: forgets the folder and never touches a file in it.",
+    },
     # mail and contacts
     "mail": set(),
     # messages, browser and phone
