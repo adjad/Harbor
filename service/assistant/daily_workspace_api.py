@@ -35,6 +35,9 @@ async def require_workspace_mutation(request: Request):
         local_peer = request.client is not None and ip_address(request.client.host).is_loopback
     except ValueError:
         local_peer = False
+    if not local_peer and hostplatform.IS_LINUX:
+        from service.harbor_reset import caller_is_shell
+        local_peer = caller_is_shell(request)       # the card's Unix socket has no address
     hosts = request.headers.getlist("host")
     origins = request.headers.getlist("origin")
     sites = request.headers.getlist("sec-fetch-site")

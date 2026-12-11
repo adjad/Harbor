@@ -32,6 +32,7 @@ POLL_SECONDS = 1.0
 # How long the normal shutdown gets after SIGTERM before the hard exit. Longer
 # than the app's own wait on quit (5 s), which nobody is left to enforce.
 EXIT_BOUND_SECONDS = 8.0
+LINUX_ACTIONS_SECONDS = 4.0     # more on Linux, where a send under way may finish first
 ENGINE_GRACE_SECONDS = 2.0
 
 OFF, WATCH, GONE = "off", "watch", "gone"
@@ -54,6 +55,15 @@ def _stop_engine() -> None:
         stop_if_running(final=True, grace=ENGINE_GRACE_SECONDS)
 
 
+def _linux_shell():
+    """(is this Linux, the card named in the launch frame or None)."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return False, None
+    from service.credential_pipe import shell_identity
+    return True, shell_identity()
+
+
 def decide(environ: Mapping[str, str], parent: int,
            executable: Callable[[int], str] = _parent_executable) -> str:
     """OFF: not the app's backend, or the parent is not Harbor; never watched.
@@ -61,6 +71,13 @@ def decide(environ: Mapping[str, str], parent: int,
     the service is still importing). WATCH: the parent is Harbor and alive."""
     if not environ.get(LAUNCH_NONCE_ENV):
         return OFF
+    linux, shell = _linux_shell()
+    if linux:
+        # The launch frame says which process started this one. An orphan on Linux can be
+        # handed to a process other than pid 1, so any other parent means the card is gone.
+        if shell is None:
+            return OFF
+        return WATCH if parent == shell.pid else GONE
     if parent <= 1:
         return GONE
     try:
@@ -79,7 +96,8 @@ def end_process(*, kill: Callable[[int, int], None] = os.kill, pid: int | None =
     engine and exit without waiting for anything else."""
     print("[parent-watch] Harbor is no longer running; stopping its service.", file=sys.stderr, flush=True)
     kill(os.getpid() if pid is None else pid, signal.SIGTERM)
-    sleep(bound)
+    from service import hostplatform
+    sleep(bound + (LINUX_ACTIONS_SECONDS if hostplatform.IS_LINUX else 0))
     try:
         stop_engine()
     except Exception:  # noqa: BLE001 — the exit below must still happen

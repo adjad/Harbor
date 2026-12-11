@@ -220,6 +220,9 @@ def _read_hid_idle_s() -> float | None:
     Only the one key, one level deep: the whole IOHIDSystem subtree is ~5x the output
     for the same number, and power_tier.refresh_away runs it every scheduler tick
     while "Save power when away" is on."""
+    if hostplatform.IS_LINUX:
+        from service.linux import signals
+        return signals.idle_seconds()
     try:
         out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1"],
                              capture_output=True, text=True, timeout=3).stdout
@@ -239,6 +242,9 @@ def _hid_idle_s() -> float | None:
 
 def _power() -> tuple[bool, int | None, bool]:
     """(on AC power, battery percent or None, Low Power Mode on)."""
+    if hostplatform.IS_LINUX:
+        from service.linux import signals
+        return signals.power()
     try:
         batt = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3).stdout
         general = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=3).stdout
