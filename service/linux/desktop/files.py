@@ -119,26 +119,26 @@ def _literal(text: str) -> str:
 
 
 def _sparql(words: list[str], kind: str, content: bool, scope: Path | None) -> str:
+    """The query, in the shape `tracker3 search` uses: an information element, the file it is
+    stored as (whose IRI is the file's URL), fts:match for words in it."""
     if content:
         tokens = [t for w in words for t in re.findall(r"[^\W_]+", w)]
-        match = _literal(" ".join(t + "*" for t in tokens))
-        body = f"?ie fts:match {match} ; nie:isStoredAs ?f . ?f nie:url ?u ."
+        body = f"?ie nie:isStoredAs ?f ; fts:match {_literal(' '.join(t + '*' for t in tokens))} ."
     else:
-        body = "?f nie:url ?u ; nfo:fileName ?n ."
-        if kind == "folder":
-            body = "?f a nfo:Folder ; nie:url ?u ; nfo:fileName ?n ."
+        body = "?ie nie:isStoredAs ?f . ?f nfo:fileName ?n ."
+    if kind == "folder":
+        body += " ?ie a nfo:Folder ."
     filters = [] if content else [f"CONTAINS(LCASE(?n), {_literal(w)})" for w in words]
     if kind in _MIME:
-        body += " ?ie nie:isStoredAs ?f ; nie:mimeType ?m ." if not content else " ?ie nie:mimeType ?m ."
-        tests = [f"STRSTARTS(?m, {_literal(p)})" for p in _MIME[kind]]
-        filters.append("(" + " || ".join(tests) + ")")
+        body += " ?ie nie:mimeType ?m ."
+        filters.append("(" + " || ".join(f"STRSTARTS(?m, {_literal(p)})" for p in _MIME[kind]) + ")")
     if scope is not None:
         # GLib leaves more characters unescaped in a file URI than Path.as_uri() does, so the
         # prefix stops at the first character both agree on; _accept checks the real folder.
         uri = scope.as_uri()[len("file://"):]
-        filters.append(f"STRSTARTS(?u, {_literal('file://' + re.match(r'[A-Za-z0-9/._-]*', uri)[0])})")
+        filters.append(f"STRSTARTS(STR(?f), {_literal('file://' + re.match(r'[A-Za-z0-9/._-]*', uri)[0])})")
     where = f"FILTER({' && '.join(filters)})" if filters else ""
-    return f"SELECT DISTINCT ?u WHERE {{ {body} {where} }} LIMIT {_INDEX_HITS}"
+    return f"SELECT DISTINCT ?f WHERE {{ {body} {where} }} LIMIT {_INDEX_HITS}"
 
 
 def _tracker() -> list[str] | None:
@@ -151,7 +151,7 @@ def _tracker() -> list[str] | None:
         path = proc.which(program)
         for service in _SERVICES if path else ():
             argv = [path, "sparql", f"--dbus-service={service}"]
-            if proc.run([*argv, "--query=SELECT ?u { ?f nie:url ?u } LIMIT 1"], timeout=3).ok:
+            if proc.run([*argv, "--query=SELECT ?f { ?f a nfo:FileDataObject } LIMIT 1"], timeout=3).ok:
                 found = argv
                 break
         if found:

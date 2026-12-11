@@ -5,6 +5,7 @@ tests/linux/desktop/test_core.py
 tests/linux/desktop/test_document.py
 tests/linux/desktop/test_document_route.py
 tests/linux/desktop/test_files.py
+tests/linux/desktop/test_files_live.py
 tests/linux/desktop/test_folders.py
 tests/linux/desktop/test_levels_media_power.py
 tests/linux/desktop/test_screen.py
