@@ -193,3 +193,12 @@ def test_only_working_choices_are_offered(linux_registry):
     assert linux_registry["toggle_setting"].parameters["properties"]["setting"]["enum"] == ["wifi"]
     tools.narrow("toggle_setting", "setting", [])
     assert linux_registry["toggle_setting"].parameters["properties"]["setting"]["enum"] == ["wifi"]
+
+
+@pytest.mark.parametrize("app_id, own", [
+    ("com.harbor.assistant", True), ("Com.harbor.assistant", True), ("COM.HARBOR.ASSISTANT", True),
+    ("com.harbor.assistant.desktop", True), ("Com.Harbor.Assistant.Settings", True),
+    ("com.harbor.assistantx", False), ("org.example.harbor", False), ("", False)])
+def test_harbors_own_window_is_known_in_any_case(app_id, own):
+    from service.linux.desktop.windows import Window
+    assert Window("1", app_id).harbor is own

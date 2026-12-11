@@ -4,7 +4,7 @@ from __future__ import annotations
 import unicodedata
 from dataclasses import dataclass
 
-from service.linux.desktop.session import APP_ID
+from service.linux.desktop.session import is_harbor
 
 # window_control's own actions. `list` and `focus` are extra: other tools use them.
 ACTIONS = ("close", "minimize", "zoom", "fullscreen", "exit_fullscreen", "left", "right")
@@ -38,7 +38,7 @@ class Window:
     @property
     def harbor(self) -> bool:
         """One of Harbor's own windows: never the one meant by "this window"."""
-        return self.app_id == APP_ID or self.app_id.startswith(APP_ID + ".")
+        return is_harbor(self.app_id)
 
 
 class Backend:

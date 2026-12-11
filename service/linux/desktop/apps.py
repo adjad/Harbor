@@ -22,7 +22,7 @@ from service.linux import bus
 from service.linux.desktop import entries, proc, windows
 from service.linux.desktop import session as sessions
 from service.linux.desktop.entries import Entry, _program
-from service.linux.desktop.session import APP_ID
+from service.linux.desktop.session import is_harbor
 from service.linux.desktop.windows import Window, WindowError
 
 PROC = "/proc"          # tests point this at a made-up tree
@@ -565,7 +565,7 @@ def _untouchable() -> set[int]:
 
 def _is_protected(p: _Proc, safe: set[int]) -> bool:
     return (p.pid in safe or p.comm.casefold() in _SHELLS or p.exe.casefold() in _SHELLS
-            or p.unit == APP_ID or p.unit.startswith(APP_ID + ".")
+            or is_harbor(p.unit)
             or p.exe.casefold().startswith("harbor") or p.comm.casefold().startswith("harbor"))
 
 
@@ -660,7 +660,7 @@ def quit_app(name: str) -> str:
         return _none(q)
     if entry is not None:
         program = _program(entry.exec).casefold()
-        if entry.id == APP_ID or entry.id.startswith(APP_ID + ".") or program.startswith("harbor"):
+        if is_harbor(entry.id) or program.startswith("harbor"):
             return "(I won't quit Harbor itself.)"
         if program in _SHELLS:
             return "(I won't quit the desktop's own shell.)"

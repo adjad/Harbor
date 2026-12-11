@@ -7,6 +7,13 @@ from pathlib import Path
 
 APP_ID = "com.harbor.assistant"
 
+
+def is_harbor(app_id: str) -> bool:
+    """Whether an app id, unit or desktop entry name is Harbor's own, in any case
+    ("Com.harbor.assistant"), with or without ".desktop"."""
+    name, own = (app_id or "").casefold().removesuffix(".desktop"), APP_ID.casefold()
+    return name == own or name.startswith(own + ".")
+
 # XDG_CURRENT_DESKTOP entries (a colon-separated list, most specific first) and the family
 # whose programs and settings they share.
 _FAMILIES = (
