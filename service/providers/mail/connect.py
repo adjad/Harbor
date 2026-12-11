@@ -1,4 +1,5 @@
-"""Connecting and removing an ordinary mailbox (IMAP and SMTP with a password).
+"""Connecting and removing an ordinary mailbox (IMAP and SMTP with a password), and the
+email and Google rows in Settings. A Google sign-in itself is service/gmail_source.py's.
 
 Both servers must accept the sign-in before anything is saved, so an account that is listed
 works. The password is held only while that runs, and then only in the keyring: it is never
@@ -34,6 +35,15 @@ def _changed() -> None:
         from service.linux import capabilities
         for area in ("mail", "contacts"):
             capabilities.changed(area)
+    except ImportError:
+        pass
+
+
+def google_changed() -> None:
+    """The same for a Google account, which the calendar and reminders also use."""
+    try:
+        from service.linux import capabilities
+        capabilities.changed()
     except ImportError:
         pass
 
@@ -160,19 +170,105 @@ def state(address: str, account: Account) -> tuple[str, str]:
 
 # --- the row in Settings (service/setup/connections.py) -----------------------------------
 
+# What a Google sign-in may do (gmail_source.ACCESS_SCOPES), in the words of the choice.
+_READS = "Harbor reads your mail, calendar and contacts, and keeps your Google Tasks in step with your reminders."
+GOOGLE_ACCESS = (
+    ("read", "Read", f"{_READS} It can't send email."),
+    ("send", "Send email", f"{_READS} It can also send email from this account."),
+    ("calendar", "Change calendar", f"{_READS} It can also add, change and delete calendar events. "
+                                    "It can't send email."),
+    ("full", "All of these", f"{_READS} It can also send email, add, change and delete calendar events, "
+                             "and add to your contacts."))
+
+
+def google_state(address: str, item: dict) -> tuple[str, str]:
+    """(state, sentence) for a connected Google account. The sentence says what it may do."""
+    if item.get("auth_expired"):
+        return "reconnect", "Google sign-in expired. Reconnect to go on."
+    if error := G._errors.get(address):
+        return "error", G._plain_mail_error(error)
+    if not G._last.get(address, {}).get("headers"):
+        return "working", "Reading your mail for the first time."
+    scopes = G.granted_scopes(address, item)
+    may = [words for scope, words in ((G.SEND_SCOPE, "send email"), (G.EVENTS_SCOPE, "change your calendar"),
+                                      (G.CONTACTS_SCOPE, "add to your contacts")) if scope in scopes]
+    return "ok", "Can " + " and ".join([", ".join(may[:-1]), may[-1]] if len(may) > 1 else may) + "." \
+        if may else "Can't send email or change your calendar."
+
+
+def _register_google(c, sender_option, set_option) -> None:
+    def rows() -> list:
+        found = [c.Account(address, address, *google_state(address, item), sender_option(address))
+                 for address, item in G.connected_accounts().items()]
+        for address, why in G.locked_accounts().items():
+            state = {G.SIGNIN_MISSING: "reconnect", G.OPENING_SIGNIN: "working"}.get(why, "locked")
+            found.append(c.Account(address, address, state, why))
+        return found
+
+    async def start(values: dict[str, str], account_id: str | None):
+        access, typed = values.get("access") or "read", accounts.clean_address(values.get("address"))
+        if values.get("address") and not typed:
+            return c.Result("retry", "That isn't an email address.")
+        account = account_id or typed
+        known = await asyncio.to_thread(G.reconnect_client, account) if account else None
+        if known and access == "read":
+            access = ""                      # "Read" is where the choice starts: it takes nothing away
+        if values.get("client_id") or not known:
+            client_id, secret, source = await asyncio.to_thread(
+                G.resolve_client, None, values.get("client_id", ""), values.get("client_secret", ""))
+        else:
+            client_id, secret, source = known
+        if not client_id:
+            return c.Result("retry", "This build has no Google sign-in of its own. Fill in your own client ID and "
+                                     "secret under More options.")
+        try:
+            url = await G.begin_authorization(client_id, secret, client_source=source, login_hint=account,
+                                              access=access)
+        except G.GmailError as exc:
+            return c.Result("retry", str(exc))
+        return c.Result("open", G.UNVERIFIED_NOTICE if source == "builtin" else "", url)
+
+    async def remove(account_id: str) -> None:
+        try:
+            result = await G.disconnect(account_id)
+        except G.StoreRefused as exc:        # nothing was disconnected
+            raise c.Refused(409, str(exc)) from None
+        await asyncio.to_thread(google_changed)
+        if not result["complete"]:
+            raise c.Refused(500, "This account is disconnected, but Harbor couldn't erase everything it kept from it.")
+
+    c.register(c.Kind(
+        id="google", title="Google", detail="Gmail, Google Calendar, Google Tasks and Google contacts.", order=10,
+        connect="browser", many=True, accounts=rows, start=start, remove=remove, set_option=set_option,
+        fields=(
+            c.Field("access", "What Harbor may do", "choice", default="read",
+                    choices=tuple(c.Choice(*choice) for choice in GOOGLE_ACCESS)),
+            c.Field("address", "Google address", "email", optional=True,
+                    help="For an account that is already connected: it keeps what it can do, and adds your choice. "
+                         "To allow less, remove the account and connect it again."),
+            c.Field("client_id", "Client ID", optional=True, advanced=True,
+                    help="Only to sign in through your own Google Cloud project."),
+            c.Field("client_secret", "Client secret", "password", optional=True, advanced=True))))
+
+
 def register() -> None:
     from service.setup import connections as c
     security = (c.Choice("", "Automatic"), c.Choice("tls", "TLS"), c.Choice("starttls", "STARTTLS"))
 
+    def sender_option(address: str) -> tuple:
+        account, chosen = accounts.everyone().get(address), accounts.default_sender()
+        if account is None or SEND not in account.capabilities:
+            return ()
+        return (c.Option("send_from", "Send new mail from this account",
+                         value=bool(chosen and chosen.address == address)),)
+
     def rows() -> list:
-        chosen = accounts.default_sender()
         found = []
         for address, account in accounts.own().items():
             if account.kind != "imap":
                 continue
             status, detail = state(address, account)
-            found.append(c.Account(address, address, status, detail, (
-                c.Option("send_from", "Send new mail from this account", value=bool(chosen and chosen.address == address)),)))
+            found.append(c.Account(address, address, status, detail, sender_option(address)))
         return found
 
     async def start(values: dict[str, str], account_id: str | None):
@@ -192,6 +288,7 @@ def register() -> None:
         if option_id == "send_from":
             await asyncio.to_thread(accounts.set_default_sender, account_id if value else "")
 
+    _register_google(c, sender_option, set_option)
     c.register(c.Kind(
         id="imap", title="Email (IMAP)", detail="Any address, with its password or an app password.", order=30,
         connect="form", many=True, accounts=rows, start=start, remove=remove, set_option=set_option,

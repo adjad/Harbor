@@ -816,8 +816,7 @@ def status() -> dict:
                "calendar": has_calendar(email, item), **C.account_status(email),
                **_tasks_status(email, item)}
         if _linux():
-            row["access"] = granted_access(granted)
-            row["can_send"] = SEND_SCOPE in granted and not expired
+            row.update(access=granted_access(granted), **_may(granted, expired))
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
     first = rows[0] if rows else {}
     locked = [_locked_row(email, reason) for email, reason in sorted(locked_accounts().items())]
@@ -856,7 +855,7 @@ def _locked_row(email: str, reason: str) -> dict:
             "expired": False, "expired_at": None,
             "client_source": "builtin" if entry.get("client_source") == "builtin" else "user",
             "mail_account_id": "", "inferred_native_id": "", "calendar": False,
-            "access": granted_access(granted_scopes(email, entry)), "can_send": False,
+            "access": granted_access(granted_scopes(email, entry)), **_may(set(), False),
             "state": "needs_reconnect" if reason == SIGNIN_MISSING else "locked",
             "message": reason, "detail": reason, "note": ""}
 
@@ -2239,11 +2238,23 @@ def _read_linux(raw: dict) -> dict:
         return _read_file()
 
 
+def _linux_barred() -> bool:
+    """_keychain_barred, without loading the token store in a Harbor that has no Google account."""
+    if "service.config.google_tokens" in sys.modules:
+        return _keychain_barred()
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return (holding_barrier() or _history_config_lock._is_owned()
+                or getattr(_file_lock_held, "depth", 0) > 0)
+
+
 def _linux_sync() -> None:
     """keychain_sync for Linux: move what is plain, delete what nothing names any more, read
     what the files name, and tidy up after the Workspace server."""
     global _linux_problem, _linux_hold_until
-    if _keychain_barred():
+    if _linux_barred():
         _schedule_keychain_sync()
         return
     from service import google_workspace
@@ -2580,14 +2591,16 @@ def rescue_token(email: str, token: str, written: str) -> bool:
 SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts"
-# Asked for on top of today's read-only consent. Each set holds the one before it.
-# calendar.events changes events on any calendar the person can edit; the narrower
-# calendar.events.owned would leave out shared ones. The People API takes nothing
-# narrower than contacts to add or change a person.
-ACCESS_SCOPES = {"read": (), "send": (SEND_SCOPE,), "full": (SEND_SCOPE, EVENTS_SCOPE, CONTACTS_SCOPE)}
+# Asked for on top of today's read-only consent. "send" and "calendar" stand apart: neither
+# holds the other, and "full" holds both. calendar.events changes events on any calendar the
+# person can edit; the narrower calendar.events.owned would leave out shared ones. The People
+# API takes nothing narrower than contacts to add or change a person.
+WRITE_SCOPES = (SEND_SCOPE, EVENTS_SCOPE, CONTACTS_SCOPE)
+ACCESS_SCOPES = {"read": (), "send": (SEND_SCOPE,), "calendar": (EVENTS_SCOPE,), "full": WRITE_SCOPES}
 _NEEDS = {
     "read": (SCOPE, "Harbor isn't allowed to read mail in {account}. Reconnect in Settings and allow it."),
-    "send": (SEND_SCOPE, "Harbor isn't allowed to send from {account}. Choose Allow sending in Settings."),
+    "send": (SEND_SCOPE, "Harbor isn't allowed to send from {account}. "
+                         "Reconnect in Settings and allow it."),
     "calendar": (EVENTS_SCOPE, "Harbor isn't allowed to change the calendar in {account}. "
                                "Reconnect in Settings and allow it."),
     "contacts": (CONTACTS_SCOPE, "Harbor isn't allowed to change contacts in {account}. "
@@ -2596,8 +2609,16 @@ _NEEDS = {
 
 
 def granted_access(scopes: set[str]) -> str:
-    """The largest set these scopes cover in full: a box left unticked drops it to a smaller."""
-    return next(name for name in ("full", "send", "read") if set(ACCESS_SCOPES[name]) <= scopes)
+    """The largest set these scopes cover in full: a box left unticked drops it to a smaller.
+    Sending and calendar changes without contacts is no set of its own: that is "send", so
+    ask missing_access, or a status row's can_* fields, what an account may do."""
+    return next(name for name in ("full", "send", "calendar", "read") if set(ACCESS_SCOPES[name]) <= scopes)
+
+
+def _may(scopes: set[str], expired: bool) -> dict[str, bool]:
+    """A status row's can_* fields."""
+    return {name: scope in scopes and not expired for name, scope in
+            (("can_send", SEND_SCOPE), ("can_change_calendar", EVENTS_SCOPE), ("can_change_contacts", CONTACTS_SCOPE))}
 
 
 def missing_access(account: str, need: str) -> str:
@@ -2611,15 +2632,31 @@ def missing_access(account: str, need: str) -> str:
     return "" if scope in granted_scopes(account, item) else sentence.format(account=account)
 
 
-def _access_to_ask(access: str, login_hint: str) -> str:
-    """The set the next sign-in asks for: the one named, else the account's own, else read."""
-    if access:
-        if access not in ACCESS_SCOPES:
-            raise GmailError("Harbor doesn't know that kind of Google access.")
-        return access
+def _access_to_ask(access: str, login_hint: str) -> tuple[str, tuple[str, ...]]:
+    """(the set's name, the write scopes) the next sign-in asks for: the set named, else the
+    account's own, else read. Google gives a new sign-in only what it asks for, so a reconnect
+    also asks for every write scope the account has. Only naming "read" gives them up."""
+    if access and access not in ACCESS_SCOPES:
+        raise GmailError("Harbor doesn't know that kind of Google access.")
     entry = _saved_entries().get(login_hint.strip().lower(), {})
-    saved = entry.get("access")
-    return saved if saved in ACCESS_SCOPES else granted_access(granted_scopes(login_hint, entry))
+    granted = granted_scopes(login_hint, entry)
+    if access == "read":
+        granted = set()
+    elif not access:
+        saved = entry.get("access")
+        access = saved if saved in ACCESS_SCOPES else granted_access(granted)
+    return access, tuple(s for s in WRITE_SCOPES if s in ACCESS_SCOPES[access] or s in granted)
+
+
+def _keep_write_scopes(email: str, asked: tuple[str, ...], login_hint: str) -> None:
+    """Refuse a sign-in started as a new account that turned out to be a connected one and
+    didn't ask for a write scope it has: saving it would take that scope away unseen."""
+    if email == login_hint.strip().lower():
+        return                                   # _access_to_ask knew what it has
+    entry = _saved_entries().get(email, {})
+    if (granted_scopes(email, entry) & set(WRITE_SCOPES)) - set(asked):
+        raise GmailError("This account is already connected and can do more than you chose, so nothing changed. "
+                         "Connect again and enter its address, and Harbor keeps what it can do.")
 
 
 # --- OAuth (installed-app loopback + PKCE) -----------------------------------
@@ -2632,12 +2669,13 @@ async def begin_authorization(client_id: str, client_secret: str = "",
 
     `client_source` "builtin" signs in with the shipped client (it is not
     saved as the user's own); `login_hint` names the account a Reconnect is
-    for. `access` (Linux only) is the set to ask for: "read", "send" or "full"
-    (ACCESS_SCOPES); without it a reconnect asks for what the account had."""
+    for. `access` (Linux only) is the set to ask for: "read", "send", "calendar" or
+    "full" (ACCESS_SCOPES, _access_to_ask); without it a reconnect asks for what the
+    account had."""
     global _pending_flow, _flow_generation
-    linux = _linux()
+    linux, writes = _linux(), ()
     if linux:
-        access = _access_to_ask(access, login_hint)
+        access, writes = _access_to_ask(access, login_hint)
         client_secret = await asyncio.to_thread(_prepare_signin, client_id, client_secret)
     _withdraw_history_configuration()
     _flow_generation += 1
@@ -2714,7 +2752,8 @@ async def begin_authorization(client_id: str, client_secret: str = "",
         # What complete_from_pasted_url needs; in memory only, and gone with the flow.
         flow.update(state=state, verifier=verifier, redirect=redirect, port=port, generation=generation,
                     used=False, deadline=time.monotonic() + timeout, done=done, client_id=client_id,
-                    client_secret=client_secret, client_source=client_source, access=access)
+                    client_secret=client_secret, client_source=client_source, access=access,
+                    writes=writes, login_hint=login_hint)
 
     async def expire() -> None:
         global _pending_flow, _flow_generation
@@ -2735,7 +2774,7 @@ async def begin_authorization(client_id: str, client_secret: str = "",
     asyncio.create_task(expire())
     query = {
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-        "scope": " ".join(_consent_scopes() + (ACCESS_SCOPES[access] if linux else ())),
+        "scope": " ".join(_consent_scopes() + writes),
         "code_challenge": challenge, "code_challenge_method": "S256",
         "state": state, "access_type": "offline", "prompt": "consent"}
     if login_hint:
@@ -2767,7 +2806,8 @@ async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
         if codes:
             email = await _finish(flow["client_id"], flow["client_secret"], codes[0], flow["verifier"],
                                   flow["redirect"], generation=generation, client_source=flow["client_source"],
-                                  access=flow["access"]) or ""
+                                  access=flow["access"], writes=flow["writes"],
+                                  login_hint=flow["login_hint"]) or ""
         elif query["error"][0] == "access_denied":
             message = CANCELLED_OR_NOT_TESTER if flow["client_source"] == "builtin" else CANCELLED
         else:
@@ -2787,6 +2827,10 @@ async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
     else:
         _authorization.update(state="failed", error=message)
     _flow_generation += 1
+    if email:                                # mail, calendar, contacts and tasks may work now
+        with contextlib.suppress(Exception):
+            from service.providers.mail import connect
+            await asyncio.to_thread(connect.google_changed)
     return bool(email), message, email
 
 
@@ -2837,7 +2881,7 @@ def _google_account_taken(email: str) -> bool:
 @_signin_or_nothing
 async def _finish(client_id, client_secret, code, verifier, redirect, *,
                   generation: int, mail_account_id: str = "", client_source: str = "user",
-                  access: str = "") -> str | None:
+                  access: str = "", writes: tuple[str, ...] = (), login_hint: str = "") -> str | None:
     linux = _linux()
     if generation != _flow_generation:
         return None
@@ -2886,6 +2930,7 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
     if linux:
         if await asyncio.to_thread(_google_account_taken, email):
             raise GmailError("This address is already connected another way. Remove it in Settings first.")
+        _keep_write_scopes(email, writes, login_hint)
         await asyncio.to_thread(_store_signin, email, client_secret, body["refresh_token"])
         if generation != _flow_generation:
             return

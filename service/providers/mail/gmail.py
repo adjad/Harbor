@@ -27,9 +27,13 @@ from service.providers.mail.base import (PARTS, SUCCEEDED, AuthError, Commit, Ma
                                          Provider, SendResult, not_attempted, unknown)
 
 SEND_URL = f"{G.API}/messages/send"
-# One request, so these are the whole wait. Under executor.SEND_TIMEOUT_S, so the answer
-# is this module's and not the caller's "unknown".
+# The whole of `send`, token and read-back included. Under executor.SEND_TIMEOUT_S, so the
+# answer is this module's and not the caller's "unknown".
+TOTAL_S = 57.0
 SEND_TIMEOUT_S = 50.0
+# Well under SEND_TIMEOUT_S: a connection that was never made proves nothing was sent, and
+# only if it is this that runs out.
+CONNECT_TIMEOUT_S = 15.0
 TOKEN_TIMEOUT_S = 15.0
 READ_BACK_TIMEOUT_S = 8.0
 # The access token must outlive the request it goes with.
@@ -48,8 +52,13 @@ UNREACHABLE = "Google couldn't be reached."
 NOTHING_SENT = ", so nothing was sent."
 
 
+def _refused(sentence: str, reason: str) -> SendResult:
+    """not_attempted for a sentence written for reading too: it must also say nothing was sent."""
+    return not_attempted(sentence if "nothing was sent" in sentence else f"{sentence} Nothing was sent.", reason)
+
+
 def _thread(value) -> str:
-    return value if isinstance(value, str) and G._SAFE_ID.match(value) else ""
+    return value if isinstance(value, str) and G._SAFE_ID.fullmatch(value) else ""
 
 
 class GmailProvider(Provider):
@@ -236,36 +245,37 @@ class GmailProvider(Provider):
     # --- sending ----------------------------------------------------------------------
 
     async def send(self, outgoing: Outgoing, commit: Commit) -> SendResult:
+        clock = asyncio.get_running_loop().time
+        end = clock() + TOTAL_S
         payload = await self._ready(outgoing)
         if isinstance(payload, SendResult):
             return payload
         body, token = payload
         status, answer = 0, {}
         try:
-            async with asyncio.timeout(SEND_TIMEOUT_S):
+            async with asyncio.timeout_at(min(end, clock() + SEND_TIMEOUT_S)):
                 # No retry, no redirect, and a connection of its own: a reused one could
                 # drop the request after Google had read it.
-                async with httpx.AsyncClient(timeout=SEND_TIMEOUT_S, follow_redirects=False) as http:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(SEND_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
+                                             follow_redirects=False) as http:
                     if not commit.begin():
                         return not_attempted("Sending was cancelled" + NOTHING_SENT, "cancelled")
                     async with http.stream("POST", SEND_URL, content=body, headers={
                             "Authorization": f"Bearer {token}", "Content-Type": "application/json"}) as response:
                         status = response.status_code
-                        if status == 200:
-                            answer = await _answer(response)
-                        else:
-                            # The status alone is the proof; the body only picks the words.
-                            with contextlib.suppress(httpx.HTTPError):
-                                answer = await _answer(response)
+                        answer = await _answer(response)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             return not_attempted("Google couldn't be reached" + NOTHING_SENT, "unreachable")
         except Exception:  # noqa: BLE001 - only `commit` knows whether the request began
-            return unknown() if commit.begun else not_attempted(
-                "Harbor couldn't send this email" + NOTHING_SENT, "failed")
+            if not commit.begun:
+                return not_attempted("Harbor couldn't send this email" + NOTHING_SENT, "failed")
+            if status in (0, 200):
+                return unknown()
+            # Any other status is the whole answer; its body, cut off here, only picks the words.
         result = self._outcome(status, answer)
         if result.status != SUCCEEDED:
             return result
-        return result if await self._as_approved(outgoing, result.provider_id) else unknown(
+        return result if await self._as_approved(outgoing, result.provider_id, end) else unknown(
             "Gmail sent this email differently from what you approved. Check your Sent mail.")
 
     async def _ready(self, outgoing: Outgoing) -> SendResult | tuple[bytes, str]:
@@ -275,9 +285,9 @@ class GmailProvider(Provider):
         try:
             error, reason = self._unusable()
             if error:
-                return not_attempted(error.rstrip(".") + NOTHING_SENT if reason == "not_connected" else error, reason)
+                return _refused(error, reason)
             if error := G.missing_access(self.address, "send"):
-                return not_attempted(error, "scope_missing_send")
+                return _refused(error, "scope_missing_send")
             if outgoing.account != self.address:
                 return not_attempted("That email belongs to another account" + NOTHING_SENT, "invalid")
             if outgoing.thread_id and not _thread(outgoing.thread_id):
@@ -299,7 +309,7 @@ class GmailProvider(Provider):
             return json.dumps(message).encode("ascii"), await self._token()
         except MailError as exc:
             if exc.kind != "unreachable":
-                return not_attempted(str(exc), exc.kind)
+                return _refused(str(exc), exc.kind)
             return not_attempted("Google couldn't be reached" + NOTHING_SENT, "unreachable")
         except TimeoutError:
             return not_attempted("Google couldn't be reached" + NOTHING_SENT, "unreachable")
@@ -330,7 +340,7 @@ class GmailProvider(Provider):
         if status == 403:
             reasons = _reasons(answer)
             if reasons & {"insufficientpermissions", "access_token_scope_insufficient"}:
-                return not_attempted(G._NEEDS["send"][1].format(account=self.address), "scope_missing_send")
+                return _refused(G._NEEDS["send"][1].format(account=self.address), "scope_missing_send")
             if reasons & (G._RATE_LIMIT_REASONS | {"rate_limit_exceeded"}):
                 status = 429
         if status == 429:
@@ -342,11 +352,12 @@ class GmailProvider(Provider):
             return not_attempted("Gmail refused this email" + NOTHING_SENT, "refused")
         return unknown()                 # 408, any 5xx, a redirect, anything unforeseen
 
-    async def _as_approved(self, outgoing: Outgoing, message_id: str) -> bool:
+    async def _as_approved(self, outgoing: Outgoing, message_id: str, end: float) -> bool:
         """False only when the sent message was read back and differs from the approved one.
         One that can't be read back was still accepted: that stays a success."""
         try:
-            async with asyncio.timeout(READ_BACK_TIMEOUT_S), self._reading(READ_BACK_TIMEOUT_S) as http:
+            limit = min(end, asyncio.get_running_loop().time() + READ_BACK_TIMEOUT_S)
+            async with asyncio.timeout_at(limit), self._reading(READ_BACK_TIMEOUT_S) as http:
                 message = await G._get(http, f"messages/{message_id}", [
                     ("format", "metadata"), *(("metadataHeaders", h) for h in ("From", "To", "Cc", "Bcc", "Subject"))])
             payload = message.get("payload")

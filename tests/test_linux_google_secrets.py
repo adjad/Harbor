@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import sys
 import threading
 import time
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -294,15 +295,96 @@ def test_a_disconnect_erases_mail_memory_once_on_linux_only(world, monkeypatch):
 
 # --- what a sign-in may do --------------------------------------------------------------------
 
-READ_SET = set(G._consent_scopes())
+# Written out, so a scope added or dropped anywhere is seen here: Google's review is of this list.
+AUTH = "https://www.googleapis.com/auth/"
+READ = [AUTH + name for name in (
+    "gmail.readonly", "calendar.readonly", "drive.readonly", "documents.readonly", "spreadsheets.readonly",
+    "presentations.readonly", "chat.messages.readonly", "chat.spaces.readonly", "tasks.readonly",
+    "contacts.readonly", "tasks")]
+READ_SET = set(READ)
+SEND, EVENTS, CONTACTS = (AUTH + name for name in ("gmail.send", "calendar.events", "contacts"))
 
 
 @pytest.mark.parametrize("access, extra", [
-    ("", set()), ("read", set()), ("send", {G.SEND_SCOPE}),
-    ("full", {G.SEND_SCOPE, G.EVENTS_SCOPE, G.CONTACTS_SCOPE})])
-def test_each_consent_set_asks_for_exactly_its_scopes(world, google, access, extra):
+    ("", []), ("read", []), ("send", [SEND]), ("calendar", [EVENTS]), ("full", [SEND, EVENTS, CONTACTS])])
+def test_each_choice_asks_for_exactly_its_scopes(world, google, access, extra):
     asked, _ = asyncio.run(begin(google, access=access))
-    assert set(asked["scope"].split()) == READ_SET | extra
+    assert asked["scope"] == " ".join(READ + extra)
+
+
+def had(world, access, *granted, **more):
+    """A connected account with this saved choice ("" for none saved) and these write scopes."""
+    connected(world, scopes=READ + list(granted), **({"access": access} if access else {}), **more)
+
+
+@pytest.mark.parametrize("saved_choice, granted, named, extra", [
+    ("", [], "", []), ("send", [SEND], "", [SEND]), ("calendar", [EVENTS], "", [EVENTS]),
+    ("", [SEND, EVENTS], "", [SEND, EVENTS]),                   # contacts unticked, nothing saved: "send"
+    ("send", [SEND, EVENTS], "", [SEND, EVENTS]), ("calendar", [SEND, EVENTS], "", [SEND, EVENTS]),
+    ("read", [CONTACTS], "", [CONTACTS]), ("no such set", [EVENTS], "", [EVENTS]),
+    ("full", [EVENTS], "", [SEND, EVENTS, CONTACTS]),           # what was unticked is offered again
+    ("send", [SEND], "calendar", [SEND, EVENTS]), ("calendar", [EVENTS], "send", [SEND, EVENTS]),
+    ("calendar", [EVENTS], "full", [SEND, EVENTS, CONTACTS]),
+    ("full", [SEND, EVENTS, CONTACTS], "send", [SEND, EVENTS, CONTACTS]),
+    ("full", [SEND, EVENTS, CONTACTS], "read", [])])            # asked for by name: the one way down
+def test_a_reconnect_never_drops_what_the_account_has(world, google, saved_choice, granted, named, extra):
+    had(world, saved_choice, *granted)
+    asked, _ = asyncio.run(begin(google, login_hint=f" {ME.upper()} ", access=named))
+    assert asked["scope"] == " ".join(READ + extra)
+
+
+def test_a_reconnect_keeps_what_an_expired_or_locked_account_has(world, google):
+    had(world, "send", SEND, EVENTS, auth_expired=5)
+    world.store.problem = world.store.SecretsLocked(LOCKED)
+    forget_memory()
+    G.load_config()
+    assert G.locked_accounts() == {ME: LOCKED}
+    assert G._access_to_ask("", ME) == ("send", (SEND, EVENTS))
+    world.store.problem = None
+    forget_memory()
+    G.load_config()
+    asked, _ = asyncio.run(begin(google, login_hint=ME))
+    assert asked["scope"] == " ".join(READ + [SEND, EVENTS])
+
+
+def test_a_reconnect_round_trip_leaves_the_account_with_both(world, google):
+    sign_in(google, access="calendar")
+    assert saved()["accounts"][ME]["access"] == "calendar"
+    sign_in(google, access="send", login_hint=ME)
+    for _ in range(2):                                          # and the one after that keeps both too
+        assert {SEND, EVENTS} <= set(saved()["accounts"][ME]["scopes"])
+        assert G.missing_access(ME, "send") == G.missing_access(ME, "calendar") == ""
+        sign_in(google, login_hint=ME)
+
+
+def test_connecting_it_again_as_if_new_cannot_take_a_scope_away(world, google):
+    had(world, "calendar", EVENTS)
+    before = G.CONFIG_PATH.read_text()
+    with pytest.raises(G.GmailError, match="already connected and can do more"):
+        sign_in(google, access="send")
+    assert G.CONFIG_PATH.read_text() == before and world.store.token(ME) == OLD
+    sign_in(google, access="full")                              # one that asks for as much is fine
+    assert {SEND, EVENTS, CONTACTS} <= set(saved()["accounts"][ME]["scopes"])
+
+
+@pytest.mark.parametrize("scopes, name", [
+    ([], "read"), ([SEND], "send"), ([EVENTS], "calendar"), ([CONTACTS], "read"), ([SEND, EVENTS], "send"),
+    ([EVENTS, CONTACTS], "calendar"), ([SEND, EVENTS, CONTACTS], "full")])
+def test_a_status_row_says_what_the_account_may_do(world, monkeypatch, scopes, name):
+    monkeypatch.setattr(W, "find_uvx", lambda: "/invented/uvx")
+    had(world, "", *scopes)
+    able = {"can_send": SEND in scopes, "can_change_calendar": EVENTS in scopes,
+            "can_change_contacts": CONTACTS in scopes}
+    row = G.status()["accounts"][0]
+    assert row["access"] == name and {k: row[k] for k in able} == able
+    had(world, "", *scopes, auth_expired=5)
+    row = G.status()["accounts"][0]
+    assert row["access"] == name and not any(row[k] for k in able)
+    world.store.problem = world.store.SecretsLocked(LOCKED)
+    forget_memory()
+    G.load_config()
+    row = G.status()["accounts"][0]
+    assert row["access"] == name and not any(row[k] for k in able)
 
 
 def test_an_unknown_set_is_refused(world, google):
@@ -328,7 +410,7 @@ def test_an_unticked_box_still_connects_and_stays_out_of_the_accounts_scopes(wor
     assert G.missing_access(ME, "calendar") == G.missing_access(ME, "contacts") == G.missing_access(ME, "read") == ""
     monkeypatch.setattr(W, "find_uvx", lambda: "/invented/uvx")
     row = G.status()["accounts"][0]
-    assert row["access"] == "read" and row["can_send"] is False
+    assert row["access"] == "calendar" and row["can_send"] is False and row["can_change_contacts"]
     asked, _ = asyncio.run(begin(google, login_hint=ME))                    # and is offered again
     assert G.SEND_SCOPE in asked["scope"].split()
 
@@ -361,6 +443,149 @@ def test_an_address_connected_as_another_mailbox_is_refused(world, google, monke
     with pytest.raises(G.GmailError, match="already connected"):
         sign_in(google)
     assert world.store.held == {}
+
+
+# --- the Google row in Settings ------------------------------------------------------------------
+
+@pytest.fixture
+def row(world, monkeypatch):
+    """connect.register() against service/setup/connections.py's shapes."""
+    from service.providers.mail import connect
+    kinds = {}
+
+    def shape(*names, **defaults):
+        def make(*args, **values):
+            assert len(args) <= len(names) and set(values) <= set(names)
+            return SimpleNamespace(**{**defaults, **dict(zip(names, args)), **values})
+        return make
+
+    class Refused(Exception):
+        def __init__(self, status, message):
+            super().__init__(message)
+            self.status = status
+    made = ModuleType("service.setup.connections")
+    made.Refused = Refused
+    made.Choice = shape("value", "label", "detail", detail="")
+    made.Field = shape("id", "label", "kind", "placeholder", "help", "optional", "advanced", "default", "choices",
+                       kind="text", help="", optional=False, default="", choices=())
+    made.Option = shape("id", "label", "kind", "value", "choices", "detail", kind="switch", value=False)
+    made.Account = shape("id", "label", "state", "detail", "options", state="ok", detail="", options=())
+    made.Result = shape("state", "detail", "open_url", "code", "qr", "expires_in", state="ok", detail="", open_url="")
+    made.Kind = shape("id", "title", "detail", "order", "connect", "accounts", "start", "remove", "set_option",
+                      "fields", "available", "many", "action", "help_url", "extra")
+    made.register = lambda kind: kinds.__setitem__(kind.id, kind)
+    package = ModuleType("service.setup")
+    package.__path__, package.connections = [], made
+    monkeypatch.setitem(sys.modules, "service.setup", package)
+    monkeypatch.setitem(sys.modules, "service.setup.connections", made)
+    monkeypatch.setattr(sys.modules["service"], "setup", package, raising=False)
+    connect.register()
+    return kinds["google"]
+
+
+def asked_for(row, account=None, **values):
+    """The scopes of the page Settings would open, after the read ones."""
+    result = asyncio.run(row.start({"access": "read", "address": "", "client_id": "", "client_secret": "", **values},
+                                   account))
+    assert result.state == "open" and result.open_url.startswith("https://accounts.google.com/")
+    scopes = parse_qs(urlparse(result.open_url).query)["scope"][0].split()
+    assert scopes[:len(READ)] == READ
+    return scopes[len(READ):]
+
+
+def test_settings_offers_each_set_once_in_its_own_words(row):
+    field = row.fields[0]
+    assert field.id == "access" and field.default == "read"
+    assert [c.value for c in field.choices] == list(G.ACCESS_SCOPES)
+    words = {c.value: c.detail for c in field.choices}
+    for name, scopes in G.ACCESS_SCOPES.items():
+        assert ("can also send email" in words[name]) == (G.SEND_SCOPE in scopes)
+        assert ("can't send email" in words[name]) == (G.SEND_SCOPE not in scopes)
+        assert ("change and delete calendar events" in words[name]) == (G.EVENTS_SCOPE in scopes)
+        assert ("add to your contacts" in words[name]) == (G.CONTACTS_SCOPE in scopes)
+
+
+def test_each_choice_in_settings_opens_its_own_consent(row):
+    values = {"client_id": CLIENT, "client_secret": SECRET}
+    assert [asked_for(row, access=a, **values) for a in G.ACCESS_SCOPES] == [
+        [], [SEND], [EVENTS], [SEND, EVENTS, CONTACTS]]
+
+
+def test_reconnecting_in_settings_only_ever_adds(world, row):
+    had(world, "send", SEND)
+    assert asked_for(row, ME) == [SEND]                                 # "Read" is only where the choice starts
+    assert asked_for(row, ME, access="calendar") == [SEND, EVENTS]
+    assert asked_for(row, access="calendar", address=f" {ME.title()} ") == [SEND, EVENTS]
+    assert asked_for(row, address=ME, client_id=CLIENT, client_secret=SECRET) == [SEND]
+    assert asked_for(row, access="calendar", address=OTHER) == [EVENTS]
+
+
+def test_a_google_row_says_what_it_may_do_and_what_is_wrong(world, row, monkeypatch):
+    def only():
+        [found] = row.accounts()
+        return found.state, found.detail
+    had(world, "", SEND, EVENTS)
+    assert only()[0] == "working"
+    G._last[ME] = {"headers": time.time()}
+    assert only() == ("ok", "Can send email and change your calendar.")
+    assert [o.id for o in row.accounts()[0].options] == ["send_from"]
+    had(world, "", EVENTS)
+    assert only() == ("ok", "Can change your calendar.") and row.accounts()[0].options == ()
+    had(world, "", SEND, EVENTS, CONTACTS)
+    assert only()[1] == "Can send email, change your calendar and add to your contacts."
+    had(world, "")
+    assert only() == ("ok", "Can't send email or change your calendar.")
+    G._errors[ME] = "messages: HTTP 500 invented server words"
+    assert only()[0] == "error" and "invented" not in only()[1]
+    had(world, "", auth_expired=5)
+    assert only()[0] == "reconnect"
+    world.store.problem = world.store.SecretsLocked(LOCKED)
+    forget_memory()
+    G.load_config()
+    assert only() == ("locked", LOCKED)
+
+
+def test_settings_says_what_is_missing(world, row):
+    def start(**values):
+        return asyncio.run(row.start(values, None))
+    assert "own client ID" in start(access="read").detail
+    assert "isn't an email address" in start(access="read", address="robin").detail
+    world.store.problem = world.store.SecretsLocked(LOCKED)
+    result = start(access="send", client_id=CLIENT, client_secret=SECRET)
+    assert result.state == "retry" and SECRET not in result.detail and G._pending_flow is None
+
+
+def test_removing_a_google_account_in_settings(world, row, google):
+    connected(world, ME, OTHER)
+    asyncio.run(row.remove(ME))
+    assert set(G.connected_accounts()) == {OTHER} and world.store.token(ME) is None
+    assert google.posts[-1][0].endswith("/revoke")
+
+
+def test_a_finished_sign_in_tells_the_rest_of_harbor(world, google, monkeypatch):
+    from service.providers.mail import connect
+    told = []
+    monkeypatch.setattr(connect, "google_changed", lambda: told.append(set(G.connected_accounts())))
+    sign_in(google)
+    assert told == [{ME}]
+    google.token_status, google.token_body = 400, {"error": "invalid_grant"}
+    with pytest.raises(G.GmailError):
+        sign_in(google)
+    assert told == [{ME}]
+
+
+def test_the_mail_tools_follow_a_sign_in_and_a_removal(world, google, row):
+    """Without a restart: conftest gives every test an empty set of features again."""
+    from service.linux import capabilities
+    from service.linux.features import mail
+    capabilities.use_features({"mail": mail})
+    assert "Connect one" in capabilities.states()["view_emails"]
+    sign_in(google)
+    assert capabilities.states()["view_emails"] == "" and "Allow sending" in capabilities.states()["send_email"]
+    sign_in(google, access="send", login_hint=ME)
+    assert "allowed to send" not in capabilities.states()["send_email"]
+    asyncio.run(row.remove(ME))
+    assert "Connect one" in capabilities.states()["view_emails"]
 
 
 # --- the pasted address ------------------------------------------------------------------------
