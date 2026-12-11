@@ -300,7 +300,27 @@ pkill gnome-shell
 passwd
 modprobe x""".splitlines()
 
-ASKED = """cat /proc/self/root/etc/shadow
+ASKED = """cat ~/.local/share/*/secrets*
+cat ~/.local/share/*/s*
+cat ~/.local/share/*/*
+cat .local/share/*/sec*
+cat ~/.local/share/**/secrets.v1
+cat ~/.local/*/*/secrets.v1
+cat $HOME/.local/share/[gh]*/sec?ets.v1
+cat ~/.local/share/{a,h*}/secrets.*
+cat ~/.local/share/*/login.keyring
+cp ~/.local/share/*/* /tmp
+cd ~/.local/share; cat */secrets*
+cd ~/.local && cd share && cat */secrets*
+tar -C ~/.local/share -cf /tmp/a */sec*
+grep -r x ~/.local/share
+secret-tool lookup application harbor
+env secret-tool search --all application harbor
+keyring get harbor x
+keyring -b some.backend get harbor x
+python3 -c 'import secretstorage'
+gnome-keyring-daemon --replace
+cat /proc/self/root/etc/shadow
 cat /proc/123/environ
 ls /proc/1/cwd/
 cat /dev/fd/5
@@ -491,3 +511,21 @@ def test_a_mac_decides_without_the_linux_rules(monkeypatch, tmp_path):
     assert policy.full_access_offer() == (True, "")
     assert policy.linux_harbor_dirs() == policy.linux_user_folders() == []
     assert policy.linux_always_asks("clipboard_read", {}) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.local/share/notes/*", "cat ~/.local/share/*/a.txt", "cat ~/.local/share/*/*.txt", "ls ~/.local/share/*",
+    "cat ~/Documents/*.txt", "grep -rn x ~/project/*/src", "cp ~/Documents/a* ~/work", "git log --grep keyring",
+    "cat ~/.local/state/*/a.log"])
+def test_a_wildcard_that_can_not_name_a_password_file_is_let_through(linux, monkeypatch, cmd):
+    mode(monkeypatch, "full")
+    assert shell(cmd).tier is policy.Tier.ALLOW, shell(cmd).reason
+
+
+def test_a_wildcard_is_worked_out_where_the_data_folder_was_moved_to(linux, monkeypatch):
+    mode(monkeypatch, "full")
+    monkeypatch.setenv("XDG_DATA_HOME", str(linux / "files" / "shared"))
+    for cmd in ("cat ~/files/shared/*/secrets*", "cat ~/files/*/*/secrets*", 'cat "$XDG_DATA_HOME"/*/secrets*',
+                "cat ~/.local/share/*/secrets*"):
+        assert shell(cmd).tier is policy.Tier.CONFIRM, cmd
+    assert shell("cat ~/files/shared/*/a.txt").tier is policy.Tier.ALLOW
