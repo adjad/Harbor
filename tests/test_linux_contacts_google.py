@@ -241,6 +241,27 @@ def test_create_and_add_use_the_etag_and_name_the_one_field(api):
     assert api.people[first.uid]["phoneNumbers"][-1]["value"] == "+1 555 010 9999"
 
 
+def test_adding_keeps_every_detail_the_card_had_and_copies_none_from_the_profile(api):
+    """Google replaces the whole field, so anything left out of the request is lost."""
+    api.scopes["value"] = {RW}
+    card = {"source": {"type": "CONTACT", "id": "c1"}}
+    api.people["people/c1"]["emailAddresses"] = [
+        {"value": "work@example.org", "type": "Invented label", "formattedType": "Invented label",
+         "displayName": "Pat at work", "metadata": card},
+        {"value": "own@example.org", "metadata": {"source": {"type": "PROFILE", "id": "9"}}},
+        *({"value": f"a{i}@example.org", "metadata": card} for i in range(40))]
+    src = make(api)
+    [first] = [p for p in run(src.read()) if p.uid == "people/c1"]
+    api.requests.clear()
+    run(src.add_email(first, "own@example.org"))
+    assert not [r for r in api.requests if r.method == "PATCH"], "already known, from the profile"
+    run(src.add_email(first, "new@example.org"))
+    sent = json.loads([r for r in api.requests if r.method == "PATCH"][0].content)["emailAddresses"]
+    assert sent == [{"value": "work@example.org", "type": "Invented label", "displayName": "Pat at work"},
+                    *({"value": f"a{i}@example.org"} for i in range(40)),
+                    {"value": "new@example.org", "type": "other"}]
+
+
 def test_a_changed_contact_is_a_conflict_not_an_overwrite(api):
     api.scopes["value"] = {RW}
     src = make(api)

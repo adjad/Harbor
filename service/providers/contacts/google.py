@@ -74,6 +74,16 @@ def _values(item: dict, key: str) -> list[dict]:
     return [v for v in value if isinstance(v, dict)][:30] if isinstance(value, list) else []
 
 
+_ENTRY_KEYS = ("value", "type", "displayName")     # what Google lets a client write in a number or address
+
+
+def _on_card(entry: dict) -> bool:
+    """Whether a number or address is the contact card's own, not the person's Google profile's."""
+    meta = entry.get("metadata")
+    source = meta.get("source") if isinstance(meta, dict) else None
+    return not isinstance(source, dict) or source.get("type", "CONTACT") == "CONTACT"
+
+
 def _label(entry: dict) -> str:
     text = clean_text(entry.get("formattedType") or entry.get("type") or "", 40)
     return text.replace("_", " ").title() if text.islower() else text
@@ -284,9 +294,13 @@ class GoogleSource(ContactSource):
             etag = str(fresh.get("etag") or "")
             if not etag or (person.etag and etag != person.etag):
                 raise ContactsError("That contact changed in Google. Try again.", "conflict")
-            held = [{"value": str(e["value"]), **({"type": str(e["type"])} if e.get("type") else {})}
-                    for e in _values(fresh, field) if isinstance(e.get("value"), str)]
-            if normalize_handle(value) in {normalize_handle(e["value"]) for e in held}:
+            every = fresh.get(field) or []
+            if not isinstance(every, list) or not all(isinstance(e, dict) for e in every):
+                raise ContactsError("Google's answer wasn't something Harbor could read.", "invalid")
+            # Google replaces the whole field, so every entry the card holds goes back as it was.
+            # One from the person's own Google profile isn't the card's, and isn't copied into it.
+            held = [{k: v for k, v in e.items() if k in _ENTRY_KEYS} for e in every if _on_card(e)]
+            if normalize_handle(value) in {normalize_handle(str(e.get("value") or "")) for e in every}:
                 return
             await self._call(client, "PATCH", f"/{person.uid}:updateContact",
                              params={"updatePersonFields": field, "personFields": field},
