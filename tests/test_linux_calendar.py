@@ -187,7 +187,9 @@ async def test_no_account_is_unavailable_with_the_reason_never_empty(connect):
     assert await hub.read_and_post()
     assert status()["available"] is False and status()["reason"] == hub.NONE_CONNECTED
     assert status()["diagnostics"]["reason_kind"] == base.NOT_CONNECTED
-    assert set(feature.tools().values()) == {hub.NONE_CONNECTED}
+    offered = feature.tools()
+    assert offered.pop("route_to_arrive") == ""          # only needs a map
+    assert set(offered.values()) == {hub.NONE_CONNECTED}
 
 
 async def test_day_sees_a_current_calendar(mine):
