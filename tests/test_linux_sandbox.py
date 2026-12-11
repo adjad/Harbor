@@ -191,6 +191,27 @@ def test_carving_leaves_out_what_is_there_and_what_is_not_yet(tmp_path):
     assert top + "/a" in jail.carve(top, [top + "/ab"])
 
 
+def test_harbor_s_program_is_put_back_inside_a_hidden_folder(tmp_path):
+    """install.sh keeps it in ~/.local/share/harbor, beside the passwords and the vault."""
+    store, program = tmp_path / "harbor", tmp_path / "harbor/versions/1"
+    program.mkdir(parents=True)
+    argv = jail.bwrap_argv(good(view="host", hide=[str(store)], give=[str(program)]), ["inner"])
+    at = argv.index("--perms")
+    assert argv[at:at + 9] == ["--perms", "0111", "--tmpfs", str(store), "--ro-bind", str(program), str(program),
+                               "--remount-ro", str(store)]
+
+
+def test_only_program_folders_inside_a_hidden_one_are_put_back(ready, monkeypatch):
+    store = Path.home() / ".local/share/harbor"
+    inside, outside = store / "versions/1/lib", ready / "elsewhere"
+    for folder in (inside, outside):
+        folder.mkdir(parents=True, exist_ok=True)
+    # A folder that holds the data, or is it, is never handed back.
+    monkeypatch.setattr(S, "program_roots", lambda: [inside, outside, store, store.parent])
+    policy, _ = policy_of(S.shell(["true"]))
+    assert policy["give"] == [os.path.realpath(inside)]
+
+
 def test_bubblewrap_covers_after_it_opens(tmp_path):
     hidden, frozen = tmp_path / "up/hidden", tmp_path / "up/rc"
     hidden.mkdir(parents=True)
