@@ -54,51 +54,89 @@ enum MarkdownLinks {
     }
 
     /// Text as a web address reads: hidden characters gone, compatibility
-    /// forms folded (full-width letters) and every look-alike dot a dot
-    /// ("bank。example" is bank.example to a browser). Whitespace stays, so
-    /// words stay apart.
+    /// forms folded (full-width letters), near-invisible spaces gone and every
+    /// look-alike dot a dot ("bank。example" is bank.example to a browser).
+    /// Other whitespace stays, so words stay apart.
     static func asRead(_ text: String) -> String {
         var scalars = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars where !isHidden(scalar) || scalar.properties.isWhitespace {
+        for scalar in text.unicodeScalars
+        where (!isHidden(scalar) || scalar.properties.isWhitespace) && !nearInvisibleSpaces.contains(scalar.value) {
             scalars.append(scalar)
         }
         var out = String.UnicodeScalarView()
         for scalar in String(scalars).precomposedStringWithCompatibilityMapping.unicodeScalars {
-            switch scalar.value {
-            case 0x3002, 0x2024, 0xFF0E, 0xFF61, 0xFE52: out.append(".")
-            default: out.append(scalar)
-            }
+            out.append(lookAlikeDots.contains(scalar.value) ? "." : scalar)
         }
         return String(out)
     }
 
     /// `text` with the link taken off every label that may not open. Untouched
     /// (the same value) when every link is fine.
+    ///
+    /// A label is judged as it reads on screen, not link by link: links that
+    /// touch ("[bank](…)[.example](…)", bold inside a label) and any text
+    /// stuck to them with no space between ("[ban](…)k.example") read as one
+    /// word, so that whole stretch is judged against every link in it.
     static func safe(_ text: AttributedString) -> AttributedString {
-        // One link can span several runs (bold inside its label): judge the whole label.
-        var links: [(url: URL, label: String, range: Range<AttributedString.Index>)] = []
+        var chars: [Character] = []
+        var urls: [URL?] = []
         for run in text.runs {
-            guard let url = run.link else { continue }
-            let piece = String(text[run.range].characters)
-            if let last = links.last, last.url == url, last.range.upperBound == run.range.lowerBound {
-                links[links.count - 1] = (url: url, label: last.label + piece,
-                                          range: last.range.lowerBound..<run.range.upperBound)
-            } else {
-                links.append((url: url, label: piece, range: run.range))
+            for character in text[run.range].characters {
+                chars.append(character)
+                urls.append(run.link)
             }
         }
-        let refused = links.filter { !mayOpen($0.url) || labelNamesAnotherSite($0.label, destination: $0.url) }
-        guard !refused.isEmpty else { return text }
+        guard urls.contains(where: { $0 != nil }) else { return text }
+        // Stretches split only at a space outside a link (a space inside one
+        // label keeps it whole); a near-invisible space splits nothing.
+        var refused = [Bool](repeating: false, count: chars.count)
+        var stretchStart = 0
+        func judge(_ range: Range<Int>) {
+            let destinations = Set(range.compactMap { urls[$0] })
+            guard !destinations.isEmpty else { return }
+            let shown = String(chars[range])
+            for url in destinations where !mayOpen(url) || labelNamesAnotherSite(shown, destination: url) {
+                for index in range where urls[index] == url { refused[index] = true }
+            }
+        }
+        for index in chars.indices.dropFirst() {
+            let insideOneLink = urls[index - 1] != nil && urls[index - 1] == urls[index]
+            if !insideOneLink && (splitsWords(chars[index - 1]) || splitsWords(chars[index])) {
+                judge(stretchStart..<index)
+                stretchStart = index
+            }
+        }
+        judge(stretchStart..<chars.count)
+        guard refused.contains(true) else { return text }
         var out = AttributedString()
+        var offset = 0
         for run in text.runs {
             var piece = AttributedString(text[run.range])
-            if refused.contains(where: { $0.range.lowerBound <= run.range.lowerBound && run.range.upperBound <= $0.range.upperBound }) {
-                piece.link = nil
-            }
+            let count = piece.characters.count
+            if refused[offset..<(offset + count)].contains(true) { piece.link = nil }
+            offset += count
             out.append(piece)
         }
         return out
     }
+
+    /// A space that reads as one: not a near-invisible one (thin, hair,
+    /// narrow no-break, six-per-em, punctuation, medium mathematical).
+    static func splitsWords(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { $0.properties.isWhitespace && !nearInvisibleSpaces.contains($0.value) }
+    }
+
+    /// Spaces narrow enough to pass for nothing between "bank." and "example".
+    static let nearInvisibleSpaces: Set<UInt32> = [0x2006, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F]
+
+    /// Characters that pass for a dot in an address: the ideographic and
+    /// full-width stops, the one-dot leader, the middle dots, the Unicode
+    /// confusables of "." (Lisu, Vai, Syriac, Kharoshthi, Arabic-Indic zeros,
+    /// the musical augmentation dot) and the dot operators.
+    static let lookAlikeDots: Set<UInt32> = [
+        0x3002, 0xFF61, 0xFE52, 0x2024, 0xFF0E, 0x00B7, 0x0387, 0x2027, 0x2219, 0x22C5, 0x2E31, 0x2E33,
+        0x0660, 0x06F0, 0x0701, 0x0702, 0x16EB, 0x1427, 0xA4F8, 0xA60E, 0x10A50, 0x1D16D,
+    ]
 
     /// True when the label reads as a web address on a different site than the
     /// link opens: an address spelled out anywhere in it ("https://…", "www.…"),
@@ -121,7 +159,17 @@ enum MarkdownLinks {
     /// not read as one; "" when it reads as one but names no plain host. A word
     /// with no "http://", "https://" or "www." counts only when `bareDomain`.
     static func shownSite(_ word: String, bareDomain: Bool) -> String? {
-        var rest = asRead(word).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>\"'“”‘’.,;:!?…"))
+        let read = asRead(word).lowercased()
+        // A dot-like mark no list knows, between two Latin letters: no plain host.
+        if joinsLatinLetters(read) { return "" }
+        // A bracketed IPv6 address ("[2001:db8::1]", "http://[::1]:3000") is a host.
+        if let open = read.firstIndex(of: "["), let close = read[open...].firstIndex(of: "]") {
+            let inner = read[read.index(after: open)..<close]
+            if inner.filter({ $0 == ":" }).count >= 2, inner.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." }) {
+                return String(inner)
+            }
+        }
+        var rest = read.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>\"'“”‘’.,;:!?…"))
         var explicit = false
         if rest.hasPrefix("https://") { rest.removeFirst(8); explicit = true }
         else if rest.hasPrefix("http://") { rest.removeFirst(7); explicit = true }
@@ -134,6 +182,9 @@ enum MarkdownLinks {
         }
         while host.hasSuffix(".") { host.removeLast() }
         if host.hasPrefix("www.") { explicit = true }
+        // A dotted IPv4 address (any digits: browsers also read octal and long forms).
+        let numbers = host.split(separator: ".", omittingEmptySubsequences: false)
+        if numbers.count == 4, numbers.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) { explicit = true }
         if !explicit {
             guard bareDomain else { return nil }
             // A bare word: only something shaped like a domain name, and not a file name.
@@ -147,8 +198,26 @@ enum MarkdownLinks {
         return site(host)
     }
 
+    /// True when a non-ASCII punctuation mark, digit or maths symbol sits
+    /// between two Latin letters ("bank՝example"): a dot look-alike no list
+    /// names yet. Words in other scripts ("ハリー・ポッター") are left alone.
+    static func joinsLatinLetters(_ word: String) -> Bool {
+        let scalars = Array(word.unicodeScalars)
+        guard scalars.count >= 3 else { return false }
+        func latinLetter(_ scalar: Unicode.Scalar) -> Bool { scalar.isASCII && scalar.properties.isAlphabetic }
+        for index in 1..<(scalars.count - 1) where !scalars[index].isASCII {
+            switch scalars[index].properties.generalCategory {
+            case .otherPunctuation, .decimalNumber, .mathSymbol:
+                if latinLetter(scalars[index - 1]) && latinLetter(scalars[index + 1]) { return true }
+            default: continue
+            }
+        }
+        return false
+    }
+
     private static func site(_ host: String) -> String {
         var out = host.lowercased()
+        if out.hasPrefix("[") && out.hasSuffix("]") { out = String(out.dropFirst().dropLast()) }
         while out.hasSuffix(".") { out.removeLast() }
         if out.hasPrefix("www.") { out.removeFirst(4) }
         return out

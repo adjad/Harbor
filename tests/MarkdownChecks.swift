@@ -427,6 +427,26 @@ struct MarkdownChecks {
             ("Log in at bank\u{3002}example\u{200B} now", "https://evil.example/"),
             ("Example.com raises prices", "https://news.example.org/story"),
             ("Reset it on (bank.example).", "https://evil.example/"),
+            // More dot look-alikes, and a dot-like mark no list names between Latin letters.
+            ("bank\u{A4F8}example", "https://evil.example/"),
+            ("bank\u{0701}example", "https://evil.example/"),
+            ("bank\u{0660}example", "https://evil.example/"),
+            ("bank\u{00B7}example", "https://evil.example/"),
+            ("bank\u{06F0}example", "https://evil.example/"),
+            ("bank\u{A60E}example", "https://evil.example/"),
+            ("bank\u{2E31}example", "https://evil.example/"),
+            ("Log in at bank\u{055D}example", "https://evil.example/"),
+            // Near-invisible spaces read as nothing.
+            ("bank.\u{200A}example", "https://evil.example/"),
+            ("bank\u{2009}.example", "https://evil.example/"),
+            ("bank.\u{202F}example", "https://evil.example/"),
+            ("bank.\u{205F}example", "https://evil.example/"),
+            ("Log in at bank\u{2008}.\u{2006}example now", "https://evil.example/"),
+            // Bare IP addresses are hosts.
+            ("192.0.2.1", "https://evil.example/"),
+            ("Router at 192.0.2.1:8080", "https://evil.example/"),
+            ("[2001:db8::1]", "https://evil.example/"),
+            ("Open http://[2001:db8::1]:8080/admin", "https://evil.example/"),
         ] {
             let out = MarkdownLinks.safe(built(label, destination))
             check(out.runs.allSatisfy { $0.link == nil } && String(out.characters) == label,
@@ -461,6 +481,32 @@ struct MarkdownChecks {
         let dot = rendered("[bank.example](https://evil.example\\.bank.example/)")
         check(dot.links.allSatisfy { $0.host == "bank.example" || ($0.host ?? "").hasSuffix(".bank.example") },
               "an escaped dot never opens another site: \(dot)")
+        // Links that touch, and text stuck to a link, read as one word on screen.
+        for markdown in [
+            "[bank](https://evil.example/a)[.example](https://evil.example/b)",
+            "[bank](https://evil.example/a)[.example](https://bank.example/b)",
+            "[ban](https://evil.example)k.example",
+            "Log in at bank.[example](https://evil.example/)",
+            "Log in at [bank](https://evil.example/a)\u{200A}[.example](https://evil.example/b) now",
+            "[bank.](https://evil.example/)\u{200B}example",
+        ] {
+            let out = rendered(markdown)
+            check(out.links.allSatisfy { $0.host == "bank.example" } && out.links.count <= 1 && out.text.contains("example"),
+                  "\(markdown.debugDescription) must not open another site: \(out)")
+        }
+        let twoRuns: AttributedString = {
+            var first = AttributedString("bank"); first.link = URL(string: "https://evil.example/a")
+            var second = AttributedString(".example"); second.link = URL(string: "https://evil.example/b")
+            return first + second
+        }()
+        check(MarkdownLinks.safe(twoRuns).runs.allSatisfy { $0.link == nil }, "hand-built touching links are judged together")
+        // Neighbours with a space between stay apart, and matching pieces keep their links.
+        let apart = rendered("Visit bank.example or [Open](https://evil.example/) the page.")
+        check(apart.links.count == 1, "text across a space is not part of a label: \(apart)")
+        let sameSite = rendered("[bank](https://bank.example/a)[.example](https://bank.example/b)")
+        check(sameSite.links.count == 2, "touching links to the site shown keep their links: \(sameSite)")
+        let sentence = rendered("Read [the guide](https://example.com/guide), then [Open in Maps](https://maps.apple.com/?q=x).")
+        check(sentence.links.count == 2, "ordinary links in a sentence stay links: \(sentence)")
         let split = rendered("[accounts.**example**.com](https://evil.example/login)")
         check(split.links.isEmpty && split.text.contains("example"), "bold inside the label does not hide the mismatch: \(split)")
         // The same site, a subdomain of it, a file name and ordinary words are all fine.
@@ -479,6 +525,12 @@ struct MarkdownChecks {
             ("Log in at bank.example now", "https://login.bank.example/"),
             ("bank\u{3002}example\u{200B}", "https://bank.example/"),
             ("Node.js and Vue.js guides", "https://docs.example.org/"),
+            ("192.0.2.1", "http://192.0.2.1/admin"),
+            ("http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080/status"),
+            ("[2001:db8::1]", "http://[2001:db8::1]/"),
+            ("Version 2.1.3 notes", "https://example.org/notes"),
+            ("ハリー・ポッター", "https://books.example.org/hp"),
+            ("bank\u{A4F8}example", "https://bank.example/"),
         ] {
             let out = MarkdownLinks.safe(built(label, destination))
             check(out.runs.contains { $0.link != nil } && String(out.characters) == label,
