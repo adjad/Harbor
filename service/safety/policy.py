@@ -2942,7 +2942,7 @@ def _linux_wrapped(words: list[str], ctx: "_NrContext") -> str | None:
 
 _LINUX_AWKS = frozenset({"awk", "gawk", "mawk", "nawk", "original-awk"})
 _LINUX_TRASHERS = frozenset({"trash", "trash-put", "gvfs-trash"})
-_LINUX_FOLDER_TOOLS = frozenset({"touch", "mkdir", "rmdir", "mkfifo", "mknod", "chattr", "setfacl"})
+_LINUX_FOLDER_COMMANDS = frozenset({"touch", "mkdir", "rmdir", "mkfifo", "mknod", "chattr", "setfacl"})
 
 
 # Programs that write the file an option names: (its letters, its long names).
@@ -3055,7 +3055,7 @@ def _linux_judge(name: str, args: list[str], ctx: "_NrContext") -> str | None:
             if op != "-" and (hit := _nr_protected_hit(full(op), erasing=False)):
                 return f"writes {hit} ({op})"
         return None
-    if name in _LINUX_FOLDER_TOOLS or (name == "ln" and len(operands) > 1):
+    if name in _LINUX_FOLDER_COMMANDS or (name == "ln" and len(operands) > 1):
         for op in operands if name != "ln" else operands[-1:]:
             if op.startswith(("/", "~", ".")) and (hit := _nr_protected_hit(full(op), erasing=False)):
                 return f"changes {hit} ({op})"
