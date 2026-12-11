@@ -15,9 +15,9 @@ def _preview(text: str, height: int) -> w.Gtk.Widget:
 
 def confirm_card(model: AskModel, card: Confirm) -> w.Gtk.Box:
     """Nothing runs until one of these is pressed. None of them starts with the keyboard on it."""
-    deny = w.button("Deny", lambda: model.resolve(False))
-    always = w.button("Always allow", lambda: model.resolve(True, True)) if card.grantable else None
-    allow = w.button("Allow once", lambda: model.resolve(True), "primary")
+    deny = w.button("Deny", lambda: model.resolve(False, of=card))
+    always = w.button("Always allow", lambda: model.resolve(True, True, of=card)) if card.grantable else None
+    allow = w.button("Allow once", lambda: model.resolve(True, of=card), "primary")
     line = w.label(rules.always_line(card.tool, card.scope), "footnote", tone="muted") if card.grantable else None
     box = w.card(
         w.hbox(w.icon("shield", 14, "warn"), w.label(card.reason, "callout", weight="semibold", expand=True)),

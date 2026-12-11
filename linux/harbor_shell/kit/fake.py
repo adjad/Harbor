@@ -211,6 +211,11 @@ class FakeContext:
         self._wide: list[Callable] = []
 
     # What a test does.
+    def start(self) -> None:
+        """What the card does once the service answers, for a page with a `start`."""
+        if self.page.start:
+            self.page.start(self)
+
     def show(self, **args: Any) -> None:
         self.args, self.visible = args, True
         for fn in list(self._show):

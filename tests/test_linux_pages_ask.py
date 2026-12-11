@@ -228,6 +228,21 @@ def test_a_card_waits_and_the_answer_goes_to_its_own_request(ask):
     assert ask.pending is None and ask.ctx.notices == []
 
 
+def test_a_press_on_an_old_card_never_answers_the_next(ask):
+    confirm(ask)
+    old = ask.pending
+    ask.resolve(False, of=old)
+    confirm(ask)
+    ask.resolve(True, of=old)
+    assert ask.pending is not None and [b["approved"] for b in ask.ctx.api.sent("POST", "/agent/approve")] == [False]
+
+
+def test_closing_harbor_with_a_card_waiting_allows_nothing(ask):
+    confirm(ask)
+    ask.ctx.hide()
+    assert ask.pending is not None and ask.ctx.api.sent("POST", "/agent/approve") == []
+
+
 def test_always_is_only_offered_when_the_service_says_so(ask):
     confirm(ask, grantable="yes")
     assert ask.pending.grantable is False

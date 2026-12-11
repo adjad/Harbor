@@ -41,6 +41,10 @@ class PageSpec:
     """The card scrolls the page when it is too tall. False when the page scrolls inside itself."""
     unavailable: Callable[[], str] = field(default=lambda: "")
     """"" when the page can be used on this machine, else one sentence saying why not."""
+    start: Callable[["PageContext"], Any] | None = None
+    """Runs once, when the service first answers and whether or not the page is ever opened, with
+    the same ctx `build` gets later. For a badge or a background read. Until the page is shown use
+    only `api`, `events`, `badge`, `setting` and `open`, and no GTK."""
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", self.id):
@@ -73,6 +77,10 @@ class Answer:
     allowed: bool = False
     always: bool = False
 
+    def __post_init__(self) -> None:
+        if not self.allowed and self.always:    # a no is never remembered as a yes
+            object.__setattr__(self, "always", False)
+
     def __bool__(self) -> bool:
         return self.allowed
 
@@ -86,13 +94,16 @@ class Api(Protocol):
 
     `done(status, json)`: the HTTP status and the decoded body (None when it is not JSON). Status 0
     means no answer came: the service could not be reached, or the reply was lost. A stream that
-    opened ends with its status even when it broke off, so 0 there means nothing was received. For `get` and `delete` the body is sent as the query."""
+    opened ends with its status even when it broke off, so 0 there means nothing was received.
+
+    The body is sent as JSON, except for `get`, where it is the query. A call may take minutes: it
+    waits up to 15 for its answer."""
 
     def get(self, path: str, body: dict | None = None, done: Done | None = None) -> None: ...
     def post(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def put(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def patch(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
-    def delete(self, path: str, body: dict | None = None, done: Done | None = None) -> None: ...
+    def delete(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def stream(self, path: str, body: Any, event: Callable[[dict], Any], done: Done | None = None) -> StreamHandle:
         """`event(dict)` for each server-sent event, then `done` once. After `cancel()` neither runs."""
     def data(self, path: str, done: Callable[[int, bytes], Any]) -> None:

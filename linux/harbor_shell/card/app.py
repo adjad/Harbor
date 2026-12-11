@@ -74,13 +74,19 @@ class App:
             action.connect("activate", lambda _a, _p, what=name: self.act(what))
             self.gtk.add_action(action)
         quit_action = Gio.SimpleAction.new("quit", None)
-        quit_action.connect("activate", lambda *_: self.gtk.quit())
+        quit_action.connect("activate", lambda *_: self.quit())
         self.gtk.add_action(quit_action)
 
     def run(self) -> int:
         for sign in (signal.SIGINT, signal.SIGTERM):
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sign, lambda: self.gtk.quit() or True)
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sign, lambda: self.quit() or True)
         return self.gtk.run([sys.argv[0]])
+
+    def quit(self) -> None:
+        """The card first: a page may be waiting on a question, which is a no from here."""
+        if self.card:
+            self.card.close()
+        self.gtk.quit()
 
     # ---- starting
 
@@ -292,7 +298,7 @@ class App:
 
     def _chosen(self, item: str) -> None:
         if item == "quit":
-            self.gtk.quit()
+            self.quit()
         elif item == "restart":
             self.service.restart(lambda problem: self.card.notice(problem, bad=True) if problem else None)
         elif item in ("settings", "setup"):
@@ -368,6 +374,8 @@ class App:
     def _service_changed(self, state: str) -> None:
         if state != "ready":
             self._recording(False)
+        else:
+            self.card.start_pages()
         if self.tray:
             self.tray.refresh_menu()
 

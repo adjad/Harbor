@@ -10,7 +10,7 @@ from ...kit.markdown import Markdown, RollingMarkdown
 from .. import ConfirmCard
 from . import attachments, rules
 from .cards import DraftCard, announcement, confirm_card, report_card
-from .model import AskModel, Turn
+from .model import AskModel, Chat, Turn
 from .voice import Voice
 
 Gdk, GLib, Gtk = w.Gdk, w.GLib, w.Gtk
@@ -106,12 +106,10 @@ class AskView(Gtk.Box):
             self.model.new_chat()
         prompt = args.get("prompt")
         if isinstance(prompt, str) and prompt.strip() and not self.model.box.strip():
-            self.model.box = prompt.strip()
-        chat = args.get("chat")
-        if isinstance(chat, str):
-            found = next((c for c in self.model.chats if c.id == chat), None)
-            if found:
-                self.model.open_chat(found)
+            self.model.box = prompt.lstrip()
+        saved = args.get("session")
+        if isinstance(saved, str) and saved:
+            self.model.open_chat(Chat(saved, str(args.get("title") or "")))
         self._draw()
         if self.model.turns and not self.model.busy:
             self._to_reply()

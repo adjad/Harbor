@@ -4,7 +4,6 @@ from __future__ import annotations
 import sys
 import time
 import traceback
-from collections import deque
 from typing import Any, Callable
 
 from gi.repository import Gdk, GLib, Gtk
@@ -14,7 +13,7 @@ from ..pages import Answer, ConfirmCard, PageSpec
 from ..surface.placement import TITLE
 from .context import Context
 from .reveal import Reveal
-from .state import CardState, strip
+from .state import CardState, Questions, strip
 
 NOTICE_SECONDS = 6
 BOTTOM_MARGIN = 12
@@ -28,6 +27,7 @@ class _Host:
         self.page = page
         self.ctx = Context(card, page)
         self.widget: Gtk.Widget | None = None
+        self.started = False
         self.scroller: Gtk.ScrolledWindow | None = None
 
     def build(self) -> Gtk.Widget:
@@ -60,7 +60,7 @@ class Card:
         self._badge = badge
         self._hosts = {p.id: _Host(self, p) for p in pages}
         self._timer = self._notice_timer = self._fit_due = 0
-        self._asking: deque[tuple[ConfirmCard, Callable[[Answer], Any]]] = deque()
+        self._questions = Questions(time.monotonic, lambda: traceback.print_exc(file=sys.stderr))
         self._aside = 0
         self._recording = False
         self._monitor: Any = None
@@ -139,6 +139,17 @@ class Card:
     def can(self, what: str) -> bool:
         host = self._hosts.get(what)
         return what in self.abilities if host is None else not host.page.unavailable()
+
+    def start_pages(self) -> None:
+        """Each page's `start`, once. The service has just answered for the first time."""
+        for host in self._hosts.values():
+            if host.page.start is None or host.started or host.page.unavailable():
+                continue
+            host.started = True
+            try:
+                host.page.start(host.ctx)
+            except Exception:  # noqa: BLE001 - one broken page leaves the rest of Harbor working
+                traceback.print_exc(file=sys.stderr)
 
     def badge(self, page: str, count: int) -> None:
         self.tabs.set_count(page, count)
@@ -226,9 +237,9 @@ class Card:
     def close(self) -> None:
         if not self.state.open:
             return
-        while self._asking:
-            self._answer(Answer())
-        self.state.closed()
+        self.state.closed()         # first, so a question asked from here on is a no at once
+        self._questions.refuse_all()
+        self._next_question()
         self._watch()
         host = self._hosts.get(self.state.page)
         if host:
@@ -340,8 +351,8 @@ class Card:
     def _key(self, _controller, key, _code, state) -> bool:
         mods = state & Gtk.accelerator_get_default_mod_mask()
         if key == Gdk.KEY_Escape and not mods:
-            if self._asking:
-                self._answer(Answer())
+            if self._questions.first:
+                self._answer(self._questions.first[0], Answer())
             else:
                 self.close()
             return True
@@ -353,7 +364,7 @@ class Card:
                 self.show_page(self.shown[at], {})
             return True
         action = {Gdk.KEY_n: self._new_chat, Gdk.KEY_p: self.toggle_pin, Gdk.KEY_comma: self._toggle_settings,
-                  Gdk.KEY_q: self.app.quit}.get(key)
+                  Gdk.KEY_q: lambda: self.app.activate_action("quit", None)}.get(key)
         if action:
             action()
         return action is not None
@@ -434,16 +445,36 @@ class Card:
         if not self.state.open:
             done(Answer())
             return
-        self._asking.append((card, done))
-        if len(self._asking) == 1:
-            self._show_question()
+        alone = self._questions.first is None
+        self._questions.add(card, done)
+        if alone:
+            self._next_question()
 
-    def _show_question(self) -> None:
-        card = self._asking[0][0]
+    def _next_question(self) -> None:
+        """Draws the first question waiting, or puts the page back when there is none."""
+        while (first := self._questions.first) is not None:
+            try:
+                self._show_question(*first)
+                self._questions.shown(first[0])
+                return
+            except Exception:  # noqa: BLE001 - what cannot be shown cannot be agreed to
+                traceback.print_exc(file=sys.stderr)
+                self._questions.answer(first[0], Answer())
         w.clear(self.slot)
-        deny = w.button(card.deny, lambda: self._answer(Answer()))
-        always = w.button("Always allow", lambda: self._answer(Answer(True, True))) if card.always else None
-        allow = w.button(card.allow, lambda: self._answer(Answer(True)), "danger" if card.danger else "primary")
+        self.slot.set_visible(False)
+        self.stack.set_sensitive(True)
+        self.release("card:question")
+        self.fit_soon()
+
+    def _answer(self, number: int, answer: Answer) -> None:
+        if self._questions.answer(number, answer):
+            self._next_question()
+
+    def _show_question(self, number: int, card: ConfirmCard) -> None:
+        w.clear(self.slot)
+        deny = w.button(card.deny, lambda: self._answer(number, Answer()))
+        always = w.button("Always allow", lambda: self._answer(number, Answer(True, True))) if card.always else None
+        allow = w.button(card.allow, lambda: self._answer(number, Answer(True)), "danger" if card.danger else "primary")
         preview = None
         if card.preview:
             words = w.label(card.preview, "footnote", tone="secondary", mono=True, selectable=True)
@@ -461,17 +492,3 @@ class Card:
         self.say(f"{card.title} {card.detail}".strip(), urgent=True)
         deny.grab_focus()       # Return on a card that has just appeared must never mean yes
         self.fit_soon()
-
-    def _answer(self, answer: Answer) -> None:
-        if not self._asking:
-            return
-        _card, done = self._asking.popleft()
-        if self._asking:
-            self._show_question()
-        else:
-            w.clear(self.slot)
-            self.slot.set_visible(False)
-            self.stack.set_sensitive(True)
-            self.release("card:question")
-            self.fit_soon()
-        done(answer)

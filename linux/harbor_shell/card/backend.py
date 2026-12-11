@@ -16,7 +16,9 @@ from urllib.parse import urlencode
 
 from ..client import APP_KEY_HEADER, READ_TIMEOUT, parse_sse
 
-REQUEST_TIMEOUT = 120
+REQUEST_TIMEOUT = 15 * 60
+"""Making a study guide or reading a course takes minutes before its answer starts. A service
+that is not there answers at once, with 0."""
 RECONNECT_SECONDS = 3
 MAX_REPLY = 64 * 1024 * 1024
 EVENTS_PATH = "/assistant/events"
@@ -111,7 +113,7 @@ class Api:
 
     def _send(self, conn, headers: dict, method: str, path: str, body: Any) -> http.client.HTTPResponse:
         data = None
-        if method in ("GET", "DELETE"):
+        if method == "GET":
             if body:
                 path += ("&" if "?" in path else "?") + urlencode(body, doseq=True)
         elif body is not None:

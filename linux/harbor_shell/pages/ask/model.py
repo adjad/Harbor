@@ -553,9 +553,10 @@ class AskModel:
 
     # ---- cards
 
-    def resolve(self, allow: bool, always: bool = False) -> None:
+    def resolve(self, allow: bool, always: bool = False, *, of: Confirm | None = None) -> None:
+        """`of` is the card that was pressed: a late press on an old one never answers the next."""
         card = self.pending
-        if card is None:
+        if card is None or (of is not None and of is not card):
             return
         self.pending, self.phase = None, WORKING
         self._answer(card, allow, always, retried=False)

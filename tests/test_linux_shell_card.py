@@ -15,12 +15,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 
-from harbor_shell.card import autostart, notices  # noqa: E402
+from harbor_shell.card import autostart, backend, notices  # noqa: E402
 from harbor_shell.card.backend import Api, Service  # noqa: E402
 from harbor_shell.card.clipboard import READ, WRITE, Clipboard  # noqa: E402
 from harbor_shell.card.settings import Settings  # noqa: E402
-from harbor_shell.card.state import CardState, strip  # noqa: E402
-from harbor_shell.pages import Answer  # noqa: E402
+from harbor_shell.card.state import CardState, Questions, strip  # noqa: E402
+from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
 from harbor_shell.surface import motion  # noqa: E402
 
 
@@ -273,6 +273,10 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"\x89PN")
         else:
             self._json({"path": self.path}, 404 if "missing" in self.path else 200)
+
+    def do_DELETE(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        self._json({"deleted": json.loads(self.rfile.read(size)) if size else None, "as": self.headers.get("Content-Type")})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -528,6 +532,65 @@ def test_the_service_is_reached_over_its_socket(tmp_path):
         os.unlink(path)
         os.rmdir(folder)
     assert api.call("GET", "/health") == (0, None)
+
+
+def test_a_delete_carries_its_body_as_json_and_a_slow_answer_is_waited_for(server):
+    api = Api(lambda fn, *args: fn(*args))
+    api.connect_to(server.server_port, "k")
+    assert api.call("DELETE", "/data", {"confirm": True}) == (200, {"deleted": {"confirm": True}, "as": "application/json"})
+    assert api.call("DELETE", "/data") == (200, {"deleted": None, "as": None})
+    assert backend.REQUEST_TIMEOUT >= 15 * 60
+    api.disconnect()
+    began = time.monotonic()
+    assert api.call("GET", "/x") == (0, None) and time.monotonic() - began < 1
+
+
+# --- questions that need a yes ----------------------------------------------------------
+
+@pytest.fixture
+def questions(clock):
+    made = Questions(clock, lambda: failures.append(1))
+    failures = made.failures = []
+    made.heard = []
+    for name in ("first", "second"):
+        made.add(ConfirmCard(name), lambda answer, name=name: made.heard.append((name, answer)))
+    made.shown(1)
+    clock.now += 1
+    return made
+
+
+def test_only_a_press_on_its_own_yes_is_a_yes(questions, clock):
+    assert questions.first == (1, ConfirmCard("first"))
+    assert not questions.answer(2, Answer(True)), "the one behind it is not on screen"
+    assert questions.answer(1, Answer(True)) and questions.heard == [("first", Answer(True))]
+    assert not questions.answer(1, Answer(True)), "a second press answers nothing"
+    assert not questions.answer(2, Answer(True)), "nor does one before the next question is drawn"
+    questions.shown(2)
+    assert not questions.answer(2, Answer(True)), "nor one meant for the question before it"
+    clock.now += 1
+    assert questions.answer(2, Answer(True, True)) and questions.heard[1:] == [("second", Answer(True, True))]
+    assert questions.first is None and not questions.answer(2, Answer(True))
+
+
+def test_closing_or_quitting_says_no_to_everything_waiting(questions):
+    questions.refuse_all()
+    assert questions.heard == [("first", Answer()), ("second", Answer())]
+    assert not questions.answer(1, Answer(True)) and len(questions.heard) == 2
+
+
+def test_a_no_needs_no_wait_and_a_page_that_breaks_leaves_the_next_question_standing(clock):
+    heard, failures = [], []
+    questions = Questions(clock, lambda: failures.append(1))
+
+    def breaks(answer):
+        heard.append(answer)
+        raise RuntimeError("the page is gone")
+
+    questions.add(ConfirmCard("a"), breaks)
+    questions.add(ConfirmCard("b"), heard.append)
+    assert questions.answer(1, Answer()) and failures == [1]
+    questions.refuse_all()
+    assert heard == [Answer(), Answer()]
 
 
 def test_a_reset_clears_the_shells_own_files(tmp_path):

@@ -4,7 +4,10 @@ The rules are the Mac app's: NotchTabMemory, WildcardTabs, PanelKeyPolicy and th
 in AppDelegate."""
 from __future__ import annotations
 
-from typing import Iterable, Sequence
+from collections import deque
+from typing import Any, Callable, Iterable, Sequence
+
+from ..pages import Answer, ConfirmCard
 
 COLLAPSE_SECONDS = 5.0
 MEMORY_SECONDS = 10 * 60.0
@@ -97,3 +100,51 @@ class CardState:
         if not self.open or not self.asked:
             return NONE
         return ON_DEMAND if self.held and not self.inside else EXCLUSIVE
+
+
+# ---- questions that need a yes
+
+SETTLE_SECONDS = 0.3
+"""A press this soon after a question appears was meant for what was there before it."""
+
+
+class Questions:
+    """The confirmation cards waiting, one shown at a time. Each is answered exactly once, and
+    everything but a press on its own "yes" is a no: closing the card, quitting, a question that
+    cannot be drawn, a late press on one already answered."""
+
+    def __init__(self, now: Callable[[], float], failed: Callable[[], Any] = lambda: None):
+        self._now, self._failed = now, failed
+        self._waiting: deque[tuple[int, ConfirmCard, Callable[[Answer], Any]]] = deque()
+        self._number = 0
+        self._shown = (0, 0.0)
+
+    def add(self, card: ConfirmCard, done: Callable[[Answer], Any]) -> None:
+        self._number += 1
+        self._waiting.append((self._number, card, done))
+
+    @property
+    def first(self) -> tuple[int, ConfirmCard] | None:
+        return self._waiting[0][:2] if self._waiting else None
+
+    def shown(self, number: int) -> None:
+        self._shown = (number, self._now())
+
+    def answer(self, number: int, answer: Answer) -> bool:
+        """False when this press answers nothing."""
+        if not self._waiting or self._waiting[0][0] != number:
+            return False
+        if answer and (self._shown[0] != number or self._now() - self._shown[1] < SETTLE_SECONDS):
+            return False
+        self._tell(self._waiting.popleft()[2], answer)
+        return True
+
+    def refuse_all(self) -> None:
+        while self._waiting:
+            self._tell(self._waiting.popleft()[2], Answer())
+
+    def _tell(self, done: Callable[[Answer], Any], answer: Answer) -> None:
+        try:
+            done(answer)
+        except Exception:  # noqa: BLE001 - one page's mistake must not leave the next question open
+            self._failed()
