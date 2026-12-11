@@ -520,6 +520,7 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
     if hostplatform.IS_LINUX and job == "ocr":
         from service.paths import MOE_DIR
         reads = _LINUX_READS.set((MOE_DIR / "models" / "ocr",))
+        argv.append(str(MOE_DIR / "models" / "ocr"))
     needs_folder = job in (_LINUX_WORKDIR_JOBS if hostplatform.IS_LINUX else _WORKDIR_JOBS)
     try:
         with _private_folder() if needs_folder else contextlib.nullcontext() as workdir:
