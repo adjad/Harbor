@@ -1,0 +1,48 @@
+name: Linux model memory lab
+
+# Measurements only, on this lab branch: one job, numbers in its log, nothing uploaded.
+on:
+  push:
+    branches: ['lab/linux-memory']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-memory-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies
+        run: python -m pip install --quiet --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Fetch the pinned engine
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"
+          import json
+          e = json.load(open("linux/engine.lock.json"))["engine"]; a = e["assets"]["x86_64"]
+          print(e["base_url"] + a["name"], a["sha256"], a["name"], e["root"])
+          PY
+          read -r url sha name root < "$RUNNER_TEMP/engine.txt"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/$name" "$url"
+          echo "$sha  $RUNNER_TEMP/$name" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/engine" && tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/engine"
+          echo "HARBOR_ENGINE_DIR=$RUNNER_TEMP/engine/$root" >> "$GITHUB_ENV"
+      - name: Measure
+        run: |
+          df -h "$RUNNER_TEMP" | tail -1; free -m; lscpu | grep -E 'Model name|Flags' | cut -c1-1500
+          export HARBOR_HOME="$RUNNER_TEMP/home"
+          linux/engine/measure.sh --memory

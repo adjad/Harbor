@@ -19,6 +19,7 @@ import platform
 import re
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -156,22 +157,39 @@ def _memory_of(folder: Path, model, now, pictures: bool) -> dict:
     row = {"model": model.label, "pictures": pictures, "context": plan.context, "cache_mb": plan.cache_mb,
            "counted_mb": counted, "free_before_mb": memory.read().available_mb, "steps": {}}
     log, child = folder / "engine.log", None
+    most, ended, speed = {"own": 0, "file": 0, "least_free": 10**9}, threading.Event(), {}
 
-    def ask(client, content) -> None:
-        client.post("/v1/chat/completions", json={
-            "messages": [{"role": "user", "content": content}], "max_tokens": 24, "temperature": 0,
-            "chat_template_kwargs": {"enable_thinking": False}}).raise_for_status()
+    def watch() -> None:
+        while not ended.wait(0.25):
+            try:
+                seen = _taken(child.pid)
+                most.update(own=max(most["own"], seen["own"] + seen["swapped"]), file=max(most["file"], seen["file"]),
+                            least_free=min(most["least_free"], memory.read().available_mb))
+            except OSError:
+                return
+
+    def ask(client, content, most_tokens=24) -> None:
+        reply = client.post("/v1/chat/completions", json={
+            "messages": [{"role": "user", "content": content}], "max_tokens": most_tokens, "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False}})
+        reply.raise_for_status()
+        timings = reply.json().get("timings") or {}
+        speed.clear()
+        speed.update({short: round(timings.get(name) or 0, 1) for short, name in (
+            ("read_tokens", "prompt_n"), ("read_per_s", "prompt_per_second"),
+            ("written_tokens", "predicted_n"), ("write_per_s", "predicted_per_second"))})
 
     def note(step: str) -> None:
-        row["steps"][step] = {**_taken(child.pid), "free": memory.read().available_mb}
-        _say(f"  {step:>16}: " + ", ".join(f"{name} {value} MB" for name, value in row["steps"][step].items()))
+        row["steps"][step] = {**_taken(child.pid), "free": memory.read().available_mb, **speed}
+        _say(f"  {step:>16}: " + ", ".join(f"{name} {value}" for name, value in row["steps"][step].items()))
     try:
-        child = process.Child(layout.server(), runtime.chat_arguments(plan, model), name="measure",
+        child = process.Child(layout.server(), [*runtime.chat_arguments(plan, model), "-lv", "4"], name="measure",
                               socket=folder / "measure.sock", log=log)
+        threading.Thread(target=watch, daemon=True).start()
         child.wait_ready(selftest.MEASURE_START_TIMEOUT)
         note("loaded")
         with child.client(3600.0) as client:
-            ask(client, "What colour is the sky? Answer in one sentence.")
+            ask(client, "Write about two hundred words on how a harbour works.", 200)
             note("short question")
             if pictures:
                 ask(client, [{"type": "text", "text": "What colour is this?"},
@@ -184,8 +202,14 @@ def _memory_of(folder: Path, model, now, pictures: bool) -> dict:
     except Exception as error:  # noqa: BLE001 - a report says what failed and carries on
         row.update(ok=False, reason=str(error) if isinstance(error, process.EngineStartError) else type(error).__name__)
     finally:
+        ended.set()
         if child is not None:
             child.stop()
+    row["most"] = most
+    text = log.read_text(errors="replace") if log.exists() else ""
+    row["buffers"] = re.findall(r"(\S+ +(?:model|KV|compute|output) buffer size = +[\d.]+ MiB)", text)
+    row["kept"] = re.findall(r"((?:created context checkpoint|cache state)[^\n]{0,140})", text)[-6:]
+    print("ROW " + json.dumps(row), flush=True)
     return row
 
 
