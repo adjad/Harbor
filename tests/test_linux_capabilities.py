@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import pkgutil
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +27,7 @@ from service.assistant.store import AssistantStore
 from service.linux import capabilities, executors, wording
 from service.tools.registry import REGISTRY, routable_tool_names
 
+ROOT = Path(__file__).resolve().parents[1]
 NO_ACCOUNT = "No calendar account is connected. Connect one in Settings."
 
 
@@ -314,7 +318,8 @@ def test_every_real_feature_file_keeps_to_the_interface():
         answers = module.tools()
         assert set(answers) == set(module.TOOLS), f"{area}: tools() and TOOLS differ"
         for tool, why in answers.items():
-            assert tool in REGISTRY, f"{area} names {tool}, which is not a tool"
+            # This suite runs pinned as a Mac, where the Linux-only tools aren't registered.
+            assert tool in REGISTRY or tool in hostplatform.LINUX_ONLY_TOOLS, f"{area} names {tool}, which is not a tool"
             assert why == "" or (why[0].isupper() and why.endswith(".")), f"{area}: {tool}: {why!r}"
         for name, state, text in module.doctor():
             assert name and state in {"ok", "limited", "missing"} and text.strip(), area
@@ -409,12 +414,26 @@ def test_a_feature_routers_own_checks_still_guard_its_routes():
 
 
 def test_no_real_feature_route_is_refused():
-    from service import main
-    capabilities.use_features(None)
-    app = FastAPI()
-    app.router.routes.extend(main.app.router.routes)
-    main._mount_linux_routers(app)
-    assert not [key for key in capabilities._broken if key[1] == "routes"]
+    # In its own process: importing service.main as Linux already mounts the features, and
+    # mounting them a second time would make every route clash with itself.
+    done = subprocess.run([sys.executable, "-c", _MOUNT_ONCE], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == "refused: []"
+
+
+_MOUNT_ONCE = """
+import sys
+sys.path.insert(0, ".")
+from service import hostplatform
+hostplatform.IS_LINUX, hostplatform.IS_MACOS, hostplatform.IS_INTEL_MAC = False, True, False
+from service import main
+from service.linux import capabilities
+hostplatform.IS_LINUX, hostplatform.IS_MACOS = True, False
+before = len(main.app.router.routes)
+main._mount_linux_routers(main.app)
+assert len(main.app.router.routes) > before
+print("refused:", sorted(key[0] for key in capabilities._broken if key[1] == "routes"))
+"""
 
 
 def test_start_runs_once_each_and_its_background_work_is_the_services():
