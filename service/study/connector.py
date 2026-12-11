@@ -167,6 +167,8 @@ def _read_held(provider: str) -> bool:
 
 
 def _security(args: list[str]) -> subprocess.CompletedProcess:
+    if hostplatform.IS_LINUX:       # the store answers there; this must never run, even by mistake
+        raise PermissionError("Study's key is in the Linux password store")
     return subprocess.run(
         ["/usr/bin/security", *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
