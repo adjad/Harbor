@@ -67,10 +67,16 @@ the Data Access panel, which groups them itself.
 | `tasks.readonly` | Sensitive | Brief, Day and Ask list the person's Google Tasks; the Google tools helper's credential file carries only this Tasks scope. | Reading only. Kept separately from `tasks` so the helper can read tasks and never change them. |
 | `tasks` | Sensitive | When the person asks, Harbor adds, completes, edits and deletes their Google Tasks, with the same confirmations as Apple Reminders (`service/google_tasks_source.py`). | Changing a task needs write access, and Google Tasks has no narrower write scope. It is used only by Harbor's own code, never written into the helper's credentials, and the helper's task-writing tools are refused (`service/google_workspace.py` `TASK_READ_TOOLS`, `BLOCKED_TOOLS`). |
 
-### Linux only: three more scopes (not live yet)
+### Linux: six of the 11, and three of its own (not live yet)
+
+Every Linux sign-in asks for six of the scopes above: `gmail.readonly`, `calendar.readonly`,
+`drive.readonly`, `contacts.readonly`, `tasks.readonly` and `tasks` (`LINUX_CONSENT_SCOPES` in
+`service/gmail_source.py`). It leaves out Docs, Sheets, Slides and the two Chat scopes: only the
+Google tools helper uses those, and it is off on Linux. The request to Google keeps all 11, because
+the Mac app uses them.
 
 The Linux build has no Apple Calendar or Mail to write through, so it changes Google itself. The
-code asks for these three on Linux only, on top of the 11 above. The Mac app's sign-in stays at the
+code asks for the three below on Linux only, on top of those six. The Mac app's sign-in stays at the
 11; tests compare the exact list in the sign-in address (`tests/test_gmail_source.py`
 `test_every_consent_asks_for_read_and_workspace_scopes_in_one_go`, `tests/test_google_tasks.py`
 `test_the_consent_adds_only_the_tasks_write_scope`).
@@ -82,7 +88,7 @@ code asks for these three on Linux only, on top of the 11 above. The Mac app's s
 | `contacts` | **Check** in the console; Google's page gives no class | Harbor adds a contact, or adds a phone number or email address to one, when the person asks and confirms. It never deletes a contact or replaces a detail. | The People API has no narrower scope that can change a contact; `contacts.readonly` only reads. |
 
 On Linux the person picks one of four sign-ins (`ACCESS_SCOPES` in `service/gmail_source.py`):
-reading only (nothing added), sending mail too (`gmail.send`), changing the calendar too
+the six alone (nothing added), sending mail too (`gmail.send`), changing the calendar too
 (`calendar.events`), or all three. They can still untick
 any of them on Google's screen. Harbor goes by what was granted: without a permission the tools
 that need it say so and point to Settings, and reading goes on as before. The same is true for a

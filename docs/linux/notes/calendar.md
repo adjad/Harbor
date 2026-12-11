@@ -30,6 +30,6 @@ On Linux:
 - **When to leave.** The start and destination you name go to OpenStreetMap's search and the OSRM route service, the same two that drive times already use.
 - **Disconnecting an account** deletes its saved password and its events from Harbor. Nothing on the server is touched, and your reminders stay. Resetting Harbor deletes every saved calendar password too.
 
-For the Google permission table, on Linux only: `calendar.events` (add, move and cancel events you ask for). `mail` provides `gmail.send` and `contacts`.
+For the Google permission table: Linux does not ask for Docs, Sheets, Slides or Chat (`documents.readonly`, `spreadsheets.readonly`, `presentations.readonly`, `chat.messages.readonly`, `chat.spaces.readonly`). It still asks for `drive.readonly`. On Linux only: `calendar.events` (add, move and cancel events you ask for). `mail` provides `gmail.send` and `contacts`.
 
 The section "Harbor for Linux (not yet released)" says the Linux build doesn't read calendars. That sentence has to go when this is merged.

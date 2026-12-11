@@ -28,8 +28,12 @@ Harbor makes one sign-in per Google account and asks for these scopes in that on
 | `contacts.readonly` | People API | Optional. |
 | `tasks` | Google Tasks API | Optional. Lets Harbor add, complete, edit and delete Google Tasks, on the same confirm rules as reminders. |
 
-**Linux only (not released yet).** The Linux build can also ask for three scopes that change things. The
-Mac app never asks for them:
+**Linux (not released yet).** Every Linux sign-in asks for six scopes from the table: `gmail.readonly`,
+`calendar.readonly`, `drive.readonly`, `contacts.readonly`, `tasks.readonly` and `tasks`. It doesn't ask for
+Docs, Sheets, Slides or Chat, because only the Google tools helper uses those, and it is off on Linux. The
+Mac still asks for them, so the project keeps those scopes and their APIs.
+
+The Linux build can also ask for three scopes that change things. The Mac app never asks for them:
 
 | Scope | Google API to enable | What it allows |
 | --- | --- | --- |
@@ -37,9 +41,9 @@ Mac app never asks for them:
 | `calendar.events` | Google Calendar API | Add, move and cancel events you asked for and confirmed, and write Day's blocks if you turn that on. |
 | `contacts` | People API | Add a contact, or add a phone number or email address to one, when you asked for it and confirmed. Harbor never deletes a contact or replaces a detail. |
 
-Whoever signs in chooses one of four: reading only, sending mail too, changing the calendar too, or all
-three. They can untick any of them on Google's screen. Without them Harbor reads as before and says which permission a change needs. No new API, client or
-redirect address is needed. Add all three in one go (section 4), so people sign in again only once.
+Whoever signs in chooses one of four: those six alone, sending mail too, changing the calendar too, or all
+three. They can untick any of them on Google's screen. Without them Harbor reads as before and says which
+permission a change needs. No new API, client or redirect address is needed. Add all three in one go (section 4), so people sign in again only once.
 
 On the Mac, apart from Google Tasks, nothing here can send, edit or delete anything in Google. The Google tools
 helper (workspace-mcp) can ask for more on its own consent screen when a request needs it, for example
