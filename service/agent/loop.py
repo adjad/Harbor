@@ -3602,6 +3602,15 @@ async def run_agent(
                "Use the user-chosen alert time, looking up the appointment "
                "first for a relative lead time. Then call add_reminder; merely "
                "looking it up does not complete this request."))
+    if model_led_discovery and not public_web_synthesis:
+        from service.engine.linux import instructions
+        if instructions.applies(model):     # Linux with the smallest model only
+            rules = system_rules_delta(set(), sys_ruled, planner=planner)
+            if style_sent[0]:
+                rules += _style             # sent with the system message, as the flag says
+            sys_content = instructions.system(tool_rules=rules, identity=identity_hint, memory=memory_hint,
+                                              skills=skills_hint, listed=set(capability_catalog.tools))
+            runtime_content = instructions.runtime(runtime_content)
     system_prefix = [{"role": "system", "content": sys_content},
                      {"role": "system", "content": runtime_content}]
     msgs: list[dict] = system_prefix + messages
