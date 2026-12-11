@@ -31,7 +31,10 @@ def find(backend, app_id):
 
 
 def until(what, check, timeout=15.0):
-    return wait_for(check, what, timeout=timeout)
+    try:
+        return wait_for(check, what, timeout=timeout)
+    except RuntimeError as error:
+        raise AssertionError(f"{error}\nwindows now: {windows.backend().list()}") from None
 
 
 def exercise(backend, app_id, *, width, size_slack):

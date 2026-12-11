@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import os
+import pwd
 import shutil
 import subprocess
 import tempfile
@@ -28,8 +29,9 @@ def profile(tmp_path, monkeypatch):
     """A home folder with Documents, and the environment an indexer started from here sees.
     Request it before session_bus: the bus, and what it starts, inherit this environment."""
     need("dbus-daemon")                     # before a folder is made outside the test's own
-    # Not below /tmp: indexers leave that out. A folder of its own in the real home instead.
-    base = Path(tempfile.mkdtemp(prefix="harbor-index-", dir=Path.home()))
+    # Not below /tmp: LocalSearch leaves that out, and the test run's own home is there too.
+    # A folder of its own in the account's home instead, removed afterwards.
+    base = Path(tempfile.mkdtemp(prefix="harbor-index-", dir=pwd.getpwuid(os.getuid()).pw_dir))
     home = base / "home"
     for sub in (".config", ".cache", ".local/share", ".local/state"):
         (home / sub).mkdir(parents=True)
@@ -103,25 +105,21 @@ def check(profile, backend: str) -> None:
 def test_localsearch_finds_a_file_by_name_content_kind_and_folder(profile, session_bus, tmp_path, request):
     need("gsettings", "tracker3")
     miner = program("tracker-miner-fs-3", "/usr/libexec/tracker-miner-fs-3")
-    extract = program("tracker-extract-3", "/usr/libexec/tracker-extract-3")
+    program("tracker-extract-3", "/usr/libexec/tracker-extract-3")     # the miner starts it
     schema = "org.freedesktop.Tracker3.Miner.Files"
     for key, value in (("index-recursive-directories", f"['{profile.docs}']"),
                        ("index-single-directories", "[]")):
         subprocess.run(["gsettings", "set", schema, key, value], check=True, timeout=20)
-    for name, path in (("miner", miner), ("extract", extract)):
-        child = Child([path] + (["--initial-sleep=0"] if name == "miner" else []),
-                      log=tmp_path / f"{name}.log", env={**os.environ, "G_MESSAGES_DEBUG": "all"})
-        request.addfinalizer(child.stop)
-        if name == "miner":
-            started = child
+    started = Child([miner, "--initial-sleep=0"], log=tmp_path / "miner.log",
+                    env={**os.environ, "G_MESSAGES_DEBUG": "all"})
+    request.addfinalizer(started.stop)
     ask = ["tracker3", "sparql", "--dbus-service=org.freedesktop.Tracker3.Miner.Files", "--query"]
     wait_until_answered(
         profile, "LocalSearch indexing the test folder", started,
         ["gsettings", "list-recursively", schema], ["tracker3", "daemon"],
         [*ask, "SELECT ?f ?n { ?f a nfo:FileDataObject ; nfo:fileName ?n }"],
         [*ask, "SELECT ?ie ?f { ?ie nie:isStoredAs ?f }"],
-        [*ask, "SELECT ?ie ?t { ?ie nie:plainTextContent ?t }"],
-        ["tail", "-n", "40", str(tmp_path / "extract.log")])
+        [*ask, "SELECT ?ie ?t { ?ie nie:plainTextContent ?t }"])
     check(profile, "localsearch")
 
 
@@ -130,6 +128,7 @@ def test_baloo_finds_a_file_by_name_content_kind_and_folder(profile, session_bus
     need("balooctl", "baloosearch")
     indexer = program("baloo_file", "/usr/bin/baloo_file", "/usr/lib/*/libexec/baloo_file")
     (profile.home / ".config" / "baloofilerc").write_text("[Basic Settings]\nIndexing-Enabled=true\n")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")      # its extractor is a program with a screen
     child = Child([indexer], log=tmp_path / "baloo.log")
 

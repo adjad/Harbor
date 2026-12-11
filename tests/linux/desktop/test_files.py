@@ -153,6 +153,40 @@ def test_plocate_names_are_anded_patterns_after_a_double_dash(home, monkeypatch)
     assert "Searched file names only" in out
 
 
+def test_the_persons_own_files_come_before_the_systems(home, monkeypatch):
+    mine, hidden = make(home, "Papers/lease.txt"), make(home, ".cache/lease.txt")
+    system = make(home.parent, "usr/lib/sdk/lease.py")
+    listed = lambda argv, stdin: "".join(f"{p}\0" for p in (system, hidden, mine))   # noqa: E731
+    Programs(monkeypatch, {("plocate",): listed})
+    out = files.find_files("lease")
+    assert "~/Papers/lease.txt" in out and "sdk" not in out and ".cache" not in out
+    mine.unlink()                           # none of their own: the system's are better than nothing
+    assert str(system) in files.find_files("lease")
+    assert str(system) in files.find_files("lease", folder=str(home.parent / "usr"))
+
+
+def test_an_index_with_no_answer_for_a_new_file_is_followed_by_a_look(home, monkeypatch):
+    make(home, "Documents/new.txt", "The deposit is due.")
+    Programs(monkeypatch, {("tinysparql", "sparql"): "Results:\n"})
+    out = files.find_files("deposit", content=True)
+    assert "~/Documents/new.txt" in out and "Searched file contents" in out
+
+
+def test_kde_uses_its_own_index_first(home, monkeypatch):
+    lease = make(home, "Documents/lease.txt")
+    progs = Programs(monkeypatch, {
+        ("tracker3", "sparql"): tracker(home, []), ("balooctl", "status"): "Baloo File Indexer is running\n",
+        ("baloosearch",): f"{lease}\n"})
+    for desktop, first in (("KDE", "baloo"), ("GNOME", "localsearch")):
+        monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+        monkeypatch.setattr(files, "_known", {})
+        assert files.search_backend()[0] == first
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
+    progs.calls.clear()
+    assert "~/Documents/lease.txt" in files.find_files("lease")
+    assert not [c for c in progs.calls if "tracker3" in c[0]]
+
+
 def test_plocate_finding_nothing_is_followed_by_the_walk(home, monkeypatch):
     make(home, "Documents/passport scan.jpg")
     Programs(monkeypatch, {("plocate",): proc.Result(1)})

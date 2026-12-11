@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes.util
+import importlib
 import json
 import os
 from pathlib import Path
@@ -105,8 +106,8 @@ def window(environ) -> list[Row]:
         for name, version in (("Gtk", "4.0"), ("Adw", "1")):
             try:
                 gi.require_version(name, version)
-                __import__("gi.repository", fromlist=[name]).__getattr__(name)
-            except (ImportError, ValueError, AttributeError):
+                importlib.import_module(f"gi.repository.{name}")
+            except (ImportError, ValueError):
                 wants.append(f"{name}-{version}")
     if wants:
         rows.append(Row("Desktop", "Window", MISSING,
