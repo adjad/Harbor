@@ -1,7 +1,7 @@
 """Invented scenes for the Ideate page (kit/preview.py)."""
 from __future__ import annotations
 
-from ..settings.scenes import short, whole
+from ..settings.fixtures.scenes import short, whole
 
 IDEAS = [{"id": "i1", "name": "Names for a plant shop", "kind": "brainstorm", "status": "done", "updated_at": 2},
          {"id": "i2", "name": "A toast for my sister", "kind": "write", "status": "done", "updated_at": 1}]

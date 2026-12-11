@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ..settings.scenes import short, whole
+from ..settings.fixtures.scenes import short, whole
 
 HOUR = 3600.0
 COURSE = "https://canvas.example.edu/courses/7"

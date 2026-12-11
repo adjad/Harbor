@@ -1,7 +1,7 @@
 """Invented scenes for Settings (kit/preview.py)."""
 from __future__ import annotations
 
-from .scenes import short, whole
+from .fixtures.scenes import short, whole
 
 HOURS = {"working": {"start_minute": 540, "end_minute": 1020, "days": [0, 1, 2, 3, 4]},
          "quiet": {"start_minute": 1320, "end_minute": 480}, "offer_moves": True, "is_set": True,

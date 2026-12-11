@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ..settings.scenes import short, whole
+from ..settings.fixtures.scenes import short, whole
 
 PROFILE = {"name": "Sam", "about": "A student finishing a thesis.", "goals": ["Finish chapter two", "Run twice a week"],
            "struggles": ["Saying yes to too much"], "tone": "gentle", "detail": "short", "boundaries": "", "notes": "",

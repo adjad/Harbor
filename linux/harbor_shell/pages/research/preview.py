@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ..settings.scenes import short, whole
+from ..settings.fixtures.scenes import short, whole
 
 PLAN = {"title": "Do bike lanes make streets safer?", "objective": "Find what studies say about bike lanes and crashes.",
         "depth": "standard", "allowed_domains": [], "blocked_domains": [],

@@ -1,7 +1,7 @@
 """Invented scenes for the Meet page (kit/preview.py)."""
 from __future__ import annotations
 
-from ..settings.scenes import short, whole
+from ..settings.fixtures.scenes import short, whole
 
 NOTES = {
     "id": "aaa", "title": "Launch plan", "status": "done", "started_at": 1797240600, "heard_s": 1860, "missed_s": 12,

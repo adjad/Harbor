@@ -5,9 +5,9 @@ import json
 
 import pytest
 
+from tests.linux.pages.fakes import FakeContext, check_words, press, said
 from harbor_shell.pages.settings import spec
 from harbor_shell.pages.settings.vault import KEY_SAVED, PATH, VaultPart
-from tests.linux.pages.fakes import FakeContext, check_words, press, said
 
 OFF = {"available": True, "detail": "", "state": "off", "open": False, "problem": None, "can_turn_on": True,
        "can_turn_off": False, "pending": None}

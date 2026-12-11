@@ -696,21 +696,6 @@ class Mounted(Gtk.Box):
             part.box.set_visible(bool(nodes))
         self.ctx.resize()
 
-    def fit(self, tallest: int) -> None:
-        """Previews: make the window as tall as the whole page, up to `tallest`."""
-        from harbor_shell.kit.shot import settle
-
-        def wanted() -> int:
-            return window.get_child().measure(Gtk.Orientation.VERTICAL, window.get_width())[1]
-        self.draw()
-        window = self.get_root()
-        at_once = wanted()              # what the card sees: it measures before the next frame
-        settle()
-        height = wanted()
-        if at_once != height:
-            print(f"pages: {window.get_title()} asked for {at_once}, then {height}", flush=True)
-        window.set_default_size(window.get_width(), min(tallest, height))
-
     # A chat keeps its end in sight unless the person scrolled up to read.
     def _scrolled(self, bar) -> None:
         self._at_end = bar.get_value() >= bar.get_upper() - bar.get_page_size() - 24

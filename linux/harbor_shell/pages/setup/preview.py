@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..settings.preview import CPU, GPU, HOURS, KEYRING, NO_CLOUD, _account, _field, _kind, _model
-from ..settings.scenes import short, whole
+from ..settings.fixtures.scenes import short, whole
 from .about_you import NAME
 from .model import NAMES
 
