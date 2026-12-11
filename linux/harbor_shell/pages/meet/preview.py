@@ -1,0 +1,47 @@
+"""Invented scenes for the Meet page (kit/preview.py)."""
+from __future__ import annotations
+
+NOTES = {
+    "id": "aaa", "title": "Launch plan", "status": "done", "started_at": 1797240600, "heard_s": 1860, "missed_s": 12,
+    "transcript": "Maya: Shall we start with the date?\nSam: The fourteenth works for me.",
+    "notes": {"summary": "Sam and Maya planned the launch for Monday 14 December and split the remaining work.",
+              "decisions": ["Launch on Monday 14 December", "Keep the old page up for a week"],
+              "action_items": [{"task": "Send the plan to everyone", "owner": "Maya", "due": "2026-12-14"},
+                               {"task": "Book the room", "owner": "Sam", "due": "2026-12-12",
+                                "reminder": "2026-12-12"}],
+              "follow_up": "Hi both, the launch is on Monday. Maya sends the plan; Sam books the room."}}
+PAST = {"meetings": [NOTES, {"id": "bbb", "title": "Book club", "status": "stopped", "started_at": 1797067800}],
+        "audio_destination": None}
+
+
+def _with(ctx, record: dict) -> None:
+    ctx.api.reply("GET", "/meetings/record", record)
+    ctx.api.reply("GET", "/meetings", PAST)
+    ctx.api.reply("GET", "/meetings/aaa", NOTES)
+
+
+def start(ctx):
+    _with(ctx, {"state": "idle"})
+
+
+def recording(ctx):
+    _with(ctx, {"state": "recording", "id": "ccc", "seconds": 754, "level": 0.6, "mic": True, "system": True,
+                "heard": "So the venue holds forty people, and we have thirty-two who said yes.", "missed_s": 0})
+
+
+def no_microphone(ctx):
+    _with(ctx, {"state": "recording", "id": "ccc", "seconds": 4, "level": 0, "mic": False, "system": False,
+                "heard": "", "missed_s": 0})
+
+
+def notes(ctx):
+    _with(ctx, {"state": "idle"})
+    return lambda page: page.model.act(("open", "aaa"))
+
+
+def delete(ctx):
+    _with(ctx, {"state": "idle"})
+    return lambda page: page.model.act(("ask", "delete:bbb"))
+
+
+SCENES = {"start": start, "recording": recording, "no-microphone": no_microphone, "notes": notes, "delete": delete}
