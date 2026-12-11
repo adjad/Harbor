@@ -27,7 +27,7 @@ router = APIRouter(prefix="/linux/secrets")
 
 def tools() -> dict[str, str]:
     """Everything that runs a program the model or somebody else chose."""
-    return dict.fromkeys(TOOLS, sandbox.reason())
+    return dict.fromkeys(TOOLS, sandbox.COMMANDS_OFF or sandbox.reason())
 
 
 def doctor() -> list[tuple[str, str, str]]:

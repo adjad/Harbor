@@ -256,7 +256,7 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *argv,
+                    *argv, **getattr(argv, "given", {}),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     cwd=str(skill_dir),
@@ -286,6 +286,7 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
             # the run is fully done — including the early-return paths above.
             if profile_file:
                 profile_file.unlink(missing_ok=True)
+            trouble = linux_sandbox.settle(argv) if hostplatform.IS_LINUX else ""
 
         text = (out or b"").decode(errors="replace").strip()
         # Judged on everything captured, before the text is shortened: the
@@ -295,8 +296,10 @@ def _make_runner(skill_dir: Path, spec: dict, name: str = "", *, bundled: bool =
                   and ("Operation not permitted" in text
                        or re.search(r"Errno 1(?!\d)", text) is not None
                        or hostplatform.IS_LINUX and _LINUX_BLOCKED.search(text) is not None))
-        if hostplatform.IS_LINUX and linux_sandbox.failed(proc.returncode) and "harbor-jail:" in text:
-            return f"(this skill's tool was not run: {linux_sandbox.FAILED})"
+        if trouble:
+            if trouble == linux_sandbox.FAILED:
+                return f"(this skill's tool was not run: {trouble})"
+            return f"({trouble})\n{text[-_MAX_OUTPUT:]}"
         if denied:
             allowed = scopes.describe(read_scopes, write_scopes)
             return (f"(blocked by the sandbox — this tool tried to reach a "
@@ -376,7 +379,7 @@ def plan_skill_tools(skills: dict) -> list[tuple]:
     apply_skill_tools, on the loop, is what changes REGISTRY."""
     if hostplatform.IS_LINUX:
         from service.linux import sandbox as linux_sandbox
-        if linux_sandbox.known()[0] == "missing":
+        if linux_sandbox.COMMANDS_OFF or linux_sandbox.known()[0] == "missing":
             return []                   # each could only refuse, so none is offered
     planned: list[tuple] = []
     # Tool names already claimed in this pass, by skill: a later skill may not
