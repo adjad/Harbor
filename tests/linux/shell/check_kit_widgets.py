@@ -46,6 +46,19 @@ def test_the_stylesheet_has_no_errors_in_any_setting():
     assert look.css_errors == []
 
 
+def test_a_flow_shares_lines_when_there_is_room_and_takes_the_height_it_needs():
+    for width, lines in ((600, 1), (200, 2), (90, 3)):
+        buttons = [w.button(t) for t in ("Reply", "Later", "Open it")]
+        flow, under = w.flow(*buttons), w.label("Below")
+        window = shown(w.vbox(flow, under, spacing=4), width)
+        boxes = [b.compute_bounds(window)[1] for b in buttons]
+        tops = sorted({round(b.get_y()) for b in boxes})
+        assert len(tops) == lines, (width, tops)
+        assert under.compute_bounds(window)[1].get_y() >= max(b.get_y() + b.get_height() for b in boxes), width
+        assert all(b.get_x() + b.get_width() <= width for b in boxes), width
+        window.destroy()
+
+
 def test_a_button_calls_its_action_and_its_title_can_change():
     pressed = []
     button = w.button("Send", lambda: pressed.append(1), "primary")

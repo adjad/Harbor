@@ -106,14 +106,82 @@ def divider(vertical: bool = False, margin: int = 0) -> Gtk.Widget:
     return line
 
 
-def flow(*children: Gtk.Widget, spacing: int = 6) -> Gtk.FlowBox:
-    """Chips and buttons that wrap onto further lines."""
-    box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=spacing, row_spacing=spacing,
-                      max_children_per_line=50, homogeneous=False, halign=Gtk.Align.START)
-    for child in children:
-        box.append(child)
-        child.get_parent().set_focusable(False)
-    return box
+def wrap_lines(width: int, gap: int, widths: list[int]) -> list[list[int]]:
+    """Which items share each line of `width`."""
+    lines: list[list[int]] = []
+    used = 0
+    for i, wide in enumerate(widths):
+        if lines and used + gap + wide <= width:
+            lines[-1].append(i)
+            used += gap + wide
+        else:
+            lines.append([i])
+            used = wide
+    return lines
+
+
+def children_of(widget: Gtk.Widget) -> list[Gtk.Widget]:
+    found, child = [], widget.get_first_child()
+    while child is not None:
+        found.append(child)
+        child = child.get_next_sibling()
+    return found
+
+
+class _FlowLayout(Gtk.LayoutManager):
+    __gtype_name__ = "HarborFlowLayout"
+    gap = 0
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _parts(self, widget) -> list[tuple[Gtk.Widget, int, int]]:
+        return [(c, c.measure(Gtk.Orientation.HORIZONTAL, -1)[1], c.measure(Gtk.Orientation.VERTICAL, -1)[1])
+                for c in children_of(widget) if c.should_layout()]
+
+    def _lines(self, parts, width: int) -> list[list[tuple[Gtk.Widget, int, int]]]:
+        return [[parts[i] for i in line] for line in wrap_lines(width, self.gap, [p[1] for p in parts])]
+
+    def do_measure(self, widget, orientation, for_size):
+        parts = self._parts(widget)
+        if not parts:
+            return 0, 0, -1, -1
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return (max(p[0].measure(orientation, -1)[0] for p in parts),
+                    sum(p[1] for p in parts) + self.gap * (len(parts) - 1), -1, -1)
+        lines = self._lines(parts, for_size) if for_size >= 0 else [parts]
+        tall = sum(max(p[2] for p in line) for line in lines) + self.gap * (len(lines) - 1)
+        return tall, tall, -1, -1
+
+    def do_allocate(self, widget, width, _height, _baseline):
+        y, mirrored = 0, widget.get_direction() == Gtk.TextDirection.RTL
+        for line in self._lines(self._parts(widget), width):
+            x, tall = 0, max(p[2] for p in line)
+            for child, wide, high in line:
+                wide = min(wide, width)
+                at = Gdk.Rectangle()
+                at.x, at.y = width - x - wide if mirrored else x, y + (tall - high) // 2
+                at.width, at.height = wide, high
+                child.size_allocate(at, -1)
+                x += wide + self.gap
+            y += tall + self.gap
+
+
+class Flow(Gtk.Box):
+    __gtype_name__ = "HarborFlow"
+
+    def __init__(self, *children: Gtk.Widget, spacing: int = 6):
+        super().__init__(hexpand=True)
+        layout = _FlowLayout()
+        layout.gap = spacing
+        self.set_layout_manager(layout)
+        for child in children:
+            self.append(child)
+
+
+def flow(*children: Gtk.Widget, spacing: int = 6) -> Flow:
+    """Chips and buttons on one line, going on to further lines when there is no room."""
+    return Flow(*children, spacing=spacing)
 
 
 def scroll(child: Gtk.Widget, max_height: int = 0) -> Gtk.ScrolledWindow:

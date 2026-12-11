@@ -270,6 +270,10 @@ def steps():
 
     card.open("key")
     yield Until(lambda: not card.reveal.moving, 5)
+    tall = card.window.get_height()
+    button(card.window, "New chat (Ctrl+N)").emit("clicked")
+    yield Until(lambda: card.window.get_height() < tall, 3)
+    check("the card shrinks when its page does", card.window.get_height() < tall, (tall, card.window.get_height()))
     yield from one_question()
     yield Until(lambda: not card.window.get_visible(), 5)
 
