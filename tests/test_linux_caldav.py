@@ -884,7 +884,7 @@ async def test_a_write_outside_any_action_is_a_plain_error(server, provider, wor
 
 async def _with_own_action(work):
     """`work` as one action of its own, in its own task: (what it raised, the action)."""
-    action = executors.Start()
+    action = executors.Start(checked=True)
 
     async def act():
         executors._current.set(action)
@@ -924,5 +924,41 @@ async def test_this_provider_s_own_limit_after_the_request_is_unknown(server, pr
         return reply
     provider._dav._client.send = slow
     raised, action = await _with_own_action(lambda: provider.create(work, LUNCH))
-    assert isinstance(raised, WriteUnknown) and action.begun
+    assert isinstance(raised, WriteUnknown) and action.end() == 1
     assert len(server.requests("PUT")) == 1
+
+
+@pytest.mark.parametrize("code, error", [(302, WriteUnknown), (303, WriteUnknown), (307, NotWritten), (308, NotWritten)])
+async def test_only_a_redirect_that_rules_it_out_says_nothing_was_changed(server, provider, work, code, error):
+    server.faults.append(status("PUT", code))
+    with pytest.raises(error):
+        await provider.create(work, LUNCH)
+
+
+async def test_a_create_whose_uid_is_there_says_so(server, provider, work):
+    from service.providers.calendar.base import AlreadyThere
+    server.faults.append(status("PUT", 412))                      # it arrived between the look and the write
+    with pytest.raises(AlreadyThere):
+        await provider.create(work, LUNCH)
+    server.faults.clear()
+    await provider.create(work, LUNCH)
+    with pytest.raises(AlreadyThere):
+        await provider.create(work, LUNCH)
+    _, found = await provider.find_uid(work, LUNCH.uid)
+    server.faults.append(status("PUT", 412))
+    with pytest.raises(NotWritten) as caught:
+        await provider.move(found, LUNCH.start + 3600, LUNCH.end + 3600)
+    assert not isinstance(caught.value, AlreadyThere)
+
+
+async def test_a_write_of_harbor_s_own_stops_when_it_quits_meanwhile(server, provider, work, monkeypatch):
+    send = provider._dav.send
+
+    async def quitting(method, *args, **more):
+        if method == "PUT":
+            monkeypatch.setattr(executors, "_closing", True)
+        return await send(method, *args, **more)
+    provider._dav.send = quitting
+    with pytest.raises(executors.NotNow):
+        await provider.create(work, LUNCH)
+    assert server.requests("PUT") == []

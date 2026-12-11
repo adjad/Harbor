@@ -330,7 +330,7 @@ async def test_only_a_list_harbor_can_change_is_accepted(both, server):
 async def test_a_pass_started_by_a_change_is_not_held_back_by_it_and_waits_when_harbor_quits(
         both, server, monkeypatch):
     store, provider = both
-    action = executors.Start()
+    action = executors.Start(checked=True)
     action.give_up()
     token = executors._current.set(action)
     try:
@@ -338,7 +338,7 @@ async def test_a_pass_started_by_a_change_is_not_held_back_by_it_and_waits_when_
         await sync.sync_once(store)
     finally:
         executors._current.reset(token)
-    assert set(await there(provider, server)) == {"Buy stamps"} and action.begun is False
+    assert set(await there(provider, server)) == {"Buy stamps"} and action.end() == 0
     store.create("Pay rent")
     with monkeypatch.context() as quitting:
         quitting.setattr(executors, "_closing", True)

@@ -1,13 +1,6 @@
-"""The CalDAV provider against a real server, Radicale, on this computer.
-
-Skipped where Radicale isn't installed.
-"""
+"""The CalDAV provider and the reminder sync against a real server, Radicale, in the live job."""
 from __future__ import annotations
 
-import importlib.util
-import socket
-import subprocess
-import sys
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -19,12 +12,8 @@ from service.linux import executors
 from service.providers.calendar import ical, rules
 from service.providers.calendar.base import AUTH_FAILED, NewEvent, NotWritten, ProviderError
 from service.providers.calendar.caldav import CalDAVProvider, discover
+from tests.linux.harness.accounts import PASSWORD, USER
 
-# Test by test, not the whole module: a file with nothing in it counts as a failure in Simulation QA.
-pytestmark = pytest.mark.skipif(importlib.util.find_spec("radicale") is None,
-                                reason="Radicale isn't installed here")
-
-USER, PASSWORD = "sam", "open-sesame"
 BERLIN = ZoneInfo("Europe/Berlin")
 
 
@@ -52,53 +41,18 @@ WEEK = (at(2026, 3, 23), at(2026, 4, 6))           # the clocks change on 29 Mar
 
 
 @pytest.fixture
-def server(tmp_path):
+def server(dav_server):
     """The address of a Radicale with one user, two calendars and a task list."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    (tmp_path / "users").write_text(f"{USER}:{PASSWORD}\n")
-    (tmp_path / "config").write_text(f"""
-[server]
-hosts = 127.0.0.1:{port}
-[auth]
-type = htpasswd
-htpasswd_filename = {tmp_path / 'users'}
-htpasswd_encryption = plain
-[rights]
-type = owner_only
-[storage]
-filesystem_folder = {tmp_path / 'collections'}
-[logging]
-level = warning
-""")
-    with open(tmp_path / "log", "wb") as log:
-        process = subprocess.Popen([sys.executable, "-m", "radicale", "--config", str(tmp_path / "config")],
-                                   stdout=log, stderr=log)
-        address = f"http://127.0.0.1:{port}"
-        try:
-            for _ in range(200):
-                try:
-                    httpx.get(address + "/.web", timeout=1, trust_env=False)
-                    break
-                except httpx.HTTPError:
-                    assert process.poll() is None, (tmp_path / "log").read_text()
-                    time.sleep(0.1)
-            else:
-                pytest.fail((tmp_path / "log").read_text())
-            with client(address) as other:
-                other.request("PROPFIND", f"/{USER}/", headers={"Depth": "0"})    # makes the user's home
-                for name, title, kind in (("work", "Work", "VEVENT"), ("home", "Home", "VEVENT"),
-                                          ("tasks", "Tasks", "VTODO")):
-                    reply = other.request("MKCALENDAR", f"/{USER}/{name}/", content=f"""<?xml version="1.0"?>
+    address = dav_server.url.rstrip("/")
+    with client(address) as other:
+        other.request("PROPFIND", f"/{USER}/", headers={"Depth": "0"})    # makes the user's home
+        for name, title, kind in (("work", "Work", "VEVENT"), ("home", "Home", "VEVENT"), ("tasks", "Tasks", "VTODO")):
+            reply = other.request("MKCALENDAR", f"/{USER}/{name}/", content=f"""<?xml version="1.0"?>
 <C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:set><D:prop>
 <D:displayname>{title}</D:displayname><C:supported-calendar-component-set><C:comp name="{kind}"/>
 </C:supported-calendar-component-set></D:prop></D:set></C:mkcalendar>""".encode())
-                    assert reply.status_code == 201, reply.text
-            yield address
-        finally:
-            process.terminate()
-            process.wait(10)
+            assert reply.status_code == 201, reply.text
+    return address
 
 
 def client(address: str) -> httpx.Client:
@@ -265,3 +219,39 @@ async def test_todos(provider):
         await provider.delete_todo(rent)
     await provider.delete_todo(done)
     assert await provider.find_todo(tasks, "t-1@i-1") is None
+
+
+async def test_reminders_stay_the_same_as_a_list_on_the_server(provider, on_linux, monkeypatch, tmp_path):
+    from service import paths
+    from service.providers.calendar import accounts
+    from service.providers.tasks import sync
+    from service.providers.tasks.store import ReminderStore
+    monkeypatch.setattr(paths, "MOE_DIR", tmp_path)
+    monkeypatch.setattr(sync, "_lists", {})
+    monkeypatch.setattr(accounts, "providers", lambda: [provider])
+    store, due = ReminderStore(tmp_path / "reminders.json"), at(2027, 3, 27, 18)
+    await sync._read_lists()
+    tasks = await named(provider, "Tasks")
+    sync.choose(provider.key, tasks)
+    rent = store.create("Pay rent", due_ts=due)["id"]
+    bins = store.create("Bins", due_ts=due, repeat="FREQ=WEEKLY")["id"]
+    await provider.put_todo(tasks, "phone-1", ical.build_todo("phone-1", "Call Robin", due_date="2027-03-28", now=due))
+    await sync.sync_once(store)
+
+    async def on_the_server():
+        return {item.todo.summary: item for item in (await provider.read_todos(tasks)).todos}
+    there = await on_the_server()
+    assert set(there) == {row["title"] for row in store.open()} == {"Pay rent", "Bins", "Call Robin"}
+    store.update(rent, title="Pay the rent", due_ts=due + 3600)
+    store.complete(bins)
+    await provider.update_todo(there["Call Robin"], lambda calendar: ical.complete_todo(calendar, now=due))
+    await sync.sync_once(store)
+    there = await on_the_server()
+    assert {title: item.todo.due_ts for title, item in there.items()} == {
+        "Pay the rent": due + 3600, "Bins": at(2027, 4, 3, 18)}
+    assert {row["title"]: row["due_ts"] for row in store.open()} == {
+        "Pay the rent": due + 3600, "Bins": at(2027, 4, 3, 18)}
+    await provider.delete_todo(there["Pay the rent"])
+    store.delete(bins)
+    await sync.sync_once(store)
+    assert await on_the_server() == {} and store.open() == [] and sync.status()["error"] == ""

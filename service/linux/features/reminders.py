@@ -36,7 +36,7 @@ def start(app) -> None:
     from service.providers.tasks import tools as reminder_tools
     reminder_tools.install()
     for kind in executor.KINDS:
-        executors.register(kind, executor.handle)
+        executors.register(kind, executor.handle, calls_begin=True)
     hub.listen("sync_assistant_sources_now", lambda event: feed.refresh_soon()
                if "reminders" in (event.get("sources") or ["reminders"]) else None)
     capabilities.background(feed.run(), "reminders")

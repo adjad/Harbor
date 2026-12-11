@@ -55,7 +55,7 @@ def linux(monkeypatch, tmp_path, desktop):
     monkeypatch.setattr(reminders, "_items", None)
     monkeypatch.setattr(user_hours, "in_quiet_hours", lambda moment=None: False)
     for kind in executor.KINDS:
-        executors.register(kind, executor.handle)
+        executors.register(kind, executor.handle, calls_begin=True)
     undo = tools.install()
     yield
     undo()
@@ -528,7 +528,7 @@ async def test_a_reminder_change_cut_off_while_its_thread_waits_saves_nothing(mo
         finally:
             done.set()
     monkeypatch.setattr(executor, "run", slow)
-    action = executors.Start()
+    action = executors.Start(checked=True)
 
     async def act():
         executors._current.set(action)
@@ -540,4 +540,32 @@ async def test_a_reminder_change_cut_off_while_its_thread_waits_saves_nothing(mo
     await asyncio.gather(task, return_exceptions=True)
     free.set()
     assert await asyncio.to_thread(done.wait, 5)
-    assert reminders.all() == [] and action.begun is False
+    assert reminders.all() == [] and action.end() == 0
+
+
+@pytest.mark.parametrize("kind", executor.KINDS)
+@pytest.mark.parametrize("then", ["landed", "unreadable"])
+async def test_failed_is_said_only_when_the_file_proves_it(monkeypatch, kind, then):
+    """A save can report an error and still have been made, and a saved change can be unreadable."""
+    row = reminders.create("Buy stamps")
+    target = {"source_id": source_id(row), "expected_title": "Buy stamps", "expected_due_ts": None}
+    payload = {"create_reminder": {"title": f"Water the fern ({then})", "due_ts": ts(at(3)), "commitment_kind": "reminder"},
+               "update_reminder": {**target, "title": "Buy ten stamps", "due_ts": ts(at(3))},
+               "complete_reminder": target, "delete_reminder": target}[kind]
+    write, find = store_module.paths.private_write_bytes, executor._find
+    saved = []
+
+    def landed(path, data):
+        write(path, data)
+        saved.append(1)
+        if then == "landed":
+            raise OSError(5, "Input/output error")
+
+    def read(*args):
+        if saved and then == "unreadable":
+            raise StoreError("Harbor couldn't open its reminders file.")
+        return find(*args)
+    monkeypatch.setattr(store_module.paths, "private_write_bytes", landed)
+    monkeypatch.setattr(executor, "_find", read)
+    said = await outbox.request(kind, payload)
+    assert saved and said["status"] == ("succeeded" if then == "landed" else "unknown"), said

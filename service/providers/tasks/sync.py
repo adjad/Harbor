@@ -225,7 +225,7 @@ class _Pass:
             try:
                 if await self.pair(key, link, rows.get(key), there.get(link["uid"]), key in finished):
                     there.pop(link["uid"], None)
-            except (NotWritten, WriteUnknown, executors.NotAttempted) as exc:
+            except (NotWritten, WriteUnknown, executors.NotNow) as exc:
                 # The next pass reads both sides again and goes on from what it finds.
                 _log.info("a synced reminder has to wait for the next pass (%s)", type(exc).__name__)
                 self.skipped += 1
@@ -235,7 +235,7 @@ class _Pass:
 
     async def there(self, write, *args) -> None:
         """One change on the server. Nobody waits for it, so no action's time limit applies
-        (executors.unwaited); NotAttempted when Harbor is quitting."""
+        (executors.unwaited); NotNow when Harbor is quitting."""
         with executors.unwaited():
             await write(*args)
 
@@ -316,7 +316,7 @@ class _Pass:
                                        due_ts=state["due_ts"], due_date=state["due_date"], time_zone=zone or "",
                                        rrule=state["repeat"], now=time.time())
                 await self.there(self.provider.put_todo, self.list_id, uid, data)
-            except (NotWritten, WriteUnknown, executors.NotAttempted, ValueError) as exc:
+            except (NotWritten, WriteUnknown, executors.NotNow, ValueError) as exc:
                 _log.info("a reminder could not be added to the list yet (%s)", type(exc).__name__)
                 self.skipped += 1
                 continue

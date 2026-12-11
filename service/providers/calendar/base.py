@@ -31,6 +31,11 @@ class NotWritten(Exception):
     """Nothing was changed, for certain. ``str(exc)`` is one plain sentence."""
 
 
+class AlreadyThere(NotWritten):
+    """A create was refused because its uid is already in the calendar. A uid belongs to one
+    action, so that is the event itself: executor.py looks it up, and never calls it failed."""
+
+
 class WriteUnknown(Exception):
     """The change may or may not have been made. ``str(exc)`` is one plain sentence."""
 

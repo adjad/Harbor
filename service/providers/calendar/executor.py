@@ -12,9 +12,11 @@ import asyncio
 import hashlib
 import logging
 
+from service.linux import executors
 from service.linux.executors import NotAttempted
 from service.providers.calendar import accounts, hub, rules
-from service.providers.calendar.base import Found, NewEvent, NotWritten, ProviderError, WriteUnknown
+from service.providers.calendar.base import (AlreadyThere, Found, NewEvent, NotWritten, ProviderError,
+                                             WriteUnknown)
 
 _log = logging.getLogger(__name__)
 
@@ -69,6 +71,10 @@ async def _create(event: dict) -> dict:
                    all_day=all_day, date=event.get("due_date") or "", time_zone=zone or "")
     try:
         lost = await _write(provider.create(calendar.id, new))
+    except AlreadyThere:
+        # This action's own event: it landed, whatever this request was told. Looked up below.
+        executors.begin()
+        lost = "Your calendar already has this event, but Harbor couldn't read it back"
     except NotWritten as exc:
         return _failed(str(exc))
     try:

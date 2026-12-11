@@ -31,7 +31,7 @@ from service import google_calendar_source as C
 from service.linux import executors
 from service.providers.calendar import ics
 from service.providers.calendar.base import (
-    NOT_CONNECTED, SCOPE_MISSING, SIGN_IN_EXPIRED, CalendarInfo, CalendarProvider, Facts, Found,
+    AlreadyThere, NOT_CONNECTED, SCOPE_MISSING, SIGN_IN_EXPIRED, CalendarInfo, CalendarProvider, Facts, Found,
     NewEvent, NotWritten, ProviderError, Snapshot, WriteUnknown, account_key)
 
 # Changing events. `calendar.readonly` stays needed beside it: the list of calendars
@@ -437,8 +437,10 @@ class GoogleCalendarProvider(CalendarProvider):
     # --- changing ------------------------------------------------------------------
 
     async def _write(self, method: str, path: str, *, nothing: str, params: dict,
-                     body: dict | None = None, etag: str = "", refusals: dict[int, str]) -> dict | None:
-        """Send one change. `nothing` ends the sentence of a refusal ("nothing was moved")."""
+                     body: dict | None = None, etag: str = "", refusals: dict[int, str],
+                     taken: str = "") -> dict | None:
+        """Send one change. `nothing` ends the sentence of a refusal ("nothing was moved").
+        `taken` is for a create: a 409 then means that its id is already there."""
         account = self.label
         if account not in G.connected_accounts():
             raise NotWritten(f"{DISCONNECTED}; {nothing}")
@@ -465,6 +467,8 @@ class GoogleCalendarProvider(CalendarProvider):
             return answer
         if not 400 <= status < 500 or status == 408:
             raise WriteUnknown(UNKNOWN)
+        if status == 409 and taken:
+            raise AlreadyThere(taken)
         if status in refusals:
             raise NotWritten(refusals[status])
         if status == 401:
@@ -510,7 +514,7 @@ class GoogleCalendarProvider(CalendarProvider):
         already = "Google Calendar already has this event; nothing was added"
         try:
             if await self.find_uid(calendar_id, event.uid):
-                raise NotWritten(already)
+                raise AlreadyThere(already)
         except ProviderError as exc:
             raise NotWritten(f"{exc}; {nothing}") from None
         private = {"harborActionId": event.uid}
@@ -532,8 +536,8 @@ class GoogleCalendarProvider(CalendarProvider):
         if event.notes:
             body["description"] = event.notes
         answer = await self._write("POST", f"calendars/{C._quote(calendar_id)}/events", nothing=nothing,
-                                   params={"sendUpdates": "none"}, body=body,
-                                   refusals={409: already, 404: f"{NO_CALENDAR}; {nothing}"})
+                                   params={"sendUpdates": "none"}, body=body, taken=already,
+                                   refusals={404: f"{NO_CALENDAR}; {nothing}"})
         source_id = self._source_id(answer["id"])
         self._where[source_id] = calendar_id
         return source_id

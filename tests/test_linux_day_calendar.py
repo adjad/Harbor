@@ -1035,11 +1035,11 @@ async def test_a_block_held_back_because_harbor_is_quitting_is_not_a_lost_one(ho
 
 async def test_an_action_that_ran_out_of_time_does_not_hold_back_day_s_blocks(home):
     writer, cal = await enabled_writer()
-    action = executors.Start()
+    action = executors.Start(checked=True)
     action.give_up()
     token = executors._current.set(action)
     try:
         assert (await writer.sync(plan_for(STUDY), cal, now=NOW)).created == 1
     finally:
         executors._current.reset(token)
-    assert action.begun is False
+    assert action.end() == 0

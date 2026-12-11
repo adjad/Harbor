@@ -52,45 +52,68 @@ def _read_back(row: dict | None, event: dict) -> dict:
     return result
 
 
-def run(event: dict, store: ReminderStore = reminders) -> dict:
-    """Blocking (one small file): call it off the event loop."""
+def _find(event: dict, store: ReminderStore) -> dict | None:
+    return (store.by_action(event["action_id"]) if event["type"] == "create_reminder"
+            else store.get(event["source_id"]))
+
+
+def _save(event: dict, store: ReminderStore) -> None:
     kind = event["type"]
     timed = {"due_date": event.get("due_date")} if event.get("all_day") else {"due_ts": event.get("due_ts")}
-    try:
-        if kind == "create_reminder":
-            executors.begin()
-            row = store.create(event["title"], kind=event["commitment_kind"],
-                               action_id=event["action_id"], **timed)
-            return _read_back(store.get(row["id"]), event)
-        row = store.get(event["source_id"])
-        if row is None or row.get("completed_ts") is not None:
-            return _failed(_GONE)
-        if not _is_target(row, event):
-            return _failed(_CHANGED)
-        if kind not in KINDS:
-            return _failed("Harbor can't do that with a reminder.")
-        executors.begin()
-        if kind == "update_reminder":
-            store.update(event["source_id"], title=event["title"], **timed)
-            return _read_back(store.get(event["source_id"]), event)
-        done = {"ok": True, "status": "succeeded", "error": "", "source_id": event["source_id"]}
-        if kind == "complete_reminder":
-            was_due = due(row)
-            store.complete(event["source_id"])
-            after = store.get(event["source_id"])
-            # A repeating one is finished for this time and stays in the list for its next.
-            finished = after is not None and after.get("done_ts") is not None and (
-                after.get("completed_ts") is not None or after.get("done_due") == was_due)
-            return {**done, "is_completed": True} if finished else _unknown(
-                "Harbor couldn't confirm that the reminder was finished.")
-        if kind == "delete_reminder":
-            store.delete(event["source_id"])
-            return {**done, "is_absent": True} if store.get(event["source_id"]) is None else _unknown(
-                "Harbor couldn't confirm that the reminder was deleted.")
+    if kind == "create_reminder":
+        store.create(event["title"], kind=event["commitment_kind"], action_id=event["action_id"], **timed)
+    elif kind == "update_reminder":
+        store.update(event["source_id"], title=event["title"], **timed)
+    elif kind == "complete_reminder":
+        store.complete(event["source_id"])
+    else:
+        store.delete(event["source_id"])
+
+
+def _outcome(event: dict, before: dict | None, after: dict | None) -> dict:
+    kind = event["type"]
+    if kind in ("create_reminder", "update_reminder"):
+        return _read_back(after, event)
+    done = {"ok": True, "status": "succeeded", "error": "", "source_id": event["source_id"]}
+    if kind == "complete_reminder":
+        # A repeating one is finished for this time and stays in the list for its next.
+        finished = after is not None and after.get("done_ts") is not None and (
+            after.get("completed_ts") is not None or after.get("done_due") == due(before))
+        return {**done, "is_completed": True} if finished else _unknown(
+            "Harbor couldn't confirm that the reminder was finished.")
+    return {**done, "is_absent": True} if after is None else _unknown(
+        "Harbor couldn't confirm that the reminder was deleted.")
+
+
+def run(event: dict, store: ReminderStore = reminders) -> dict:
+    """Blocking (one small file): call it off the event loop. "Failed" is said only before
+    anything is saved, or when the file, read again after a save that failed, is unchanged."""
+    kind = event["type"]
+    if kind not in KINDS:
         return _failed("Harbor can't do that with a reminder.")
+    try:
+        before = _find(event, store)
     except StoreError as exc:
-        # The file is replaced whole or not at all, so a failed save changed nothing.
         return _failed(str(exc))
+    if kind != "create_reminder":
+        if before is None or before.get("completed_ts") is not None:
+            return _failed(_GONE)
+        if not _is_target(before, event):
+            return _failed(_CHANGED)
+    executors.begin()
+    problem = ""
+    try:
+        _save(event, store)
+    except StoreError as exc:
+        problem = str(exc)
+    try:
+        after = _find(event, store)
+    except StoreError:
+        return _unknown("Harbor couldn't read its reminders file afterwards, so it can't say whether this was saved.")
+    # On a home folder kept on a server, a save can report an error and still have been made.
+    if problem and after == before and not (kind == "create_reminder" and after):
+        return _failed(problem)
+    return _outcome(event, before, after)
 
 
 def look_up(event: dict, store: ReminderStore = reminders) -> dict | None:

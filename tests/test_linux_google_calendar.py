@@ -893,7 +893,7 @@ def test_a_block_harbor_wrote_on_a_mac_is_day_s_not_a_meeting(cloud, mine):
 @pytest.mark.parametrize("change", ["create", "move", "remove"])
 def test_an_answer_given_while_google_renews_the_sign_in_stops_the_request(cloud, mine, change):
     cloud.add(timed("lunch", "Lunch", TEN))
-    action = executors.Start()
+    action = executors.Start(checked=True)
 
     async def late():
         found = None if change == "create" else await mine.find(sid("lunch"), TEN)
@@ -929,7 +929,7 @@ def test_an_answer_given_while_google_renews_the_sign_in_stops_the_request(cloud
 
 @pytest.mark.parametrize("where", ["renewing", "sending"])
 def test_google_s_own_limit_says_nothing_was_done_only_when_nothing_was_sent(cloud, mine, where):
-    action = executors.Start()
+    action = executors.Start(checked=True)
 
     def ask(request):
         renewing = request.url.host == "oauth2.googleapis.com"
@@ -956,4 +956,17 @@ def test_google_s_own_limit_says_nothing_was_done_only_when_nothing_was_sent(clo
     finally:
         mine.__dict__.pop("_send", None)
     assert len(cloud.writes) == (0 if where == "renewing" else 1)
-    assert action.begun is (where == "sending")
+    assert action.end() == (1 if where == "sending" else 0)
+
+
+def test_an_id_google_already_has_is_this_event_and_not_a_refusal(cloud, mine):
+    cloud.on = lambda request: failure(409, "duplicate") if request.method == "POST" else None
+    with pytest.raises(base.AlreadyThere):
+        run(mine.create(ME, new()))
+
+
+def test_an_event_seen_there_before_the_insert_is_this_event_too(cloud, mine):
+    run(mine.create(ME, new()))
+    with pytest.raises(base.AlreadyThere):
+        run(mine.create(ME, new()))
+    assert len(cloud.writes) == 1

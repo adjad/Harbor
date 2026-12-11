@@ -166,7 +166,7 @@ def start(app) -> None:
     from service.providers.calendar import executor, hub, tools as calendar_tools
     calendar_tools.install()
     for kind in executor.KINDS:
-        executors.register(kind, executor.handle)
+        executors.register(kind, executor.handle, calls_begin=True)
     events.listen("sync_assistant_sources_now", lambda event: hub.refresh_soon()
                   if "calendar" in (event.get("sources") or ["calendar"]) else None)
     _register_screens()

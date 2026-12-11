@@ -27,7 +27,7 @@ import httpx
 from service.linux import executors
 from service.providers.calendar import ical, ics, recurrence
 from service.providers.calendar.base import (
-    AUTH_FAILED, UNREACHABLE, CalendarInfo, CalendarProvider, Found, NewEvent, NotWritten, ProviderError,
+    AlreadyThere, AUTH_FAILED, UNREACHABLE, CalendarInfo, CalendarProvider, Found, NewEvent, NotWritten, ProviderError,
     Snapshot, WriteUnknown, account_key,
 )
 from service.providers.calendar.ics import DAY, MAX_EVENTS, Refused, read_body, safe_url, tls, unlogged
@@ -288,15 +288,16 @@ class _Dav:
     # Writes ---------------------------------------------------------------------------
 
     async def write(self, method: str, url: httpx.URL, headers: dict[str, str], body: bytes = b"", *,
-                    changed: str = _CHANGED) -> None:
-        """Sent once. Returns when the server says it is done; else NotWritten or WriteUnknown."""
+                    changed: str = _CHANGED, taken: str = "") -> None:
+        """Sent once. Returns when the server says it is done; else NotWritten or WriteUnknown.
+        `taken` is for a create: a 412 then means that its uid is already there."""
         refused = "The calendar server refused the change; nothing was changed"
         executors.start()        # outside an action this is a mistake in Harbor, not an unknown outcome
         try:
             async with asyncio.timeout(_WRITE_SECONDS):
                 status, _, _ = await self.send(method, url, body=body, headers=headers, limit=None,
                                                begin=executors.begin)
-        except executors.NotAttempted:           # the person has been answered: nothing was sent
+        except (executors.NotAttempted, executors.NotNow):       # begin() refused: nothing was sent
             raise
         except ProviderError as exc:             # no password: nothing was sent
             raise NotWritten(str(exc)) from None
@@ -310,8 +311,9 @@ class _Dav:
         if status in (200, 201, 204):
             return
         if status == 412:
-            raise NotWritten(changed)
-        if status in (401, 403, 404, 405, 409, 413, 415, 507) or 300 <= status < 400:
+            raise AlreadyThere(taken) if taken else NotWritten(changed)
+        # Each of these says the server didn't do it. A 302 or 303 can follow a change that was made.
+        if status in (301, 307, 308, 401, 403, 404, 405, 409, 413, 415, 507):
             raise NotWritten(refused)
         raise WriteUnknown(_UNKNOWN)
 
@@ -773,12 +775,12 @@ class CalDAVProvider(CalendarProvider):
         taken = f"That {'to-do' if kind == 'VTODO' else 'event'} is already there; nothing was added"
         try:
             if (await self._by_uid(collection, kind, uid))[0]:
-                raise NotWritten(taken)
+                raise AlreadyThere(taken)
         except ProviderError as exc:
             raise NotWritten(f"{str(exc).rstrip('.')}; nothing was added") from None
         url = _file(collection.url, uid)
         await self._dav.write("PUT", url, {"If-None-Match": "*", "Content-Type": "text/calendar; charset=utf-8"}, data,
-                              changed=taken)
+                              taken=taken)
         self._cache.pop(collection.info.id, None)
         return _Resource(url, "", data)
 

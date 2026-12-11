@@ -62,7 +62,7 @@ PROBLEM_BROKEN = "Something went wrong while adding blocks to your calendar."
 
 # The server refused, or Harbor is quitting (executors.unwaited): nothing was written, and the next
 # run tries again.
-_NOTHING_WRITTEN = (NotWritten, executors.NotAttempted)
+_NOTHING_WRITTEN = (NotWritten, executors.NotNow)
 
 
 class Hold(Exception):

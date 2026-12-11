@@ -22,7 +22,7 @@ from service.linux import capabilities, executors
 from service.linux.features import calendar as feature
 from service.providers.calendar import accounts, api, base, caldav, executor, google, hub
 from service.providers.calendar import tools as calendar_tools
-from service.providers.calendar.base import (CalendarInfo, CalendarProvider, Facts, Found, NotWritten,
+from service.providers.calendar.base import (AlreadyThere, CalendarInfo, CalendarProvider, Facts, Found, NotWritten,
                                              ProviderError, Snapshot, WriteUnknown)
 from service.tools import assistant_tools
 from service.tools.registry import REGISTRY
@@ -124,7 +124,7 @@ def linux(monkeypatch, tmp_path):
     with assistant_store.transaction() as db:
         db.execute("DELETE FROM commitments WHERE source='calendar'")
     for kind in executor.KINDS:
-        executors.register(kind, executor.handle)
+        executors.register(kind, executor.handle, calls_begin=True)
     undo = calendar_tools.install()
     yield
     undo()
@@ -801,3 +801,22 @@ def test_day_s_blocks_and_the_reminder_sync_only_run_in_their_own_tasks():
                for path in root.rglob("*.py") for name in ("run_if_due", "sync_once")
                if re.search(rf"await (?:\w+\.)?{name}\(", path.read_text(encoding="utf-8"))}
     assert callers == {("providers/calendar/hub.py", "run_if_due"), ("providers/tasks/sync.py", "sync_once")}
+
+
+@pytest.mark.parametrize("readable", [True, False])
+async def test_an_event_the_server_says_is_there_already_is_never_called_failed(mine, monkeypatch, readable):
+    """Its uid belongs to this one change, so it landed: "failed" would get a second one made."""
+    create, find = mine.create, mine.find_uid
+
+    async def twice(*args):
+        await create(*args)
+        if not readable:
+            async def down(*_args):
+                raise ProviderError("The server is down.")
+            monkeypatch.setattr(mine, "find_uid", down)
+        raise AlreadyThere("That event is already there; nothing was added")
+    monkeypatch.setattr(mine, "create", twice)
+    said = await outbox.request("create_calendar_event", {
+        "title": "Lunch", "when_ts": at(26), "duration_min": 60, "location": ""})
+    assert said["status"] == ("succeeded" if readable else "unknown"), said
+    assert len(mine.rows) == 1
