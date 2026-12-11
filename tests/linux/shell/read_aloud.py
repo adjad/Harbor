@@ -58,7 +58,7 @@ for node in walk(app):
     if role in CONTROLS:
         print(f"  {role}: {name or '(no name)'}")
         heard.append(name)
-        available[name] = states.contains(Atspi.StateType.ENABLED) and states.contains(Atspi.StateType.SENSITIVE)
+        available[name] = states.contains(Atspi.StateType.SENSITIVE)     # GTK never reports ENABLED
         if not name:
             unnamed.append(role)
 missing = [e for e in options.expect if e not in heard]

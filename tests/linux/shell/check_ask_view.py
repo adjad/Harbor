@@ -225,6 +225,9 @@ def test_a_press_that_comes_with_an_approval_allows_nothing(view, title):
     button = press_at_once(view, title)
     assert [waits(b) for b in buttons(view.card_slot, "Deny") + view.card_slot.get_first_child().yes] == [False, True, True]
     assert view.model.pending and view.ctx.api.sent("POST", "/agent/approve") == []
+    while not button.get_width():           # its first layout comes with the next frame
+        GLib.MainContext.default().iteration(True)
+    assert waits(button)
     place = button.compute_bounds(view)[1]
     assert becomes_ready(view, button, view.model.pending)
     after = button.compute_bounds(view)[1]
