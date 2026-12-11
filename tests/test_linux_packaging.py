@@ -113,6 +113,40 @@ def test_the_shell_package_tree_ships_with_its_data_files_and_without_developmen
     assert (out / "pages/day/look.css").read_text() == "pages/day/look.css"
 
 
+NATIVE_PARTS = ("harbor-wl-helper", "layer-shell/libgtk4-layer-shell.so.0",
+                "layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib", "licenses/gtk4-layer-shell.txt",
+                "licenses/ext-idle-notify-v1.txt", "licenses/idle-inhibit-unstable-v1.txt",
+                "licenses/wlr-foreign-toplevel-management-unstable-v1.txt")
+
+
+def _native(folder: Path) -> Path:
+    for name in NATIVE_PARTS:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(name)
+    return folder
+
+
+def test_the_compiled_parts_ship_with_their_notices(inputs, tmp_path):
+    tarball, _ = _build(inputs, tmp_path / "dist", native=_native(tmp_path / "native"))
+    with tarfile.open(tarball) as tar:
+        top = "harbor-linux-9.8.7-x86_64"
+        assert tar.getmember(f"{top}/lib/harbor/harbor-wl-helper").mode == 0o755
+        tar.getmember(f"{top}/lib/harbor/layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib")
+        tar.getmember(f"{top}/share/doc/harbor/native-licenses/gtk4-layer-shell.txt")
+        assert "gtk4-layer-shell 1.3.0" in tar.extractfile(f"{top}/share/doc/harbor/THIRD-PARTY-NOTICES.md").read().decode()
+
+
+@pytest.mark.parametrize("change", ["missing", "extra"])
+def test_compiled_parts_that_are_not_the_expected_ones_stop_the_build(inputs, tmp_path, change):
+    native = _native(tmp_path / "native")
+    if change == "missing":
+        (native / "licenses" / "gtk4-layer-shell.txt").unlink()
+    else:
+        (native / "harbor-other").write_text("")
+    with pytest.raises(build_tarball.BuildError, match="native parts"):
+        _build(inputs, tmp_path / "dist", native=native)
+
+
 def test_layout_and_metadata(inputs, tmp_path):
     tarball, digest = _build(inputs, tmp_path / "dist")
     assert tarball.name == "harbor-linux-9.8.7-x86_64.tar.xz"

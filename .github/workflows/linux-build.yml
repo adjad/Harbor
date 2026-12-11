@@ -243,6 +243,10 @@ jobs:
         with:
           path: dist/.downloads
           key: harbor-linux-archives-${{ matrix.arch }}-${{ hashFiles('linux/engine.lock.json') }}
+      - name: Install what Harbor's compiled parts need
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc make meson ninja-build pkg-config libgtk-4-dev libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev
       # The commit recorded is the checked-out candidate, not the pull request's
       # merge commit that GITHUB_SHA names.
       - name: Build the package
@@ -251,7 +255,8 @@ jobs:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           version="$(python3 -c 'import json; print(json.load(open("build-support/toolchain.json"))["version"])')"
-          python3 linux/packaging/build_tarball.py --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
+          linux/packaging/build_native.sh "$RUNNER_TEMP/native"
+          python3 linux/packaging/build_tarball.py --native "$RUNNER_TEMP/native" --arch "$ARCH" --version "$version" --commit "$CANDIDATE_SHA" --out dist/
           tarball="dist/harbor-linux-$version-$ARCH.tar.xz"
           test -f "$tarball"
           (cd dist && sha256sum "$(basename "$tarball")") | tee "$tarball.sha256"

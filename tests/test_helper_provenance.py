@@ -198,6 +198,10 @@ LINUX_WORKFLOW = 'linux-build.yml'
 LINUX_LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-linux-test.lock']
 LINUX_APT_INSTALL = ['sudo', 'apt-get', 'install', '--no-install-recommends', '-y']
 LINUX_APT_LINE = [*LINUX_APT_INSTALL, 'python3-gi', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
+# What linux/packaging/build_native.sh compiles with.
+LINUX_NATIVE_LINE = [*LINUX_APT_INSTALL, *(
+    'gcc make meson ninja-build pkg-config libgtk-4-dev libwayland-dev wayland-protocols '
+    'gobject-introspection libgirepository1.0-dev').split()]
 LINUX_APT_UPDATE_LINE = ['sudo', 'apt-get', 'update']
 # The live tests' list is kept in tests/linux/apt.txt and tests/linux/<part>/apt.txt. run.py
 # refuses any entry that is not a plain package name.
@@ -302,7 +306,7 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
     linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
-                     tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE)}
+                     tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE), tuple(LINUX_NATIVE_LINE)}
 
 
 def _linux_steps(*lines):

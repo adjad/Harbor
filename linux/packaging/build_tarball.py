@@ -332,7 +332,8 @@ def python_source_notes(python: tuple[str, str], commit: str) -> list[str]:
 def third_party_notices(lock: Lock, engine_license: str, python_license: str,
                         llama_licences: dict[str, bytes | None] | None = None,
                         python_components: list[tuple[str, str, bytes]] | None = None,
-                        python_sources: list[str] | None = None, wheels: list[str] | None = None) -> str:
+                        python_sources: list[str] | None = None, wheels: list[str] | None = None,
+                        native: bool = False) -> str:
     doc = lock.doc
     model = doc["model"]
     llama_licences = llama_licences or {}
@@ -392,6 +393,15 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         lines += [f"- {label}: python-licenses/{name}" for label, name, _ in python_components]
         lines.append("")
         lines += python_sources or []
+    if native:
+        lines += [
+            "## Compiled parts",
+            "",
+            "lib/harbor/layer-shell/ holds gtk4-layer-shell 1.3.0 (MIT), used where the distribution has none.",
+            "lib/harbor/harbor-wl-helper is Harbor's own and has three Wayland protocol definitions compiled in.",
+            "Their notices are in native-licenses/ beside this file.",
+            "",
+        ]
     lines += [
         f"## Model: {model['repo']} ({model['license']})",
         "",
@@ -431,6 +441,9 @@ def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
     os.chmod(target, mode)
+
+
+EXTENSION_SUFFIXES = (".js", ".json", ".css", ".svg", ".xml")
 
 
 def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] = (".py",)) -> None:
@@ -481,6 +494,22 @@ def copy_desktop_files(share: Path, version: str, build_time: datetime) -> None:
     _copy(HERE / "harbor-symbolic.svg", icons / "symbolic" / "apps" / f"{APP_ID}-symbolic.svg")
 
 
+def copy_native(native: Path, lib: Path, doc: Path) -> None:
+    """What build_native.sh compiled: exactly these files, and a notice for each thing in them."""
+    programs = {"harbor-wl-helper": 0o755, "layer-shell/libgtk4-layer-shell.so.0": 0o644,
+                "layer-shell/girepository-1.0/Gtk4LayerShell-1.0.typelib": 0o644}
+    notices = {f"licenses/{name}.txt" for name in (
+        "gtk4-layer-shell", "ext-idle-notify-v1", "idle-inhibit-unstable-v1",
+        "wlr-foreign-toplevel-management-unstable-v1")}
+    found = {path.relative_to(native).as_posix() for path in native.rglob("*") if not path.is_dir()}
+    if found != notices | set(programs):
+        raise BuildError(f"the native parts are not the expected ones: {sorted(found ^ (notices | set(programs)))}")
+    for name, mode in programs.items():
+        _copy(native / name, lib / name, mode)
+    for name in sorted(notices):
+        _copy(native / name, doc / "native-licenses" / Path(name).name)
+
+
 def compile_bytecode(python_dir: Path, stage: Path, folders: list[Path]) -> None:
     """Ship compiled Python, so a first start does not compile the whole service in a folder
     it may not write to. unchecked-hash: the files never change after the build, and no
@@ -524,7 +553,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
           repo: Path = REPO, requirements: Path = RUNTIME_LOCK,
           wheel_installer: Callable[..., None] = install_wheels, wheel_dir: Path | None = None,
           bytecode: Callable[[Path, Path, list[Path]], None] | None = None, llama_licenses: Path = LLAMA_LICENSE_SOURCE,
-          python_licenses: Path = PYTHON_LICENSE_SOURCE) -> tuple[Path, str]:
+          python_licenses: Path = PYTHON_LICENSE_SOURCE, native: Path | None = None) -> tuple[Path, str]:
     if arch not in ARCHES:
         raise BuildError(f"unsupported architecture {arch}")
     check_archive(python_archive, lock.python_asset(arch))
@@ -549,6 +578,10 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         copy_tree(LINUX / "doctor" / "harbor_doctor", lib / "shell" / "harbor_doctor")
         if (LINUX / "jail").is_dir():
             copy_tree(LINUX / "jail", lib / "jail")
+        if (LINUX / "gnome-extension").is_dir():
+            copy_tree(LINUX / "gnome-extension", lib / "gnome-extension", EXTENSION_SUFFIXES)
+        if native is not None:
+            copy_native(native, lib, stage / "share" / "doc" / "harbor")
         copy_sources(repo, sources, lib / "backend")
         if not (lib / "backend" / "service" / "main.py").is_file():
             raise BuildError("service/main.py is not among the packaged sources")
@@ -600,7 +633,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
             _write_bytes(doc / "python-licenses" / name, data)
         _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(
             lock, engine_license, python_license, llama_licences, python_components,
-            python_source_notes(python_pin, commit), wheel_licences.notice_lines(wheels)))
+            python_source_notes(python_pin, commit), wheel_licences.notice_lines(wheels), native is not None))
         for record in wheels:
             for path in record["added"]:
                 _copy(path, doc / "wheel-licenses" / record["name"] / path.name)
@@ -635,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python-archive", type=Path)
     parser.add_argument("--engine-archive", type=Path)
     parser.add_argument("--wheel-dir", type=Path)
+    parser.add_argument("--native", type=Path, help="the folder build_native.sh filled")
     parser.add_argument("--build-time", help="ISO-8601; default SOURCE_DATE_EPOCH, else now")
     args = parser.parse_args(argv)
     try:
@@ -647,7 +681,7 @@ def main(argv: list[str] | None = None) -> int:
             arch=args.arch, version=args.version or repo_version(), commit=args.commit,
             build_time=_build_time(args.build_time), out=out, python_archive=python_archive,
             engine_archive=engine_archive, lock=lock, sources=service_files(REPO),
-            wheel_dir=args.wheel_dir,
+            wheel_dir=args.wheel_dir, native=args.native,
             bytecode=compile_bytecode if platform.system() == "Linux" and host_arch() == args.arch else None)
     except (BuildError, fetch.FetchError, ValueError, OSError, tarfile.TarError,
             subprocess.CalledProcessError) as error:
