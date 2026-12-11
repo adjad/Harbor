@@ -408,9 +408,20 @@ def after_a_reset():
     check("there is a chat to forget", bool(old.model.turns) or bool(old.model.chats))
     old.model.box = "half a question"
     old.model.ctx.hold("test")
+    old.model.ctx.on_hide(lambda: 1 / 0)        # a page's mistake as it goes
+    shown, notify = [], app.notify
+    app.notify = lambda notice, done=lambda ok: None: (shown.append(notice.key), done(True))
+    reminder = {"type": "reminder", "event_id": "r-reset", "title": "Call the library", "commitment_id": "c",
+                "stage": "soon", "when_label": "at 2 PM"}
+    app._event(reminder)
+    app._event(reminder)
+    check("a reminder is shown once", len(shown) == 1, shown)
     card.notice("Text to Priya: Sent")
     app.service.events.emit({"type": "was_reset", "left": []})
     check("a notice from before is gone", "Priya" not in card.line.get_text(), card.line.get_text())
+    app._event(reminder)
+    app.notify = notify
+    check("after a reset it is shown again, for the notification went too", len(shown) == 2, shown)
     new = card.widget("ask")
     check("every page is made anew", new is not old and card.widget("tall") is None and card.widget("day") is None)
     check("the old page is gone from the card", old.get_parent() is None and not card.state.holding("ask:test"))
@@ -422,7 +433,10 @@ def after_a_reset():
     new.model.box = "What's on today?"
     new.model.submit()
     yield Until(lambda: len(new.model.turns) == 2 and not new.model.busy)
-    check("the new page answers", len(new.model.turns) == 2 and "Harbor was reset" in card.line.get_text(), card.line.get_text())
+    today = time.localtime()
+    check("the new page answers", len(new.model.turns) == 2, new.model.turns)
+    check("the card says when", card.line.get_text() == f"Harbor was reset on {today.tm_mday} {time.strftime('%B', today)}.",
+          card.line.get_text())
     card.close()
     yield Until(lambda: not card.window.get_visible(), 5)
     yield from what_a_reset_left()
@@ -435,7 +449,8 @@ def what_a_reset_left():
     card.notice("Text to Priya: Sent")
     app.service.events.emit({"type": "was_reset", "left": [sentence]})
     yield Until(lambda: closer() and not card.reveal.moving, 5)
-    check("what a reset could not delete is said", f"Harbor was reset. {sentence}" in words(card.window), words(card.window))
+    check("what a reset could not delete is said, and when", f"Harbor was reset on {time.localtime().tm_mday} " in words(card.window)
+          and f". {sentence}" in words(card.window), words(card.window))
     check("and nothing from before", not card.line.get_visible() and "Priya" not in words(card.window), words(card.window))
     yield from picture("left-behind")
     check("the whole card is on the screen with it", *on_screen())
@@ -457,6 +472,9 @@ def what_a_reset_left():
     yield Until(lambda: not card.reveal.moving, 5)
     check("the person closes it, and it is gone for good", sentence not in words(card.window) and not Settings().get("resetLeft"))
     check("the keyboard is still somewhere", card.window.get_focus() is not None and card.window.get_focus().get_mapped())
+    app.service.events.emit({"type": "was_reset", "left": [sentence]})
+    app.service.events.emit({"type": "was_reset", "left": None})
+    check("a reset that begins takes it away", not card.kept.get_visible() and not Settings().get("resetLeft"))
     app.service.events.emit({"type": "was_reset", "left": [sentence]})
     app.service.events.emit({"type": "was_reset", "left": []})
     check("a later reset that deleted everything takes it away", not card.kept.get_visible() and not Settings().get("resetLeft"))

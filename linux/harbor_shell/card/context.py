@@ -131,7 +131,7 @@ class Context:
         self._card = _Nobody()
         self.api.end()
         self.events.end()
-        self.hidden()
+        self.hidden()       # last: a page's own handler may fail
 
     def widened(self, wide: bool) -> None:
         for fn in list(self._wide):

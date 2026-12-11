@@ -524,6 +524,44 @@ def test_after_a_reset_the_card_forgets_before_anything_can_reach_the_new_servic
     service.close()
 
 
+def test_the_card_forgets_before_the_launcher_can_end_a_reset(server):
+    """The launcher deletes the service's mark once the reset is over; quitting after that and before
+    the card has forgotten must not leave the card's files."""
+    loop, order, started = Loop(), [], []
+    launcher = FakeLauncher(server.server_port)
+    launcher.reset_problems = ["One file could not be deleted."]
+
+    def start(_say, _agreed):
+        order.append("launcher")
+        return launcher
+
+    service = Service(start, loop.post, reset_due=lambda: True)
+    service.events.on("was_reset", lambda e: order.append((e["left"], e["forgotten"])))
+    service.events.on("changed", lambda _e: started.append(1))
+    service.begin()
+    loop.until(lambda: started)
+    assert order == [(None, False), "launcher", (["One file could not be deleted."], True)]
+    service.close()
+
+
+def test_without_a_reset_marker_nothing_is_forgotten(server):
+    loop, heard, started = Loop(), [], []
+    service = Service(lambda _say, _agreed: FakeLauncher(server.server_port), loop.post, reset_due=lambda: False)
+    service.events.on("was_reset", heard.append)
+    service.events.on("changed", lambda _e: started.append(1))
+    service.begin()
+    loop.until(lambda: started)
+    assert heard == []
+    service.close()
+
+
+def test_the_mark_is_looked_for_where_the_service_keeps_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path))
+    assert backend._reset_marker() is False
+    (tmp_path / ".reset-pending").write_text("{}")
+    assert backend._reset_marker() is True
+
+
 def test_quitting_while_the_card_forgets_does_not_wait_for_it(server):
     posted = []
     launcher = FakeLauncher(server.server_port)

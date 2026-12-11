@@ -204,6 +204,17 @@ class Closing(Exception):
     """Harbor is quitting, so nothing more is started."""
 
 
+def _reset_marker() -> bool:
+    """The service's mark that a reset has begun and is not over (launcher.finish_reset reads it)."""
+    from .. import paths
+    from ..launcher import RESET_MARKER
+
+    try:
+        return (paths.data_root() / RESET_MARKER).exists()
+    except OSError:
+        return False
+
+
 class Service:
     """Starts Harbor's service, watches it, and starts it again when asked.
 
@@ -213,8 +224,10 @@ class Service:
     that it raises an error with `download_gb` when the model is missing, and the state is then
     "down" with that size in `download_gb`."""
 
-    def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None]):
+    def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None],
+                 reset_due: Callable[[], bool] | None = None):
         self.api, self.events = Api(post), Events()
+        self._reset_due = reset_due or _reset_marker
         self._start, self._post = start, post
         self._state = {"state": "starting", "detail": ""}
         self._wake = threading.Event()
@@ -285,6 +298,14 @@ class Service:
                 last[0] = (line, part)
                 self._tell("starting", line, **({} if part is None else {"download": part}))
 
+        begun = False
+        if self._reset_due():
+            # Before the launcher, which deletes the marker once the reset is over: if Harbor ends between the
+            # two, the card would keep its own files for good.
+            self._forget(None)
+            if self._closing:
+                return "Harbor is closing."
+            begun = True
         try:
             self.launcher = self._start(say, agreed)
         except Closing:
@@ -299,7 +320,7 @@ class Service:
             return ""
         left = getattr(self.launcher, "reset_problems", None)
         if left is not None:
-            self._forget(list(left))
+            self._forget(list(left), forgotten=begun)
             if self._closing:
                 return ""
         self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
@@ -308,19 +329,20 @@ class Service:
         threading.Thread(target=self._listen, args=(handle,), name="harbor-events", daemon=True).start()
         return ""
 
-    def _forget(self, left: list[str]) -> None:
-        """Waits until the card has forgotten what it held. Until then nothing can reach the new service,
-        so nothing old can be saved there again."""
-        forgotten = threading.Event()
+    def _forget(self, left: list[str] | None, forgotten: bool = False) -> None:
+        """Waits until the card has heard about the reset: `left` None when it has begun, else what it
+        could not delete once it is over; `forgotten` when the card was told at the beginning of this start.
+        Until then nothing can reach the new service, so nothing old can be saved there again."""
+        heard = threading.Event()
 
         def tell() -> None:
             try:
-                self.events.emit({"type": "was_reset", "left": left})
+                self.events.emit({"type": "was_reset", "left": left, "forgotten": forgotten})
             finally:
-                forgotten.set()
+                heard.set()
 
         self._post(tell)
-        while not forgotten.wait(0.05) and not self._closing:
+        while not heard.wait(0.05) and not self._closing:
             pass
 
     def _watch(self) -> None:

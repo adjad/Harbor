@@ -175,11 +175,14 @@ class Card:
 
     def forget_pages(self, then: str) -> None:
         """Throws away every page with all it holds, and shows `then` newly made. For after a reset."""
-        self._unsay()
+        self.unsay()
         self._questions.refuse_all()
         self._next_question()
         for page, host in self._hosts.items():
-            host.ctx.end()
+            try:
+                host.ctx.end()
+            except Exception:  # noqa: BLE001 - its connection has already gone; the others must go too
+                traceback.print_exc(file=sys.stderr)
             if host.widget is not None and host.widget.get_parent() is not None:
                 self.stack.remove(host.widget)
             for reason in self.state.holds(page):
@@ -551,7 +554,7 @@ class Card:
         self.window.child_focus(Gtk.DirectionType.TAB_FORWARD)      # or the keyboard would be nowhere
         self.keep("")
 
-    def _unsay(self) -> None:
+    def unsay(self) -> None:
         if self._notice_timer:
             GLib.source_remove(self._notice_timer)
             self._notice_timer = 0
