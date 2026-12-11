@@ -295,6 +295,8 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         subject = str(args.get("subject", "")).strip() or "(no subject)"
         body = str(args.get("body", "")).strip() or "(empty)"
         header = f"To: {to}" + (f"\nCc: {cc}" if cc else "") + f"\nSubject: {subject}"
+        if tool == "send_email" and (sent_from := _bound_sender(args)):
+            header = f"From: {sent_from}\n{header}"
         return f"{header}\n\n{body}"
     if tool == "schedule_send":
         from service.tools.timeranges import BadWhen, resolve_when
@@ -1055,6 +1057,13 @@ def _self_not_invented(to: str, body: str = "") -> str:
     return ", ".join(dict.fromkeys(kept))
 
 
+def _bound_sender(args: dict) -> str:
+    """The account prepare_send_recipient settled this email on (Linux), or ""."""
+    from service.tools.registry import is_host_bound
+    value = args.get("sent_from")
+    return str(value) if is_host_bound(value) else ""
+
+
 def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
     """(args, problem): settle a send's recipient once, BEFORE its card.
 
@@ -1109,6 +1118,16 @@ def prepare_send_recipient(tool, args: dict) -> tuple[dict, str | None]:
         return args, (_own_address_guard(to, tool, confirmed)
                       or (_own_address_guard(handle, tool, confirmed, to)
                           if handle else None))
+    if tool == "send_email" and hostplatform.IS_LINUX:
+        # Settled with the recipient: the card shows it, and the approved email goes out
+        # from it or not at all, whatever Settings says by then.
+        from service.providers.mail import executor
+        from service.tools.registry import host_bound_arg
+        args = {k: v for k, v in args.items() if k != "sent_from"}
+        sender = executor.new_mail_sender()
+        if isinstance(sender, str):
+            return args, _not_sent(f"(NOT sent — {sender})", question=sender)
+        args["sent_from"] = host_bound_arg(sender.address)
     resolved: list[str] = []
     for r in _split_recipients(to):
         if _EMAIL_RE.match(r):
@@ -1294,7 +1313,7 @@ def _prepare_scheduled(args: dict) -> tuple[dict, str | None]:
 )
 @_tracked_send("send_email")
 async def send_email(to: str, subject: str, body: str, cc: str = "",
-                     confirmed_self_send: bool = False) -> str:
+                     confirmed_self_send: bool = False, sent_from: str = "") -> str:
     if (msg := _own_address_guard(to, "send_email", confirmed_self_send)):
         return msg
     # Repair the model's over-escaping only when no card showed this text. An
@@ -1345,9 +1364,11 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
                           "email signed '[Your Name]' is worse than one with no sign-off.)"))
 
     _dispatching(f"the email to {', '.join(recipients)}")
+    account = _bound_sender({"sent_from": sent_from})
     res = await app_request("send_email", {
         "to": recipients, "cc": copies,
         "subject": subject or "", "body": body or "",
+        **({"account": account} if account else {}),
     })
     if res.get("ok") is not True or ("status" in res and res["status"] != "succeeded"):
         if not (res.get("ok") is False and res.get("status") == "not_attempted"

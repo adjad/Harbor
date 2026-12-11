@@ -99,6 +99,12 @@ def _sender(payload: dict) -> Account | dict:
     return _can_send(account) or account
 
 
+def new_mail_sender() -> Account | str:
+    """The account a new email would go from now, for its card, or the sentence why there is none."""
+    account = _sender({})
+    return account["error"] if isinstance(account, dict) else account
+
+
 def _can_send(account: Account) -> dict | None:
     if account.auth_expired:
         return _no(f"The sign-in for {account.address} has expired. Reconnect it in Settings. Nothing was sent.",

@@ -105,3 +105,72 @@ def test_messages_are_asked_again_once_email_can_be_sent(monkeypatch, there):
     monkeypatch.setattr(connect, "register", lambda: None)
     mail.start(None)
     assert order == (["registered", "messages"] if there else ["registered"])
+
+
+# --- which account a new email goes out from ------------------------------------------------------
+
+MAIL = {"to": "dana@example.com", "subject": "Lunch", "body": "Noon?"}
+
+
+@pytest.fixture
+def senders(monkeypatch):
+    from service.providers.mail import accounts
+    from service.providers.mail.base import READ, SEND, Account
+    box = SimpleNamespace(have={a: Account(a, "imap", frozenset({READ, SEND}))
+                                for a in ("sam@example.com", "work@example.org")}, chosen="sam@example.com", sent=[])
+    monkeypatch.setattr(accounts, "everyone", lambda: dict(box.have))
+    monkeypatch.setattr(accounts, "default_sender", lambda: box.have.get(box.chosen))
+
+    async def request(kind, payload, **_):
+        box.sent.append((kind, payload))
+        return {"ok": True, "status": "succeeded", "dispatch_started": True}
+    monkeypatch.setattr(A, "app_request", request)
+    return box
+
+
+def test_the_card_names_the_sender_and_a_later_choice_cant_move_it(linux, senders):
+    import asyncio
+    args, problem = A.prepare_send_recipient(REGISTRY["send_email"], dict(MAIL))
+    card = A.confirm_preview("send_email", args)
+    assert not problem and card.startswith("From: sam@example.com\nTo: dana@example.com\n") is linux
+    assert linux or args == MAIL
+    senders.chosen = "work@example.org"
+    asyncio.run(A.send_email(**args))
+    [(kind, payload)] = senders.sent
+    assert kind == "send_email" and payload.get("account") == ("sam@example.com" if linux else None)
+
+
+def test_a_model_cannot_choose_the_sender(linux, senders):
+    import asyncio
+
+    from service.tools import registry
+    forged = {**MAIL, "sent_from": "work@example.org"}
+    assert registry._validate_args(REGISTRY["send_email"], forged, host_bound=True)
+    assert "work@" not in A.confirm_preview("send_email", forged)
+    asyncio.run(A.send_email(**forged))
+    assert "account" not in senders.sent[0][1]
+    if linux:
+        args, _ = A.prepare_send_recipient(REGISTRY["send_email"], forged)
+        assert args["sent_from"] == "sam@example.com" and not registry._validate_args(
+            REGISTRY["send_email"], args, host_bound=True)
+
+
+def test_no_card_when_no_account_can_send_or_none_is_chosen(linux, senders):
+    senders.chosen = ""
+    _, problem = A.prepare_send_recipient(REGISTRY["send_email"], dict(MAIL))
+    assert ("Choose which one" in (problem or "")) is linux
+    senders.have.clear()
+    _, problem = A.prepare_send_recipient(REGISTRY["send_email"], dict(MAIL))
+    assert ("No connected email account" in (problem or "")) is linux and not senders.sent
+
+
+def test_an_account_removed_after_the_card_sends_nothing(monkeypatch, senders):
+    import asyncio
+
+    from service.providers.mail import executor
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    del senders.have["sam@example.com"]
+    senders.chosen = "work@example.org"
+    out = asyncio.run(executor.send_email({"to": ["dana@example.com"], "subject": "x", "body": "y",
+                                           "account": "sam@example.com"}))
+    assert out["status"] == "not_attempted" and "isn't connected" in out["error"]

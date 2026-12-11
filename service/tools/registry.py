@@ -659,6 +659,8 @@ HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     "send_message": frozenset({"resolved_to"}),
     # The one chat id a send_chat card was settled on (prepare_send_recipient).
     "send_chat": frozenset({"resolved_to"}),
+    # Linux: the account an email's card said it goes out from (prepare_send_recipient).
+    "send_email": frozenset({"sent_from"}),
 }
 
 

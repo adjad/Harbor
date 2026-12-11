@@ -11,6 +11,8 @@ Draft. Only what is merged belongs in the final text; lines marked (not merged) 
   Harbor says so and never sends it again by itself. (not merged)
 - Search, attachments, sent mail and sender checks cover every connected account. When one can't be reached, Harbor
   names it. (not merged)
+- The card for a new email shows which account it goes out from, and it is sent from that account or not at all. When no
+  saved contact matches a name, Harbor asks about people you've emailed. (not merged)
 - Contacts come from Google, a CardDAV server, a folder of `.vcf` files, or the people you have written to. Harbor also
   keeps its own list. (not merged)
 - "Draft an email" opens a filled-in message in your own mail app, where you review and send it. It needs a desktop with the Email portal, and it can't be a reply in a thread.
