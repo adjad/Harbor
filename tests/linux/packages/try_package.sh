@@ -85,27 +85,25 @@ grep -q "test answer from the stand-in model" /out/answer.txt || {
 }
 
 step "the window"
+failed=0
 # shellcheck disable=SC2086 # a list of package names
 more $screen
 as_person "Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     export DISPLAY=:7 GSK_RENDERER=cairo
-    dbus-run-session -- harbor window >/tmp/window.log 2>&1 & window=\$!; sleep 25
-    import -window root /tmp/window.png; cat /tmp/window.log
-    kill -0 \$window || { echo 'the window ended by itself' >&2; exit 1; }"
-cp /tmp/window.png "/out/window-$ID.png"
-drawn "/out/window-$ID.png"
-if grep -q "^Traceback" /tmp/window.log; then echo "the window failed" >&2; exit 1; fi
+    dbus-run-session -- sh /repo/tests/linux/packages/window_opens.sh" >/tmp/window.log 2>&1 || failed=1
+cat /tmp/window.log
+cp /tmp/window.png "/out/window-$ID.png" || failed=1
+if grep -q "^Traceback" /tmp/window.log; then failed=1; fi
+[ $failed = 0 ] || { echo "the window failed" >&2; exit 1; }
 pkill -u person || true
 
 # A press on an old notification, or another program's call: nothing runs, and the bus starts it.
 step "the bus starts Harbor, and a command opens a page"
 as_person 'Xvfb :8 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     export DISPLAY=:8 GSK_RENDERER=cairo
-    dbus-run-session -- sh /repo/tests/linux/packages/bus_start.sh'
-for picture in bus search; do
-    cp "/tmp/$picture.png" "/out/$picture-$ID.png"
-    drawn "/out/$picture-$ID.png"
-done
+    dbus-run-session -- sh /repo/tests/linux/packages/bus_start.sh' || failed=1
+for picture in bus search; do cp "/tmp/$picture.png" "/out/$picture-$ID.png" || failed=1; done
+[ $failed = 0 ] || { echo "the bus could not start Harbor" >&2; exit 1; }
 pkill -u person || true
 
 # The same scripts run as for a new version; what they must not do is clean up as for a removal.

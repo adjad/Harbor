@@ -38,6 +38,7 @@ mkdir /tmp/kwin && cp "$(command -v kwin_wayland)" /tmp/kwin/kwin_wayland
 cat >/tmp/session.sh <<'SESSION'
 # The compositor's own private session bus; "$1" is gnome or kwin.
 set -eu
+. /repo/tests/linux/packages/pictures.sh
 export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo
 export QT_FORCE_STDERR_LOGGING=1       # Fedora's Qt would write to a journal no one reads here
 case "$1" in
@@ -75,29 +76,31 @@ done
 sleep 8
 alive $compositor "$1"
 ready || true
+sleep 2
+shot /tmp/shots/before.png
 export WAYLAND_DISPLAY=harbor-test GDK_BACKEND=wayland
 harbor window &
 window=$!
-sleep 25
+shown /tmp/shots/before.png "/tmp/shots/desktop-$1.png" shot
+sleep 15        # until the service is up, and longer than the card stays by itself
 ready || true
-sleep 2
+harbor ctl open
+shown /tmp/shots/before.png "/tmp/shots/desktop-$1.png" shot
 alive $compositor "$1"
 alive $window "Harbor's window"
-shot "/tmp/shots/desktop-$1.png"
 kill $window $compositor 2>/dev/null || true
 SESSION
 
 failed=0
 for desktop in gnome kwin; do
     step "$desktop"
-    rm -rf /run/user/1000/harbor-test*
-    as_person "timeout 180 dbus-run-session -- sh /tmp/session.sh $desktop" >"/out/$desktop.log" 2>&1 || true
+    rm -rf /run/user/1000/harbor-test* /tmp/shots/before.png
+    worked=yes
+    as_person "timeout 180 dbus-run-session -- sh /tmp/session.sh $desktop" >"/out/$desktop.log" 2>&1 || worked=no
     pkill -u person || true
     sleep 2
     tail -25 "/out/$desktop.log"
     cp "/tmp/shots/desktop-$desktop.png" "/out/$ID-$desktop.png" 2>/dev/null || true
-    worked=yes
-    drawn "/out/$ID-$desktop.png" || worked=no
     if grep -q "^Traceback" "/out/$desktop.log"; then echo "Harbor's window failed on $desktop" >&2; worked=no; fi
     judge "$ID" "$desktop" $worked "/out/$desktop.log" "/out/$ID-$desktop.png" /out/known-failure.txt || failed=1
 done

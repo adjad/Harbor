@@ -1,9 +1,14 @@
-# Sourced by the container tests. A picture proves something only if Harbor was still running
-# when it was taken and it shows more than an empty screen.
-drawn() {     # drawn PICTURE: some colours, not one flat black
-    [ -s "$1" ] || { echo "no picture: $1" >&2; return 1; }
-    colours=$(identify -format %k "$1") || return 1
-    [ "$colours" -ge 8 ] || { echo "an empty screen ($colours colours): $1" >&2; return 1; }
+# Sourced by the container tests. A picture proves something only if Harbor's own window is in it.
+shown() {     # shown BEFORE AFTER COMMAND: COMMAND takes a picture; take them until Harbor is in one
+    tries=0
+    while :; do
+        rm -f "$2"; "$3" "$2" >/dev/null || true
+        if said=$(/usr/bin/python3 -B /repo/tests/linux/packages/harbor_shown.py "$1" "$2" 2>&1); then
+            echo "$said"; return 0
+        fi
+        tries=$((tries + 1)); [ $tries -lt 25 ] || { echo "Harbor's window is not shown: $said" >&2; return 1; }
+        sleep 1
+    done
 }
 
 # The one combination that is allowed to fail, and the only reason it may have. Not proven is not the
