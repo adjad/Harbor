@@ -3,7 +3,7 @@ name: Linux build
 # Harbor on Linux (minimum build, see linux/README.md): the Python suite on
 # Linux, the relocatable package, and a smoke test of that package with the
 # pinned llama.cpp engine and model. Not a release path and not part of the
-# macOS gates; nothing here signs, publishes or uses secrets.
+# macOS gates; nothing here signs, publishes or is given a key.
 
 on:
   pull_request:
