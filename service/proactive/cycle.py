@@ -2253,7 +2253,10 @@ def google_mail_status(now: float | None = None) -> tuple[list[str], list[str], 
     reasons = {email: _unread_reason(email, accounts[email], gmail_source._errors.get(email, ""),
                                      (mail._external_accounts.get(email) or {}).get("headers_error", ""))
                for email in unread}
-    return sorted(read), sorted(unread), reasons
+    # A locked account may not even be listed as connected, so it is added here.
+    for email in _locked_mail():
+        reasons[email] = "locked"
+    return sorted(set(read) - set(reasons)), sorted(reasons), reasons
 
 
 def _other_mail_accounts() -> dict[str, dict]:
@@ -2266,6 +2269,18 @@ def _other_mail_accounts() -> dict[str, dict]:
     except ImportError:                        # this build reads no other mail
         return {}
     return reader.connected()
+
+
+def _locked_mail() -> dict[str, str]:
+    """{address: what to do} for the accounts whose saved sign-in can't be opened now, because the
+    keyring is locked or missing. Only on Linux. Reads no keyring."""
+    if not hostplatform.IS_LINUX:
+        return {}
+    try:
+        from service.providers.mail import reader
+        return {str(a): str(why) for a, why in reader.locked().items()}
+    except (ImportError, AttributeError):      # this build reads no other mail
+        return {}
 
 
 def _unread_reason(email: str, item: dict, error: str, headers_error: str) -> str:
@@ -2362,7 +2377,8 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
     app names the account. Both lists are echoed (``mail_read_by``,
     ``mail_unread_by``) so the app applies the same rule, with
     ``mail_unread_reasons`` ({address: "reconnect" | "syncing"}) so it says
-    "reconnect" only when the person has to."""
+    "reconnect" only when the person has to. On Linux an account can also be
+    "locked", with what to do about it in ``mail_locked`` ({address: sentence})."""
     google_mail = sorted(str(a) for a in google_mail or () if a)
     google_unread = sorted(str(a) for a in google_unread or () if a)
     unread = []
@@ -2380,8 +2396,11 @@ def honest(view: dict, coverage, google_mail=(), google_unread=(), unread_reason
     view["mail_read_by"] = google_mail
     view["mail_unread_by"] = google_unread
     reasons = unread_reasons if isinstance(unread_reasons, dict) else {}
-    view["mail_unread_reasons"] = {a: ("reconnect" if reasons.get(a) == "reconnect" else "syncing")
+    view["mail_unread_reasons"] = {a: (reasons[a] if reasons.get(a) in ("reconnect", "locked") else "syncing")
                                    for a in google_unread}
+    if "locked" in view["mail_unread_reasons"].values():
+        said = _locked_mail()
+        view["mail_locked"] = {a: said.get(a, "") for a, why in view["mail_unread_reasons"].items() if why == "locked"}
     if "calendar" in unread:
         for key in ("summary", "lede"):
             if isinstance(view.get(key), str):

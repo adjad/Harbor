@@ -361,11 +361,17 @@ def test_ask_about_a_row_opens_ask_with_the_words_typed_in():
     assert not d.api.sent("POST", "/assistant/ask") if hasattr(d.api, "sent") else True
 
 
-def test_review_opens_study_with_the_slides():
+def test_review_makes_flash_cards_from_the_slides():
     d = day()
-    d.press("review", "need:study:qa:lab5") if d.find("review", "need:study:qa:lab5") else None
-    page, args = d.ctx.opened[0] if d.ctx.opened else ("study", {})
-    assert page == "study"
+    plan = d.p.plan
+    deadline = next(x for x in plan.deadlines if x.review is not None and x.review.offered)
+    asked = []
+    d.p.find = lambda _id: object()
+    d.p.deadline = lambda _plan, _item: deadline
+    d.ctx.open = lambda page, **args: asked.append((page, args))
+    d.act(("review", "row"))
+    assert asked == [("study", {"make": "flashcards", "title": deadline.title, "count": 8, "pages": [
+        {"source_id": "qa-deck-6", "page": n} for n in (2, 3, 4, 5, 6)]})]
 
 
 def test_study_blocks_add_to_the_calendar_and_undo():

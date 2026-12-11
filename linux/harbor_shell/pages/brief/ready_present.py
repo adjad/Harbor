@@ -15,6 +15,7 @@ from ...logic import proactive_models as pm
 from ...logic.brief_summary import BriefReady
 from ...logic.day_types import NeedsYouRowAction
 from ...logic.proactive_found import FoundModel
+from ..day.live import make_cards
 from . import emails_present, ready_build as rb, ready_rows as rr
 from .ready_shapes import (Btn, Found, Panel, ReadyBody, ReplyView, Tabs)
 
@@ -330,8 +331,7 @@ class ReadyPresenter:
 
     def do_study_review(self, ref: str, _arg: str = "") -> None:
         card = self._study[ref]
-        pages = [{"source_id": p.source_id, "page": p.page} for p in card.action.pages]
-        self.ctx.open("study", make="flashcards", pages=pages, count=card.review_count, title=card.action.title)
+        make_cards(self.ctx, card.action.pages, card.action.title)
 
     def do_study_more(self, _ref: str = "", _arg: str = "") -> None:
         self.ctx.open("study")

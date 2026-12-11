@@ -11,7 +11,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, List
+from typing import Any, ClassVar, Dict, List
 from zoneinfo import ZoneInfo
 
 
@@ -22,22 +22,32 @@ class UncheckedMail:
     "reconnect" only when the person has to act on the sign-in; anything else is a check Harbor hasn't
     finished (a sync restored at launch, or one running late). Either way mail is only partly read,
     never an all-clear."""
+    UNLOCK: ClassVar[str] = "Your saved sign-in is locked. Unlock it in Settings, then try again."
     # `List`: the class has a `list` method of its own, which `list[str]` would meet.
     reconnect: List[str] = field(default_factory=list)
     syncing: List[str] = field(default_factory=list)
+    # Linux only: accounts whose saved sign-in is locked away, and the service's sentence on what to do.
+    locked: Dict[str, str] = field(default_factory=dict, metadata={"vector": False})
 
     @classmethod
-    def from_unread_by(cls, unread_by: list[str], reasons: dict[str, str]) -> UncheckedMail:
+    def from_unread_by(cls, unread_by: list[str], reasons: dict[str, str],
+                       locked: dict[str, str] | None = None) -> UncheckedMail:
+        shut = {a: (locked or {}).get(a) or cls.UNLOCK for a in unread_by if reasons.get(a) == "locked"}
         return cls(reconnect=[a for a in unread_by if reasons.get(a) == "reconnect"],
-                   syncing=[a for a in unread_by if reasons.get(a) != "reconnect"])
+                   syncing=[a for a in unread_by if reasons.get(a) != "reconnect" and a not in shut], locked=shut)
+
+    def _unlock(self) -> str:
+        return " ".join(dict.fromkeys(self.locked.values()))
 
     @property
     def is_empty(self) -> bool:
-        return not self.reconnect and not self.syncing
+        return not self.reconnect and not self.syncing and not self.locked
 
     @property
     def headline(self) -> str:
         """The row's short line."""
+        if self.locked:
+            return "Couldn't check " + self.list([*self.reconnect, *self.locked])
         if not self.reconnect:
             return f"Harbor hasn't finished checking {self.list(self.syncing)} yet"
         return "Couldn't check " + self.list(self.reconnect)
@@ -45,6 +55,9 @@ class UncheckedMail:
     @property
     def detail(self) -> str:
         """The sentence under it."""
+        if self.locked:
+            others = UncheckedMail(self.reconnect, self.syncing)
+            return self._unlock() + ("" if others.is_empty else " " + (others.detail if self.reconnect else others.sentence))
         if not self.reconnect:
             return "Harbor will show that mail once it has checked."
         fix = f"Reconnect {'it' if len(self.reconnect) == 1 else 'them'} in Harbor's Settings > Privacy so Harbor can read that mail."
@@ -54,6 +67,8 @@ class UncheckedMail:
     def sentence(self) -> str:
         """The top line's words for it."""
         parts: list[str] = []
+        if self.locked:
+            parts.append(f"Harbor couldn't check {self.list(list(self.locked))}. {self._unlock()}")
         if self.reconnect:
             parts.append(f"Harbor couldn't check {self.list(self.reconnect)}. Reconnect in Settings.")
         if self.syncing:

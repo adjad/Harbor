@@ -10,6 +10,7 @@ from ...logic.day_actions import DayReminderCancel
 from ...logic.day_study import (BlockOutcomeSucceeded, StudyBlockCalendar)
 from ...logic.day_timeline import DayTimeline
 from ...logic.day_types import DayCalendar, NeedsYouRowAction
+from .live import make_cards
 
 UNDO_SECONDS = 8
 WENT_WRONG = "That didn't go through. Try again."
@@ -372,7 +373,7 @@ class Actions:
         deadline = self.deadline(plan, item) if item is not None and plan is not None else None
         if deadline is None or deadline.review is None or not deadline.review.offered:
             return
-        self.ctx.open("study", review=deadline.title, pages=[vars(p) for p in deadline.review.pages])
+        make_cards(self.ctx, deadline.review.pages, deadline.title)
 
     # ---- calendar events: cancel, move
 

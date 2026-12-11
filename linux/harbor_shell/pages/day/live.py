@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from ... import paths
 from ...logic.day_shared import TodayStore
+from ...logic.day_study import StudyBriefCard
 from ...logic.day_types import local_zone_name
 
 
@@ -75,6 +76,12 @@ class Live:
             self.open_url(target.url)
         else:
             self.open_app(target.kind)
+
+
+def make_cards(ctx: Any, pages: list[Any], title: str) -> None:
+    """Study makes flash cards from these slides, at once."""
+    ctx.open("study", make="flashcards", pages=[{"source_id": p.source_id, "page": p.page} for p in pages],
+             count=StudyBriefCard.review_count, title=title)
 
 
 _live: Live | None = None

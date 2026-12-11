@@ -209,5 +209,18 @@ def test_google_and_other_mailboxes_are_judged_together(linux, mailboxes):
                                              {"ada@gmail.com": "syncing", "club@mail.example": "reconnect"})
 
 
+def test_a_locked_account_is_named_with_what_to_do(linux, mailboxes):
+    from service.providers.mail import reader
+    said = "Unlock your keyring, then try again."
+    # One Harbor already lists, and a Google account it can't list while the keyring is locked.
+    reader.locked = lambda: {"ada@mail.example": said, "ada@gmail.com": said}
+    status = cycle.google_mail_status(NOW)
+    assert status == ([], ["ada@gmail.com", "ada@mail.example", "club@mail.example"],
+                      {"ada@gmail.com": "locked", "ada@mail.example": "locked", "club@mail.example": "reconnect"})
+    view = cycle.honest({}, [dict(source="email", ready=True)], *status)
+    assert view["unread"] == ["email"] and view["mail_locked"] == {"ada@gmail.com": said, "ada@mail.example": said}
+
+
 def test_on_a_mac_only_google_accounts_are_asked_about(mac, mailboxes):
+    sys.modules["service.providers.mail.reader"].locked = lambda: {"ada@gmail.com": "locked"}
     assert cycle.google_mail_status(NOW) == ([], [], {})

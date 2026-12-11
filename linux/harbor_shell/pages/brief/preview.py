@@ -525,7 +525,6 @@ def _tile_open(ctx: Any) -> Any:
 
 def _blocked(ctx: Any) -> None:
     use(ctx, variant("blocked"))
-    ctx.settings["harbor.firstRun.started"] = True
 
 
 def _panel(name: str, ref: str = "", arg: str = "", **state: bool) -> Any:

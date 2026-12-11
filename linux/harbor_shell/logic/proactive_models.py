@@ -619,6 +619,8 @@ class ProactiveState:
     mail_unread_by: list[str] = field(default_factory=list)
     # Why each of those wasn't checked: "reconnect" or "syncing".
     mail_unread_reasons: dict[str, str] = field(default_factory=dict)
+    # Linux only: for each "locked" one, the sentence on what to do.
+    mail_locked: dict[str, str] = field(default_factory=dict, metadata={"vector": False})
     stats: Stats | None = None
     # Harbor is catching the Brief up after a long absence, so what shows is from before.
     updating: bool = False
@@ -654,6 +656,9 @@ class ProactiveState:
         reasons = c.get("mail_unread_reasons")
         out.mail_unread_reasons = (dict(reasons) if isinstance(reasons, dict)
                                    and all(isinstance(v, str) for v in reasons.values()) else {})
+        locked = c.get("mail_locked")
+        if isinstance(locked, dict):
+            out.mail_locked = {a: v for a, v in locked.items() if isinstance(v, str)}
         owner = c.get("owner")
         if isinstance(owner, dict):
             out.owner_id = lenient_string(owner, "id") or "me"
@@ -684,7 +689,7 @@ class ProactiveState:
 
     @property
     def unchecked_mail(self) -> UncheckedMail:
-        return UncheckedMail.from_unread_by(self.mail_unread_by, self.mail_unread_reasons)
+        return UncheckedMail.from_unread_by(self.mail_unread_by, self.mail_unread_reasons, self.mail_locked)
 
     @property
     def is_working(self) -> bool:

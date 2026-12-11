@@ -111,9 +111,9 @@ _SETUP_BLOCKS = {"calendar_access", "reminders_access", "full_disk_access", "mai
 FINISH_HELP = "Harbor can't see some of your things yet. Open setup to connect them."
 
 
-def finish_setup(unread: list[Any], started: bool, done: bool) -> str | None:
-    """"Finish setup · 3" while setup was begun and not finished and something can't be read; else None."""
-    if done or not started:
+def finish_setup(unread: list[Any], finished: bool) -> str | None:
+    """"Finish setup · 3" until setup is finished, while something can't be read; else None."""
+    if finished:
         return None
     missing = {a.source for a in unread if not a.readable and a.state == SourceState.UNAVAILABLE
                and a.blocked in _SETUP_BLOCKS}

@@ -88,9 +88,9 @@ def test_a_service_that_does_not_answer_is_a_wait_not_an_error():
 def test_finish_setup_counts_each_source_once_until_setup_is_done():
     store = opened(preview.variant("blocked"))
     unread = present.proactive_of(store).unread_sources(present.coverage(store.brief_plan))
-    assert present.finish_setup(unread, True, False) == "Finish setup · 4"
-    assert present.finish_setup(unread, True, True) is None and present.finish_setup(unread, False, False) is None
-    assert present.finish_setup([], True, False) is None
+    assert present.finish_setup(unread, False) == "Finish setup · 4"
+    assert present.finish_setup(unread, True) is None
+    assert present.finish_setup([], False) is None
 
 
 # ---- YOUR LISTS

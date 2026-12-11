@@ -15,6 +15,7 @@ from ...logic.day_study import SchoolSlidesText, StudyBriefCardOpen, due_short, 
 from ...logic.day_timeline import BriefSource
 from ...logic.day_types import DayCalendar
 from . import present
+from ..day.live import make_cards
 from .layout import RowLine
 from .lists import RowActions, plain_row
 
@@ -248,7 +249,7 @@ def open_study(ctx: Any, card: Any) -> None:
     if isinstance(card.action, StudyBriefCardOpen):
         ctx.open("study", material=card.action.material_id)
     else:
-        ctx.open("study", review=card.action.title, pages=[vars(page) for page in card.action.pages])
+        make_cards(ctx, card.action.pages, card.action.title)
 
 
 def _labels(widget: Gtk.Widget) -> list[Gtk.Label]:

@@ -160,3 +160,15 @@ def test_hour_and_time_format():
     assert HarborClock.hour(25, "en_GB") == "01:00"
     assert HarborClock.time(1_800_000_000.0, "UTC", "en_US") == "8:00 AM"
     assert HarborClock.time(1_800_000_000.0 - 1.5, "UTC", "en_GB") == "07:59"
+
+
+def test_a_locked_account_says_what_to_do_once():
+    said = "Your keyring is locked. Unlock it in Settings, then try again."
+    by, why = ["a@x.test", "b@y.test", "c@z.test"], {"a@x.test": "locked", "b@y.test": "locked", "c@z.test": "syncing"}
+    m = UncheckedMail.from_unread_by(by, why, {"a@x.test": said, "b@y.test": said})
+    assert not m.is_empty and m.syncing == ["c@z.test"] and m.reconnect == []
+    assert m.headline == "Couldn't check a@x.test and b@y.test"
+    assert m.detail == said + " Harbor hasn't finished checking c@z.test yet."
+    assert m.sentence == f"Harbor couldn't check a@x.test and b@y.test. {said} Harbor hasn't finished checking c@z.test yet."
+    # A service that sends no sentence still says something to do.
+    assert "Unlock it" in UncheckedMail.from_unread_by(["a@x.test"], {"a@x.test": "locked"}).detail

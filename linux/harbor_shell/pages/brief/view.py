@@ -184,8 +184,7 @@ class BriefPage(Gtk.Box):
     def _setup(self, plan: Any, state: Any) -> str | None:
         sources = present.coverage(plan)
         unread = state.unread_sources(sources) if state is not None else [s for s in sources if s.source in plan.unread_sources]
-        return present.finish_setup(unread, self.ctx.setting("harbor.firstRun.started", False) is True,
-                                    self.ctx.setting("harbor.firstRun.done", False) is True)
+        return present.finish_setup(unread, self.ctx.setting("setupFinished", False) is True)
 
     def _setup_row(self, title: str | None) -> Gtk.Widget | None:
         return None if title is None else w.button(title, lambda: self.ctx.open("setup"), "chip", icon_name="shield",
