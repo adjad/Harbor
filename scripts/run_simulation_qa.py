@@ -1128,6 +1128,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_hardware.py",
     "tests/test_linux_notify.py",
     "tests/test_linux_signals.py",
+    "tests/test_linux_wl_helper.py",
     "tests/test_linux_transport.py",
     "tests/test_linux_wording.py",
     "tests/test_reply_stale_dates.py",
