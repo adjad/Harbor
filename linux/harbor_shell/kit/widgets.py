@@ -184,6 +184,9 @@ def flow(*children: Gtk.Widget, spacing: int = 6) -> Flow:
     return Flow(*children, spacing=spacing)
 
 
+BAR_ROOM = 10
+
+
 def scroll(child: Gtk.Widget, max_height: int = 0) -> Gtk.ScrolledWindow:
     """As tall as its content up to `max_height` (0: no limit), then it scrolls."""
     view = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
@@ -191,6 +194,21 @@ def scroll(child: Gtk.Widget, max_height: int = 0) -> Gtk.ScrolledWindow:
     if max_height:
         view.set_max_content_height(max_height)
     view.set_child(child)
+    bar = view.get_vadjustment()
+    due = [False]
+
+    def clear() -> bool:
+        """The bar is drawn over the content, so the content makes way while there is one."""
+        due[0] = False
+        child.set_margin_end(BAR_ROOM if bar.get_upper() > bar.get_page_size() + 1 else 0)
+        return GLib.SOURCE_REMOVE
+
+    def changed(*_: Any) -> None:
+        if not due[0]:          # not now: this can come in the middle of laying out
+            due[0] = True
+            GLib.idle_add(clear)
+
+    bar.connect("changed", changed)
     return view
 
 

@@ -37,6 +37,11 @@ class WindowPlacement:
     def keyboard(self, mode: str) -> None:
         pass        # the desktop decides
 
+    def tallest(self, screen: int, opened: int) -> int:
+        """How tall the card may grow on a `screen` this tall after opening `opened` tall. Desktops
+        put a new window in the middle or higher, keep its top where it is and let it grow down."""
+        return (screen + opened) // 2
+
     def resized(self, width: int, height: int) -> None:
         pass
 
@@ -51,6 +56,9 @@ class GnomePlacement(WindowPlacement):
     def __init__(self, extension: Any):
         super().__init__()
         self.extension = extension
+
+    def tallest(self, screen: int, opened: int) -> int:
+        return screen
 
     def open(self, monitor: Any, keyboard: str) -> None:
         self.window.present()

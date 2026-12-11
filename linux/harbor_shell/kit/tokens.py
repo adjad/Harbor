@@ -107,7 +107,9 @@ def css(t: Tokens = Tokens()) -> str:
 .h-surface {{ background-color: {t.surface}; border-radius: {CARD_RADIUS}px; }}
 .h-surface.square {{ border-radius: 0; }}
 .h-surface.outlined {{ box-shadow: inset 0 0 0 1px {t.hairline}; }}
-window.h-card-window, window.h-sensor {{ background: none; box-shadow: none; border-radius: 0; }}
+window.h-card-window {{ background: none; box-shadow: none; border-radius: 0; }}
+/* Not `none`: GTK never shows a window that draws nothing, and the strip must be there to be felt. */
+window.h-sensor {{ background: {_white(0.01)}; box-shadow: none; border-radius: 0; }}
 .h-notice {{ font-size: {t.px(TEXT['body'])}; color: {t.secondary}; }}
 .h-notice.bad {{ color: {t.bad}; }}
 .h-mono {{ font-family: {MONO}; }}

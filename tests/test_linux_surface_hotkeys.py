@@ -301,3 +301,14 @@ def test_with_nothing_else_the_rows_carry_the_line():
 def test_chosen_keys_replace_the_defaults():
     chain = hk.Hotkeys(chosen={"ask": "<Super>space", "look": "nonsense words"})
     assert chain.keys()["ask"].words() == "Super+Space" and chain.keys()["look"] == hk.DEFAULTS["look"]
+
+
+# ---- an ordinary window that cannot be moved
+
+def test_a_plain_window_never_grows_past_the_bottom_of_the_screen():
+    from harbor_shell.surface.placement import GnomePlacement, WindowPlacement
+
+    for screen, opened in ((600, 248), (900, 248), (1080, 700)):
+        top = (screen - opened) // 2
+        assert top + WindowPlacement().tallest(screen, opened) <= screen
+    assert GnomePlacement(None).tallest(600, 248) == 600, "the extension keeps it at the top"

@@ -8,6 +8,7 @@ presses keys on this display; without one the same steps are made from inside. E
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
@@ -69,6 +70,29 @@ def walk(widget):
 
 def words(widget) -> str:
     return "\n".join(x.get_text() for x in walk(widget) if isinstance(x, Gtk.Label) and x.get_mapped())
+
+
+def on_screen() -> tuple[bool, object]:
+    """Asks sway where an ordinary window is; nothing else can say."""
+    if options.rung != "window" or not os.environ.get("SWAYSOCK"):
+        return True, ""
+    tree = json.loads(subprocess.run(["swaymsg", "-r", "-t", "get_tree"], capture_output=True, check=True).stdout)
+    found, left = [], [(tree, None)]
+    while left:
+        node, screen = left.pop()
+        screen = node["rect"] if node.get("type") == "output" else screen
+        if node.get("app_id") == "com.harbor.assistant":
+            found.append((node["rect"], screen))
+        left += [(n, screen) for n in node.get("nodes", []) + node.get("floating_nodes", [])]
+    return bool(found) and all(r["y"] >= s["y"] and r["y"] + r["height"] <= s["y"] + s["height"] for r, s in found), found
+
+
+def strips() -> list:
+    """What layer-shell has put on the screen, for a failure's own words."""
+    if not os.environ.get("SWAYSOCK"):
+        return []
+    said = subprocess.run(["swaymsg", "-r", "-t", "get_outputs"], capture_output=True, check=True).stdout
+    return [screen.get("layer_shell_surfaces") for screen in json.loads(said)]
 
 
 def button(widget, title: str):
@@ -223,6 +247,7 @@ def steps():
     yield Until(lambda: view.model.pending is not None)
     check("it asks before it acts", button(view, "Allow once") and not service.sent("/agent/approve"))
     yield from picture("approval")
+    check("the whole card is on the screen", *on_screen())
     yield from read_aloud("a question", "Deny", "Always allow", "Allow once")
     button(view, "Allow once").emit("clicked")
     yield Until(lambda: not view.model.busy)
@@ -297,7 +322,7 @@ def push():
     check("brushing the edge does not open it", not card.state.open)
     point(middle, 0)
     yield Until(lambda: card.state.open, 3)
-    check("resting at the top edge opens it", card.state.open)
+    check("resting at the top edge opens it", card.state.open, strips())
     yield from picture("pushed")
     point(middle, 60)       # onto the card
     yield Until(seconds=6)

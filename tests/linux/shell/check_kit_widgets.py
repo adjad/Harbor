@@ -59,6 +59,15 @@ def test_a_flow_shares_lines_when_there_is_room_and_takes_the_height_it_needs():
         window.destroy()
 
 
+def test_a_scroll_bar_never_lies_over_the_content():
+    for count, room in ((2, 0), (40, w.BAR_ROOM)):
+        column = w.vbox(*[w.label(f"Line {i}") for i in range(count)])
+        window = shown(w.scroll(column, 200), 300)
+        shot.settle(150)
+        assert column.get_margin_end() == room, count
+        window.destroy()
+
+
 def test_a_button_calls_its_action_and_its_title_can_change():
     pressed = []
     button = w.button("Send", lambda: pressed.append(1), "primary")

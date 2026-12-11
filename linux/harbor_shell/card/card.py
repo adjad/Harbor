@@ -64,6 +64,7 @@ class Card:
         self._aside = 0
         self._recording = False
         self._monitor: Any = None
+        self._opened = 0
         self.abilities: set[str] = set()
         w.on_menu = self._menu
         self._build()
@@ -226,7 +227,9 @@ class Card:
         host = self._hosts[self.state.page]
         if not host.ctx.visible:
             host.ctx.shown(args or {})
+        self._opened = 0
         size = self._size()
+        self._opened = size[1]
         self.reveal.open(size)
         self.placement.open(monitor, self._keyboard())
         self._watch()
@@ -382,7 +385,11 @@ class Card:
             monitor = Gdk.Display.get_default().get_monitor_at_surface(surface)
         box = (monitor or monitors.get_item(0)).get_geometry()
         # 48: a desktop's bar, and the gap under it.
-        return box.width - 2 * BOTTOM_MARGIN, box.height - 48 - BOTTOM_MARGIN
+        room = box.height - 48
+        tallest = getattr(self.placement, "tallest", None)
+        if tallest is not None and self._opened:
+            room = min(room, tallest(box.height, self._opened))
+        return box.width - 2 * BOTTOM_MARGIN, room - BOTTOM_MARGIN
 
     def _size(self) -> tuple[int, int]:
         host = self._hosts[self.state.page]
