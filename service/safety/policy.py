@@ -876,6 +876,7 @@ if _proof_known:
     _publication.publish()
 
 
+_NOT_YET_FULL_ACCESS = "Harbor is still checking its sandbox. Try again in a moment."
 _NO_FULL_ACCESS = "Full access isn't available because this computer can't keep commands in a sandbox."
 
 
@@ -892,7 +893,17 @@ def full_access_offer() -> tuple[bool, str]:
         allowed = full_access_allowed() is True
     except Exception:  # noqa: BLE001 - not known to work is not working
         allowed = False
-    return (True, "") if allowed else (False, _NO_FULL_ACCESS)
+    return (True, "") if allowed else (False, _NOT_YET_FULL_ACCESS if _sandbox_undecided() else _NO_FULL_ACCESS)
+
+
+def _sandbox_undecided() -> bool:
+    """Whether the sandbox is still being proven, as it is for a moment after each start and
+    after a command it would not run. Full access is off then, but the choice is kept."""
+    try:
+        from service.linux.sandbox import full_access_pending
+        return full_access_pending() is True
+    except Exception:  # noqa: BLE001 - not known to be deciding is decided
+        return False
 
 
 def full_access() -> bool:
@@ -906,7 +917,8 @@ def full_access() -> bool:
         return False
     if full_access_offer()[0]:
         return True
-    _lapse_full_access()
+    if not _sandbox_undecided():
+        _lapse_full_access()
     return False
 
 
@@ -958,7 +970,7 @@ def choose_mode(chosen: dict[str, bool]) -> None:
     chosen = {key: bool(value) for key, value in chosen.items()}
     if not chosen:
         return
-    if not full_access_offer()[0]:
+    if not full_access_offer()[0] and ("full_access" in chosen or not _sandbox_undecided()):
         # An older saved "on" must not be written back by a choice about view-only.
         chosen["full_access"] = False
     with revocation():
