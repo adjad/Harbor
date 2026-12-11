@@ -1399,7 +1399,7 @@ def pure_writing(prompt: str) -> bool:
 # "Draft an email to Priya" can still address the draft.
 WRITING_FORBIDDEN_READ_CATEGORIES = frozenset({
     "assistant_read", "email_read", "email_triage", "notes_read", "browser_history_read",
-    "fs_read", "web_read", "system_read", "chats_read", "browser_read",
+    "fs_read", "web_read", "system_read", "chats_read",
 })
 # use_skill loads an installed skill's instructions (a writing style, a
 # template); it is not a read of the user's data, so writing keeps it.
@@ -1410,7 +1410,6 @@ WRITING_FORBIDDEN_READS = frozenset({"view_messages", "summarize_messages"})
 COMPOSE_ONLY_FORBIDDEN_CATEGORIES = frozenset({
     "notes_write", "fs_write", "email_draft", "messages_draft", "email_send",
     "messages_send", "scheduled_send", "calendar_write", "assistant_write", "chats_send",
-    "browser_action",
 })
 
 
@@ -1539,7 +1538,7 @@ def ask_forbidden_tools(prompt: str, registry: dict, context: str = "", *,
 PERSONAL_SOURCE_CATEGORIES = frozenset({
     "assistant_read", "email_read", "messages_read", "notes_read", "browser_history_read",
     "fs_read",  # the user's own files, knowledge notes and past chats
-    "chats_read", "browser_read",
+    "chats_read",
 })
 PERSONAL_SOURCE_TOOLS = frozenset({
     "recall", "search_conversations", "read_knowledge", "describe_me",

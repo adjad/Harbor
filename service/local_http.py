@@ -47,7 +47,6 @@ from __future__ import annotations
 import hmac
 
 from starlette.datastructures import Headers
-from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketClose
 
@@ -226,23 +225,7 @@ class AppKeyGuard:
                 else:
                     await WebSocketClose(code=1008)(scope, receive, send)
                 return
-            if kind == "http" and scope.get("path") == "/agent":
-                from service.browser.link.turn import opened
-                with opened(_from_the_app(scope, headers)):
-                    await self.app(scope, receive, send)
-                return
         await self.app(scope, receive, send)
-
-
-def _from_the_app(scope, headers: Headers) -> bool:
-    """A request app_key_problem let in on the app's key, over a connection that Harbor's own
-    card opened. The key alone doesn't show that the person asked."""
-    from service.browser.link.turn import callers_known
-    from service.credential_pipe import app_key_state
-    if not (callers_known() and app_key_state()[0] and len(headers.getlist(APP_KEY_HEADER)) == 1):
-        return False
-    from service.linux.peers import is_shell
-    return is_shell(Request(scope))
 
 
 # The largest body /agent takes. The app sends a clip as at most 8 JPEG frames

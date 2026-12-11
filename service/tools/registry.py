@@ -409,7 +409,7 @@ _TOOL_EFFECTS = {
     "organize_files": "moved", "save_email_attachment": "saved",
     "commit_private_meeting": "created",
     "save_knowledge": "created", "edit_knowledge": "updated", "delete_knowledge": "deleted",
-    "delete_note": "deleted", "browser_action": "changed",
+    "delete_note": "deleted",
 }
 
 
@@ -420,8 +420,7 @@ _PAREN_FAILURE_TOOLS = frozenset({"toggle_setting", "clipboard_write", "screen_c
 _MUTATING_CATEGORIES = frozenset({
     "assistant_write", "calendar_write", "email_draft", "email_send", "email_triage",
     "fs_delete", "fs_write", "messages_draft", "messages_send", "messages_write",
-    "chats_send", "notes_write", "scheduled_send", "system_write", "timer_write",
-    "browser_action"})
+    "chats_send", "notes_write", "scheduled_send", "system_write", "timer_write"})
 # Zero-match receipts of the bulk clears: nothing was deleted.
 _CLEAR_NOTHING = {"clear_past_reminders": "nothing past-due to clear",
                   "clear_reminders": "no active reminders found"}
@@ -660,8 +659,6 @@ HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     "send_message": frozenset({"resolved_to"}),
     # The one chat id a send_chat card was settled on (prepare_send_recipient).
     "send_chat": frozenset({"resolved_to"}),
-    # Which card, and so which element and text, an approval was for (browser/link/tools.settle).
-    "browser_action": frozenset({"settled"}),
 }
 
 
