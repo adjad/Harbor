@@ -645,6 +645,21 @@ def test_the_reset_question_says_what_google_says(status, line):
     check_words(part)
 
 
+def test_a_reset_that_has_only_begun_is_never_called_done():
+    """The card says so twice: when it begins (`left` is None) and when it is over."""
+    ctx = FakeContext({f"GET {CLOUD}": OFF, "GET /linux/secrets": READY, f"POST {RESET}": {
+        "ok": True, "erased": True, "problems": []}})
+    model = SettingsModel(ctx)
+    ctx.show(section="privacy")
+    ctx.shell.restart_service = lambda done, **_: None
+    press(model, "ask", "privacy_delete:reset")
+    press(model, "privacy_reset")
+    ctx.events.send("was_reset", {"left": None, "forgotten": False})
+    assert "Harbor was reset" not in said(model)
+    ctx.events.send("was_reset", {"left": [], "forgotten": True})
+    assert "Harbor was reset." in said(model)
+
+
 def test_a_reset_is_done_only_when_the_next_start_says_so():
     ctx, part, (start,) = resetting({"ok": True, "erased": True, "problems": []})
     assert "Harbor is being reset" in said(part) and "Harbor was reset" not in said(part)

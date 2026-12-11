@@ -153,8 +153,8 @@ class SettingsModel(spec.Model):
         """Nothing read or typed before the reset is shown again, or saved in the window's settings
         again. Only how the reset ended is kept."""
         privacy = self._made.get("privacy")
-        if privacy:
-            privacy.was_reset(data.get("left") or [])
+        if privacy and isinstance(data.get("left"), list):     # None: it has only begun
+            privacy.was_reset(data["left"])
         self._leave()
         self._made.clear()
         self.parts.clear()
