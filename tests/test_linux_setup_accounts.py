@@ -219,7 +219,7 @@ def test_this_computer_lists_what_works_and_what_does_not(web, monkeypatch):
     from service.setup import hardware
     monkeypatch.setattr(hardware, "current_hardware", lambda: hardware.Hardware("Invented CPU", 16))
     capabilities.use_features({"mail": SimpleNamespace(
-        tools=dict, doctor=lambda: [("Mail", "missing", "No mail account is connected.")])})
+        TOOLS={}, tools=dict, doctor=lambda: [("Mail", "missing", "No mail account is connected.")])})
     try:
         answer = web.get("/setup/computer").json()
     finally:

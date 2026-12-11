@@ -223,7 +223,7 @@ async def study_make(kind: str, pages: list | None = None, query: str = "", coun
         course_id = course_id or row.get("course_id")
     state = await connector.status_async()
     if not state.get("ready"):
-        return not_done(connector.MESSAGES["missing"] + " Set up Study in the Study tab. Nothing was made.")
+        return not_done(connector.why_not_ready() + " Nothing was made.")
     courses = {c.get("id"): c for c in (await asyncio.to_thread(store.courses) or [])}
     course = courses.get(course_id) if course_id else None
     try:

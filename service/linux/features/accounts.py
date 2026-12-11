@@ -4,6 +4,7 @@ tools, because a tool's state belongs to the part that runs it."""
 from __future__ import annotations
 
 AREA = "accounts"
+TOOLS = {}
 
 
 def tools() -> dict[str, str]:

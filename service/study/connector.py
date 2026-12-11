@@ -389,6 +389,11 @@ def long_context(model_id: str | None) -> bool:
                                           or model_id.startswith("google/gemini-"))
 
 
+def why_not_ready() -> str:
+    """The sentence for a Study with no key to use: the password store's own when it is the reason."""
+    return _store_said.get(choice()[0]) or MESSAGES["missing"] + " Set up Study in the Study tab."
+
+
 async def status_async() -> dict:
     """status() for async routes: its Keychain existence check and the cloud profile read
     may block, so they run on a worker thread, never on the event loop."""

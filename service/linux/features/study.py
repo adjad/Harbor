@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from service.memory_saver_api import native_only
 
 AREA = "study"
+TOOLS = {"study_slides": (), "study_make": ()}
 NO_PAGES = "No school page is open. Open your course page in the browser, then try again."
 NOT_CONNECTED = "Connect your browser first."
 
@@ -16,7 +17,9 @@ router = APIRouter(prefix="/linux/study")
 
 
 def tools() -> dict[str, str]:
-    return {}       # Study's tools read what is saved here, so they work without a browser
+    # They read slides saved here and write study material here, so they need no browser.
+    # study_make says itself when Study has no key.
+    return dict.fromkeys(TOOLS, "")
 
 
 def doctor() -> list[tuple[str, str, str]]:
