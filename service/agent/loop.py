@@ -3260,8 +3260,12 @@ async def run_agent(
     # `forget` runs without a card (the owner's decision), which is safe only because it is
     # within reach just when the person asked to forget something in this very message.
     # Every turn that reaches the loop, whatever routed it, holds that same rule.
-    from service.router.menu import asks_to_forget
-    if not asks_to_forget(guard_prompt, guard_last_assistant):
+    # A yes answers only the reply right before it, and only if that reply is Harbor's.
+    _before = messages[_said[-1] - 1] if _said and _said[-1] > 0 else None
+    guard_reply_before = _message_text(_before) if _before and _before.get("role") == "assistant" else ""
+    from service.router.menu import FORGET_NOT_ASKED, asks_to_forget
+    forget_held = not asks_to_forget(guard_prompt, guard_reply_before)
+    if forget_held:
         forbidden_tools = frozenset(forbidden_tools) | {"forget"}
     # "Delete that reminder" after one was made in this chat, and "Reply to
     # Dana's last email": what the person's own words point at is bound here,
@@ -3421,6 +3425,10 @@ async def run_agent(
         return admitted
 
     if force_first_tool and _skill_boundary(force_first_tool):
+        force_first_tool = None
+    if force_first_tool in forbidden_tools:
+        # The legacy router forces `forget` for any "forget …" wording; a forbidden tool is never
+        # the only one offered, or the first step would have no tool at all.
         force_first_tool = None
 
     # Instructions from installed skills whose triggers match this turn (see
@@ -6087,6 +6095,8 @@ async def run_agent(
                 _ft = get_tool(name)
                 _held = (forbidden_reason if forbidden_reason and _ft is not None
                          and needs_effect_owner(_ft.category) else "it is not allowed for this request")
+                if name == "forget" and forget_held:
+                    _held = FORGET_NOT_ASKED
                 result = (f"({name} was NOT run: {_held}. Do not call it and do not claim it "
                           "ran. Do not say the user or a security rule forbade it.)")
                 audit("reject_forbidden", tool=name, args=args)
@@ -6271,7 +6281,8 @@ async def run_agent(
                 from service.safety.intent_guard import problem as intent_problem
                 if result := intent_problem(tool, args, guard_prompt,
                                             previous_user=guard_previous_user,
-                                            last_assistant=guard_last_assistant):
+                                            last_assistant=guard_last_assistant,
+                                            reply_before=guard_reply_before):
                     audit("reject_intent_guard", tool=name, args=args)
                     hard_failed.add(name)
                     prev_step_refusals += 1

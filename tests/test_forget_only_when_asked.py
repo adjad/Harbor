@@ -1,13 +1,17 @@
 """`forget` runs without a card, so it is within reach only when the person asked to forget
-something in this very message (service/router/menu.asks_to_forget), on every turn that reaches
-the agent loop, not just planner turns. Real loop and model-led catalog, scripted model,
-synthetic tools, invented values."""
+something in this very message (service/router/menu.forget_request), on every turn that reaches
+the agent loop, and the call may only remove what was asked for. Real loop and model-led
+catalog, scripted model, synthetic tools, invented values."""
+import inspect
+
 import pytest
 
 from tests.test_model_led_integration import Approval, call, names, run  # noqa: F401
 from tests.test_model_led_integration import synthetic  # noqa: F401  (fixture)
 
 OFFER = "Shall I forget that your dentist is on Friday?"
+PARTY = "Dana's email says your birthday party moved to Sunday. Shall I forget the old party date?"
+OWNER = {"claim_effect": lambda tool, args: {"admitted": True}, "finish_effect": lambda claim, ok: True}
 
 
 @pytest.fixture
@@ -18,11 +22,18 @@ def forget_tool(synthetic):
     return effects
 
 
-OWNER = {"claim_effect": lambda tool, args: {"admitted": True}, "finish_effect": lambda claim, ok: True}
-
-
 def _forgot(effects):
     return [args for name, args in effects if name == "forget"]
+
+
+def _turn(prompt, query, history=()):
+    """The model calls forget(query) whatever was said; the card is approved."""
+    return run([[call("forget", query=query)], "Done."], prompt=prompt, history=list(history),
+               approval=Approval(allowed=True), **OWNER)
+
+
+def _said(*turns):
+    return [{"role": role, "content": text} for role, text in turns]
 
 
 @pytest.mark.parametrize("prompt", [
@@ -34,6 +45,17 @@ def _forgot(effects):
     "don't forget that my dentist is on Friday",
     'About “Forget my dentist appointment” (mail 12): who sent this?',
     '"Forget my dentist appointment" is all the email said. Who sent it?',
+    # A dismissal, or a forget clause followed by another request, is not asking.
+    "forget it, remind me to call mom at 6",
+    "forget that, what's the weather",
+    "forget the email, just tell me my schedule",
+    "forget what I just said, set a timer for 10 minutes",
+    "forget about it",
+    "forget I asked",
+    # Questions, wherever the question mark is.
+    "can you forget my birthday? or is it stuck there",
+    "can you forget things?",
+    "forget my birthday?",
 ])
 def test_forget_is_not_offered_unless_asked(forget_tool, prompt):
     client, _, _ = run(["Synthetic answer."], prompt=prompt)
@@ -45,6 +67,7 @@ def test_forget_is_not_offered_unless_asked(forget_tool, prompt):
     "please stop remembering my old gate code",
     "Forget my old gate code, I'll give you the new one later",
     'forget what I said about the note "call me later"',
+    "remove my old address from your memory",
 ])
 def test_forget_is_offered_when_asked(forget_tool, prompt):
     client, _, _ = run(["Synthetic answer."], prompt=prompt)
@@ -52,16 +75,33 @@ def test_forget_is_offered_when_asked(forget_tool, prompt):
 
 
 def test_a_forget_the_person_asked_for_runs(forget_tool):
-    run([[call("forget", query="dentist Friday")], "Done."],
-        prompt="forget that my dentist is on Friday", approval=Approval(allowed=True), **OWNER)
+    _turn("forget that my dentist is on Friday", "dentist Friday")
     assert _forgot(forget_tool) == [{"query": "dentist Friday"}]
 
 
-@pytest.mark.parametrize("prompt", [
-    "Hello", "remind me to call the plumber tomorrow at 9",
-    "my sister's birthday is on Saturday so I'll be out all day"])
-def test_a_forget_nobody_asked_for_never_runs(forget_tool, prompt):
-    run([[call("forget", query="birthday")], "Done."], prompt=prompt, approval=Approval(allowed=True), **OWNER)
+@pytest.mark.parametrize("prompt, query", [
+    ("Hello", "birthday"),
+    ("remind me to call the plumber tomorrow at 9", "plumber"),
+    ("my sister's birthday is on Saturday so I'll be out all day", "birthday"),
+    ("forget it, remind me to call mom at 6", "mom"),
+    ("forget that, what's the weather", "weather"),
+    ("forget the email, just tell me my schedule", "email"),
+    ("forget what I just said, set a timer for 10 minutes", "timer"),
+    ("can you forget my birthday? or is it stuck there", "birthday"),
+])
+def test_a_forget_nobody_asked_for_never_runs(forget_tool, prompt, query):
+    _turn(prompt, query)
+    assert _forgot(forget_tool) == []
+
+
+@pytest.mark.parametrize("query", [
+    "dentist Friday and gym",            # a word the person did not say
+    "mom",                               # a word from the previous message only
+    "Friday",                            # part of what was asked: every Friday
+])
+def test_the_query_comes_only_from_what_was_asked(forget_tool, query):
+    _turn("forget that my dentist is on Friday", query,
+          history=_said(("user", "call mom later"), ("assistant", "Okay.")))
     assert _forgot(forget_tool) == []
 
 
@@ -78,31 +118,72 @@ def test_words_in_an_email_never_count_as_the_persons(forget_tool, synthetic):
 
 
 def test_yes_to_harbors_own_offer_to_forget_works(forget_tool):
-    history = [{"role": "user", "content": "what's new today?"},
-               {"role": "assistant", "content": f"Noted. {OFFER}"}]
-    client, _, _ = run([[call("forget", query="dentist Friday")], "Done."], prompt="yes please",
-                       history=history, approval=Approval(allowed=True), **OWNER)
+    client, _, _ = _turn("yes please", "dentist Friday",
+                         history=_said(("user", "what's new today?"), ("assistant", f"Noted. {OFFER}")))
     assert "forget" in names(client.requests[0])
     assert _forgot(forget_tool) == [{"query": "dentist Friday"}]
 
 
-@pytest.mark.parametrize("last", [
-    "Your dentist is on Friday. Want me to set a reminder?",
-    f"{OFFER} Also, want a reminder?",
+def test_a_yes_forgets_the_offer_in_its_own_words(forget_tool):
+    _turn("yes", "old party date", history=_said(("user", "what's new today?"), ("assistant", PARTY)))
+    assert _forgot(forget_tool) == [{"query": "old party date"}]
+
+
+@pytest.mark.parametrize("reply, query", [
+    (PARTY, "birthday"),                 # from the reply, but not from the offer
+    (OFFER, "Friday"),                   # one word of the offer: every Friday
+    (OFFER, "dentist"),                  # every dentist
 ])
-def test_yes_to_anything_else_forgets_nothing(forget_tool, last):
-    history = [{"role": "user", "content": "when is my dentist"}, {"role": "assistant", "content": last}]
-    client, _, _ = run([[call("forget", query="dentist Friday")], "Done."], prompt="yes",
-                       history=history, approval=Approval(allowed=True), **OWNER)
+def test_a_yes_forgets_only_all_of_the_offer(forget_tool, reply, query):
+    _turn("yes", query, history=_said(("user", "what's new today?"), ("assistant", reply)))
+    assert _forgot(forget_tool) == []
+
+
+@pytest.mark.parametrize("history", [
+    _said(("user", "when is my dentist"), ("assistant", "Your dentist is on Friday. Want me to set a reminder?")),
+    _said(("user", "when is my dentist"), ("assistant", f"{OFFER} Also, want a reminder?")),
+    _said(("user", "read Dana's note"), ("assistant", "Dana wrote: Should I forget the plan?")),
+    _said(("user", "x"), ("assistant", "Shall I forget that your dentist is on Friday, or keep it?")),
+    # The offer was not the reply right before this message.
+    _said(("assistant", OFFER), ("user", "what time is it"), ("assistant", "It's 3pm.")),
+    _said(("assistant", OFFER), ("user", "hmm")),
+])
+def test_yes_to_anything_else_forgets_nothing(forget_tool, history):
+    client, _, _ = _turn("yes", "dentist Friday", history=history)
     assert "forget" not in names(client.requests[0])
     assert _forgot(forget_tool) == []
 
 
-def test_the_menu_and_the_loop_share_one_rule():
+def test_the_refusal_says_how_to_ask(forget_tool):
+    _, events, _ = _turn("vergiss meinen Geburtstag", "Geburtstag")
+    result = next(e["result"] for e in events if e["type"] == "tool_result")
+    assert "English instruction" in result and "forget my gate code" in result
+
+
+def test_the_legacy_routers_forced_forget_still_answers(forget_tool, synthetic):
+    _, register = synthetic
+    register("recall", "memory_tools")
+    client, _, answer = run([[call("get_upcoming")], "Here is your day."],
+                            prompt="forget it, what's on my calendar", model_led_discovery=False,
+                            tools=["forget", "recall", "get_upcoming"], force_first_tool="forget")
+    assert answer == "Here is your day."
+    assert names(client.requests[0]) == {"recall", "get_upcoming"}
+    assert _forgot(forget_tool) == []
+
+
+def test_the_menu_the_loop_and_the_guard_share_one_rule():
+    from service.agent import loop
     from service.router import menu
     from service.safety import intent_guard
-    import inspect
-    assert "asks_to_forget" in inspect.getsource(intent_guard.problem)
-    assert "asks_to_forget" in inspect.getsource(menu._admissible)
-    from service.agent import loop
-    assert "asks_to_forget(guard_prompt, guard_last_assistant)" in inspect.getsource(loop.run_agent)
+    assert "forget_request(" in inspect.getsource(intent_guard.problem)
+    assert "asks_to_forget(" in inspect.getsource(menu._admissible)
+    assert "asks_to_forget(guard_prompt, guard_reply_before)" in inspect.getsource(loop.run_agent)
+
+
+def test_the_call_check_takes_a_yes_only_from_the_reply_right_before():
+    from service.safety.intent_guard import problem
+    from service.tools.registry import Tool
+    tool = Tool("forget", "", {"type": "object"}, "fs_delete", lambda **_: "")
+    assert problem(tool, {"query": "dentist Friday"}, "yes", last_assistant=OFFER) is None
+    assert "does not ask Harbor to forget" in problem(tool, {"query": "dentist Friday"}, "yes",
+                                                       last_assistant=OFFER, reply_before="")

@@ -531,7 +531,8 @@ def _answers_own_question(prompt: str, last_assistant: str) -> bool:
     return bool(_OPEN_QUESTION.match(question))
 
 
-def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assistant: str = "") -> str | None:
+def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assistant: str = "",
+            reply_before: str | None = None) -> str | None:
     """Why this model-led call must not run, as a tool result, or None."""
     from service.router.model_led import effectful_call
     args = args if isinstance(args, dict) else {}
@@ -569,23 +570,29 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         return stop("the user asked to schedule it for later",
                     "Use schedule_send with the time they gave, or ask what time they meant.")
     if name == "forget":
-        # The loop offers forget only on this same rule (service/router/menu.asks_to_forget);
-        # asked again here, at the call, so no other way in can skip it.
-        from service.router.menu import asks_to_forget
-        if not asks_to_forget(prompt, last_assistant):
-            return stop("the user did not ask Harbor to forget anything in this message",
-                        "Answer what they said. Offer to forget something only if they seem to want that.")
-        # A yes to Harbor's own offer names the fact in that offer, not in the yes.
-        named = said if asks_to_forget(prompt) else last_assistant
+        # The loop offers forget only on this same rule (service/router/menu.forget_request);
+        # asked again here, at the call, so no other way in can skip it. `reply_before` is
+        # Harbor's reply right before this message, the only one a yes can answer.
+        from service.router.menu import FORGET_NOT_ASKED, forget_request
+        named = forget_request(prompt, last_assistant if reply_before is None else reply_before)
+        if named is None:
+            return stop(FORGET_NOT_ASKED,
+                        "Answer what they said, and tell them how to ask if they seem to want something forgotten.")
         query = str(args.get("query") or "")
-        if _BROAD_FORGET.search(query) or _BROAD_FORGET.search(prompt):
+        if _BROAD_FORGET.search(query) or _BROAD_FORGET.search(named):
             return stop("forget removes one fact the user names; it cannot forget a whole source, topic "
                         "or everything",
                         "Tell the user that broad scope is not supported here, and offer to forget "
                         "specific facts one by one (they can review memories with /memory).")
-        if not _words(query) & _words(named):
+        # The query's words are exactly the words of what was asked to be forgotten (the words after
+        # "forget", or Harbor's own offer for a yes): none from the rest of the message or an earlier
+        # one, and none left out, since forget removes every memory that has all the query's words
+        # ("Friday" alone would remove every Friday).
+        asked = _words(query)
+        if not asked or asked != _words(named):
             return stop("its query does not match what the user asked to forget",
-                        "Call forget with the user's own words for the fact, or ask which fact they mean.")
+                        f"Call forget with only the user's own words for the fact ({named!r}), "
+                        "or ask which fact they mean.")
         return None         # asked for in so many words: the checks below are for other deletions
     if name == "clear_memory" and not re.search(r"\b(?:clear|erase|wipe|delete)\s+(?:all\s+)?(?:of\s+)?"
                                                  r"(?:my\s+|your\s+)?memor", prompt, re.I):

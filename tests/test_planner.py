@@ -350,7 +350,9 @@ def test_reading_three_named_files_is_not_budgeted(_fake_tools):
     "did you forget my gate code?", "why did you forget my gate code", "i forget my gate code; what is it?",
     "delete my notes, but keep your memory of my gate code",
     "delete the old file, not my memory of the gate code",
-    "remove the meeting and keep it in memory", "clear my memory card", "wipe the memory stick"])
+    "remove the meeting and keep it in memory", "clear my memory card", "wipe the memory stick",
+    # Erasing all memory is clear_memory's job; forget removes one named fact.
+    "clear all of your memories"])
 def test_forget_is_not_offered_without_a_request_to_forget(prompt):
     from service.router.menu import build_menu
     assert "forget" not in build_menu(prompt)
@@ -362,7 +364,7 @@ def test_forget_is_not_offered_without_a_request_to_forget(prompt):
     "forget my gate code", "stop remembering my gate code", "remove my gate code from memory",
     "forget that my wife's birthday is march 3", "please forget my old address",
     "can you delete what you know about my ex", "delete your memory of my gate code",
-    "remove my old address from your memory", "clear all of your memories"])
+    "remove my old address from your memory"])
 def test_forget_is_offered_for_a_request_to_forget(prompt):
     from service.router.menu import build_menu
     assert "forget" in build_menu(prompt)

@@ -110,35 +110,93 @@ _FORGET_INTENT_RE = re.compile(
     r"what\s+you\s+(?:know|remember))|"
     r"(?:delete|remove|erase|wipe|clear)\s+(?:(?!but\b|keep\b|not\b|and\b)[^\s,.;:?!]+\s+){0,6}"
     r"from\s+(?:your\s+)?memory)\b", re.I)
-# ...but not when that first sentence is about forgetting some other time or how it
-# works: "can you forget my birthday later if I want, or is it stuck there". Asked of the
-# first clause only, so "forget my gate code, I'll give you the new one later" counts.
+# ...but not when that first clause is about forgetting some other time or how it works:
+# "can you forget my birthday later if I want". Asked of the first clause only, so
+# "forget my gate code, I'll give you the new one later" still counts.
 _FORGET_SOMEDAY_RE = re.compile(
     r"\b(?:later|someday|some\s+day|one\s+day|eventually|in\s+the\s+future|ever|"
     r"if\s+i\s+(?:\w+\s+){0,2}(?:want|wanted|ask|asked|need|needed|say|said)|"
     r"would\s+(?:that|it|you)|is\s+it\s+(?:stuck|permanent|forever)|or\s+(?:is|will|would|can|do)|"
     r"how\s+(?:do|would|can|could|does))\b", re.I)
-_FIRST_SENTENCE_RE = re.compile(r"[^.!?\n,;]*")
-# A bare yes to Harbor's own offer to forget: "Shall I forget your old gate code?" -> "yes".
+_FIRST_CLAUSE_RE = re.compile(r"[^.!?\n,;]*")
+# The instruction words in front of what is to be forgotten.
+_FORGET_LEAD_RE = re.compile(
+    r"^\s*(?:(?:hey\s+)?harbor[,:]?\s+)?(?:(?:please|pls|just|can\s+you|could\s+you|would\s+you|"
+    r"will\s+you|i\s+want\s+you\s+to|i\s+need\s+you\s+to)\s+)*"
+    r"(?:forget|stop\s+remembering|unlearn|delete|remove|erase|wipe|clear)\b\s*"
+    r"(?:(?:all\s+)?(?:of\s+)?(?:your\s+|the\s+|my\s+)?(?:memor(?:y|ies)|what\s+you\s+(?:know|remember))"
+    r"\s*(?:of|about|on)?\b\s*)?", re.I)
+_FROM_MEMORY_RE = re.compile(r"\s*\bfrom\s+(?:your\s+)?memory\s*$", re.I)
+# "forget it", "forget about that", "forget I asked", "forget what I just said": never mind, not a
+# fact to remove.
+_DISMISSAL_RE = re.compile(
+    r"(?:about\s+)?(?:it|that|this|them|all\s+that|"
+    r"(?:that\s+|what\s+|everything\s+)?i\s+(?:just\s+)?(?:said|asked(?:\s+for)?|told\s+you|mentioned|wrote))?",
+    re.I)
+# A second clause that asks for something else: "forget the email, just tell me my schedule".
+_NEXT_REQUEST_RE = re.compile(
+    r"\s*(?:(?:just|instead|now|rather|and|but|so|then|please|ok(?:ay)?)\s+)*"
+    r"(?:remind|set|tell|show|what|what['’]?s|whats|when|where|who|how|is|are|can|could|will|would|do|does|"
+    r"check|read|send|text|email|call|add|create|find|open|play|schedule|book|make|give|list|search|"
+    r"look|get|start|turn|move|reply|write|draft)\b", re.I)
+# Harbor's own offer to forget, as the whole last sentence of its reply.
+_FORGET_OFFER_RE = re.compile(
+    r"(?:shall\s+i|should\s+i|do\s+you\s+want\s+me\s+to|would\s+you\s+like\s+me\s+to|want\s+me\s+to)\s+"
+    r"(?:forget\s+(?P<forget>[^?\n]{1,160}?)|(?:delete|remove|erase)\s+(?P<delete>[^?\n]{1,120}?)\s+"
+    r"from\s+(?:my\s+)?memory)\s*\?", re.I)
 _ASSENT_RE = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please(?:\s+do)?|do\s+it|go\s+ahead)"
                         r"(?:[\s,]+(?:please|thanks|thank\s+you|do\s+it|go\s+ahead))*\s*[.!]*\s*", re.I)
-_FORGET_OFFER_RE = re.compile(
-    r"\b(?:shall\s+i|should\s+i|do\s+you\s+want\s+me\s+to|would\s+you\s+like\s+me\s+to|want\s+me\s+to)\s+"
-    r"(?:forget|(?:delete|remove|erase)\b[^?.!\n]{0,60}\bfrom\s+(?:my\s+)?memory)\b[^?\n]{0,160}\?\s*$", re.I)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+# What the model is told when it reaches for forget without the rule: true for typos, other
+# languages and questions too.
+FORGET_NOT_ASKED = ("the user's message does not ask Harbor to forget something. Harbor forgets only when "
+                    "the person's own message starts with an English instruction such as \"forget my gate "
+                    "code\" (not a question, not \"forget it\" or \"forget what I said\"), or is a yes to "
+                    "Harbor's own question \"Shall I forget …?\"")
 
 
-def asks_to_forget(text: str, last_assistant: str = "") -> bool:
-    """Whether the person asked Harbor to forget something in THIS message: it opens with
-    an instruction to forget, or it is a bare yes to Harbor's own closing offer to. The one
-    rule behind every way `forget` is offered or run (the planner menu below, and
-    service/agent/loop.py for every other turn). Quoted words don't count, and nothing but
-    the person's own message does: a forget that runs without a card relies on this."""
+def forget_request(text: str, reply_before: str = "") -> str | None:
+    """What the person asked Harbor to forget in THIS message, or None if they did not ask.
+
+    The one rule behind every way `forget` is offered or run (the planner menu below,
+    service/agent/loop.py for every other turn, and service/safety/intent_guard.py at the call).
+    Only the person's own message counts, with quoted words masked; never an email, a page or a
+    tool result. It counts when:
+    - the message starts with an instruction to forget (_FORGET_INTENT_RE), is not a question
+      (no "?" anywhere), its first clause is not about some other time, what follows the verb is
+      not a dismissal ("forget it", "forget what I said"), and the next clause asks for nothing
+      else. The answer is what follows the instruction in that first clause.
+    - or the message is a bare yes and `reply_before`, Harbor's reply right before it, ends with
+      its own offer to forget as a whole sentence with no "or" in it. The answer is that offer's
+      object.
+    A forget that runs without a card relies on this."""
     from service.utterance_shape import mask_quoted
-    said = mask_quoted(text or "")
+    said = mask_quoted(text or "").strip()
     if _FORGET_INTENT_RE.search(said):
-        first = _FIRST_SENTENCE_RE.match(said.strip()).group(0)
-        return not _FORGET_SOMEDAY_RE.search(first)
-    return bool(last_assistant and _ASSENT_RE.fullmatch(said) and _FORGET_OFFER_RE.search(last_assistant.strip()))
+        if "?" in said:
+            return None
+        first = _FIRST_CLAUSE_RE.match(said).group(0)
+        if _FORGET_SOMEDAY_RE.search(first):
+            return None
+        rest = said[len(first):].lstrip(".!,;\n ")
+        if rest and _NEXT_REQUEST_RE.match(rest):
+            return None
+        obj = _FROM_MEMORY_RE.sub("", _FORGET_LEAD_RE.sub("", first, count=1)).strip()
+        if not obj or _DISMISSAL_RE.fullmatch(obj):
+            return None
+        return obj
+    if reply_before and _ASSENT_RE.fullmatch(said):
+        last = _SENTENCE_END_RE.split(mask_quoted(reply_before).strip())[-1].strip()
+        offer = _FORGET_OFFER_RE.fullmatch(last)
+        if offer and not re.search(r"\bor\b", last, re.I):
+            return (offer.group("forget") or offer.group("delete")).strip()
+    return None
+
+
+def asks_to_forget(text: str, reply_before: str = "") -> bool:
+    """Whether `forget` may be offered or run for this message (see forget_request)."""
+    return forget_request(text, reply_before) is not None
 
 
 def family_of(name: str) -> str:
