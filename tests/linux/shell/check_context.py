@@ -13,7 +13,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 from harbor_shell.card import context  # noqa: E402
 from harbor_shell.card.backend import Stream  # noqa: E402
-from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
+from harbor_shell.pages import Answer, ConfirmCard, PageSpec  # noqa: E402
 
 
 class Card:
@@ -86,7 +86,7 @@ class Service:
 def test_a_page_that_was_thrown_away_hears_sends_and_saves_nothing():
     card, service = Card(), Service()
     card.service = type("Both", (), {"api": service, "events": service})
-    ctx, heard = context.Context(card, type("Page", (), {"id": "ask"})), []
+    ctx, heard = context.Context(card, PageSpec("ask", "Ask", 10, lambda _ctx: None)), []
     ctx.events.on("x", heard.append)
     ctx.api.get("/name", None, lambda *answer: heard.append(answer))
     stream = ctx.api.stream("/agent", {}, heard.append)
