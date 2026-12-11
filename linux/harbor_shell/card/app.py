@@ -251,8 +251,12 @@ class App:
                                chosen if isinstance(chosen, dict) else {}, self._save_key,
                                answered=self._keys_answered)
         self.hotkeys.fired = self._key
-        self.hotkeys.changed = self._share_keys
+        self.hotkeys.changed = self._keys_changed
         self.hotkeys.start(self._may_ask_for_keys())
+
+    def _keys_changed(self) -> None:
+        self._share_keys()
+        self.service.events.emit({"type": "hotkeys"})
 
     def _keys_answered(self, yes: bool) -> None:
         if yes or not self.settings.get("hotkeysAgreed"):       # an error later on does not undo a yes

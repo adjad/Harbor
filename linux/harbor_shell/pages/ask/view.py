@@ -40,6 +40,7 @@ class AskView(Gtk.Box):
         ctx.events.on("service", self._service)
         ctx.events.on("speaking", self.voice.spoke)
         ctx.events.on("abilities", self._abilities)
+        ctx.events.on("hotkeys", self._shortcut)
         ctx.on_show(self._show)
         ctx.on_hide(self._hide)
         self._service(ctx.shell.service())
@@ -88,6 +89,12 @@ class AskView(Gtk.Box):
         self.eye.set_visible(self.ctx.can("look"))
         self.mic.set_visible(self.ctx.can("voice"))
 
+    def _shortcut(self, _event: Any = None) -> None:
+        """The desktop confirms the keys a moment after Harbor starts, so also while the card is open."""
+        key = next((k for k in self.ctx.shell.hotkeys() if k.get("id") == "ask"), {})
+        self.keys.set_text(key.get("keys", "") if key.get("state") == "on" else "")
+        self.keys.set_visible(bool(self.keys.get_text()))
+
     def _chat_items(self) -> list:
         m = self.model
         items: list = [w.MenuItem(c.title, lambda c=c: m.open_chat(c), checked=c.id == m.session) for c in m.chats]
@@ -98,9 +105,7 @@ class AskView(Gtk.Box):
     def _show(self) -> None:
         args = self.ctx.args
         self.model.name = str(self.ctx.setting("userName", "") or "")
-        key = next((k for k in self.ctx.shell.hotkeys() if k.get("id") == "ask"), {})
-        self.keys.set_text(key.get("keys", "") if key.get("state") == "on" else "")
-        self.keys.set_visible(bool(self.keys.get_text()))
+        self._shortcut()
         self.model.refresh()
         if args.get("new"):
             self.model.new_chat()

@@ -116,7 +116,7 @@ class Events(Protocol):
 
         "service" is Harbor's own: {"state": "starting" | "ready" | "down", "detail": one line},
         sent when it changes; `shell.service()` has the state now. "abilities" follows a change in
-        what `can()` says."""
+        what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says."""
 
 
 class Shell(Protocol):
