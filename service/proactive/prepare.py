@@ -25,6 +25,7 @@ from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
 from service.proactive import draft_context, guard
+from service.proactive.wording import open_link
 
 MAX_CARDS = 5
 DRAFT_TOKENS = (460, 1600)
@@ -139,10 +140,12 @@ def choose(item: dict, *, now: float, tz: str, linked: set[str], handle: str | N
                                    "subject": str(view.get("subject") or ""),
                                    "sealed": (view["envelope"], view.get("expires_at")),
                                    "reply_ref": raw["reply_ref"]}
-        if isinstance(view, dict) and view.get("open_url"):
+        url, label = open_link(view)
+        if url:
             # Read-only (a Google-linked account) or not sendable from Harbor: open it instead.
+            # On Linux only an https link counts; without one this falls through, no open action.
             return "read", {"recipient": "", "event": None, "envelope": {"kind": "read"},
-                            "open_url": view["open_url"], "open_label": view.get("open_label") or "Open in Mail",
+                            "open_url": url, "open_label": label,
                             "reply_ref": raw["reply_ref"]}
     if source == "messages" and kind in ("reply", "meet", "call") and not replied and handle \
             and not raw.get("group"):
@@ -171,9 +174,9 @@ def _critical_plan(raw: dict, freeze=None) -> dict:
     reply, no recipient, no envelope to send."""
     plan = {"recipient": "", "event": None, "envelope": {"kind": "read"}}
     view = freeze(raw["reply_ref"]) if freeze is not None and raw.get("reply_ref") else None
-    if isinstance(view, dict) and view.get("open_url"):
-        plan.update(open_url=view["open_url"], open_label=view.get("open_label") or "Open in Mail",
-                    reply_ref=raw["reply_ref"])
+    url, label = open_link(view)
+    if url:                              # none on Linux without an https link: "Mark as handled?"
+        plan.update(open_url=url, open_label=label, reply_ref=raw["reply_ref"])
     return plan
 
 

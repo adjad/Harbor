@@ -165,9 +165,13 @@ struct NotchTabChecks {
         check(NotchPage.motion(from: .reset, to: .knowYou) == .none, "card to card crossfades")
 
         dayChecks(check)
+        LinuxVectors.finish("notch_day", floor: 2300)
+        linuxClockRegionVectors()
+        LinuxVectors.finish("clock_regions", floor: 170, systemData: true)
         quickSettingsChecks(check)
         staleReminderChecks(check)
         needsYouActionChecks(check)
+        LinuxVectors.finish("needs_you_actions", floor: 390)
         studyChecks(check)
         wildcardTabsChecks(check)
         textMeFlowChecks(check)
