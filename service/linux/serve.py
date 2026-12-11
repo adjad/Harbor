@@ -9,7 +9,8 @@ uvicorn gives an app no socket on a Unix connection, which is why the check live
 subclass of its HTTP protocol class and the service has this entry point instead of
 `python -m uvicorn`.
 
-Order matters: closed to debuggers before the app key arrives; the app imported (which runs
+Order matters: closed to debuggers before the app key arrives; the data folder's lock held
+before the app is imported; the app imported (which runs
 an unfinished reset, reads the launch frame and so learns who the card is) before anything
 is served; and the parent checked after both.
 """
@@ -21,7 +22,7 @@ import socket
 import stat
 import sys
 
-from service.linux import peers
+from service.linux import data_lock, peers
 
 
 class StartRefused(SystemExit):
@@ -173,6 +174,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--fd", type=int, required=True, help="the listening Unix socket")
     parser.add_argument("--lock-fd", type=int, default=-1,
                         help="the card's lock, held until this service has ended too")
+    parser.add_argument("--data-lock-fd", type=int, default=-1,
+                        help="the card's lock on the data folder; without it, the service takes it")
     args = parser.parse_args(argv)
     try:
         peers.close_to_debuggers()
@@ -184,6 +187,14 @@ def main(argv: list[str] | None = None) -> None:
             os.set_inheritable(args.lock_fd, False)
         except OSError:
             raise StartRefused("it was not given the card's lock") from None
+    # Before the app is imported: that opens the databases and finishes a reset.
+    if args.data_lock_fd >= 3:
+        try:
+            data_lock.adopt(args.data_lock_fd)
+        except OSError:
+            raise StartRefused("it was not given the lock on its data folder") from None
+    elif not data_lock.hold():
+        raise StartRefused("another Harbor is using the same data folder")
     unix_socket = adopt_socket(args.fd)
     config = build_config()
     config.load()

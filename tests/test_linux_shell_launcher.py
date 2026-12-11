@@ -5,6 +5,7 @@ frame the launcher writes is checked by the same code the real service runs.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import signal
 import socket
 import socketserver
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,7 +26,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux"))
-from harbor_shell import launcher, paths  # noqa: E402
+from harbor_shell import client, launcher, paths  # noqa: E402
 from harbor_shell.launcher import LaunchError, Launcher, Settings  # noqa: E402
 
 
@@ -102,7 +104,7 @@ server.serve_forever()
 FAKE_SERVICE = r'''
 import http.client, json, os, signal, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-record, fd, lock_fd, mode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+record, fd, locks, mode = sys.argv[1], int(sys.argv[2]), [int(n) for n in sys.argv[3:5]], sys.argv[5]
 if mode == "fail":
     print("boom: invented start-up failure", file=sys.stderr, flush=True)
     sys.exit(3)
@@ -121,7 +123,7 @@ with open(os.path.join(record, "service.json"), "w") as out:
     json.dump({"values": values, "generation": generation, "required": required, "key": key,
                "env": dict(os.environ), "cwd": os.getcwd(), "engine_status": engine_status,
                "umask": mask, "shell": vars(credential_pipe.shell_identity()), "parent": os.getppid(),
-               "lock_held": os.fstat(lock_fd).st_ino}, out)
+               "locks": [os.fstat(n).st_ino for n in locks]}, out)
 class Api(BaseHTTPRequestHandler):
     def do_GET(self):
         body = {"service": "harbor-backend", "pid": os.getpid(),
@@ -159,6 +161,10 @@ def runtime():
         yield paths.private_dir(Path(folder).resolve() / "run")
 
 
+def _mac_peer_of(sock) -> tuple[int, int]:
+    return struct.unpack("=i", sock.getsockopt(0, 2, 4))[0], os.getuid()        # LOCAL_PEERPID
+
+
 @pytest.fixture
 def setup(tmp_path, runtime, monkeypatch):
     reason = _loopback_refusal()
@@ -166,6 +172,7 @@ def setup(tmp_path, runtime, monkeypatch):
         pytest.skip(reason)
     if not sys.platform.startswith("linux"):        # no /proc to read it from
         monkeypatch.setattr(launcher, "own_identity", lambda: (os.getpid(), SHELL_START, SHELL_BOOT))
+        monkeypatch.setattr(client, "peer_of", _mac_peer_of)
     record = tmp_path / "record"
     record.mkdir()
     (tmp_path / "fake_engine.py").write_text(FAKE_ENGINE)
@@ -196,9 +203,9 @@ def setup(tmp_path, runtime, monkeypatch):
             return [sys.executable, str(tmp_path / "fake_engine.py"), str(record),
                     *launcher.engine_command(server_path, model_path, **kw)]
 
-        def service_command(python, socket_fd, lock_fd):
+        def service_command(python, socket_fd, *locks):
             return [str(python), str(tmp_path / "fake_service.py"), str(record), str(socket_fd),
-                    str(lock_fd), service_mode]
+                    *map(str, locks), service_mode]
 
         values = dict(
             engine_server=server, model=model, model_id="invented-model-id", context=16384,
@@ -220,7 +227,8 @@ def test_start_hands_over_keys_and_environment_then_stops_in_order(setup):
     make, record, tmp = setup
     with Launcher(make()) as running:
         runtime = running.s.runtime
-        address = running.service_address
+        assert isinstance(running.service_address, client.ServiceAddress)
+        address = running.service_address.path
         assert address == runtime / "backend.sock" and stat.S_IMODE(address.stat().st_mode) == 0o600
         assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
         key_file = runtime / "engine.key"
@@ -320,6 +328,166 @@ def test_one_launcher_per_runtime_directory(setup):
             Launcher(make()).start()
     finally:
         first.stop()
+
+
+def _others(make, folder: str) -> tuple[Path, Settings]:
+    """The same person and data, started where XDG_RUNTIME_DIR is not set (cron, su)."""
+    other = paths.private_dir(Path(folder).resolve() / "elsewhere")
+    return other, make(runtime=other)
+
+
+def test_one_harbor_per_data_folder_whatever_the_runtime_folder(setup):
+    make, record, tmp = setup
+    with tempfile.TemporaryDirectory(prefix="hb-", dir="/tmp") as folder:
+        _, elsewhere = _others(make, folder)
+        with Launcher(make()) as running:
+            before = (record / "engine.json").stat().st_mtime_ns
+            with pytest.raises(LaunchError) as caught:
+                Launcher(elsewhere).start()
+            # One plain sentence, and no second engine or service was started for it.
+            assert str(caught.value) == (f"Harbor is already running with the same data ({tmp / 'data'}). "
+                                         "Ask there, or quit it and try again.")
+            assert (record / "engine.json").stat().st_mtime_ns == before
+            # A link to the folder is the same folder.
+            (tmp / "link").symlink_to(tmp / "data")
+            elsewhere.environ = {**elsewhere.environ, "HARBOR_HOME": str(tmp / "link")}
+            with pytest.raises(LaunchError, match="same data"):
+                Launcher(elsewhere).start()
+            assert client.get_json(running.service_address, "/health")[0] == 200
+        Launcher(elsewhere)._take_data_lock()       # free again
+
+
+def test_the_service_keeps_both_locks_after_its_launcher_is_gone(setup):
+    make, record, _ = setup
+    running = Launcher(make())
+    running.start()
+    try:
+        held = _json(record / "service.json")["locks"]
+        files = [running.s.runtime / "launcher.lock", paths.data_lock(running.s.environ)]
+        assert held == [f.stat().st_ino for f in files]
+        for attr in ("_lock_fd", "_data_lock_fd"):      # what a killed launcher leaves
+            os.close(getattr(running, attr))
+            setattr(running, attr, None)
+        for file in files:
+            with open(file) as mine, pytest.raises(BlockingIOError):
+                fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        running.stop()
+    for file in files:
+        with open(file) as mine:
+            fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_a_data_folder_on_a_disk_of_its_own_is_locked_inside_and_reset_keeps_that(tmp_path, monkeypatch):
+    from service import harbor_reset, hostplatform
+    from service.linux import data_lock
+    disk = tmp_path / "disk"
+    data = paths.private_dir(disk / "data")
+    environ = {"HARBOR_HOME": str(data), "HOME": str(tmp_path)}
+    disk.chmod(0o500)
+    try:
+        fd = launcher._open_data_lock(environ)
+        assert os.path.samestat(os.fstat(fd), (data / launcher.INNER_LOCK).stat())
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert data_lock.hold(data) is False
+        os.close(fd)
+    finally:
+        disk.chmod(0o700)
+    assert launcher.INNER_LOCK == data_lock.INNER_LOCK and data_lock.INNER_LOCK not in harbor_reset._keep()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert data_lock.INNER_LOCK in harbor_reset._keep()
+
+
+def test_the_card_and_the_service_name_the_same_lock(tmp_path):
+    from service.linux import data_lock
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    for name in ("real", "link", "absent"):
+        home = tmp_path / name
+        assert paths.data_lock({"HARBOR_HOME": str(home)}) == data_lock.lock_path(home)
+        assert home.resolve() not in data_lock.lock_path(home).parents      # Reset empties the folder
+    assert data_lock.lock_path(tmp_path / "link") == data_lock.lock_path(tmp_path / "real")
+
+
+# -- who answers on the socket ---------------------------------------------------------------------
+
+def test_nothing_is_sent_to_a_program_that_took_the_services_place(setup, monkeypatch):
+    """Another program of this person puts its own socket where the service's was."""
+    make, _, _ = setup
+    with Launcher(make()) as running:
+        address = running.service_address
+        os.unlink(address.path)
+        script = ("import socket, sys\ns = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()\n"
+                  "print('up', flush=True)\n"
+                  "while True:\n    c = s.accept()[0]; c.settimeout(10); print(len(c.recv(4096)), flush=True)")
+        thief = subprocess.Popen([sys.executable, "-c", script, str(address.path)], stdout=subprocess.PIPE, text=True)
+        try:
+            assert thief.stdout.readline() == "up\n"
+            state = client.Client(address, running.app_key).ask("an invented question")
+            assert "another process answers" in state.status and not state.finished
+            assert thief.stdout.readline() == "0\n"         # not the key, not the question
+            with pytest.raises(LaunchError, match="another process answers"):
+                running._service_ready(running.service.pid)
+            assert thief.stdout.readline() == "0\n"
+        finally:
+            thief.kill()
+            thief.wait()
+            thief.stdout.close()
+
+
+def test_an_answerer_that_cannot_be_told_is_refused(monkeypatch):
+    class Alive:
+        pid = 77
+        def poll(self): return None
+    address = client.ServiceAddress(Path("/nowhere"), Alive())
+    for who, ok in (((77, os.getuid()), True), ((os.getpid(), os.getuid()), True),
+                    ((78, os.getuid()), False), ((77, os.getuid() + 1), False), (None, False)):
+        def peer_of(_sock, who=who):
+            if who is None:
+                raise OSError("no answer")
+            return who
+        monkeypatch.setattr(client, "peer_of", peer_of)
+        if ok:
+            address.check(None)
+        else:
+            with pytest.raises(client.NotHarborsService):
+                address.check(None)
+    monkeypatch.setattr(Alive, "poll", lambda self: 0)      # its pid may be someone else's by now
+    monkeypatch.setattr(client, "peer_of", lambda _s: (77, os.getuid()))
+    with pytest.raises(ConnectionError, match="has stopped"):
+        address.check(None)
+
+
+def test_the_card_is_closed_to_debuggers_before_it_has_a_key(setup, monkeypatch):
+    make, _, _ = setup
+    running = Launcher(make())
+
+    def refuse():
+        assert running.app_key is None and running._data_lock_fd is None
+        raise LaunchError("cannot protect itself")
+    monkeypatch.setattr(launcher, "close_to_debuggers", refuse)
+    with pytest.raises(LaunchError, match="cannot protect"):
+        running.start()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or os.geteuid() == 0,
+                    reason="prctl and /proc are Linux, and root may read any process")
+def test_another_program_cannot_read_the_cards_memory():
+    script = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom harbor_shell import launcher\n"
+              "input(); launcher.close_to_debuggers(); print('closed', flush=True); input()")
+    card = subprocess.Popen([sys.executable, "-c", script, str(ROOT / "linux")], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+    look = [sys.executable, "-c", "import sys; open(f'/proc/{sys.argv[1]}/maps').read(1)", str(card.pid)]
+    try:
+        assert subprocess.run(look, capture_output=True).returncode == 0       # an ordinary program's can be
+        card.stdin.write("\n")
+        card.stdin.flush()
+        assert card.stdout.readline() == "closed\n"
+        assert b"PermissionError" in subprocess.run(look, capture_output=True).stderr
+    finally:
+        card.kill()
+        card.communicate()
 
 
 def test_missing_model_or_engine_is_a_clear_refusal(setup):

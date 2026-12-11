@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import fcntl
 import json
 import os
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,14 +26,16 @@ from pathlib import Path
 import pytest
 
 from service import credential_pipe, hostplatform, parent_watch
-from service.linux import local_port, peers
+from service.linux import data_lock, local_port, peers
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux"))
-from harbor_shell import launcher  # noqa: E402
+from harbor_shell import client, launcher  # noqa: E402
 from harbor_shell.client import Client  # noqa: E402
 
 LINUX = sys.platform.startswith("linux")
+if not LINUX:
+    client.peer_of = lambda sock: (struct.unpack("=i", sock.getsockopt(0, 2, 4))[0], os.getuid())   # LOCAL_PEERPID
 BOOT = "00000000-1111-2222-3333-444444444444"
 ME = peers.ShellIdentity(os.getpid(), 4242, BOOT)
 
@@ -104,12 +108,12 @@ def _refusal() -> str | None:
 
 
 class Service:
-    def __init__(self, folder: Path, *, shell=None, env=None):
+    def __init__(self, folder: Path, *, shell=None, env=None, locks=()):
         self.home = folder / "data"
         self.home.mkdir(mode=0o700, exist_ok=True)
         (folder / "host.py").write_text(HOST % {"root": str(ROOT), "boot": BOOT})
         (folder / "tiny.py").write_text(TINY)
-        listener, self.address = launcher.listening_socket(folder)
+        listener, path = launcher.listening_socket(folder)
         self.key = "c" * 64
         read_end, write_end = os.pipe()
         info = os.fstat(read_end)
@@ -119,9 +123,11 @@ class Service:
                    "HARBOR_LAUNCH_NONCE": "d" * 32, "HARBOR_CREDENTIAL_PIPE": f"v1:{info.st_dev}:{info.st_ino}",
                    **(env or {})}
         with open(self.log, "wb") as sink, listener:
-            self.child = subprocess.Popen([sys.executable, str(folder / "host.py"), "--fd", str(listener.fileno())],
+            self.child = subprocess.Popen([sys.executable, str(folder / "host.py"), "--fd", str(listener.fileno()),
+                                           *(["--data-lock-fd", str(locks[0])] if locks else [])],
                                           stdin=read_end, stdout=sink, stderr=sink, env=environ, cwd=ROOT,
-                                          pass_fds=(listener.fileno(),))
+                                          pass_fds=(listener.fileno(), *locks))
+        self.address = client.ServiceAddress(path, self.child)      # the card checks who answers
         os.close(read_end)
         own = launcher.own_identity() if LINUX else (os.getpid(), 4242, BOOT)
         os.write(write_end, launcher.credential_frame(pid=self.child.pid, app_key=self.key, generation="absent",
@@ -179,7 +185,7 @@ except OSError as error:
 
 
 def _another_program(service: Service, path: str) -> str:
-    done = subprocess.run([sys.executable, "-c", ASK_AS_ANOTHER % str(ROOT / "linux"), str(service.address),
+    done = subprocess.run([sys.executable, "-c", ASK_AS_ANOTHER % str(ROOT / "linux"), os.fspath(service.address),
                            service.key, path], capture_output=True, text=True, timeout=30)
     return done.stdout.strip()
 
@@ -216,6 +222,58 @@ def test_a_frame_naming_another_process_never_serves(folder):
             assert "no longer running" in made.log.read_text()
         finally:
             made.stop()
+
+
+# -- one service per data folder ---------------------------------------------------------------
+
+def test_the_service_never_runs_beside_another_harbor_on_the_same_data(folder, tmp_path):
+    lock = os.open(data_lock.lock_path(folder / "data"), os.O_RDWR | os.O_CREAT, 0o600)
+    other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT, 0o600)
+    stranger = os.open(data_lock.lock_path(folder / "data"), os.O_RDWR)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        for locks, reason in (((), "another Harbor"),           # started by hand
+                              ((other,), "not given the lock"), # some other file's
+                              ((stranger,), "not given the lock")):     # the file, but not the one who holds it
+            made = Service(folder, locks=locks)
+            try:
+                assert made.child.wait(60) == 78 and reason in made.log.read_text(), made.log.read_text()
+            finally:
+                made.stop()
+        made = Service(folder, locks=(lock,))
+        try:
+            made.ready()
+        finally:
+            made.stop()
+    finally:
+        for fd in (lock, other, stranger):
+            os.close(fd)
+
+
+# -- the daily workspace ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("linux,from_card,headers,allowed", [
+    (True, True, {}, True),
+    (True, False, {}, False),                                           # on the socket, but not the card
+    (False, True, {}, False),                                           # a Mac has no such mark
+    (True, True, {"origin": "http://invented.example"}, False),         # the card's mark excuses nothing else
+])
+def test_workspace_changes_are_taken_from_the_card_over_the_socket(monkeypatch, linux, from_card, headers, allowed):
+    from fastapi import HTTPException, Request
+    from service.assistant.daily_workspace_api import require_workspace_mutation
+    monkeypatch.setattr(hostplatform, "IS_LINUX", linux)
+    monkeypatch.setattr(peers, "is_parent", lambda shell: shell == ME)
+    scope = {"type": "http", "method": "POST", "scheme": "http", "path": "/workspace/x", "query_string": b"",
+             "server": ("127.0.0.1", 8765), "client": None,          # a Unix connection has no address
+             "headers": [(k.encode(), v.encode()) for k, v in {"host": "127.0.0.1:8765", **headers}.items()]}
+    if from_card:
+        scope[peers.SCOPE_KEY] = ME
+    if allowed:
+        asyncio.run(require_workspace_mutation(Request(scope)))
+    else:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(require_workspace_mutation(Request(scope)))
+        assert refused.value.status_code == 403
 
 
 # -- the local port ----------------------------------------------------------------------------
