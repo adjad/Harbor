@@ -1,0 +1,385 @@
+"""Reminders on Linux: Harbor's own store, through the same tools, action receipts and
+alerts as the Mac's, with a fake desktop to notify. Invented data only."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import time
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+import service.tools  # noqa: F401 - registers every built-in tool
+from service import hostplatform, quiet_hold, user_hours
+from service.assistant import outbox, scheduler
+from service.assistant.hub import hub
+from service.assistant.store import assistant_store
+from service.linux import capabilities, executors
+from service.linux.features import reminders as feature
+from service.providers.tasks import alerts, executor, feed, repeats, tools
+from service.providers.tasks import store as store_module
+from service.providers.tasks.store import ReminderStore, StoreError, due, reminders, source_id
+from service.tools.registry import REGISTRY
+
+
+class Desktop:
+    """Stands in for service/linux/notify.py."""
+
+    def __init__(self):
+        self.shown, self.works = [], True
+
+    async def send(self, title, body, **more):
+        if not self.works:
+            return False
+        self.shown.append(SimpleNamespace(title=title, body=body, **more))
+        return True
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    fake = Desktop()
+    import service.linux
+    monkeypatch.setitem(sys.modules, "service.linux.notify", fake)
+    monkeypatch.setattr(service.linux, "notify", fake, raising=False)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def linux(monkeypatch, tmp_path, desktop):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(executors, "_handlers", {})
+    monkeypatch.setattr(capabilities, "_tasks", [])
+    monkeypatch.setattr(reminders, "_path", tmp_path / "reminders.json")
+    monkeypatch.setattr(reminders, "_items", None)
+    monkeypatch.setattr(user_hours, "in_quiet_hours", lambda moment=None: False)
+    for kind in executor.KINDS:
+        executors.register(kind, executor.handle)
+    undo = tools.install()
+    yield
+    undo()
+
+
+@pytest.fixture
+async def running(linux):
+    """The feed as the service runs it: posts on start, on a change and when asked."""
+    stop = hub.listen("sync_assistant_sources_now", lambda event: feed.refresh_soon())
+    task = asyncio.create_task(feed.run())
+    await settled()
+    yield
+    stop()
+    task.cancel()
+    await asyncio.gather(task, *capabilities._tasks, return_exceptions=True)
+
+
+async def settled():
+    """Wait until what is stored is what the file says."""
+    for _ in range(200):
+        await asyncio.sleep(0.02)
+        want = {(source_id(row), due(row)) for row in reminders.open() if due(row) is not None}
+        have = {(row["source_id"], row["when_ts"]) for row in assistant_store.active_between(
+            include_stale=True) if row["source"] == "reminders"}
+        if want == have and (scheduler._sync_status.get("reminders") or {}).get("available"):
+            return
+    raise AssertionError((want, have))
+
+
+def at(hours: float) -> str:
+    when = datetime.now().replace(second=0, microsecond=0) + timedelta(hours=hours)
+    return when.isoformat(timespec="minutes")
+
+
+def ts(iso: str) -> float:
+    return datetime.fromisoformat(iso).timestamp()
+
+
+async def call(name: str, **args) -> str:
+    result = REGISTRY[name].func(**args)
+    return str(await result if asyncio.iscoroutine(result) else result)
+
+
+# -- the tools, end to end -----------------------------------------------------------
+
+async def test_a_reminder_is_added_found_moved_finished_and_deleted(running):
+    when = at(3)
+    said = await call("add_reminder", title="Water the fern", when_iso=when)
+    assert said.startswith("Reminder set: “Water the fern”") and "Apple" not in said
+    row, = reminders.open()
+    assert (row["title"], row["due_ts"], row["kind"]) == ("Water the fern", ts(when), "reminder")
+    await settled()
+    listed = await call("search_reminders", query="fern")
+    assert "Water the fern" in listed and "Apple" not in listed
+
+    later = at(5)
+    said = await call("update_reminder", title="fern", when_iso=later, new_title="Water the ferns")
+    assert said.startswith("Reminder updated: “Water the ferns”")
+    assert (reminders.open()[0]["title"], reminders.open()[0]["due_ts"]) == ("Water the ferns", ts(later))
+    await settled()
+
+    assert "done" in await call("complete_reminder", title="ferns")
+    assert reminders.open() == [] and reminders.get(row["id"])["completed_ts"]
+    await settled()
+
+    await call("add_reminder", title="Return the drill", when_iso=at(4))
+    await settled()
+    assert await call("clear_reminders", scope="all")
+    await settled()
+    assert reminders.open() == []
+
+
+async def test_an_all_day_reminder_keeps_its_date_and_never_rings(running, desktop):
+    today = datetime.now().date().isoformat()
+    assert "all day" in await call("add_reminder", title="Renew the pass", when_iso=today, all_day=True)
+    assert reminders.open()[0]["due_date"] == today and reminders.open()[0]["due_ts"] is None
+    await settled()
+    await alerts.step(assistant_store, hub)
+    assert desktop.shown == []
+
+
+async def test_asking_twice_makes_one_reminder(running):
+    when = at(6)
+    for _ in range(2):
+        await call("add_reminder", title="Call the plumber", when_iso=when)
+    assert len(reminders.open()) == 1
+
+
+async def test_a_reminder_changed_meanwhile_is_left_alone(running):
+    when = at(3)
+    await call("add_reminder", title="Book the hall", when_iso=when)
+    row, = reminders.open()
+    result = await outbox.request("delete_reminder", {
+        "source_id": source_id(row), "expected_title": "Book the small hall", "expected_due_ts": ts(when)})
+    assert result["status"] == "failed" and "nothing was changed" in result["error"]
+    assert len(reminders.open()) == 1
+
+
+# -- repeating -----------------------------------------------------------------------
+
+async def test_a_repeating_reminder_moves_on_when_it_is_done(running):
+    when = at(2)
+    said = await call("add_reminder", title="Take the tablets", when_iso=when, repeat="daily")
+    assert said.endswith("It repeats every day.")
+    await settled()
+    assert "done" in await call("complete_reminder", title="tablets")
+    row, = reminders.open()
+    assert datetime.fromtimestamp(row["due_ts"]) == datetime.fromisoformat(when) + timedelta(days=1)
+    await settled()                             # the next one shows as open again
+    said = await call("update_reminder", title="tablets", repeat="never")
+    assert said.endswith("It no longer repeats.") and reminders.open()[0]["repeat"] == ""
+
+
+async def test_one_time_of_a_repeating_reminder_can_be_moved_alone(running):
+    when, moved = at(2), at(4)
+    await call("add_reminder", title="Feed the cat", when_iso=when, repeat="daily")
+    await settled()
+    said = await call("update_reminder", title="cat", when_iso=moved, this_time_only=True)
+    assert "this time only" in said and due(reminders.open()[0]) == ts(moved)
+    await settled()
+    await call("complete_reminder", title="cat")
+    assert due(reminders.open()[0]) == (datetime.fromisoformat(when) + timedelta(days=1)).timestamp()
+
+
+async def test_a_repeat_harbor_cannot_do_adds_nothing(running):
+    assert "nothing was added" in await call("add_reminder", title="Tidy up", when_iso=at(2), repeat="sometimes")
+    assert reminders.open() == []
+
+
+@pytest.mark.parametrize("said, rule, reads", [
+    ("Daily", "FREQ=DAILY", "every day"),
+    ("every weekday", "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "every weekday"),
+    ("every Monday and Thursday", "FREQ=WEEKLY;BYDAY=MO,TH", "every Monday and Thursday"),
+    ("every other week", "FREQ=WEEKLY;INTERVAL=2", "every 2 weeks"),
+    ("every 4 hours", "FREQ=HOURLY;INTERVAL=4", "every 4 hours"),
+    ("every blue day", None, None), ("every 0 days", None, None), ("never", "", "")])
+def test_what_people_say_about_repeating(said, rule, reads):
+    assert repeats.parse(said) == rule
+    if rule is not None:
+        assert repeats.describe(rule) == reads
+
+
+def local(*parts) -> float:
+    return datetime(*parts).timestamp()
+
+
+def test_the_last_day_of_the_month_stays_the_last_day(tmp_path):
+    store = ReminderStore(tmp_path / "r.json")
+    row = store.create("Pay the rent", due_ts=local(2027, 1, 31, 9), repeat="FREQ=MONTHLY", now=local(2027, 1, 1))
+    seen = []
+    for _ in range(3):
+        row = store.complete(row["id"], now=due(row))
+        seen.append(datetime.fromtimestamp(due(row)))
+    assert seen == [datetime(2027, 2, 28, 9), datetime(2027, 3, 31, 9), datetime(2027, 4, 30, 9)]
+
+
+def test_an_undone_repeating_reminder_becomes_todays(tmp_path):
+    store = ReminderStore(tmp_path / "r.json")
+    row = store.create("Stretch", due_ts=local(2027, 3, 1, 9), repeat="FREQ=DAILY", now=local(2027, 2, 28))
+    assert store.roll(local(2027, 3, 1, 23, 59)) == 0           # still today's
+    assert store.roll(local(2027, 3, 2, 0, 1)) == 1
+    assert due(store.get(row["id"])) == local(2027, 3, 2, 9)
+    store.roll(local(2027, 6, 10, 12))                          # asleep for months
+    assert due(store.get(row["id"])) == local(2027, 6, 10, 9)
+
+
+def test_a_late_evening_reminder_is_not_taken_away_at_midnight(tmp_path):
+    store = ReminderStore(tmp_path / "r.json")
+    row = store.create("Lock up", due_ts=local(2027, 3, 1, 23, 50), repeat="FREQ=DAILY", now=local(2027, 3, 1))
+    assert store.roll(local(2027, 3, 2, 0, 5)) == 0 and store.roll(local(2027, 3, 2, 0, 51)) == 1
+    assert due(store.get(row["id"])) == local(2027, 3, 2, 23, 50)
+
+
+# -- ringing -------------------------------------------------------------------------
+
+async def added(title, seconds, **more):
+    row = reminders.create(title, due_ts=time.time() + seconds, now=time.time() - 9 * 86400, **more)
+    feed.refresh_soon()
+    await settled()
+    return row
+
+
+async def test_a_due_reminder_rings_once_with_sound(running, desktop):
+    row = await added("Take the bread out", -5)
+    await alerts.step(assistant_store, hub)
+    await alerts.step(assistant_store, hub)
+    note, = desktop.shown
+    assert (note.title, note.body, note.sound) == ("Take the bread out", "Due now", "reminder")
+    assert [label for _id, label in note.actions] == ["Done", "Remind me in 10 minutes"]
+    assert reminders.get(row["id"])["rang_for"] == row["due_ts"]
+
+
+async def test_an_alert_the_desktop_refused_is_tried_again(running, desktop):
+    await added("Move the car", -5)
+    desktop.works = False
+    await alerts.step(assistant_store, hub)
+    desktop.works = True
+    await alerts.step(assistant_store, hub)
+    assert [note.title for note in desktop.shown] == ["Move the car"]
+
+
+async def test_snooze_rings_again_and_done_finishes(running, desktop):
+    row = await added("Ring the bank", -5)
+    await alerts.step(assistant_store, hub)
+    before = time.time()
+    desktop.shown[0].on_action("snooze")
+    await asyncio.sleep(0.1)
+    until = reminders.get(row["id"])["snoozed_until"]
+    assert before + 599 <= until <= time.time() + 601
+    await settled()
+    reminders.snooze(row["id"], time.time() - 70)
+    feed.refresh_soon()
+    await settled()
+    await alerts.step(assistant_store, hub)
+    assert len(desktop.shown) == 2
+    desktop.shown[1].on_action("done")
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if reminders.open() == []:
+            break
+    assert reminders.get(row["id"])["completed_ts"]
+
+
+async def test_after_a_short_sleep_it_rings_late_and_after_a_long_one_it_is_named(running, desktop):
+    await added("Join the call", -20 * 60)
+    long_gone = await added("Put the bins out", -5 * 3600)
+    await added("Last week's errand", -3 * 86400)
+    await alerts.step(assistant_store, hub)
+    await alerts.step(assistant_store, hub)
+    late, missed = desktop.shown
+    assert late.title == "Join the call" and late.body.startswith("Due at ")
+    assert missed.title == "You missed a reminder" and missed.body.startswith("Put the bins out (")
+    assert missed.sound == "" and reminders.get(long_gone["id"])["rang_for"] == long_gone["due_ts"]
+
+
+async def test_a_repeating_reminder_still_rings_when_the_computer_wakes_after_it(running, desktop):
+    row = reminders.create("Drink water", due_ts=time.time() - 2 * 3600 - 600, repeat="FREQ=HOURLY",
+                           now=time.time() - 86400)
+    await alerts.step(assistant_store, hub)
+    await alerts.step(assistant_store, hub)
+    note, = desktop.shown
+    assert note.title == "Drink water" and note.body.startswith("Due at ")
+    assert time.time() - due(reminders.get(row["id"])) < 700
+
+
+async def test_missed_reminders_wait_for_quiet_hours_to_end(running, desktop, monkeypatch):
+    await added("Post the letter", -3 * 3600)
+    monkeypatch.setattr(user_hours, "in_quiet_hours", lambda moment=None: True)
+    await alerts.step(assistant_store, hub)
+    assert desktop.shown == []
+    monkeypatch.setattr(user_hours, "in_quiet_hours", lambda moment=None: False)
+    await alerts.step(assistant_store, hub)
+    assert len(desktop.shown) == 1
+
+
+async def test_a_held_alert_stays_queued(running, desktop, monkeypatch):
+    await added("Charge the bike", -5)
+    monkeypatch.setattr(quiet_hold, "held", lambda event, store=None, **k: True)
+    await alerts.step(assistant_store, hub)
+    assert desktop.shown == []
+
+
+# -- the file ------------------------------------------------------------------------
+
+def test_the_file_is_private_and_survives_a_restart(tmp_path):
+    path = tmp_path / "r.json"
+    row = ReminderStore(path).create("Buy stamps", due_ts=local(2027, 5, 1, 9))
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert ReminderStore(path).get(source_id(row))["title"] == "Buy stamps"
+
+
+def test_a_damaged_file_is_set_aside_not_overwritten(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text("{not json")
+    store = ReminderStore(path)
+    assert store.open() == []
+    store.create("Buy stamps")
+    aside, = tmp_path.glob("r.json.damaged-*")
+    assert aside.read_text() == "{not json"
+
+
+def test_a_file_from_a_newer_harbor_is_never_rewritten(tmp_path):
+    path = tmp_path / "r.json"
+    body = json.dumps({"version": 99, "reminders": []})
+    path.write_text(body)
+    with pytest.raises(StoreError):
+        ReminderStore(path).create("Buy stamps")
+    assert path.read_text() == body
+
+
+def test_a_failed_save_changes_nothing_and_says_so(tmp_path, monkeypatch):
+    store = ReminderStore(tmp_path / "r.json")
+    row = store.create("Buy stamps", due_ts=local(2027, 5, 1, 9))
+
+    def full(*_args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(store_module.paths, "private_write_bytes", full)
+    result = executor.run({"type": "delete_reminder", "source_id": source_id(row), "expected_title": "Buy stamps",
+                           "expected_due_ts": local(2027, 5, 1, 9)}, store)
+    assert result["status"] == "failed" and store.get(row["id"]) is not None
+
+
+async def test_an_unreadable_file_is_unavailable_never_empty(monkeypatch):
+    def unreadable():
+        raise StoreError("Harbor couldn't open its reminders file.")
+    monkeypatch.setattr(reminders, "open", unreadable)
+    monkeypatch.setattr(reminders, "roll", lambda now=None: 0)
+    assert await feed.post() is False
+    status = scheduler._sync_status["reminders"]
+    assert status["available"] is False and "couldn't open" in status["reason"]
+    assert feature.doctor()[0][1] == "missing"
+
+
+def test_every_reminder_tool_is_offered():
+    hidden = {name for name, why in hostplatform.MAC_ONLY_TOOLS.items() if why == hostplatform._NO_REMINDERS}
+    assert hidden and hidden <= set(feature.tools())
+    for name in hidden:
+        text = json.dumps(REGISTRY[name].schema())
+        assert "Apple" not in text and "Mac" not in text, name
+
+
+def test_the_mac_tools_are_untouched(monkeypatch):
+    undo = tools.install()
+    undo()
+    from service.providers.wording import say
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert say("in Apple Reminders and Harbor") == "in Apple Reminders and Harbor"

@@ -282,6 +282,7 @@ async def refresh_notes(timeout_seconds: float | None = None) -> dict:
     and is therefore never accepted as fresh; neither is a publish that carries
     no start stamp at all, since it cannot be told apart from that case.
     """
+    from service import hostplatform
     from service.tools import notes_tools as notes
     # Assumes the service and the Swift app share one host clock.
     requested_at = time.time()
@@ -294,6 +295,24 @@ async def refresh_notes(timeout_seconds: float | None = None) -> dict:
 
     if timeout_seconds is None:
         timeout_seconds = NOTES_REFRESH_TIMEOUT_S
+    if hostplatform.IS_LINUX:
+        # No app on Linux: the notes folder is read here, in a thread.
+        from service.providers.notes import folder as notes_folder
+        read = asyncio.ensure_future(asyncio.to_thread(notes_folder.read_and_publish))
+        try:
+            await asyncio.wait_for(asyncio.shield(read), max(0.0, timeout_seconds))
+        except asyncio.TimeoutError:
+            pass
+        except Exception:  # noqa: BLE001 — report the truth instead of guessing
+            return result("unavailable", "Harbor could not read the notes folder")
+        receipt = notes.notes_receipt()
+        if receipt["started_at"] and receipt["started_at"] >= requested_at:
+            if receipt["available"]:
+                return result("fresh")
+            return result("unavailable", receipt["reason"] or "Notes could not be read")
+        if notes.snapshot_age_seconds() is None:
+            return result("timeout", "Notes did not answer in time")
+        return result("stale", "Notes did not answer in time")
     try:
         from service.assistant.hub import hub
         if not hub.has_subscribers:

@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from service.assistant.stale_reminders import ASK_AFTER_S, DAY_S, EXCLUDED_STATES, valid_created_ts
 from service.paths import MOE_DIR, private_write_bytes, tighten_private_file
+from service.providers.wording import say as _say
 
 _log = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ def cancel_block_reason(row: dict) -> str:
     organizer may cancel, and an unknown organizer is refused."""
     invitees, organizer = row.get("invitee_count"), row.get("organizer_is_user")
     if row.get("calendar_writable") is False:
-        return READ_ONLY_CALENDAR
+        return _say(READ_ONLY_CALENDAR)
     if invitees is None:
         return "Harbor hasn't synced this event's invitees yet; cancel it in Calendar."
     # Someone else's event is never cancelled, whatever its invitee count: an invitation
@@ -150,7 +151,7 @@ def move_block_reason(row: dict) -> str:
     with invitees. All-day events are the card's own rule (no time to move to)."""
     invitees, organizer = row.get("invitee_count"), row.get("organizer_is_user")
     if row.get("calendar_writable") is False:
-        return READ_ONLY_CALENDAR
+        return _say(READ_ONLY_CALENDAR)
     if invitees is None:
         return "Harbor hasn't synced this event's invitees yet; move it in Calendar."
     if organizer is False:

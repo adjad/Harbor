@@ -1124,6 +1124,12 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_secret_stores.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
+    # Linux reminders, timers and notes: fake desktop notifications and session bus, tmp files
+    # and a tmp Trash; no account, D-Bus or socket.
+    "tests/test_linux_reminders.py",
+    "tests/test_linux_timers.py",
+    "tests/test_linux_notes.py",
+    "tests/test_linux_trash.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
