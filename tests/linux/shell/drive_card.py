@@ -44,6 +44,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
+from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
 
 failures: list[str] = []
 service = FakeService()
@@ -82,16 +83,15 @@ def key(name: str) -> None:
         subprocess.Popen(["wtype", *held, "-k", parts[-1], *[a for m in parts[:-1] for a in ("-m", m)]])
 
 
-def type_in(text: str) -> None:
-    if options.keys == "xdotool":
-        subprocess.Popen(["xdotool", "type", "--delay", "15", text])
-    elif options.keys == "wtype":
-        subprocess.Popen(["wtype", "-s", "250", "-d", "15", text])
+def type_in(text: str) -> subprocess.Popen:
+    return subprocess.Popen(["xdotool", "type", "--delay", "15", text] if options.keys == "xdotool"
+                            else ["wtype", "-s", "250", "-d", "15", text])
 
 
 def point(x: int, y: int) -> None:
     if options.point == "sway":
-        subprocess.run(["swaymsg", f"seat - cursor set {x} {y}"], stdout=subprocess.DEVNULL, check=True)
+        pointer.stdin.write(f"{x} {y}\n")
+        pointer.stdin.flush()
     else:       # a warp makes no raw motion, so the last pixel is a real movement
         subprocess.run(["xdotool", "mousemove", str(x), str(y + 1), "mousemove_relative", "--", "0", "-1"], check=True)
 
@@ -116,9 +116,11 @@ def picture(name: str):
 def read_aloud(where: str, *expected: str):
     """Every control on screen has a name a screen reader can say."""
     if options.aloud:
+        app.card.hold("test")       # nobody touches it for longer than it would wait
         reader = subprocess.Popen([sys.executable, str(Path(__file__).with_name("read_aloud.py")), "com.harbor.assistant",
                                    "--expect", *expected])
         yield Until(lambda: reader.poll() is not None, 25)
+        app.card.release("test")
         check(f"a screen reader can name every control: {where}", reader.poll() == 0)
 
 
@@ -135,6 +137,7 @@ def by_keyboard():
         if now in seen:
             break
         seen.append(now)
+    print("  Tab went to", [f"{type(b).__name__} {b.get_tooltip_text() or ''}".strip() for b in seen], flush=True)
     names = {(b.get_tooltip_text() or "").split(" (")[0] for b in seen if b is not None}
     check("Tab reaches the header", {"New chat", "Close"} <= names, sorted(names))
     check("Tab goes around the card", len(seen) >= 6 and None not in seen, len(seen))
@@ -144,13 +147,40 @@ def send(text: str):
     """Types a question and presses Return; from inside when nothing here can press keys."""
     view = app.card.widget("ask")
     if options.keys:
-        type_in(text)
-        yield Until(lambda: view.model.box == text, 10)
+        typing = type_in(text)
+        yield Until(lambda: view.model.box == text and typing.poll() is not None, 10)
         check("what is typed lands in the box", view.model.box == text, repr(view.model.box))
         key("Return")
     if not options.keys or view.model.box != text:
         view.model.box = text
         view.model.submit()
+
+
+def one_question():
+    """The card's own question: nothing but a settled press on its yes is a yes."""
+    card, heard = app.card, []
+
+    def ask(title: str):
+        card.ask(ConfirmCard(title, "It can't be undone.", allow="Delete", danger=True), heard.append)
+        return button(card.window, "Delete")
+
+    yes = ask("Delete this?")
+    ask("And this?")
+    yes.emit("clicked")
+    check("a press before the question can be read does nothing", heard == [])
+    yield Until(seconds=0.5)
+    yield from picture("question")
+    yes.emit("clicked")
+    yes.emit("clicked")
+    check("a second press never answers the next question", heard == [Answer(True)], heard)
+    key("Escape") if options.keys else card._answer(card._questions.first[0], Answer())
+    yield Until(lambda: len(heard) == 2, 3)
+    check("Escape is a no, and leaves the card open", heard[1:] == [Answer()] and card.state.open, heard)
+    ask("One more?")
+    card.close()
+    check("closing the card is a no", heard[2:] == [Answer()], heard)
+    ask("Asked of a closed card?")
+    check("a question nobody can see is a no", heard[3:] == [Answer()], heard)
 
 
 def steps():
@@ -225,8 +255,16 @@ def steps():
         yield Until(lambda: not card.window.get_visible(), 8)
         check("it closes by itself when nobody is using it", not card.window.get_visible())
 
+    card.open("key")
+    yield Until(lambda: not card.reveal.moving, 5)
+    yield from one_question()
+    yield Until(lambda: not card.window.get_visible(), 5)
+
     if options.point:
         yield from push()
+    card.open("key")
+    yield Until(lambda: not card.reveal.moving, 5)
+    card.ask(ConfirmCard("Still here?"), at_quit.append)
 
 
 def push():
@@ -277,10 +315,15 @@ def drive() -> bool:
     except Exception:  # noqa: BLE001 - reported, and the app still ends
         traceback.print_exc()
         failures.append("the steps ended early")
-    app.gtk.quit()
+    app.quit()
     return False
 
 
+at_quit: list = []
+pointer = None
+if options.point == "sway":
+    pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wayland_pointer.py")), "1440", "900"],
+                               stdin=subprocess.PIPE, text=True)
 app = App(lambda say: service)
 app.settings.set("setupFinished", True)
 script, waiting = steps(), None
@@ -290,6 +333,9 @@ GLib.timeout_add(200, lambda: GLib.timeout_add(30, drive) and False)
 GLib.timeout_add_seconds(150, lambda: (failures.append("out of time"), app.gtk.quit()) and False)
 code = app.run()
 check("Harbor ends cleanly", code == 0, code)
+check("quitting is a no", at_quit == [Answer()], at_quit)
+if pointer:
+    pointer.stdin.close()
 assert ctl.APP_ID == app.gtk.get_application_id()
 print("all passed" if not failures else f"{len(failures)} failed: {', '.join(failures)}", flush=True)
 sys.exit(1 if failures else 0)
