@@ -3295,11 +3295,21 @@ async def agent(body: dict[str, Any]):
     }
     tool_names_by_id: dict[str, str] = {}
     persisted_user_idx: int | None = None
+    # forget's list from the last assistant turn, read before this turn's message is saved, which clears it.
+    forget_listed = None
+    turns_at_start = 0
+    if sess and not test_mode:
+        from service.memory.subject import awaiting_forget
+        forget_listed = awaiting_forget(store, sid, stored_prompt)
+        turns_at_start = store.turn_count(sid)
 
     def persist_user_turn() -> int:
         nonlocal persisted_user_idx
         if persisted_user_idx is None:
             persisted_user_idx = store.add_turn(sid, "user", stored_prompt)
+            if sess and not test_mode:
+                from service.memory.subject import clear_awaiting_forget
+                clear_awaiting_forget(store, sid)
         from service.memory.facts import store as fact_store
         fact_store.bind_source(req_id, sid, persisted_user_idx)
         return persisted_user_idx
@@ -3525,6 +3535,10 @@ async def agent(body: dict[str, Any]):
                 pass
             if assistant_reply_stored:
                 return   # the real reply is already stored; never follow it with a failure note
+            if forget_listed and sess and not test_mode:
+                # The turn failed: forget's list stays for this same message, retried, and no other.
+                from service.memory.subject import clear_awaiting_forget
+                clear_awaiting_forget(store, sid, retry_for=stored_prompt, listed=forget_listed)
             verified = [e["what"] for e in turn_sends if e["state"] == "sent"]
             if verified:
                 # A send the tool confirmed went out before the stop: say it was sent,
@@ -4472,8 +4486,10 @@ async def agent(body: dict[str, Any]):
                              + "".join("\n" + guidance for guidance in synthesis_guidance)
                              + (workflow_turn.plan.prompt_block()
                                 if workflow_turn and workflow_turn.decision else ""))
+                forget_choices = forget_listed
                 final = await run_agent(turn_client, decision.model, messages, agent_emit, approver,
                                         tools=decision.tool_subset,
+                                        forget_choices=forget_choices,
                                         active_skill=active_skill,
                                         allow_skill_context=(not test_mode and (remote_only_profile() is None or cloud_everything_active())
                                                              and not literal_envelope),
@@ -4704,6 +4720,11 @@ async def agent(body: dict[str, Any]):
                 if model_led_turn:
                     from service.memory.subject import record_turn
                     record_turn(store, sid, captured["tool_calls"], captured["tool_results"])
+                    if store.turn_count(sid) != turns_at_start + 2:
+                        # Another message in this chat was saved while this turn ran: a forget list
+                        # recorded now would serve a message after both, so it is not kept.
+                        from service.memory.subject import clear_awaiting_forget
+                        clear_awaiting_forget(store, sid)
                 # Rolling conversation summaries contain prior user turns and
                 # are a local memory operation even when this turn used cloud
                 # inference. Never reuse the remote turn client here.
