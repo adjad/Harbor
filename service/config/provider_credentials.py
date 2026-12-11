@@ -33,6 +33,23 @@ SUCCESS_REUSE_S = 300.0
 _RECENT_SUCCESS: dict[str, tuple[float, str]] = {}
 
 
+def _launch(argv: list[str], **kwargs):
+    """Run one `security` command line. Linux has no such program: the keyring or the
+    encrypted file answers it, with the same exit statuses."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux import secrets
+        return secrets.security_command(argv[1:])
+    return subprocess.run(argv, **kwargs)
+
+
+def forget_failure(account: str) -> None:
+    """A key was just saved or removed: read it at once, whatever the last read said."""
+    _RECENT_FAILURE.pop(account, None)
+    _RECENT_MISSING.discard(account)
+    _RECENT_SUCCESS.pop(account, None)
+
+
 def forget_reused_keys() -> None:
     """Drop every key held for reuse: the next read goes to Keychain again."""
     _RECENT_SUCCESS.clear()
@@ -80,7 +97,7 @@ def resolve_keychain(name: str, base_url: str, *, wait: bool = False) -> str:
         timeout = 10 if on_loop else READ_TIMEOUT_S
         missing = False
         try:
-            result = subprocess.run(
+            result = _launch(
                 ["/usr/bin/security", "find-generic-password", "-s", SERVICE,
                  "-a", account, "-w"],
                 # On the event loop the whole service waits on this, so never long.

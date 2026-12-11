@@ -62,7 +62,11 @@ def copying() -> bool:
 
 
 def legacy_service(kind: str, current: str) -> str | None:
-    """The old service for this credential, or None when there is nothing to copy from."""
+    """The old service for this credential, or None when there is nothing to copy from.
+    Always None on Linux, where no earlier build saved a key."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        return None
     old = _PRE_RENAME.get(kind)
     return old if old and old != current else None
 
