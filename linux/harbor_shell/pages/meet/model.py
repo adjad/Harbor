@@ -255,7 +255,9 @@ class MeetModel(spec.Model):
         state, mid = data.get("state"), str(data.get("id") or "")
         if state == "recording":
             if mid != self.live_id:
-                self.heard, self.last_sound, self.sent_to = "", 0.0, ""
+                self.heard, self.last_sound = "", 0.0
+                if self.live_id:            # otherwise it is the one Start asked for, and that is kept
+                    self.sent_to = ""
             if self.phase == "starting":
                 self.message = ""           # it did start, whatever the answer to Start was
             self.phase, self.live_id = "recording", mid
@@ -275,14 +277,14 @@ class MeetModel(spec.Model):
         elif state == "idle" and self.phase in ("recording", "writing"):
             self.ended(str(data.get("detail") or self.detail))
         elif state == "idle" and self.phase == "starting" and not self.starting:
-            self.phase = "idle"             # Start never reached the service, or was refused
+            self.phase, self.sent_to = "idle", ""   # Start never reached the service, or was refused
             self.read_list()
         self.hear_where(data)
 
     def ended(self, detail: str) -> None:
         """The meeting is over: show its notes."""
         mid, self.phase, self.level = self.live_id, "idle", 0.0
-        self.message, self.live_id = detail, ""
+        self.message, self.live_id, self.sent_to = detail, "", ""
         if mid:
             self.open_meeting(mid)
         self.read_list()
@@ -297,7 +299,8 @@ class MeetModel(spec.Model):
         self.starting = True
         self.phase, self.message, self.current = "starting", "", None
         self.heard, self.seconds, self.level, self.missed, self.detail = "", 0.0, 0.0, 0.0, ""
-        self.last_sound, self.live_id, self.sent_to = 0.0, "", ""
+        # Where the first audio goes, even if the page is left before the answer.
+        self.last_sound, self.live_id, self.sent_to = 0.0, "", self.audio_to or ""
         body = {"title": " ".join(self.draft("title").split())[:80], "system_audio": self.include_call,
                 "audio_destination": self.audio_to}
 

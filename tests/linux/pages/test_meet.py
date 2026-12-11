@@ -192,6 +192,48 @@ def test_leaving_while_it_starts_never_leaves_the_page_stuck():
     assert may_start(m)
 
 
+def test_audio_sent_before_the_page_was_left_is_still_named():
+    """Start while the audio goes to a provider, leave before the answer, and by the time the
+    page is back the audio stays here."""
+    ctx, m, box = page({"POST /meetings/record": recording(audio_destination="OpenRouter",
+                                                           notes_destination="OpenRouter")}, state=TO_CLOUD)
+    ctx.slow = True
+    press(m, "start")
+    ctx.hide()
+    ctx.slow = False
+    box["state"] = recording()
+    ctx.answer()
+    ctx.show()
+    assert "Some of this meeting was sent to OpenRouter." in said(m)
+    assert "No audio is kept and nothing leaves" not in said(m)
+    check_words(m)
+    ctx.tick()
+    assert "Some of this meeting was sent to OpenRouter." in said(m)
+    box["state"] = recording("bbb")                 # another meeting, all of it on this computer
+    ctx.tick()
+    assert "was sent to" not in said(m) and HERE in said(m)
+
+
+@pytest.mark.parametrize("ends", ["refused", "over"])
+def test_a_later_meeting_is_not_told_of_an_earlier_ones_audio(ends):
+    answer = (409, {"detail": "No microphone."}) if ends == "refused" else recording(
+        audio_destination="OpenRouter", notes_destination="OpenRouter")
+    ctx, m, box = page({"POST /meetings/record": answer, "GET /meetings/aaa": meeting()}, state=TO_CLOUD)
+    if ends == "over":
+        ctx.slow = True
+    press(m, "start")
+    if ends == "over":
+        ctx.slow = False
+        box["state"] = recording(audio_destination="OpenRouter", notes_destination="OpenRouter")
+        ctx.answer()
+        box["state"] = IDLE
+        ctx.tick()
+    assert m.phase == "idle"
+    box["state"] = recording("bbb")
+    ctx.events.send("recording", {})
+    assert m.phase == "recording" and "was sent to" not in said(m) and HERE in said(m)
+
+
 def test_loading_then_failure_offers_try_again():
     ctx = FakeContext({"GET /meetings/record": (503, {}), "GET /meetings": (503, {})})
     m = MeetModel(ctx)
