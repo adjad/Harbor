@@ -45,7 +45,7 @@ def _refused() -> str | None:
     return None
 
 
-pytestmark = pytest.mark.skipif(_refused() is not None, reason=_refused() or "")
+NO_SOCKETS = _refused()
 
 
 class Bench:
@@ -87,7 +87,16 @@ class Bench:
 
 
 @pytest.fixture
-def bench(monkeypatch):
+def bench(quiet_bench):
+    """For tests that start an engine. Simulation QA on a Mac refuses its socket; Linux runs them."""
+    if NO_SOCKETS:
+        pytest.skip(NO_SOCKETS)
+    return quiet_bench
+
+
+@pytest.fixture
+def quiet_bench(monkeypatch):
+    """For tests in which no engine starts."""
     monkeypatch.setattr(layout, "only_looking", False)      # put back after a doctor test
     folder = Path(tempfile.mkdtemp(prefix="hb"))       # short: a socket path has 107 bytes
     folder.chmod(0o700)
@@ -485,7 +494,8 @@ def test_a_crash_for_lack_of_memory_is_not_the_drivers_fault(tmp_path):
     assert selftest.crashed(-signal.SIGSEGV) and not selftest.crashed(-signal.SIGKILL) and not selftest.crashed(1)
 
 
-def test_no_test_starts_without_the_memory_for_it(bench):
+def test_no_test_starts_without_the_memory_for_it(quiet_bench):
+    bench = quiet_bench
     bench.memory = Memory(16384, 900)
     bench.runtime.measure()
     assert bench.starts() == [] and bench.runtime.state.results == {}
@@ -1099,7 +1109,15 @@ def test_the_smaller_model_stands_in_for_one_there_is_no_memory_for(bench):
     assert api.device_view()["detail"] == ""
 
 
-def test_search_does_not_start_without_the_memory_for_it(bench):
+def test_the_chat_model_is_refused_before_anything_starts(quiet_bench):
+    quiet_bench.memory = Memory(7700, 250)
+    with pytest.raises(runtime.NotEnoughMemory, match="Close some programs"):
+        quiet_bench.runtime.lease()
+    assert quiet_bench.starts() == []
+
+
+def test_search_does_not_start_without_the_memory_for_it(quiet_bench):
+    bench = quiet_bench
     bench.here.add(SEARCH)
     bench.memory = Memory(7700, 900)
     with pytest.raises(runtime.NotEnoughMemory, match="search by meaning"):
