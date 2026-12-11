@@ -81,14 +81,17 @@ def _look(region: str) -> dict:
 
 async def look(body: Wanted) -> dict:
     """{"ok", "image_id", "label", "warning", "must_confirm"}, or {"ok": false, "reason"}."""
-    return await asyncio.to_thread(_look, body.region)
+    answer = await asyncio.to_thread(_look, body.region)
+    if answer["ok"]:            # a picture nobody removed goes when its time is up
+        from service.linux.desktop import screen
+        asyncio.get_running_loop().call_later(screen.LOOK_SECONDS + 1, _forget_expired)
+    return answer
 
 
 def _held(image_id: str) -> str:
-    _forget_expired()
     with _lock:
         found = _pictures.get(image_id)
-    if found is None:
+    if found is None or found[1] <= time.monotonic():       # reading one never removes it
         raise HTTPException(404, "That picture is gone.")
     return found[0]
 

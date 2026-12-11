@@ -584,6 +584,23 @@ def test_the_routes_hand_out_a_picture_by_a_random_id_that_expires(home, monkeyp
     key = again["image_id"]
     feature._pictures[key] = (feature._pictures[key][0], time.monotonic() - 1)
     assert client.get(f"/desktop/look/{key}").status_code == 404
+    assert key in feature._pictures                         # a GET changes nothing
+    feature._forget_expired()
+    assert key not in feature._pictures and list(sessions.private_dir().glob("*")) == []
+
+
+async def test_a_look_nobody_removed_is_gone_when_its_time_is_up(home, monkeypatch):
+    import asyncio
+    capture_is(monkeypatch)
+    on_desktop(monkeypatch, session("sway"), windows_=[])
+    Programs(monkeypatch, {("grim",): grim})
+    later = []
+    monkeypatch.setattr(asyncio.get_running_loop(), "call_later", lambda after, do, *a: later.append((after, do)))
+    made = await feature.look(feature.Wanted())
+    (after, do), = [item for item in later if item[1] is feature._forget_expired]
+    assert made["ok"] and after > screen.LOOK_SECONDS
+    feature._pictures[made["image_id"]] = (feature._pictures[made["image_id"]][0], time.monotonic() - 1)
+    do()
     assert list(sessions.private_dir().glob("*")) == []
 
 
