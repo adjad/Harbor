@@ -24,6 +24,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 import httpx
 
+from service.linux import executors
 from service.providers.calendar import ical, ics, recurrence
 from service.providers.calendar.base import (
     AUTH_FAILED, UNREACHABLE, CalendarInfo, CalendarProvider, Found, NewEvent, NotWritten, ProviderError,
@@ -212,16 +213,20 @@ class _Dav:
         return False
 
     async def send(self, method: str, url: httpx.URL, *, body: bytes = b"", headers: dict[str, str] | None = None,
-                   limit: int | None = _MAX_XML) -> tuple[int, httpx.Headers, bytes]:
+                   limit: int | None = _MAX_XML,
+                   begin: Callable[[], None] | None = None) -> tuple[int, httpx.Headers, bytes]:
         """One request, no redirects; no body is read when `limit` is None. A request the
         server turned away for want of a sign-in is sent again with one: it did nothing
-        the first time."""
+        the first time. `begin` is called right before anything is sent, after the wait for
+        the password."""
         url = self.resolve(str(url))
         while True:
             # A session cookie would go to a second host, and some servers then want a token.
             self._client.cookies.clear()
             request = self._client.build_request(method, url, content=body, headers=headers)
             auth = await self._auth()
+            if begin is not None:
+                begin()
             with unlogged():
                 response = await self._client.send(request, auth=auth, stream=True)
             try:
@@ -286,9 +291,13 @@ class _Dav:
                     changed: str = _CHANGED) -> None:
         """Sent once. Returns when the server says it is done; else NotWritten or WriteUnknown."""
         refused = "The calendar server refused the change; nothing was changed"
+        executors.start()        # outside an action this is a mistake in Harbor, not an unknown outcome
         try:
             async with asyncio.timeout(_WRITE_SECONDS):
-                status, _, _ = await self.send(method, url, body=body, headers=headers, limit=None)
+                status, _, _ = await self.send(method, url, body=body, headers=headers, limit=None,
+                                               begin=executors.begin)
+        except executors.NotAttempted:           # the person has been answered: nothing was sent
+            raise
         except ProviderError as exc:             # no password: nothing was sent
             raise NotWritten(str(exc)) from None
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol):

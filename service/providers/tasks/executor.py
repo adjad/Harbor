@@ -2,10 +2,12 @@
 complete and delete, each checked by reading the reminder back from the file.
 
 Takes the published event and returns the same result the app returns
-(service/assistant/verified_reminders.validate_result). Nothing here is retried.
+(service/assistant/verified_reminders.validate_result). Nothing here is retried, and nothing
+is saved once the person has been answered (executors.begin).
 """
 from __future__ import annotations
 
+from service.linux import executors
 from service.providers.tasks.store import ReminderStore, StoreError, due, reminders, source_id
 
 KINDS = ("create_reminder", "update_reminder", "complete_reminder", "delete_reminder")
@@ -56,6 +58,7 @@ def run(event: dict, store: ReminderStore = reminders) -> dict:
     timed = {"due_date": event.get("due_date")} if event.get("all_day") else {"due_ts": event.get("due_ts")}
     try:
         if kind == "create_reminder":
+            executors.begin()
             row = store.create(event["title"], kind=event["commitment_kind"],
                                action_id=event["action_id"], **timed)
             return _read_back(store.get(row["id"]), event)
@@ -64,6 +67,9 @@ def run(event: dict, store: ReminderStore = reminders) -> dict:
             return _failed(_GONE)
         if not _is_target(row, event):
             return _failed(_CHANGED)
+        if kind not in KINDS:
+            return _failed("Harbor can't do that with a reminder.")
+        executors.begin()
         if kind == "update_reminder":
             store.update(event["source_id"], title=event["title"], **timed)
             return _read_back(store.get(event["source_id"]), event)

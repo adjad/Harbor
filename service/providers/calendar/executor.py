@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import logging
 
+from service.linux.executors import NotAttempted
 from service.providers.calendar import accounts, hub, rules
 from service.providers.calendar.base import Found, NewEvent, NotWritten, ProviderError, WriteUnknown
 
@@ -39,11 +40,13 @@ def event_uid(action_id: str) -> str:
 
 
 async def _write(work) -> str:
-    """"" when the server took it, else why the outcome is unknown. NotWritten comes out."""
+    """"" when the server took it, else why the outcome is unknown. NotWritten comes out, and so
+    does NotAttempted: the person was answered before anything was sent (the provider asks
+    executors.begin() right before its request)."""
     try:
         await work
         return ""
-    except NotWritten:
+    except (NotWritten, NotAttempted):
         raise
     except WriteUnknown as exc:
         return str(exc)

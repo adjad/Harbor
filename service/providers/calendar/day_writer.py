@@ -34,6 +34,7 @@ from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 from service import paths
+from service.linux import executors
 from service.providers.calendar import day_plan, rules
 from service.providers.calendar.base import (CalendarProvider, Found, NewEvent, NotWritten,
                                              ProviderError)
@@ -58,6 +59,10 @@ PROBLEM_UNSURE = ("Harbor isn't sure every change reached your calendar. "
                   "It will check before it changes anything more.")
 PROBLEM_LEFT = "Harbor can't reach the calendar it added blocks to, so they are still there."
 PROBLEM_BROKEN = "Something went wrong while adding blocks to your calendar."
+
+# The server refused, or Harbor is quitting (executors.unwaited): nothing was written, and the next
+# run tries again.
+_NOTHING_WRITTEN = (NotWritten, executors.NotAttempted)
 
 
 class Hold(Exception):
@@ -437,8 +442,9 @@ class DayCalendarWriter:
         if rules.delete_refusal(found):
             return "left"
         try:
-            await provider.remove(found)
-        except NotWritten:
+            with executors.unwaited():
+                await provider.remove(found)
+        except _NOTHING_WRITTEN:
             return "failed"
         except Exception:  # noqa: BLE001 - anything else may have gone through
             return "unknown"
@@ -460,8 +466,9 @@ class DayCalendarWriter:
                               invitees=found.invitees, start_taken=False, notifies=provider.notifies_invitees):
             return "left"
         try:
-            await provider.move(found, block.start, block.end, title=block.title if renamed else None)
-        except NotWritten:
+            with executors.unwaited():
+                await provider.move(found, block.start, block.end, title=block.title if renamed else None)
+        except _NOTHING_WRITTEN:
             return "failed"
         except Exception:  # noqa: BLE001
             return "unknown"
@@ -485,8 +492,9 @@ class DayCalendarWriter:
         event = NewEvent(uid=uid, title=block.title, start=block.start, end=block.end, time_zone=time_zone,
                          block=(install, block.id))
         try:
-            await provider.create(calendar_id, event)
-        except NotWritten:
+            with executors.unwaited():
+                await provider.create(calendar_id, event)
+        except _NOTHING_WRITTEN:
             state["pending"].pop(uid, None)
             return "failed"
         except Exception:  # noqa: BLE001 - the pending entry stays: the next run looks it up

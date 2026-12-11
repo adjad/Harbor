@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from service.linux import executors
 from service.providers.calendar import ical, rules
 from service.providers.calendar.base import AUTH_FAILED, NewEvent, NotWritten, ProviderError
 from service.providers.calendar.caldav import CalDAVProvider, discover
@@ -25,6 +26,13 @@ pytestmark = pytest.mark.skipif(importlib.util.find_spec("radicale") is None,
 
 USER, PASSWORD = "sam", "open-sesame"
 BERLIN = ZoneInfo("Europe/Berlin")
+
+
+@pytest.fixture(autouse=True)
+def nobody_waits():
+    """These tests write straight to the server, not for a person who waits for an answer."""
+    with executors.unwaited():
+        yield
 
 
 @pytest.fixture(autouse=True)

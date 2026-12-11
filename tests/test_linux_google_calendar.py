@@ -18,6 +18,7 @@ from service import gmail_source as G
 from service import google_calendar_source as C
 from service import hostplatform
 from service.assistant.store import AssistantStore
+from service.linux import executors
 from service.providers import calendar as calendar_package
 from service.providers.calendar import base, google, rules
 
@@ -59,6 +60,13 @@ def master(series, title, start):
 def failure(status, reason="", message=""):
     return httpx.Response(status, json={"error": {"code": status, "message": message,
                                                   "errors": [{"reason": reason}] if reason else []}})
+
+
+@pytest.fixture(autouse=True)
+def nobody_waits():
+    """These tests write straight to the server, not for a person who waits for an answer."""
+    with executors.unwaited():
+        yield
 
 
 class Google:
@@ -880,3 +888,40 @@ def test_a_block_harbor_wrote_on_a_mac_is_day_s_not_a_meeting(cloud, mine):
     cloud.add(event)
     item, = run(mine.read(START, END)).items
     assert item["harbor_block"]["install"] is None and "study-block:9" in item["harbor_block"]["block"]
+
+
+@pytest.mark.parametrize("change", ["create", "move", "remove"])
+def test_an_answer_given_while_google_renews_the_sign_in_stops_the_request(cloud, mine, change):
+    cloud.add(timed("lunch", "Lunch", TEN))
+    action = executors.Start()
+
+    async def late():
+        found = None if change == "create" else await mine.find(sid("lunch"), TEN)
+        executors._current.set(action)
+        send = mine._send
+
+        async def renewing(*args):
+            G._access[ME]["expires"] = 0                    # a renewal is the last wait before the request
+            return await send(*args)
+        mine._send = renewing
+        if change == "create":
+            await mine.create(ME, new())
+        elif change == "move":
+            await mine.move(found, TEN + 3600, TEN + 7200)
+        else:
+            await mine.remove(found)
+    renew = type(cloud).__call__
+    answer = google._transport
+
+    def ask(request):
+        if request.url.host == "oauth2.googleapis.com":
+            action.give_up()
+        return renew(cloud, request)
+    google._transport = httpx.MockTransport(ask)
+    try:
+        with pytest.raises(executors.NotAttempted):
+            run(late())
+    finally:
+        google._transport = answer
+        mine.__dict__.pop("_send", None)
+    assert cloud.tokens == 1 and cloud.writes == []

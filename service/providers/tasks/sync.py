@@ -23,6 +23,7 @@ import time
 from datetime import datetime
 
 from service import paths
+from service.linux import executors
 from service.providers.calendar import recurrence
 from service.providers.calendar.base import CalendarInfo, NotWritten, ProviderError, WriteUnknown
 from service.providers.tasks import repeats
@@ -224,13 +225,19 @@ class _Pass:
             try:
                 if await self.pair(key, link, rows.get(key), there.get(link["uid"]), key in finished):
                     there.pop(link["uid"], None)
-            except (NotWritten, WriteUnknown) as exc:
+            except (NotWritten, WriteUnknown, executors.NotAttempted) as exc:
                 # The next pass reads both sides again and goes on from what it finds.
                 _log.info("a synced reminder has to wait for the next pass (%s)", type(exc).__name__)
                 self.skipped += 1
         rows = {row["id"]: row for row in await asyncio.to_thread(self.store.all)}
         await self.new_there(rows, there)
         await self.new_here(rows)
+
+    async def there(self, write, *args) -> None:
+        """One change on the server. Nobody waits for it, so no action's time limit applies
+        (executors.unwaited); NotAttempted when Harbor is quitting."""
+        with executors.unwaited():
+            await write(*args)
 
     async def pair(self, key: str, link: dict, row: dict | None, stored, finished: bool) -> bool:
         """Whether the list's copy was finished or removed, so it is no longer one to add here."""
@@ -241,7 +248,7 @@ class _Pass:
         if row is None:
             same = _safe_remote(stored.todo) == base
             if same:
-                await self.provider.delete_todo(stored)
+                await self.there(self.provider.delete_todo, stored)
             await self.unlink(key)               # edited there since: it comes back as a new one
             return same
         edited = row.get("updated_ts") != link["seen"] and _local(row) != base
@@ -253,7 +260,7 @@ class _Pass:
             await self.unlink(key)               # edited here since: it is added there again
             return False
         if row.get("completed_ts") is not None:
-            await self.provider.update_todo(stored, _finish)
+            await self.there(self.provider.update_todo, stored, _finish)
             await self.unlink(key)
             return True
         remote = _safe_remote(stored.todo)
@@ -262,7 +269,7 @@ class _Pass:
             return False
         wanted = _merge(base, _local(row) if edited else base, remote)
         if wanted != remote:
-            await self.provider.update_todo(stored, _edit(remote, wanted))
+            await self.there(self.provider.update_todo, stored, _edit(remote, wanted))
         if wanted != _local(row) and (edited or remote != base):
             row = await self.local(_set_local, self.store, row, wanted)
             if row is None:
@@ -308,8 +315,8 @@ class _Pass:
                 data = ical.build_todo(uid, state["title"], description=row.get("notes") or "",
                                        due_ts=state["due_ts"], due_date=state["due_date"], time_zone=zone or "",
                                        rrule=state["repeat"], now=time.time())
-                await self.provider.put_todo(self.list_id, uid, data)
-            except (NotWritten, WriteUnknown, ValueError) as exc:
+                await self.there(self.provider.put_todo, self.list_id, uid, data)
+            except (NotWritten, WriteUnknown, executors.NotAttempted, ValueError) as exc:
                 _log.info("a reminder could not be added to the list yet (%s)", type(exc).__name__)
                 self.skipped += 1
                 continue

@@ -7,7 +7,7 @@ import time
 import pytest
 
 from service import hostplatform, paths
-from service.linux import capabilities
+from service.linux import capabilities, executors
 from service.providers.calendar import accounts, ical
 from service.providers.calendar.base import ProviderError
 from service.providers.calendar.caldav import CalDAVProvider
@@ -23,6 +23,23 @@ def server():
     made = FakeCalDAV()
     made.tasks = made.calendar("tasks", "Errands", kinds=("VTODO",))
     return made
+
+
+class OtherDevice:
+    """The same account as another device uses it: its writes are no concern of Harbor's actions."""
+
+    def __init__(self, provider):
+        self._provider = provider
+
+    def __getattr__(self, name):
+        work = getattr(self._provider, name)
+        if name not in ("put_todo", "update_todo", "delete_todo"):
+            return work
+
+        async def write(*args):
+            with executors.unwaited():
+                return await work(*args)
+        return write
 
 
 @pytest.fixture
@@ -42,7 +59,7 @@ async def both(monkeypatch, tmp_path, server):
     monkeypatch.setattr(accounts, "providers", lambda: [provider])
     await sync._read_lists()
     sync.choose("k", server.tasks)
-    yield ReminderStore(tmp_path / "reminders.json"), provider
+    yield ReminderStore(tmp_path / "reminders.json"), OtherDevice(provider)
     await provider.close()
 
 
@@ -224,7 +241,7 @@ async def test_an_edit_made_during_a_pass_is_not_lost(both, server, monkeypatch)
     store, provider, key = await pair(both, server)
     (stored,) = (await there(provider, server)).values()
     await provider.update_todo(stored, lambda c: ical.rename_todo(c, "From the phone", now=time.time()))
-    read = provider.read_todos
+    read = provider._provider.read_todos
 
     async def slow(*args, **more):
         page = await read(*args, **more)
@@ -237,7 +254,7 @@ async def test_an_edit_made_during_a_pass_is_not_lost(both, server, monkeypatch)
             return found
         monkeypatch.setattr(store, "all", stale)
         return page
-    monkeypatch.setattr(provider, "read_todos", slow)
+    monkeypatch.setattr(provider._provider, "read_todos", slow)
     await sync.sync_once(store)
     assert store.get(key)["title"] == "Typed just now"
 
@@ -308,3 +325,25 @@ async def test_only_a_list_harbor_can_change_is_accepted(both, server):
         with pytest.raises(sync.SyncError):
             sync.choose("k", wrong)
     assert sync.target()[2] == "Errands"
+
+
+async def test_a_pass_started_by_a_change_is_not_held_back_by_it_and_waits_when_harbor_quits(
+        both, server, monkeypatch):
+    store, provider = both
+    action = executors.Start()
+    action.give_up()
+    token = executors._current.set(action)
+    try:
+        store.create("Buy stamps")
+        await sync.sync_once(store)
+    finally:
+        executors._current.reset(token)
+    assert set(await there(provider, server)) == {"Buy stamps"} and action.begun is False
+    store.create("Pay rent")
+    with monkeypatch.context() as quitting:
+        quitting.setattr(executors, "_closing", True)
+        await sync.sync_once(store)
+    assert set(await there(provider, server)) == {"Buy stamps"} and sync.status()["error"] == ""
+    await sync.sync_once(store)
+    assert set(await there(provider, server)) == {"Buy stamps", "Pay rent"}
+    await settled(store)

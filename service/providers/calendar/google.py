@@ -28,6 +28,7 @@ import httpx
 
 from service import gmail_source as G
 from service import google_calendar_source as C
+from service.linux import executors
 from service.providers.calendar import ics
 from service.providers.calendar.base import (
     NOT_CONNECTED, SCOPE_MISSING, SIGN_IN_EXPIRED, CalendarInfo, CalendarProvider, Facts, Found,
@@ -487,6 +488,7 @@ class GoogleCalendarProvider(CalendarProvider):
             headers = {"Authorization": f"Bearer {token}"}
             if etag:
                 headers["If-Match"] = etag
+            executors.begin()
             try:
                 response = await http.request(method, f"{C.API}/{path}", params=params, json=body,
                                               headers=headers)

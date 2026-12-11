@@ -14,6 +14,7 @@ import time
 import pytest
 
 from service import paths
+from service.linux import executors
 from service.providers.calendar import day_plan as S
 from service.providers.calendar import day_writer
 from service.providers.calendar.base import (CalendarInfo, CalendarProvider, Facts, Found, NewEvent,
@@ -417,6 +418,7 @@ class FakeCalendar(CalendarProvider):
         return None
 
     async def create(self, calendar_id, event: NewEvent):
+        executors.begin()
         self.calls.append(("create", event))
         if self.create_fault == "refused":
             raise NotWritten("The server refused the event.")
@@ -432,6 +434,7 @@ class FakeCalendar(CalendarProvider):
         return row.sid
 
     async def move(self, found, start, end, title=None):
+        executors.begin()
         self.calls.append(("move", found.handle, start, end, title))
         if self.move_fault == "refused":
             raise NotWritten("The server refused the change.")
@@ -445,6 +448,7 @@ class FakeCalendar(CalendarProvider):
             raise WriteUnknown("The reply never came.")
 
     async def remove(self, found):
+        executors.begin()
         self.calls.append(("remove", found.handle))
         if self.remove_fault == "refused":
             raise NotWritten("The server refused the change.")
@@ -1018,3 +1022,24 @@ async def test_the_rules_still_stop_an_event_that_is_not_the_persons_to_change(h
     assert again.left == 1 and cal.count("create") == 0
     row.writable = False
     assert (await writer.sync(plan_for(), cal, now=NOW + 120)).left == 1 and row.sid in cal.rows
+
+
+async def test_a_block_held_back_because_harbor_is_quitting_is_not_a_lost_one(home, monkeypatch):
+    writer, cal = await enabled_writer()
+    monkeypatch.setattr(executors, "_closing", True)
+    result = await writer.sync(plan_for(STUDY), cal, now=NOW)
+    assert (result.failed, result.unknown) == (1, 0) and cal.mine() == [] and writer._state["pending"] == {}
+    monkeypatch.setattr(executors, "_closing", False)
+    assert (await writer.sync(plan_for(STUDY), cal, now=NOW + 3600)).created == 1
+
+
+async def test_an_action_that_ran_out_of_time_does_not_hold_back_day_s_blocks(home):
+    writer, cal = await enabled_writer()
+    action = executors.Start()
+    action.give_up()
+    token = executors._current.set(action)
+    try:
+        assert (await writer.sync(plan_for(STUDY), cal, now=NOW)).created == 1
+    finally:
+        executors._current.reset(token)
+    assert action.begun is False

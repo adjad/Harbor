@@ -88,6 +88,7 @@ class Account(CalendarProvider):
         return (row["source_id"], self._found(row)) if row else None
 
     def _step(self, name, change):
+        executors.begin()                # as the real ones do, right before the request
         self.sent.append(name)
         if self.refuse == name:
             raise NotWritten("The server said no; nothing was changed")
@@ -721,3 +722,71 @@ async def test_a_change_that_can_never_be_looked_up_ends_as_unknown(mine, crash,
     connect()
     left, result = await look_again(now=time.time() + 40 * 86400)
     assert left == 0 and result["status"] == "unknown"
+
+
+# -- nothing starts after the person has been answered ---------------------------------
+
+async def idle():
+    """Until no action is left working."""
+    for _ in range(300):
+        if not executors._running:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("an action never finished")
+
+
+@pytest.mark.parametrize("kind", executor.KINDS)
+@pytest.mark.parametrize("held_up", ["queued", "reading"])
+async def test_a_change_whose_turn_comes_too_late_is_never_sent(mine, monkeypatch, kind, held_up):
+    start = at(26)
+    source_id = mine.put("a", "Dentist", start)
+    payload = {
+        "create_calendar_event": {"title": "Lunch", "when_ts": start + 7200, "duration_min": 60, "location": ""},
+        "move_calendar_event": {"source_id": source_id, "expected_title": "Dentist", "expected_start_ts": start,
+                                "when_ts": start + 7200, "duration_min": None, "invitee_count": 0},
+        "cancel_calendar_event": {"source_id": source_id, "expected_title": "Dentist", "expected_start_ts": start,
+                                  "invitee_count": 0},
+        "delete_calendar_event": {"source_id": source_id, "when_ts": start}}[kind]
+    free = asyncio.Event()
+    if held_up == "queued":
+        lock = executor._one_at_a_time = asyncio.Lock()
+        await lock.acquire()
+    else:
+        step = "calendars" if kind == "create_calendar_event" else "find"
+        read = getattr(mine, step)
+
+        async def slow(*args):
+            await free.wait()
+            return await read(*args)
+        monkeypatch.setattr(mine, step, slow)
+    before = json.dumps(mine.rows)
+    said = await outbox.request(kind, payload, 0.05)
+    assert (said["status"], said["error"]) == ("failed", executors.TOO_LATE)
+    assert executors._running                               # it is still held up, and then gets its turn
+    free.set()
+    if held_up == "queued":
+        lock.release()
+    await idle()
+    assert mine.sent == [] and json.dumps(mine.rows) == before
+    with assistant_store.transaction() as db:
+        receipt = db.execute("SELECT result FROM assistant_events WHERE dedupe_key=?",
+                             ("action:" + said["action_id"],)).fetchone()[0]
+    assert json.loads(receipt)["error"] == executors.TOO_LATE    # kept as what was said, not as unknown
+
+
+async def test_a_change_already_sent_when_the_wait_ends_is_unknown_and_not_sent_again(mine, monkeypatch):
+    sent, answered = asyncio.Event(), asyncio.Event()
+    create = mine.create
+
+    async def slow(*args):
+        result = await create(*args)
+        sent.set()
+        await answered.wait()
+        return result
+    monkeypatch.setattr(mine, "create", slow)
+    said = await outbox.request("create_calendar_event", {
+        "title": "Lunch", "when_ts": at(26), "duration_min": 60, "location": ""}, 0.1)
+    assert sent.is_set() and said["status"] == "unknown"
+    answered.set()
+    await idle()
+    assert mine.sent == ["create"]

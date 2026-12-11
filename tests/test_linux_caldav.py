@@ -3,6 +3,7 @@ password stays with its own server, and that a change happens once, to one versi
 reported exactly as it is."""
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from datetime import datetime
@@ -11,6 +12,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from service.linux import executors
 from service.providers.calendar import ical, ics, rules
 from service.providers.calendar.base import (
     AUTH_FAILED, NOT_CONNECTED, UNREACHABLE, NewEvent, NotWritten, ProviderError, WriteUnknown,
@@ -20,6 +22,13 @@ from service.providers.calendar.ics import IcsAddressProvider, IcsFolderProvider
 from tests.linux.fake_caldav import FakeCalDAV, lost_reply, no_connection, only, status, unread
 
 NY = ZoneInfo("America/New_York")
+
+
+@pytest.fixture(autouse=True)
+def nobody_waits():
+    """These tests write straight to the server, not for a person who waits for an answer."""
+    with executors.unwaited():
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -828,3 +837,46 @@ async def test_a_missing_folder(tmp_path):
     with pytest.raises(ProviderError) as caught:
         await read(IcsFolderProvider({"key": "k", "label": "Files", "path": str(tmp_path / "none")}))
     assert caught.value.kind == NOT_CONNECTED
+
+
+# Nothing is sent once the person has been answered -----------------------------------------
+
+@pytest.mark.parametrize("change", ["create", "move", "remove", "put_todo"])
+async def test_an_answer_given_while_the_password_is_fetched_stops_the_request(server, provider, work, change):
+    """The wait for the keyring is the last one before a request, so the check comes after it."""
+    await provider.create(work, LUNCH)
+    _, found = await provider.find_uid(work, LUNCH.uid)
+    tasks = server.calendar("tasks", "Tasks", kinds=("VTODO",))
+    await provider.task_lists()
+    sent, action = len(server.requests("PUT", "DELETE")), executors.Start()
+    fetch, send = provider._dav._password, provider._dav.send
+
+    async def write_only(method, *args, **more):
+        if method in ("PUT", "DELETE"):
+            async def slow():
+                action.give_up()
+                return await fetch()
+            provider._dav._password = slow
+        return await send(method, *args, **more)
+    provider._dav.send = write_only
+    token = executors._current.set(action)
+    try:
+        with pytest.raises(executors.NotAttempted):
+            if change == "create":
+                await provider.create(work, NewEvent(uid="late@i-1", title="Late", start=LUNCH.start, end=LUNCH.end))
+            elif change == "move":
+                await provider.move(found, LUNCH.start + 3600, LUNCH.end + 3600)
+            elif change == "remove":
+                await provider.remove(found)
+            else:
+                await provider.put_todo(tasks, "t", ical.build_todo("t", "Late", now=time.time()))
+    finally:
+        executors._current.reset(token)
+    assert len(server.requests("PUT", "DELETE")) == sent
+
+
+async def test_a_write_outside_any_action_is_a_plain_error(server, provider, work):
+    import contextvars
+    with pytest.raises(RuntimeError, match="not inside an action"):
+        await asyncio.create_task(provider.create(work, LUNCH), context=contextvars.Context())
+    assert server.requests("PUT") == []

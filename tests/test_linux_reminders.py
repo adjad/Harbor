@@ -375,8 +375,9 @@ def test_a_failed_save_changes_nothing_and_says_so(tmp_path, monkeypatch):
     def full(*_args):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(store_module.paths, "private_write_bytes", full)
-    result = executor.run({"type": "delete_reminder", "source_id": source_id(row), "expected_title": "Buy stamps",
-                           "expected_due_ts": local(2027, 5, 1, 9)}, store)
+    with executors.unwaited():
+        result = executor.run({"type": "delete_reminder", "source_id": source_id(row), "expected_title": "Buy stamps",
+                               "expected_due_ts": local(2027, 5, 1, 9)}, store)
     assert result["status"] == "failed" and store.get(row["id"]) is not None
 
 
@@ -485,3 +486,30 @@ async def test_an_unreadable_file_is_looked_at_again_and_this_run_s_changes_are_
         left, result = await look_again()
         assert left == 1 and result is None
     assert (await look_again())[1]["status"] == "succeeded"
+
+
+# -- nothing starts after the person has been answered ---------------------------------
+
+@pytest.mark.parametrize("kind", executor.KINDS)
+async def test_a_reminder_change_whose_turn_comes_too_late_saves_nothing(monkeypatch, kind):
+    import threading
+    row = reminders.create("Buy stamps")
+    target = {"source_id": source_id(row), "expected_title": "Buy stamps", "expected_due_ts": None}
+    payload = {"create_reminder": {"title": "Water the fern", "due_ts": ts(at(3)), "commitment_kind": "reminder"},
+               "update_reminder": {**target, "title": "Buy ten stamps", "due_ts": ts(at(3))},
+               "complete_reminder": target, "delete_reminder": target}[kind]
+    free, run = threading.Event(), executor.run
+
+    def slow(*args):
+        free.wait(5)
+        return run(*args)
+    monkeypatch.setattr(executor, "run", slow)
+    before = reminders.all()
+    said = await outbox.request(kind, payload, 0.1)
+    assert (said["status"], said["error"]) == ("failed", executors.TOO_LATE), said
+    free.set()
+    for _ in range(300):
+        if not executors._running:
+            break
+        await asyncio.sleep(0.01)
+    assert not executors._running and reminders.all() == before
