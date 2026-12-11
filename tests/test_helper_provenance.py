@@ -190,39 +190,72 @@ def test_regression_workflow_asserts_exact_head():
 
 
 LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-test.lock']
-# The Linux workflow alone may install its own hash lock (no Apple-only packages)
-# and, once, the distribution's GTK 4 bindings and X server for the window smoke test,
-# after refreshing the distribution's package index once (which installs nothing).
+# Linux workflows alone may install their own hash lock (no Apple-only packages) and, once a
+# job, packages of the runner's own distribution by name: the desktop and account programs the
+# Linux tests drive, signed by the distribution. In exchange they hold nothing worth taking:
+# linux_workflow_is_harmless() wants no secret and no write permission in them.
 LINUX_WORKFLOW = 'linux-build.yml'
 LINUX_LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-linux-test.lock']
-LINUX_APT_LINE = ['sudo', 'apt-get', 'install', '--no-install-recommends', '-y',
-                  'python3-gi', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
+LINUX_APT_INSTALL = ['sudo', 'apt-get', 'install', '--no-install-recommends', '-y']
+LINUX_APT_LINE = [*LINUX_APT_INSTALL, 'python3-gi', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
 LINUX_APT_UPDATE_LINE = ['sudo', 'apt-get', 'update']
+# The live tests' list is kept in tests/linux/apt.txt and tests/linux/<part>/apt.txt. run.py
+# refuses any entry that is not a plain package name.
+LINUX_APT_LIST = ['packages=$(python tests/linux/run.py packages)']
+LINUX_APT_LIST_LINE = [*LINUX_APT_INSTALL, '$packages']
+# No option, path, address, version or other suite.
+DISTRIBUTION_PACKAGE = r'[a-z0-9][a-z0-9.+-]+'
+
+
+def is_linux_workflow(name):
+    import re
+    return name is not None and re.fullmatch(r'linux-[a-z-]+\.yml', name) is not None
+
+
+def linux_workflow_is_harmless(document, text):
+    """No secret is named and no token can write, for the workflow or any job."""
+    import re
+    if re.search(r'\bsecrets\b', text) or document.get('permissions') != {'contents': 'read'}:
+        return False
+    return all(isinstance(job.get('permissions', {}), dict)
+               and set(job.get('permissions', {}).values()) <= {'read'}
+               and 'environment' not in job for job in document['jobs'].values())
+
+
+def _is_distribution_install(tokens, step_lines):
+    import re
+    if tokens == LINUX_APT_LIST_LINE:
+        return LINUX_APT_LIST in step_lines
+    names = tokens[len(LINUX_APT_INSTALL):]
+    return (tokens[:len(LINUX_APT_INSTALL)] == LINUX_APT_INSTALL and bool(names)
+            and all(re.fullmatch(DISTRIBUTION_PACKAGE, name) for name in names))
 
 
 def release_install_inventory(document, workflow=None):
     """Inventory workflow package installs; only the canonical locked form passes."""
     import re
     import shlex
-    linux = workflow == LINUX_WORKFLOW
+    linux = is_linux_workflow(workflow)
     inventory = []
-    apt_lines = apt_updates = 0
     for job_name, job in document['jobs'].items():
+        apt_lines = apt_updates = 0
         for step in job.get('steps', []):
             if 'uses' in step:
                 assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}', step['uses'])
+            step_lines = []
             for line in step.get('run', '').splitlines():
                 tokens = shlex.split(line, comments=True)
                 if not tokens: continue
+                step_lines.append(tokens)
                 installers = {'pip', 'pip3', 'uv', 'npm', 'yarn', 'pnpm', 'brew', 'apt', 'apt-get', 'gem', 'cargo'}
                 if not any(Path(token).name in installers for token in tokens): continue
-                if linux and tokens == LINUX_APT_LINE:
+                if linux and _is_distribution_install(tokens, step_lines):
                     apt_lines += 1
-                    assert apt_lines == 1, 'the Linux workflow may install its GTK packages once'
+                    assert apt_lines == 1, 'a Linux job may install distribution packages once'
                 elif linux and tokens == LINUX_APT_UPDATE_LINE:
                     apt_updates += 1
                     assert apt_updates == 1 and apt_lines == 0, (
-                        'the Linux workflow may refresh the package index once, before its install')
+                        'a Linux job may refresh the package index once, before its install')
                 else:
                     assert tokens[1:4] == ['-m', 'pip', 'install']
                     assert tokens[4:] == (LINUX_LOCKED_PIP_ARGS if linux else LOCKED_PIP_ARGS)
@@ -234,11 +267,14 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
     import yaml
     inventories = {}
     for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
-        inventories[path.name] = release_install_inventory(yaml.safe_load(path.read_text()), path.name)
+        document = yaml.safe_load(path.read_text())
+        inventories[path.name] = release_install_inventory(document, path.name)
+        if is_linux_workflow(path.name):
+            assert linux_workflow_is_harmless(document, path.read_text()), path.name
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
     linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
-                     tuple(LINUX_APT_UPDATE_LINE)}
+                     tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE)}
 
 
 def _linux_steps(*lines):
@@ -267,8 +303,16 @@ def test_linux_workflow_may_refresh_the_package_index_once_before_its_install():
 
 
 @pytest.mark.parametrize('command', [
-    'sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth curl',
-    'sudo apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb',
+    'sudo apt-get install --no-install-recommends -y',
+    'sudo apt-get install --no-install-recommends -y ./harbor.deb',
+    'sudo apt-get install --no-install-recommends -y /tmp/harbor.deb',
+    'sudo apt-get install --no-install-recommends -y https://example.test/x.deb',
+    'sudo apt-get install --no-install-recommends -y xvfb=1.0',
+    'sudo apt-get install --no-install-recommends -y xvfb/noble-backports',
+    'sudo apt-get install --no-install-recommends -y xvfb --allow-unauthenticated',
+    'sudo apt-get install --no-install-recommends -y $others',
+    'sudo apt-get install --no-install-recommends -y $packages',
+    'packages="$(curl https://example.test/list)"\nsudo apt-get install --no-install-recommends -y $packages',
     'sudo apt-get install -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
     'apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
     'sudo apt install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
@@ -288,13 +332,29 @@ def test_linux_workflow_rejects_any_other_install(command):
         release_install_inventory(_linux_steps(command), LINUX_WORKFLOW)
 
 
-def test_linux_workflow_installs_its_gtk_packages_only_once():
+def test_the_live_tests_list_is_the_one_run_py_checked():
+    lines = 'packages="$(python tests/linux/run.py packages)"\n' + ' '.join(LINUX_APT_LIST_LINE)
+    assert [tokens for _job, _step, tokens in release_install_inventory(_linux_steps(lines), LINUX_WORKFLOW)] == [
+        tuple(LINUX_APT_LIST_LINE)]
+
+
+@pytest.mark.parametrize('change', [
+    {'permissions': {'contents': 'write'}}, {'permissions': None}, {'jobs': {'a': {'permissions': {'actions': 'write'}}}},
+    {'jobs': {'a': {'permissions': 'write-all'}}}, {'jobs': {'a': {'environment': 'release'}}}])
+def test_a_linux_workflow_with_anything_to_take_is_refused(change):
+    plain = {'permissions': {'contents': 'read'}, 'jobs': {'a': {'permissions': {'pull-requests': 'read'}}}}
+    assert linux_workflow_is_harmless(plain, 'env: {}')
+    assert not linux_workflow_is_harmless({**plain, **change}, 'env: {}')
+    assert not linux_workflow_is_harmless(plain, 'KEY: ${{ secrets.KEY }}')
+
+
+def test_a_linux_job_installs_distribution_packages_only_once():
     apt = ' '.join(LINUX_APT_LINE)
     with pytest.raises(AssertionError):
         release_install_inventory(_linux_steps(apt, apt), LINUX_WORKFLOW)
 
 
-@pytest.mark.parametrize('workflow', [None, 'harbor-build.yml', 'regression-gate.yml', 'linux-build.yaml'])
+@pytest.mark.parametrize('workflow', [None, 'harbor-build.yml', 'regression-gate.yml', 'linux-build.yaml', 'not-linux-build.yml'])
 @pytest.mark.parametrize('command', [LINUX_PIP_LINE, ' '.join(LINUX_APT_LINE),
                                      ' '.join(LINUX_APT_UPDATE_LINE)])
 def test_linux_install_lines_fail_in_any_other_workflow(workflow, command):
