@@ -134,8 +134,21 @@ def test_an_upgrade_never_runs_the_removal(word, script, tmp_path):
         assert done.stdout == ("removed\n" if script.name == "postremove.sh" else "")
 
 
+def _refused_tool(*tools: str) -> str | None:
+    """The first of these programs that may not run here: the macOS Simulation QA sandbox allows only
+    a few. Linux has them all, and there nothing is skipped."""
+    for tool in () if sys.platform == "linux" else tools:
+        try:
+            subprocess.run([tool], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return tool
+    return None
+
+
 def _postinstall(tmp_path, *, group=True, fails="", word="configure"):
     """postinstall.sh on a made-up system under tmp_path, with stand-ins for what needs root."""
+    if tool := _refused_tool("cp", "chmod", "cut"):
+        pytest.skip(f"this sandbox does not run {tool}")      # without it no test here would mean anything
     system, tools = tmp_path / "system", tmp_path / "tools"
     for name, text in {"usr/bin/bwrap": "bubblewrap", "etc/apparmor.d/harbor-bwrap": "profile"}.items():
         (system / name).parent.mkdir(parents=True, exist_ok=True)
