@@ -24,6 +24,7 @@ from ...logic.day_types import (DayBlockInput, DayCalendar, DayCaughtInput, DayD
 from ...logic.day_week import DayWeek
 from . import shapes as s
 from .actions import Actions
+from .live import MAKE_CARDS
 
 AGENDA_ROWS = 8
 KEEP_LATER = ((30, "Keep 30 minutes later"), (60, "Keep 1 hour later"), (120, "Keep 2 hours later"))
@@ -369,9 +370,10 @@ class DayPresenter(Actions):
                                say=f"Undo adding {item.title} to your calendar"))
         deadline = self.deadline(plan, item)
         if deadline is not None and deadline.review is not None and deadline.review.offered:
-            out.append(act(deadline.review.label, "review", item.id,
-                           tip="Make flash cards from the slides that cover this, in Study",
-                           say=f"{deadline.review.label} for {deadline.title}"))
+            out.append(act(MAKE_CARDS, "review", item.id,
+                           tip="Make flash cards from the slides that cover this, in Study. "
+                               f"Going through them takes about {deadline.review.minutes} minutes",
+                           say=f"{MAKE_CARDS} for {deadline.title}"))
         busy = today.busy
         if item.style == DayStyle.SUGGESTED:
             out.append(act("Keep", "keep", item.id, 0, enabled=not busy))

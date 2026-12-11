@@ -13,6 +13,7 @@ from ...logic.brief_summary import BriefDetail, BriefReady
 from ...logic.day_study import (SchoolSlidesText, StudyBriefCard, StudyBriefCardOpen, StudyDaySummary,
                                 slide_pages)
 from ...logic.proactive_found import FoundText
+from ..day.live import MAKE_CARDS
 from .ready_build import Env, compact_item, glyph, say
 from .ready_shapes import (Acting, Added, Btn, Busy, Empty, Header, Line, Log, More, Notes, Progress, Row)
 
@@ -29,7 +30,7 @@ def study_row(card: StudyBriefCard) -> Row:
     slides = SchoolSlidesText.line(card.slides, slide_pages) or ""
     items: tuple[Any, ...] = ()
     if card.action is not None and card.action_title is not None:
-        title = card.action_title
+        title = card.action_title if opens else MAKE_CARDS
         items = (Btn("study_open" if opens else "study_review", card.action.material_id if opens else card.id,
                      label=title, style="small", tip=STUDY_OPEN_TIP if opens else STUDY_REVIEW_TIP,
                      spoken=f"{title}: {card.text}"),)

@@ -78,6 +78,11 @@ class Live:
             self.open_app(target.kind)
 
 
+# What the Mac calls "Review slides" and "Review (15 min)". A press starts work on the person's own
+# Study key, so here the button says what it makes.
+MAKE_CARDS = "Make flash cards"
+
+
 def make_cards(ctx: Any, pages: list[Any], title: str) -> None:
     """Study makes flash cards from these slides, at once."""
     ctx.open("study", make="flashcards", pages=[{"source_id": p.source_id, "page": p.page} for p in pages],

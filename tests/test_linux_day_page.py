@@ -761,3 +761,18 @@ TESTED = {"resize", "add_task", "minutes", "toggle_add", "keep", "remove", "undo
           "ck_keep", "ck_cancel", "ck_undo", "ck_move", "stale_keep", "stale_delete", "stale_keep_all",
           "hours_move", "hours_keep", "pick", "today", "retry", "toggle_all", "toggle_earlier", "toggle_stale",
           "none", "open", "link", "report", "bring_back", "ask_cancel", "keep_reminder", "delete_reminder"}
+
+
+def test_a_button_that_makes_flash_cards_says_so():
+    """Its press starts work on the person's own Study key at once; "Review" would not say that."""
+    from harbor_shell.logic.day_study import SchoolPage, StudyBriefCard, StudyBriefCardOpen, StudyBriefCardReview
+    from harbor_shell.pages.brief import ready_rows
+    for wide in (False, True):
+        acts = [a for a in Day(pv.day_study, wide).acts() if a.do[0] == "review"]
+        assert acts and all(a.label == "Make flash cards" and "15 minutes" in a.tip for a in acts)
+
+    def label(action):
+        return [b.label for b in ready_rows.study_row(StudyBriefCard("c", "Vectors", action=action)).items]
+
+    assert label(StudyBriefCardReview([SchoolPage("deck", 2)], "Vectors")) == ["Make flash cards"]
+    assert label(StudyBriefCardOpen("m1")) == ["Open quiz"]

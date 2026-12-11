@@ -368,7 +368,7 @@ class Actions:
             block_id, block.added if block is not None else None, plan.generated_at if plan is not None else None))
 
     def do_review(self, item_id: str) -> None:
-        """"Review (15 min)": Study makes flash cards from the slides that cover the deadline."""
+        """Study makes flash cards from the slides that cover the deadline."""
         item, plan = self.find(item_id), self.plan
         deadline = self.deadline(plan, item) if item is not None and plan is not None else None
         if deadline is None or deadline.review is None or not deadline.review.offered:

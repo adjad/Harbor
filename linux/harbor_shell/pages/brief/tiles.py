@@ -15,7 +15,7 @@ from ...logic.day_study import SchoolSlidesText, StudyBriefCardOpen, due_short, 
 from ...logic.day_timeline import BriefSource
 from ...logic.day_types import DayCalendar
 from . import present
-from ..day.live import make_cards
+from ..day.live import MAKE_CARDS, make_cards
 from .layout import RowLine
 from .lists import RowActions, plain_row
 
@@ -209,9 +209,10 @@ class Tiles(Gtk.Box):
             text.set_tooltip_text(card.text + ("\n" + slides if slides else ""))
             button = None
             if card.action is not None and card.action_title:
-                button = w.button(card.action_title, lambda card=card: open_study(self.ctx, card), "small",
-                                  say=f"{card.action_title}: {card.text}",
-                                  tip="Open it in Study" if isinstance(card.action, StudyBriefCardOpen)
+                opens = isinstance(card.action, StudyBriefCardOpen)
+                title = card.action_title if opens else MAKE_CARDS
+                button = w.button(title, lambda card=card: open_study(self.ctx, card), "small",
+                                  say=f"{title}: {card.text}", tip="Open it in Study" if opens
                                   else "Make flash cards from these slides, in Study")
             box.append(w.hbox(text, button))
         more = cards.more_line if shows_more else None
@@ -245,7 +246,7 @@ class Tiles(Gtk.Box):
 
 
 def open_study(ctx: Any, card: Any) -> None:
-    """Study opens what it made, or offers flash cards from the slides a card names."""
+    """Study opens what it made, or makes flash cards from the slides a card names."""
     if isinstance(card.action, StudyBriefCardOpen):
         ctx.open("study", material=card.action.material_id)
     else:
