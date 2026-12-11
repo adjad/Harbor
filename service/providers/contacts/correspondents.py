@@ -53,14 +53,12 @@ def _received_rows() -> list[tuple[float, str, str]]:
 
 
 def _sent_rows() -> list[tuple[float, str]]:
-    """(when, To header) of mail the person sent, from every provider."""
+    """(when, To header) of mail the person sent, from every account (gmail_source has them all)."""
     from service import gmail_source
-    from service.providers.mail import publish
     rows: list[tuple[float, str]] = []
     try:
-        for kept in (*publish.sent_rows().values(), gmail_source.sent_rows()):
-            for row in kept:
-                rows.append((float(row.get("ts") or 0), str(row.get("to") or "")))
+        for row in gmail_source.sent_rows():
+            rows.append((float(row.get("ts") or 0), str(row.get("to") or "")))
     except Exception:  # noqa: BLE001
         return []
     return rows[:MAX_ROWS]

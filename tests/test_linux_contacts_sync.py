@@ -431,9 +431,9 @@ def test_it_reads_the_real_caches(monkeypatch):
     monkeypatch.setattr(email_tools, "_history", "")
     monkeypatch.setattr(email_tools, "_raw_emails", "")
     monkeypatch.setattr(email_tools, "_HISTORY_PARSE", (None, []))
-    monkeypatch.setattr(publish, "_sent", {"me@example.org": [{"ts": 1700000500, "to": "Ann Lee <ann@example.org>",
-                                                               "subject": "Re", "message_id": "", "in_reply_to": ""}]})
-    monkeypatch.setattr(gmail_source, "sent_rows", lambda: [])
+    row = {"ts": 1700000500, "to": "Ann Lee <ann@example.org>", "subject": "Re", "message_id": "", "in_reply_to": ""}
+    monkeypatch.setattr(publish, "_sent", {"me@example.org": [row]})         # gmail_source hands this on: counted once
+    monkeypatch.setattr(gmail_source, "sent_rows", lambda: [{**row, "account": "me@example.org"}])
     [ann] = correspondents.correspondents(mine=MINE)
     assert (ann.address, ann.name, ann.count, ann.sent_count) == ("ann@example.org", "Ann Lee", 2, 1)
     assert [c.address for c in correspondents.find("ann", mine=MINE)] == ["ann@example.org"]

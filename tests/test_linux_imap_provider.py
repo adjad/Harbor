@@ -764,6 +764,21 @@ async def test_search_between_two_moments(server, box):
     assert subjects(found) == ["Note 1", "Note 2", "Note 3"]
 
 
+async def test_received_mail_is_found_behind_a_pile_of_sent_mail(server, box, monkeypatch):
+    """reader.search_all_mail wants no sent-only mail, which the server counts in what it finds."""
+    from service.providers.mail import reader
+    monkeypatch.setattr(reader, "_mine", lambda: {USER: box.account})
+    monkeypatch.setattr(reader, "_provider", lambda _a: box)
+    for n in range(25):
+        server.folder("Sent").add(mail(f"Note sent {n}"), NOW - n)
+    for n in range(3):
+        server.folder("INBOX").add(mail(f"Note got {n}"), NOW - DAY - n)
+    missing: dict = {}
+    rows = await reader.search_all_mail(["note"], start=None, end=None, limit=10, wanted=None, missing=missing)
+    assert [re.search(r"Note got \d", row["record"])[0] for row in rows] == [f"Note got {n}" for n in range(3)]
+    assert missing == {} and server.count("AUTHENTICATE") == 1
+
+
 @pytest.mark.parametrize("plus", [True, False])
 async def test_search_in_any_script(server, box, plus):
     if not plus:

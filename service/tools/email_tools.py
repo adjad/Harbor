@@ -404,6 +404,10 @@ def configure_external_accounts(accounts: dict[str, dict]) -> None:
                          "folders_at": old.get("folders_at", 0.0),
                          "junk": old.get("junk"), "junk_at": old.get("junk_at", 0.0),
                          "auth_expired": bool(config.get("auth_expired"))}
+        if hostplatform.IS_LINUX:
+            selected[key].pop("provider", None)        # an address may have changed hands
+            if config.get("provider"):                 # whose mailbox it is; Google's rows name none
+                selected[key]["provider"] = config["provider"]
     _external_accounts = selected
     _refresh_native_bindings()
     _recompose_all()
@@ -2704,7 +2708,7 @@ async def _ensure_email_cache(*, want_raw: bool = False,
         from service import gmail_source
         # The configured account list is authoritative even when it is empty.
         # A restored provider snapshot must not outlive a disconnected account.
-        configured = gmail_source.connected_accounts()
+        configured = gmail_source.mail_accounts()
         if configured or _external_accounts:
             configure_external_accounts(configured)
         await gmail_source.refresh_if_stale(parts=parts)
@@ -4472,7 +4476,7 @@ def _beyond_reach_text() -> str:
     parts = []
     try:
         from service import gmail_source
-        if gmail_source.connected_accounts():
+        if gmail_source.mail_accounts():
             parts.append("archived mail in your connected accounts" if hostplatform.IS_LINUX
                          else "Gmail's All Mail (archived mail included)")
     except Exception:  # noqa: BLE001
@@ -4493,17 +4497,24 @@ async def _search_beyond_inbox(query: str, account: str | None, start: float | N
 
     async def gmail() -> None:
         from service import gmail_source
-        if not gmail_source.connected_accounts():
+        linux = hostplatform.IS_LINUX
+        if not gmail_source.mail_accounts() and not (linux and gmail_source.mail_locked()):
             return
+        missing: dict[str, str] = {}
         try:
+            # On Linux each account has that limit to itself, and the one that failed is named.
             hits = await asyncio.wait_for(gmail_source.search_all_mail(
-                words, start=start, end=end, limit=_BEYOND_GMAIL_LIMIT), _BEYOND_TIMEOUT_S)
+                words, start=start, end=end, limit=_BEYOND_GMAIL_LIMIT, **({"missing": missing} if linux else {})),
+                _BEYOND_TIMEOUT_S + (2.0 if linux else 0.0))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — a failed widen never fails the search
             notes.append("Archived mail couldn't be searched just now" if hostplatform.IS_LINUX
                          else "Gmail's All Mail (archived mail) couldn't be searched just now")
             return
+        asked = _filter_account_records([{"account": a, "account_id": a} for a in sorted(missing)], account)
+        notes.extend(f"Archived mail in {row['account']} couldn't be searched in full: {missing[row['account']].rstrip('.')}"
+                     for row in asked)
         for hit in hits:
             for row in _parse_raw_text(hit["record"]):
                 if not hit.get("in_inbox"):
@@ -4939,9 +4950,10 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
     bridge = None
     if not linux:
         from service.mail_memory import bridge
-    accounts = gmail_source.connected_accounts()
+    accounts = gmail_source.mail_accounts()
+    locked = gmail_source.mail_locked() if linux else {}
     if linux and not accounts:
-        return wording.NO_ACCOUNT
+        return next(iter(locked.values()), wording.NO_ACCOUNT)
     label = f"the last {gmail_source.SENT_DAYS} days"
     now = time.time()
     gmail_reach = now - gmail_source.SENT_DAYS * 86400
@@ -4967,7 +4979,7 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
     rows = [dict(r) for r in gmail_source.sent_rows()] + native
     if account:
         wanted = account.strip().lower()
-        names = sorted({str(r["account"]) for r in rows} | set(accounts))
+        names = sorted({str(r["account"]) for r in rows} | set(accounts) | set(locked))
         picked = {n for n in names if n.lower() == wanted or wanted in n.lower()}
         if not picked:
             return f"No account matches {account!r}. Sent mail is read from: {', '.join(names) or 'none'}."
@@ -4994,6 +5006,13 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
     if accounts and start < gmail_reach:
         notes.append((f"Sent mail goes back only {gmail_source.SENT_DAYS} days." if linux
                       else f"Gmail's sent mail goes back only {gmail_source.SENT_DAYS} days."))
+    if linux:
+        # Sent mail is read in the background and held in memory, so an account can be without it.
+        read = gmail_source.mail_last()
+        shown_for = picked if account else set(accounts) | set(locked)
+        notes += [f"{name}'s sent mail couldn't be read. {locked[name]}" if name in locked
+                  else f"{name}'s sent mail hasn't been read yet."
+                  for name in sorted(shown_for) if not (read.get(name) or {}).get("sent")]
     if capped:
         notes.append(f"Apple Mail's list stops at its newest {len(native)} sent emails.")
     if not linux and days > bridge.SENT_DAYS_MAX:

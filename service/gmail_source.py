@@ -733,6 +733,56 @@ def connected_accounts(cfg: dict | None = None) -> dict[str, dict]:
             item.get("refresh_token") and (item.get("client_id") or cfg.get("client_id"))}
 
 
+def mail_accounts(cfg: dict | None = None) -> dict[str, dict]:
+    """Every mailbox Harbor reads itself: Google's, and on Linux the others too
+    (service/providers/mail), each with `auth_expired` and theirs with `provider`.
+
+    For anything that means mail. connected_accounts() is Google's alone: Calendar, Tasks,
+    Drive and the sign-in itself ask that one. On a Mac the two are the same."""
+    google = connected_accounts() if cfg is None else connected_accounts(cfg)
+    if not _linux():
+        return google
+    from service.providers.mail import reader
+    return {**reader.connected(), **google}
+
+
+def mail_last() -> dict[str, dict[str, float]]:
+    """account -> part ("headers", "history", "raw", "sent") -> when it was last read, for
+    every account in mail_accounts()."""
+    if not _linux():
+        return _last
+    from service.providers.mail import publish, reader
+    others = reader.connected()
+    return {**{account: parts for account, parts in publish.last.items() if account in others}, **_last}
+
+
+def mail_errors() -> dict[str, str]:
+    """account -> why its newest Inbox read failed, for every account in mail_accounts().
+    An account that was read has no entry."""
+    if not _linux():
+        return _errors
+    from service.providers.mail import reader
+    others = reader.connected()
+    return {**{account: why for account, why in reader.errors.items() if why and account in others}, **_errors}
+
+
+def mail_locked() -> dict[str, str]:
+    """account -> what to tell the person, for each mailbox whose saved sign-in or password
+    can't be opened now (Linux; a Mac has none). Google's aren't in mail_accounts() meanwhile."""
+    if not _linux():
+        return {}
+    from service.providers.mail import reader
+    return reader.locked()
+
+
+def _read_elsewhere(account: str) -> bool:
+    """Whether service/providers/mail reads this account, not Google (Linux only)."""
+    if not _linux():
+        return False
+    from service.providers.mail import reader
+    return reader.owns(account)
+
+
 def named_accounts() -> set[str]:
     """Every account gmail.json names, connected or not readable right now (no
     Keychain call)."""
@@ -1251,6 +1301,9 @@ def auth_results_for(account: str, message_id: str) -> list[str] | None:
     """The Authentication-Results values Gmail returned for this account's message with
     this RFC Message-ID, in API order; None when unknown (not fetched by this process,
     disconnected, or the Message-ID is shared by two messages). None is no proof."""
+    if _read_elsewhere(account):
+        from service.providers.mail import reader
+        return reader.auth_results_for(account, message_id)
     entry = _auth.get((str(account or "").casefold(), _mid_key(message_id)))
     return list(entry["auth_results"]) if entry else None
 
@@ -1261,6 +1314,9 @@ def authenticated_for(account: str, message_id: str, from_address: str) -> tuple
     `from_address` is the row's real sender (mail_sender.real_address). It must equal the
     address this process read from the fetched message's own From, so a row cannot borrow
     another message's evidence by repeating its Message-ID."""
+    if _read_elsewhere(account):           # never by Gmail's rule: those servers aren't Google's
+        from service.providers.mail import reader
+        return reader.authenticated_for(account, message_id, from_address)
     entry = _auth.get((str(account or "").casefold(), _mid_key(message_id)))
     if not entry:
         return None
@@ -1471,6 +1527,9 @@ async def search_attachments(account: str, terms: list[str], start: float | None
     """Messages with attachments matching every term, newest first, in all mail except
     spam and trash: [{account, message_id, rfc_message_id, ts, sender, subject,
     attachments: [{name, mime, size, attachment_id, inline, data}]}]."""
+    if _read_elsewhere(account):
+        from service.providers.mail import reader
+        return await reader.search_attachments(account, terms, start, end, max(1, min(int(limit), 50)))
     query = ["has:attachment", *(w for w in (_search_word(t) for t in terms or []) if w)]
     if start and math.isfinite(start) and start > 0:
         query.append(f"after:{int(start)}")
@@ -1505,12 +1564,80 @@ SEARCH_LIMIT = 10
 SEARCH_TIMEOUT_S = 8.0
 
 
+async def _search_account(account: str, query: str, limit: int) -> list[dict | None] | None:
+    """One Google account's matches in full. None when it was disconnected meanwhile."""
+    with bound_account(account):
+        async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as http:
+            listing = await _get(http, "messages", [("q", query), ("maxResults", str(limit)),
+                                                    ("includeSpamTrash", "false")])
+            ids = [str(item["id"]) for item in listing.get("messages", []) if item.get("id")][:limit]
+            gate = asyncio.Semaphore(FETCH_CONCURRENCY)
+
+            async def one(message_id: str) -> dict | None:
+                async with gate:
+                    try:
+                        return await _get(http, f"messages/{message_id}", [("format", "full")])
+                    except GmailMessageGone:
+                        return None
+
+            messages = await asyncio.gather(*(one(i) for i in ids))
+            return messages if _still_connected() else None
+
+
+def _search_rows(account: str, messages: list[dict | None]) -> list[dict]:
+    rows = []
+    for message in messages:
+        if message is None:
+            continue
+        labels = set(message.get("labelIds") or [])
+        if labels & _HIDDEN_LABELS or ("SENT" in labels and "INBOX" not in labels):
+            continue
+        rows.append({"account": account.lower(), "record": raw_record(message, account.lower()),
+                     "in_inbox": "INBOX" in labels})
+    return rows
+
+
+async def _search_every_account(terms: list[str], query: str, *, start: float | None, end: float | None, limit: int,
+                                wanted: set[str] | None, missing: dict[str, str]) -> list[dict]:
+    """search_all_mail on Linux. Accounts are asked at once, each with its own time limit, so a
+    slow or broken one costs only its own results and is named in `missing`."""
+    from service.providers.mail import reader
+
+    async def google(account: str, cfg: dict) -> list[dict]:
+        if cfg.get("auth_expired"):
+            missing[account] = _say(SIGNIN_EXPIRED)
+            return []
+        try:
+            found = await asyncio.wait_for(_search_account(account, query, limit), SEARCH_TIMEOUT_S)
+            return _noted(_search_rows(account, found or []))
+        except (TimeoutError, httpx.TimeoutException):
+            missing[account] = "Google took too long to answer."
+        except GmailError as exc:
+            missing[account] = str(exc)
+        except Exception:  # noqa: BLE001 — one unreadable account never fails the search
+            missing[account] = "Google could not be reached."
+        return []
+
+    connected = connected_accounts()
+    for account, why in locked_accounts().items():
+        if wanted is None or account.casefold() in wanted:
+            missing[account] = why
+    found = await asyncio.gather(
+        *(google(account, cfg) for account, cfg in connected.items() if wanted is None or account.casefold() in wanted),
+        reader.search_all_mail(terms, start=start, end=end, limit=limit, wanted=wanted, missing=missing))
+    return [row for rows in found for row in rows]
+
+
 async def search_all_mail(terms: list[str], *, start: float | None = None, end: float | None = None,
-                          limit: int = SEARCH_LIMIT, accounts: set[str] | None = None) -> list[dict]:
+                          limit: int = SEARCH_LIMIT, accounts: set[str] | None = None,
+                          missing: dict[str, str] | None = None) -> list[dict]:
     """Mail matching every term in each connected account's All Mail, newest first:
     [{account, record, in_inbox}], `record` in raw_record's format (body and Cc
     included). An account that can't be read (offline, sign-in expired) is skipped:
-    this widens a search, it never stands in for the synced Inbox."""
+    this widens a search, it never stands in for the synced Inbox.
+
+    On Linux every mailbox Harbor reads is searched, and `missing`, when given, gets
+    {account: why} for each one that couldn't be."""
     words = [w for w in (_search_word(t) for t in terms or []) if w][:8]
     if not words:
         return []
@@ -1521,45 +1648,29 @@ async def search_all_mail(terms: list[str], *, start: float | None = None, end: 
         query.append(f"before:{int(end)}")
     limit = max(1, min(int(limit), 25))
     wanted = {a.casefold() for a in accounts} if accounts else None
+    if _linux():
+        return await _search_every_account([str(t) for t in terms if _search_word(t)][:8], " ".join(query), start=start,
+                                           end=end, limit=limit, wanted=wanted,
+                                           missing={} if missing is None else missing)
     found: list[dict] = []
     for account, cfg in connected_accounts().items():
         if cfg.get("auth_expired") or (wanted is not None and account.casefold() not in wanted):
             continue
         try:
-            with bound_account(account):
-                async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as http:
-                    listing = await _get(http, "messages", [("q", " ".join(query)), ("maxResults", str(limit)),
-                                                            ("includeSpamTrash", "false")])
-                    ids = [str(item["id"]) for item in listing.get("messages", []) if item.get("id")][:limit]
-                    gate = asyncio.Semaphore(FETCH_CONCURRENCY)
-
-                    async def one(message_id: str) -> dict | None:
-                        async with gate:
-                            try:
-                                return await _get(http, f"messages/{message_id}", [("format", "full")])
-                            except GmailMessageGone:
-                                return None
-
-                    messages = await asyncio.gather(*(one(i) for i in ids))
-                    if not _still_connected():
-                        continue
+            messages = await _search_account(account, " ".join(query), limit)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — one unreadable account never fails the search
             continue
-        for message in messages:
-            if message is None:
-                continue
-            labels = set(message.get("labelIds") or [])
-            if labels & _HIDDEN_LABELS or ("SENT" in labels and "INBOX" not in labels):
-                continue
-            found.append({"account": account.lower(), "record": raw_record(message, account.lower()),
-                          "in_inbox": "INBOX" in labels})
+        found += _search_rows(account, messages or [])
     return _noted(found)
 
 
 async def find_by_rfc_id(account: str, rfc_id: str) -> dict | None:
     """The message with this RFC Message-ID (same shape as search_attachments), or None."""
+    if _read_elsewhere(account):
+        from service.providers.mail import reader
+        return await reader.find_by_rfc_id(account, rfc_id)
     bare = re.sub(r"[^\w@.\-+=!#$%&'*/?^`{|}~]", "", str(rfc_id or "").strip().strip("<>"))
     if not bare:
         return None
@@ -1576,6 +1687,9 @@ async def find_by_rfc_id(account: str, rfc_id: str) -> dict | None:
 
 async def attachment_bytes(account: str, message_id: str, attachment_id: str) -> bytes:
     """One attachment's bytes. GmailError when it is missing, too large or unreadable."""
+    if _read_elsewhere(account):           # its ids have their own shape, which its provider checks
+        from service.providers.mail import reader
+        return await reader.attachment_bytes(account, message_id, attachment_id)
     if not _SAFE_ID.match(str(message_id or "")) or not _SAFE_ID.match(str(attachment_id or "")):
         raise GmailError("That attachment reference is not valid")
     with bound_account(account):
@@ -1804,8 +1918,12 @@ async def _sync_sent(http, account: str) -> None:
 def sent_rows() -> list[dict]:
     """Every connected account's recent sent mail, each row naming its account."""
     accounts = connected_accounts()
-    return _noted([{**row, "account": account} for account, rows in list(_sent.items()) if account in accounts
-                   for row in rows])
+    found = _noted([{**row, "account": account} for account, rows in list(_sent.items()) if account in accounts
+                    for row in rows])
+    if not _linux():
+        return found
+    from service.providers.mail import reader
+    return found + reader.sent_rows()
 
 
 def _with_read_state(record: str, unread: bool) -> str:
@@ -2019,10 +2137,12 @@ async def sync(parts: tuple[str, ...] = ("headers",)) -> bool:
 
 async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
                            parts: tuple[str, ...] = ("headers",)) -> None:
-    """Bounded on-demand refresh. Checking headers never fetches bodies."""
+    """Bounded on-demand refresh. Checking headers never fetches bodies. On Linux it
+    covers every mailbox in mail_accounts()."""
     from service.tools import email_tools as E
     accounts = connected_accounts()
-    if not accounts:
+    elsewhere = mail_accounts().keys() - accounts.keys()      # none on a Mac
+    if not accounts and not elsewhere:
         return
     async with E.persistence_off_loop():
         E.configure_external_accounts(accounts)
@@ -2045,7 +2165,11 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
             if not 0 <= time.time() - _last.get(account, {}).get(part, 0) <= max_age:
                 E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
 
-    await asyncio.gather(*(refresh(account) for account in accounts))
+    others = []
+    if elsewhere:
+        from service.providers.mail import reader
+        others.append(reader.refresh(parts, max_age, timeout))
+    await asyncio.gather(*(refresh(account) for account in accounts), *others)
 
 
 async def run() -> None:
@@ -2479,9 +2603,12 @@ def locked_accounts() -> dict[str, str]:
     Only what is already known, with no store call: safe on the event loop."""
     if not _linux():
         return {}
+    saved = _saved_entries()
+    if not saved:
+        return {}
     readable = connected_accounts(_load_cached()[0])
     out = {}
-    for email, item in _saved_entries().items():
+    for email, item in saved.items():
         if email in readable:
             continue
         if _linux_problem or item.get("refresh_token") or item.get("client_secret"):

@@ -338,8 +338,23 @@ async def _search_apple(terms, since, until) -> tuple[list[dict], bool]:
 
 
 async def _search_gmail(gmail_source, account: str, terms, start, end, limit: int) -> list[dict]:
+    # Other mail servers (Linux) stop looking after that long and then hand over what they found.
     return await asyncio.wait_for(gmail_source.search_attachments(account, terms, start, end, limit=limit),
-                                  _GMAIL_SEARCH_S)
+                                  _GMAIL_SEARCH_S + (10.0 if hostplatform.IS_LINUX else 0.0))
+
+
+def _advice(error: BaseException) -> str:
+    """Linux: what the person can do when their account refused, or "" when only waiting helps (a
+    server that is away). On a Mac only whether it is empty counts: Gmail's refusals never are."""
+    from service.gmail_source import GmailError
+    return getattr(error, "advice", wording.RECONNECT_HINT) if isinstance(error, GmailError) else ""
+
+
+def _not_searched(account: str, advice: str) -> str:
+    """Linux: that an account's files are missing from the answer, and what would help."""
+    if advice == wording.RECONNECT_HINT:
+        return f"{_pretty(account, 60)} couldn't be searched; reconnecting it in {wording.ACCOUNTS_PLACE} may fix it."
+    return f"{_pretty(account, 60)} couldn't be searched{'. ' + advice if advice else ' just now.'}"
 
 
 def _pick_accounts(connected: dict, account: str | None) -> tuple[list[str], str]:
@@ -355,6 +370,15 @@ def _pick_accounts(connected: dict, account: str | None) -> tuple[list[str], str
 
 
 # --- reading one file -------------------------------------------------------------
+
+def _account_problem(error: BaseException) -> str:
+    """The sentence for one file an account wouldn't give."""
+    from service.gmail_source import GmailError
+    if not isinstance(error, GmailError):
+        return "It couldn't be read."
+    return _acct("Gmail couldn't give it up. Sign in to Gmail again in Settings.",
+                 f"Your email account couldn't give it up. {_advice(error)}".strip())
+
 
 @dataclass
 class _Reading:
@@ -416,6 +440,7 @@ class _Unreadable(Exception):
 class _GmailRefused(_Unreadable):
     """Gmail answered with an error of its own (most often a sign-in that ran out), so signing in
     again may help. A network failure or a timeout is a plain _Unreadable."""
+    advice = wording.RECONNECT_HINT
 
 
 async def _gmail_message(ctx: _Ctx, email: _Email) -> dict | None:
@@ -424,22 +449,24 @@ async def _gmail_message(ctx: _Ctx, email: _Email) -> dict | None:
         return None
     if email.key in ctx.lookups:
         return ctx.lookups[email.key]
-    from service.gmail_source import GmailError
     found = None
-    failed = refused = False
+    failed, refused = False, ""
     for account in ctx.gmail_accounts:
         try:
             found = await asyncio.wait_for(ctx.gmail_source.find_by_rfc_id(account, email.rfc),
                                            max(1.0, min(20.0, ctx.remaining())))
         except Exception as error:  # noqa: BLE001 — one account failing must not stop the next
             failed = True
-            refused = refused or isinstance(error, GmailError)
+            refused = refused or _advice(error)
             continue
         if found:
             break
     if found is None and failed:
-        raise (_GmailRefused if refused else _Unreadable)(_acct("Gmail couldn't be reached",
-                                                                "Your email account couldn't be reached"))
+        problem = (_GmailRefused if refused else _Unreadable)(_acct("Gmail couldn't be reached",
+                                                                    "Your email account couldn't be reached"))
+        if refused:
+            problem.advice = refused
+        raise problem
     ctx.lookups[email.key] = found
     return found
 
@@ -466,7 +493,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
     if f.source == "messages":
         return await _fetch_messages(ctx, f)
     reasons: list[str] = []
-    sign_in = False         # Gmail itself refused: signing in again may help. Never said for a network failure.
+    sign_in = ""            # Gmail itself refused: signing in again may help. Never said for a network failure.
     unreached = False       # the lookup in Gmail failed, so whether Gmail has the file isn't known
     linux = hostplatform.IS_LINUX      # no Apple Mail copy to ask for: its reasons are never given
     if f.has_local and f.on_disk and not linux:
@@ -493,7 +520,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
             except _Unreadable as error:
                 message = None
                 unreached = True
-                sign_in = isinstance(error, _GmailRefused)
+                sign_in = error.advice if isinstance(error, _GmailRefused) else ""
                 reasons.append(_acct("Gmail couldn't be reached", "your email account couldn't be reached"))
             if message:
                 item = _same_file(f, message.get("attachments") or [])
@@ -518,8 +545,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
                            if isinstance(error, (TimeoutError, asyncio.TimeoutError))
                            else _acct("Gmail couldn't be reached", "your email account couldn't be reached"))
         except Exception as error:  # noqa: BLE001 — GmailError and anything odd: a reason, never a crash
-            from service.gmail_source import GmailError
-            sign_in = isinstance(error, GmailError)
+            sign_in = _advice(error)
             reasons.append(_acct("Gmail couldn't give it up", "your email account couldn't give it up"))
     elif not ctx.gmail_accounts:
         reasons.append(_acct("Gmail isn't connected", "no email account is connected"))
@@ -528,7 +554,7 @@ async def _fetch(ctx: _Ctx, email: _Email, f: _File) -> tuple[bytes, str]:
     sentence = _one_sentence(reasons or ["It couldn't be fetched"])
     if linux:
         if sign_in:
-            sentence += f" {wording.RECONNECT_HINT}"
+            sentence += f" {sign_in}"
         elif not ctx.gmail_accounts:
             sentence += f" {wording.CONNECT_HINT}"
     elif any("downloaded" in r for r in reasons):
@@ -1070,10 +1096,7 @@ async def _read_file(ctx: _Ctx, email: _Email, f: _File, budget: int, depth: int
         else:
             reading.problem = _file_problem(error) or "It couldn't be read."
     except Exception as error:  # noqa: BLE001 — Gmail errors and anything unexpected: one file, one reason
-        from service.gmail_source import GmailError
-        reading.problem = ((_acct("Gmail couldn't give it up. Sign in to Gmail again in Settings.",
-                                  f"Your email account couldn't give it up. {wording.RECONNECT_HINT}"))
-                           if isinstance(error, GmailError) else "It couldn't be read.")
+        reading.problem = _account_problem(error)
     return reading
 
 
@@ -1694,10 +1717,7 @@ def _why(error: BaseException) -> str:
                 else _acct("Mail couldn't be asked just now.", "It couldn't be read just now."))
     if isinstance(error, (ValueError, httpx.HTTPError)):
         return _file_problem(error) or "It couldn't be read."
-    from service.gmail_source import GmailError
-    return (_acct("Gmail couldn't give it up. Sign in to Gmail again in Settings.",
-                  f"Your email account couldn't give it up. {wording.RECONNECT_HINT}")
-            if isinstance(error, GmailError) else "It couldn't be read.")
+    return _account_problem(error)
 
 
 async def _whole_models(ctx: _Ctx, out: _Whole, f: _File, name: str, suffix: str, family: str, data: bytes,
@@ -1949,7 +1969,7 @@ async def fetch(email: _Email, f: _File, *, deadline: float) -> tuple[bytes, str
     Mail's saved copy first, then Gmail, or Messages for a texted file. Raises Unreadable(plain reason)."""
     from service import gmail_source
     try:
-        accounts = sorted(gmail_source.connected_accounts())
+        accounts = sorted(gmail_source.mail_accounts())
     except Exception:  # noqa: BLE001
         accounts = []
     return await _fetch(_bare_ctx(deadline, accounts), email, f)
@@ -2124,11 +2144,14 @@ async def _find_core(query, name, start, end, account, count, source: str, most:
             problems.append(f"Messages couldn't be searched: {_messages_problem(error)}.")
         emails = sorted(_messages_emails(rows), key=lambda e: e.ts, reverse=True)
     else:
-        connected = gmail_source.connected_accounts()
-        accounts, account_note = _pick_accounts(connected, account)
+        linux = hostplatform.IS_LINUX      # no Apple Mail to search: no call, no note
+        connected = gmail_source.mail_accounts()
+        locked = {a: why for a, why in gmail_source.mail_locked().items() if a not in connected} if linux else {}
+        accounts, account_note = _pick_accounts({**connected, **locked}, account)
+        shut = [a for a in accounts if a in locked]        # there, but can't be asked now
+        accounts = [a for a in accounts if a not in locked]
 
         # Scheduled mail dated years ahead must not use up the newest-first row limit.
-        linux = hostplatform.IS_LINUX      # no Apple Mail to search: no call, no note
         jobs = [] if linux else [_search_apple(terms, since, until if explicit else cutoff)]
         jobs += [_search_gmail(gmail_source, a, terms, since or None, until or None, min(50, max(15, wanted * 3)))
                  for a in accounts]
@@ -2147,12 +2170,12 @@ async def _find_core(query, name, start, end, account, count, source: str, most:
                 raise result
             if isinstance(result, BaseException):
                 problems.append(
-                    f"{_pretty(acct, 60)} couldn't be searched; reconnecting it in {wording.ACCOUNTS_PLACE} may fix it."
-                    if linux else
+                    _not_searched(acct, _advice(result)) if linux else
                     f"Gmail ({_pretty(acct, 60)}) couldn't be searched; signing in to Gmail again may fix it.")
             else:
                 gmail_messages.extend(result)
-        if not accounts:
+        problems += [_not_searched(a, locked[a]) for a in shut]
+        if not accounts and not shut:
             problems.append(wording.NO_ACCOUNT if linux
                             else "Gmail isn't connected, so only Apple Mail's copies were searched.")
         if account_note:
@@ -2373,7 +2396,7 @@ def _search_inside(words: str, name, start, end, account, source: str, failure: 
         jobs.append({"source": "messages"})
     elif wanted:
         try:
-            connected = gmail_source.connected_accounts()
+            connected = gmail_source.mail_accounts()
         except Exception:  # noqa: BLE001
             connected = {}
         chosen, no_match = _pick_accounts(connected, wanted)
