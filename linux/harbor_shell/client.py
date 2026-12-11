@@ -12,7 +12,10 @@ import http.client
 import json
 import os
 import socket
+import struct
+import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 APP_KEY_HEADER = "X-Harbor-App-Key"
@@ -27,20 +30,59 @@ EXIT_ANSWER, EXIT_EMPTY, EXIT_ERROR, EXIT_CUT_OFF, EXIT_START_FAILED = 0, 1, 2, 
 # has no address of its own to name.
 SOCKET_HOST = "127.0.0.1:8765"
 
-# Below, an `address` is the path of the service's Unix socket, or the engine's port on 127.0.0.1.
+# Below, an `address` is the service's Unix socket (the launcher's ServiceAddress, or a plain
+# path in tests, which nothing checks), or the engine's port on 127.0.0.1.
+
+
+class NotHarborsService(ConnectionError):
+    """Something other than the service this launcher started holds its socket."""
+
+
+def peer_of(sock: socket.socket) -> tuple[int, int]:
+    """(pid, uid) of the process that listens on the other end, from the kernel."""
+    pid, uid, _gid = struct.unpack("=iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                           struct.calcsize("=iII")))
+    return pid, uid
+
+
+@dataclass(frozen=True)
+class ServiceAddress:
+    """The service's socket and the child that serves it. Every connection is checked before
+    a byte is sent, so the app key and a question reach that child only.
+
+    The kernel names the process that last called listen(): this one, which made the socket
+    and gave it to nobody but the child, until the child listens on it itself."""
+    path: Path
+    service: subprocess.Popen
+
+    def __fspath__(self) -> str:
+        return os.fspath(self.path)
+
+    def check(self, sock: socket.socket) -> None:
+        try:
+            pid, uid = peer_of(sock)
+        except (OSError, AttributeError, struct.error):
+            raise NotHarborsService("cannot tell who answers on Harbor's socket") from None
+        # First, because a child that ended and was waited for no longer owns its pid.
+        if self.service.poll() is not None:
+            raise ConnectionError("Harbor's service has stopped")
+        if uid != os.getuid() or pid not in (os.getpid(), self.service.pid):
+            raise NotHarborsService("another process answers on Harbor's socket")
 
 class UnixConnection(http.client.HTTPConnection):
     """HTTP over a Unix socket."""
 
     def __init__(self, path, *, timeout: float):
         super().__init__("127.0.0.1", timeout=timeout)
-        self._path = os.fspath(path)
+        self._address = path
 
     def connect(self) -> None:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.settimeout(self.timeout)
-            sock.connect(self._path)
+            sock.connect(os.fspath(self._address))
+            if isinstance(self._address, ServiceAddress):
+                self._address.check(sock)
         except BaseException:
             sock.close()
             raise

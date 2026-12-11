@@ -112,6 +112,15 @@ def runtime_dir(environ=os.environ) -> Path:
     return private_dir(base / "harbor" / "run")
 
 
+def data_lock(environ=os.environ) -> Path:
+    """The lock that keeps a data folder to one Harbor, whatever XDG_RUNTIME_DIR says. Beside
+    the folder, not in it: Reset Harbor empties the folder, and the vault mounts over it.
+    Links are followed first, so two names for one folder share one lock.
+    service/linux/data_lock.py works out the same path."""
+    root = data_root(environ).resolve()
+    return root.with_name(root.name + ".harbor-lock") if root.name else root / ".harbor-lock"
+
+
 @dataclass(frozen=True)
 class Layout:
     """The pieces the launcher runs. `packaged` is False in a source checkout."""
