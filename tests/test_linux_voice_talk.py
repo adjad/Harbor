@@ -670,6 +670,101 @@ def client(monkeypatch):
         yield made
 
 
+@pytest.fixture
+def cloud(monkeypatch):
+    """Cloud-everything mode with a provider that takes audio; the calls it was sent."""
+    from service.inference import remote_policy
+    from service.tools import imessage_tools
+    profile = type("Profile", (), {"base_url": "https://openrouter.ai", "provider": "openai-compatible",
+                                   "model_id": "example/hears"})()
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: profile)
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    monkeypatch.setattr(remote_policy, "remote_input_modalities", lambda _model: ("audio",))
+    provider = type("Provider", (), {"managed": False})()
+    monkeypatch.setattr(imessage_tools, "_c", lambda: provider)
+    sent, ask = [], voice._ask_model
+
+    async def asked(data, client, model, deadline):
+        if client is not provider:
+            return await ask(data, client, model, deadline)
+        sent.append(len(data))
+        return "Heard far away."
+    monkeypatch.setattr(voice, "_ask_model", asked)
+    return sent
+
+
+def test_where_the_words_go_is_always_said(client, cloud, monkeypatch):
+    idle = client.get("/meetings/record").json()
+    assert idle["state"] == "idle" and idle["audio_destination"] is None    # heard here,
+    assert idle["notes_destination"] == "OpenRouter"                        # but written up there
+    monkeypatch.setattr(models, "ears_ready", lambda: False)
+    assert client.get("/meetings/record").json()["audio_destination"] == "OpenRouter"
+    from service.inference import remote_policy
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: None)
+    alone = client.get("/meetings/record").json()
+    assert alone["audio_destination"] is None and alone["notes_destination"] is None
+
+
+@pytest.mark.parametrize("here, told", [(False, None), (True, "OpenRouter"), (False, "the Gemini API")])
+def test_a_start_is_refused_when_the_person_was_told_something_else(client, cloud, monkeypatch, here, told):
+    monkeypatch.setattr(models, "ears_ready", lambda: here)
+    opened = []
+    monkeypatch.setattr(capture, "Recorder", lambda *_, **__: opened.append(1))
+    refused = client.post("/meetings/record", json={"audio_destination": told})
+    assert refused.status_code == 409 and refused.json()["detail"] == meetings.DESTINATION_CHANGED
+    assert not opened and not sign.claimed and sign.recording is None and meeting._now is None
+
+
+def test_a_start_goes_ahead_when_it_is_as_told(cloud, notes, monkeypatch):
+    Microphone.frames = [LOUD] * 100
+
+    async def work(told):
+        during = await meeting.start(told=told)
+        await until(lambda: meeting._now.seconds > 1)
+        await meeting.stop()
+        await meeting._now.task
+        return during
+    assert run(work(None))["audio_destination"] is None and not cloud
+    monkeypatch.setattr(models, "ears_ready", lambda: False)
+    assert run(work("OpenRouter"))["audio_destination"] == "OpenRouter" and cloud
+
+
+def test_removing_the_speech_model_mid_meeting_sends_nothing_away(cloud, notes, monkeypatch):
+    """The next window would otherwise go to the provider, unsaid."""
+    Microphone.frames = [LOUD] * 6000
+
+    async def work():
+        await meeting.start(told=None)
+        session = meeting._now
+        await until(lambda: session.heard)
+        monkeypatch.setattr(models, "ears_ready", lambda: False)
+        await session.task
+        return session, await meetings.get(session.id)
+    session, kept = run(work())
+    assert not cloud and session.detail == meeting.MOVED and Microphone.open_now == 0
+    assert sign.recording is None and kept["heard_s"] > 0
+    assert kept["missed_s"] == pytest.approx(session.missed_s) and kept["missed_s"] > 0
+
+
+def test_the_audio_may_come_back_to_this_computer_mid_meeting(cloud, notes, monkeypatch):
+    Microphone.frames = [LOUD] * 6000
+    monkeypatch.setattr(models, "ears_ready", lambda: False)
+
+    async def work():
+        await meeting.start(told="OpenRouter")
+        session = meeting._now
+        await until(lambda: session.heard)
+        before = len(cloud)
+        monkeypatch.setattr(models, "ears_ready", lambda: True)
+        session.heard = ""
+        await until(lambda: session.heard)
+        await meeting.stop()
+        await session.task
+        return session, before
+    session, _before = run(work())
+    assert session.detail != meeting.MOVED and session.missed_s == 0
+
+
 def test_the_state_and_the_choices(client):
     state = client.get("/voice/state").json()
     assert state["mic"] == {"ok": True, "name": "Webcam", "detail": "", "fix": ""}

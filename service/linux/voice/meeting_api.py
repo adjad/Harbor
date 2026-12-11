@@ -16,6 +16,7 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: StrictStr = Field(default="", max_length=400)
     system_audio: StrictBool = False
+    audio_destination: StrictStr | None = Field(default=None, max_length=400)    # where the person was told it goes
 
 
 class Empty(BaseModel):
@@ -25,8 +26,9 @@ class Empty(BaseModel):
 @router.post("")
 async def record(body: Record) -> dict:
     try:
-        return await meeting.start(body.title, body.system_audio)
-    except capture.CaptureError as error:
+        told = {"told": body.audio_destination} if "audio_destination" in body.model_fields_set else {}
+        return await meeting.start(body.title, body.system_audio, **told)
+    except (capture.CaptureError, meetings.SentElsewhere) as error:
         raise HTTPException(409, str(error)) from None
     except (meetings.MeetingError, voice.VoiceUnavailable) as error:
         raise _refuse(error) from None

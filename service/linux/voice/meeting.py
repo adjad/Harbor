@@ -4,7 +4,8 @@ On a Mac the app records and sends windows; here the service does, so closing Ha
 window never loses a meeting. The same rules hold: the microphone, and the computer's own
 sound only when asked for; windows of at most 25 s; three hours at most; no sound on disk;
 Harbor itself says nothing aloud meanwhile. It stops when nothing can show that it is
-recording (sign.out_of_sight), and what was heard by then is kept.
+recording (sign.out_of_sight), and what was heard by then is kept. It also stops, sending
+nothing, when the audio would go to a provider the person was not told of at the start.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 
-from service import meetings, voice
+from service import meetings, meetings_api, voice
 from service.linux import capabilities
 from service.linux.voice import audio, capture, sign, speaking
 
@@ -32,6 +33,7 @@ UNSEEN = "Harbor couldn't show that it was recording, so it stopped. What it hea
 MIC_LOST = "The microphone stopped, so Harbor stopped recording. What it heard is saved."
 NO_SYSTEM = "Harbor couldn't record this computer's own sound, so it is listening to the microphone only."
 NOT_SAVED = "Harbor couldn't save part of this meeting. Check that the disk isn't full."
+MOVED = "Harbor stopped recording because where the audio goes has changed. What it heard is saved."
 PROBLEM = "Harbor stopped recording because of a problem. What it heard is saved."
 ALREADY = "A meeting is already being recorded. Stop it first."
 LAST_WORDS = "Harbor is still working out the last words of the meeting before. Try again in a moment."
@@ -41,6 +43,7 @@ IN_ASK = "Harbor is listening to a question. Try again when it is done."
 @dataclass
 class Session:
     id: str
+    destination: str | None = None  # who hears the audio, as it was at the start; None: nobody else
     stopping: asyncio.Event = field(default_factory=asyncio.Event)
     state: str = "recording"
     seconds: float = 0.0
@@ -58,7 +61,12 @@ _now: Session | None = None
 
 
 def status() -> dict:
-    """GET /meetings/record."""
+    """GET /meetings/record. Where the words go is read afresh, whatever the state."""
+    return _progress() | {"audio_destination": meetings_api.audio_destination(),
+                          "notes_destination": meetings_api.notes_destination()}
+
+
+def _progress() -> dict:
     s = _now
     if s is None:
         return {"state": "idle", "id": "", "seconds": 0.0, "level": 0.0, "mic": False, "system": False,
@@ -69,9 +77,16 @@ def status() -> dict:
             "missed_s": round(s.missed_s, 1), "detail": s.detail}
 
 
-async def start(title: str = "", system_audio: bool = False) -> dict:
-    """Begin recording. Raises MeetingError, VoiceUnavailable or CaptureError with a sentence."""
+_UNSAID = object()
+
+
+async def start(title: str = "", system_audio: bool = False, told: object = _UNSAID) -> dict:
+    """Begin recording. Raises MeetingError, VoiceUnavailable or CaptureError with a sentence.
+    `told` is where the person was told the audio goes; SentElsewhere when that is not so."""
     global _now
+    destination = meetings_api.audio_destination()
+    if told is not _UNSAID and told != destination:
+        raise meetings.SentElsewhere(meetings.DESTINATION_CHANGED)
     if sign.claimed:
         raise meetings.MeetingError(IN_ASK if sign.claimed == "ask" else ALREADY)
     if _now is not None and _now.state != "idle" and not _now.heard_out:
@@ -92,7 +107,7 @@ async def start(title: str = "", system_audio: bool = False) -> dict:
         finally:
             sign.release()
         raise
-    session = _now = Session(made["id"])
+    session = _now = Session(made["id"], destination)
     meetings.recorded_here.add(session.id)
     # Cancelled when Harbor quits; _run then keeps what it can.
     session.task = capabilities.background(_run(session, microphone, system_audio), "record a meeting")
@@ -235,6 +250,11 @@ async def _listen_to_computer(session: Session, call: bytearray) -> None:
         sign.microphone_only()
 
 
+def _as_told(session: Session) -> bool:
+    """The audio stays here, or goes where it went at the start."""
+    return meetings_api.audio_destination() in (None, session.destination)
+
+
 async def _hear(session: Session, windows: asyncio.Queue) -> None:
     while (window := await windows.get()) is not None:
         seq, pcm = window
@@ -243,7 +263,13 @@ async def _hear(session: Session, windows: asyncio.Queue) -> None:
         for attempt in range(_SAVES):
             try:
                 result = await (meetings.add_missed(session.id, seq, audio.seconds(pcm)) if behind
-                                else meetings.add_window(session.id, seq, audio.wav(pcm)))
+                                else meetings.add_window(session.id, seq, audio.wav(pcm),
+                                                          allowed=lambda: _as_told(session)))
+                break
+            except meetings.SentElsewhere:
+                session.detail = MOVED
+                session.stopping.set()
+                result = None
                 break
             except OSError as error:
                 log.warning("voice: a meeting could not be saved (%s)", type(error).__name__)
@@ -251,6 +277,9 @@ async def _hear(session: Session, windows: asyncio.Queue) -> None:
                     await asyncio.sleep(_SAVE_AGAIN_S)
         else:
             session.detail = NOT_SAVED
+            session.missed_s += audio.seconds(pcm)
+            continue
+        if result is None:                              # counted as missed when the recording ends
             session.missed_s += audio.seconds(pcm)
             continue
         del session.unheard[seq]

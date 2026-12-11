@@ -57,13 +57,25 @@ def audio_destination() -> str | None:
     """Who hears a meeting's audio besides this Mac: the remote-only profile's
     provider ("OpenRouter", "the Gemini API", or the server's host name), or None on a
     local engine."""
-    from urllib.parse import urlsplit
     from service.inference.remote_policy import cloud_media_allowed, remote_only_profile
     profile = remote_only_profile()
     if voice._linux_ears():         # a speech model on this computer hears it
         return None
     if profile is None or not cloud_media_allowed("audio"):
         return None
+    return _provider(profile)
+
+
+def notes_destination() -> str | None:
+    """Who reads a meeting's transcript to write its notes, or None for a model on this
+    computer. On Linux that can be a provider while the audio itself stays here."""
+    from service.inference.remote_policy import remote_only_profile, remote_parity
+    profile = remote_only_profile()
+    return _provider(profile) if profile is not None and remote_parity() else None
+
+
+def _provider(profile) -> str:
+    from urllib.parse import urlsplit
     host = (urlsplit(profile.base_url).hostname or "").lower()
     from service.inference.providers import wire_provider
     if wire_provider(getattr(profile, "provider", "openai-compatible"), profile.base_url) == "gemini":

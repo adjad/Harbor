@@ -124,6 +124,13 @@ class MeetingError(Exception):
     """A meeting request that cannot be done; the message is for the person."""
 
 
+DESTINATION_CHANGED = "Where the audio goes has changed. Check it, then start again."
+
+
+class SentElsewhere(MeetingError):
+    """The audio would go somewhere other than the person was told."""
+
+
 def _dir() -> Path:
     return paths.moe_dir() / "meetings"
 
@@ -247,11 +254,13 @@ async def cut_short(meeting_id: str, missed: dict[int, float]) -> None:
         _save(meeting)
 
 
-async def add_window(meeting_id: str, seq: int, data: bytes) -> dict[str, Any]:
+async def add_window(meeting_id: str, seq: int, data: bytes, *, allowed=None) -> dict[str, Any]:
     """Transcribe one window and add it to the meeting. Returns {text, heard, heard_s, missed_s}.
 
     A busy engine or an unreadable window is counted as missed, not raised: the
-    recording keeps going and the notes say what was missed.
+    recording keeps going and the notes say what was missed. `allowed()` is asked after the
+    model is chosen, with nothing in between: when it says no, the sound goes nowhere and
+    SentElsewhere is raised.
     """
     if type(seq) is not int or seq < 0:
         raise MeetingError("Harbor couldn't read that recording.")
@@ -272,10 +281,14 @@ async def add_window(meeting_id: str, seq: int, data: bytes) -> dict[str, Any]:
     text, heard = "", True
     try:
         client, model = voice._resolve()
+        if allowed is not None and not allowed():
+            raise SentElsewhere(DESTINATION_CHANGED)
         text = await voice.transcribe_wav(data, client=client, model=model,
                                           deadline=time.monotonic() + _WINDOW_TIMEOUT_S)
     except (TimeoutError, asyncio.TimeoutError, voice.VoiceUnavailable):
         heard = False
+    except SentElsewhere:
+        raise
     except ValueError:
         raise MeetingError("Harbor couldn't read that recording.") from None
     except Exception:  # noqa: BLE001 — an engine failure is a missed window, never a lost meeting
