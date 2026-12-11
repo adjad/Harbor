@@ -429,10 +429,14 @@ def check(*, only: str = "") -> Form | None:
         log.info("commands run in a sandbox: %s", found)
     else:
         log.warning("no sandbox works on this computer (%s); commands, skills and documents are refused", _why)
+    _announce()
+    return found
+
+
+def _announce() -> None:
     with contextlib.suppress(ImportError):
         from service.linux import capabilities
         capabilities.changed("security")
-    return found
 
 
 def _form() -> Form:

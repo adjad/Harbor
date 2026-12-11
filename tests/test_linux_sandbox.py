@@ -43,6 +43,8 @@ def linux(monkeypatch, tmp_path):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr("service.paths.MOE_DIR", home / ".moe")
+    # check() announces its answer to the feature files, which tests start without.
+    monkeypatch.setattr(S, "_announce", lambda: None)
     return home
 
 
@@ -410,6 +412,23 @@ def test_documents_are_refused_whoever_they_are_from(none_works):
             await documents.extract_async("a.txt", b"hello")
     with pytest.raises(ValueError, match="sandbox"):
         asyncio.run(own())
+
+
+def test_only_files_for_an_office_program_get_a_folder_to_write(ready, monkeypatch):
+    from service import documents
+    seen = []
+
+    async def child(code, argv, data, **_):
+        folder = documents._WORKDIR.get()
+        seen.append(folder)
+        assert folder is None or (Path(folder).stat().st_mode & 0o777 == 0o700
+                                  and Path(folder).parent == S.work_root())
+        return {"text": "hello", "cut": False}
+    monkeypatch.setattr(documents, "run_child", child)
+    for name in ("old.doc", "letter.odt", "a.txt", "new.docx"):
+        assert asyncio.run(documents.extract_async(name, b"x"))[0] == "hello"
+    assert seen[0] and seen[1] and seen[2:] == [None, None]
+    assert not Path(seen[0]).exists() and not Path(seen[1]).exists()
 
 
 def _skill_run(home):

@@ -488,6 +488,24 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
     return result
 
 
+@contextlib.contextmanager
+def _private_folder():
+    """A 0700 folder the child of this call may write, removed afterwards even if the child died."""
+    from service import hostplatform
+    where = None
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox
+        where = sandbox.work_root()         # /tmp is open to every command
+    folder = tempfile.mkdtemp(prefix="harbor-picture-", dir=where)
+    os.chmod(folder, 0o700)
+    token = _WORKDIR.set(folder)
+    try:
+        yield folder
+    finally:
+        _WORKDIR.reset(token)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: float, part: int | None = None) -> dict:
     """service/attachment_child.py's `job` (inspect, tiles, pdf_pages, ocr_images, structured, audio, eml, eml_part)
     on `data`, in a child.
@@ -498,33 +516,23 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
     """
     argv = [job, PurePath(name or "").name[:200]]
     from service import hostplatform
-    workdir = None
-    token = reads = None
-    where = None
-    if hostplatform.IS_LINUX:
-        from service.linux import sandbox
+    reads = None
+    if hostplatform.IS_LINUX and job == "ocr":
         from service.paths import MOE_DIR
-        where = sandbox.work_root()         # /tmp is open to every command
-        if job == "ocr":
-            reads = _LINUX_READS.set((MOE_DIR / "models" / "ocr",))
+        reads = _LINUX_READS.set((MOE_DIR / "models" / "ocr",))
+    needs_folder = job in (_LINUX_WORKDIR_JOBS if hostplatform.IS_LINUX else _WORKDIR_JOBS)
     try:
-        if job in (_LINUX_WORKDIR_JOBS if hostplatform.IS_LINUX else _WORKDIR_JOBS):
-            workdir = tempfile.mkdtemp(prefix="harbor-picture-", dir=where)
-            os.chmod(workdir, 0o700)
-            argv.append(workdir)
-            token = _WORKDIR.set(workdir)
-        if part is not None:
-            if workdir is None:
-                argv.append("")
-            argv.append(str(int(part)))
-        return await run_child(_ATTACHMENT_CHILD, argv, data, timeout=timeout)
+        with _private_folder() if needs_folder else contextlib.nullcontext() as workdir:
+            if workdir is not None:
+                argv.append(workdir)
+            if part is not None:
+                if workdir is None:
+                    argv.append("")
+                argv.append(str(int(part)))
+            return await run_child(_ATTACHMENT_CHILD, argv, data, timeout=timeout)
     finally:
         if reads is not None:
             _LINUX_READS.reset(reads)
-        if token is not None:
-            _WORKDIR.reset(token)
-        if workdir:
-            shutil.rmtree(workdir, ignore_errors=True)
 
 
 async def extract_async(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_S,
@@ -542,7 +550,11 @@ async def extract_async(name: str, data: bytes, *, timeout: float = _EXTRACT_TIM
         text, cut = await asyncio.wait_for(asyncio.to_thread(extract_text, name, data, large), left)
         return {"text": text, "cut": cut}
     argv = [PurePath(name or "").name[:200]] + (["large"] if large else [])
-    result = await run_child(_CHILD, argv, data, timeout=timeout, fallback=thread_fallback)
+    from service import hostplatform
+    # Where the Mac's textutil reads stdin, Linux needs an office program, with a profile and files.
+    office = hostplatform.IS_LINUX and extract._kind(name) in extract._TEXTUTIL
+    with _private_folder() if office else contextlib.nullcontext():
+        result = await run_child(_CHILD, argv, data, timeout=timeout, fallback=thread_fallback)
     text = result.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("That document has no text Harbor can read.")
