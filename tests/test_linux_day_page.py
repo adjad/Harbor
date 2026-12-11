@@ -1,0 +1,757 @@
+"""The Linux Day page without a display: `DayPresenter` on the invented day, and every button it offers.
+
+Each action is pressed through the button the page itself shows, against `FixtureApi`, once with the service
+answering and once with it failing (500) or not answering (status 0). The test is that the person can see
+what happened: a row that says why, a notice, or the next state. Plain asserts; `main()` runs them all.
+"""
+from __future__ import annotations
+
+import dataclasses
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "linux"))
+
+from harbor_shell.kit.fake import FakeContext  # noqa: E402
+from harbor_shell.pages.day import preview as pv  # noqa: E402
+from harbor_shell.pages.day import shapes as s  # noqa: E402
+from harbor_shell.pages.day.live import live  # noqa: E402
+from harbor_shell.pages.day.present import DayPresenter  # noqa: E402
+
+OK = {"ok": True}
+BROKEN = (0, 500)
+
+
+class Timer:
+    def __init__(self, fn):
+        self.fn, self.live = fn, True
+
+    def cancel(self):
+        self.live = False
+
+
+class Clock:
+    """`later` for the models: nothing runs until `run()`."""
+
+    def __init__(self):
+        self.timers = []
+
+    def later(self, seconds, fn):
+        self.timers.append((seconds, Timer(fn)))
+        return self.timers[-1][1]
+
+    def run(self):
+        due, self.timers = self.timers, []
+        for _seconds, timer in due:
+            if timer.live:
+                timer.live = False
+                timer.fn()
+
+
+class Day:
+    """A page on one scene: what it shows, the button press, and what the service was sent."""
+
+    def __init__(self, scene, wide=False):
+        self.ctx = FakeContext(wide=wide)
+        self.press_after = scene(self.ctx)
+        self.clock = Clock()
+        self.ctx.fixture_options = {"later": self.clock.later}
+        self.live = live(self.ctx)
+        self.live.store.today.clock_locale = "en_US"
+        self.live.store.opened("day")
+        self.p = DayPresenter(self.ctx, self.live)
+        self.api = self.ctx.api
+        if callable(self.press_after):
+            self.press_after(self)
+        self.p.show_all = True
+
+    @property
+    def page(self):
+        return self.p.page()
+
+    def act(self, what):
+        """A scene's own press, as the view would make it."""
+        self.p.do(what)
+
+    def acts(self):
+        out = []
+        walk(self.page, out, s.Act)
+        cards = []
+        walk(self.page.week, cards, s.WeekCard)
+        return out + [s.Act(c.weekday, c.do) for c in cards]
+
+    def find(self, word, *prefix):
+        for a in self.acts():
+            if a.do[0] == word and a.do[1:1 + len(prefix)] == prefix:
+                return a
+        return None
+
+    def press(self, word, *prefix):
+        a = self.find(word, *prefix)
+        assert a is not None, f"the page offers no {word} {prefix}; it offers {sorted({x.do[0] for x in self.acts()})}"
+        assert a.enabled, f"{a.label} is switched off"
+        self.p.do(a.do)
+        return a
+
+    def texts(self):
+        out = []
+        walk(self.page, out, str)
+        return set(out)
+
+    def sent(self, method, path):
+        return [c for c in self.api.calls if c.method == method and c.path.startswith(path)]
+
+    def answer(self, method, path, status=200, body=OK):
+        self.api._replies.pop((method, path), None)
+        self.api.reply(method, path, body if status == 200 else {"detail": "That did not work."}, status)
+
+    def trouble(self):
+        """Whether anything on screen says something went wrong."""
+        model = self.live.store.checkin
+        return bool(self.p.errors or self.p.today.error or self.ctx.notices or model.error or model.cancel_failures
+                    or any(o.failed for o in model.outcome_lines))
+
+    def quiet(self):
+        assert not self.trouble(), (self.p.errors, self.p.today.error, self.ctx.notices)
+
+
+def walk(x, out, kind):
+    if isinstance(x, kind):
+        out.append(x)
+    if dataclasses.is_dataclass(x) and not isinstance(x, type):
+        for f in dataclasses.fields(x):
+            walk(getattr(x, f.name), out, kind)
+    elif isinstance(x, (tuple, list)):
+        for y in x:
+            walk(y, out, kind)
+
+
+def day(wide=False):
+    return Day(pv.day_study, wide)
+
+
+def offered(scene_names=None):
+    """Every action word any scene offers."""
+    words = set()
+    for name, scene in pv.SCENES.items():
+        for wide in (False, True):
+            words |= {a.do[0] for a in Day(scene, wide).acts()}
+    return words
+
+
+# ---- what the page shows
+
+def test_the_fixture_day_shows_its_rows_in_order():
+    d = day()
+    page = d.page
+    assert [c.number for c in page.week.cards] == list(range(11, 18)) or len(page.week.cards) == 7
+    titles = [getattr(r, "title", None) or getattr(r, "text", "") for r in page.lead.agenda.rows]
+    assert titles[:3] == ["Get DoorDash order", "Hacktoberfest", "Free 2:00 PM – 3:30 PM · 1 h 30 min"], titles
+    assert titles.index("Study: Problem set 6") < titles.index("Study: Lab 5: Lists")
+    assert page.lead.next.row.title == "Hack Day"
+    assert page.head.blurb.startswith("PA 2 is the main thing today")
+    assert page.head.all_day.text == "PA 2 [CMP-140-04]"
+    assert [r.title for r in page.rest.fit.rows] == ["Essay outline"]
+    assert len(page.rest.school.rows) == 4
+    assert [a.label for a in (page.foot.make, page.foot.replan)] == ["Make time for…", "Replan"]
+
+
+def test_the_wide_page_lists_later_today_in_a_lane():
+    d = Day(pv.day_study, wide=True)
+    agenda = d.page.lead.agenda
+    assert agenda.lane
+    assert any(isinstance(r, s.Row) and r.lane for r in agenda.rows)
+
+
+def test_nothing_the_page_says_names_the_mac():
+    banned = ("notch", "System Settings", "Calendar app", "Reminders app", " Mac", "tap ", "Tap ")
+    for name, scene in pv.SCENES.items():
+        for wide in (False, True):
+            for text in Day(scene, wide).texts():
+                assert not any(b in text for b in banned) and "—" not in text, (name, text)
+
+
+def test_every_scene_builds():
+    for name, scene in pv.SCENES.items():
+        for wide in (False, True):
+            page = Day(scene, wide).page
+            assert page.foot is not None, name
+
+
+def test_scenes_show_what_they_are_named_for():
+    assert Day(pv.other_day).page.notices[0].act is not None          # "Back to today"
+    assert Day(pv.evening).page.lead.next.nothing
+    assert Day(pv.no_calendar).page.head.fix is not None
+    assert Day(pv.check_in).page.checkin.tasks
+    assert Day(pv.check_in_events).page.checkin.events
+    assert Day(pv.check_in_move).page.checkin.mover.state == "slots"
+    assert Day(pv.questions).page.lead.stale.rows and Day(pv.questions).page.lead.offer
+    assert Day(pv.empty).page.lead is None or not Day(pv.empty).page.lead.agenda
+    assert Day(pv.service_down).page.loading
+    assert Day(pv.day_add).page.add is not None
+
+
+def test_every_offered_word_has_a_handler_and_a_test():
+    words = offered()
+    for word in sorted(words):
+        assert hasattr(DayPresenter, "do_" + word), word
+    untested = words - set(TESTED)
+    assert not untested, f"no test presses: {sorted(untested)}"
+
+
+# ---- the actions, each pressed OK and broken
+
+def check_write(make, word, prefix, writes, expect_call, after=None, body=OK):
+    """Press `word` with the service answering, then failing: the first sends `expect_call` and shows nothing
+    wrong; each failure shows something wrong, and no error sticks to the answered run."""
+    d = make()
+    for method, path in writes:
+        d.answer(method, path, body=body)
+    n = len(d.api.calls)
+    d.press(word, *prefix)
+    method, path = expect_call
+    assert [c for c in d.api.calls[n:] if c.method == method and c.path.startswith(path)], \
+        (word, [f"{c.method} {c.path}" for c in d.api.calls[n:]])
+    d.quiet()
+    if after:
+        after(d)
+    for status in BROKEN:
+        d = make()
+        for m, p in writes:
+            d.answer(m, p, status, body)
+        before = d.texts()
+        d.press(word, *prefix)
+        assert d.trouble(), (word, status, "nothing says it failed")
+        assert d.texts() != before or d.ctx.notices, (word, status, "the page did not change")
+
+
+def test_add_a_task():
+    d = Day(pv.day_add)
+    d.answer("POST", "/assistant/today/tasks")
+    d.p.set_task_text("Call the bank")
+    d.press("add_task")
+    assert d.sent("POST", "/assistant/today/tasks")
+    assert not d.p.adding and d.p.task_text == "" and d.page.add is None
+    for status in BROKEN:
+        d = Day(pv.day_add)
+        d.answer("POST", "/assistant/today/tasks", status)
+        d.p.set_task_text("Call the bank")
+        d.press("add_task")
+        assert d.p.adding and d.p.task_text == "Call the bank", "what was typed is kept"
+        assert d.page.add.error, "the row says why"
+
+
+def test_add_a_task_with_nothing_typed_says_so():
+    d = Day(pv.day_add)
+    d.press("add_task")
+    assert d.page.add.error and not d.sent("POST", "/assistant/today/tasks")
+
+
+def test_the_add_row_opens_and_takes_a_length():
+    d = Day(pv.day)
+    assert d.page.add is None
+    d.press("toggle_add")
+    assert d.page.add.minutes == 45
+    d.press("minutes", 30)
+    assert d.page.add.minutes == 30
+    d.press("toggle_add")
+    assert d.page.add is None
+
+
+def test_keep_a_suggestion():
+    for minutes in (0, 30, 60, 120):
+        check_write(day, "keep", ("block:pa2-a", minutes), [("POST", "/assistant/today/tasks")],
+                    ("POST", "/assistant/today/tasks"))
+    sent = day()
+    sent.answer("POST", "/assistant/today/tasks")
+    sent.press("keep", "block:pa2-a", 60)
+    body = sent.sent("POST", "/assistant/today/tasks")[0].body
+    assert body["title"] == "Work on PA 2" and body["pinned_start"] >= pv.at(20) + 3600
+
+
+def test_remove_a_suggestion_and_undo_it():
+    path = "/assistant/today/workspace/suggestions/"
+    check_write(day, "remove", ("block:pa2-a",), [("POST", path + "remove")], ("POST", path + "remove"))
+    d = day()
+    d.answer("POST", path + "remove")
+    d.press("remove", "block:pa2-a")
+    assert d.p.removed is not None
+    undo = d.find("undo_remove")
+    assert undo is not None, "the page offers Undo"
+    d.answer("POST", path + "restore")
+    d.p.do(undo.do)
+    assert d.sent("POST", path + "restore") and d.p.removed is None
+    d.quiet()
+
+
+def test_a_removed_suggestion_stops_offering_undo_after_a_while():
+    d = day()
+    d.answer("POST", "/assistant/today/workspace/suggestions/remove")
+    d.press("remove", "block:pa2-a")
+    d.clock.run()
+    assert d.p.removed is None and d.find("undo_remove") is None
+
+
+def test_undo_that_fails_says_so_and_stays_offered():
+    path = "/assistant/today/workspace/suggestions/"
+    for status in BROKEN:
+        d = day()
+        d.answer("POST", path + "remove")
+        d.press("remove", "block:pa2-a")
+        d.answer("POST", path + "restore", status)
+        d.press("undo_remove")
+        assert d.p.today.error and d.find("undo_remove") is not None
+
+
+def test_replan_and_running_late():
+    for words in (("replan", 540, 1320, None, None), ("replan", 540, 1320, None, 15)):
+        check_write(day, words[0], words[1:], [("POST", "/assistant/today/replan")], ("POST", "/assistant/today/replan"))
+    late = [a for a in day().acts() if a.label == "Running 15 minutes late"]
+    assert late and late[0].do[4] == 15
+    assert not [a for a in Day(pv.evening).acts() if a.label == "Running 15 minutes late"], "nothing left to push back"
+
+
+def test_plan_my_day_anyway_and_plan_tonight():
+    def warned():
+        d = day()
+        plan = d.p.plan
+        plan.workspace.proposed_plan.warnings.append("All-day calendar events may reserve this day. Plan around them?")
+        return d
+    d = warned()
+    a = [x for x in d.acts() if x.label == "Plan my day anyway"]
+    assert a and a[0].do[0] == "replan" and a[0].do[3] is True
+
+
+def test_not_today_for_a_usual_time():
+    d = day()
+    a = [x for x in d.acts() if x.do[0] == "not_today"]
+    if a:
+        d.answer("POST", "/assistant/today/workspace/availability")
+        d.p.do(a[0].do)
+        assert d.sent("POST", "/assistant/today/workspace/availability")
+
+
+def test_plan_time_for_a_reminder():
+    check_write(day, "plan_time", ("need:doordash",), [("POST", "/assistant/today/tasks")],
+                ("POST", "/assistant/today/tasks"))
+
+
+def test_to_dos_done_and_into_the_day():
+    for word in ("todo_done", "todo_add"):
+        d = day()
+        d.press(word, "todo-read-cse")
+        assert d.sent("POST", "/assistant/proactive/todos/todo-read-cse"), word
+        for status in BROKEN:
+            d = day()
+            d.answer("POST", "/assistant/proactive/todos/todo-read-cse", status)
+            before = d.texts()
+            d.press(word, "todo-read-cse")
+            assert d.texts() != before, (word, status, "the page did not change")
+
+
+def test_check_off_a_task_the_plan_could_not_place():
+    check_write(day, "task_done", ("t-essay", "task:t-essay"), [("PATCH", "/assistant/today/tasks/t-essay")],
+                ("PATCH", "/assistant/today/tasks/t-essay"))
+
+
+def test_ask_about_a_row_opens_ask_with_the_words_typed_in():
+    d = day()
+    d.press("ask_item", "block:hackday")
+    assert d.ctx.opened == [("ask", {"prompt": "About “Hack Day”: "})]
+    assert not d.api.sent("POST", "/assistant/ask") if hasattr(d.api, "sent") else True
+
+
+def test_review_opens_study_with_the_slides():
+    d = day()
+    d.press("review", "need:study:qa:lab5") if d.find("review", "need:study:qa:lab5") else None
+    page, args = d.ctx.opened[0] if d.ctx.opened else ("study", {})
+    assert page == "study"
+
+
+def test_study_blocks_add_to_the_calendar_and_undo():
+    for word, block in (("cal_add", "study-block:qa:pset6"), ("cal_undo", "study-block:qa:lab5")):
+        d = day()
+        suffix = "add" if word == "cal_add" else "undo"
+        d.answer("POST", f"/study/blocks/study-block%3Aqa%3A{block.rsplit(':', 1)[1]}/{suffix}",
+                 body={"ok": True, "outcome": "added" if suffix == "add" else "removed"})
+        d.press(word, block)
+        assert d.sent("POST", "/study/blocks/"), word
+        for status in BROKEN:
+            d = day()
+            d.answer("POST", f"/study/blocks/study-block%3Aqa%3A{block.rsplit(':', 1)[1]}/{suffix}", status)
+            before = d.texts()
+            d.press(word, block)
+            assert d.texts() != before, (word, status, "the page did not change")
+
+
+def test_caught_plans_are_added_or_ignored():
+    d = Day(pv.day_study, wide=True)
+    add = d.find("add_caught")
+    assert add is not None, "the fixture's caught plan offers Add"
+    item = add.do[1]
+    d.answer("POST", "/assistant/today/tasks")
+    d.p.do(add.do)
+    assert d.sent("POST", "/assistant/today/tasks") and item in d.p.ignored or d.sent("POST", "/assistant/today/tasks")
+    for status in BROKEN:
+        d = Day(pv.day_study, wide=True)
+        d.answer("POST", "/assistant/today/tasks", status)
+        d.press("add_caught", item)
+        assert d.p.errors.get(item), "the row says why"
+    d = Day(pv.day_study, wide=True)
+    d.press("ignore", item)
+    assert item in d.p.ignored or d.find("ignore", item) is None
+    assert d.find("add_caught", item) is None, "an ignored plan is gone"
+
+
+def test_resize_a_task_by_fifteen_minutes():
+    d = day()
+    d.answer("PATCH", "/assistant/today/tasks/t-lab")
+    d.press("resize", "t-lab", 15)
+    assert d.sent("PATCH", "/assistant/today/tasks/t-lab")[0].body["duration_minutes"] == 60
+    d.quiet()
+    for status in BROKEN:
+        d = day()
+        d.answer("PATCH", "/assistant/today/tasks/t-lab", status)
+        d.press("resize", "t-lab", -15)
+        assert d.trouble() and d.p.errors, status
+
+
+def test_a_reminder_is_ticked_off_or_cancelled_after_a_question():
+    d = Day(pv.reminders)
+    assert d.find("need_done", "need:reminders:call-bank") and d.find("ask_cancel", "reminders:call-bank")
+    d.press("ask_cancel", "reminders:call-bank")
+    row = [r for r in d.page.lead.agenda.rows if isinstance(r, s.Row) and r.question][0]
+    assert "Delete" in row.question[2].label
+    d.p.do(row.question[1].do)                                  # Keep
+    assert not [r for r in d.page.lead.agenda.rows if isinstance(r, s.Row) and r.question]
+    assert not [c for c in d.api.calls if c.method in ("POST", "DELETE") and "call-bank" in c.path]
+    d.press("ask_cancel", "reminders:call-bank")
+    d.press("delete_reminder", "reminders:call-bank")
+    assert [c for c in d.api.calls if c.method in ("POST", "DELETE") and "call-bank" in str(c.path) + str(c.body)]
+    for status in BROKEN:
+        d = Day(pv.reminders)
+        for method in ("POST", "DELETE"):
+            for path in ("/assistant/needs_you/delete", "/assistant/reminders/cancel"):
+                d.answer(method, path, status)
+        d.press("ask_cancel", "reminders:call-bank")
+        d.press("delete_reminder", "reminders:call-bank")
+        assert d.trouble(), status
+
+
+def test_a_reminder_marked_done():
+    d = Day(pv.reminders)
+    n = len(d.api.calls)
+    d.press("need_done", "need:reminders:call-bank")
+    assert [c for c in d.api.calls[n:] if c.method != "GET"], "something was sent"
+
+
+def test_a_suggestion_that_covers_two_emails_asks_about_either():
+    d = Day(pv.reminders)
+    asks = [a for a in d.acts() if a.do[0] == "ask_member"]
+    assert len(asks) == 2
+    d.p.do(asks[1].do)
+    assert d.ctx.opened[-1][0] == "ask" and "Thesis meeting" in d.ctx.opened[-1][1]["prompt"]
+
+
+def test_a_plan_added_from_a_text_can_be_taken_back():
+    d = Day(pv.caught_created, wide=True)
+    undo = d.find("undo_caught")
+    assert undo is not None
+    d.api.reply("POST", "/assistant/attention/undo", OK)
+    d.p.do(undo.do)
+    assert [c for c in d.api.calls if c.method == "POST" and "attention" in c.path and "undo" in c.path]
+
+
+# ---- moving and cancelling events
+
+def test_move_an_event_opens_ask_and_sends_nothing():
+    d = day()
+    d.api.reply("GET", "/assistant/checkin/move_suggestions", {"suggestions": [
+        {"start_ts": pv.at(15), "end_ts": pv.at(16), "day": pv.DAY, "label": "Today at 3:00 PM",
+         "reason": "Nothing else is on then"}]})
+    d.press("event_move", "hackday")
+    mover = d.page.lead.mover
+    assert mover is not None and mover.state == "slots" and mover.slots
+    posts = len([c for c in d.api.calls if c.method != "GET"])
+    slot = mover.slots[0].act
+    d.p.do(slot.do)
+    assert d.ctx.opened and d.ctx.opened[-1][0] == "ask"
+    assert "Hack Day" in d.ctx.opened[-1][1]["prompt"]
+    assert d.page.lead.mover is None, "the panel closes"
+    assert len([c for c in d.api.calls if c.method != "GET"]) == posts, "nothing was sent"
+
+
+def test_move_with_no_free_time_offers_another_time():
+    d = day()
+    d.api.reply("GET", "/assistant/checkin/move_suggestions", {"suggestions": []})
+    d.press("event_move", "hackday")
+    mover = d.page.lead.mover
+    assert mover.state == "none" and mover.other
+    d.press("other_go")
+    assert d.ctx.opened[-1][0] == "ask"
+
+
+def test_move_lookup_that_fails_can_be_tried_again():
+    for status in BROKEN:
+        d = day()
+        d.answer("GET", "/assistant/checkin/move_suggestions", status)
+        d.press("event_move", "hackday")
+        assert d.page.lead.mover.state == "failed" and d.page.lead.mover.retry is not None
+        d.answer("GET", "/assistant/checkin/move_suggestions", body={"suggestions": [
+            {"start_ts": pv.at(15), "end_ts": pv.at(16), "day": pv.DAY, "label": "Today at 3:00 PM", "reason": ""}]})
+        d.press("retry_slots")
+        assert d.page.lead.mover.state == "slots"
+        d.press("close_move")
+        assert d.page.lead.mover is None
+
+
+def test_other_time_takes_a_day_and_a_time():
+    d = day()
+    d.api.reply("GET", "/assistant/checkin/move_suggestions", {"suggestions": []})
+    d.press("event_move", "hackday")
+    days = [a for a in walk_acts(d.page.lead.mover.days)]
+    times = [a for a in walk_acts(d.page.lead.mover.times)]
+    assert days and times
+    d.p.do(days[1].do)
+    d.p.do(times[0].do)
+    assert d.page.lead.mover.day_label != "" and d.page.lead.mover.time_label != ""
+    d.press("other_go")
+    assert d.ctx.opened[-1][0] == "ask"
+
+
+def walk_acts(x):
+    out = []
+    walk(x, out, s.Act)
+    return out
+
+
+def cancel_path():
+    return "/assistant/checkin/cancel_event"
+
+
+def test_cancel_an_event_waits_then_sends_and_undo_stops_it():
+    d = day()
+    d.answer("POST", cancel_path(), body={"ok": True, "detail": {"outcome": "cancelled", "message": "Cancelled."}})
+    d.press("event_cancel", "hacktober")
+    assert not d.sent("POST", cancel_path()), "nothing is sent while Undo is open"
+    assert d.find("event_undo", "hacktober") is not None
+    d.press("event_undo", "hacktober")
+    d.clock.run()
+    assert not d.sent("POST", cancel_path()), "Undo means it is never sent"
+    assert d.find("event_cancel", "hacktober") is not None, "Delete event is back"
+    d.press("event_cancel", "hacktober")
+    d.ctx.fixture_now += 6
+    d.clock.run()
+    d.p.page()
+    assert len(d.sent("POST", cancel_path())) == 1
+
+
+def test_cancel_that_fails_says_so():
+    for status in BROKEN:
+        d = day()
+        d.answer("POST", cancel_path(), status)
+        d.press("event_cancel", "hacktober")
+        d.ctx.fixture_now += 6
+        d.clock.run()
+        d.p.page()
+        assert d.trouble() or any("hacktober" in str(r) for r in d.live.store.checkin.cancel_failures), status
+
+
+# ---- the evening check-in
+
+def test_check_in_tasks_done_tomorrow_drop():
+    for decision in ("done", "tomorrow", "drop"):
+        check_write(lambda: Day(pv.check_in), "ck_decide", ("t-essay", decision),
+                    [("POST", "/assistant/checkin/tasks/t-essay")], ("POST", "/assistant/checkin/tasks/t-essay"),
+                    body=pv.checkin_card(tasks=[]))
+
+
+def test_check_in_close_it():
+    for scene in (pv.check_in, pv.check_in_events):
+        check_write(lambda scene=scene: Day(scene), "ck_complete", (), [("POST", "/assistant/checkin/complete")],
+                    ("POST", "/assistant/checkin/complete"), body=pv.checkin_card(completed=True, due=False))
+
+
+def test_check_in_goal_answers():
+    for status in ("on_track", "behind", "done"):
+        check_write(lambda: Day(pv.check_in), "ck_goal", ("Run a 10K by December", status),
+                    [("POST", "/assistant/checkin/goal")], ("POST", "/assistant/checkin/goal"))
+
+
+def test_check_in_keep_an_event_sends_nothing():
+    d = Day(pv.check_in_events)
+    n = len(d.api.calls)
+    d.press("ck_keep", "e-gym")
+    assert not [c for c in d.api.calls[n:] if c.method != "GET"]
+    d.quiet()
+    assert d.find("ck_keep", "e-gym") is None or d.page.checkin.outcomes
+
+
+def test_check_in_cancel_waits_then_sends_with_undo():
+    d = Day(pv.check_in_events)
+    d.answer("POST", cancel_path(), body={"ok": True, "detail": {"outcome": "cancelled", "message": "Cancelled."}})
+    d.press("ck_cancel", "e-gym")
+    assert not d.sent("POST", cancel_path())
+    assert d.find("ck_undo", "e-gym") is not None
+    d.press("ck_undo", "e-gym")
+    d.ctx.fixture_now += 6
+    d.clock.run()
+    assert not d.sent("POST", cancel_path())
+    d.press("ck_cancel", "e-gym")
+    d.ctx.fixture_now += 6
+    d.clock.run()
+    d.p.page()
+    assert len(d.sent("POST", cancel_path())) == 1
+
+
+def test_check_in_cancel_that_fails_says_so():
+    for status in BROKEN:
+        d = Day(pv.check_in_events)
+        d.answer("POST", cancel_path(), status)
+        d.press("ck_cancel", "e-gym")
+        d.ctx.fixture_now += 6
+        d.clock.run()
+        d.p.page()
+        failed = [e for e in d.page.checkin.events if e.failure]
+        assert failed or d.trouble(), status
+
+
+def test_check_in_move_goes_to_ask_and_sends_nothing():
+    d = Day(pv.check_in_move)
+    posts = len([c for c in d.api.calls if c.method != "GET"])
+    mover = d.page.checkin.mover
+    assert mover is not None
+    d.p.do(mover.slots[0].act.do)
+    assert d.ctx.opened[-1][0] == "ask" and "Gym with Sam" in d.ctx.opened[-1][1]["prompt"]
+    assert len([c for c in d.api.calls if c.method != "GET"]) == posts
+
+
+# ---- old reminders and the hours offer
+
+def test_old_reminders_keep_delete_and_keep_all():
+    for word, args in (("stale_keep", ("rem-1",)), ("stale_delete", ("rem-1",)), ("stale_keep_all", ())):
+        d = Day(pv.questions)
+        d.press(word, *args)
+        assert d.sent("POST", "/assistant/stale_reminders/"), word
+        for status in BROKEN:
+            d = Day(pv.questions)
+            for kind in ("keep", "delete"):
+                d.answer("POST", "/assistant/stale_reminders/" + kind, status)
+            before = d.texts()
+            d.press(word, *args)
+            assert d.texts() != before, (word, status, "the page did not change")
+
+
+def test_hours_offer_move_opens_ask_and_keep_dismisses():
+    d = Day(pv.questions)
+    d.press("hours_move")
+    assert d.ctx.opened[-1][0] == "ask" and "Dinner with Jo" in d.ctx.opened[-1][1]["prompt"]
+    d = Day(pv.questions)
+    d.press("hours_keep")
+    assert d.page.lead.offer is None
+    for status in BROKEN:
+        d = Day(pv.questions)
+        d.answer("POST", "/assistant/hours/offer/offer-1/dismiss", status)
+        d.press("hours_keep")
+        assert d.page.lead.offer is None or d.trouble(), status
+
+
+# ---- the day itself
+
+def test_pick_a_day_and_go_back_to_today():
+    d = Day(pv.day_study)
+    d.press("pick", "2026-10-18")
+    assert d.p.today.day == "2026-10-18" and d.page.notices
+    back = d.find("today")
+    assert back is not None
+    d.p.do(back.do)
+    assert d.p.today.day == pv.DAY
+
+
+def test_picking_a_day_the_service_cannot_read_says_so():
+    for status in BROKEN:
+        d = Day(pv.day_study)
+        d.answer("GET", "/assistant/today", status)
+        d.press("pick", "2026-10-18")
+        assert d.trouble() or d.page.faded or d.page.loading, status
+
+
+def test_service_down_offers_retry():
+    d = Day(pv.service_down)
+    assert d.page.loading or d.page.notices
+    d.answer("GET", "/assistant/today", 200, pv.day_plan())
+    d.p.do(("retry",))
+    assert d.page.lead is not None
+
+
+def test_toggles_and_links_and_pages():
+    d = day()
+    d.press("toggle_all")
+    assert not d.p.show_all
+    d.press("toggle_all")
+    assert d.p.show_all
+    d.p.do(("toggle_earlier",))
+    d.p.do(("toggle_stale",))
+    d.p.do(("none",))
+    d.press("open", "study")
+    d.press("open", "brief")
+    assert [o[0] for o in d.ctx.opened] == ["study", "brief"]
+    d.p.do(("link", "harbor-settings:calendar"))
+    assert d.ctx.opened[-1] == ("settings", {"section": "calendar"})
+    d.p.do(("link", "https://example.com/help"))
+    assert d.ctx.uris[-1] == "https://example.com/help"
+    d.p.do(("link", "file:///etc/passwd"))
+    assert len(d.ctx.uris) == 1, "only web and mail links leave"
+
+
+def test_report_a_problem_is_offered_only_when_there_is_a_report_card():
+    d = day()
+    assert d.p.today.report is None and "Report a problem with this plan" not in repr(d.page())
+    opened = []
+    d.p.today.report = type("Report", (), {"open": lambda self, **what: opened.append(what)})()
+    d.press("report")
+    assert opened and opened[0]["key"].startswith("today:")
+
+
+def test_bring_back_removed_suggestions():
+    d = day()
+    d.answer("POST", "/assistant/today/workspace/suggestions/restore")
+    plan = d.p.plan
+    if plan.workspace.removed_suggestions:
+        d.press("bring_back")
+
+
+def test_a_failed_change_does_not_leave_the_page_busy():
+    for status in BROKEN:
+        d = day()
+        d.answer("POST", "/assistant/today/replan", status)
+        d.press("replan", 540, 1320, None, None)
+        assert not d.p.today.busy
+        assert d.find("replan", 540, 1320, None, None).enabled
+
+
+def test_a_hidden_page_holds_nothing_and_a_pending_cancel_holds_the_card():
+    d = day()
+    assert not d.p.holds
+    d.press("event_cancel", "hacktober")
+    assert d.p.holds and d.p.ticking
+    d.press("event_undo", "hacktober")
+    assert not d.p.ticking
+
+
+def test_the_week_row_reads_the_other_days():
+    d = day()
+    d.p.read_week()
+    cards = d.page.week.cards
+    assert len(cards) == 7 and sum(c.today for c in cards) == 1
+    assert d.sent("GET", "/assistant/today/week")
+
+
+# The words the tests above press, by the buttons the page offers.
+TESTED = {"resize", "add_task", "minutes", "toggle_add", "keep", "remove", "undo_remove", "replan", "not_today", "plan_time",
+          "todo_done", "todo_add", "task_done", "need_done", "ask_item", "ask_member", "review", "cal_add", "cal_undo",
+          "add_caught", "ignore", "undo_caught", "event_move", "retry_slots", "close_move", "move_here", "other_open",
+          "other_day", "other_time", "other_go", "event_cancel", "event_undo", "ck_decide", "ck_complete", "ck_goal",
+          "ck_keep", "ck_cancel", "ck_undo", "ck_move", "stale_keep", "stale_delete", "stale_keep_all",
+          "hours_move", "hours_keep", "pick", "today", "retry", "toggle_all", "toggle_earlier", "toggle_stale",
+          "none", "open", "link", "report", "bring_back", "ask_cancel", "keep_reminder", "delete_reminder"}

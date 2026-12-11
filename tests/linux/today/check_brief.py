@@ -88,3 +88,28 @@ def test_unread_sources_offer_to_finish_setup(brief):
     page = brief("blocked")
     page.press("Finish setup · 4")
     assert page.ctx.opened == [("setup", {})]
+
+
+def test_found_in_your_mail_is_under_the_tiles(brief):
+    page = brief("tiles")
+    page.ctx.run_timers()
+    page.settle()
+    assert "Found in your mail".upper() in page.words().upper() and page.buttons("Add?")
+
+
+def test_the_emails_tab_has_the_page_to_itself(brief):
+    page = brief("emails")
+    words = page.words()
+    assert "ACT NOW" in words and "TO-DOS" not in words
+
+
+@pytest.mark.parametrize("scene", ["draft-open", "reply"])
+def test_words_typed_into_a_draft_stay_while_the_page_redraws(brief, scene):
+    page = brief(scene)
+    page.settle()
+    field = next(x for x in page.walk() if type(x).__name__ == "Field" and x.get_mapped())
+    field.buffer.set_text("My own words")          # as typing does: the field tells the page
+    page.settle()
+    page.page.store.changed()
+    page.settle()
+    assert field.get_mapped() and field.text == "My own words"

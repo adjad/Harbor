@@ -16,7 +16,7 @@ from ..day.live import live
 from . import present
 from .layout import Columns
 from .lists import ListsZone, attention_foot
-from .ready import ReadyPanel
+from .ready import FoundSection, ReadyPanel
 from .tiles import Tiles
 
 ZONE_GAP = 28
@@ -55,6 +55,7 @@ class BriefPage(Gtk.Box):
         self.ready = ReadyPanel(ctx, self.live)
         self.lists = ListsZone(ctx, self.live)
         self.tiles = Tiles(ctx, self.live)
+        self.found = FoundSection(self.ready.presenter)
         self.foot = w.label("", "chip", tone="muted", wrap=False, align="right")
         w.pack(self, w.hbox(self.date, w.spacer(), self.updated, self.refresh), self.status, self.body)
 
@@ -103,10 +104,8 @@ class BriefPage(Gtk.Box):
         state = present.proactive_of(self.store)
         if state is None:
             return
-        if not self.store.actions.should_poll(state):
-            self.store.actions.settle_analyze(state)
-            return
-        if self._polling is not None:
+        self.store.actions.settle_analyze(state)
+        if self._polling is not None or not self.store.actions.should_poll(state):
             return
 
         def again() -> None:
@@ -139,7 +138,8 @@ class BriefPage(Gtk.Box):
         if state is None:
             content = BriefContent.make(plan, store.today, store.composed)
             self.tiles.update(content)
-            self._arrange("tiles", lambda: [self._setup_row(setup), self.tiles, *self._tiles_foot()], setup)
+            self.found.update(plan.generated_at)
+            self._arrange("tiles", lambda: [self._setup_row(setup), self.tiles, self.found, *self._tiles_foot()], setup)
             return
         wide = self.ctx.wide and BriefPlate.side_by_side(tokens.CARD_WIDTH_WIDE - 2 * tokens.CARD_PADDING,
                                                          theme.current().scale)
@@ -175,7 +175,7 @@ class BriefPage(Gtk.Box):
         if self._arranged == (name, key):
             return
         self._arranged = (name, key)
-        for part in (self.ready, self.lists, self.tiles, self.foot):
+        for part in (self.ready, self.lists, self.tiles, self.found, self.foot):
             if (parent := part.get_parent()) is not None:
                 parent.remove(part)
         w.clear(self.body)

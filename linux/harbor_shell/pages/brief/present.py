@@ -309,18 +309,18 @@ def _todos(store: Any, plan: TodayPlan, shown: pm.ProactiveState, named: list[st
     start, end = today.day_interval
     showing = _needs_you_items(plan) if today.is_showing_current_day else []
     return pa.list_todos(shown.todos, day_todos(store, plan, shown.todos), [(i.id, i.text) for i in showing],
-                         lambda t: hidden(t.action_row), store.actions.is_done, today.now, start, end,
+                         lambda t: hidden(pa.brief_row_todo(t)), store.actions.is_done, today.now, start, end,
                          DayCalendar(today.timezone).add_days(end, 1), named)
 
 
 def _todo_row(store: Any, todo: Any) -> TodoRow:
     actions, done = store.actions, store.actions.is_done(todo)
     busy = todo.id in actions.todo_busy
-    failure = actions.todo_errors.get(todo.id) or store.needs.failures.get(todo.action_row.id) or ""
+    failure = actions.todo_errors.get(todo.id) or store.needs.failures.get(pa.brief_row_todo(todo).id) or ""
     return TodoRow(todo=todo, id=todo.id, line=pa.todo_line(todo, done), done=done, busy=busy,
-                   can_check=not busy and todo.action_row.id not in store.needs.busy,
+                   can_check=not busy and pa.brief_row_todo(todo).id not in store.needs.busy,
                    add=pa.add_to_day_icon(todo, done, actions.is_added_to_day(todo)),
-                   controls=row_controls(todo.action_row, store.needs), failure=failure)
+                   controls=row_controls(pa.brief_row_todo(todo), store.needs), failure=failure)
 
 
 def _school_row(today: Any, item: Any) -> SchoolRow:
@@ -338,8 +338,8 @@ def _thread_row(store: Any, state: pm.ProactiveState, thread: Any) -> ThreadRow:
         time=pa.time_label(thread.received_ts, today.day_interval.start, today.timezone, today.clock),
         help=pa.thread_help(thread), opened=thread.id in actions.expanded, subject=pa.thread_detail_title(thread),
         can_reply=thread.can_reply, replying=actions.replying == thread.id,
-        open_label=pa.open_label(thread, state.owner_id), controls=row_controls(thread.action_row, store.needs),
-        failure=store.needs.failures.get(thread.id, ""))
+        open_label=pa.open_label(thread, state.owner_id), controls=row_controls(pa.brief_row_thread(thread), store.needs),
+        failure=store.needs.failures.get(thread.id) or store.needs.failures.get(pa.brief_row_thread(thread).id, ""))
 
 
 def attention_foot(store: Any, state: pm.ProactiveState) -> Foot:
@@ -372,7 +372,7 @@ def lists(store: Any, plan: TodayPlan, state: pm.ProactiveState, side_by_side: b
     events, all_day = rest_of_today(plan, today.now), all_day_today(plan)
     todos = _todos(store, plan, shown, pa.calendar_named(all_day, [e.title for e in events]))
     cards = pa.live_cards(shown, list(actions.kept.values()), actions.hidden, chosen)
-    threads = [t for t in pa.listed_threads(shown, cards, lambda t: store.needs.is_hidden(t.action_row),
+    threads = [t for t in pa.listed_threads(shown, cards, lambda t: store.needs.is_hidden(pa.brief_row_thread(t)),
                                             actions.replied_threads, actions.replying)
                if not pm.is_email(t.source)]
     # Still building: no "no to-dos" until the reminders are in.

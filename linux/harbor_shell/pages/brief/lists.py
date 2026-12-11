@@ -157,7 +157,7 @@ class ListsZone(Gtk.Box):
             if route is pa.CheckRoute.PLAN_TASK:
                 actions.complete_plan_task(todo.plan_task_id, todo.id, today)
             elif route is pa.CheckRoute.NEEDS_YOU:
-                self.rows.answer(NeedsYouRowAction.MARK_DONE, todo.action_row)
+                self.rows.answer(NeedsYouRowAction.MARK_DONE, pa.brief_row_todo(todo))
             else:
                 actions.toggle_done(todo, today)
 
@@ -172,7 +172,7 @@ class ListsZone(Gtk.Box):
                        w.label(line.sender, "footnote", tone="muted", wrap=False) if line.sender else None)
         text.set_tooltip_text(line.help)
         trailing = w.hbox(w.Pulse()) if row.busy else w.hbox(self._add_to_day(row), self.rows.controls(
-            todo.action_row, row.controls, slots=True), spacing=0)
+            pa.brief_row_todo(todo), row.controls, slots=True), spacing=0)
         main = w.hbox(tick, text, trailing, spacing=6)
         return main if not row.failure else w.vbox(main, self._failure(row.failure, 30))
 
@@ -249,7 +249,7 @@ class ListsZone(Gtk.Box):
                           RowLine(who, None, w.label(row.line, "callout", tone=tone, wrap=False), spacing=8, title_min=0), badge, time)
         pressed = plain_row(main, row.help, toggle, f"{row.who}: {row.line}. {spoken}. {row.time}")
         pressed.update_state([Gtk.AccessibleState.EXPANDED], [row.opened])
-        out = w.vbox(w.hbox(pressed, self.rows.controls(row.thread.action_row, row.controls), spacing=2), spacing=6)
+        out = w.vbox(w.hbox(pressed, self.rows.controls(pa.brief_row_thread(row.thread), row.controls), spacing=2), spacing=6)
         if row.failure:
             out.append(self._failure(row.failure, 30))
         if row.opened:

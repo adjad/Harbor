@@ -63,6 +63,9 @@ class Opened:
             result(self.page)
             self.settle()
 
+    def walk(self):
+        return walk(self.page)
+
     def settle(self) -> None:
         shot.settle(150)
 

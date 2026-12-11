@@ -1,11 +1,13 @@
 tests/test_linux_brief_content.py
 tests/test_linux_brief_needs.py
 tests/test_linux_brief_page.py
+tests/test_linux_brief_ready.py
 tests/test_linux_brief_summary.py
 tests/test_linux_day_actions.py
 tests/test_linux_day_checkin.py
 tests/test_linux_day_load.py
 tests/test_linux_day_model.py
+tests/test_linux_day_page.py
 tests/test_linux_day_plan.py
 tests/test_linux_day_sources.py
 tests/test_linux_day_stale.py

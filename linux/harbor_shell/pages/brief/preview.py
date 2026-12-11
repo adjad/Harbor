@@ -528,7 +528,18 @@ def _blocked(ctx: Any) -> None:
     ctx.settings["harbor.firstRun.started"] = True
 
 
+def _panel(name: str, ref: str = "", arg: str = "", **state: bool) -> Any:
+    """The Brief with this state, after a click on the panel."""
+    def scene(ctx: Any) -> Any:
+        use(ctx, plan(proactive_state(**state), study=True))
+        return (lambda page: page.ready.presenter.do(name, ref, arg)) if name else None
+    return scene
+
+
 SCENES = {
+    "draft-open": _panel("draft_open", "card-ed", dana_today=True), "reply": _panel("reply", "t-sam"),
+    "working": _panel("", working=True), "accounts": _panel("", many=True), "all-ready": _panel("show_all"),
+    "acting-log": _panel("log"),
     "ready": _ready, "emails": _emails, "text-opened": _text_opened, "tiles": _tiles, "tile-open": _tile_open,
     "blocked": _blocked, "blocked-tiles": lambda ctx: use(ctx, variant("blocked", proactive=False)) and None,
     "building": lambda ctx: use(ctx, variant("building")) and None,

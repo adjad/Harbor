@@ -129,19 +129,19 @@ def test_later_hides_a_row_until_the_morning_and_the_next_one_takes_its_place():
     store = busy()
     row = lists(store).todos[0]
     assert [i.icon for i in row.controls.icons] == ["snooze", "check", "close"]
-    assert store.needs.later(row.todo.action_row)
+    assert store.needs.later(pa.brief_row_todo(row.todo))
     assert row.id not in [r.id for r in lists(store).todos] and len(lists(store).todos) == 2
     store.ctx.fixture_now += 24 * 3600
-    assert not store.needs.is_hidden(row.todo.action_row)
+    assert not store.needs.is_hidden(pa.brief_row_todo(row.todo))
 
 
 def test_clear_goes_to_the_row_s_own_route_and_a_failure_is_said_on_the_row():
     store = busy()
     row = lists(store).todos[0]
-    path = "/" + row.todo.action_row.route.strip("/") + "/" + row.id + "/clear"
+    path = "/" + pa.brief_row_todo(row.todo).route.strip("/") + "/" + row.id + "/clear"
     store.fake.reply("POST", path, {"detail": "no"}, 500)
     answers = []
-    store.needs.perform(NeedsYouRowAction.CLEAR, row.todo.action_row, answers.append)
+    store.needs.perform(NeedsYouRowAction.CLEAR, pa.brief_row_todo(row.todo), answers.append)
     assert answers == [False] and store.fake.sent("POST", path)
     assert lists(store).todos[0].failure
 
