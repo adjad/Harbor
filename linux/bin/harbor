@@ -18,8 +18,13 @@ fi
 # cannot shadow the real modules; the shell directory is therefore added in code. The
 # service runs on the bundled Python.
 unset PYTHONHOME PYTHONSTARTUP
-run='import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("harbor_shell", run_name="__main__", alter_sys=True)'
-if [ -x /usr/bin/python3 ]; then
-    exec /usr/bin/python3 -I -c "$run" "$shell_dir" "$@"
+module=harbor_shell
+if [ "${1:-}" = doctor ] && [ -d "$shell_dir/harbor_doctor" ]; then
+    module=harbor_doctor
+    shift
 fi
-exec /usr/bin/env python3 -I -c "$run" "$shell_dir" "$@"
+run='import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
+if [ -x /usr/bin/python3 ]; then
+    exec /usr/bin/python3 -I -c "$run" "$shell_dir" "$module" "$@"
+fi
+exec /usr/bin/env python3 -I -c "$run" "$shell_dir" "$module" "$@"

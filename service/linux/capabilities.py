@@ -494,3 +494,33 @@ def background(work: Coroutine, name: str) -> asyncio.Task:
             log.error("Linux background work %s stopped: %s", name, type(error).__name__, exc_info=error)
     task.add_done_callback(ended)
     return task
+
+
+FORGET_TIMEOUT = 20
+
+
+_LEFT = "Harbor couldn't remove everything it saved for {} outside its own folder."
+
+
+async def forget() -> list[str]:
+    """Reset Harbor: every feature removes what it keeps outside Harbor's folder. Returns
+    a sentence for each thing left behind; one feature failing never stops the others."""
+    features()
+    with _lock:
+        left = [_LEFT.format(area) for area, step in sorted(_broken) if step == "load"]
+    for area, module in features().items():
+        step = getattr(module, "forget", None)
+        if not callable(step):
+            continue
+        try:
+            if inspect.iscoroutinefunction(step):
+                said = await asyncio.wait_for(step(), FORGET_TIMEOUT)
+            else:
+                said = await asyncio.wait_for(asyncio.to_thread(step), FORGET_TIMEOUT)
+            left += [line for line in said or () if isinstance(line, str) and line]
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            raise
+        except BaseException:  # noqa: BLE001 - reported; the rest still goes
+            log.exception("Linux feature %s could not be forgotten", area)
+            left.append(_LEFT.format(area))
+    return left

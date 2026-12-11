@@ -354,8 +354,7 @@ async def _request(event_type: str, payload: dict,
                     "dispatch_started": dispatch_started, "action_id": action_id}
         return result
     except asyncio.TimeoutError:
-        if in_service is not None and (outbound or native) and _pending_waiters[action_id] == 1 \
-                and executors.give_up(action_id):
+        if in_service is not None and _pending_waiters[action_id] == 1 and executors.give_up(action_id):
             # The executor had not begun and now can't: proof, not a guess.
             return {"ok": False, "action_id": action_id, "error": executors.TOO_LATE,
                     **({"status": "not_attempted", "dispatch_started": False} if outbound else {"status": "failed"})}

@@ -219,11 +219,11 @@ def test_a_tool_that_acts_waits_for_its_executors():
         return [name for name in ("send_email", "schedule_send", "web_search")
                 if not REGISTRY[name].unavailable_reason]
     assert offered() == []
-    undo = executors.register("send_email", lambda event: {})
+    undo = executors.register("send_email", lambda event: {}, calls_begin=True)
     assert offered() == ["send_email", "schedule_send"]
     undo()
     assert offered() == [] and "isn't running" in REGISTRY["send_email"].unavailable_reason
-    executors.register("send_message", lambda event: {})
+    executors.register("send_message", lambda event: {}, calls_begin=True)
     assert offered() == ["schedule_send"]
     executors.register("invented_c", lambda event: {})
     assert offered() == ["schedule_send"]
@@ -298,6 +298,7 @@ def files(tmp_path, monkeypatch, owners, **sources):
     from service.linux import features
     for name, source in sources.items():
         (tmp_path / f"{name}.py").write_text(source)
+        monkeypatch.delitem(sys.modules, f"{features.__name__}.{name}", raising=False)
     monkeypatch.setattr(features, "__path__", [str(tmp_path)])
     capabilities.use_features(None, owners)
     hostplatform.hide_mac_only_tools()
@@ -563,7 +564,7 @@ def test_the_note_and_the_about_text_follow_the_live_states():
         assert text.count(NO_ACCOUNT) == 1                   # once, not per tool
         assert "contacts, reminders" in text                 # calendar left the "not in this build" list
     for kind in ("create_calendar_event", "move_calendar_event", "cancel_calendar_event"):
-        executors.register(kind, lambda event: {})
+        executors.register(kind, lambda event: {}, calls_begin=True)
     calendar.state = dict.fromkeys(calendar.state, "")
     capabilities.changed("calendar")
     note, about = wording.index_note(), wording.about()
@@ -625,7 +626,7 @@ def test_a_send_runs_its_executor_with_no_shell_connected(hub):
         executors.begin()
         seen.append(event)
         return {"ok": True}
-    executors.register("send_email", send)
+    executors.register("send_email", send, calls_begin=True)
     result = asyncio.run(outbox.request("send_email", {"to": "pat@example.com", "body": "Hi"}))
     assert result["ok"] is True and result["status"] == "succeeded" and result["dispatch_started"] is True
     assert len(seen) == 1 and seen[0]["type"] == "send_email" and seen[0]["action_id"] == result["action_id"]
@@ -654,7 +655,7 @@ def test_only_a_raised_proof_counts_as_not_sent(hub):
         raise OSError("invented")
     for work, status in ((refused, "not_attempted"), (claims, "unknown"), (fails, "unknown"),
                          (lambda event: None, "unknown")):
-        undo = executors.register("send_email", work)
+        undo = executors.register("send_email", work, calls_begin=True)
         result = asyncio.run(outbox.request("send_email", {"to": "pat@example.com"}))
         assert result["ok"] is False and result["status"] == status, work
         assert ("server refused" in result["error"]) is (work is refused)
@@ -667,7 +668,7 @@ def test_an_async_executor_that_tries_to_stop_harbor_does_not(hub):
         raise SystemExit(3)
 
     async def scenario():
-        executors.register("send_email", send)
+        executors.register("send_email", send, calls_begin=True)
         result = await outbox.request("send_email", {"to": "pat@example.com"})
         await asyncio.sleep(0)
         return result
@@ -732,7 +733,7 @@ def test_every_tool_that_acts_is_known_to_need_its_executor():
 def test_a_meeting_is_not_offered_without_a_calendar_to_put_it_in():
     use(calendar=Feature({"commit_private_meeting": ""}))
     assert "isn't running" in REGISTRY["commit_private_meeting"].unavailable_reason
-    executors.register("create_calendar_event", lambda event: dict(CREATED))
+    executors.register("create_calendar_event", lambda event: dict(CREATED), calls_begin=True)
     assert REGISTRY["commit_private_meeting"].unavailable_reason == ""
 
 
@@ -757,7 +758,8 @@ def test_every_action_has_a_name_for_the_person():
 
 def test_a_calendar_write_is_claimed_once_and_its_receipt_saved(hub):
     calls = []
-    executors.register("create_calendar_event", lambda event: executors.begin() or calls.append(event) or dict(CREATED))
+    executors.register("create_calendar_event",
+                       lambda event: executors.begin() or calls.append(event) or dict(CREATED), calls_begin=True)
     key = "capture:invented"
     for _ in range(2):                                       # the second reuses the saved receipt
         assert asyncio.run(outbox.request("create_calendar_event", dict(EVENT), idempotency_key=key)) == CREATED
@@ -775,7 +777,7 @@ def test_an_uncertain_calendar_write_is_never_repeated(hub, raised, status, trie
     def write(event):
         calls.append(event)
         raise raised
-    executors.register("create_calendar_event", write)
+    executors.register("create_calendar_event", write, calls_begin=True)
     for _ in range(2):
         result = asyncio.run(outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:x"))
         assert result["ok"] is False and result["status"] == status
@@ -783,7 +785,7 @@ def test_an_uncertain_calendar_write_is_never_repeated(hub, raised, status, trie
 
 
 def test_a_result_that_is_not_valid_is_unknown(hub):
-    executors.register("create_calendar_event", lambda event: {"ok": True})
+    executors.register("create_calendar_event", lambda event: {"ok": True}, calls_begin=True)
     assert asyncio.run(outbox.request("create_calendar_event", dict(EVENT)))["status"] == "unknown"
 
 
@@ -798,7 +800,7 @@ def test_a_stop_or_a_timeout_never_cuts_a_send_in_half(hub, stop):
             await release.wait()
             sent.append(event["to"])
             return {"ok": True}
-        executors.register("send_email", send)
+        executors.register("send_email", send, calls_begin=True)
         asked = asyncio.create_task(outbox.request("send_email", {"to": "pat@example.com"},
                                                    0.05 if stop == "timeout" else 30))
         await started.wait()
@@ -830,7 +832,7 @@ def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, p
                     return dict(CREATED)
                 finally:
                     ended.append(True)
-            undo = executors.register(kind, work)
+            undo = executors.register(kind, work, calls_begin=True)
             asked = asyncio.create_task(outbox.request(kind, dict(payload)))
             await started.wait()
             assert await executors.finish(5 if enough else 0.05) == ([] if enough else [kind])
@@ -864,9 +866,10 @@ def test_a_reset_reports_an_action_it_had_to_cut_off(hub, monkeypatch):
         started = asyncio.Event()
 
         async def send(event):
+            executors.begin()
             started.set()
             await asyncio.sleep(30)
-        executors.register("send_email", send)
+        executors.register("send_email", send, calls_begin=True)
         asked = asyncio.create_task(outbox.request("send_email", {"to": "pat@example.com"}))
         await started.wait()
         problems = []
@@ -906,7 +909,7 @@ def test_a_calendar_change_is_never_replayed_to_a_shell(hub, outcome, state):
                 raise outcome
             executors.begin()
             return dict(outcome)
-        executors.register("create_calendar_event", write)
+        executors.register("create_calendar_event", write, calls_begin=True)
         result = await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:seen")
         assert during == [] and await replayed(hub) == [] and hub.store.pending_events() == []
         [row] = hub.store.reminder_actions_by_prefix("capture:seen") or [
@@ -925,13 +928,13 @@ def test_a_crash_between_claim_and_receipt_is_never_tried_again(hub, tmp_path, m
         async def write(event):
             calls.append(event)
             raise asyncio.CancelledError
-        executors.register("create_calendar_event", write)
+        executors.register("create_calendar_event", write, calls_begin=True)
         await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:crash")
     asyncio.run(first())
     # The next start: a new store on the same file, the executor registered again.
     monkeypatch.setattr(outbox, "hub", Hub(AssistantStore(tmp_path / "assistant.db")))
     executors._handlers.clear()
-    executors.register("create_calendar_event", lambda event: pytest.fail("ran twice"))
+    executors.register("create_calendar_event", lambda event: pytest.fail("ran twice"), calls_begin=True)
     again = asyncio.run(outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:crash"))
     assert (again["ok"], again["status"]) == (False, "unknown") and len(calls) == 1
 
@@ -950,7 +953,7 @@ def test_two_requests_for_one_reminder_share_one_write(hub):
             await release.wait()
             return {"ok": True, "status": "succeeded", "error": "", "source_id": "invented-r1",
                     "title": reminder["title"], "due_ts": due}
-        executors.register("create_reminder", write)
+        executors.register("create_reminder", write, calls_begin=True)
         one = asyncio.create_task(outbox.request("create_reminder", dict(reminder)))
         await started.wait()
         two = asyncio.create_task(outbox.request("create_reminder", dict(reminder)))
@@ -963,7 +966,7 @@ def test_two_requests_for_one_reminder_share_one_write(hub):
 
 
 def test_a_refusal_just_before_dispatch_runs_no_executor(hub):
-    executors.register("send_email", lambda event: pytest.fail("sent without its approval"))
+    executors.register("send_email", lambda event: pytest.fail("sent without its approval"), calls_begin=True)
     result = asyncio.run(outbox.request("send_email", {"to": "pat@example.com"},
                                         before_dispatch=lambda: "The approval was withdrawn."))
     assert (result["status"], result["error"]) == ("blocked", "The approval was withdrawn.")
@@ -1003,7 +1006,7 @@ def test_an_action_is_confirmed_before_its_executor_runs(hub, monkeypatch, appro
         order.append("write")
         return dict(CREATED)
     use(calendar=Feature({"add_calendar_event": ""}))
-    executors.register("create_calendar_event", write)
+    executors.register("create_calendar_event", write, calls_begin=True)
     asyncio.run(loop.run_agent(
         Model(), "invented-model", [{"role": "user", "content": "Add an invented workshop to my calendar."}],
         AsyncMock(), Approver(), tools=["add_calendar_event"], include_memory_context=False, max_steps=2))
@@ -1020,7 +1023,7 @@ def test_a_stop_or_a_timeout_never_cuts_an_action_in_half(hub, stop):
             started.set()
             await release.wait()
             return dict(CREATED)
-        executors.register("create_calendar_event", write)
+        executors.register("create_calendar_event", write, calls_begin=True)
         asked = asyncio.create_task(outbox.request("create_calendar_event", dict(EVENT),
                                                    0.05 if stop == "timeout" else 30,
                                                    idempotency_key="capture:slow"))
@@ -1033,7 +1036,7 @@ def test_a_stop_or_a_timeout_never_cuts_an_action_in_half(hub, stop):
         release.set()
         await asyncio.gather(*executors._running)
         executors._handlers.clear()
-        executors.register("create_calendar_event", lambda event: pytest.fail("ran twice"))
+        executors.register("create_calendar_event", lambda event: pytest.fail("ran twice"), calls_begin=True)
         # The late receipt was saved, and answers the next request.
         assert await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:slow") == CREATED
     asyncio.run(scenario())
@@ -1079,7 +1082,7 @@ def test_nothing_starts_once_the_person_has_been_answered(hub, kind, payload, st
             else:                                           # run_in_executor passes no context on
                 await asyncio.get_running_loop().run_in_executor(None, leave, executors.start())
             return dict(CREATED)
-        executors.register(kind, work)
+        executors.register(kind, work, calls_begin=True)
         asked = asyncio.create_task(outbox.request(kind, dict(payload), 0.05 if stop == "timeout" else 30))
         await asyncio.wait_for(looking.wait(), 5)
         running = list(executors._running)
@@ -1091,11 +1094,12 @@ def test_nothing_starts_once_the_person_has_been_answered(hub, kind, payload, st
             asked.cancel()
             assert isinstance((await asyncio.gather(asked, return_exceptions=True))[0], asyncio.CancelledError)
         else:
-            assert await executors.finish(0.01)
+            assert await executors.finish(0.01) == []       # nothing to check: none had begun
         carry_on.set()
         await asyncio.gather(*running, return_exceptions=True)
         if stop == "quit":
-            assert (await asked)["ok"] is False
+            result = await asked
+            assert result["status"] == status and "nothing was done" in result["error"]
         await asyncio.sleep(0)
         assert left == [] and refused == [executors.TOO_LATE]
         assert not executors._starts and not executors._running and not outbox._pending
@@ -1114,7 +1118,7 @@ def test_a_change_refused_for_being_late_can_be_asked_for_again(hub):
             executors.begin()
             wrote.append(event)
             return dict(CREATED)
-        executors.register("create_calendar_event", write)
+        executors.register("create_calendar_event", write, calls_begin=True)
         ask = lambda seconds: outbox.request("create_calendar_event", dict(EVENT), seconds,  # noqa: E731
                                              idempotency_key="capture:late")
         assert (await ask(0.05))["status"] == "failed"
@@ -1147,7 +1151,7 @@ def test_harbors_own_writes_and_the_action_that_started_them_never_touch_each_ot
             executors.begin()
             wrote.append("change")
             return dict(CREATED)
-        executors.register("create_calendar_event", write)
+        executors.register("create_calendar_event", write, calls_begin=True)
         # The sync began, but the change itself had not: it is still refused for being late.
         assert (await outbox.request("create_calendar_event", dict(EVENT), 0.2))["status"] == "failed"
         assert looking.is_set()
@@ -1156,10 +1160,6 @@ def test_harbors_own_writes_and_the_action_that_started_them_never_touch_each_ot
         carry_on.set()
         await asyncio.gather(*executors._running)
         assert wrote == ["sync", "sync"]
-        executors._closing = True
-        with pytest.raises(executors.NotAttempted, match="closing"):
-            with executors.unwaited():
-                pytest.fail("started while Harbor was closing")
     asyncio.run(scenario())
 
 
@@ -1173,7 +1173,7 @@ def test_one_of_two_waiting_requests_giving_up_stops_nothing(hub):
             await carry_on.wait()
             executors.begin()
             return {**CREATED, "title": payload["title"], "due_ts": payload["due_ts"]}
-        executors.register(kind, write)
+        executors.register(kind, write, calls_begin=True)
         stays = asyncio.create_task(outbox.request(kind, dict(payload), 30))
         await asyncio.wait_for(looking.wait(), 5)
         assert (await outbox.request(kind, dict(payload), 0.05))["status"] == "unknown"     # it may still happen
@@ -1184,36 +1184,311 @@ def test_one_of_two_waiting_requests_giving_up_stops_nothing(hub):
 
 @pytest.mark.parametrize("kind, payload, _status", ACTIONS)
 def test_a_success_without_the_start_check_is_never_believed(hub, kind, payload, _status):
-    executors.register(kind, lambda event: dict(CREATED))
+    executors.register(kind, lambda event: dict(CREATED), calls_begin=True)
     assert asyncio.run(outbox.request(kind, dict(payload)))["status"] == "unknown"
 
 
-def test_the_start_check_has_one_winner_and_fails_outside_an_action():
+@pytest.mark.parametrize("other", ["give_up", "end"])
+def test_the_start_check_is_one_step_that_nothing_can_get_into(other):
+    """Not a race left to chance: the other side runs at the worst moment, after begin() has
+    looked and before it has marked. Without the lock on either side, both would win."""
     import threading
-    for _ in range(200):
-        start, won = executors.Start(), {}
-        gate = threading.Barrier(2)
-        sides = [threading.Thread(target=lambda name=name, act=act: (gate.wait(), won.update({name: act()})))
-                 for name, act in (("begin", start.begin), ("give_up", start.give_up))]
-        for side in sides:
-            side.start()
-        for side in sides:
-            side.join()
-        assert won["begin"] is not won["give_up"]
-    with pytest.raises(RuntimeError, match="not inside an action"):
+
+    class Watched(executors.Start):
+        def __getattribute__(self, name):
+            value = super().__getattribute__(name)
+            if name == "_closed" and threading.current_thread() is beginner and not told:
+                told.append(None)
+                rival.start()
+                rival.join(0.2)                             # it can't finish: begin() holds the lock
+            return value
+    told, answers = [], []
+    start = Watched(checked=True)
+    rival = threading.Thread(target=lambda: answers.append(getattr(start, other)()))
+    began = []
+    beginner = threading.Thread(target=lambda: began.append(start.begin()))
+    beginner.start()
+    beginner.join(5)
+    rival.join(5)
+    assert told and began == [True]
+    assert answers == [False if other == "give_up" else 1]  # it knows the action had begun
+
+
+def test_a_second_recipient_may_follow_until_the_handler_has_ended():
+    start = executors.Start(checked=True)
+    assert start.begin() and not start.give_up() and start.begin()
+    assert start.end() == 2 and not start.begin() and start.end() == 2
+    late = executors.Start(checked=True)
+    assert late.give_up() and not late.begin() and late.end() == 0
+    # An action whose handler never promised to call begin() proves nothing by not calling it.
+    assert executors.Start().give_up() is False
+
+
+def test_giving_up_on_an_action_that_is_not_running_here_proves_nothing():
+    assert executors.give_up("invented-unknown-id") is False
+
+
+def test_a_draft_needs_no_start_check_and_is_never_called_undone(hub):
+    """Only sends and changes have it. Anything else that runs out of time just didn't answer."""
+    async def scenario():
+        started = asyncio.Event()
+
+        async def work(event):
+            if event.get("slow"):
+                started.set()
+                await asyncio.sleep(30)
+            return {"ok": True}
+        executors.register("invented_draft", work)
+        assert (await outbox.request("invented_draft", {}))["ok"] is True
+        slow = await outbox.request("invented_draft", {"slow": True}, 0.05)
+        assert started.is_set() and slow["ok"] is False and slow["error"] != executors.TOO_LATE
+        assert await executors.finish(0.01) == ["invented_draft"]
+    asyncio.run(scenario())
+
+
+def test_every_send_and_change_must_say_that_it_calls_begin():
+    for kind in outbox.OUTBOUND | outbox.NATIVE:
+        with pytest.raises(ValueError, match="calls_begin=True"):
+            executors.register(kind, lambda event: {})
+        assert not executors.available(kind)
+        executors.register(kind, lambda event: {}, calls_begin=True)()
+    executors.register("invented_draft", lambda event: {})()
+
+
+@pytest.mark.parametrize("ending", ["NotAttempted", "error"])
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_what_a_handler_leaves_behind_can_never_start(hub, kind, payload, status, ending):
+    """The handler has its own time limit on a thread or a task, and gives up on it. The
+    person is answered at once, so neither may send afterwards, and asking again sends once."""
+    import threading
+
+    async def scenario():
+        go, left, refused, children = threading.Event(), [], [], []
+
+        def leave():
+            try:
+                executors.begin()
+            except executors.NotAttempted:
+                refused.append(kind)
+                raise
+            left.append(kind)
+
+        def slow():
+            go.wait(5)
+            leave()
+
+        async def child():
+            await asyncio.to_thread(go.wait, 5)
+            leave()
+
+        async def work(event):
+            if children:
+                leave()
+                same = {"title": payload["title"], "due_ts": payload["due_ts"]} if kind == "create_reminder" else {}
+                return {**CREATED, **same}
+            children.append(asyncio.create_task(child()))
+            children.append(asyncio.ensure_future(asyncio.to_thread(slow)))
+            try:
+                await asyncio.wait_for(asyncio.shield(children[1]), 0.05)
+            except TimeoutError:
+                if ending == "error":
+                    raise
+                raise executors.NotAttempted("The server took too long, so nothing was done.") from None
+        executors.register(kind, work, calls_begin=True)
+        ask = lambda: outbox.request(kind, dict(payload), 30, idempotency_key=(  # noqa: E731
+            "capture:left" if kind == "create_calendar_event" else None))
+        result = await ask()
+        assert result["status"] == (status if ending == "NotAttempted" else "unknown")
+        await asyncio.sleep(0)
+        assert not executors._starts and left == []
+        go.set()
+        await asyncio.gather(*children, return_exceptions=True)
+        assert left == [] and refused == [kind, kind]
+        again = await ask()
+        # A change whose outcome is unknown is never tried again by itself.
+        repeats = ending == "NotAttempted" or status == "not_attempted"
+        assert len(left) == int(repeats) and (again["ok"] is True) is repeats
+    asyncio.run(scenario())
+
+
+def test_a_child_task_loses_its_permission_when_the_handler_ends(hub):
+    async def scenario():
+        go, children = asyncio.Event(), []
+
+        async def child():
+            await go.wait()
+            executors.begin()
+
+        async def send(event):
+            executors.begin()
+            children.append(asyncio.create_task(child()))
+            return {"ok": True}
+        executors.register("send_email", send, calls_begin=True)
+        assert (await outbox.request("send_email", {"to": "pat@example.com"}))["ok"] is True
+        go.set()
+        [ended] = await asyncio.gather(*children, return_exceptions=True)
+        assert type(ended) is executors.NotAttempted
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("begins", [0, 1, 2])
+@pytest.mark.parametrize("error", [executors.NotAttempted, executors.HandOverFailed])
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_nothing_was_done_is_believed_only_when_it_can_be_true(hub, kind, payload, status, error, begins):
+    def work(event):
+        for _ in range(begins):
+            executors.begin()
+        raise error("The invented program wasn't there, so nothing was done.")
+    executors.register(kind, work, calls_begin=True)
+    result = asyncio.run(outbox.request(kind, dict(payload)))
+    proven = begins == 0 or (begins == 1 and error is executors.HandOverFailed)
+    assert result["ok"] is False and result["status"] == (status if proven else "unknown")
+    assert ("invented program" in result["error"]) is proven
+
+
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_a_refused_change_may_say_so_after_it_began_and_a_send_may_not(hub, kind, payload, status):
+    """A calendar server that answers "that event has changed" changed nothing, also when the
+    sign-in had to be renewed first. The person can fix it and ask again."""
+    refusal = {"ok": False, "status": "failed", "error": "The invented server refused the change."}
+    calls = []
+
+    def work(event):
         executors.begin()
+        executors.begin()
+        calls.append(kind)
+        return dict(refusal)
+    executors.register(kind, work, calls_begin=True)
+    key = "capture:refused" if kind == "create_calendar_event" else None
+    for _ in range(2):
+        result = asyncio.run(outbox.request(kind, dict(payload), idempotency_key=key))
+        assert result["ok"] is False and result["status"] == ("unknown" if kind in outbox.OUTBOUND else "failed")
+        assert (result["error"] == refusal["error"]) is (kind in outbox.NATIVE)
+    assert len(calls) == 2
+
+
+def test_the_start_check_ends_with_the_action_and_with_the_block(hub):
+    async def scenario():
+        def outside():
+            with pytest.raises(RuntimeError, match="not inside an action"):
+                executors.begin()
+        outside()
+        with executors.unwaited():
+            own = executors.start()
+            with executors.unwaited():
+                assert executors.start() is not own
+            assert executors.start() is own
+
+            def deeper():                                   # a thread of Harbor's own write may do the same
+                with executors.unwaited():
+                    executors.begin()
+            await asyncio.to_thread(deeper)
+            executors.begin()
+        assert not own.begin()                              # nor may a thread it left behind
+        outside()
+
+        async def send(event):
+            executors.begin()
+            return {"ok": True}
+        executors.register("send_email", send, calls_begin=True)
+        assert (await executors.call("send_email", {"to": "pat@example.com"}))["ok"] is True
+        outside()                                           # call() ran in this same task
+    asyncio.run(scenario())
+
+
+def test_an_ended_action_removes_only_its_own_start_check():
+    async def scenario():
+        first_may_end, second_may_end = asyncio.Event(), asyncio.Event()
+        executors.run(first_may_end.wait(), "send_email", "invented-id")
+        first = executors._starts["invented-id"]
+        executors.run(second_may_end.wait(), "send_email", "invented-id")
+        second = executors._starts["invented-id"]
+        assert first is not second
+        first_may_end.set()
+        while len(executors._running) > 1:
+            await asyncio.sleep(0)
+        assert executors._starts == {"invented-id": second}
+        assert executors.give_up("invented-id") is True and not second.begin()
+        second_may_end.set()
+        await asyncio.gather(*executors._running)
+        await asyncio.sleep(0)
+        assert not executors._starts
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_an_action_cut_off_before_it_began_is_reported_as_not_done(hub, kind, payload, status):
+    async def scenario():
+        executors.bind(asyncio.get_running_loop())
+        started = asyncio.Event()
+
+        async def work(event):
+            started.set()
+            await asyncio.sleep(30)                         # cut off here, and it doesn't resist
+        executors.register(kind, work, calls_begin=True)
+        asked = asyncio.create_task(outbox.request(kind, dict(payload)))
+        await started.wait()
+        assert await executors.finish(0.01) == []
+        result = await asyncio.wait_for(asked, 5)
+        assert (result["ok"], result["status"], result["error"]) == (False, status, executors.CLOSING)
+    try:
+        asyncio.run(scenario())
+    finally:
+        executors.bind(None)
+
+
+@pytest.mark.parametrize("where", ["handler", "thread"])
+def test_an_action_someone_asked_for_cannot_call_itself_unwaited(hub, where):
+    async def scenario():
+        wrote = []
+
+        def write():
+            with executors.unwaited():
+                wrote.append("behind the check")
+
+        async def work(event):
+            try:
+                write() if where == "handler" else await asyncio.to_thread(write)
+            except executors.NotNow as refused:
+                assert not isinstance(refused, executors.NotAttempted)
+                raise
+            return dict(CREATED)
+        executors.register("create_calendar_event", work, calls_begin=True)
+        result = await outbox.request("create_calendar_event", dict(EVENT))
+        assert result["status"] == "unknown" and wrote == []
+    asyncio.run(scenario())
+
+
+def test_harbors_own_writes_stop_when_it_quits():
+    async def scenario():
+        executors.bind(asyncio.get_running_loop())
+        wrote = []
+        with executors.unwaited():
+            executors.begin()
+            wrote.append("before")
+            await executors.finish(0.01)
+            with pytest.raises(executors.NotNow):
+                await asyncio.to_thread(executors.begin)
+        with pytest.raises(executors.NotNow):
+            with executors.unwaited():
+                wrote.append("after")
+        assert wrote == ["before"]
+    try:
+        asyncio.run(scenario())
+    finally:
+        executors.bind(None)
 
 
 def test_one_executor_per_kind():
     def one(event): ...
-    executors.register("send_email", one)
-    executors.register("send_email", one)
+    executors.register("send_email", one, calls_begin=True)
+    executors.register("send_email", one, calls_begin=True)
     with pytest.raises(ValueError):
-        executors.register("send_email", lambda event: {})
+        executors.register("send_email", lambda event: {}, calls_begin=True)
 
 
 def test_a_mac_never_uses_an_executor(hub, monkeypatch):
-    executors.register("send_email", lambda event: pytest.fail("ran on a Mac"))
+    executors.register("send_email", lambda event: pytest.fail("ran on a Mac"), calls_begin=True)
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
 
     async def scenario():
@@ -1266,3 +1541,32 @@ def test_listeners_hear_events_without_counting_as_the_app(hub):
         await asyncio.sleep(0.05)
         assert len(heard) == 2
     asyncio.run(scenario())
+
+
+def test_a_reset_says_when_an_area_could_not_be_asked(tmp_path, monkeypatch):
+    files(tmp_path, monkeypatch, None, invented_good=GOOD + "def forget(): raise SystemExit(1)\n",
+          invented_bad="raise RuntimeError('invented')\n")
+    left = asyncio.run(capabilities.forget())
+    assert len(left) == 2 and all(any(area in line for line in left) for area in ("invented_bad", "invented_good"))
+
+
+def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch):
+    from service import harbor_reset
+    asked = []
+
+    async def slowly():
+        asked.append("accounts")
+        return []
+
+    def broken():
+        asked.append("broken")
+        raise RuntimeError("invented")
+
+    use(accounts=Feature({}, forget=slowly), broken=Feature({}, forget=broken),
+        keys=Feature({}, forget=lambda: ["One saved key is still in the keyring."]), plain=Feature({}))
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert asked == ["accounts", "broken"]
+    assert [p["detail"] for p in problems] == [
+        "Harbor couldn't remove everything it saved for broken outside its own folder.",
+        "One saved key is still in the keyring."]
