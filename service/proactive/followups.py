@@ -70,7 +70,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from service.proactive import guard
+from service import hostplatform
+from service.proactive import guard, host
 
 DAY_S = 86400
 FOLLOW_UP_AFTER_S = DAY_S           # unanswered for a day
@@ -764,7 +765,9 @@ _WAKETIME = re.compile(r"\bsec\s*=\s*(\d+)")
 
 
 def _kernel_waketime() -> float:
-    """macOS's own record of the last wake (`sysctl kern.waketime`), or 0."""
+    """The system's own record of the last wake (macOS: `sysctl kern.waketime`), or 0."""
+    if hostplatform.IS_LINUX:
+        return host.linux_last_wake()
     try:
         import subprocess
         out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.waketime"], capture_output=True, text=True, timeout=2)
@@ -858,8 +861,14 @@ def apple_mail_current(now: float | None = None, *, read_at: float | None = None
     AWAKE_GRACE_S, the Mac has been awake that long, the app finished a Mail read
     after both, and the Sent rows in hand (`read_at`) were read at least
     AWAKE_GRACE_S after Mail started and after the wake. Blocking (pgrep, ps,
-    sysctl): `plans` runs it off the event loop."""
+    sysctl): `plans` runs it off the event loop.
+
+    Linux has no mail app in between: its Sent rows come from each account's own
+    server (mail_memory/bridge.read_sent, which fails as a whole when one account
+    can't be read), so they are current by age alone, like a Gmail account's."""
     now = time.time() if now is None else now
+    if hostplatform.IS_LINUX:
+        return _finite(read_at) and 0 <= now - float(read_at) <= SENT_FRESH_S
     try:
         began = started()
         if began is None or not _finite(read_at):

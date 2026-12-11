@@ -73,7 +73,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from service.proactive import guard
+from service.proactive import guard, host
 
 MAX_PER_CYCLE = 10
 DAY_S = 86400
@@ -872,12 +872,12 @@ def deadline_alerts(due: float, now: float, tz: str) -> list[float]:
     return times or [due]
 
 
-def _app_connected_now() -> bool:
-    """Only while the app is subscribed: a background cycle never waits out a
-    reconnect grace with a write pending."""
+def _app_connected_now(kind: str) -> bool:
+    """Whether `kind` can be carried out right now. On a Mac, only while the app is
+    subscribed: a background cycle never waits out a reconnect grace with a write
+    pending."""
     try:
-        from service.assistant.hub import hub
-        return bool(hub.has_subscribers)
+        return host.can_write(kind)
     except Exception:  # noqa: BLE001
         return False
 
@@ -910,8 +910,8 @@ async def create_event(plan: dict) -> dict:
     exactly this plan. The person's yes to "Let Harbor act for me" is the standing approval
     (checked again at dispatch); view-only mode and the calendar_write policy
     are enforced inside create_calendar."""
-    if not _app_connected_now():
-        return {"ok": False, "status": "blocked", "error": "The Harbor app isn't connected"}
+    if not _app_connected_now("create_calendar_event"):
+        return {"ok": False, "status": "blocked", "error": host.cannot_write_reason("create_calendar_event")}
     from service.assistant.attention_calendar import approve_capture, create_calendar
     capture = {"capture_key": "capture:" + plan["fingerprint"], "source_id": "proactive:" + plan["fingerprint"],
                "title": plan["title"], "day": plan["day"], "timezone": plan["timezone"],
@@ -932,8 +932,8 @@ async def create_reminder(plan: dict, *, action: str = "add") -> dict:
     uses: the outbox's create_reminder with a policy check just before dispatch.
     `action` is the acting.ACTIONS key the caller acts under: the check right before
     dispatch asks whether THAT action is still agreed to (follow-ups pass their own)."""
-    if not _app_connected_now():
-        return {"ok": False, "status": "blocked", "error": "The Harbor app isn't connected"}
+    if not _app_connected_now("create_reminder"):
+        return {"ok": False, "status": "blocked", "error": host.cannot_write_reason("create_reminder")}
     check = _reminder_problem if action == "add" else (lambda: _reminder_problem(action))
     if problem := check():
         return {"ok": False, "status": "blocked", "error": problem}

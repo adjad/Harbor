@@ -1,0 +1,66 @@
+"""What the proactive cycle asks of the machine it runs on: whether background work may run,
+whether a write can be carried out, how long nobody has touched the computer, and when it woke.
+
+On a Mac the Harbor app reads the person's data and carries out every write, so with no app on the
+event stream the cycle stands down. On Linux the service does both itself
+(service/linux/executors.py): a closed window never stops the Brief, and whether a shell is
+connected decides only whether a notification can be shown.
+
+Unknown is always the careful answer: an idle time that can't be read means someone is here, and a
+write nothing can carry out is refused before it starts.
+"""
+from __future__ import annotations
+
+import math
+
+from service import hostplatform
+
+
+def _has_app() -> bool:
+    from service.assistant.hub import hub
+    return bool(hub.has_subscribers)
+
+
+def background_allowed() -> bool:
+    """Whether an automatic cycle has what it needs to run."""
+    return True if hostplatform.IS_LINUX else _has_app()
+
+
+def can_write(kind: str) -> bool:
+    """Whether `kind` (an outbox event such as "create_reminder") can be carried out now."""
+    if hostplatform.IS_LINUX:
+        from service.linux import executors
+        return executors.available(kind)
+    return _has_app()
+
+
+def cannot_write_reason(kind: str) -> str:
+    """Why `can_write` said no, as a sentence for the person."""
+    if not hostplatform.IS_LINUX:
+        return "The Harbor app isn't connected"
+    from service.linux import executors
+    return executors.NOTHING_SET_UP
+
+
+def _finite(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def linux_idle_seconds() -> float | None:
+    """Seconds since the last keyboard or pointer input, or None: no source on this desktop."""
+    try:
+        from service.linux import signals
+        return _finite(signals.idle_seconds())
+    except Exception:  # noqa: BLE001 - no reading counts as "in use"
+        return None
+
+
+def linux_last_wake() -> float:
+    """When the computer last woke, in epoch seconds, or 0.0 when that isn't known."""
+    try:
+        from service.linux import signals
+        return _finite(signals.last_wake_epoch()) or 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
