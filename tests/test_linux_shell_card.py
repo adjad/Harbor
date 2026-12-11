@@ -472,6 +472,32 @@ def test_the_service_is_watched_and_can_be_started_again(server):
     assert made[2].stopped and not service.thread.is_alive()
 
 
+@pytest.mark.parametrize("before", [None, (1, "old key")])
+def test_what_was_asked_before_a_restart_never_reaches_the_service_after_it(monkeypatch, before):
+    """However late its thread gets to run."""
+    waiting, opened, got = [], [], []
+
+    class Late:
+        def __init__(self, target, **_more):
+            self.start = lambda: waiting.append(target)
+
+    def refuse(address, timeout):
+        opened.append(address)
+        raise ConnectionError
+
+    monkeypatch.setattr(backend.threading, "Thread", Late)
+    monkeypatch.setattr(backend, "connection", refuse)
+    api = Api(lambda fn, *args: fn(*args))
+    if before:
+        api.connect_to(*before)
+    api.put("/name", {"name": "old"}, lambda *answer: got.append(answer))
+    api.stream("/agent", {}, got.append, lambda *answer: got.append(answer))
+    api.connect_to(2, "new key")
+    for run in waiting:
+        run()
+    assert got == [(0, None), (0, None)] and 2 not in opened and len(opened) == (2 if before else 0)
+
+
 def test_after_a_reset_the_card_forgets_before_anything_can_reach_the_new_service(server):
     loop, made, order, started = Loop(), [], [], []
     left = [None, None, ["One file could not be deleted."]]
