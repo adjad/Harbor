@@ -58,6 +58,9 @@ jobs:
           sudo install -m 644 linux/jail/apparmor/harbor-bwrap /etc/apparmor.d/harbor-bwrap
           sudo apparmor_parser -r /etc/apparmor.d/harbor-bwrap
           dbus-run-session -- python linux/jail/jail_live_check.py bwrap
+      - name: Who can get namespace rights, with the profile and without Harbor
+        if: success() || failure()
+        run: sh linux/jail/namespace_probe.sh
       - name: No sandbox at all
         if: success() || failure()
         run: python linux/jail/jail_live_check.py none
