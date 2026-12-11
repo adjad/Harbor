@@ -346,6 +346,7 @@ jobs:
       - name: Open the window on GNOME and on KDE's compositor
         if: always() && needs.plan.outputs.desktops == 'true'
         run: |
+          sudo modprobe vgem        # a simulated graphics device, which Fedora's KWin cannot draw without
           TRY=try_desktop.sh tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros/desktops" ubuntu:24.04 fedora:latest
       - name: Upload the packages
         if: always()

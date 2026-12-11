@@ -33,10 +33,6 @@ With the package for your system (not published yet; they are in the Linux workf
 | openSUSE | `sudo zypper install ./harbor-<version>-x86_64.rpm` |
 | Arch | `sudo pacman -U ./harbor-<version>-x86_64.pkg.tar.zst` |
 
-**Not proven: Fedora with KDE Plasma.** The package installs and answers on Fedora, and the window is
-tested on Fedora's GNOME and on Ubuntu's KDE compositor, but not on Fedora's: KWin 6.8 needs a
-graphics device that the test container does not have.
-
 Or for yourself only, without root, on any of them:
 
 ```sh
