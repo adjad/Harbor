@@ -227,6 +227,15 @@ def available(kind: str | None = None) -> bool:
     return in_service() and (bool(_handlers) if kind is None else kind in _handlers)
 
 
+def ready(hub, kind: str | None = None) -> bool:
+    """Whether work that a Mac leaves until the Harbor app is connected may go ahead: there,
+    whether the app is on `hub`. Here the service reads and acts by itself, so reading never
+    waits for a window, and an action (`kind`) needs only its executor."""
+    if not in_service():
+        return bool(hub.has_subscribers)
+    return kind is None or available(kind)
+
+
 async def call(kind: str, event: dict) -> dict:
     """Run the handler for `event` and return its result dict. A NotAttempted that comes out
     is proof; every other exception means it may have happened (outbox.py)."""
