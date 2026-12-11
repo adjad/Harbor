@@ -241,8 +241,8 @@ def _from_the_app(scope, headers: Headers) -> bool:
     from service.credential_pipe import app_key_state
     if not (callers_known() and app_key_state()[0] and len(headers.getlist(APP_KEY_HEADER)) == 1):
         return False
-    from service.linux.peers import is_shell
-    return is_shell(Request(scope))
+    from service.harbor_reset import caller_is_shell
+    return caller_is_shell(Request(scope))
 
 
 # The largest body /agent takes. The app sends a clip as at most 8 JPEG frames

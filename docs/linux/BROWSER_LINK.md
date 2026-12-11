@@ -113,7 +113,8 @@ command connects to the service itself, so nothing shows that the person typed i
 proactive cycle, a skill, a request through the phone gateway, and a message that arrived as a
 text or through Slack, Discord or WhatsApp. The source of the turn is set by the service when the
 turn starts: the request must carry the app key over a connection that Harbor's own card opened
-(`service/linux/peers.py`). A build without that check keeps the whole link off. The default is
+(`service/linux/peers.py`) and name no other caller in a forwarding header
+(`tests/test_linux_browser_card.py`). A build without that check keeps the whole link off. The default is
 refusal: a source that is not recognised cannot use the browser.
 
 When the model in use is a cloud one, page text would go to that provider. The existing cloud
