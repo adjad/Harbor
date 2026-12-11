@@ -710,6 +710,31 @@ def test_a_reader_works_inside_harbor_s_own_folder(ready, monkeypatch, tmp_path)
     assert any(root.is_relative_to(hidden) for hidden in S.data_roots())     # no command sees it
 
 
+
+def test_what_readers_left_behind_goes_at_the_start_and_nothing_else(linux, monkeypatch, tmp_path):
+    from service import paths
+    monkeypatch.setattr(paths, "MOE_DIR", tmp_path / "moe")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    old = tmp_path / "cache" / "harbor" / "work" / "harbor-document-x"
+    old.mkdir(parents=True)
+    (old / "page-1.png").write_text("invented")
+    (tmp_path / "cache" / "harbor" / "other").mkdir()
+    left = S.work_root() / "harbor-document-y"
+    left.mkdir()
+    (left / "sound.wav").write_text("invented")
+    elsewhere = tmp_path / "theirs"
+    elsewhere.mkdir()
+    (elsewhere / "keep").write_text("invented")
+    (S.work_root() / "a link").symlink_to(elsewhere)
+    S.forget_old_work()
+    assert not (tmp_path / "cache" / "harbor" / "work").exists() and (tmp_path / "cache" / "harbor" / "other").exists()
+    assert list(S.work_root().iterdir()) == [] and (elsewhere / "keep").exists()
+    S.forget_old_work()                                 # nothing there is no error
+    (tmp_path / "cache" / "harbor" / "work").symlink_to(elsewhere)
+    S.forget_old_work()
+    assert not (tmp_path / "cache" / "harbor" / "work").is_symlink() and (elsewhere / "keep").exists()
+
+
 def _skill_run(home):
     from service.skills import tools
     folder = home / "skill"
@@ -765,11 +790,11 @@ def test_skills_held_back_are_read_again_once_the_sandbox_is_proven(linux, monke
         await asyncio.to_thread(S.check)                    # proven, on another thread
         await asyncio.sleep(0)
     asyncio.run(scenario())
-    assert started == ["sandbox check", "skills after the sandbox"]
+    assert started == ["old reader folders", "sandbox check", "skills after the sandbox"]
     monkeypatch.setattr(tools, "held_back", False)
     monkeypatch.setattr(S, "_found", None)
     S.check()
-    assert started == ["sandbox check", "skills after the sandbox"]       # nothing was held back
+    assert started == ["old reader folders", "sandbox check", "skills after the sandbox"]       # nothing was held back
 
 
 def test_full_access_never_waits_for_the_sandbox_to_be_proven(linux, monkeypatch):

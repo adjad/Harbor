@@ -840,14 +840,19 @@ ERASE_S = 8.0
 
 
 def _vault_here() -> bool:
-    """Yes when that can't be told."""
-    try:
-        os.lstat(Path.home() / ".local" / "share" / "harbor" / "vault")
-        return True
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
-        return True
+    """Whether an encrypted folder whose key must stay is here: its record, or its encrypted
+    copy (also one being deleted). Not the folder they sit in, which a turn-off leaves behind,
+    sometimes with a note that the old key must never be used again. Yes when that can't be told."""
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    for name in ("vault.json", "cipher", "cipher-being-deleted"):
+        try:
+            os.lstat(folder / name)
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
 
 
 def erase_all() -> list[str]:

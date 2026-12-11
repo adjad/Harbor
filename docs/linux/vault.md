@@ -34,6 +34,24 @@ away it carries on, and the vault stays open until the next Harbor quits.
 `"needs": "passphrase"` in its answer means: ask for the passphrase of Harbor's password file,
 then run it again with `--passphrase`.
 
+### A request waits for the person's yes
+
+Only Harbor's own window may ask for the vault to be turned on or off (`POST /linux/vault`).
+That writes `enable-requested` or `disable-requested`. A file anything running as the person can
+write, so it is never enough by itself: `mount` carries it out only when it is also given the
+person's yes for it. There is no `turn-on` or `turn-off` command. What a launcher must do:
+
+1. Run `mount`. Its answer has `"pending": "on"` or `"off"` while a request waits; the vault
+   stays as it was, and the service may start.
+2. Show it in Harbor's window, before the service starts or before it reads `~/.moe`: "Turn on
+   the vault? This moves your data and can take minutes" (or "Turn off …"), with Yes and Not now.
+   Nothing else may answer for the person: not a command, a setting, a timer or the service.
+3. On Yes, run `mount --agreed-on` (or `--agreed-off`). It carries out only the request that is
+   waiting and matches; a yes for the other one does nothing.
+4. On Not now, run `decline`: the request goes, and nothing else changes.
+
+Until a launcher does this, a request is shown in Settings as waiting and is never acted on.
+
 A second launch waits five seconds for the first and then stops with the code "busy". A launcher
 that does all this sets `HARBOR_VAULT_STEP=1` for the service; without it `GET /linux/vault` says
 the vault isn't available and refuses to turn it on.
@@ -66,14 +84,19 @@ hold file names.
 
 ## On, off and crashes
 
-Settings writes a request, and the next launch acts on it before the service starts. Each
-step is recorded, and on the disk, before it is taken.
+Settings writes a request, and the next launch acts on it before the service starts, once the
+person said yes to it in Harbor's window (above). Each step is recorded, and on the disk, before
+it is taken.
 
 **On:** `start`, `key` (saved and read back), `cipher`, `moving`, `staged` (the plain folder is
 now `~/.moe-vault-migrating`), `mounted`, copy, compare every file by SHA-256, `copied`, then
 `active`. Only then are the models taken out of the plain copy and the copy erased; that is
 tried at every launch until it works. Anything that fails or is cut short before `active` goes
-back: the plain folder returns in one rename, and then (`undoing`) the vault and its key go.
+back: the plain folder returns in one rename, then the encrypted folder is renamed
+`cipher-being-deleted` and deleted, and then (`undoing`) the key goes. The deletion comes before
+anything is saved, so a disk the turn-on filled is freed first; a deletion cut short is finished
+at the next launch and never taken for a whole vault. If the disk is still too full to go back,
+the message names the folder that holds the space.
 
 **Off:** `copying-out` to `~/.moe-vault-returning`, compare every file by SHA-256, close the
 vault, `detached`, rename the copy to `~/.moe`, put the models back, `off`, then delete the
@@ -104,6 +127,11 @@ the vault is closed and Harbor doesn't start.
 - **What was there before.** Erasing the plain copy doesn't overwrite it. Snapshots (Btrfs,
   ZFS, Timeshift), backups, the spare blocks of an SSD and swap can still hold plain files.
   Turning the vault off leaves the encrypted ones in the same places.
+- **The key in memory, on swap.** The `vault` command holds the key while it works. It turns off
+  core files for itself and marks itself not dumpable, so no crash file holds the key and other
+  programs of yours can't read its memory or attach to it. Its memory can still be written to
+  swap, and to the hibernation image, in plain, unless swap is encrypted. The service holds the
+  key too while Settings shows the recovery key.
 - **Being changed on purpose.** Content is authenticated block by block, but someone who can
   write to the disk can put back an older copy of a file or delete files unnoticed.
 
