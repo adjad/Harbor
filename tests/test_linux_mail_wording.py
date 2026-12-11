@@ -573,7 +573,9 @@ def test_replies_go_from_the_persons_own_accounts_on_linux(monkeypatch):
 def test_nothing_connected_is_not_still_syncing_on_linux(monkeypatch):
     from service.tools import email_tools as E
     platform(monkeypatch, True)
-    monkeypatch.setattr(E, "_external_accounts", {})
+    for name, value in (("_external_accounts", {}), ("_email_available", None), ("_email_sync_pending", False),
+                        ("_headers_sync_generation", 0)):
+        monkeypatch.setattr(E, name, value)
     assert E.email_sync_state() == "unavailable"
 
 

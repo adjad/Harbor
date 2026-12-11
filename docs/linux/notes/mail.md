@@ -1,0 +1,23 @@
+# Mail and contacts on Linux: text for the changelog and privacy page
+
+Draft. Only what is merged belongs in the final text; lines marked (not merged) wait for their PR.
+
+## Changelog
+
+- Connect an ordinary email account (IMAP and SMTP, with an app password) in Settings, under Accounts. Harbor reads,
+  searches, summarizes and answers its mail, and opens its attachments. (not merged)
+- Connect Gmail the same way. Reading is the default; you choose at sign-in whether Harbor may also send. (not merged)
+- Send, reply in the same thread and forward, after the usual confirmation. If a mail server doesn't confirm a send,
+  Harbor says so and never sends it again by itself. (not merged)
+- Contacts come from Google, a CardDAV server, a folder of `.vcf` files, or the people you have written to. Harbor also
+  keeps its own list. (not merged)
+- Not here yet: email drafts, archiving or flagging Gmail messages, and Microsoft accounts.
+
+## Privacy
+
+- **Stored on this computer:** the mail and contacts Harbor has read, in its own folder, like the Mac version.
+  Passwords and sign-in tokens are kept only in the system keyring or Harbor's encrypted file, never in a plain file.
+- **Leaves this computer:** sign-in and mail traffic go straight to the mail, contacts or Google servers you connect,
+  over TLS with the certificate checked. No Harbor server is involved.
+- **When:** mail is checked on a schedule while an account is connected. An email is sent only after you confirm it.
+- **Disconnecting** an account removes its password or token, its saved mail and what Harbor learned from it.

@@ -846,8 +846,6 @@ def email_sync_state() -> str:
     good fallback later, but they cannot answer "today" accurately until the
     app has told us its first live scan finished.
     """
-    if hostplatform.IS_LINUX and not _external_accounts:
-        return "unavailable"            # nothing is connected, so nothing is on its way
     if _external_fresh() or any(item.get("headers") is not None for item in _external_accounts.values()):
         return "ready"
     if any(item.get("headers_error") for item in _external_accounts.values()):
@@ -858,6 +856,8 @@ def email_sync_state() -> str:
         return "syncing"
     if _headers_sync_generation > 0:
         return "ready"
+    if hostplatform.IS_LINUX and not _external_accounts:
+        return "unavailable"            # nothing is connected, so nothing is on its way
     return "syncing"
 
 
