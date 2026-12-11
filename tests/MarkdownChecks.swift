@@ -412,11 +412,55 @@ struct MarkdownChecks {
             ("Sign in at https://accounts.example.com today", "https://evil.example/"),
             ("example.com", "https://example.com.evil.example/"),
             ("https://example.com@evil.example/", "https://evil.example/"),
+            // Read as a browser reads it: hidden characters gone, look-alike dots as dots.
+            ("bank.example\u{200B}", "https://evil.example/"),
+            ("bank\u{200D}.example", "https://evil.example/"),
+            ("\u{202E}bank.example\u{202C}", "https://evil.example/"),
+            ("bank.example\u{FEFF}", "https://evil.example/"),
+            ("bank\u{3002}example", "https://evil.example/"),
+            ("bank\u{2024}example", "https://evil.example/"),
+            ("bank\u{FF0E}example", "https://evil.example/"),
+            ("bank\u{FF61}example", "https://evil.example/"),
+            ("www\u{3002}bank\u{3002}example", "https://evil.example/"),
+            // A domain anywhere in the label, not only a label that is one.
+            ("Log in at bank.example now", "https://evil.example/"),
+            ("Log in at bank\u{3002}example\u{200B} now", "https://evil.example/"),
+            ("Example.com raises prices", "https://news.example.org/story"),
+            ("Reset it on (bank.example).", "https://evil.example/"),
         ] {
             let out = MarkdownLinks.safe(built(label, destination))
             check(out.runs.allSatisfy { $0.link == nil } && String(out.characters) == label,
                   "\(label) must not link to \(destination)")
         }
+        // A host that hides a character never opens, whatever its label.
+        for destination in [
+            "https://bank.example%E2%80%8B/",
+            "https://bank%E2%80%AE.example/",
+            "https://bank.example%25E2%2580%258B/",
+            "https://bank%00.example/",
+            "https://bank.example%0A/",
+            "https://bank.example%ZZ/",
+        ] {
+            let url = URL(string: destination)
+            check(url.map(MarkdownLinks.mayOpen) != true, "a host hiding a character must not open: \(destination)")
+            check(MarkdownLinks.safe(built("Open", destination)).runs.allSatisfy { $0.link == nil },
+                  "a link to \(destination) must be plain text")
+        }
+        // Raw, the parser and Foundation drop the character (the link then really
+        // opens the plain host) or refuse the address: never a hidden host either way.
+        for markdown in ["[Open](https://bank.example\u{200B}/)", "[Open](https://bank\u{202E}elpmaxe.evil/)"] {
+            let out = rendered(markdown)
+            check(out.links.allSatisfy { MarkdownLinks.mayOpen($0) && !$0.absoluteString.unicodeScalars.contains(where: MarkdownLinks.isHidden) },
+                  "\(markdown.debugDescription) opens nothing hidden: \(out)")
+        }
+        let zeroWidth = rendered("[bank.example](https://bank.example\u{200B}/)")
+        check(zeroWidth.links.allSatisfy { $0.host == "bank.example" }, "a dropped zero-width space leaves the plain host: \(zeroWidth)")
+        // Escapes in the destination: still the site the label names, or not a link.
+        let at = rendered("[bank.example](https://evil.example\\@bank.example/)")
+        check(!at.links.isEmpty && at.links.allSatisfy { $0.host == "bank.example" }, "an escaped @ goes to bank.example: \(at)")
+        let dot = rendered("[bank.example](https://evil.example\\.bank.example/)")
+        check(dot.links.allSatisfy { $0.host == "bank.example" || ($0.host ?? "").hasSuffix(".bank.example") },
+              "an escaped dot never opens another site: \(dot)")
         let split = rendered("[accounts.**example**.com](https://evil.example/login)")
         check(split.links.isEmpty && split.text.contains("example"), "bold inside the label does not hide the mismatch: \(split)")
         // The same site, a subdomain of it, a file name and ordinary words are all fine.
@@ -427,9 +471,14 @@ struct MarkdownChecks {
             ("example.com", "https://maps.example.com/x"),
             ("http://localhost:3000", "http://localhost:3000/status"),
             ("README.md", "https://code.example.com/acme/tool/README.md"),
-            ("Example.com raises prices", "https://news.example.org/story"),
             ("Write to someone@example.com", "https://help.example.org/contact"),
             ("Version 2.1 notes, e.g. the fix", "https://example.org/notes"),
+            ("Open in Maps", "https://maps.apple.com/?daddr=1+Example+St"),
+            ("Harbor 0.2.2 release notes: what changed", "https://news.example.org/harbor"),
+            ("See notes.md and report.pdf", "https://code.example.com/acme/tool"),
+            ("Log in at bank.example now", "https://login.bank.example/"),
+            ("bank\u{3002}example\u{200B}", "https://bank.example/"),
+            ("Node.js and Vue.js guides", "https://docs.example.org/"),
         ] {
             let out = MarkdownLinks.safe(built(label, destination))
             check(out.runs.contains { $0.link != nil } && String(out.characters) == label,

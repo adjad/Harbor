@@ -12,9 +12,64 @@ import Foundation
 /// as plain text.
 enum MarkdownLinks {
     /// http or https with a host; nothing else opens from an answer.
+    /// A host that hides a character (a control, a zero-width or direction
+    /// mark, raw or percent-encoded) never opens: what it shows is not where it goes.
     static func mayOpen(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
-        return !(url.host ?? "").isEmpty
+        let host = url.host ?? ""
+        guard !host.isEmpty else { return false }
+        let encodedHost = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedHost ?? host
+        return !hidesCharacters(host) && !hidesCharacters(encodedHost)
+    }
+
+    /// True when a host holds a control, invisible, direction or space
+    /// character, as written or after undoing percent-encoding (also twice
+    /// over), or encoding that does not decode.
+    static func hidesCharacters(_ host: String) -> Bool {
+        var text = host
+        for _ in 0..<4 {
+            if text.unicodeScalars.contains(where: { isHidden($0) || $0.properties.isWhitespace }) { return true }
+            guard text.contains("%") else { return false }
+            guard let decoded = text.removingPercentEncoding, decoded != text else { return true }
+            text = decoded
+        }
+        return true
+    }
+
+    /// A character that shows nothing, or only reorders or joins what is around
+    /// it: controls, format characters (zero-width spaces and joiners, direction
+    /// marks and overrides, the byte-order mark, tags), variation selectors and
+    /// the blank fillers that render as nothing.
+    static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .format: return true
+        default: break
+        }
+        switch scalar.value {
+        case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x3164, 0xFFA0, 0xFE00...0xFE0F, 0xE0100...0xE01EF:
+            return true
+        default:
+            return scalar.properties.isDefaultIgnorableCodePoint
+        }
+    }
+
+    /// Text as a web address reads: hidden characters gone, compatibility
+    /// forms folded (full-width letters) and every look-alike dot a dot
+    /// ("bank。example" is bank.example to a browser). Whitespace stays, so
+    /// words stay apart.
+    static func asRead(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars where !isHidden(scalar) || scalar.properties.isWhitespace {
+            scalars.append(scalar)
+        }
+        var out = String.UnicodeScalarView()
+        for scalar in String(scalars).precomposedStringWithCompatibilityMapping.unicodeScalars {
+            switch scalar.value {
+            case 0x3002, 0x2024, 0xFF0E, 0xFF61, 0xFE52: out.append(".")
+            default: out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     /// `text` with the link taken off every label that may not open. Untouched
@@ -47,14 +102,16 @@ enum MarkdownLinks {
 
     /// True when the label reads as a web address on a different site than the
     /// link opens: an address spelled out anywhere in it ("https://…", "www.…"),
-    /// or a label that is nothing but a domain name ("accounts.example.com").
-    /// A subdomain of the site shown is the same site. An ordinary label
-    /// ("Open in Maps", a page title) never counts.
+    /// or any word in it shaped like a domain name ("accounts.example.com",
+    /// "Log in at bank.example now"). The label is judged as a browser would
+    /// read it: hidden characters dropped, look-alike dots as dots. A subdomain
+    /// of the site shown is the same site. A file name ("notes.md") and an
+    /// ordinary label ("Open in Maps", a page title) never count.
     static func labelNamesAnotherSite(_ label: String, destination: URL) -> Bool {
-        let actual = site(destination.host ?? "")
-        let words = label.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let actual = site(asRead(destination.host ?? ""))
+        let words = asRead(label).split(whereSeparator: { $0.isWhitespace }).map(String.init)
         for word in words {
-            guard let shown = shownSite(word, bareDomain: words.count == 1) else { continue }
+            guard let shown = shownSite(word, bareDomain: true) else { continue }
             if shown.isEmpty || !(actual == shown || actual.hasSuffix("." + shown)) { return true }
         }
         return false
@@ -64,7 +121,7 @@ enum MarkdownLinks {
     /// not read as one; "" when it reads as one but names no plain host. A word
     /// with no "http://", "https://" or "www." counts only when `bareDomain`.
     static func shownSite(_ word: String, bareDomain: Bool) -> String? {
-        var rest = word.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>\"'“”‘’.,;:!?…"))
+        var rest = asRead(word).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>\"'“”‘’.,;:!?…"))
         var explicit = false
         if rest.hasPrefix("https://") { rest.removeFirst(8); explicit = true }
         else if rest.hasPrefix("http://") { rest.removeFirst(7); explicit = true }
