@@ -408,6 +408,21 @@ def test_withdraw_closes_it(notes):
     assert pump(lambda: number in server.closed)
 
 
+def test_a_reset_takes_back_what_is_shown_and_what_is_on_its_way(notes):
+    server, notifier, acted, path = notes
+    send(notifier, "shown", "Dentist", "x")
+    shown, late = server.next_id - 1, []
+    notifier.send("late", "Dentist", "x", done=late.append)
+    notifier.forget()
+    assert pump(lambda: {shown, shown + 1} <= set(server.closed)) and late == [False]
+    assert not path.exists() and not notifier.seen("late")
+    before = len(acted)
+    server.emit("ActionInvoked", (shown + 1, "default"))
+    pump(lambda: False, 0.3)
+    assert len(acted) == before, "its button leads nowhere"
+    assert send(notifier, "after", "Back", "x") is True and notifier.seen("after")
+
+
 def test_a_server_without_actions_or_markup_gets_plain_text(buses, notes, tmp_path):
     server, *_ = notes
     server.caps = []

@@ -232,6 +232,7 @@ class App:
         self.card.place(places.GnomePlacement(self.extension) if present else self._window_place())
         if was_open:
             self.card.placement.open(None, "exclusive")
+            self.card.came_back()       # GNOME does this at every unlock, with whatever was waiting
         self._share_keys()
         self._one_icon(False)       # until the extension says that its button has the menu
         self._show_status()
@@ -402,6 +403,7 @@ class App:
         on("ui_notify", self._asked_to_notify)
         on("ui_notify_close", lambda event: self.notifier and isinstance(event.get("key"), str)
            and self.notifier.withdraw(f"asked:{event['key']}"))
+        self._clipboard = clipboard
         on(READ, clipboard.event)
         on(WRITE, clipboard.event)
         on("was_reset", self._was_reset)
@@ -412,6 +414,8 @@ class App:
     def _was_reset(self, event: dict) -> None:
         """The service has deleted what it kept. The shell's own files go too, and setup starts over."""
         left = list(event["left"])
+        self._clipboard.forget()
+        self._handled.clear()
         for clear in (self.settings.clear, *([self.notifier.forget] if self.notifier else [])):
             try:
                 clear()

@@ -291,14 +291,31 @@ class Service:
             return problem
         if self._closing:
             return ""
-        self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
         left = getattr(self.launcher, "reset_problems", None)
-        if left is not None:        # before "ready": what a page still holds must not be saved again
-            self._post(self.events.emit, {"type": "was_reset", "left": list(left)})
+        if left is not None:
+            self._forget(list(left))
+            if self._closing:
+                return ""
+        self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
         self._tell("ready")
         self._listening = handle = Stream()
         threading.Thread(target=self._listen, args=(handle,), name="harbor-events", daemon=True).start()
         return ""
+
+    def _forget(self, left: list[str]) -> None:
+        """Waits until the card has forgotten what it held. Until then nothing can reach the new service,
+        so nothing old can be saved there again."""
+        forgotten = threading.Event()
+
+        def tell() -> None:
+            try:
+                self.events.emit({"type": "was_reset", "left": left})
+            finally:
+                forgotten.set()
+
+        self._post(tell)
+        while not forgotten.wait(0.05) and not self._closing:
+            pass
 
     def _watch(self) -> None:
         while not self._closing and self._again is None:

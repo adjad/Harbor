@@ -472,6 +472,45 @@ def test_the_service_is_watched_and_can_be_started_again(server):
     assert made[2].stopped and not service.thread.is_alive()
 
 
+def test_after_a_reset_the_card_forgets_before_anything_can_reach_the_new_service(server):
+    loop, made, order, started = Loop(), [], [], []
+    left = [None, None, ["One file could not be deleted."]]
+
+    def start(_say, _agreed):
+        made.append(FakeLauncher(server.server_port))
+        if len(made) > 1:               # an older launcher has no word about resets
+            made[-1].reset_problems = left[len(made) - 1]
+        return made[-1]
+
+    service = Service(start, loop.post)
+    connect = service.api.connect_to
+    service.api.connect_to = lambda *where: (order.append("connected"), connect(*where))
+    service.events.on("was_reset", lambda e: order.append(e["left"]))
+    service.events.on("changed", lambda _e: started.append(1))
+    service.begin()
+    loop.until(lambda: started)
+    for again in (2, 3):
+        answers = []
+        service.restart(answers.append)
+        loop.until(lambda: answers)
+        assert answers == [""] and len(made) == again
+    assert order == ["connected", "connected", left[2], "connected"], "any other restart forgets nothing"
+    service.close()
+
+
+def test_quitting_while_the_card_forgets_does_not_wait_for_it(server):
+    posted = []
+    launcher = FakeLauncher(server.server_port)
+    launcher.reset_problems = []
+    service = Service(lambda _say, _agreed: launcher, lambda fn, *args: posted.append(fn))
+    service.begin()
+    end = time.monotonic() + 5
+    while not any(fn.__name__ == "tell" for fn in posted) and time.monotonic() < end:
+        time.sleep(0.01)
+    service.close()
+    assert not service.thread.is_alive() and launcher.stopped and service.state()["state"] != "ready"
+
+
 def test_a_service_that_cannot_start_says_why_and_keeps_the_card(server):
     loop, tries = Loop(), []
 
@@ -651,6 +690,20 @@ def test_reading_the_clipboard_asks_each_time_and_a_no_sends_nothing():
     board.send(READ)
     board.questions[1](Answer(True))
     assert board.answers.pop() == {"action_id": "a1", "ok": True, "text": "a phone number"}
+
+
+def test_text_that_was_being_read_at_a_reset_is_not_handed_on():
+    board, reads = Board(), []
+    board.requests._paste = reads.append
+    board.send(READ)
+    board.questions[0](Answer(True))
+    board.requests.forget()
+    reads[0]("a phone number")
+    assert board.answers == []
+    board.send(READ)
+    board.questions[1](Answer(True))
+    reads[1]("new text")
+    assert board.answers == [{"action_id": "a1", "ok": True, "text": "new text"}]
 
 
 def test_a_picture_on_the_clipboard_is_not_text_and_a_request_without_a_name_is_ignored():

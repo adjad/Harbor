@@ -25,4 +25,8 @@
 - The clipboard is read only when you press a button or say yes, once each time.
 - Notifications go to your desktop, which may keep them in its own history.
 - A problem report is saved as a file on this computer. Harbor does not send it.
+- Nothing is read aloud while the screen is locked, as far as the desktop says that it is.
+- Resetting Harbor also empties the card: every page, draft, picture and file in it, its settings and its
+  notifications. Text you copied stays on the clipboard, and starting at login, desktop shortcuts and the GNOME
+  extension stay as you set them.
 - Nothing leaves the computer because of the card itself. A link opens in your browser when you press it.

@@ -244,6 +244,7 @@ class GnomeExtension:
         self._conn = connection
         self._edge, self._key, self._button, self._chosen, self._changed = edge, key, button, chosen, changed
         self.present = False
+        self._owner = ""
         self._keys_wanted = False
         self._sub = connection.signal_subscribe(
             SHELL_NAME, SHELL_IFACE, None, SHELL_PATH, None, Gio.DBusSignalFlags.NONE, self._signal
@@ -252,18 +253,38 @@ class GnomeExtension:
             connection, SHELL_NAME, Gio.BusNameWatcherFlags.NONE, self._appeared, self._vanished
         )
 
-    def _appeared(self, *_args: Any) -> None:
-        self.present = True
-        if self._keys_wanted:
-            self.grab_keys(True)
-        self._changed(True)
+    def _appeared(self, _conn: Any, _name: str, owner: str) -> None:
+        """Any program can take the extension's name, and the status icon makes way for it. So it only
+        counts when GNOME Shell itself has it."""
+        from gi.repository import Gio, GLib
+
+        self._owner = owner
+
+        def answered(conn: Any, result: Any) -> None:
+            try:
+                shell = conn.call_finish(result).unpack()[0]
+            except Exception:
+                shell = ""
+            if self._owner != owner or shell != owner:
+                return
+            self.present = True
+            if self._keys_wanted:
+                self.grab_keys(True)
+            self._changed(True)
+
+        self._conn.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                        GLib.Variant("(s)", ("org.gnome.Shell",)), GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE,
+                        TIMEOUT_MS, None, answered)
 
     def _vanished(self, *_args: Any) -> None:
+        self._owner = ""
         was, self.present = self.present, False
         if was:
             self._changed(False)
 
-    def _signal(self, _conn: Any, _sender: Any, _path: Any, _iface: Any, name: str, params: Any) -> None:
+    def _signal(self, _conn: Any, sender: Any, _path: Any, _iface: Any, name: str, params: Any) -> None:
+        if not self.present or sender != self._owner:
+            return
         args = params.unpack()
         try:
             if name == "EdgeTriggered":
@@ -295,7 +316,7 @@ class GnomeExtension:
                 done(value)
 
         self._conn.call(
-            SHELL_NAME, path, iface, method, GLib.Variant(signature, args) if signature else None,
+            self._owner, path, iface, method, GLib.Variant(signature, args) if signature else None,
             GLib.VariantType(reply) if reply else None, Gio.DBusCallFlags.NONE, TIMEOUT_MS, None, finished,
         )
 

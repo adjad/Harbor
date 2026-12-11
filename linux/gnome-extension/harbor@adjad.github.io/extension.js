@@ -103,6 +103,7 @@ class Core {
         this._menu = null;
         this._rows = 0;
         this._shownRows = '';
+        this._nextRows = null;
         this._hold = 0;
         this._ownId = 0;
     }
@@ -633,6 +634,10 @@ class Core {
         this._menu = new PopupMenu.PopupMenu(button, 0.5, St.Side.TOP);
         this._menu.actor.add_style_class_name('panel-menu');
         this._menu.actor.hide();
+        this._menu.connect('menu-closed', () => {
+            if (this._nextRows)
+                this._setMenu(this._nextRows);
+        });
         Main.uiGroup.add_child(this._menu.actor);
         Main.panel.menuManager.addMenu(this._menu);
         this._applyStatus('none', 0, 0, '');
@@ -640,8 +645,16 @@ class Core {
 
     // Harbor says what is in the menu and does what is chosen. A row without an id is a line between.
     _setMenu(rows) {
+        if (!this._menu)
+            return;
+        // Never under the pointer: a press meant for one row would land on another. See 'menu-closed'.
+        this._nextRows = null;
+        if (rows.length > 0 && (this._menu.isOpen || this._menu.actor.visible)) {
+            this._nextRows = rows;
+            return;
+        }
         const shown = JSON.stringify(rows);
-        if (!this._menu || shown === this._shownRows)
+        if (shown === this._shownRows)
             return;
         this._shownRows = shown;
         if (rows.length === 0)

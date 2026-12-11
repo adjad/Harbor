@@ -7,6 +7,8 @@ invented (fake_service.py). Its settings are kept in a temporary folder and go w
 
 --installed DIR         try an installed Harbor: the folder that holds its harbor_shell
 --library DIR           Harbor's own gtk4-layer-shell, where the distribution has none
+--shortcuts             also use Harbor's keyboard shortcuts. Your desktop may ask to save them, and a yes is
+                        kept after this ends; you can take it back in your desktop's settings
 --gnome-extension       first add Harbor's GNOME extension to your account; log out and in after it
 """
 from __future__ import annotations
@@ -30,6 +32,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--installed", type=Path, default=HERE.parents[2] / "linux")
     parser.add_argument("--library", default="")
+    parser.add_argument("--shortcuts", action="store_true")
     parser.add_argument("--gnome-extension", action="store_true")
     options = parser.parse_args()
     if not (options.installed / "harbor_shell").is_dir():
@@ -50,6 +53,7 @@ def main() -> int:
         from harbor_shell.card.shell import extension_source
         from harbor_shell.kit import widgets
         from harbor_shell.pages import PageSpec, discover
+        from harbor_shell.surface import hotkeys
 
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         running = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
@@ -59,6 +63,9 @@ def main() -> int:
             return 1
         if options.gnome_extension:
             return add_extension(extension_source(), bus)
+
+        if not options.shortcuts:
+            hotkeys.Hotkeys.start = lambda _keys, _ask=False: None      # nothing of the person's is touched
 
         service = FakeService(patience=600, pause=0.05)
         found = discover()[0]

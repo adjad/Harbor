@@ -300,6 +300,11 @@ def in_private():
             app.card.close()
         yield Until(lambda: app.card.window.get_mapped() == shown and not app.card.reveal.moving, 5)
 
+    before = len(told())
+    yield from card(False)
+    app.card.notice("Text to Priya: Sent")
+    yield Until(seconds=1.5)
+    check("a closed card reads out no notice", len(told()) == before, told()[before:])
     for name, lock, shown in (("behind a locked screen", True, True), ("from a closed card", False, False)):
         yield from card(shown)
         locked[0], before = lock, len(told())
@@ -313,11 +318,69 @@ def in_private():
     yield from card(False)
 
 
+def extensions(names: str) -> None:
+    subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", names], check=True, timeout=10)
+
+
+def through_a_lock(view):
+    """GNOME stops its extensions as the screen locks and starts them again after, with the card open."""
+    ready = lambda: view.model._settled(view.model.pending)     # noqa: E731
+    yield Until(ready, 5)
+    for what, names, present in (("goes", "[]", False), ("comes back", "['harbor@adjad.github.io']", True)):
+        yield Until(seconds=1)
+        check("the approval can be answered before", ready())
+        extensions(names)
+        yield Until(lambda: app.extension.present == present, 10)
+        allow = button(view, "Allow once")
+        check(f"the extension {what}, and the approval is still there", app.extension.present == present and allow)
+        allow.emit("clicked")
+        check("a press right after that allows nothing", view.model.pending and not service.sent("/agent/approve"))
+        yield Until(ready, 10)
+        check("a moment later a press counts again", ready())
+
+
+class Standing:
+    """GNOME's extension, as far as the icon and its menu see it."""
+
+    def __init__(self):
+        self.present, self.rows, self.told = True, [], lambda _ok: None
+
+    def set_status(self, *_status):
+        pass
+
+    def set_menu(self, rows, done):
+        self.rows, self.told = rows, done
+
+
+def one_icon_and_its_menu():
+    """The status icon makes way only for a button that has the menu, and only that menu's rows count."""
+    real, chosen, other = app.extension, app._chosen, Standing()
+    picked: list[str] = []
+    app.extension, app._chosen = other, picked.append
+    try:
+        app._one_icon(False)
+        app._refresh_menus()
+        check("the icon stays until the button says that it has the menu", app.tray._shown and ("quit", "Quit Harbor") in other.rows)
+        other.told(False)
+        check("and stays beside an extension without a menu", app.tray._shown)
+        other.told(True)
+        check("then it makes way", not app.tray._shown)
+        other.present = False
+        other.told(True)
+        check("a late word from an extension that is gone hides nothing", app.tray._shown)
+        for row in ("", "nonsense", "restart", "setup"):     # not a row, or one that is not in the menu now
+            app._extension_chosen(row)
+        check("a row that is not in the menu does nothing", picked == [], picked)
+        app._extension_chosen("quit")
+        check("one that is does", picked == ["quit"], picked)
+    finally:
+        app.extension, app._chosen = real, chosen
+        app._one_icon(False)
+        app._refresh_menus()
+
+
 def icon_comes_back():
     """GNOME's button stands in for the status icon only while it is there."""
-    def extensions(names: str) -> None:
-        subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", names], check=True, timeout=10)
-
     def rows() -> list[str]:
         return [row.id for row in app._menu() if not row.separator]
 
@@ -332,6 +395,7 @@ def icon_comes_back():
         extensions("['harbor@adjad.github.io']")
     yield Until(lambda: app.extension.present and not app.tray._shown, 10)
     check("and steps aside again", not app.tray._shown)
+    check("a closed card stays closed through all that", not app.card.state.open and not app.card.window.get_visible())
 
 
 def after_a_reset():
@@ -412,6 +476,8 @@ def steps():
     yield from picture("approval")
     check("the whole card is on the screen", *on_screen())
     yield from elsewhere(view)
+    if options.rung == "gnome":
+        yield from through_a_lock(view)
     yield Until(lambda: view.model._settled(view.model.pending), 5)
     yield Until(seconds=0.1)
     yield from read_aloud("a question", "Deny", "Always allow", "Allow once", ready=("Deny", "Always allow", "Allow once"))
@@ -477,6 +543,8 @@ def steps():
     yield Until(lambda: not card.window.get_visible(), 5)
     if options.aloud:
         yield from in_private()
+    if app.tray:
+        one_icon_and_its_menu()
     if options.rung == "gnome":
         yield from icon_comes_back()
     yield from after_a_reset()

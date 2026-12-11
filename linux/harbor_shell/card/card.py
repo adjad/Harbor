@@ -316,7 +316,7 @@ class Card:
             self.call.set_visible(called)
             self.fit_soon()
 
-    def _moved(self) -> None:
+    def came_back(self) -> None:
         """Something on the card has moved, or come back: no yes counts until it has been seen there."""
         self._time_question()
         self.service.events.emit({"type": "moved"})
@@ -333,7 +333,7 @@ class Card:
     def aside(self) -> Callable[[], None]:
         """Out of the way of another window, with everything as it was. Call the result to come back."""
         if self.placement.rung == "window" or not self.state.open:
-            return self._moved
+            return self.came_back
         self._aside += 1
         self.hold("card:aside")
         self.placement.close()
@@ -344,7 +344,7 @@ class Card:
             if not self._aside and self.state.open:
                 self.state.used()
                 self.placement.open(self._monitor, self._keyboard())
-                self._moved()
+                self.came_back()
         return back
 
     def step_back(self) -> None:
@@ -503,14 +503,14 @@ class Card:
     # ---- what the card says and asks
 
     def say(self, sentence: str, *, urgent: bool = False) -> None:
-        w.announce(self.window, sentence, urgent=urgent)
+        w.announce(self.window, sentence, urgent=urgent, still=lambda: self.state.open)
 
     def notice(self, text: str, *, bad: bool = False) -> None:
         self.line.set_text(text)
         w.toggle_class(self.line, "bad", bad)
         if not self.line.get_visible():
             self.line.set_visible(True)
-            self._moved()
+            self.came_back()
         self.say(text)
         if self._notice_timer:
             GLib.source_remove(self._notice_timer)
@@ -518,7 +518,7 @@ class Card:
         def over() -> bool:
             self._notice_timer = 0
             self.line.set_visible(False)
-            self._moved()
+            self.came_back()
             self.fit_soon()
             return GLib.SOURCE_REMOVE
 
@@ -543,7 +543,7 @@ class Card:
         while (first := self._questions.first) is not None:
             try:
                 self._show_question(*first)
-                self._moved()
+                self.came_back()
                 return
             except Exception:  # noqa: BLE001 - what cannot be shown cannot be agreed to
                 traceback.print_exc(file=sys.stderr)
@@ -553,7 +553,7 @@ class Card:
         self.slot.set_visible(False)
         self.stack.set_sensitive(True)
         self.release("card:question")
-        self._moved()
+        self.came_back()
         self.fit_soon()
 
     def _answer(self, number: int, answer: Answer) -> None:
