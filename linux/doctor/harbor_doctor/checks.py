@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import ctypes.util
+from dataclasses import replace
 import importlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -41,7 +44,7 @@ for module in pkgutil.iter_modules(features.__path__) if features else []:
         rows = [list(row) for row in getattr(area, "doctor", list)()]
         found.append({"area": getattr(area, "AREA", module.name), "rows": rows})
     except Exception as error:
-        found.append({"area": module.name, "error": type(error).__name__ + ": " + str(error)})
+        found.append({"area": module.name, "error": type(error).__name__})
 print("\\n" + json.dumps(found), file=answer, flush=True)
 """
 
@@ -76,19 +79,60 @@ def harbor(layout, environ) -> list[Row]:
 
     asset = lock.model_asset()
     model = paths.model_path(lock, environ)
-    if fetch.verified(model, asset):
+    if model.is_file() and model.stat().st_size == asset.size and not fetch.stamped(model, asset):
+        # Not on stdout: that may be the answer a program reads.
+        print(f"Checking the model file ({asset.size / 1e9:.1f} GB)…", file=sys.stderr, flush=True)
+    if fetch.verified(model, asset, remember=False):
         rows.append(Row("Harbor", "Model", OK, f"{lock.model_id} is downloaded and checked."))
     elif model.exists():
         rows.append(Row("Harbor", "Model", LIMITED, "The downloaded file is not complete. Run: harbor setup"))
     else:
         rows.append(Row("Harbor", "Model", LIMITED,
                         f"Not downloaded yet ({asset.size / 1e9:.1f} GB). Run: harbor setup"))
-    try:
-        paths.runtime_dir(environ)
-        rows.append(Row("Harbor", "Private folder", OK, f"Your data is in {paths.data_root(environ)}."))
-    except (OSError, paths.PathError) as error:
-        rows.append(Row("Harbor", "Private folder", MISSING, f"Harbor cannot make its folder: {error}", needed=True))
+    rows.append(data_folder(environ))
     return rows
+
+
+def data_folder(environ) -> Row:
+    """The data folder as it is. Only looks: Harbor itself makes it and closes it when it starts."""
+    root = paths.data_root(environ)
+
+    def row(state: str, text: str) -> Row:
+        return Row("Harbor", "Private folder", state, text, needed=state == MISSING)
+
+    try:
+        info = root.stat()
+    except FileNotFoundError:
+        if root.is_symlink():
+            return row(MISSING, f"{root} is a link to a folder that is not there.")
+        above = next(folder for folder in root.parents if folder.exists())
+        if above.is_dir() and os.access(above, os.W_OK | os.X_OK):
+            return row(OK, f"Harbor will keep your data in {root}.")
+        return row(MISSING, f"Harbor cannot make its folder {root}: you may not write to {above}.")
+    except OSError as error:
+        return row(MISSING, f"Harbor cannot read its folder {root} ({type(error).__name__}).")
+    if not stat.S_ISDIR(info.st_mode):
+        return row(MISSING, f"{root} is not a folder. Move it aside.")
+    if info.st_uid != os.getuid():
+        return row(MISSING, f"{root} belongs to another account.")
+    if not os.access(root, os.R_OK | os.W_OK | os.X_OK):
+        return row(MISSING, f"You may not write to {root}.")
+    if info.st_mode & 0o077:
+        return row(LIMITED, f"Other accounts on this computer may be able to open {root}. "
+                            "Harbor closes it when it starts, if the disk keeps permissions.")
+    return row(OK, f"Your data is in {root}, closed to other accounts.")
+
+
+def without_home(text: str, environ) -> str:
+    """`text` with the person's home folder written as ~: people paste this in bug reports."""
+    homes = {home for home in (environ.get("HOME"), os.path.expanduser("~")) if home}
+    homes |= {os.path.realpath(home) for home in homes}
+    for parts in sorted({tuple(filter(None, home.split("/"))) for home in homes}, key=len, reverse=True):
+        if parts:
+            # However many slashes it is written with. /home/kim2, /home/kim-old and /home/kim.old are
+            # other folders; a full stop that ends the sentence is not part of the name.
+            text = re.sub("/+" + "/+".join(map(re.escape, parts)) + r"(?![\w-]|\.\w)", "~", text)
+    return text
 
 
 def window(environ) -> list[Row]:
@@ -159,11 +203,12 @@ def everything(layout, environ=os.environ) -> list[Row]:
     found = harbor(layout, environ) + window(environ) + features(layout, environ)
     if not any(row.name.lower().startswith("sandbox") for row in found):
         found += sandbox_rows()
-    return found
+    # Here, for every area at once: a part's sentence may hold a path too.
+    return [replace(row, name=without_home(row.name, environ), text=without_home(row.text, environ)) for row in found]
 
 
-def python_note() -> str:
-    return f"{sys.executable} ({sys.version.split()[0]})"
+def python_note(environ=os.environ) -> str:
+    return without_home(f"{sys.executable} ({sys.version.split()[0]})", environ)
 
 
 def build_info(layout) -> dict:

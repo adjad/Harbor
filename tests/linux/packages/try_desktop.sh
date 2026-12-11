@@ -5,6 +5,7 @@
 set -eu
 . /etc/os-release
 . /repo/tests/linux/packages/stand_in_model.sh
+. /repo/tests/linux/packages/pictures.sh
 step() { echo; echo "== $PRETTY_NAME: $*"; }
 
 step "install"
@@ -31,13 +32,14 @@ chown person /run/user/1000 /tmp/shots
 chmod 1777 /tmp/.X11-unix       # Xwayland's, which GNOME Shell starts
 chmod 700 /run/user/1000
 
-# A copy has no file capability, which a container refuses to grant.
-cp "$(command -v kwin_wayland)" /usr/local/bin/kwin-for-test
+# A copy has no file capability, which a container refuses to grant. Its name must stay.
+mkdir /tmp/kwin && cp "$(command -v kwin_wayland)" /tmp/kwin/kwin_wayland
 
 cat >/tmp/session.sh <<'SESSION'
 # The compositor's own private session bus; "$1" is gnome or kwin.
 set -eu
 export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo
+export QT_FORCE_STDERR_LOGGING=1       # Fedora's Qt would write to a journal no one reads here
 case "$1" in
     gnome)
         export XDG_CURRENT_DESKTOP=GNOME
@@ -54,18 +56,24 @@ case "$1" in
         # KWin takes its own picture only with OpenGL, so it draws inside an X screen here.
         Xvfb :9 -screen 0 1440x900x24 &
         sleep 2
-        KWIN_COMPOSE=Q kwin-for-test --x11-display :9 --no-lockscreen \
+        KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :9 --no-lockscreen \
             --width 1440 --height 900 --socket harbor-test &
         shot() { import -display :9 -window root "$1"; }
         ready() { :; } ;;
 esac
 compositor=$!
+alive() {     # alive PID NAME: still running, so a picture of an empty screen cannot pass
+    kill -0 "$1" 2>/dev/null && return 0
+    code=0; wait "$1" || code=$?
+    echo "$2 ended by itself ($code)" >&2; exit 1
+}
 tries=0
 until [ -S "$XDG_RUNTIME_DIR/harbor-test" ]; do
     tries=$((tries + 1)); [ $tries -lt 60 ] || { echo "$1 did not start" >&2; exit 1; }
     sleep 1
 done
 sleep 8
+alive $compositor "$1"
 ready || true
 export WAYLAND_DISPLAY=harbor-test GDK_BACKEND=wayland
 harbor window &
@@ -73,6 +81,8 @@ window=$!
 sleep 25
 ready || true
 sleep 2
+alive $compositor "$1"
+alive $window "Harbor's window"
 shot "/tmp/shots/desktop-$1.png"
 kill $window $compositor 2>/dev/null || true
 SESSION
@@ -85,10 +95,10 @@ for desktop in gnome kwin; do
     pkill -u person || true
     sleep 2
     tail -25 "/out/$desktop.log"
-    if [ -s "/tmp/shots/desktop-$desktop.png" ]; then
-        cp "/tmp/shots/desktop-$desktop.png" "/out/$ID-$desktop.png"
-    else
-        echo "no picture from $desktop" >&2; failed=1
-    fi
+    cp "/tmp/shots/desktop-$desktop.png" "/out/$ID-$desktop.png" 2>/dev/null || true
+    worked=yes
+    drawn "/out/$ID-$desktop.png" || worked=no
+    if grep -q "^Traceback" "/out/$desktop.log"; then echo "Harbor's window failed on $desktop" >&2; worked=no; fi
+    judge "$ID" "$desktop" $worked "/out/$desktop.log" /out/known-failure.txt || failed=1
 done
 exit $failed

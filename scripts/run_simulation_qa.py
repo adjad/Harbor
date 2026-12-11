@@ -1123,6 +1123,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_shell_cli.py",
     "tests/test_linux_shell_launcher.py",
     "tests/test_linux_packaging.py",
+    # The Linux shell's page interface, its fake context, tokens and markdown: no GTK, no display.
+    "tests/test_linux_pages_interface.py",
+    "tests/test_linux_kit_markdown.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
     # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.

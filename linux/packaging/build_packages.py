@@ -161,7 +161,9 @@ def config(*, fmt: str, info: dict, release: int, listed: list[dict]) -> dict:
         "scripts": {"postinstall": str(HERE / "scripts" / "postinstall.sh"),
                     "preremove": str(HERE / "scripts" / "preremove.sh"),
                     "postremove": str(HERE / "scripts" / "postremove.sh")},
-        "deb": {"compression": "xz"},
+        "deb": {"compression": "xz",
+                # A copy of bubblewrap is kept for the sandbox (scripts/postinstall.sh).
+                "triggers": {"interest_noawait": ["/usr/bin/bwrap"]}},
         "rpm": {"compression": "xz", "summary": "Private assistant that runs on this computer"},
         "archlinux": {"pkgbase": "harbor"},
     }
