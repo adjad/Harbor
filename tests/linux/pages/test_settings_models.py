@@ -1,7 +1,7 @@
 """Settings › Models and Settings › Privacy."""
 import pytest
 
-from tests.linux.pages.fakes import FakeContext, check_words, press, said, type_in
+from tests.linux.pages.fakes import FakeContext, check_words, nodes, press, said, type_in
 from tests.linux.pages.test_settings_accounts import LOCKED, PASSPHRASE, READY, SECRET, nowhere, sent
 from harbor_shell.pages.settings import spec
 from harbor_shell.pages.settings.cloud import CloudPart, split_address
@@ -315,6 +315,23 @@ def test_another_app_is_found_tested_and_disconnected():
     press(part, "ask", "local_disconnect")
     press(part, "local_disconnect")
     assert "A model from another app" not in said(part)
+
+
+def test_the_cloud_form_is_folded_away_while_a_model_runs_here():
+    ctx, part = shown(ModelsPart, {f"GET {ENGINE}": engine(ONE), f"GET {CLOUD}": OFF, "GET /linux/secrets": READY})
+    more = [node for node in nodes(part.view()) if getattr(node, "title", "") == "Use a cloud provider"]
+    assert len(more) == 1 and not more[0].open
+    assert "stays with the model on this computer" in said(part)
+
+
+def test_where_no_model_runs_the_cloud_is_open_and_does_everything():
+    none = {**engine(), "local": False, "no_local_reason": "There isn't enough memory."}
+    ctx, part = shown(ModelsPart, {f"GET {ENGINE}": none, f"GET {CLOUD}": OFF, "GET /linux/secrets": READY})
+    assert "Use a cloud provider" not in said(part) and part.cloud.picked == {"everything"}
+    press(part, "cloud_kind", "everything", value=False)
+    assert part.cloud.picked == set()                       # a choice, not a rule
+    assert "Harbor can't do what you leave off" in said(part)
+    check_words(part)
 
 
 def test_the_page_empties_a_nested_parts_key():

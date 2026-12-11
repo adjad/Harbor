@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+pytest.importorskip("httpx")            # the service's own Python, not the shell's
+
 READ = """
 from service import hostplatform
 hostplatform.IS_LINUX = {linux}

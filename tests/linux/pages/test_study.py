@@ -280,7 +280,7 @@ def test_the_whole_course_and_nothing_to_go_on():
     ctx.slow = True
     press(model, "make_whole")
     assert bodies(ctx, "POST", "/study/generate") == [{"kind": "guide", "course_id": "c1", "whole_course": True}]
-    assert "Reading all of CS 101: 1 source (4.2k chars), 2 assignments… writing your study guide" in said(model)
+    assert "Reading all of CS 101: 1 source (about 700 words), 2 assignments… writing your study guide" in said(model)
 
 
 def test_what_was_made_never_pulls_a_person_back():
@@ -438,7 +438,7 @@ def test_removing_a_material_names_it_and_asks():
 def test_sources_by_course_and_removing_one():
     ctx, model = page(**{"DELETE /study/sources/s2": {"state": {**FULL, "sources": FULL["sources"][:1]}}})
     text = said(model)
-    assert "Google Slides · 4.2k chars · 3 pages" in text
+    assert "Google Slides · about 700 words · 3 pages" in text
     assert text.index("Lecture 7") < text.index("Not in a course")
     press(model, "ask", "source:s2")
     assert "Nothing changes on your school site." in said(model)

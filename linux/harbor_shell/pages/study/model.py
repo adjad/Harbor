@@ -544,19 +544,20 @@ class StudyModel(Part):
     def _sources(self) -> tuple[Any, ...]:
         groups = study.grouped_sources(self.state, self.course_id)
         flat = [(title, s) for title, group in groups for s in group]
-        rows, last = [], ""
+        cards: dict[str, list[Any]] = {}                # a course's sources stay together, under its name
         for title, s in self._cut("sources", flat, SOURCE_ROWS):
-            if title != last and len(groups) > 1:
-                rows.append(spec.Note(title))
-            last = title
-            rows += self._source_rows(s)
+            cards.setdefault(title, []).extend(self._source_rows(s))
+        found: list[Any] = []
+        for title, rows in cards.items():
+            if len(groups) > 1:
+                found.append(spec.Note(title))
+            found.append(spec.Card(tuple(rows), key=f"sources:{title}"))
         course = self.course()
         add = (self._drive_button(),)
         if course and not course["sample"]:
             add += (spec.Button("Find materials", ("screen", "find"), icon="search", enabled=not self.busy),)
-        card = (spec.Card(tuple(rows), key="sources"),) if rows else \
-            (spec.Note("Add the slides, docs and pages you study from."),)
-        return (spec.Group("Sources", (*card, *self._show_all("sources", len(flat), SOURCE_ROWS),
+        found = found or [spec.Note("Add the slides, docs and pages you study from.")]
+        return (spec.Group("Sources", (*found, *self._show_all("sources", len(flat), SOURCE_ROWS),
                                        spec.Controls(add)), key="sources"),)
 
     def _source_rows(self, s: dict) -> list[Any]:
@@ -570,7 +571,7 @@ class StudyModel(Part):
         elif study.can_read_again(s):
             controls = (spec.Button("Try again", ("source_again", s["id"]), enabled=not self.busy),)
         controls += (spec.Button(f"Remove {s['title']}", ("ask", f"source:{s['id']}"), "icon", "trash"),)
-        meta = (study.kind_name(s), study.chars(s["chars"]), status)
+        meta = (study.kind_name(s), study.words(s["chars"]), status)
         rows: list[Any] = [spec.Row(s["title"], " · ".join(x for x in meta if x), tone, controls, key=s["id"])]
         if self.asking == f"source:{s['id']}":
             kept = ("Nothing changes on your school site." if s["kind"] == "page"

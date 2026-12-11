@@ -123,7 +123,7 @@ class Drive(Part):
                                        self.status["account"], ("drive_account",)))
         courses = self.home.state["courses"] if self.home.state else []
         if courses:
-            found.append(spec.Dropdown("Course", (("", "None"), *((c["id"], c["short"]) for c in courses)),
+            found.append(spec.Dropdown("Course", (("", "No course"), *((c["id"], c["short"]) for c in courses)),
                                        self.course, ("drive_course",)))
         found.append(spec.Controls((
             spec.Field("drive_query", "Search Docs and Slides", "Search Docs and Slides",

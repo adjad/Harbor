@@ -221,7 +221,7 @@ class PrivacyPart(Nest, Part):
                 *((spec.Group("Encryption", vault),) if vault else ()),
                 spec.Group("Delete what Harbor keeps", (spec.Card(self._delete_rows(), key="delete"),)),
                 spec.Card((spec.Row("Privacy policy", "What Harbor keeps, and what can leave this computer.",
-                                    controls=(button("Read it", "open_link", POLICY, style="link"),)),), key="policy"))
+                                    controls=(button("Open", "open_link", POLICY),)),), key="policy"))
 
     def _unknown(self, key: str, title: str, *off: Any) -> tuple:
         """The row for a setting not read yet, or not readable. `off` turns it off all the same."""

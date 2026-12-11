@@ -741,7 +741,7 @@ class AccountsPart(Part):
             rows.append(spec.Text(wait["code"], "title", selectable=True))
         if wait["until"] is not None:
             rows.append(spec.Text(f"This code works for {countdown(wait['until'] - clock())} more.", "footnote"))
-        return [*rows, spec.Controls((spec.Spinner("Waiting for the other side"), stop))]
+        return [*rows, spec.Controls((spec.Spinner("Waiting for it to connect"), stop))]
 
 
 # --- Slack, Discord and any other chat app the service lists ------------------------------------

@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from . import spec
 from .accounts import Part, button, confirm, unreachable, waiting
-from .cloud import CloudPart
+from .cloud import EVERYTHING, CloudPart
 from .extras import size_words
 
 AUTO = "auto"
@@ -387,8 +387,21 @@ class ModelsPart(Part):
         self.cloud.saved = self.app.look        # each can take work from the other
         self.app.saved = self.cloud.look
 
+    def _cloud_blocks(self) -> tuple:
+        """Behind its title while this computer can run a model and no provider is connected."""
+        if self.cloud.connected or not self.local.local:
+            return self.cloud.blocks()
+        name = "cloud_form"
+        return (spec.More("Use a cloud provider", name in self.open, ("more", name), self.cloud.blocks()),)
+
+    def changed(self) -> None:
+        if not self.local.local and not self.cloud.alone:
+            self.cloud.alone = True
+            self.cloud.prefer(EVERYTHING)           # it has to do all the work; still asked about
+        super().changed()
+
     def blocks(self) -> tuple:
         note = (spec.Note("The cloud model does all of Harbor's work now, so these aren't used."),) \
             if self.cloud.everything else ()
         return (spec.Group("On this computer", (*note, *self.local.blocks(), *self.app.blocks())),
-                spec.Group("In the cloud", self.cloud.blocks()))
+                spec.Group("In the cloud", self._cloud_blocks()))

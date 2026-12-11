@@ -421,16 +421,14 @@ def edited(ts: float | None, now: datetime) -> str:
     return "Edited " + day_text(_when(ts, now), now, weekday=False)
 
 
-def chars(n: int) -> str:
-    """"850 chars", "4.2k chars", "48k chars", "1.2M chars"."""
-    n = max(0, n)
-    if n < 1000:
-        return f"{n} chars"
-    if n < 9_950:
-        return f"{n / 1000:.1f}".removesuffix(".0") + "k chars"
-    if n < 999_500:
-        return f"{math.floor(n / 1000 + 0.5)}k chars"
-    return f"{n / 1_000_000:.1f}".removesuffix(".0") + "M chars"
+CHARS_A_WORD = 6            # with the space after it
+
+
+def words(chars: int) -> str:
+    """A text's length as a person counts it: "about 150 words", "about 8,000 words"."""
+    count = round(chars / CHARS_A_WORD)
+    digits = max(0, len(str(count)) - 2)
+    return f"about {round(count, -digits):,} words" if count > 1 else ""
 
 
 def read_result(pages: int, courses: int, assignments: int) -> str:
@@ -465,7 +463,7 @@ def lesson_result(right: int, total: int) -> str:
 def progress(kind: str, sources: int = 0, size: int = 0, whole_course: str = "", assignments: int = 0,
              long_context: bool = False) -> str:
     """What a request is reading, then what it writes: "Reading 3 sources (48k chars)… writing a quiz"."""
-    read = plural(sources, "source") + (f" ({chars(size)})" if size > 0 else "") if sources else ""
+    read = plural(sources, "source") + (f" ({words(size)})" if words(size) else "") if sources else ""
     if whole_course:
         parts = [p for p in (read, plural(assignments, "assignment") if assignments else "",
                              "all at once" if long_context else "") if p]

@@ -258,18 +258,19 @@ def test_counts_scores_and_ages():
             -100: "Read just now"}
     assert {gap: S.last_read(None if gap is None else TS - gap, TS) for gap in ages} == ages
     assert S.made(TS - 7200, TS) == "Made 2 hours ago"
-    assert [S.chars(n) for n in (850, -3, 4200, 1000, 48_000, 12_345, 1_200_000, 999_600)] == [
-        "850 chars", "0 chars", "4.2k chars", "1k chars", "48k chars", "12k chars", "1.2M chars", "1M chars"]
+    assert [S.words(n) for n in (850, 0, 3, 60, 4200, 48_000, 12_345, 1_200_000)] == [
+        "about 140 words", "", "", "about 10 words", "about 700 words", "about 8,000 words", "about 2,100 words",
+        "about 200,000 words"]
     assert [S.edited(t, NOW) for t in (TS - 3600, TS - 90_000, at(3, 9).timestamp(), None)] == [
         "Edited today", "Edited yesterday", "Edited Nov 3", ""]
 
 
 def test_what_a_request_says_it_is_reading():
     assert S.progress("quiz") == "Writing a quiz…"
-    assert S.progress("guide", 3, 48_000) == "Reading 3 sources (48k chars)… writing your study guide"
-    assert S.progress("flashcards", 1, 900) == "Reading 1 source (900 chars)… making flash cards"
+    assert S.progress("guide", 3, 48_000) == "Reading 3 sources (about 8,000 words)… writing your study guide"
+    assert S.progress("flashcards", 1, 900) == "Reading 1 source (about 150 words)… making flash cards"
     assert S.progress("guide", 2, 120_000, "BIO 10", 5, True) == (
-        "Reading all of BIO 10: 2 sources (120k chars), 5 assignments, all at once… writing your study guide")
+        "Reading all of BIO 10: 2 sources (about 20,000 words), 5 assignments, all at once… writing your study guide")
     assert S.progress("lesson", whole_course="History") == "Reading all of History… writing a lesson"
     assert S.progress("guide", whole_course="History",
                       assignments=1).startswith("Reading all of History: 1 assignment…")

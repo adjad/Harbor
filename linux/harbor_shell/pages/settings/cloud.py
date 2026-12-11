@@ -112,6 +112,7 @@ class CloudPart(Part):
         super().__init__(ctx)
         self.keyring = self.adopt(KeyringPart(ctx, "cloud"))
         self.keyring.opened = self._opened
+        self.alone = False                          # no model can run on this computer
         self.settings: dict | None = None
         self.offline, self.problem = "", ""
         self.busy = ""                              # what is being done, in words
@@ -548,7 +549,8 @@ class CloudPart(Part):
                 spec.Switch(f"Use the cloud model for {title}", kind in on, ("cloud_kind", kind), free, amber=True),),
                 key=f"cloud:{kind}"))
         rows.append(spec.Note("Nothing stays only on this computer while this is on." if EVERYTHING in on else
-                              "What you leave off stays with the model on this computer."))
+                              "Harbor can't do what you leave off, because no model runs on this computer."
+                              if self.alone else "What you leave off stays with the model on this computer."))
         return rows
 
     def _consent(self, kinds: list[str], *yes: Any) -> spec.Confirm:

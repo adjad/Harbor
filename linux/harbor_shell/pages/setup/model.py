@@ -183,6 +183,7 @@ class SetupModel(spec.Model):
                 part.saved = self.brain.refresh
                 if not self.brain.ready:        # with no model here, the provider answers everything
                     part.prefer("everything")
+                part.alone = self.brain.phase() == "none"
         return self._made[name]
 
     def _load_step(self) -> None:
