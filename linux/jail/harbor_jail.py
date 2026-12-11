@@ -35,8 +35,7 @@ import struct
 import sys
 
 REFUSED = 125
-# The first is a copy that Harbor's AppArmor profile (linux/jail/apparmor/harbor-bwrap)
-# names, for Ubuntu 23.10 and later. Nothing on PATH is ever looked up.
+# The first is a copy that an AppArmor profile from Harbor's package may name, for Ubuntu 23.10 and later. Nothing on PATH is ever looked up.
 BWRAPS = ("/usr/lib/harbor/harbor-bwrap", "/usr/bin/bwrap")
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 # How to reach the keyring, the desktop and Harbor. The seccomp filter is what keeps a
