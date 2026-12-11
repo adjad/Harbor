@@ -31,7 +31,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator
 
+from service import hostplatform
 from service.assistant.outbox import request as app_request
+from service.providers.mail import wording
 from service.platforms.base import PLATFORM_IDS, chat_app_names
 from service.tools.registry import not_done, register
 from service.tools.timeranges import WHEN_ARG
@@ -105,6 +107,14 @@ def _script_files_preview(args: dict) -> str:
 FORWARD_NOTE_IS_PLAIN = ("With a note, Mail sends this forward as plain text: the original's "
                          "formatting isn't kept, and an email with attachments can't be "
                          "forwarded with a note.")
+# On Linux Harbor builds the forward itself: the note goes above the original, which is kept whole.
+FORWARD_NOTE_KEPT_LINUX = "The note goes above the original, which keeps its formatting and attachments."
+
+
+def _forward_note_line() -> str:
+    return FORWARD_NOTE_KEPT_LINUX if hostplatform.IS_LINUX else FORWARD_NOTE_IS_PLAIN
+
+
 _FORWARD_NOT_FOUND = ("(Harbor couldn't find this email in the mail it has read, "
                       "so it can't show the subject or sender.)")
 
@@ -271,7 +281,7 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         return ("".join(f"{line}\n" for line in about)
                 + f"Forward message {args.get('message_id', '?')}\n"
                 + ("" if about else _FORWARD_NOT_FOUND + "\n") + f"To: {to}"
-                + (f"\n\nNote:\n{_clip_preview(note)}\n\n{FORWARD_NOTE_IS_PLAIN}" if note
+                + (f"\n\nNote:\n{_clip_preview(note)}\n\n{_forward_note_line()}" if note
                    else "\n\n(no note: the original goes with its formatting and attachments)"))
     if tool in ("send_message", "draft_message"):
         to = _card_recipient(str(args.get("to", "")),
@@ -744,6 +754,14 @@ def _split_recipients(value: str) -> list[str]:
     return [p.strip() for p in re.split(r"[,;]", value or "") if p.strip()]
 
 
+def _unknown_text(lead: str, *, linux: str = "") -> str:
+    """An unknown outcome: said as it is, with where to look, and never retried automatically.
+    On Linux the place to look is the account's Sent mail, not Mail."""
+    if hostplatform.IS_LINUX:
+        return f"{linux or lead} {wording.CHECK_SENT}; do not retry automatically."
+    return f"{lead} Check Mail before trying again; do not retry automatically."
+
+
 def _not_sent(text: str, *, question: str = "", needs_recipient: bool = False) -> str:
     """Mark a result as proof that nothing went out (see registry._NotSentResult).
 
@@ -764,6 +782,20 @@ _NO_OWN_HANDLE_EMAIL = ("I don't know your own email address: Harbor takes it fr
 _NO_OWN_HANDLE_TEXT = ("I don't know your own number or address: Harbor has no phone number for "
                        "you, and takes your address from the accounts set up in Mail, where "
                        "none has synced yet. What number or address should I use?")
+
+
+def _no_own_handle_question(want_email: bool) -> str:
+    if want_email and hostplatform.IS_LINUX:
+        return ("I don't know your own email address: Harbor takes it from the accounts connected in "
+                f"{wording.ACCOUNTS_PLACE}, and none has synced yet. What address should I use?")
+    return _NO_OWN_HANDLE_EMAIL if want_email else _NO_OWN_HANDLE_TEXT
+
+
+def _own_address_source(want_email: bool) -> str:
+    """Where Harbor takes the person's own address from, as it reads in the model's note."""
+    if want_email and hostplatform.IS_LINUX:
+        return f"the accounts connected in {wording.ACCOUNTS_PLACE}"
+    return "the accounts set up in Mail"
 
 
 def _names_user(name: str) -> bool:
@@ -805,11 +837,11 @@ def _own_recipient(name: str, *, want_email: bool = False) -> tuple[str, str] | 
     what = "email address" if want_email else "phone number or address"
     return "", _not_sent(
         (f"(NOT sent — the user asked to send this to themselves, but Harbor knows no {what} "
-         "of theirs: it has no phone number for them, and their own address comes only from "
-         "the accounts set up in Mail, where none has synced yet. Ask the user which "
+         f"of theirs: it has no phone number for them, and their own address comes only from "
+         f"{_own_address_source(want_email)}, where none has synced yet. Ask the user which "
          f"{'address' if want_email else 'number or address'} to use — don't guess, and "
          "don't look their name up as a contact.)"),
-        question=_NO_OWN_HANDLE_EMAIL if want_email else _NO_OWN_HANDLE_TEXT,
+        question=_no_own_handle_question(want_email),
         needs_recipient=True)
 
 
@@ -1296,7 +1328,7 @@ async def send_email(to: str, subject: str, body: str, cc: str = "",
                 and res.get("dispatch_started") is False):
             from service.tools.registry import _OutboundUnknownResult
             return _OutboundUnknownResult(
-                "Email outcome unknown — sending was not confirmed. Check Mail before trying again; do not retry automatically.",
+                _unknown_text("Email outcome unknown — sending was not confirmed."),
                 operation="send_email", action_id=res.get("action_id") or "")
         return _not_sent(f"(the email was NOT sent: {res.get('error') or 'unknown error'})")
     _note_verified_send(f"the email to {', '.join(recipients)}")
@@ -1639,12 +1671,13 @@ async def reply_to_email(message_id: str, body: str, reply_all: bool = False,
             return _not_sent(f"(reply NOT sent: {res.get('error') or 'publication did not start'})")
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
-            "Reply outcome unknown — sending was not confirmed. Check Mail before trying again; do not retry automatically.",
+            _unknown_text("Reply outcome unknown — sending was not confirmed."),
             operation="reply_to_email", action_id=res.get("action_id") or "")
     if res.get("accepted") is not True or not envelope_matches(res.get("reply"), expected):
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
-            "Reply outcome unknown — the bridge did not confirm the approved reply. Check Mail before trying again; do not retry automatically.",
+            _unknown_text("Reply outcome unknown — the bridge did not confirm the approved reply.",
+                          linux="Reply outcome unknown — the approved reply was not confirmed."),
             operation="reply_to_email", action_id=res.get("action_id") or "")
     _note_verified_send("the email reply to " + (", ".join(expected["to"]) or "the sender"))
     await _answered_in_brief("mail", message_id=expected["message_id"], account=expected["account"],
@@ -1691,7 +1724,10 @@ async def prepare_reply_args(args: dict) -> tuple[dict | None, str]:
             or (account and envelope["account"] != account)
             or (account_id and envelope["account_id"] != account_id)
             or not envelope["content"].startswith(body)):
-        return None, "I couldn’t verify the outgoing reply in Mail. Nothing was sent. Refresh the email or choose its account and try again."
+        return None, (
+            "I couldn’t verify the outgoing reply. Nothing was sent. Refresh the email or choose its account and try again."
+            if hostplatform.IS_LINUX else
+            "I couldn’t verify the outgoing reply in Mail. Nothing was sent. Refresh the email or choose its account and try again.")
     return {"message_id": message_id, "account": envelope["account"],
             "body": body, "reply_all": bool(args.get("reply_all")),
             "expected_reply": envelope}, ""
@@ -1745,6 +1781,9 @@ async def draft_email(to: str, subject: str, body: str, cc: str = "") -> str:
     })
     if not res.get("ok"):
         return f"(the draft was NOT created: {res.get('error') or 'unknown error'})"
+    if hostplatform.IS_LINUX:
+        return (f"Draft prepared to {', '.join(resolved)} — nothing has been "
+                "sent. Tell the user to review it and send it themselves.")
     return (f"Draft opened in Mail to {', '.join(resolved)} — nothing has been "
             "sent. Tell the user to review it and hit send.")
 
@@ -1918,13 +1957,14 @@ async def forward_email(message_id: str, to: str, note: str = "",
                 and res.get("dispatch_started") is False):
             from service.tools.registry import _OutboundUnknownResult
             return _OutboundUnknownResult(
-                "Forward outcome unknown — sending was not confirmed. Check Mail before trying again; do not retry automatically.",
+                _unknown_text("Forward outcome unknown — sending was not confirmed."),
                 operation="forward_email", action_id=res.get("action_id") or "")
         return _not_sent(f"(the forward was NOT sent: {res.get('error') or 'unknown error'})")
     if not _forward_confirmed(res.get("forward"), message_id, resolved):
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
-            "Forward outcome unknown — Mail did not confirm this forward. Check Mail before trying again; do not retry automatically.",
+            _unknown_text("Forward outcome unknown — Mail did not confirm this forward.",
+                          linux="Forward outcome unknown — this forward was not confirmed."),
             operation="forward_email", action_id=res.get("action_id") or "")
     _note_verified_send(f"the forward to {', '.join(_named(r) for r in resolved)}")
     return f"Forwarded to {', '.join(_named(r) for r in resolved)}."

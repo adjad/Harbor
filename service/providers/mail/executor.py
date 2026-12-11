@@ -312,3 +312,21 @@ async def flag_email(payload: dict) -> dict:
 HANDLERS = {"send_email": send_email, "prepare_email_reply": prepare_email_reply, "reply_to_email": reply_to_email,
             "forward_email": forward_email, "archive_email": archive_email, "mark_email_read": mark_email_read,
             "flag_email": flag_email}
+
+
+def for_outbox(handler):
+    """`handler` as service/linux/executors.py runs it. There a returned dict can't prove
+    that nothing was sent; only raising NotAttempted can, so each refusal is raised."""
+    async def run(event: dict) -> dict:
+        result = await handler(event)
+        if result.get("status") == "not_attempted":
+            from service.linux import executors
+            raise executors.NotAttempted(result["error"])
+        return result
+    return run
+
+
+def register() -> None:
+    from service.linux import executors
+    for kind, handler in HANDLERS.items():
+        executors.register(kind, for_outbox(handler) if kind in SENDS else handler)

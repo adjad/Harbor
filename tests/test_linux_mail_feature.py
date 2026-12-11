@@ -1,0 +1,65 @@
+"""Which mail tools Harbor offers on Linux, by what is connected (service/linux/features/mail.py)."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from service.providers.mail import accounts
+from service.providers.mail.base import MODIFY, READ, SEND, Account
+
+_SPEC = importlib.util.spec_from_file_location(
+    "linux_mail_feature", Path(__file__).resolve().parents[1] / "service/linux/features/mail.py")
+mail = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(mail)
+
+
+def connected(monkeypatch, *found: Account):
+    monkeypatch.setattr(accounts, "everyone", lambda: {a.address: a for a in found})
+    return mail.tools()
+
+
+def account(*capabilities, name="a@example.test", expired=False) -> Account:
+    return Account(name, "imap", frozenset(capabilities), auth_expired=expired)
+
+
+def working(states) -> set[str]:
+    return {name for name, why in states.items() if not why}
+
+
+def test_nothing_connected(monkeypatch):
+    states = connected(monkeypatch)
+    assert working(states) == set() and set(states.values()) == {mail._CONNECT}
+    assert mail.doctor()[0][1] == "missing"
+
+
+def test_a_full_account(monkeypatch):
+    states = connected(monkeypatch, account(READ, SEND, MODIFY))
+    assert working(states) == set(states) and mail.doctor()[0][1] == "ok"
+
+
+def test_a_read_only_account(monkeypatch):
+    states = connected(monkeypatch, account(READ))
+    assert working(states) == {*mail.READS, "draft_email"}
+    assert states["send_email"] == mail._NO_SENDING and states["email_triage"] == mail._NO_CHANGES
+    assert mail.doctor()[0][1] == "limited"
+
+
+def test_an_expired_account_keeps_its_saved_mail_but_never_sends(monkeypatch):
+    states = connected(monkeypatch, account(READ, SEND, MODIFY, expired=True))
+    assert working(states) == {*mail.READS, "draft_email"} and states["reply_to_email"] == mail._RECONNECT
+    states = connected(monkeypatch, account(READ, SEND, MODIFY, expired=True), account(READ, name="b@example.test"))
+    assert states["send_email"] == mail._NO_SENDING
+
+
+def test_every_tool_named_is_one_harbor_has():
+    import service.tools  # noqa: F401 - registers every tool
+    from service.tools.registry import REGISTRY
+    assert set(mail.tools()) <= set(REGISTRY)
+
+
+@pytest.mark.parametrize("word", ["notch", "Mac", "System Settings", "Apple", "Keychain", "Mail.app"])
+def test_the_wording_is_for_this_computer(word):
+    text = Path(_SPEC.origin).read_text(encoding="utf-8")
+    assert word not in text

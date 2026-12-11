@@ -1,0 +1,63 @@
+"""Mail on Linux: the mail tools' state, and the parts that start with the service.
+
+Harbor reads and sends mail itself here (service/providers/mail), from the accounts
+connected in Settings: Google, or any address over IMAP and SMTP.
+"""
+from __future__ import annotations
+
+import logging
+
+AREA = "mail"
+log = logging.getLogger(__name__)
+
+_CONNECT = "No email account is connected. Connect one in Harbor's Settings, under Accounts."
+_RECONNECT = "The sign-in for your email account has expired. Reconnect it in Harbor's Settings, under Accounts."
+_NO_SENDING = "Harbor can read your email but isn't allowed to send. Allow sending in Harbor's Settings, under Accounts."
+_NO_CHANGES = "Harbor can read this email account but can't archive, flag or mark its mail."
+
+READS = ("view_emails", "summarize_emails", "triage_inbox", "scan_subscriptions", "read_email_attachments",
+         "save_email_attachment")
+SENDS = ("send_email", "reply_to_email", "forward_email")
+
+
+def _accounts() -> list:
+    from service.providers.mail import accounts
+    return list(accounts.everyone().values())
+
+
+def tools() -> dict[str, str]:
+    from service.providers.mail.base import MODIFY, SEND
+    found = _accounts()
+    working = [a for a in found if not a.auth_expired]
+    # Mail already read stays readable while a sign-in is expired; only new mail is missing.
+    read = "" if found else _CONNECT
+    blocked = _CONNECT if not found else "" if working else _RECONNECT
+    send = blocked or ("" if any(SEND in a.capabilities for a in working) else _NO_SENDING)
+    change = blocked or ("" if any(MODIFY in a.capabilities for a in working) else _NO_CHANGES)
+    return {**dict.fromkeys(READS, read), **dict.fromkeys(SENDS, send), "draft_email": read, "email_triage": change}
+
+
+def doctor() -> list[tuple[str, str, str]]:
+    from service.providers.mail.base import SEND
+    found = _accounts()
+    if not found:
+        return [("Mail", "missing", _CONNECT)]
+    expired = sum(a.auth_expired for a in found)
+    count = f"{len(found)} email account{'s' if len(found) != 1 else ''} connected"
+    if expired:
+        return [("Mail", "limited", f"{count}; {expired} need{'s' if expired == 1 else ''} signing in again.")]
+    if not any(SEND in a.capabilities for a in found):
+        return [("Mail", "limited", f"{count}, for reading only.")]
+    return [("Mail", "ok", f"{count}.")]
+
+
+def start(app) -> None:
+    from service.linux import capabilities
+    from service.providers.mail import executor, reader
+    executor.register()
+    capabilities.background(reader.run(), "mail sync")
+    try:
+        from service.providers.mail import connect
+        connect.register()
+    except Exception:  # noqa: BLE001 - without its Settings row, connected mail still works
+        log.exception("the email row in Settings could not be added")

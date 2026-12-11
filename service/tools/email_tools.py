@@ -60,6 +60,8 @@ from service.tools.timeranges import PERIOD_ARG, BadPeriod, resolve_span
 from service.tools import cache_store
 from service.tools.registry import register
 from service.tools.untrusted import EMAIL_BODY, fence, neutralize
+from service import hostplatform
+from service.providers.mail import wording
 
 
 # Legacy shared token ceiling imported by imessage_tools.
@@ -381,8 +383,15 @@ def native_email_accounts() -> list[dict]:
 
 
 def configure_external_accounts(accounts: dict[str, dict]) -> None:
-    """Only exact addresses or an explicit user-selected native ID are covered."""
+    """Only exact addresses or an explicit user-selected native ID are covered.
+
+    Callers name the Google accounts. On Linux the other mailboxes Harbor reads itself
+    (service/providers/mail) belong to the same list, whoever calls."""
     global _external_accounts
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.providers.mail import reader
+        accounts = {**reader.connected(), **accounts}
     selected = {}
     for address, config in accounts.items():
         key = address.strip().lower()
@@ -785,11 +794,20 @@ def set_email_availability(available: bool, reason: str = "",
 def _no_inbox_message() -> str:
     """The right 'no data' message for the CURRENT sync state — only blames
     permission when the sync actually failed."""
+    linux = hostplatform.IS_LINUX
+    if linux and not _external_accounts:
+        return wording.NO_ACCOUNT
     if _external_accounts and not any(item.get("headers") is not None for item in _external_accounts.values()):
-        return ("I couldn’t refresh email from Google. No verified provider snapshot is available. "
+        return (("I couldn’t refresh your email. No verified mail snapshot is available. " if linux else
+                 "I couldn’t refresh email from Google. No verified provider snapshot is available. ")
                 + email_freshness_warning())
     if _email_available is False and _external_fresh():
         return "No emails found."
+    if _email_available is False and linux:
+        # Only a reader outside the service can say so on Linux; there is no permission to fix.
+        reason = (_email_reason or "Harbor couldn't read your mail").strip().rstrip(".")
+        return (f"I couldn’t refresh your mail: {reason}. No usable cached emails are available, "
+                f"so I couldn’t verify your inbox. {wording.RECONNECT_HINT} Then try again.")
     if _email_available is False:
         # The readers' reasons are whole sentences: no doubled period inside ours.
         reason = (_email_reason or "Mail Automation access isn't granted").strip().rstrip(".")
@@ -813,6 +831,9 @@ def _no_inbox_message() -> str:
         return "No emails found."
     # Never synced yet — could be a just-launched race OR missing permission; don't
     # assert either. (Mail syncs within ~15s of launch; a retry usually resolves it.)
+    if linux:
+        return ("(No inbox data yet — Harbor may still be reading your mail after launch. "
+                "Try again in a moment.)")
     return ("(No inbox data yet — Mail may still be syncing after launch. Try again in "
             "a moment. If it keeps saying this, grant Harbor Automation access in System "
             "Settings ▸ Privacy & Security ▸ Automation ▸ Harbor ▸ Mail.)")
@@ -988,6 +1009,8 @@ def _open_mail_hint(address: str) -> str:
     macOS has refused Harbor Mail. macOS can't say so while Mail is closed, so before
     the first refusal this is "can", not a promise."""
     item = _external_accounts.get(address) or {}
+    if hostplatform.IS_LINUX:
+        return ""         # no other mail app holds this account
     if not item.get("auth_expired") or _email_read_source in _LIVE_MAIL_SOURCES or _mail_automation_refused:
         return ""
     if not any(_covered_source(row["name"], row["id"], address, item) for row in native_email_accounts()):
@@ -1005,18 +1028,32 @@ def email_freshness_warning(account: str | None = None, *, part: str = "headers"
             continue
         last = (datetime.fromtimestamp(item["last_success"]).strftime("%b %-d, %-I:%M %p")
                 if item["last_success"] else "unknown")
-        if item["source"] == "gmail":
+        if item["source"] == "gmail" and hostplatform.IS_LINUX:
+            reason = item["error"] or "a current refresh has not completed"
+            kind = "mail history cache" if part == "history" else "mail cache"
+            warnings.append(f"{item['account']}: Harbor's {kind} is stale or unverified; last successful refresh {last}. "
+                            f"{reason}.")
+        elif item["source"] == "gmail":
             reason = item["error"] or "a current Google refresh has not completed"
             kind = "Gmail history cache" if part == "history" else "Gmail cache"
             warnings.append(f"{item['account']}: {kind} is stale or unverified; last successful refresh {last}. {reason}."
                             + _open_mail_hint(item["account"]))
+        elif hostplatform.IS_LINUX:
+            failure = f" The latest refresh failed: {item['error']}." if item["error"] else ""
+            warnings.append(f"{item['account']}: Email is from Harbor's saved copy. Newer messages may be missing; "
+                            f"server freshness is unverified (last {'history ' if part == 'history' else ''}read {last}). "
+                            f"Harbor will check again on its next refresh.{failure}")
         else:
             failure = f" The latest Mail refresh failed: {item['error']}." if item["error"] else ""
             warnings.append(f"{item['account']}: Email is from Mail’s local cache. Newer messages may be missing; "
                             f"server freshness is unverified (last local {'history ' if part == 'history' else ''}read {last}). "
                             f"To check for newer mail, open Mail and let it refresh.{failure}")
     # Preserve the native diagnostic for successful empty local-index scans, too.
-    if not details and _email_read_source == "local_index":
+    if not details and _email_read_source == "local_index" and hostplatform.IS_LINUX:
+        warnings.append("Email is from Harbor's saved copy. Newer messages may be missing; "
+                        "server freshness is unverified. Harbor will check again on its next refresh."
+                        + (f" The latest refresh failed: {_email_reason}." if _email_available is False and _email_reason else ""))
+    elif not details and _email_read_source == "local_index":
         warnings.append("Email is from Mail’s local cache. Newer messages may be missing; "
                         "server freshness is unverified. To check for newer mail, open Mail and let it refresh."
                         + (f" The latest Mail refresh failed: {_email_reason}." if _email_available is False and _email_reason else ""))
@@ -1053,6 +1090,8 @@ def _disclose_mail_freshness(function):
 
 def email_syncing_message() -> str:
     """Directly user-facing launch-race response (safe to short-circuit)."""
+    if hostplatform.IS_LINUX and not _external_accounts:
+        return wording.NO_ACCOUNT        # nothing will ever sync: don't promise it
     return ("Harbor is still syncing your email after launch, so I’m holding off "
             "on the mail summary rather than showing you an incomplete one. "
             "Try again in a moment.")
@@ -1603,6 +1642,8 @@ async def ensure_reply_source(timeout_seconds: float = 2.5) -> None:
     meta = raw_reference_metadata()
     if meta["available"] and meta["complete"]:
         return
+    if hostplatform.IS_LINUX:
+        return        # no app to ask: the service's own sync loop keeps the mail current
     from service.assistant.hub import hub
     generation = _raw_reference_scan.get("synced_at")
     await hub.publish({"type": "sync_emails_now"})
@@ -2616,7 +2657,7 @@ def _unread_rows(rows: list) -> tuple[list, str]:
     known = [r for r in rows if r[4] is not None]
     if not known:
         return [], ("(Read/unread status isn't in the mail cache yet — it "
-                    "arrives on the next Mail sync, usually within 5 minutes. "
+                    f"arrives on the next {'mail' if hostplatform.IS_LINUX else 'Mail'} sync, usually within 5 minutes. "
                     "Tell the user you can't check unread just yet rather than "
                     "saying they have none.)")
     stale = len(rows) - len(known)
@@ -2672,7 +2713,11 @@ async def _ensure_email_cache(*, want_raw: bool = False,
     except Exception:  # Optional provider availability must not disable native Mail.
         for address in list(_external_accounts):
             for part in parts:
-                external_email_error(address, part, "Google refresh is unavailable; showing the last available cache")
+                external_email_error(address, part, (
+                    "Harbor couldn't refresh your mail; showing the last available cache" if hostplatform.IS_LINUX
+                    else "Google refresh is unavailable; showing the last available cache"))
+    if hostplatform.IS_LINUX:
+        return        # the provider refresh above is the whole refresh: there is no app to ask
     sources = email_source_details(part="raw" if want_raw else "headers")
     refresh_local = (
         any(not row["fresh"] for row in sources) or
@@ -2822,12 +2867,16 @@ def _raw_account_scope(rows: list[dict], account: str | None) -> tuple[list[dict
     keys, groups = _resolve_account_groups(account, rows + retained)
     if not keys:
         return [], (f"(error: no cached email account matches {account!r}. "
-                    "Choose an account from the synced Mail data; no other account was searched.)")
+                    + ("Choose one of the connected accounts; no other account was searched.)"
+                       if hostplatform.IS_LINUX else
+                       "Choose an account from the synced Mail data; no other account was searched.)"))
     if len(keys) != 1:
         choices = "; ".join(f"{', '.join(sorted(groups[key]['labels']))} (account ID: {key[1] or 'unavailable'})"
                             for key in sorted(keys))
         return [], (f"(error: several email accounts match {account!r}: {choices}. "
-                    "Which one? Use an exact account ID, or rename the accounts in Mail and sync again.)")
+                    + ("Which one? Use an exact account ID or the account's full address.)"
+                       if hostplatform.IS_LINUX else
+                       "Which one? Use an exact account ID, or rename the accounts in Mail and sync again.)"))
     key = next(iter(keys))
     exact_id = account.strip() in groups[key]["ids"]
     provided = [(address, item) for address, item in _external_accounts.items()
@@ -4423,10 +4472,11 @@ def _beyond_reach_text() -> str:
     try:
         from service import gmail_source
         if gmail_source.connected_accounts():
-            parts.append("Gmail's All Mail (archived mail included)")
+            parts.append("archived mail in your connected accounts" if hostplatform.IS_LINUX
+                         else "Gmail's All Mail (archived mail included)")
     except Exception:  # noqa: BLE001
         pass
-    if native_email_accounts():
+    if native_email_accounts() and not hostplatform.IS_LINUX:
         parts.append("the sender and subject of Apple Mail's Archive and other folders")
     return (", plus " + " and ".join(parts)) if parts else ""
 
@@ -4450,7 +4500,8 @@ async def _search_beyond_inbox(query: str, account: str | None, start: float | N
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — a failed widen never fails the search
-            notes.append("Gmail's All Mail (archived mail) couldn't be searched just now")
+            notes.append("Archived mail couldn't be searched just now" if hostplatform.IS_LINUX
+                         else "Gmail's All Mail (archived mail) couldn't be searched just now")
             return
         for hit in hits:
             for row in _parse_raw_text(hit["record"]):
@@ -4459,8 +4510,8 @@ async def _search_beyond_inbox(query: str, account: str | None, start: float | N
                 gmail_rows.append(row)
 
     async def apple() -> None:
-        if not native_email_accounts():
-            return
+        if hostplatform.IS_LINUX or not native_email_accounts():
+            return        # no Apple source on Linux: said nowhere, asked of nobody
         from service.mail_memory import bridge
         try:
             rows, _capped = await bridge.read_archive(words, since=start or 0.0, until=end or 0.0,
@@ -4537,10 +4588,12 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
     if _email_available is False and not _raw_emails.strip():
         return _no_inbox_message()
     if not _raw_emails.strip() and inventory is None:
-        return ("(No raw email content cached right now — either Mail.app hasn't synced "
-                "yet, or the cache expired and is waiting on the next body "
-                "sync. Try again shortly, or use summarize_emails for a header digest in the "
-                "meantime.)")
+        return (("(No raw email content cached right now — either Harbor hasn't read your mail "
+                 if hostplatform.IS_LINUX else
+                 "(No raw email content cached right now — either Mail.app hasn't synced ")
+                + ("yet, or the cache expired and is waiting on the next body "
+                   "sync. Try again shortly, or use summarize_emails for a header digest in the "
+                   "meantime.)"))
     label = "your recent inbox"
     start: float | None = None
     end: float | None = None
@@ -4612,7 +4665,8 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
                     f"{len(header_hits)} older {'unread ' if unread else ''}"
                     f"{'email matches' if len(header_hits) == 1 else 'emails match'} "
                     "by sender or subject. Only these headers are saved, not the text, so say that "
-                    f"plainly and point the user to Mail for the rest.\n\n{lines}"
+                    f"plainly and point the user to {'their email account' if hostplatform.IS_LINUX else 'Mail'} "
+                    f"for the rest.\n\n{lines}"
                     + (f"\n(+{more} more)" if more > 0 else "")
                     + (f"\n\n{note_beyond.strip()}" if note_beyond else ""))
         if not rows:
@@ -4730,7 +4784,7 @@ async def view_emails_impl(query: str | None = None, day: str | None = None,
     outside = sum(1 for r in fitted.rows if r.get("_mailbox"))
     if outside:
         trailer += (f"\n\n{outside} of the emails above {'is' if outside == 1 else 'are'} archived "
-                    "(in Gmail's All Mail, not the Inbox).")
+                    + ("(outside the Inbox)." if hostplatform.IS_LINUX else "(in Gmail's All Mail, not the Inbox)."))
     if note_beyond:
         trailer += f"\n\n{note_beyond.strip()}"
     return note + coverage + "\n\n---\n\n".join(blocks) + trailer
@@ -4880,8 +4934,13 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
     each linked Gmail account's SENT label (gmail_source._sync_sent, about the
     last week). The same email seen through both is shown once (2026-10-29 Ask eval)."""
     from service import gmail_source
-    from service.mail_memory import bridge
+    linux = hostplatform.IS_LINUX
+    bridge = None
+    if not linux:
+        from service.mail_memory import bridge
     accounts = gmail_source.connected_accounts()
+    if linux and not accounts:
+        return wording.NO_ACCOUNT
     label = f"the last {gmail_source.SENT_DAYS} days"
     now = time.time()
     gmail_reach = now - gmail_source.SENT_DAYS * 86400
@@ -4899,7 +4958,8 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
             return f"(couldn't understand the date {day!r} — use 'today', 'yesterday', or YYYY-MM-DD)"
     days = (gmail_source.SENT_DAYS if default_window
             else max(1, math.ceil((now - start) / 86400)))
-    native, problem, capped = await _native_sent(min(days, bridge.SENT_DAYS_MAX))
+    # Linux has no second source here: no app to ask, so nothing is read, reported or noted.
+    native, problem, capped = ([], "", False) if linux else await _native_sent(min(days, bridge.SENT_DAYS_MAX))
     if problem and not native and not accounts:
         return (f"I couldn't read your sent mail: {problem}. No Gmail account is linked in "
                 "Settings › Privacy to read it from instead.")
@@ -4926,15 +4986,16 @@ async def sent_emails_view(query: str | None = None, day: str | None = None, cou
             keyless.append(r)
             unique.append(r)
     rows = unique
-    sources = (["Apple Mail"] if not problem else []) + sorted(accounts)
+    sources = (["Apple Mail"] if not problem and not linux else []) + sorted(accounts)
     notes = []
     if problem:
         notes.append(f"Apple Mail's Sent mailbox wasn't read: {problem}.")
     if accounts and start < gmail_reach:
-        notes.append(f"Gmail's sent mail goes back only {gmail_source.SENT_DAYS} days.")
+        notes.append((f"Sent mail goes back only {gmail_source.SENT_DAYS} days." if linux
+                      else f"Gmail's sent mail goes back only {gmail_source.SENT_DAYS} days."))
     if capped:
         notes.append(f"Apple Mail's list stops at its newest {len(native)} sent emails.")
-    if days > bridge.SENT_DAYS_MAX:
+    if not linux and days > bridge.SENT_DAYS_MAX:
         notes.append(f"Apple Mail's sent mail is read back {bridge.SENT_DAYS_MAX} days at most.")
     if not rows:
         what = f" matching “{query}”" if query else ""
