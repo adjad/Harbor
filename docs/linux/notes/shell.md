@@ -10,8 +10,10 @@
   Escape or no answer never counts as a yes.
 - If that happens while you are on another page, Ask gets a mark and a line at the bottom of the card takes you there.
 - A drafted text stays until you send it or throw it away, also when you ask something else meanwhile.
-- The status icon shows when Harbor is working, how much is due, and downloads.
+- The status icon shows when Harbor is working, how much is due, and downloads. On GNOME the extension's button in the
+  top bar replaces it: tap or click to open Harbor, right-click or hold for a menu with Settings and Quit.
 - `harbor ctl` opens and closes it, or starts Ask, voice or search, from your own shortcuts.
+- A screen reader says each answer when it is finished, unless Harbor's own voice reads it.
 - Works with the keyboard alone, with screen readers (package at-spi2-core), on sharp screens, and with animations
   turned off.
 

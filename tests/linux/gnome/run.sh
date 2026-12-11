@@ -27,9 +27,10 @@ inner() {
   gsettings set org.gnome.shell enabled-extensions "['$uuid']"
   # "Screen Lock disabled" would cover the card in the pictures.
   gsettings set org.gnome.desktop.notifications show-banners false
+  # --unsafe-mode lets drive_extension.py pretend a finger and a mouse from inside the shell.
   case "$mode" in
-    headless) gnome-shell --headless --wayland --no-x11 --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
-    nested) gnome-shell --nested --wayland --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
+    headless) gnome-shell --unsafe-mode --headless --wayland --no-x11 --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
+    nested) gnome-shell --unsafe-mode --nested --wayland --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
   esac
   shell_pid=$!
   trap 'kill $shell_pid 2>/dev/null || true' EXIT

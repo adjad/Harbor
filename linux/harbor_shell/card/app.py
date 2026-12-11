@@ -162,7 +162,8 @@ class App:
             chosen = self._window_place()
             if self.bus is not None and "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
                 self.extension = GnomeExtension(self.bus, edge=self._pushed_gnome, key=self._extension_key,
-                                                button=self._extension_button, changed=self._extension_changed)
+                                                button=self._extension_button, chosen=self._extension_chosen,
+                                                changed=self._extension_changed)
                 refresh_seen(self.bus)      # whether a log-out is still due after adding the extension
         self.card.place(chosen)
         self.card.closed = self._closed
@@ -224,6 +225,15 @@ class App:
             self.card.placement.open(None, "exclusive")
         self._share_keys()
         self._show_status()
+        if present:
+            self.extension.version(self._one_icon)
+        elif self.tray:
+            self.tray.set_shown(True)
+
+    def _one_icon(self, version: int) -> None:
+        """GNOME's own button stands in for the status icon once it has the icon's menu too."""
+        if self.tray and self.extension.present:
+            self.tray.set_shown(version < 2)
 
     def _share_keys(self) -> None:
         """The extension takes the keys only where the desktop has no other way to give them."""
@@ -241,6 +251,10 @@ class App:
             self.act("voice")
         else:
             self.card.toggle("icon", monitor)
+
+    def _extension_chosen(self, item: str) -> None:
+        if any(row.id == item and row.enabled and not row.separator for row in self._menu()):
+            self._chosen(item)
 
     # ---- keys, the icon and other programs
 
@@ -350,11 +364,17 @@ class App:
     def _show_status(self) -> None:
         if self.tray:
             self.tray.set_status(self._status)
-            self.tray.refresh_menu()
+        self._refresh_menus()
         if self.extension:
             status = self._status
             self.extension.set_status(status.kind, status.due, -1 if status.download is None else status.download,
                                       status.label)
+
+    def _refresh_menus(self) -> None:
+        if self.tray:
+            self.tray.refresh_menu()
+        if self.extension:
+            self.extension.set_menu([("", "") if row.separator else (row.id, row.title) for row in self._menu()])
 
     def _count(self, page: str, count: int) -> None:
         self._counts[page] = max(0, count)
@@ -411,8 +431,7 @@ class App:
             self._recording(False)
         else:
             self.card.start_pages()
-        if self.tray:
-            self.tray.refresh_menu()
+        self._refresh_menus()
 
     def _learn_abilities(self) -> None:
         """What this computer's service offers. Asked after each connection, since what was sent
@@ -433,8 +452,7 @@ class App:
         if there != (name in self.card.abilities):
             (self.card.abilities.add if there else self.card.abilities.discard)(name)
             self.service.events.emit({"type": "abilities"})
-            if self.tray:
-                self.tray.refresh_menu()
+            self._refresh_menus()
 
     def _recording(self, on: bool) -> None:
         self.card.set_recording(on)

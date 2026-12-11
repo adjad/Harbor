@@ -25,6 +25,7 @@ class AskView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.ctx = ctx
         self.model = AskModel(ctx, self._changed)
+        self.model.say = self._say
         self.voice = Voice(ctx, self._changed, self._heard)
         self._due = self._took = 0
         self._shown: list[tuple[Turn, tuple, Gtk.Widget]] = []
@@ -402,6 +403,11 @@ class AskView(Gtk.Box):
 
     def _key(self, turn: Turn) -> tuple:
         return (turn.text, self.model.can_retry(turn), self._report is turn)
+
+    def _say(self, words: str) -> None:
+        card = self.get_root()      # also while another page is in front
+        if card is not None and card.get_mapped():
+            w.announce(card, words)
 
     def _to_reply(self) -> None:
         """The question at the top and the answer reading down from it, never parked at its last line."""

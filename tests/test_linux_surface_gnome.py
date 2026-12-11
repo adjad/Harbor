@@ -66,7 +66,7 @@ def test_every_bus_member_is_known_to_the_python_side():
 
 def test_every_method_in_the_xml_has_a_handler_that_checks_the_caller():
     names = re.findall(r'<method name="(\w+)"', JS)
-    assert len(names) == 9
+    assert len(names) == 10
     for name in names:
         assert re.search(rf"{name}Async: \(.*?\) => this\._guard\(", JS), name
 

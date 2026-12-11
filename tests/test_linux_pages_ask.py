@@ -662,6 +662,50 @@ def test_errors_and_computers_without_a_voice_stay_quiet(ask):
     assert ask.turns[-1].error and ask.ctx.api.sent("POST", "/voice/speak") == []
 
 
+@pytest.fixture
+def heard(ask):
+    said: list[str] = []
+    ask.say = said.append
+    return said
+
+
+ANSWER = {"type": "delta", "text": "**Two** things:\n\n- [Boat](https://example.com)\n- `oars`"}
+
+
+def test_a_screen_reader_is_told_the_finished_answer_once(ask, heard):
+    stream = send(ask, "What is due?")
+    stream.send(ANSWER)
+    assert heard == []
+    stream.send({"type": "done"})
+    assert heard == ["Harbor: Two things:\nBoat\noars"]
+
+
+@pytest.mark.parametrize("reply, quiet", [({"speaking": True, "id": "v1"}, True), ({"speaking": False}, False), (None, False)])
+def test_an_answer_is_never_said_by_harbors_voice_and_the_screen_reader_both(ask, heard, reply, quiet):
+    ask.ctx.abilities |= {"voice"}
+    if reply:
+        ask.ctx.api.reply("POST", "/voice/speak", reply)
+    send(ask, "What is due?").send(ANSWER, {"type": "done"})
+    assert len(ask.ctx.api.sent("POST", "/voice/speak")) == 1
+    assert heard == ([] if quiet else ["Harbor: Two things:\nBoat\noars"])
+
+
+def test_a_screen_reader_is_told_what_went_wrong_but_not_that_the_person_pressed_stop(ask, heard):
+    send(ask, "What is due?").send({"type": "error", "message": "It broke."})
+    assert heard == ["Harbor couldn't answer: It broke."]
+    send(ask, "And now?").send({"type": "delta", "text": "Well"})
+    ask.stop()
+    assert len(heard) == 1
+
+
+def test_a_draft_is_said_with_the_answer(ask, heard):
+    draft = {"type": "message_draft", "to": "Sam", "text": "Hi"}
+    send(ask, "Text Sam").send({"type": "delta", "text": "Here it is."}, draft, {"type": "done"})
+    send(ask, "Again").send(draft, {"type": "done"})
+    line = "Drafted a text to Sam. It goes only when you press Send."
+    assert heard == [f"Harbor: Here it is.\n{line}", f"Harbor: {line}"]
+
+
 def test_the_microphone_button_stops_the_reading_first(voice):
     voice.spoke({"type": "speaking", "speaking": {"id": "s1"}})
     voice.toggle()

@@ -931,6 +931,19 @@ def inline_markup(text: str, *, code_bg: str | None = "#ffffff1a", link_color: s
         return _esc(s)
 
 
+def read_out(text: str) -> str:
+    """An answer as a screen reader should say it: its words, without the marks that format them."""
+    said = []
+    for block in parse(text):
+        if block.kind == "table":
+            said += [", ".join(plain_text(cell) for cell in row if cell.strip()) for row in block.rows]
+        elif block.kind == "list":
+            said += [(marker + " " if marker != "•" else "") + plain_text(item) for marker, item in block.items]
+        else:
+            said.append(block.body if block.kind == "code" else plain_text(block.body))
+    return "\n".join(line for line in "\n".join(said).split("\n") if line.strip())
+
+
 def plain_text(text: str) -> str:
     """The visible text of inline markdown, for accessibility and tests."""
     s = _clean(text)

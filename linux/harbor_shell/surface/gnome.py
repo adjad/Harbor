@@ -218,12 +218,13 @@ class GnomeExtension:
         edge: Callable[[int], Any],
         key: Callable[[str], Any],
         button: Callable[[int, int], Any],
+        chosen: Callable[[str], Any],
         changed: Callable[[bool], Any],
     ) -> None:
         from gi.repository import Gio
 
         self._conn = connection
-        self._edge, self._key, self._button, self._changed = edge, key, button, changed
+        self._edge, self._key, self._button, self._chosen, self._changed = edge, key, button, chosen, changed
         self.present = False
         self._keys_wanted = False
         self._sub = connection.signal_subscribe(
@@ -253,6 +254,8 @@ class GnomeExtension:
                 self._key(str(args[0]))
             elif name == "ButtonClicked":
                 self._button(int(args[0]), int(args[1]))
+            elif name == "MenuChosen":
+                self._chosen(str(args[0]))
         except Exception:
             pass  # a handler's mistake must not stop the next signal
 
@@ -286,6 +289,10 @@ class GnomeExtension:
 
     def set_status(self, kind: str, count: int, progress: float, label: str) -> None:
         self._call("SetStatus", "(sids)", kind, int(count), float(progress), label)
+
+    def set_menu(self, rows: list[tuple[str, str]]) -> None:
+        """(id, title) for each row of the button's menu; ("", "") is a line between two."""
+        self._call("SetMenu", "(a(ss))", rows)
 
     def grab_keys(self, on: bool) -> None:
         self._keys_wanted = bool(on)

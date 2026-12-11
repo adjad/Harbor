@@ -154,6 +154,11 @@ def read_aloud(where: str, *expected: str, ready: tuple = (), waiting: tuple = (
         check(f"a screen reader can name every control: {where}", reader.poll() == 0)
 
 
+def told() -> list[str]:
+    """Everything a screen reader has been told to say so far."""
+    return [json.loads(line) for line in heard.read_text(encoding="utf-8").splitlines()] if heard.is_file() else []
+
+
 def by_keyboard():
     """Tab reaches every control once around, and shows where it is."""
     if not options.keys:
@@ -271,6 +276,9 @@ def elsewhere(view):
 def steps():
     card, state = app.card, app.card.state
     yield Until(lambda: app.service.state()["state"] == "ready")
+    if options.aloud:
+        yield Until(lambda: "ready" in told(), 10)
+        check("something listens as a screen reader does", "ready" in told())
     yield Until(lambda: card.placement.rung == options.rung, 5)      # the GNOME extension answers later
     check(f"the card uses {options.rung}", card.placement.rung == options.rung, card.placement.rung)
     check("the card opens when Harbor is started", state.open)
@@ -298,10 +306,21 @@ def steps():
     check("it answers", "2:00 PM:" in words(view.talk), words(view.talk))
     check("the bold and the list are drawn, not typed", "**" not in words(view.talk))
     yield from picture("answer")
+    if options.aloud:
+        yield Until(lambda: any(x.startswith("Harbor: ") for x in told()), 5)
+        yield Until(seconds=0.3)
+        answers = [x for x in told() if x.startswith("Harbor: ")]
+        check("a screen reader says the answer once, without its marks", answers == [
+            "Harbor: You have two things today:\n2:00 PM: Call the library about the late book\n"
+            "5:30 PM: Pick up the boat from Priya"], told())
     check("the card grew for the answer", card.window.get_height() > height, card.window.get_height())
 
     yield from send("Move my boat notes to Archive")
     yield Until(lambda: view.model.pending is not None)
+    if options.aloud:
+        yield Until(lambda: any("needs your approval" in x for x in told()), 5)
+        check("and says that it needs an approval, with the choices",
+              [x for x in told() if "Choices: Deny, Always allow, Allow once." in x], told())
     check("it asks before it acts", button(view, "Allow once") and not service.sent("/agent/approve"))
     yield from picture("approval")
     check("the whole card is on the screen", *on_screen())
@@ -450,11 +469,15 @@ app = App(lambda say, agreed: service, found=[*discover()[0], PageSpec("tall", "
     "day", "Day", 30, lambda _ctx: widgets.vbox(widgets.label("Nothing else today."), widgets.button("Plan my day")))])
 app.settings.set("setupFinished", True)
 script, waiting = steps(), None
+heard = Path(home) / "heard.jsonl"
+ear = subprocess.Popen([sys.executable, str(Path(__file__).with_name("hear.py")), str(heard)]) if options.aloud else None
 
 
 GLib.timeout_add(200, lambda: GLib.timeout_add(30, drive) and False)
 GLib.timeout_add_seconds(150, lambda: (failures.append("out of time"), app.gtk.quit()) and False)
 code = app.run()
+if ear is not None:
+    ear.terminate()
 check("Harbor ends cleanly", code == 0, code)
 check("GTK had nothing to complain about", not complaints, complaints)
 check("quitting is a no", at_quit == [Answer()], at_quit)

@@ -278,6 +278,12 @@ def test_it_registers_again_when_the_watcher_comes_back(world):
     assert pump(lambda: len(world.watcher.registered) == 3 and world.hosted[-1] is True)
 
 
+def test_it_steps_aside_for_another_button_and_comes_back(world):
+    for shown, status in ((False, "Passive"), (True, "Active")):
+        world.tray.set_shown(shown)
+        assert pump(lambda: world.props()["Status"] == status)
+
+
 def test_close_gives_the_name_back(world):
     world.tray.close()
     for _ in range(50):
