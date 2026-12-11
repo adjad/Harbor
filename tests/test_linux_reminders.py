@@ -257,6 +257,28 @@ async def test_an_alert_the_desktop_refused_is_tried_again(running, desktop):
     assert [note.title for note in desktop.shown] == ["Move the car"]
 
 
+def test_the_snooze_and_repeat_routes_do_nothing_while_the_tool_is_hidden(monkeypatch):
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+    row = reminders.create("Water the plants", due_ts=time.time() + 3600)
+    app = FastAPI()
+    for router in feature.routers():
+        app.include_router(router)
+    path, why = f"/providers/reminders/{source_id(row)}", "Reminders aren't working right now."
+    asked = []
+    monkeypatch.setattr(hostplatform, "mac_only_reason", lambda tool: asked.append(tool) or why)
+    with TestClient(app) as client:
+        for change, body in (("snooze", {"minutes": 5}), ("repeat", {"repeat": "daily"})):
+            refused = client.post(f"{path}/{change}", json=body)
+            assert (refused.status_code, refused.json()["detail"]) == (409, why)
+        held = reminders.get(row["id"])
+        assert held.get("snoozed_until") is None and not held.get("repeat") and set(asked) == {"update_reminder"}
+        monkeypatch.setattr(hostplatform, "mac_only_reason", lambda tool: "")
+        assert client.post(f"{path}/snooze", json={"minutes": 5}).json()["snoozed"] is True
+        assert client.post(f"{path}/repeat", json={"repeat": "daily"}).json()["repeat"]
+        assert client.post("/providers/reminders/gone/snooze", json={}).status_code == 404
+
+
 async def test_snooze_rings_again_and_done_finishes(running, desktop):
     row = await added("Ring the bank", -5)
     await alerts.step(assistant_store, hub)

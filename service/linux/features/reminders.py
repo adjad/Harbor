@@ -58,11 +58,15 @@ def _public(row: dict) -> dict:
 def routers() -> list:
     from fastapi import APIRouter, HTTPException
 
+    from service import hostplatform
     from service.providers.tasks import feed, repeats, sync
     from service.providers.tasks.store import StoreError, reminders
     router = APIRouter(prefix="/providers/reminders")
 
     async def change(work, *args) -> dict:
+        # The same change as the tool makes, so it is refused whenever the tool is hidden.
+        if reason := hostplatform.mac_only_reason("update_reminder"):
+            raise HTTPException(status_code=409, detail=reason)
         try:
             row = await asyncio.to_thread(work, *args)
         except (StoreError, ValueError) as exc:
