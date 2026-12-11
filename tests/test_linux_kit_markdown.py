@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -372,6 +373,14 @@ def test_label_naming_another_site():
         ("Sign in at https://accounts.example.com today", "https://evil.example/"),
         ("example.com", "https://example.com.evil.example/"),
         ("https://example.com@evil.example/", "https://evil.example/"),
+        ("Example.com raises prices", "https://news.example.org/story"),
+        ("Log in at bank.example now", "https://evil.example/"),
+        ("Log in: bank.example/login", "https://evil.example/"),
+        ("Visit (bank.example), please", "https://evil.example/"),
+        ("go/bank.example", "https://evil.example/"),
+        ("Login:https://bank.example", "https://evil.example/"),
+        ("See notes.md at bank.example", "https://evil.example/"),
+        ("evil.example and bank.example", "https://evil.example/"),
     ]:
         assert not md.link_allowed(label, destination), label
     text, links = rendered("[accounts.**example**.com](https://evil.example/login)")
@@ -386,11 +395,110 @@ def test_label_on_the_same_site_is_fine():
         ("example.com", "https://maps.example.com/x"),
         ("http://localhost:3000", "http://localhost:3000/status"),
         ("README.md", "https://code.example.com/acme/tool/README.md"),
-        ("Example.com raises prices", "https://news.example.org/story"),
+        ("Example.com raises prices", "https://example.com/story"),
+        ("Read example.com/help/first.steps now", "https://example.com/help"),
+        ("Open notes.md, then report.pdf", "https://code.example.org/acme"),
+        ("It ended.", "https://news.example.org/story"),
         ("Write to someone@example.com", "https://help.example.org/contact"),
         ("Version 2.1 notes, e.g. the fix", "https://example.org/notes"),
     ]:
         assert md.link_allowed(label, destination), label
+
+
+@pytest.mark.parametrize("destination", [
+    "https://evil.example\\@bank.example/", "https://evil.example\\.bank.example/",
+    "https://bank.example/a\\b", "https:\\\\bank.example/", "https://evil.example%5C.bank.example/",
+    "https://evil.example%5c@bank.example%2f/", "https://bank%2Eexample/", "https://bank.example%00/",
+    "https://bank.example%E2%80%8B/", "https://bank\u200b.example/", "https://bank.example/\u202egnp.exe",
+    "https://bank.example/a b", "https://bank.example/\ta", "https://bank.example/\n", "https://bank.example/\x7f",
+    "https://bank.example/\u2060", "https://bank.example/\u3000x", "https://bank.example/\u3164",
+    "https://evil.example\uff0f.bank.example/", "https://evil.example\uff3c.bank.example/",
+    "https://evil.example,bank.example/", "https://evil.example|bank.example/",
+])
+def test_a_destination_browsers_could_read_another_way_never_opens(destination):
+    assert not md.may_open(destination)
+    assert not md.link_allowed("bank.example", destination)
+    assert not md.link_allowed("Open the invoice", destination)
+
+
+def test_escapes_in_the_path_still_open():
+    assert md.link_allowed("The guide", "https://example.com/a%20b%5Cc?q=1%2C2#top")
+    assert md.link_allowed("The guide", "https://b\u00fccher.example:8443/a")
+
+
+@pytest.mark.parametrize("label", [
+    "bank.example\u200b", "bank\u200b.example", "bank.exa\u2060mple", "\u202ebank.example", "bank.ex\u00adample",
+    "bank.example\ufe0f", "bank\u034f.example", "bank\u200a.example", "ba\u3164nk.example",
+    "bank\u3002example", "bank\u2024example", "bank\uff0eexample", "bank\uff61example", "bank\ufe52example",
+    "bank\u0660example", "\uff42\uff41\uff4e\uff4b.example", "BANK.EXAMPLE",
+    "https:\u2215\u2215bank.example", "bank.example\u2044login", "https:\\\\bank.example",
+    "Log in at bank\u3002example\u200b now", "\u2192bank.example", "b\u0430nk.example",
+])
+def test_a_disguised_address_in_a_label_is_still_an_address(label):
+    assert not md.link_allowed(label, "https://evil.example/login")
+    text, links = rendered(f"[{label}](https://evil.example/login)")
+    assert links == []
+
+
+def test_the_same_disguises_on_the_right_site_keep_their_link():
+    for label in ("bank.example\u200b", "bank\u3002example", "\uff42\uff41\uff4e\uff4b.example"):
+        assert md.link_allowed(label, "https://www.bank.example/")
+
+
+# --- long input ------------------------------------------------------------------------
+
+REPEATED = ["[a]((", "[a](", "[a](b (", "x\n\\(\\(", "**\\(\\(**\n", "\\[ a \\](", "\\(x\n", "$$a ", "`$", "*_", "[",
+            "[a](b)", "<a@b.", "- a\n", "é\\(\n", "bank.example "]
+SPACES = " " * 50_000
+
+
+@pytest.mark.parametrize("text", [unit * (50_000 // len(unit)) for unit in REPEATED] + [
+    "# a" + SPACES + "x", "# " + SPACES + "\x85x", "- " + SPACES + "\x85x", "| a |\n" + SPACES + "| x |",
+    "| a |\n|--" + SPACES + "x|", "[" * 25_000 + "[a](b)" * 4_000], ids=lambda t: repr(t[:8]))
+def test_fifty_kilobytes_never_freeze_the_window(text):
+    # Each takes well under half a second; the old scans took from 12 seconds to minutes.
+    began = time.perf_counter()
+    md.parse(text)
+    md.inline_markup(text)
+    md.without_open_bold(text)
+    md.label_names_another_site(text, "https://bank.example/")
+    assert time.perf_counter() - began < 5
+
+
+# --- streaming ---------------------------------------------------------------------------
+
+STREAMED = ("# Plan\n\nSome **words** with `code` and $x_1$.\n\n- one `a`\n- two, x^2\n\n| A | B |\n|---|---|\n"
+            "| 1 | 2 |\n\n```py\nprint('a')\n\n- not a list\n```\n\n1. first $y$\n2. second\n\nSee `an open\n\n- span\n\n"
+            "and` its end.\n\n- back\\\n\n\n- slash\n\n\\[a = b\n\n- c\n\nDone.\n")
+
+
+def test_a_streamed_answer_always_matches_a_whole_parse():
+    for step in (1, 2, 3, 7):
+        parser = md.StreamingParser()
+        for end in range(0, len(STREAMED) + step, step):
+            assert parser.parse(STREAMED[:end]) == parse(STREAMED[:end]), STREAMED[:end]
+
+
+def test_random_streams_match_a_whole_parse():
+    rng = random.Random(11122026)
+    pieces = ["\n", "\n\n", "- a", "1. b", "# h ##", " ", "\t", "`", "```", "\\(", "\\)", "\\[", "\\]", "\\", "$", "$$",
+              "x", "a=b", "^2", "| a | b |", "\n|---|---|\n", "*", "é", "\u0301", "\r\n", "\x85", "\n- x `c`\n\n", "\n1. z\n\n"]
+    for _ in range(1500):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 20)))
+        parser, end = md.StreamingParser(), 0
+        while end < len(text):
+            end = min(len(text), end + rng.randint(1, 4))
+            assert parser.parse(text[:end]) == parse(text[:end]), text[:end]
+
+
+def test_finished_blocks_are_not_parsed_again():
+    parser = md.StreamingParser()
+    parser.parse("- one\n\n```\ncode\n```\n- two\n\n- thr")
+    kept = parser.settled
+    assert kept == len("- one\n\n```\ncode\n```\n- two\n\n")
+    first = parser.parse("- one\n\n```\ncode\n```\n- two\n\n- three")
+    assert parser.settled == kept and first[0] is parser.parse("- one\n\n```\ncode\n```\n- two\n\n- three!")[0]
+    assert parser.parse("Another answer") == parse("Another answer") and parser.settled == 0
 
 
 # --- streaming bold and rolling --------------------------------------------------------
@@ -455,9 +563,16 @@ RICH = ("Intro **bold _it_ more** and `co<de>` with [a link](https://example.com
         "and ~~strike~~ plus <https://example.org> then \\*escaped\\* & 5 < 6 > 4.\nNext line.")
 
 
+ALLOWED_TAGS = {"markup": set(), "b": set(), "i": set(), "s": set(), "tt": set(), "a": {"href"},
+                "span": {"background", "bgalpha", "foreground"}}
+
+
 def check_valid(text):
-    markup = md.inline_markup(text)
+    markup = md.inline_markup(text, link_color="#336699")
     root = wrapped(markup)
+    for tag in root.iter():
+        assert set(tag.attrib) <= ALLOWED_TAGS[tag.tag], text
+        assert tag.tag != "a" or md.may_open(tag.get("href")), text
     assert "".join(root.itertext()) == md.plain_text(text)
     return markup
 
@@ -478,6 +593,24 @@ def test_seeded_random_markup_strings():
     for _ in range(4000):
         text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
         check_valid(text)
+
+
+def test_any_characters_at_all_give_valid_markup():
+    rng = random.Random(5150)
+    marks = list("*_`~[]()<>\\!&\"'|#$ \n") + ["](https://a.example)", "<https://b.example>", "</b>", "<span size='9'>"]
+    for _ in range(3000):
+        text = "".join(rng.choice(marks) if rng.random() < .5 else chr(rng.randrange(0x110000))
+                       for _ in range(rng.randint(0, 30)))
+        check_valid(text)
+        for block in parse(text):
+            for part in [block.body, *(t for _, t in block.items), *(c for row in block.rows for c in row)]:
+                check_valid(part)
+
+
+def test_characters_glib_may_refuse_are_never_drawn():
+    bad = "".join(map(chr, [*range(0xFDD0, 0xFDF0), *(p << 16 | low for p in range(17) for low in (0xFFFE, 0xFFFF))]))
+    kept = "\ufdcf\ufdf0\ufffd\U0001fffd\U0010fffd"
+    assert md.inline_markup(bad + kept) == md.drawable(bad + "\x00\ud800" + kept) == kept
 
 
 def test_malformed_never_raises():

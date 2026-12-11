@@ -73,6 +73,10 @@ class Answer:
     allowed: bool = False
     always: bool = False
 
+    def __post_init__(self) -> None:
+        if not self.allowed and self.always:    # a no is never remembered as a yes
+            object.__setattr__(self, "always", False)
+
     def __bool__(self) -> bool:
         return self.allowed
 
@@ -196,7 +200,7 @@ def discover(package: str = __name__) -> tuple[list[PageSpec], dict[str, str]]:
                 raise TypeError("it has no PAGE = PageSpec(...)")
             if page.id != entry.name:
                 raise ValueError(f"its PAGE id is {page.id!r}; it must match the folder name")
-        except Exception as error:  # noqa: BLE001 - a page's own import may raise anything
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - a page's own import may raise anything
             problems[entry.name] = f"{type(error).__name__}: {error}"
             continue
         found.append(page)

@@ -51,11 +51,18 @@ def test_pages_are_found_in_order_and_a_broken_one_is_reported_not_fatal(tmp_pat
         late=head + "PAGE = PageSpec(id='late', title='Late', order=20, build=lambda c: None)",
         early=head + "PAGE = PageSpec(id='early', title='Early', order=10, build=lambda c: None)",
         broken="raise RuntimeError('no such thing')",
+        leaves="raise SystemExit(3)",
         empty="", misnamed=head + "PAGE = PageSpec(id='other', title='X', order=1, build=lambda c: None)")
     pages, problems = discover(package)
     assert [p.id for p in pages] == ["early", "late"]
-    assert set(problems) == {"broken", "empty", "misnamed"}
+    assert set(problems) == {"broken", "leaves", "empty", "misnamed"}
     assert "no such thing" in problems["broken"]
+
+
+def test_ctrl_c_while_a_page_loads_still_stops_harbor(tmp_path, monkeypatch):
+    package = make_pages(tmp_path, monkeypatch, "pages_stopped", stopped="raise KeyboardInterrupt")
+    with pytest.raises(KeyboardInterrupt):
+        discover(package)
 
 
 def test_every_real_page_loads():
@@ -72,6 +79,7 @@ def test_listing_pages_and_using_the_fake_never_loads_gtk():
 
 def test_an_answer_is_a_no_unless_someone_said_yes():
     assert not Answer() and not Answer(always=True) and Answer(allowed=True)
+    assert not Answer(allowed=False, always=True).always and Answer(allowed=True, always=True).always
     ctx = FakeContext(answers=[Answer(True)])
     assert ctx.confirm(ConfirmCard("Send it?"))
     assert not ctx.confirm(ConfirmCard("Send it again?")), "with no answer left, the answer is no"
