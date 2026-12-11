@@ -59,7 +59,12 @@ jobs:
       - name: Kit and page tests
         run: |
           # --noconftest: the repository's conftest needs the service's packages; these tests do not.
-          check() { xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider "$@"; }
+          set -o pipefail
+          # A run where a file skipped itself, or had no tests, is not a pass.
+          check() {
+            xvfb-run -a /usr/bin/python3 -m pytest -q -rs --noconftest -p no:cacheprovider "$@" 2>&1 | tee "$RUNNER_TEMP/check.txt" || return 1
+            tail -n 1 "$RUNNER_TEMP/check.txt" | grep -q ' passed' && ! tail -n 1 "$RUNNER_TEMP/check.txt" | grep -q ' skipped'
+          }
           # These by name, so a renamed or missing one fails here; and any page's tests beside them.
           named="tests/test_linux_kit_markdown.py tests/test_linux_pages_interface.py tests/test_linux_pages_ask.py tests/test_linux_pages_search.py tests/test_linux_surface_gnome.py tests/test_linux_surface_hotkeys.py tests/test_linux_shell_tray.py tests/test_linux_shell_card.py"
           check $(printf '%s\n' $named tests/test_linux_kit*.py tests/test_linux_pages*.py tests/test_linux_surface*.py | sort -u)
