@@ -36,6 +36,19 @@ _REFUSED_ROOTS = {
     Path("/Volumes"),
 }
 
+# The same on Linux: every account's files, other disks, the machine's own state, the
+# kernel's folders, and the root account's home.
+_LINUX_REFUSED_ROOTS = {Path(p) for p in (
+    "/home", "/root", "/mnt", "/media", "/srv", "/run", "/run/media", "/proc", "/sys", "/dev", "/dev/shm",
+    "/boot", "/opt", "/lib", "/lib64", "/var/lib", "/var/log", "/var/spool", "/var/home", "/nix", "/snap")}
+# A scope inside one of these is refused as well: nothing in them is a person's file.
+_LINUX_NEVER_INSIDE = tuple(Path(p) for p in ("/proc", "/sys", "/dev", "/boot", "/root"))
+
+
+def _refused_roots() -> set[Path]:
+    from service import hostplatform
+    return _REFUSED_ROOTS | _LINUX_REFUSED_ROOTS if hostplatform.IS_LINUX else _REFUSED_ROOTS
+
 
 def _homes() -> list[Path]:
     """The home folder as written and as resolved: when HOME is a link, a scope
@@ -100,7 +113,10 @@ def _code_run_overlap(path: Path) -> str:
 
 def _refused(path: Path) -> str:
     homes = _homes()
-    if path in _REFUSED_ROOTS:
+    roots = _refused_roots()
+    if path in roots or (roots is not _REFUSED_ROOTS
+                         and any(path.is_relative_to(p) for p in _LINUX_NEVER_INSIDE)
+                         and not any(home.is_relative_to("/root") for home in homes)):
         return f"{path} is too broad or too sensitive to grant a generated tool"
     if path in homes:
         return ("your whole home folder is too broad to grant — name the "
@@ -122,7 +138,7 @@ def _refused(path: Path) -> str:
         return f"{path} reaches {hit}, where files run as code later or Harbor keeps its own data"
     # A scope INSIDE a system root is fine (/usr/local/share/x); a scope that
     # IS one, or contains one, is not.
-    for root in _REFUSED_ROOTS:
+    for root in roots:
         if root != Path("/") and root.is_relative_to(path):
             return f"{path} contains {root}, which a generated tool must not reach"
     return ""

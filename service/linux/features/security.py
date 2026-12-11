@@ -13,9 +13,10 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from service.linux import secrets
+from service.linux import sandbox, secrets
 
 AREA = "security"
+TOOLS = {"run_shell": (), "use_skill": (), "create_tool": (), "harbor_skills": ()}
 _BODY_LIMIT = 16 * 1024
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
@@ -25,13 +26,39 @@ router = APIRouter(prefix="/linux/secrets")
 
 
 def tools() -> dict[str, str]:
-    return {}
+    """Everything that runs a program the model or somebody else chose."""
+    return dict.fromkeys(TOOLS, sandbox.reason())
 
 
 def doctor() -> list[tuple[str, str, str]]:
     state = secrets.status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")
-    return [("Passwords", grade, state["detail"])]
+    return [("Passwords", grade, state["detail"]), _sandbox_row()]
+
+
+def _sandbox_row() -> tuple[str, str, str]:
+    state, form = sandbox.known()
+    if form is None:
+        said = sandbox.NOT_YET if state == "checking" else sandbox.NOT_HERE
+        return ("Command sandbox", "limited" if state == "checking" else "missing", said)
+    limits = []
+    if not form.ports:
+        limits.append("this system is too old to let commands and skills use the internet safely, so they can't")
+    if form.name == "landlock":
+        limits.append("commands can't make new files directly in your home folder, only in the folders inside it; "
+                      "installing bubblewrap lifts that where the system allows it")
+    if not form.scope:
+        limits.append("a command's total memory isn't limited")
+    if not limits:
+        return ("Command sandbox", "ok", "Commands, skills and document readers run in a sandbox.")
+    return ("Command sandbox", "limited", "Commands, skills and document readers run in a sandbox, but "
+            + "; ".join(limits) + ".")
+
+
+def start(app) -> None:
+    """Prove the sandbox in the background; check() tells the tool list when it knows."""
+    from service.linux import capabilities
+    capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 
 def routers() -> list:
@@ -83,7 +110,11 @@ async def unlock(request: Request) -> dict[str, str]:
 
 @router.post("/file")
 async def create_file(request: Request) -> dict[str, str]:
-    return await _run(secrets.create_file, _text(await _body(request), "passphrase"))
+    """`leave_keyring`: true says the person read the status route's `detail` (its `leaves`
+    is "keyring") and agreed to lose sight of what the keyring holds."""
+    body = await _body(request)
+    return await _run(secrets.create_file, _text(body, "passphrase"),
+                      leave_keyring=body.get("leave_keyring") is True)
 
 
 def _key_place(body: dict[str, Any]) -> tuple[str, str, str]:
@@ -104,6 +135,7 @@ def _key_place(body: dict[str, Any]) -> tuple[str, str, str]:
     from service.config.provider_credentials import SERVICE, keychain_account
     name, base_url = _text(body, "name"), _text(body, "base_url").rstrip("/")
     try:
+        base_url.encode("utf-8")          # JSON can carry half a character
         parts = urlsplit(base_url)
         sound = (parts.scheme == "https" and bool(parts.hostname) and not parts.username
                  and not parts.password and not parts.path and not parts.query and not parts.fragment)
