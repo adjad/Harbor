@@ -395,6 +395,48 @@ def test_a_draft_that_has_gone_is_not_said_to_be_waiting(ask, how):
     assert ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
 
 
+@pytest.mark.parametrize("end", ["done", "error", "stop"])
+def test_what_became_of_a_draft_is_said_when_the_answer_had_words_too(ask, end):
+    ask.ctx.api.reply("POST", "/assistant/send_message_draft", {"ok": True, "result": "Message sent"})
+    stream = send(ask, "Text Sam")
+    stream.send({"type": "delta", "text": "Here it is."}, {"type": "message_draft", "to": "Sam", "text": "Hi"})
+    ask.stop() if end == "stop" else stream.send({"type": end, "message": "It broke."})
+    assert [t.text for t in ask.turns[1:]] == ["It broke." if end == "error" else "Here it is.",
+                                               "Drafted a text to Sam. It goes only when you press Send."]
+    if end == "done":
+        ask.discard_draft()
+        assert ask.turns[1].text == "Here it is." and ask.turns[2].text == "The text to Sam was discarded. It was not sent."
+    else:
+        seen(ask, ask.draft)
+        ask.send_draft()
+        assert ask.turns[2].text == "Text to Sam: Sent"
+
+
+@pytest.mark.parametrize("leave", [lambda a: a.new_chat(), lambda a: a.open_chat(Chat("other", "Other"))], ids=["new", "opened"])
+def test_a_draft_does_not_follow_into_another_chat(ask, leave):
+    ask.ctx.api.reply("GET", "/sessions/other", {"ok": True, "turns": []})
+    draft(ask)
+    old = ask.draft
+    leave(ask)
+    assert ask.draft is None and ask.turns == []
+    ask.send_draft(of=old)
+    ask.send_draft()
+    assert ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+
+
+def test_a_press_on_an_outdated_draft_does_nothing_and_says_so(ask):
+    draft(ask)
+    sams = ask.draft
+    send(ask, "And Ana").send({"type": "message_draft", "to": "Ana", "text": "Hello"}, {"type": "done"})
+    seen(ask, ask.draft)
+    for press in (ask.send_draft, ask.edit_draft, ask.discard_draft):
+        ask.ctx.notices.clear()
+        press(of=sams)
+        assert ask.ctx.notices == ["That draft isn't here any more. Nothing was done."]
+    assert ask.draft.to == "Ana" and ask.draft.state == "draft" and not ask.draft.editing
+    assert ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+
+
 def test_a_draft_discarded_while_harbor_still_answers_is_said(ask):
     stream = send(ask, "Text Sam")
     stream.send({"type": "message_draft", "to": "Sam", "text": "Hi"})

@@ -91,6 +91,18 @@ def counts(view, card) -> bool:
     return view.model._settled(card)
 
 
+def waits(button) -> bool:
+    return button.has_css_class("waiting")
+
+
+def becomes_ready(view, button, card) -> bool:
+    """The button looks ready, and never before a press on it counts."""
+    end = time.monotonic() + 10
+    while waits(button) and time.monotonic() < end:
+        GLib.MainContext.default().iteration(True)
+    return not waits(button) and view.model._settled(card)
+
+
 APPROVAL = {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "grantable": True,
             "scope_hint": "~/Notes", "reason": "Harbor wants to move 1 file.", "preview": "~/Notes/a.md"}
 
@@ -211,8 +223,15 @@ def test_a_press_that_comes_with_an_approval_allows_nothing(view, title):
     view.model.submit()
     view.ctx.api.streams[-1].send(preview.ROUTED, APPROVAL)
     button = press_at_once(view, title)
+    assert [waits(b) for b in buttons(view.card_slot, "Deny") + view.card_slot.get_first_child().yes] == [False, True, True]
     assert view.model.pending and view.ctx.api.sent("POST", "/agent/approve") == []
-    assert counts(view, view.model.pending)
+    while not button.get_width():           # its first layout comes with the next frame
+        GLib.MainContext.default().iteration(True)
+    assert waits(button)
+    place = button.compute_bounds(view)[1]
+    assert becomes_ready(view, button, view.model.pending)
+    after = button.compute_bounds(view)[1]
+    assert (place.get_width(), place.get_height()) == (after.get_width(), after.get_height())
     button.emit("clicked")
     assert len(view.ctx.api.sent("POST", "/agent/approve")) == 1
 
@@ -222,10 +241,38 @@ def test_a_press_that_comes_with_a_draft_sends_nothing(view):
     view.model.submit()
     view.ctx.api.streams[-1].send({"type": "message_draft", "to": "Priya", "text": "Running late"}, {"type": "done"})
     button = press_at_once(view.draft_slot, "Send")
+    assert waits(button) and not waits(buttons(view.draft_slot, "Discard")[0])
     assert view.model.draft.state == "draft" and view.ctx.api.sent("POST", "/assistant/send_message_draft") == []
-    assert counts(view, view.model.draft)
+    assert becomes_ready(view, button, view.model.draft)
     button.emit("clicked")
     assert len(view.ctx.api.sent("POST", "/assistant/send_message_draft")) == 1
+
+
+def test_a_second_press_after_an_approval_does_not_send_the_draft_that_moved_up(view):
+    ask(view, "tell Priya", {"type": "message_draft", "to": "Priya", "text": "Running late"}, {"type": "done"})
+    ask(view, "move it", preview.ROUTED, APPROVAL)
+    assert counts(view, view.model.pending) and counts(view, view.model.draft)
+    yes, send = buttons(view.card_slot, "Allow once")[0], buttons(view.draft_slot, "Send")[0]
+    yes.emit("clicked")
+    while view.card_slot.get_visible():
+        GLib.MainContext.default().iteration(True)
+    send.emit("clicked")
+    assert len(view.ctx.api.sent("POST", "/agent/approve")) == 1 and waits(send)
+    assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+
+
+def test_the_buttons_of_an_outdated_draft_do_nothing_and_say_so(view):
+    ask(view, "tell Sam", {"type": "message_draft", "to": "Sam", "text": "To Sam"}, {"type": "done"})
+    old = view.draft_slot.get_first_child()
+    ask(view, "and Ana", {"type": "message_draft", "to": "Ana", "text": "To Ana"}, {"type": "done"})
+    new = view.model.draft
+    assert counts(view, new)
+    for button in (old.send, old.edit, old.discard):
+        before = len(view.ctx.notices)
+        button.emit("clicked")
+        assert view.ctx.notices[before:] == ["That draft isn't here any more. Nothing was done."]
+    assert view.model.draft is new and new.state == "draft" and not new.editing
+    assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == []
 
 
 def _away_and_back(view):

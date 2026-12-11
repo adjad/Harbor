@@ -26,6 +26,7 @@ def confirm_card(model: AskModel, card: Confirm) -> w.Gtk.Box:
         w.hbox(w.spacer(), deny, always, allow), style="ready")
     w.spoken(box, exact(card.reason))
     box.focus_target = deny
+    box.yes = [b for b in (always, allow) if b]
     return box
 
 
@@ -46,9 +47,10 @@ class DraftCard(w.Gtk.Box):
         self.field = w.Field("Message", "Write the message", text=draft.text, role="body", multiline=True,
                              max_lines=10, return_submits=False, changed=self._typed)
         self.status = w.label("", "footnote", tone="secondary", expand=True)
-        self.discard = w.button("Discard", model.discard_draft)
-        self.edit = w.button("Edit", model.edit_draft)
-        self.send = w.button("Send", model.send_draft, "primary")
+        self.discard = w.button("Discard", lambda: model.discard_draft(of=draft))
+        self.edit = w.button("Edit", lambda: model.edit_draft(of=draft))
+        self.send = w.button("Send", lambda: model.send_draft(of=draft), "primary")
+        self.yes = [self.send]
         w.pack(self, w.hbox(w.icon("message", 14, "secondary"), self.heading), to,
                w.scroll(self.words, 220), self.field, w.hbox(self.status, self.discard, self.edit, self.send))
         self.update()
@@ -77,6 +79,7 @@ class DraftCard(w.Gtk.Box):
         self.edit.set_visible(open_)
         self.send.set_visible(open_)
         self.send.set_sensitive(d.can_send and bool(d.to))
+        w.set_waiting(self.send, self.send.has_css_class("waiting"))     # GTK has just said otherwise
 
 
 def report_card(ctx: Any, turn: Turn, version: str, close: Callable[[], Any]) -> w.Gtk.Box:
