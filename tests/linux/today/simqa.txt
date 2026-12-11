@@ -1,2 +1,3 @@
 tests/test_linux_proactive_host.py
 tests/test_linux_proactive_wording.py
+tests/test_linux_day_stale.py
