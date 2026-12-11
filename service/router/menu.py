@@ -110,6 +110,35 @@ _FORGET_INTENT_RE = re.compile(
     r"what\s+you\s+(?:know|remember))|"
     r"(?:delete|remove|erase|wipe|clear)\s+(?:(?!but\b|keep\b|not\b|and\b)[^\s,.;:?!]+\s+){0,6}"
     r"from\s+(?:your\s+)?memory)\b", re.I)
+# ...but not when that first sentence is about forgetting some other time or how it
+# works: "can you forget my birthday later if I want, or is it stuck there". Asked of the
+# first clause only, so "forget my gate code, I'll give you the new one later" counts.
+_FORGET_SOMEDAY_RE = re.compile(
+    r"\b(?:later|someday|some\s+day|one\s+day|eventually|in\s+the\s+future|ever|"
+    r"if\s+i\s+(?:\w+\s+){0,2}(?:want|wanted|ask|asked|need|needed|say|said)|"
+    r"would\s+(?:that|it|you)|is\s+it\s+(?:stuck|permanent|forever)|or\s+(?:is|will|would|can|do)|"
+    r"how\s+(?:do|would|can|could|does))\b", re.I)
+_FIRST_SENTENCE_RE = re.compile(r"[^.!?\n,;]*")
+# A bare yes to Harbor's own offer to forget: "Shall I forget your old gate code?" -> "yes".
+_ASSENT_RE = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please(?:\s+do)?|do\s+it|go\s+ahead)"
+                        r"(?:[\s,]+(?:please|thanks|thank\s+you|do\s+it|go\s+ahead))*\s*[.!]*\s*", re.I)
+_FORGET_OFFER_RE = re.compile(
+    r"\b(?:shall\s+i|should\s+i|do\s+you\s+want\s+me\s+to|would\s+you\s+like\s+me\s+to|want\s+me\s+to)\s+"
+    r"(?:forget|(?:delete|remove|erase)\b[^?.!\n]{0,60}\bfrom\s+(?:my\s+)?memory)\b[^?\n]{0,160}\?\s*$", re.I)
+
+
+def asks_to_forget(text: str, last_assistant: str = "") -> bool:
+    """Whether the person asked Harbor to forget something in THIS message: it opens with
+    an instruction to forget, or it is a bare yes to Harbor's own closing offer to. The one
+    rule behind every way `forget` is offered or run (the planner menu below, and
+    service/agent/loop.py for every other turn). Quoted words don't count, and nothing but
+    the person's own message does: a forget that runs without a card relies on this."""
+    from service.utterance_shape import mask_quoted
+    said = mask_quoted(text or "")
+    if _FORGET_INTENT_RE.search(said):
+        first = _FIRST_SENTENCE_RE.match(said.strip()).group(0)
+        return not _FORGET_SOMEDAY_RE.search(first)
+    return bool(last_assistant and _ASSENT_RE.fullmatch(said) and _FORGET_OFFER_RE.search(last_assistant.strip()))
 
 
 def family_of(name: str) -> str:
@@ -127,7 +156,8 @@ def hinted_families(text: str) -> list[str]:
     return seen
 
 
-def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = False) -> bool:
+def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = False,
+                last_assistant: str = "") -> bool:
     """Registered, routable and available, and through the same write/outbound
     gates the retrievers already apply (sends are offered only when the words
     can ask for one; file deletion only with file-action words).
@@ -151,7 +181,7 @@ def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = Fals
         # Independent review of #211: "what is my gate code", "do not forget
         # my gate code" and "delete the old file and recall my gate code" had
         # all put it on the menu.
-        if not _FORGET_INTENT_RE.search(text):
+        if not asks_to_forget(text, last_assistant):
             return False
     elif tool.category.endswith("_delete") and not (context_open or _DELETE_INTENT_RE.search(text)):
         return False
@@ -214,7 +244,8 @@ def build_menu(text: str, *, last_assistant: str | None = None,
 
     def add(name: str, fam: str | None = None) -> None:
         if (name not in menu and name not in forbidden
-                and _admissible(name, masked, context_open=context_open, hinted=fam in hinted)):
+                and _admissible(name, masked, context_open=context_open, hinted=fam in hinted,
+                            last_assistant=last_assistant or "")):
             menu.append(name)
 
     # The shared named-time grammar supplies a missing capability hint, not

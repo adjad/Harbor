@@ -3257,6 +3257,12 @@ async def run_agent(
     guard_previous_user = _message_text(messages[_said[-2]]) if len(_said) > 1 else ""
     guard_last_assistant = next((_message_text(m) for m in reversed(messages[:_said[-1]] if _said else [])
                                  if m.get("role") == "assistant"), "")
+    # `forget` runs without a card (the owner's decision), which is safe only because it is
+    # within reach just when the person asked to forget something in this very message.
+    # Every turn that reaches the loop, whatever routed it, holds that same rule.
+    from service.router.menu import asks_to_forget
+    if not asks_to_forget(guard_prompt, guard_last_assistant):
+        forbidden_tools = frozenset(forbidden_tools) | {"forget"}
     # "Delete that reminder" after one was made in this chat, and "Reply to
     # Dana's last email": what the person's own words point at is bound here,
     # not left to the model's arguments.
