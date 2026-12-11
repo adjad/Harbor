@@ -233,6 +233,7 @@ def subscribe(which: str, rule: dict, callback):
     """Call `callback(sender, path, member, values)` for each signal matching `rule`, the
     MatchRule fields as a dict (interface, member, path, sender...). It runs on this
     subscription's own thread and may take its time; an exception it raises is logged.
+    It must not write files itself: hand that to the service's own work, which shutdown waits for.
     Returns unsubscribe(). A bus that is missing or goes away is tried again later, and
     signals sent meanwhile are lost: read the state once when you need it to be right."""
     from jeepney import HeaderFields, MatchRule
@@ -271,7 +272,7 @@ def subscribe(which: str, rule: dict, callback):
                     held.clear()
             stopped.wait(_RETRY_SECONDS)
 
-    threading.Thread(target=listen, name=f"harbor-dbus-{which}", daemon=True).start()
+    threading.Thread(target=listen, name="harbor-dbus-signals", daemon=True).start()
 
     def unsubscribe():
         stopped.set()

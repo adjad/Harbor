@@ -56,7 +56,7 @@ def test_the_folder_prefix_stops_where_glib_and_python_disagree():
     for folder, prefix in [("/home/u/Documents (old)", "file:///home/u/Documents"),
                            ("/home/u/Tom's, 2026", "file:///home/u/Tom"),
                            ("/home/u/plain_dir-1.x", "file:///home/u/plain_dir-1.x")]:
-        assert f'STRSTARTS(?u, "{prefix}")' in files._sparql(["a"], "", False, Path(folder))
+        assert f'STRSTARTS(STR(?f), "{prefix}")' in files._sparql(["a"], "", False, Path(folder))
 
 
 def test_urls_with_quotes_and_commas_are_kept_whole(home):
@@ -326,3 +326,14 @@ def test_plocate_with_its_own_database(home, tmp_path, monkeypatch):
     monkeypatch.setattr(files, "_known", {"localsearch": (1e18, None), "baloo": (1e18, None)})
     out = files.find_files("lease 2026")
     assert "~/Documents/Tom's lease, 2026.pdf" in out and "system's file list" in out
+
+
+def test_a_guessed_home_folder_is_corrected_and_a_real_one_is_not(on_linux, monkeypatch, tmp_path):
+    from service.tools.builtin import _wrong_account_path
+    monkeypatch.setenv("HOME", "/home/team/robin")
+    for guess in ("/home/robin.example/Documents", "/Users/robin.example/Documents"):
+        assert "Use `~/Documents` instead" in _wrong_account_path(guess)
+    for fine in ("/home/team/robin/Documents", "/home/team/robin", "~/Documents", "/homestead/x", "/etc"):
+        assert _wrong_account_path(fine) is None
+    monkeypatch.setattr(Path, "is_dir", lambda self: str(self) == "/home/shared")
+    assert _wrong_account_path("/home/shared/photos") is None

@@ -30,7 +30,7 @@ def test_wifi_off_and_on(system_bus):
 
 def test_bluetooth_power(system_bus):
     system_bus.mock("bluez5")
-    system_bus.call("org.bluez", "/org/bluez", f"{MOCK}.AddAdapter", "'hci0'", "'test-computer'")
+    system_bus.call("org.bluez", "/org/bluez", "org.bluez.Mock.AddAdapter", "'hci0'", "'test-computer'")
     assert settings.toggle("bluetooth", False) == "Bluetooth turned off."
     assert settings.toggle("bluetooth", True) == "Bluetooth turned on."
     assert status.system_status("bluetooth").startswith("Bluetooth: on")
@@ -39,7 +39,7 @@ def test_bluetooth_power(system_bus):
 def test_battery_section(system_bus):
     system_bus.mock("upower")
     system_bus.call("org.freedesktop.UPower", "/org/freedesktop/UPower",
-           f"{MOCK}.AddDischarging", "'BAT0'", "'Test battery'", "64.0", "7200")
+           f"{MOCK}.AddDischargingBattery", "'BAT0'", "'Test battery'", "64.0", "7200")
     said = status.system_status("battery")
     assert said.startswith("charge: 64%") and "on battery power" in said
 

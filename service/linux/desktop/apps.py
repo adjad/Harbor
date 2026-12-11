@@ -296,7 +296,7 @@ def _spawn(argv: list[str], cwd: str = "") -> str:
                                  cwd=cwd if cwd and os.path.isdir(cwd) else None)
     except (OSError, ValueError) as exc:
         return _text(str(exc), 120)
-    threading.Thread(target=child.wait, daemon=True).start()
+    threading.Thread(target=child.wait, name="harbor-app-wait", daemon=True).start()
     try:
         code = child.wait(timeout=0.3)
     except subprocess.TimeoutExpired:

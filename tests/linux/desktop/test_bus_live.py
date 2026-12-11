@@ -88,7 +88,7 @@ def test_a_subscription_delivers_until_it_ends(mock):
     _emit(mock, "late")
     time.sleep(0.2)
     assert len(got) == count and not [t for t in threading.enumerate()
-                                      if t.name == "harbor-dbus-session"]
+                                      if t.name == "harbor-dbus-signals"]
 
 
 def test_no_bus_is_an_error_not_a_crash(monkeypatch, tmp_path):

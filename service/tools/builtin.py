@@ -162,9 +162,16 @@ def _wrong_account_path(path: str) -> str | None:
     to a different one is the kind of guess that, on move_path or write_file,
     would act on a file the user never named.
     """
+    from service import hostplatform
     p = (path or "").strip()
-    if not p.startswith("/Users/"):
+    # On Linux a guess is spelled either way: /home/<name>, or the Mac's /Users/<name>.
+    if not p.startswith(("/Users/", "/home/") if hostplatform.IS_LINUX else "/Users/"):
         return None
+    if hostplatform.IS_LINUX:
+        home = str(Path.home())
+        # A home kept deeper than usual (/home/team/name), or a real shared folder in /home.
+        if p == home or p.startswith(home + "/") or Path(*Path(p).parts[:3]).is_dir():
+            return None
     parts = p.split("/")                      # ['', 'Users', '<account>', ...]
     if len(parts) < 3 or not parts[2]:
         return None
