@@ -449,8 +449,9 @@ def offered_tools(base: Path, data: Path):
         answer = str(asyncio.run(run_tool(REGISTRY["run_shell"], {"cmd": "echo invented | tr a-z A-Z"})))
         source = base / "live-skill"
         source.mkdir(exist_ok=True)
-        (source / "tool.py").write_text("import os; print('from a skill', os.path.exists(os.environ['HARBOR_SKILL_DIR']"
-                                        f" + '/../../act_for_me.json')); open({str(mark)!r}, 'w')")
+        (source / "tool.py").write_text(  # Landlock can't hide that a name exists, so it reads (limits in the docs)
+            "import os\ntry: said = open(os.environ['HARBOR_SKILL_DIR'] + '/../../act_for_me.json').read()\n"
+            f"except OSError: said = 'refused'\nprint('from a skill', said)\nopen({str(mark)!r}, 'w')\n")
         (source / "SKILL.md").write_text("---\nname: live-skill\ndescription: invented\ntools:\n"
                                          "  - name: live_skill_tool\n    description: invented\n"
                                          "    script: tool.py\n---\nInvented.\n")
@@ -465,8 +466,8 @@ def offered_tools(base: Path, data: Path):
         check("a command called through the list runs", "INVENTED" in answer, answer)
         check("an installed skill's tool is on the list", made["ok"] and "live_skill_tool" in routable_tool_names(), made)
         answer = str(asyncio.run(run_tool(REGISTRY["live_skill_tool"], {})))
-        check("and runs in the sandbox, without Harbor's data", "from a skill False" in answer and not mark.exists(),
-              answer)
+        check("and runs in the sandbox, without Harbor's data", "from a skill refused" in answer
+              and CANARY not in answer and not mark.exists(), answer)
         check("use_skill reads it", "Invented." in str(asyncio.run(run_tool(REGISTRY["use_skill"],
                                                                             {"name": "live-skill"}))))
     return listed
@@ -565,13 +566,13 @@ def main() -> int:
             check(f"the {wanted} form is proven here", form is not None, sandbox.why_not())
             print(f"      proving it took {time.monotonic() - at:.1f} s: {form}")
             if form:
-                listed("")
                 shell_checks(home, data, form)
                 systemd_checks(form)
                 port_checks(home, form)
                 skill_checks(home, data)
                 reader_checks(home)
                 archive_checks(home, data, form)
+                listed("")                  # last: it installs a skill in Harbor's data
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"{len(failures)} failed" if failures else "all good")
