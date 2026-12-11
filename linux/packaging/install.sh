@@ -59,7 +59,7 @@ lock() {
     case "$code" in
         0) ;;
         1) fail "another install or removal of Harbor is still running; try again when it is done" ;;
-        *) say "Could not lock $data_dir (some network folders cannot be); do not run two installs at once" >&2 ;;
+        *) say "Could not lock $data_dir, as on some network folders. Run only one install or removal of Harbor at a time: two at once can delete the version the other just put in, and the harbor command then finds nothing until you install again. Your data in ~/.moe is not affected." >&2 ;;
     esac
 }
 

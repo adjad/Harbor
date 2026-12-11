@@ -172,6 +172,30 @@ def test_doctor_writes_nothing_beside_the_model(tmp_path, monkeypatch):
     assert asked == {"remember": False}
 
 
+def test_doctor_says_when_it_reads_the_whole_model(tmp_path, monkeypatch, capsys):
+    import dataclasses
+    import hashlib
+    layout = checks.paths.layout({})
+    environ = {"HARBOR_HOME": str(tmp_path)}
+    model = checks.paths.model_path(layout.lock(), environ)
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"model")
+    asset = dataclasses.replace(layout.lock().model_asset(), size=5, sha256=hashlib.sha256(b"model").hexdigest())
+    monkeypatch.setattr(type(layout.lock()), "model_asset", lambda self: asset)
+
+    def said() -> str:
+        checks.harbor(layout, environ)
+        out, err = capsys.readouterr()
+        assert out == ""
+        return err
+
+    assert "Checking the model file" in said()
+    assert checks.fetch.verified(model, asset)      # Harbor's own start leaves the record
+    assert said() == ""
+    model.write_bytes(b"part")                      # an unfinished download is told by its size
+    assert said() == ""
+
+
 def test_a_data_folder_harbor_cannot_use_is_missing_not_fine(tmp_path, monkeypatch):
     folder = tmp_path / "data"
     folder.write_text("a file")

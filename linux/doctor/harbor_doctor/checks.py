@@ -79,6 +79,9 @@ def harbor(layout, environ) -> list[Row]:
 
     asset = lock.model_asset()
     model = paths.model_path(lock, environ)
+    if model.is_file() and model.stat().st_size == asset.size and not fetch.stamped(model, asset):
+        # Not on stdout: that may be the answer a program reads.
+        print(f"Checking the model file ({asset.size / 1e9:.1f} GB)…", file=sys.stderr, flush=True)
     if fetch.verified(model, asset, remember=False):
         rows.append(Row("Harbor", "Model", OK, f"{lock.model_id} is downloaded and checked."))
     elif model.exists():
