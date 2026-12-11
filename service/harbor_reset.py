@@ -71,6 +71,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import JSONResponse
 
+from service.hostplatform import say
+
 APP_BUNDLE_ID = "com.harbor.assistant"
 ROUTE = "/assistant/reset_harbor"
 # The app sends exactly this; a generic {"confirm": true} from elsewhere is not enough.
@@ -782,7 +784,7 @@ def require_app_caller(request: Request) -> None:
     refused, and so is a non-JSON body). On top of that the caller must be the
     parent app process itself, proven from the kernel's socket table."""
     if "origin" in request.headers or names_another_caller(request):
-        raise HTTPException(403, "Reset Harbor from its notch with /resetharbor.")
+        raise HTTPException(403, say("Reset Harbor from its notch with /resetharbor."))
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
@@ -1394,9 +1396,9 @@ async def _disconnect_google(problems: list[dict]) -> int:
     try:
         result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=30)
     except Exception:  # noqa: BLE001 — the files below still go
-        problems.append({"part": "google", "detail": "Google sign-out didn't finish. Google may still list Harbor "
-                                                     "as connected (myaccount.google.com/permissions), and a sign-in "
-                                                     "may be left in Keychain Access under com.harbor.google."})
+        problems.append({"part": "google", "detail": say(
+            "Google sign-out didn't finish. Google may still list Harbor as connected "
+            "(myaccount.google.com/permissions), and a sign-in may be left in Keychain Access under com.harbor.google.")})
         return accounts
     revoked = (result or {}).get("revoked") or {}
     # "unreadable": its Keychain item couldn't be read, so Google was never asked.
