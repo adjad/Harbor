@@ -584,3 +584,14 @@ def test_the_mac_s_say_writes_the_file_its_card_names(monkeypatch, tmp_path, sav
     written = seen[0][seen[0].index("-o") + 1]
     assert written == f"{name}.aiff" == dict(policy._derived_path_operands(
         "text_to_speech", {"save_to": save_to}))["derived output"]
+
+
+@pytest.mark.parametrize("name, category", [("media_control", "app_control"), ("system_status", "system_read")])
+def test_names_other_people_choose_count_as_outside_text(linux, monkeypatch, name, category):
+    """A track's title, a Wi-Fi network's or a Bluetooth device's name can hold instructions."""
+    assert policy.turn_reads_untrusted(name, category, {})
+    allowed = policy.Decision(policy.Tier.ALLOW, "full-access mode")
+    after = policy.after_untrusted_read_decision("add_reminder", "assistant_write", {"title": "invented"}, allowed)
+    assert after.tier is policy.Tier.CONFIRM          # what the loop does once such a read is in the turn
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert policy.turn_reads_untrusted(name, category, {}) is False    # the Mac's choice, kept
