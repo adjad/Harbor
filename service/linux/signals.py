@@ -3,7 +3,8 @@
 Every reading comes from the first source that answers, and an answer nobody gave is None
 (or "unknown"), never 0: 0 idle seconds would mean "the person is here" and quietly stop
 all idle work. Nothing here raises. Polled sources are kept for 5 seconds and none may hold
-a caller for more than 2, because a stuck bus must not stall the service.
+a caller for more than 2, because a stuck bus must not stall the service. The lock is kept
+for half a second and answers within 1, because speech has to stop when the screen locks.
 
 The probes are synchronous: call them from a worker thread. D-Bus goes through
 service.linux.bus, imported when needed; a missing library, a refusal or a timeout all mean
@@ -19,6 +20,7 @@ import importlib
 import logging
 import math
 import os
+import queue
 import threading
 import time
 from pathlib import Path
@@ -34,6 +36,8 @@ SYS = Path("/sys")
 
 CACHE_S = 5.0                  # how long a polled reading is kept
 PROBE_S = 2.0                  # the longest any one source may take
+LOCK_CACHE_S = 0.5             # the same two for the lock, which is asked once a second
+LOCK_PROBE_S = 1.0
 TICK_S = 30.0                  # how often the clock is checked for a sleep
 SLEEP_GROWTH_S = 1.0           # more suspended time than this between ticks means it slept
 DEDUP_S = 60.0                 # a second notice of the same wake inside this is the same wake
@@ -55,6 +59,11 @@ MUTTER_DISPLAY = "org.gnome.Mutter.DisplayConfig"
 MUTTER_DISPLAY_PATH = "/org/gnome/Mutter/DisplayConfig"
 UPOWER_PATH = "/org/freedesktop/UPower"
 PROPERTIES = "org.freedesktop.DBus.Properties"
+# (D-Bus name and interface, path) of the screen savers that say whether they are on.
+SCREEN_SAVERS = (
+    ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
+    ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+)
 # (D-Bus name and interface, path): the newer name first. tuned-ppd answers the same way.
 PROFILE_DAEMONS = (
     ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
@@ -93,11 +102,11 @@ def _bounded(probe: Callable[[], object]):
     return box[0] if box else None
 
 
-def _cached(key: str, read: Callable[[], object]):
+def _cached(key: str, read: Callable[[], object], keep: float = CACHE_S):
     now = time.monotonic()
     with _lock:
         hit = _cache.get(key)
-        if hit and now - hit[0] < CACHE_S:
+        if hit and now - hit[0] < keep:
             return hit[1]
     value = read()
     with _lock:
@@ -213,14 +222,14 @@ def _session_path(bus, bus_error) -> str:
                         timeout=PROBE_S)[0])
 
 
-def _logind_session() -> dict | None:
+def _logind_session(keep: float = CACHE_S) -> dict | None:
     """The session's properties (Active, LockedHint, IdleHint, ...), kept briefly."""
     def read():
         mod = _bus_module()
         with mod.connect("system") as bus:
             path = _session_path(bus, mod.BusError)
             return dict(bus.get_all(LOGIND, path, LOGIND_SESSION, timeout=PROBE_S))
-    return _cached("logind", lambda: _bounded(read))
+    return _cached("logind", lambda: _bounded(read), keep)
 
 
 # -- idle -----------------------------------------------------------------------------
@@ -273,6 +282,57 @@ def idle_seconds() -> float | None:
     return _cached("idle", _read_idle)[0]
 
 
+# -- lock -----------------------------------------------------------------------------
+
+def _lock_logind() -> object:
+    return (_logind_session(LOCK_CACHE_S) or {}).get("LockedHint")
+
+
+def _lock_saver(name: str, path: str) -> object:
+    mod = _bus_module()
+    with mod.connect("session") as bus:
+        if not bus.has(name):                   # asking one that isn't running could start it
+            return None
+        return bus.call(name, path, name, "GetActive", timeout=LOCK_PROBE_S)[0]
+
+
+def _read_lock() -> tuple[bool | None, str]:
+    """All sources at once, so that a stuck one can't hold up one that says "locked"."""
+    asks = [("logind", _lock_logind)]
+    asks += [(name, lambda name=name, path=path: _lock_saver(name, path)) for name, path in SCREEN_SAVERS]
+    said: queue.SimpleQueue = queue.SimpleQueue()
+
+    def ask(backend: str, probe: Callable[[], object]) -> None:
+        answer = None
+        try:
+            answer = probe()
+        except Exception:  # noqa: BLE001 - an unreadable source is an unknown one
+            log.debug("lock probe failed", exc_info=True)
+        said.put((backend, answer))
+
+    for backend, probe in asks:
+        threading.Thread(target=ask, args=(backend, probe), name="harbor-signal-probe", daemon=True).start()
+    until = time.monotonic() + LOCK_PROBE_S
+    found: tuple[bool | None, str] = (None, "none")
+    for _ in asks:
+        try:
+            backend, answer = said.get(timeout=max(until - time.monotonic(), 0.0))
+        except queue.Empty:
+            break
+        if answer is True:
+            return True, backend
+        if answer is False:
+            found = (False, backend)
+    return found
+
+
+def screen_locked() -> bool | None:
+    """True when anything says the screen is locked, False when something says it isn't and
+    nothing says it is, None when nothing answers. A locker that tells neither logind nor a
+    screen saver (swaylock on its own) can't be seen, so False is not a promise."""
+    return _cached("lock", _read_lock, LOCK_CACHE_S)[0]
+
+
 # -- session --------------------------------------------------------------------------
 
 def _screen_mutter() -> bool | None:
@@ -289,23 +349,25 @@ def _screen_x11() -> bool | None:
     return _x_query(_dpms_awake)
 
 
-def _read_session() -> tuple[tuple[bool | None, bool | None, bool | None], dict[str, str]]:
+def _read_session() -> tuple[tuple[bool | None, bool | None], dict[str, str]]:
+    """(active, screen awake). The lock has a reading of its own: see screen_locked()."""
     props = _logind_session()
-    flags = [props.get(key) if props else None for key in ("Active", "LockedHint")]
-    active, locked = (flag if isinstance(flag, bool) else None for flag in flags)
+    active = props.get("Active") if props else None
+    active = active if isinstance(active, bool) else None
     awake, screen_backend = None, "none"
     for backend, probe in (("mutter", _screen_mutter), ("dpms", _screen_x11)):
         value = _bounded(probe)
         if isinstance(value, bool):
             awake, screen_backend = value, backend
             break
-    return (active, locked, awake), {"session": "logind" if props else "none",
-                                     "screen": screen_backend}
+    return (active, awake), {"session": "logind" if props else "none",
+                             "screen": screen_backend}
 
 
 def session_state() -> tuple[bool | None, bool | None, bool | None]:
     """(active, locked, screen awake); each None where no source says."""
-    return _cached("session", _read_session)[0]
+    active, awake = _cached("session", _read_session)[0]
+    return active, screen_locked(), awake
 
 
 # -- power ----------------------------------------------------------------------------
@@ -587,13 +649,14 @@ def start() -> None:
 def snapshot() -> dict:
     """Every reading with the source that gave it ("none" where nothing did)."""
     idle, idle_backend = _cached("idle", _read_idle)
-    (active, locked, awake), session_backends = _cached("session", _read_session)
+    (active, awake), session_backends = _cached("session", _read_session)
+    locked, lock_backend = _cached("lock", _read_lock, LOCK_CACHE_S)
     info = _cached("power", _read_power)
     level, pressure_backend = _cached("pressure", _read_pressure)
     return {
         "idle": {"seconds": idle, "backend": idle_backend},
         "session": {"active": active, "locked": locked, "screen_awake": awake,
-                    "backends": session_backends},
+                    "backends": {**session_backends, "lock": lock_backend}},
         "power": {"on_ac": info["on_ac"], "percent": info["percent"],
                   "low_power": info["low_power"], "backend": info["backend"],
                   "profile_backend": info["profile_backend"]},

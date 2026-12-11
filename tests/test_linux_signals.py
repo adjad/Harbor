@@ -78,6 +78,10 @@ class _Bus:
             raise value
         return value
 
+    def has(self, name, *, activatable=False):
+        assert not activatable
+        return any(key[:2] == (self.which, name) for key in self.fake.answers)
+
     def call(self, dest, path, interface, method, sig="", args=(), timeout=5.0):
         return (self._answer((self.which, dest, path, interface, method)),)
 
@@ -335,7 +339,7 @@ def test_session_state_from_logind_and_mutter(monkeypatch):
     session_bus(monkeypatch, {"Active": True, "LockedHint": False}, {SCREEN: 0})
     assert signals.session_state() == (True, False, True)
     snap = signals.snapshot()["session"]
-    assert snap["backends"] == {"session": "logind", "screen": "mutter"}
+    assert snap["backends"] == {"session": "logind", "screen": "mutter", "lock": "logind"}
     signals.drop_caches()
     session_bus(monkeypatch, {"Active": False, "LockedHint": True}, {SCREEN: 1})
     assert signals.session_state() == (False, True, False)
@@ -367,7 +371,65 @@ def test_screen_state_falls_to_dpms_on_x11(monkeypatch):
 def test_no_logind_is_all_unknown(monkeypatch):
     bus(monkeypatch, {})
     assert signals.session_state() == (None, None, None)
-    assert signals.snapshot()["session"]["backends"] == {"session": "none", "screen": "none"}
+    assert signals.snapshot()["session"]["backends"] == {"session": "none", "screen": "none", "lock": "none"}
+
+
+# -- lock -----------------------------------------------------------------------------
+
+FREEDESKTOP = ("session", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver", "GetActive")
+GNOME = ("session", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "GetActive")
+
+
+@pytest.mark.parametrize("hint, freedesktop, gnome, locked", [
+    (False, False, False, False), (True, False, False, True), (False, True, False, True), (False, False, True, True),
+    (None, None, True, True), (None, False, None, False), (False, None, None, False), (None, None, None, None),
+    (None, "yes", 1, None), (FakeBusError("refused"), FakeBusError("refused"), False, False)])
+def test_locked_when_any_source_says_so(monkeypatch, hint, freedesktop, gnome, locked):
+    answers = {key: value for key, value in ((FREEDESKTOP, freedesktop), (GNOME, gnome)) if value is not None}
+    props = hint if isinstance(hint, Exception) else {"Active": True, **({} if hint is None else {"LockedHint": hint})}
+    session_bus(monkeypatch, props, answers)
+    assert signals.screen_locked() is locked
+    assert signals.session_state()[1] is locked             # one reading in the service
+    assert signals.snapshot()["session"]["locked"] is locked
+
+
+def test_a_screen_saver_that_is_not_running_is_never_asked(monkeypatch):
+    """A call to a name that isn't there can make the bus start its program."""
+    fake = session_bus(monkeypatch, {"LockedHint": False})
+    assert signals.screen_locked() is False
+    assert not [call for call in fake.calls if call[-1] == "GetActive"]
+
+
+def test_the_lock_asks_nothing_about_the_display(monkeypatch):
+    fake = session_bus(monkeypatch, {"LockedHint": False}, {SCREEN: 0, FREEDESKTOP: False})
+    monkeypatch.setattr(signals, "_x_query", lambda use: pytest.fail("asked the X server"))
+    assert signals.screen_locked() is False and SCREEN not in fake.calls
+
+
+@pytest.mark.parametrize("stuck, other, locked", [
+    (FREEDESKTOP, True, True), (FREEDESKTOP, False, False), (SESSION_PROPS, True, True), (SESSION_PROPS, False, False)])
+def test_a_stuck_source_never_hides_the_others_or_holds_the_caller(monkeypatch, stuck, other, locked):
+    hang = threading.Event()
+    session_bus(monkeypatch, {"LockedHint": False}, {FREEDESKTOP: False, GNOME: other, stuck: hang})
+    monkeypatch.setattr(signals, "LOCK_PROBE_S", 0.3)
+    started = time.monotonic()
+    try:
+        assert signals.screen_locked() is locked
+        assert time.monotonic() - started < 1.5
+    finally:
+        hang.set()
+
+
+def test_the_lock_is_read_again_after_half_a_second(monkeypatch):
+    fake = session_bus(monkeypatch, {"Active": True, "LockedHint": False})
+    clock = [100.0]
+    monkeypatch.setattr(signals, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    assert signals.session_state()[:2] == (True, False)     # also fills the 5 s reading of the session
+    fake.answers[SESSION_PROPS] = {"Active": True, "LockedHint": True}
+    clock[0] += 0.4
+    assert signals.screen_locked() is False
+    clock[0] += 0.2
+    assert signals.screen_locked() is True and signals.session_state()[:2] == (True, True)
 
 
 # -- power --------------------------------------------------------------------------
@@ -838,7 +900,7 @@ def test_the_snapshot_names_every_backend_even_when_nothing_answers(monkeypatch)
     snap = signals.snapshot()
     assert snap["idle"] == {"seconds": None, "backend": "none"}
     assert snap["session"] == {"active": None, "locked": None, "screen_awake": None,
-                               "backends": {"session": "none", "screen": "none"}}
+                               "backends": {"session": "none", "screen": "none", "lock": "none"}}
     assert snap["power"] == {"on_ac": True, "percent": None, "low_power": False,
                              "backend": "none", "profile_backend": "none"}
     assert snap["memory_pressure"] == {"level": "unknown", "backend": "none"}
