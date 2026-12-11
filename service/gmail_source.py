@@ -2205,11 +2205,23 @@ def _read_linux(raw: dict) -> dict:
         return _read_file()
 
 
+def _linux_barred() -> bool:
+    """_keychain_barred, without loading the token store in a Harbor that has no Google account."""
+    if "service.config.google_tokens" in sys.modules:
+        return _keychain_barred()
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return (holding_barrier() or _history_config_lock._is_owned()
+                or getattr(_file_lock_held, "depth", 0) > 0)
+
+
 def _linux_sync() -> None:
     """keychain_sync for Linux: move what is plain, delete what nothing names any more, read
     what the files name, and tidy up after the Workspace server."""
     global _linux_problem, _linux_hold_until
-    if _keychain_barred():
+    if _linux_barred():
         _schedule_keychain_sync()
         return
     from service import google_workspace
