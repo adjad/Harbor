@@ -4,7 +4,9 @@
 # HARBOR_SWAY_SCALE is the screen's scale, 1.5 for a sharp laptop screen.
 set -euo pipefail
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# The desktop's last helpers may still be writing as it ends. Tidying up never changes the verdict.
+tidy() { for _ in 1 2 3 4 5; do rm -rf "$work" 2>/dev/null && return 0; sleep 1; done; return 0; }
+trap tidy EXIT
 mkdir -m 700 "$work/run"
 {
   echo '#!/usr/bin/env bash'

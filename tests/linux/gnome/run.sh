@@ -7,7 +7,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 uuid="harbor@adjad.github.io"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# The desktop's last helpers may still be writing as it ends. Tidying up never changes the verdict.
+tidy() { for _ in 1 2 3 4 5; do rm -rf "$work" 2>/dev/null && return 0; sleep 1; done; return 0; }
+trap tidy EXIT
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" XDG_DATA_HOME="$work/home/.local/share"
 export XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache"
 export LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo GDK_BACKEND=wayland NO_AT_BRIDGE=1
@@ -35,7 +37,7 @@ inner() {
     if [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && gdbus call --session --dest org.freedesktop.DBus \
         --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.gnome.Shell 2>/dev/null | grep -q true; then
       export WAYLAND_DISPLAY=wayland-0
-      python3 "$here/check_extension.py" || return 1
+      python3 "$here/drive_extension.py" || return 1
       GTK_A11Y=none XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland python3 "$here/../shell/drive_card.py" \
         --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR"
       return $?
