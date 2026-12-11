@@ -49,6 +49,43 @@ is_our_desktop() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^X-Harbor-Linux=true
 # A version folder is one this script made: it holds Harbor's own build record.
 is_version_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/lib/harbor/build-info.json" ]; }
 
+# One install or removal at a time; a second one waits. The lock is on the folder itself, so no
+# file is left behind, and it ends with this script however that ends.
+lock() {
+    command -v flock >/dev/null 2>&1 || fail "the program flock is missing; install util-linux"
+    exec 9< "$data_dir"
+    code=0
+    flock -w 300 9 || code=$?
+    case "$code" in
+        0) ;;
+        1) fail "another install or removal of Harbor is still running; try again when it is done" ;;
+        *) say "Could not lock $data_dir, as on some network folders. Run only one install or removal of Harbor at a time: two at once can delete the version the other just put in, and the harbor command then finds nothing until you install again. Your data in ~/.moe is not affected." >&2 ;;
+    esac
+}
+
+version_name() {
+    printf '%s-%s' "$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/lib/harbor/build-info.json")" \
+        "$(sed -n 's/.*"commit": *"\([0-9a-f]\{8\}\).*/\1/p' "$1/lib/harbor/build-info.json")"
+}
+
+# What a stopped install left: .partial-<its process> is an unfinished copy, .replaced-<its
+# process> the version it was about to replace, which goes back if nothing took its place.
+# With "all" both go. An install that is still running is left alone.
+clear_leftovers() {
+    for left in "$versions"/.partial-* "$versions"/.replaced-*; do
+        if [ ! -d "$left" ] || [ -L "$left" ]; then continue; fi
+        if [ "${left##*-}" != $$ ] && kill -0 "${left##*-}" 2>/dev/null; then continue; fi
+        case "$left" in
+            */.replaced-*)
+                if [ "${1:-}" != all ] && is_version_dir "$left" && [ ! -e "$versions/$(version_name "$left")" ]; then
+                    mv -- "$left" "$versions/$(version_name "$left")"
+                    continue
+                fi ;;
+        esac
+        rm -rf -- "$left"
+    done
+}
+
 refresh_caches() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data_dir/applications" 2>/dev/null || true
     # Only a cache that is already there: without one the folder itself is read, and a new one
@@ -58,6 +95,7 @@ refresh_caches() {
 }
 
 uninstall() {
+    if [ -d "$data_dir" ]; then lock; fi
     if [ -L "$link" ]; then
         if is_harbor_link "$link"; then
             rm -f -- "$link"
@@ -75,6 +113,7 @@ uninstall() {
     for icon in "$icons"/*/apps/"$app".png "$icons"/*/apps/"$app".svg "$icons"/*/apps/"$app"-symbolic.svg; do
         if [ -f "$icon" ]; then rm -f -- "$icon"; fi
     done
+    clear_leftovers all
     for version in "$versions"/*; do
         if is_version_dir "$version"; then
             rm -rf -- "$version"
@@ -108,6 +147,9 @@ case "$store" in
         fail "the folder $store has one of these in its path: \" \` \$ \\ % | &. Set XDG_DATA_HOME to another folder" ;;
 esac
 
+mkdir -p -- "$data_dir"
+lock
+
 # Everything that could refuse is checked before anything changes.
 if [ -e "$link" ] && [ ! -L "$link" ]; then
     fail "$link exists and is not a link; leaving it alone. Move it aside and run this again"
@@ -122,26 +164,30 @@ if [ -e "$current" ] && [ ! -L "$current" ]; then
     fail "$current exists and is not a link; leaving it alone. Move it aside and run this again"
 fi
 
-name=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$root/lib/harbor/build-info.json")
-commit=$(sed -n 's/.*"commit": *"\([0-9a-f]\{8\}\).*/\1/p' "$root/lib/harbor/build-info.json")
-name="$name-$commit"
+name=$(version_name "$root")
 case "$name" in
     *[!A-Za-z0-9._+-]* | .* | -*) fail "the version in build-info.json is not usable: $name" ;;
 esac
 mkdir -p -- "$bin_dir" "$data_dir/applications" "$versions"
 place="$versions/$name"
+clear_leftovers
 if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then
     # Copied beside its place and moved in whole, so a stopped copy is never used.
     partial="$versions/.partial-$$"
-    trap 'rm -rf -- "$partial"' EXIT
+    replaced="$versions/.replaced-$$"
+    # However this ends, the version that was there is there again unless the new one is.
+    trap 'rm -rf -- "$partial"
+        if [ -d "$replaced" ]; then
+            if [ -e "$place" ]; then rm -rf -- "$replaced"; else mv -- "$replaced" "$place"; fi
+        fi' EXIT
     trap 'exit 130' INT TERM HUP
     say "Copying Harbor to $place"
     mkdir -- "$partial"
     cp -R -p -- "$root/." "$partial/"
     if is_version_dir "$place"; then
-        mv -- "$place" "$versions/.replaced-$$"
-        mv -- "$partial" "$place"
-        rm -rf -- "$versions/.replaced-$$"
+        mv -- "$place" "$replaced"
+        mv -- "$partial" "$place" || fail "could not put the new copy at $place; the one before is back"
+        rm -rf -- "$replaced"
     else
         [ ! -e "$place" ] || fail "$place exists and is not a Harbor version; move it aside"
         mv -- "$partial" "$place"
@@ -164,13 +210,17 @@ fi
 refresh_caches
 say "Added Harbor to the applications menu"
 
-# The version used before this one stays, to go back to; older ones go.
-for version in "$versions"/*; do
-    if is_version_dir "$version" && [ "$version" != "$place" ] && [ "versions/${version##*/}" != "$before" ]; then
-        rm -rf -- "$version"
-    fi
-done
+# The version used before this one stays, to go back to; older ones go. Installing the version in
+# use once more, or after `current` was lost, does not say which came before, so then all stay.
+if [ -n "$before" ] && [ "$before" != "versions/$name" ] && is_version_dir "$store/$before"; then
+    for version in "$versions"/*; do
+        if is_version_dir "$version" && [ "$version" != "$place" ] && [ "versions/${version##*/}" != "$before" ]; then
+            rm -rf -- "$version"
+        fi
+    done
+fi
 
+exec 9<&-       # done: nothing started from here on may hold the lock
 say ""
 # What this computer still needs, with the command that adds it.
 "$link" doctor --brief || true

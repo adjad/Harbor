@@ -319,7 +319,7 @@ async def _request(event_type: str, payload: dict,
                 # in_service: never replayed to a shell that connects (store.pending_events).
                 target={"type": "calendar" if calendar else "verified_reminder", "in_service": True},
                 expires_at=time.time() + timeout)
-            executors.run(_execute_native(row, action_id), event_type)
+            executors.run(_execute_native(row, action_id), event_type, action_id)
         elif native and first_waiter:
             await hub.publish(event, dedupe_key="action:" + action_id,
                               target={"type": "calendar" if calendar else "verified_reminder"},
@@ -330,7 +330,7 @@ async def _request(event_type: str, payload: dict,
             # and then raise while attempting another.
             dispatch_started = True
             if in_service is not None:
-                executors.run(_execute_transient(event), event_type)
+                executors.run(_execute_transient(event), event_type, action_id)
             else:
                 await hub.publish(event, durable=False)
         result = await asyncio.wait_for(asyncio.shield(fut), timeout)
@@ -354,6 +354,11 @@ async def _request(event_type: str, payload: dict,
                     "dispatch_started": dispatch_started, "action_id": action_id}
         return result
     except asyncio.TimeoutError:
+        if in_service is not None and (outbound or native) and _pending_waiters[action_id] == 1 \
+                and executors.give_up(action_id):
+            # The executor had not begun and now can't: proof, not a guess.
+            return {"ok": False, "action_id": action_id, "error": executors.TOO_LATE,
+                    **({"status": "not_attempted", "dispatch_started": False} if outbound else {"status": "failed"})}
         if outbound:
             return {"ok": False, "status": "unknown", "dispatch_started": dispatch_started,
                     "action_id": action_id,
@@ -379,6 +384,8 @@ async def _request(event_type: str, payload: dict,
         if _pending_waiters[action_id] == 0:
             _pending_waiters.pop(action_id, None)
             _pending.pop(action_id, None)
+            if in_service is not None:
+                executors.give_up(action_id)        # nobody is told any more, so nothing may start
 
 
 # --- carried out by this service (Linux) -----------------------------------------------

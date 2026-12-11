@@ -103,13 +103,55 @@ def test_an_archive_with_two_folders_is_refused(tmp_path):
         packages.unpack(path, tmp_path / "into")
 
 
-@pytest.mark.parametrize("word", ["upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "1"])
-def test_an_upgrade_never_runs_the_removal(word, tmp_path):
-    """dpkg and rpm call the removal script for upgrades too; only "remove", "purge" and 0 are one."""
+@pytest.mark.parametrize("word", ["upgrade", "failed-upgrade", "abort-install", "abort-upgrade", "1", "2", "10"])
+@pytest.mark.parametrize("script", ["preremove.sh", "postremove.sh"])
+def test_an_upgrade_never_runs_the_removal(word, script, tmp_path):
+    """dpkg and rpm call the removal script for upgrades too; only "remove", "purge", rpm's 0 and
+    Arch's version are one. Run with tracing: a removal goes past the first question."""
     fake = tmp_path / "rm"
     fake.write_text("#!/bin/sh\necho removed\n")
     fake.chmod(0o755)
-    script = ROOT / "linux" / "packaging" / "scripts" / "postremove.sh"
+    script = ROOT / "linux" / "packaging" / "scripts" / script
     env = {"PATH": str(tmp_path)}
-    assert subprocess.run(["/bin/sh", script, word], env=env, capture_output=True, text=True).stdout == ""
-    assert subprocess.run(["/bin/sh", script, "remove"], env=env, capture_output=True, text=True).stdout == "removed\n"
+
+    def run(argument: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["/bin/sh", "-x", script, argument], env=env, capture_output=True, text=True)
+
+    upgrade = run(word)
+    assert upgrade.returncode == 0 and upgrade.stdout == "" and "-f /" not in upgrade.stderr
+    for removal in ("remove", "purge", "0", "0.2.3-1", ""):
+        done = run(removal)
+        assert done.returncode == 0 and "-f /" in done.stderr
+        assert done.stdout == ("removed\n" if script.name == "postremove.sh" else "")
+
+
+def _judge(tmp_path, distribution, desktop, worked, log):
+    (tmp_path / "log").write_text(log)
+    return subprocess.run(["/bin/sh", "-c", f". {ROOT}/tests/linux/packages/pictures.sh; "
+                           f"judge {distribution} {desktop} {worked} {tmp_path}/log {tmp_path}/note"],
+                          capture_output=True, text=True)
+
+
+def test_only_fedora_with_kwin_may_fail_and_only_for_the_reason_on_record(tmp_path):
+    reason = "kwin_wayland_x11windowed: X11 server is missing support for DRI3 1.2+, which is required\n"
+    note = tmp_path / "note"
+    for distribution in ("ubuntu", "fedora", "debian"):
+        for desktop in ("gnome", "kwin"):
+            if (distribution, desktop) != ("fedora", "kwin"):
+                assert _judge(tmp_path, distribution, desktop, "yes", "").returncode == 0
+                assert _judge(tmp_path, distribution, desktop, "no", reason).returncode == 1
+    assert not note.exists()
+    known = _judge(tmp_path, "fedora", "kwin", "no", reason)
+    assert known.returncode == 0 and "NOT PROVEN" in known.stdout and "fedora kwin" in note.read_text()
+    other = _judge(tmp_path, "fedora", "kwin", "no", "RuntimeError: Gtk couldn't be initialized")
+    assert other.returncode == 1 and "new reason" in other.stderr
+    fixed = _judge(tmp_path, "fedora", "kwin", "yes", "")
+    assert fixed.returncode == 1 and "works now" in fixed.stderr
+
+
+def test_the_combination_not_proven_is_said_in_the_readme_and_used_nowhere_else():
+    folder = ROOT / "tests/linux/packages"
+    assert "KNOWN_FAILURE=\"fedora kwin\"\n" in (folder / "pictures.sh").read_text()
+    assert [path.name for path in sorted(folder.glob("*.sh")) if "judge " in path.read_text()] == [
+        "pictures.sh", "try_desktop.sh"]
+    assert "**Not proven: Fedora with KDE Plasma.**" in (ROOT / "linux/README.md").read_text()

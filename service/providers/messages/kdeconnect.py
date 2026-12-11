@@ -144,8 +144,9 @@ class KdeConnect:
         """Ask for one attached file; the attachmentReceived signal says where it is."""
         self._sms(device, "getAttachment", "xs", (part.id, part.key))
 
-    def send(self, device: str, number: str, text: str, wanted: Callable[[], bool] = lambda: True) -> None:
-        """Hand one text to the phone, if `wanted()` still holds at the last moment.
+    def send(self, device: str, number: str, text: str, may_leave: Callable[[], bool]) -> None:
+        """Hand one text to the phone, if `may_leave()` says so. It is asked once, right before
+        the text goes; what it raises comes out, with nothing handed over.
         Unavailable proves nothing was handed over. Any other
         exception, and a plain return, leave open whether it goes out."""
         handed_over = False
@@ -155,7 +156,7 @@ class KdeConnect:
                 path = device_path(device) + "/sms"
                 if "avsavx" not in _methods(link, path, SMS).get("sendSms", set()):
                     raise Unavailable(TOO_OLD)
-                if not wanted():
+                if not may_leave():
                     raise Unavailable(STOPPED)
                 handed_over = True
                 link.call(SERVICE, path, SMS, "sendSms", "avsavx",
