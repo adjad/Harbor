@@ -351,6 +351,24 @@ async def _forget_secret(key: str) -> None:
     await store.adelete(SECRET_SERVICE, _secret_name(key), prompt=True)
 
 
+async def forget_secrets() -> list[str]:
+    """Reset Harbor, which then deletes the accounts file itself: every saved password and
+    .ics address goes. A sentence for each that couldn't be deleted."""
+    left = []
+    with _lock:
+        saved = _load()["accounts"]
+    for account in saved:
+        if account["kind"] in ("folder", "eds"):
+            continue
+        try:
+            await _forget_secret(account["key"])
+        except Exception as exc:  # noqa: BLE001 - the others still go
+            log.warning("a saved calendar sign-in couldn't be deleted (%s)", type(exc).__name__)
+            left.append(f"The saved sign-in for {account.get('label') or 'a calendar account'} couldn't be "
+                        "deleted. Look for Harbor in your keyring app and delete it there.")
+    return left
+
+
 async def disconnect(key: str) -> bool:
     """Forget the account, its password and its events. False when it isn't connected."""
     with _lock:

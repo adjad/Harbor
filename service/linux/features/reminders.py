@@ -8,7 +8,9 @@ AREA = "reminders"
 TOOLS = {
     "add_reminder": ("create_reminder",), "update_reminder": ("update_reminder",),
     "complete_reminder": ("complete_reminder",), "search_reminders": (),
-    "clear_reminders": ("delete_reminder",), "clear_past_reminders": ("delete_reminder",),
+    # Harbor's list holds events and reminders together, so these can reach either.
+    "clear_reminders": ("cancel_calendar_event", "delete_reminder"),
+    "clear_past_reminders": ("cancel_calendar_event", "delete_reminder"),
 }
 
 

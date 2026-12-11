@@ -28,7 +28,7 @@ On Linux:
 - **Google Calendar** is read the same way, from Google. Harbor changes events only if you allowed that when you signed in, and only when you ask and confirm, or if you turn on writing Day's blocks.
 - **This computer's calendars** are read through the calendar service your desktop already runs. Harbor contacts no server for them and changes nothing.
 - **When to leave.** The start and destination you name go to OpenStreetMap's search and the OSRM route service, the same two that drive times already use.
-- **Disconnecting an account** deletes its saved password and its events from Harbor. Nothing on the server is touched, and your reminders stay.
+- **Disconnecting an account** deletes its saved password and its events from Harbor. Nothing on the server is touched, and your reminders stay. Resetting Harbor deletes every saved calendar password too.
 
 For the Google permission table, on Linux only: `calendar.events` (add, move and cancel events you ask for). `mail` provides `gmail.send` and `contacts`.
 

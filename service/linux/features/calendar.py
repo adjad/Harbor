@@ -6,7 +6,7 @@ TOOLS = {
     "get_upcoming": (), "get_past_events": (), "find_free_time": (), "plan_meeting": (),
     "add_calendar_event": ("create_calendar_event",), "commit_private_meeting": ("create_calendar_event",),
     "route_to_arrive": (),
-    "update_event": ("move_calendar_event",), "cancel_event": ("cancel_calendar_event",),
+    "update_event": ("move_calendar_event",), "cancel_event": ("cancel_calendar_event", "delete_reminder"),
 }
 _READS = ("get_upcoming", "get_past_events", "find_free_time", "plan_meeting")
 _WRITES = ("add_calendar_event", "update_event", "cancel_event", "commit_private_meeting")
@@ -181,3 +181,9 @@ def start(app) -> None:
 def routers() -> list:
     from service.providers.calendar.api import router
     return [router]
+
+
+async def forget() -> list[str]:
+    """Reset Harbor: the passwords and .ics addresses in the keyring, outside Harbor's folder."""
+    from service.providers.calendar import accounts
+    return await accounts.forget_secrets()

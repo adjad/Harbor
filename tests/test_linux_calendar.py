@@ -577,6 +577,28 @@ async def test_disconnecting_forgets_the_password_the_events_and_the_choices(vau
     assert [r["source_id"] for r in stored()] == ["caldav:k2:c:1"]
 
 
+async def test_a_reset_deletes_every_saved_sign_in_and_says_which_it_could_not(vault, monkeypatch, tmp_path):
+    (tmp_path / "calendar").mkdir()
+    (tmp_path / "calendar" / "accounts.json").write_text(json.dumps({"accounts": [
+        {"key": "k1", "kind": "caldav", "label": "ana at dav.example.org"},
+        {"key": "k2", "kind": "ics", "label": "Club"}, {"key": "k3", "kind": "folder", "label": "Files"},
+        {"key": "k4", "kind": "eds", "label": "This computer"}]}))
+    for key in ("k1", "k2"):
+        vault.kept[accounts.SECRET_SERVICE, accounts._secret_name(key)] = f"invented-{key}"
+    plain, asked = vault.adelete, []
+
+    async def refuses_the_first(service, name, **more):
+        asked.append(name)
+        if len(asked) == 1:
+            raise RuntimeError("invented-k1 is locked")
+        await plain(service, name, **more)
+    monkeypatch.setattr(vault, "adelete", refuses_the_first)
+    left = await feature.forget()
+    assert len(asked) == 2 and list(vault.kept.values()) == ["invented-k1"]
+    assert len(left) == 1 and "ana at dav.example.org" in left[0] and "invented-k1" not in left[0]
+    assert await feature.forget() == [] and vault.kept == {}
+
+
 async def test_an_insecure_calendar_link_is_refused(vault):
     with pytest.raises(accounts.AccountError, match="https"):
         await accounts.connect_address("http://example.org/secret-token.ics")
