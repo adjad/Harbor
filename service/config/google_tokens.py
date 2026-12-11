@@ -104,6 +104,12 @@ def _real_launch(argv: list[str], **kwargs):
     if (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARBOR_KEYCHAIN_LEGACY") == "off"
             or os.environ.get("HARBOR_GOOGLE_KEYCHAIN") == "off"):
         raise RealKeychainRefused("google_tokens: a real security process is refused here")
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # Linux has no `security`: the keyring or the encrypted file answers the same
+        # command lines with the same exit statuses, in this process (no argv to leak).
+        from service.linux import secrets
+        return secrets.security_command(argv[1:], kwargs.get("input"))
     return subprocess.run(argv, **kwargs)
 
 
@@ -147,6 +153,12 @@ def _read(email: str, service: str = SERVICE) -> str | None:
     if result.returncode or not _SAFE.fullmatch(value):
         raise Unavailable
     return value
+
+
+def _other_services() -> tuple[str, ...]:
+    """The other app's names to look under. None on Linux, where it never ran."""
+    from service import hostplatform
+    return () if hostplatform.IS_LINUX else OTHER_SERVICES
 
 
 # No product name in the salt: both apps must compute the same fingerprint.
@@ -213,7 +225,7 @@ def read(email: str, want: str | None = None) -> str | None:
             if _current(mine, want):
                 found = mine
             else:
-                for other in OTHER_SERVICES:
+                for other in _other_services():
                     theirs = _read(email, other)
                     if _current(theirs, want):
                         found, adopt = theirs, True

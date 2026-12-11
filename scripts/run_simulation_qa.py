@@ -1125,8 +1125,16 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
+    "tests/test_linux_secrets.py",
+    # The real keyring library against a scripted session bus on a socket in /tmp.
+    "tests/test_linux_secrets_bus.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
+    "tests/test_linux_dirs.py",
+    "tests/test_linux_hardware.py",
+    "tests/test_linux_signals.py",
+    "tests/test_linux_transport.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

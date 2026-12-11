@@ -668,8 +668,9 @@ async def lifespan(app: FastAPI):
             started_tasks.append(asyncio.create_task(memory_worker.run(client)))
     if hostplatform.IS_LINUX and app is not None:
         # Each feature's own start(app); what they run in the background joins started_tasks.
-        from service.linux import capabilities
+        from service.linux import capabilities, signals
         capabilities.start(app, started_tasks)
+        signals.start()                     # sleep and wake, lock and power changes
     # /resetharbor stops these before it deletes anything (service/harbor_reset.py).
     if app is not None:    # tests drive lifespan(None)
         app.state.harbor_background_tasks = started_tasks
@@ -2290,6 +2291,12 @@ def _require_harbor_app(request: Request, reason: str) -> None:
     do MORE without asking: another program on this Mac, or a command the assistant runs, must
     not be able to make it through this service. A change that only tightens never asks for
     this, so taking a permission back never depends on the proof succeeding."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.harbor_reset import caller_is_shell
+        if not caller_is_shell(request):
+            raise HTTPException(status_code=403, detail=reason)
+        return
     client, server = request.scope.get("client"), request.scope.get("server")
     try:
         from service.harbor_reset import caller_is_parent_app, names_another_caller
@@ -5407,7 +5414,11 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     (gmail_source.resolve_client). `reconnect` names a connected account to
     sign in again (e.g. after its sign-in expired): it keeps that account's
     client and passes the account to Google as login_hint."""
-    from service import gmail_source
+    from service import gmail_source, hostplatform
+    if hostplatform.IS_LINUX:
+        # gmail_source still writes the sign-in to a plain file before it moves it. Remove
+        # this with the change that stops that.
+        return {"ok": False, "error": "Harbor for Linux can't connect a Google account yet."}
     reconnect = str(body.get("reconnect") or "").strip().lower()
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)

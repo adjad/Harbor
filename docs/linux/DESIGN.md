@@ -186,6 +186,9 @@ on GNOME, a portal dialog, opening a link, reading another app's window through 
   service applies the same rule to `llama-server`. This is new security code with its own review.
 - If `XDG_RUNTIME_DIR` is unset, runtime files go to `$XDG_STATE_HOME/harbor/run` (0700, owner and
   mode checked on every start). Never `/tmp`.
+- One Harbor per data folder: a lock beside the folder (`~/.moe.harbor-lock`) is held by the shell
+  and the service until both have ended. The runtime folder's own lock is not enough, because cron
+  and `su` start Harbor without `XDG_RUNTIME_DIR`.
 
 ### Lifecycle
 
@@ -655,7 +658,8 @@ to the Secret Service through SecretStorage in the service: `jeepney` for D-Bus 
 - Where no usable keyring exists, Harbor offers an encrypted file unlocked by a passphrase at
   launch (defined in the security file), never a plain file. Today's code keeps Google refresh
   tokens in `~/.moe/gmail.json` (0600) when `/usr/bin/security` is missing, and the OAuth client
-  secret is in that file on every platform; both move to the store.
+  secret is in that file on every platform; both move to the store. Until that is done Linux
+  refuses to connect a Google account.
 - Cloud provider keys are read today only through `/usr/bin/security`, and no service route can
   save one (the Mac app writes them), so M0 needs a Secret Service backend and a save route.
 

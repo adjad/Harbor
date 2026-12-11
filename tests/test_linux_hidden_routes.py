@@ -777,9 +777,12 @@ def test_every_route_that_changes_something_is_gated_or_checked():
 # The same, for the routes a Mac's service doesn't have: part -> its checked routes. Each part
 # fills in its own line in the change that adds the routes. A route a Mac also serves, even one that always
 # refuses there, goes in UNGATED_CHANGES.
-LINUX_ONLY_CHANGES: dict[str, set[str]] = {
+LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # service/linux/api.py
-    "foundation": set(),
+    "foundation": {
+        "POST /linux/local_port": "Only the card may open the port (peers.is_shell). Anything with the app key may "
+                                  "close it, which is always safe.",
+    },
     # calendar, reminders, notes and timers
     "calendar": set(),
     # mail and contacts
@@ -795,8 +798,13 @@ LINUX_ONLY_CHANGES: dict[str, set[str]] = {
         "POST /desktop/document": "The card asks for it, with this launch's app key, and it only reads the one "
                                   "file it names, never a private or credential file.",
     },
-    # secrets, vault and sandbox
-    "security": set(),
+    # secrets, vault and sandbox. Each needs this launch's app key, and no answer holds a password.
+    "security": {
+        "POST /linux/secrets/unlock",        # opens the person's own password store, with their passphrase or dialog
+        "POST /linux/secrets/file",          # makes the encrypted file; refused while there is a keyring
+        "POST /linux/secrets/key",           # saves a cloud provider's or Study key, and no other password
+        "DELETE /linux/secrets/key",         # removes one of those, and no other password
+    },
     # voice and meetings
     "voice": set(),
     # setup, study, accounts and usage
