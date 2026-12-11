@@ -529,3 +529,10 @@ def test_a_wildcard_is_worked_out_where_the_data_folder_was_moved_to(linux, monk
                 "cat ~/.local/share/*/secrets*"):
         assert shell(cmd).tier is policy.Tier.CONFIRM, cmd
     assert shell("cat ~/files/shared/*/a.txt").tier is policy.Tier.ALLOW
+
+
+@pytest.mark.parametrize("path, reaches", [
+    ("/h*/*/.local/share/*/secrets*", True), ("/*/*/.local/share/h*/s*", True),
+    ("/h*/*/.local/share/*/a.txt", False), ("/h*/*/*/share/harbor/secrets.v1", False)])   # `*` never means `.local`
+def test_a_wildcard_for_the_home_folder_itself_is_worked_out(path, reaches):
+    assert policy._linux_pattern_names(path, "/home/invented/.local/share", False) is reaches
