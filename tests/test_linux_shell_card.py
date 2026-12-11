@@ -17,8 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 
 from harbor_shell.card import autostart, notices  # noqa: E402
 from harbor_shell.card.backend import Api, Service  # noqa: E402
+from harbor_shell.card.clipboard import READ, WRITE, Clipboard  # noqa: E402
 from harbor_shell.card.settings import Settings  # noqa: E402
 from harbor_shell.card.state import CardState, strip  # noqa: E402
+from harbor_shell.pages import Answer  # noqa: E402
 from harbor_shell.surface import motion  # noqa: E402
 
 
@@ -420,3 +422,48 @@ def test_a_service_that_cannot_start_says_why_and_keeps_the_card(server):
     loop.until(lambda: answers)
     assert answers == [""]
     service.close()
+
+
+# ---- the clipboard on desktops where only the window in front has it
+
+class Board:
+    def __init__(self, focused=True, holds="a phone number"):
+        self.focused, self.holds, self.answers, self.questions = focused, holds, [], []
+        self.requests = Clipboard(lambda: self.focused, lambda text: setattr(self, "holds", text),
+                                  lambda done: done(self.holds), lambda card, done: self.questions.append(done),
+                                  self.answers.append)
+
+    def send(self, kind, **more):
+        self.requests.event({"type": kind, "action_id": "a1", **more})
+
+
+def test_text_is_copied_and_only_by_the_window_in_front():
+    board = Board()
+    board.send(WRITE, text="hello")
+    assert board.holds == "hello" and board.answers == [{"action_id": "a1", "ok": True}]
+    board = Board(focused=False)
+    board.send(WRITE, text="hello")
+    assert board.holds == "a phone number"
+    assert board.answers == [{"action_id": "a1", "ok": False, "reason": "not_focused", "error": "not_focused"}]
+
+
+def test_reading_the_clipboard_asks_each_time_and_a_no_sends_nothing():
+    board = Board()
+    board.send(READ)
+    assert board.answers == [] and len(board.questions) == 1
+    board.send(READ)
+    assert board.answers.pop()["reason"] == "busy"
+    board.questions[0](Answer())
+    assert board.answers.pop() == {"action_id": "a1", "ok": False, "reason": "declined", "error": "declined"}
+    board.send(READ)
+    board.questions[1](Answer(True))
+    assert board.answers.pop() == {"action_id": "a1", "ok": True, "text": "a phone number"}
+
+
+def test_a_picture_on_the_clipboard_is_not_text_and_a_request_without_a_name_is_ignored():
+    board = Board(holds=None)
+    board.send(READ)
+    board.questions[0](Answer(True))
+    assert board.answers.pop()["reason"] == "not_text"
+    board.requests.event({"type": WRITE, "text": "x"})
+    assert board.answers == [] and board.holds is None

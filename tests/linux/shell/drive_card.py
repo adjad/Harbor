@@ -27,6 +27,7 @@ parser.add_argument("--keys", default="", choices=["", "xdotool", "wtype"])
 parser.add_argument("--shot", default="", help="a command that saves the screen to {}")
 parser.add_argument("--out", type=Path, default=Path("shots"))
 parser.add_argument("--point", default="", choices=["", "x11", "sway"], help="what moves the pointer here")
+parser.add_argument("--aloud", action="store_true", help="read the card as a screen reader does")
 parser.add_argument("--library", default="", help="the folder with Harbor's own gtk4-layer-shell")
 options = parser.parse_args()
 options.out.mkdir(parents=True, exist_ok=True)
@@ -112,6 +113,33 @@ def picture(name: str):
         check(f"a picture of {name}", path.is_file())
 
 
+def read_aloud(where: str, *expected: str):
+    """Every control on screen has a name a screen reader can say."""
+    if options.aloud:
+        reader = subprocess.Popen([sys.executable, str(Path(__file__).with_name("read_aloud.py")), "com.harbor.assistant",
+                                   "--expect", *expected])
+        yield Until(lambda: reader.poll() is not None, 25)
+        check(f"a screen reader can name every control: {where}", reader.poll() == 0)
+
+
+def by_keyboard():
+    """Tab reaches every control once around, and shows where it is."""
+    if not options.keys:
+        return
+    window, seen = app.card.window, []
+    for _ in range(40):
+        before = window.get_focus()
+        key("Tab")
+        yield Until(lambda: window.get_focus() is not before, 1)
+        now = window.get_focus()
+        if now in seen:
+            break
+        seen.append(now)
+    names = {(b.get_tooltip_text() or "").split(" (")[0] for b in seen if b is not None}
+    check("Tab reaches the header", {"New chat", "Close"} <= names, sorted(names))
+    check("Tab goes around the card", len(seen) >= 6 and None not in seen, len(seen))
+
+
 def send(text: str):
     """Types a question and presses Return; from inside when nothing here can press keys."""
     view = app.card.widget("ask")
@@ -135,6 +163,9 @@ def steps():
     yield Until(lambda: "What's due this week?" in words(card.window), 5)
     check("the chats and starters loaded", "What's due this week?" in words(card.window))
     width, height = card.window.get_width(), card.window.get_height()
+    yield from read_aloud("home", "New chat (Ctrl+N)", "Close (Esc)", "Ask Harbor")
+    yield from by_keyboard()
+    card.widget("ask").composer.focus()
     check("the card is 640 wide", width == 640, (width, height))
 
     yield from send("What's on today?")
@@ -149,6 +180,7 @@ def steps():
     yield Until(lambda: view.model.pending is not None)
     check("it asks before it acts", button(view, "Allow once") and not service.sent("/agent/approve"))
     yield from picture("approval")
+    yield from read_aloud("a question", "Deny", "Always allow", "Allow once")
     button(view, "Allow once").emit("clicked")
     yield Until(lambda: not view.model.busy)
     approved = service.sent("/agent/approve")

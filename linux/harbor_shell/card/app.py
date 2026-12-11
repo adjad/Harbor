@@ -14,13 +14,14 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import pages  # noqa: E402
-from ..kit import theme  # noqa: E402
+from ..kit import markdown, theme  # noqa: E402
 from ..surface import layer, placement as places  # noqa: E402
 from ..surface.gnome import GnomeExtension  # noqa: E402
 from ..surface.hotkeys import Hotkeys  # noqa: E402
 from . import notices  # noqa: E402
 from .backend import Service  # noqa: E402
 from .card import Card  # noqa: E402
+from .clipboard import READ, WRITE, Clipboard  # noqa: E402
 from .notifications import KeyStore, Notifier  # noqa: E402
 from .settings import Settings, state_dir  # noqa: E402
 from .shell import Shell  # noqa: E402
@@ -330,8 +331,24 @@ class App:
         on = self.service.events.on
         on("*", self._event)
         on("service", lambda event: self._service_changed(event["state"]))
+        clipboard = Clipboard(self.card.window.is_active, markdown.copy_text, self._paste, self.card.ask,
+                              lambda answer: self.service.api.post("/assistant/action_result", answer))
+        on(READ, clipboard.event)
+        on(WRITE, clipboard.event)
         on("connected", lambda _event: self._learn_abilities())
         on("recording", lambda event: self._recording(isinstance(event.get("recording"), dict)))
+
+    @staticmethod
+    def _paste(done: Callable[[Any], Any]) -> None:
+        board = Gdk.Display.get_default().get_clipboard()
+
+        def read(_board: Any, result: Any) -> None:
+            try:
+                done(board.read_text_finish(result))
+            except GLib.Error:
+                done(None)
+
+        board.read_text_async(None, read)
 
     def _service_changed(self, state: str) -> None:
         if state != "ready":
