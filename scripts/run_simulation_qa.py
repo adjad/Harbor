@@ -1135,6 +1135,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_hardware.py",
     "tests/test_linux_signals.py",
     "tests/test_linux_transport.py",
+    # The Linux sandbox: its plans and system-call filter, worked out but never applied.
+    "tests/test_linux_sandbox.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

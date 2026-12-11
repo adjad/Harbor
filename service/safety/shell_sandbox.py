@@ -53,6 +53,7 @@ It also costs two things:
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -214,16 +215,18 @@ class GuardUnavailable(RuntimeError):
     """No write guard can be applied on this host, and nothing runs without one."""
 
 
-LINUX_REFUSAL = ("Harbor's shell commands run only under macOS's write guard for Harbor's own "
-                 "folder, and Linux has no such guard in Harbor yet, so nothing was run.")
-
-
-def contain(argv: list[str]) -> tuple[list[str], bool]:
-    """`argv` to run under the write guard, and whether the guard is on. On Linux there
-    is no guard, so this refuses (GuardUnavailable) instead of running unguarded."""
+def contain(argv: list[str], *, read_only: bool = False) -> tuple[list[str], bool]:
+    """`argv` to run under the write guard, and whether the guard is on. On Linux the
+    guard is the whole sandbox (service/linux/sandbox.py), `read_only` the stricter one for
+    the fixed commands that only look, and where none works this refuses (GuardUnavailable)
+    instead of running unguarded."""
     from service import hostplatform
     if hostplatform.IS_LINUX:
-        raise GuardUnavailable(LINUX_REFUSAL)
+        from service.linux import sandbox
+        try:
+            return sandbox.shell(argv, read_only=read_only), True
+        except sandbox.Unavailable as error:
+            raise GuardUnavailable(str(error)) from None
     if not usable():
         return list(argv), False
     return [SANDBOX_EXEC, "-p", build_profile(), *argv], True
@@ -236,8 +239,35 @@ _NOTE = ("[note] Harbor's shell cannot change or mount over Harbor's own data fo
          "tell the person what was refused.")
 
 
+_LINUX_NOTE = ("[note] Harbor runs commands in a sandbox. A command there cannot see Harbor's own data or the "
+               "saved passwords, cannot change files that run programs later (shell startup files, programs "
+               "in ~/.local/bin, git settings, login items), and cannot reach Harbor, the desktop's own "
+               "services, Docker or sudo. The refusal above may be that. Do not retry it another way; tell "
+               "the person what was refused, and that they can run it in a terminal themselves.")
+_LINUX_REFUSALS = ("Operation not permitted", "Permission denied", "Read-only file system", "harbor-jail:")
+
+
+@contextlib.contextmanager
+def watched():
+    """Around running one contained command: yields a list that holds, afterwards, a
+    sentence for each thing the command left that had to be undone. Always empty on a Mac."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        yield []
+        return
+    from service.linux import sandbox
+    with sandbox.watched() as said:
+        yield said
+
+
 def explain(contained: bool, returncode: int, stderr: str | None) -> str:
     """A line for the model when a failed command may have met the guard, else ""."""
     if not contained or returncode == 0 or not stderr:
         return ""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox
+        if sandbox.failed(returncode) and "harbor-jail:" in stderr:
+            return sandbox.FAILED
+        return _LINUX_NOTE if any(word in stderr for word in _LINUX_REFUSALS) else ""
     return _NOTE if ("Operation not permitted" in stderr or "sandbox_apply" in stderr) else ""
