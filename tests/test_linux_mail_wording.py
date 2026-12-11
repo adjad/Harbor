@@ -38,24 +38,43 @@ class Recorder:
         self.calls.append(event["type"] if isinstance(event, dict) else event)
 
 
+def _sender() -> dict:
+    """The account an approved card named (Linux)."""
+    from service.tools.registry import host_bound_arg
+    return {"sent_from": host_bound_arg("sam@example.org")} if hostplatform.IS_LINUX else {}
+
+
+def _sealed() -> dict:
+    """The email an approved forward card showed (Linux)."""
+    import json
+
+    from service.tools.registry import host_bound_arg
+    if not hostplatform.IS_LINUX:
+        return {}
+    return {"expected_forward": host_bound_arg(json.dumps(
+        {"message_id": "<m1@example.org>", "provider_id": "7", "account": "sam@example.org", "from": "sam@example.org",
+         "to": ["b@example.org"], "subject": "Hi", "sender": "Lee <lee@example.org>", "date": "", "files": [],
+         "fingerprint": "0" * 64}))}
+
+
 # --- scenarios: each returns one text -------------------------------------------------------------
 
 async def s_send_unknown(mp):
     from service.tools import action_tools as A
     mp.setattr(A, "app_request", Recorder({"ok": False, "status": "unknown"}).request)
-    return str(await A.send_email("a@example.org", "Hello", "Plain words."))
+    return str(await A.send_email("a@example.org", "Hello", "Plain words.", **_sender()))
 
 
 async def s_forward_unknown(mp):
     from service.tools import action_tools as A
     mp.setattr(A, "app_request", Recorder({"ok": False, "status": "unknown"}).request)
-    return str(await A.forward_email("<m1@example.org>", "b@example.org"))
+    return str(await A.forward_email("<m1@example.org>", "b@example.org", **_sealed()))
 
 
 async def s_forward_unconfirmed(mp):
     from service.tools import action_tools as A
     mp.setattr(A, "app_request", Recorder({"ok": True, "status": "succeeded"}).request)
-    return str(await A.forward_email("<m1@example.org>", "b@example.org"))
+    return str(await A.forward_email("<m1@example.org>", "b@example.org", **_sealed()))
 
 
 def _envelope(body="Thanks."):
@@ -446,7 +465,7 @@ async def test_an_unknown_send_stays_unknown_and_is_not_called_nothing_sent(monk
     from service.tools import action_tools as A
     mp = Recorder({"ok": False, "status": "unknown"})
     monkeypatch.setattr(A, "app_request", mp.request)
-    result = await A.send_email("a@example.org", "Hello", "Plain words.")
+    result = await A.send_email("a@example.org", "Hello", "Plain words.", **_sender())
     assert type(result) is R._OutboundUnknownResult
     assert "NOT sent" not in result and "nothing was sent" not in result.lower()
     assert mp.calls == ["send_email"]
@@ -458,7 +477,7 @@ async def test_a_proven_refusal_still_says_nothing_was_sent_on_linux(monkeypatch
     platform(monkeypatch, True)
     refusal = {"ok": False, "status": "not_attempted", "dispatch_started": False, "error": "No account can send."}
     monkeypatch.setattr(A, "app_request", Recorder(refusal).request)
-    result = await A.send_email("a@example.org", "Hello", "Plain words.")
+    result = await A.send_email("a@example.org", "Hello", "Plain words.", **_sender())
     assert type(result) is R._NotSentResult and "NOT sent" in result and "No account can send." in result
 
 

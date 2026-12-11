@@ -25,6 +25,8 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from service.providers.mail.domains import to_ascii
+
 MAX_BYTES = 256 * 1024
 _EACH_SECONDS = 5.0
 _TOTAL_SECONDS = 12.0
@@ -78,7 +80,7 @@ def _split(address) -> tuple[str, str] | None:
         return None
     domain = domain.lower().rstrip(".")
     try:
-        domain = domain.encode("idna").decode("ascii")
+        domain = to_ascii(domain)
     except UnicodeError:
         return None
     if not _valid_host(domain):
@@ -419,12 +421,17 @@ def _parse(data: bytes, local: str, domain: str, source: str) -> Settings | None
     if imap is None or smtp is None:
         return None
     username = imap[1] or f"{local}@{domain}"
-    outside = sorted({s.host for s in (imap[0], smtp[0]) if not _related(s.host, domain)})
-    hint = ""
-    if outside:
-        names = " and ".join(outside)
-        hint = f"Your mail is hosted by {names}, so your password will be sent there and not to {domain}."
-    return Settings(imap[0], smtp[0], username, "append", source, _doc_url(root), hint)
+    return Settings(imap[0], smtp[0], username, "append", source, _doc_url(root))
+
+
+def outside(address, settings: Settings) -> tuple[str, ...]:
+    """The servers found for this address that belong to somebody else's domain, so the person
+    can be told where the password goes before it goes there. Servers they typed themselves and
+    the built-in ones for a well-known provider are not news to them."""
+    parts = _split(address)
+    if parts is None or settings.source not in ("domain", "ispdb"):
+        return ()
+    return tuple(sorted({s.host for s in (settings.imap, settings.smtp) if not _related(s.host, parts[1])}))
 
 
 def _doc_url(root: ET.Element) -> str:

@@ -112,6 +112,11 @@ async def execute_workflow(plan, emit, approver, *, test_mode=False, store=None,
         if problem:
             return "failed", str(problem)
         policy = decide(tool.category, args, tool=name)
+        # Linux: an email's account is settled before its card, and it leaves from that one.
+        unsettled = None
+        if effect and not test_mode and policy.tier is not Tier.DENY:
+            from service.tools.action_tools import settle_mail_send
+            args, unsettled = await settle_mail_send(tool, args)
         cid = f"workflow_{plan.id}_{len(calls)}"
         approved_draft_binding = ((cid, args.get("to"), args.get("text"))
                                   if effect and name == "draft_message" else None)
@@ -124,6 +129,8 @@ async def execute_workflow(plan, emit, approver, *, test_mode=False, store=None,
             raw, status = "Dry run only — tool not executed.", "planned"
         elif policy.tier is Tier.DENY:
             raw, status = f"BLOCKED by safety policy: {policy.reason}", "denied"
+        elif unsettled:
+            raw, status = unsettled, "failed"
         else:
             approved = True
             if effect or policy.tier is Tier.CONFIRM:

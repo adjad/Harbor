@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from service.linux import executors
 from service.providers import microsoft as M
 from service.providers.mail import accounts, compose, executor, graph
 from service.providers.mail.base import Account, Commit
@@ -97,7 +98,8 @@ def reply(**payload):
         asked = {"message_id": "<a1@example.com>", "body": "Sure", "account": ME, **payload}
         prepared = await executor.prepare_email_reply(asked)
         assert prepared["ok"], prepared
-        return prepared["reply"], await executor.reply_to_email({**asked, "expected_reply": prepared["reply"]})
+        with executors.unwaited():
+            return prepared["reply"], await executor.reply_to_email({**asked, "expected_reply": prepared["reply"]})
     return asyncio.run(go())
 
 

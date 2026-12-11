@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import abc
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 
@@ -78,16 +79,23 @@ class Commit:
     server send the message, and stops if it returns False. The caller calls `abandon()`
     when it gives up waiting. Exactly one of them wins: if `abandon()` returns True nothing
     was sent and nothing can be, and if it returns False the outcome is unknown.
+
+    `wanted` is asked at that same moment, under the same lock: when it says no (whoever asked
+    for this has already been answered), the send is abandoned there.
     """
 
-    def __init__(self):
+    def __init__(self, wanted: Callable[[], bool] | None = None):
         self._lock = threading.Lock()
         self._state = "open"
+        self._wanted = wanted
 
     def begin(self) -> bool:
         with self._lock:
             if self._state != "open":
                 return False        # abandoned, or already begun: one message, one attempt
+            if self._wanted is not None and not self._wanted():
+                self._state = "abandoned"
+                return False
             self._state = "begun"
             return True
 
@@ -135,6 +143,7 @@ class Account:
 
 # One sync part each; service/providers/mail/sync.py runs them on gmail_source's cadence.
 PARTS = ("headers", "raw", "history", "sent")
+MOST_COPIES = 5                 # of one email in one mailbox that are compared; more is refused
 
 
 class Provider(abc.ABC):
@@ -142,6 +151,7 @@ class Provider(abc.ABC):
     protocol work runs in a thread inside the provider. Reads raise MailError only."""
 
     kind = ""
+    exact_raw = True                # `raw` gives the same bytes every time for the same message
 
     def __init__(self, account: Account):
         self.account = account
@@ -165,6 +175,12 @@ class Provider(abc.ABC):
     @abc.abstractmethod
     async def find(self, rfc_id: str) -> dict | None:
         """The message with this RFC Message-ID (Gmail shape), or None. Never from Spam or Trash."""
+
+    @abc.abstractmethod
+    async def copies(self, rfc_id: str) -> list[str]:
+        """The provider's own id of every message with this RFC Message-ID, the Inbox's first, at
+        most MOST_COPIES + 1 of them. Anyone can send a second email with the same one, so a caller
+        about to act on "that email" asks for all. Never from Spam, Trash or Drafts."""
 
     @abc.abstractmethod
     async def raw(self, message_id: str, limit: int) -> bytes:

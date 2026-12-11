@@ -162,7 +162,8 @@ _EFFECT_TARGET_ARGS = {
 }
 # Optimistic-concurrency tokens: they change after every write, so they never
 # make a second call a different action.
-_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply", "prepared"})
+_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply",
+                                   "expected_forward", "prepared"})
 
 
 def _effect_duplicate_key(tool: str, args: dict) -> str:
@@ -6448,8 +6449,8 @@ async def run_agent(
                 # approve), and an email is bound to the one saved address.
                 _no_recipient = None
                 if dec.tier is Tier.CONFIRM:
-                    from service.tools.action_tools import prepare_send_recipient
-                    args, _no_recipient = prepare_send_recipient(tool, args)
+                    from service.tools.action_tools import settle_send
+                    args, _no_recipient = await settle_send(tool, args)
                 # Settle ONE attachment before its card: a file that cannot be
                 # settled is the tool result, with no card to approve.
                 args, _save_stopped = await settle_save_card(dec.tier, name, args)

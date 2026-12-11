@@ -215,6 +215,12 @@ def test_idn_domain_is_sent_as_punycode():
     assert net.urls[0] == "https://autoconfig.xn--bcher-kva.example/mail/config-v1.1.xml"
 
 
+def test_a_domain_is_never_looked_up_as_another_one():
+    net = Net()
+    discover("a@faß.example", net)
+    assert net.urls[0] == "https://autoconfig.xn--fa-hia.example/mail/config-v1.1.xml"
+
+
 def test_idn_domain_ispdb_and_substitution():
     body = config(imap=server("imap", "mail.%EMAILDOMAIN%", 993), smtp=server("smtp", "mail.%EMAILDOMAIN%", 465))
     net = Net({"https://autoconfig.xn--bcher-kva.example/mail/config-v1.1.xml": (200, body)})
@@ -351,27 +357,32 @@ def test_bad_candidate_skipped_good_one_used():
     assert discover("a@example.org", Net({A: (200, body)})).imap.host == "imap.example.org"
 
 
-def test_hosted_mail_names_the_server_in_the_hint():
+def test_hosted_mail_names_the_outside_servers():
     body = config(imap=server("imap", "imap.hosting.test", 993), smtp=server("smtp", "smtp.hosting.test", 465))
     s = discover("a@example.org", Net({A: (200, body)}))
-    assert "imap.hosting.test" in s.hint and "smtp.hosting.test" in s.hint and "password" in s.hint
+    assert ac.outside("a@example.org", s) == ("imap.hosting.test", "smtp.hosting.test")
 
 
 def test_one_foreign_host_is_named_alone():
     body = config(smtp=server("smtp", "smtp.hosting.test", 465))
     s = discover("a@example.org", Net({A: (200, body)}))
-    assert "smtp.hosting.test" in s.hint and "imap.example.org" not in s.hint
+    assert ac.outside("a@example.org", s) == ("smtp.hosting.test",)
 
 
-def test_same_registrable_domain_has_no_hint():
+def test_a_known_provider_is_not_an_outsider():
+    assert ac.outside("a@icloud.com", ac.preset("a@icloud.com")) == ()
+
+
+def test_the_same_registrable_domain_is_not_outside():
     body = config(imap=server("imap", "a.b.example.org", 993))
-    assert discover("a@mail.example.org", Net({"https://autoconfig.mail.example.org/mail/config-v1.1.xml": (200, body)})).hint == ""
+    s = discover("a@mail.example.org", Net({"https://autoconfig.mail.example.org/mail/config-v1.1.xml": (200, body)}))
+    assert ac.outside("a@mail.example.org", s) == ()
 
 
 def test_two_level_suffix_counts_as_registrable():
     body = config(imap=server("imap", "imap.example.co.uk", 993), smtp=server("smtp", "smtp.other.co.uk", 465))
     s = discover("a@example.co.uk", Net({"https://autoconfig.example.co.uk/mail/config-v1.1.xml": (200, body)}))
-    assert "smtp.other.co.uk" in s.hint and "imap.example.co.uk" not in s.hint
+    assert ac.outside("a@example.co.uk", s) == ("smtp.other.co.uk",)
 
 
 def test_documentation_url_only_https():

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 
 from service import gmail_source as G
 from service.providers import microsoft
@@ -18,6 +19,9 @@ from service.providers.mail.base import MODIFY, PARTS, READ, SEND, Account, Auth
 
 CHECK_TIMEOUT_S = 45.0
 _working: set[str] = set()              # addresses being checked now
+# Address -> (the outside servers the person was just told about, until when that counts).
+_told: dict[str, tuple[tuple[str, ...], float]] = {}
+TOLD_FOR_S = 600.0
 _tasks: set[asyncio.Task] = set()
 
 
@@ -76,6 +80,19 @@ async def _settings(address: str, values: dict[str, str], before: Account | None
     return found
 
 
+def _tell_where(address: str, settings: autoconfig.Settings) -> None:
+    """Stop once, before the password is used, when the servers belong to another domain.
+    Connecting again within ten minutes is the yes, and only for those same servers."""
+    servers = autoconfig.outside(address, settings)
+    told, until = _told.pop(address, ((), 0.0))
+    if not servers or (told == servers and time.monotonic() < until):
+        return
+    _told[address] = servers, time.monotonic() + TOLD_FOR_S
+    raise ConnectError(f"Mail for this address is kept at {' and '.join(servers)}, which isn't part of "
+                       f"{address.rpartition('@')[2]}. Harbor would send your password there. Nothing has been "
+                       "sent yet. If that's your mail provider, connect again to go ahead.")
+
+
 def _candidate(address: str, settings: autoconfig.Settings, values: dict[str, str], before: Account | None) -> Account:
     detail = {"username": values.get("username") or settings.username, "sent_copy": settings.sent_copy,
               "imap": vars(settings.imap).copy(), "smtp": vars(settings.smtp).copy()}
@@ -113,6 +130,7 @@ async def connect(values: dict[str, str], expected: str | None = None) -> str:
     try:
         before = accounts.own().get(address)
         settings = await _settings(address, values, before)
+        _tell_where(address, settings)
         account = _candidate(address, settings, values, before)
         try:
             async with asyncio.timeout(CHECK_TIMEOUT_S):

@@ -6,7 +6,9 @@ headers a reply must carry to stay in its conversation.
 """
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import re
 import uuid
 from email import message_from_bytes, policy
@@ -15,6 +17,7 @@ from email.message import EmailMessage, Message
 from email.utils import formatdate, getaddresses
 
 from service.providers.mail.base import Account, Outgoing
+from service.providers.mail.domains import to_ascii
 
 # What a provider will take, encoded. Gmail's limit, and what most others allow.
 MAX_SEND_BYTES = 25 * 1024 * 1024
@@ -39,7 +42,7 @@ def wire_address(address: str) -> str:
     local, domain = address.rsplit("@", 1)
     try:
         local.encode("ascii")
-        ascii_domain = domain.encode("idna").decode("ascii") if not domain.isascii() else domain
+        ascii_domain = to_ascii(domain)
     except UnicodeError:
         raise ComposeError("One of the addresses uses letters this mail server can't take, so nothing was sent.") from None
     return f"{local}@{ascii_domain}"
@@ -65,7 +68,7 @@ def _one_line(value) -> str:
     return re.sub(r"[\x00-\x1f\x7f  ]+", " ", str(value or "")).strip()
 
 
-def _decoded(message: dict, name: str) -> str:
+def decoded(message: dict, name: str) -> str:
     from service.gmail_source import _decode
     return _one_line(_decode(_header(message, name)))
 
@@ -82,7 +85,7 @@ def forward_subject(subject: str) -> str:
     return subject if re.match(r"(fwd?|fw)\s*:", subject, re.I) else f"Fwd: {subject}".strip()
 
 
-def _sender_identity(account: Account, original: dict) -> str:
+def sender_identity(account: Account, original: dict) -> str:
     """The person's own address the original came to, so an alias answers as itself."""
     seen = {a.casefold() for a in header_addresses(original, "Delivered-To", "To", "Cc")}
     return next((i for i in account.identities if i.casefold() in seen), account.address)
@@ -113,8 +116,8 @@ def reply_envelope(account: Account, original: dict, body: str, *, reply_all: bo
     if len(to) + len(cc) > _MAX_RECIPIENTS:
         raise ComposeError(f"That reply would go to more than {_MAX_RECIPIENTS} people, so nothing was sent.")
     return {"message_id": message_id, "account": account.address, "account_id": account.address,
-            "from": _sender_identity(account, original), "to": to, "cc": cc, "bcc": [],
-            "subject": reply_subject(_decoded(original, "Subject")), "content": body}
+            "from": sender_identity(account, original), "to": to, "cc": cc, "bcc": [],
+            "subject": reply_subject(decoded(original, "Subject")), "content": body}
 
 
 def _references(original: dict) -> tuple[str, str]:
@@ -210,15 +213,44 @@ def _body_parts(raw: bytes) -> list[Message]:
     return [part]
 
 
+def content_digest(raw: bytes) -> str:
+    """A fingerprint of what a reader of this email gets: who, when, what about, and every part's
+    type, name and bytes. The same for two copies that differ only in how they travelled."""
+    message = message_from_bytes(raw, policy=policy.compat32)
+    seen: list = [[name, [str(v) for v in message.get_all(name, [])]]
+                  for name in ("From", "To", "Cc", "Subject", "Date", "Message-ID")]
+    for part in message.walk():
+        about = [part.get_content_type(), str(part.get_content_charset() or ""), [str(part.get(h, "")) for h in (
+            "Content-Disposition", "Content-ID")], str(part.get_filename() or "")]
+        if not part.is_multipart():
+            data = part.get_payload(decode=True)
+            about.append(hashlib.sha256(data if isinstance(data, bytes) else b"").hexdigest())
+        elif part is not message:
+            about.append([str(part.get(h, "")) for h in ("From", "To", "Subject", "Date")])
+        seen.append(about)
+    return hashlib.sha256(json.dumps(seen).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def file_names(message: dict) -> list[str]:
+    """The names of the files attached to a Gmail-shaped message."""
+    found, waiting = [], [message.get("payload") or {}]
+    while waiting:
+        part = waiting.pop(0)
+        if name := _one_line(part.get("filename")):
+            found.append(name)
+        waiting[:0] = [p for p in part.get("parts") or [] if isinstance(p, dict)]
+    return found
+
+
 def forward(account: Account, original: dict, raw: bytes, *, to: list[str], note: str) -> Outgoing:
     """The original, its text and every attachment intact, under the note and a short header."""
     if len(raw) > MAX_SEND_BYTES:
         raise ComposeError("That email is too large to forward, so nothing was sent.")
-    sender = _sender_identity(account, original)
-    message = _base(account, sender, to, [], forward_subject(_decoded(original, "Subject")))
+    sender = sender_identity(account, original)
+    message = _base(account, sender, to, [], forward_subject(decoded(original, "Subject")))
     lines = ["---------- Forwarded message ----------"]
     lines += [f"{name}: {value}" for name in ("From", "Date", "Subject", "To", "Cc")
-              if (value := _decoded(original, name))]
+              if (value := decoded(original, name))]
     top = EmailMessage(policy=_POLICY)
     top.set_content((_text(note).rstrip() + "\n\n" if note.strip() else "") + "\n".join(lines) + "\n\n")
     message["MIME-Version"] = "1.0"

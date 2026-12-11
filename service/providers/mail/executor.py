@@ -14,19 +14,30 @@ and no handler sends anything twice.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import time
 
-from service.providers.mail import accounts, compose
-from service.providers.mail.base import (SEND, SUCCEEDED, Account, Commit, MailError, MessageGone, Outgoing, Provider,
-                                         SendResult, not_attempted, unknown)
+from service.providers.mail import accounts, compose, parse
+from service.providers.mail.base import (MOST_COPIES, SEND, SUCCEEDED, Account, Commit, MailError, MessageGone,
+                                         Outgoing, Provider, SendResult, not_attempted, unknown)
 
 SEND_TIMEOUT_S = 60.0
 PREPARE_TIMEOUT_S = 20.0
+# No send starts later than this after it was asked for. Under outbox.DEFAULT_TIMEOUT_S, so a send
+# that didn't start is answered with "nothing was sent" while somebody is still listening.
+START_WITHIN_S = 40.0
+# Fetching the email a forward's card is about, before there is a card.
+FORWARD_PREPARE_S = 40.0
 
 SENDS = ("send_email", "reply_to_email", "forward_email")
 
 _NO_SENDER = "No connected email account can send. Connect one, or allow sending, in Settings."
 _WHICH_SENDER = "Several of your email accounts can send. Choose which one sends new mail in Settings."
 _NOT_FOUND = "Harbor couldn't find that email (it may have been moved or deleted), so nothing was sent."
+_NO_ACCOUNT = "Harbor couldn't tell which account this email should go out from, so nothing was sent."
+_TWINS = ("Your mailbox has different emails that carry the same ID, so Harbor can't be sure which one you mean, "
+          "and nothing was sent.")
+_FORWARD_CHANGED = "That email isn't the one you approved any more, so nothing was sent. Ask for the forward again."
 _AMBIGUOUS = ("That email is in more than one of your accounts, so Harbor couldn't tell which one should send, "
               "and nothing was sent.")
 
@@ -57,52 +68,86 @@ def _keep(task: asyncio.Task) -> None:
     task.add_done_callback(done)
 
 
-async def deliver(provider: Provider, outgoing: Outgoing, *, timeout: float | None = None) -> SendResult:
+class Request:
+    """Whether one send may still start: until START_WITHIN_S after it was asked for, and never
+    once whoever asked has been answered (executors.Start decides that race). A person who was
+    told nothing was sent, and sends again, must not end up with two."""
+
+    def __init__(self):
+        from service.linux import executors
+        self.start = executors.start()
+        self.end = time.monotonic() + START_WITHIN_S
+
+    def left(self, most: float) -> float:
+        return max(0.0, min(most, self.end - time.monotonic()))
+
+    def wanted(self) -> bool:
+        return time.monotonic() < self.end and self.start.begin()
+
+
+def _stopped(commit: Commit, request: Request | None) -> bool:
+    """Give this send up, for whoever else could still start it too. True is proof that it hadn't
+    started and never will; anything else is unknown."""
+    here = commit.abandon()
+    everywhere = request is None or request.start.give_up()
+    return here and everywhere
+
+
+async def deliver(provider: Provider, outgoing: Outgoing, *, timeout: float | None = None,
+                  request: Request | None = None) -> SendResult:
     """Hand one message to its provider, once, and say what is known about the outcome."""
-    commit = Commit()
+    commit = Commit(request.wanted if request else None)
+    most = SEND_TIMEOUT_S if timeout is None else timeout
+    until = time.monotonic() + most
     task = asyncio.ensure_future(provider.send(outgoing, commit))
     _keep(task)
     try:
-        result = await asyncio.wait_for(asyncio.shield(task), SEND_TIMEOUT_S if timeout is None else timeout)
+        if request is not None:
+            await asyncio.wait({task}, timeout=request.left(most))
+            if not task.done() and _stopped(commit, request):
+                return not_attempted("Your mail server didn't answer in time, so nothing was sent.", "timeout")
+        result = await asyncio.wait_for(asyncio.shield(task), max(0.0, until - time.monotonic()))
     except asyncio.CancelledError:
-        commit.abandon()                  # the caller reports a stopped send as unknown
+        _stopped(commit, request)         # the caller reports a stopped send as unknown
         raise
     except (TimeoutError, asyncio.TimeoutError):
-        if commit.abandon():
+        if _stopped(commit, request):
             return not_attempted("Your mail server didn't answer in time, so nothing was sent.", "timeout")
         return unknown()
     except Exception:  # noqa: BLE001 - whatever went wrong, only `commit` knows if it left
-        if commit.abandon():
+        if _stopped(commit, request):
             return not_attempted("Harbor couldn't send this email, so nothing was sent.", "failed")
         return unknown()
     if result.status == SUCCEEDED and not commit.begun:
         return unknown()                  # a provider that skipped the line proves nothing
+    if result.status == "not_attempted" and not _stopped(commit, request):
+        # A refusal after the line, or one for a later recipient, isn't proof for the whole send.
+        return unknown()
     return result
 
 
 # --- finding the account and the message ---------------------------------------------------
 
 def _sender(payload: dict) -> Account | dict:
-    """The account new mail goes from, or the refusal to return."""
+    """The account this new email was approved to go out from, or the refusal to return. There is
+    no falling back to a default here: what no card named doesn't go."""
     wanted = str(payload.get("account") or "").strip().lower()
-    everyone = accounts.everyone()
-    if wanted:
-        account = next((a for a in everyone.values() if wanted in (i.lower() for i in a.identities)), None)
-        if account is None:
-            return _no("That sending address isn't connected, so nothing was sent.", "not_connected")
-    else:
-        account = accounts.default_sender()
-        if account is None:
-            able = [a for a in everyone.values() if SEND in a.capabilities and not a.auth_expired]
-            return _no((_WHICH_SENDER if able else _NO_SENDER) + " Nothing was sent.",
-                       "choose_sender" if able else "scope_missing_send")
+    if not wanted:
+        return _no(_NO_ACCOUNT, "no_account")
+    account = next((a for a in accounts.everyone().values() if wanted in (i.lower() for i in a.identities)), None)
+    if account is None:
+        return _no("That sending address isn't connected, so nothing was sent.", "not_connected")
     return _can_send(account) or account
 
 
 def new_mail_sender() -> Account | str:
     """The account a new email would go from now, for its card, or the sentence why there is none."""
-    account = _sender({})
-    return account["error"] if isinstance(account, dict) else account
+    account = accounts.default_sender()
+    if account is None:
+        able = [a for a in accounts.everyone().values() if SEND in a.capabilities and not a.auth_expired]
+        return (_WHICH_SENDER if able else _NO_SENDER) + " Nothing was sent."
+    refusal = _can_send(account)
+    return refusal["error"] if refusal else account
 
 
 def _can_send(account: Account) -> dict | None:
@@ -190,6 +235,7 @@ def _checked(outgoing: Outgoing, *, to: list[str], cc: list[str], subject: str, 
 # --- handlers --------------------------------------------------------------------------------
 
 async def send_email(payload: dict) -> dict:
+    request = Request()
     account = _sender(payload)
     if isinstance(account, dict):
         return account
@@ -205,7 +251,7 @@ async def send_email(payload: dict) -> dict:
         provider = accounts.provider(account.address)
     except (compose.ComposeError, MailError) as exc:
         return _no(str(exc), "compose")
-    result = await deliver(provider, outgoing)
+    result = await deliver(provider, outgoing, request=request)
     if result.status == SUCCEEDED:
         _refresh(provider, "sent")
     return _answer(result, account=account.address, message_id=str(outgoing.message["Message-ID"]))
@@ -231,6 +277,7 @@ async def prepare_email_reply(payload: dict) -> dict:
 
 
 async def reply_to_email(payload: dict) -> dict:
+    request = Request()
     from service.tasks.reply_contract import envelope_matches, validate_envelope
     approved = validate_envelope(payload.get("expected_reply"))
     if approved is None or approved["message_id"] != payload.get("message_id") or approved["content"] != payload.get("body"):
@@ -255,39 +302,133 @@ async def reply_to_email(payload: dict) -> dict:
             return _no(problem, "mismatch")
     except compose.ComposeError as exc:
         return _no(str(exc), "compose")
-    result = await deliver(provider, outgoing)
+    result = await deliver(provider, outgoing, request=request)
     if result.status == SUCCEEDED:
         _refresh(provider, "sent")
     return _answer(result, accepted=True, reply=approved)
 
 
+def _fingerprint(provider: Provider, raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest() if provider.exact_raw else compose.content_digest(raw)
+
+
+async def _one_copy(provider: Provider, message_id: str) -> tuple[str, bytes] | None:
+    """(the provider's id, the bytes) of the one email with this Message-ID in this mailbox, or
+    None. MailError when there are several that say different things."""
+    ids = await provider.copies(message_id)
+    if len(ids) > MOST_COPIES:
+        raise MailError(_TWINS, "ambiguous")
+    found: list[tuple[str, bytes]] = []
+    for one in ids:
+        try:
+            found.append((one, await provider.raw(one, compose.MAX_SEND_BYTES)))
+        except MessageGone:
+            continue
+    said = {await asyncio.to_thread(compose.content_digest, raw) for _id, raw in found} if len(found) > 1 else set()
+    if len(said) > 1:
+        raise MailError(_TWINS, "ambiguous")
+    return found[0] if found else None
+
+
+FORWARD_FIELDS = ("message_id", "account", "from", "provider_id", "fingerprint", "subject", "sender", "date")
+
+
+def valid_forward(value: object) -> dict | None:
+    """What prepare_forward made, or None for anything else."""
+    if not isinstance(value, dict) or any(not isinstance(value.get(k), str) for k in FORWARD_FIELDS):
+        return None
+    if any(not value[k].strip() for k in FORWARD_FIELDS[:5]):
+        return None
+    if any(not isinstance(value.get(k), list) or any(not isinstance(v, str) for v in value[k]) for k in ("to", "files")):
+        return None
+    return {k: value[k] for k in (*FORWARD_FIELDS, "to", "files")} if value["to"] else None
+
+
+async def _prepare_forward(message_id: str, to: list[str]) -> dict:
+    everyone = accounts.everyone()
+    names = holders(message_id) or sorted(everyone)
+    found: list[tuple[Account, Provider, str, bytes]] = []
+    problem: MailError | None = None
+    for name in names:
+        try:
+            provider = accounts.provider(name)
+            copy = await _one_copy(provider, message_id)
+        except MailError as exc:
+            if exc.kind == "ambiguous":
+                raise
+            problem = exc
+            continue
+        if copy is not None:
+            found.append((everyone[name], provider, *copy))
+    if problem is not None and len(names) > 1:
+        raise problem                       # "only one has it" isn't known
+    if len(found) > 1:
+        raise MailError(_AMBIGUOUS, "ambiguous")
+    if not found:
+        raise problem or MessageGone(_NOT_FOUND)
+    account, provider, provider_id, raw = found[0]
+    if refusal := _can_send(account):
+        raise MailError(refusal["error"], "refused")
+    original = await asyncio.to_thread(parse.gmail_shape, raw, id=provider_id, ts=0.0)
+    # Built once now, so what can't be forwarded never gets a card.
+    await asyncio.to_thread(compose.forward, account, original, raw, to=to, note="")
+    return {"message_id": message_id, "account": account.address, "from": compose.sender_identity(account, original),
+            "provider_id": provider_id, "fingerprint": await asyncio.to_thread(_fingerprint, provider, raw),
+            "subject": compose.decoded(original, "Subject"), "sender": compose.decoded(original, "From"),
+            "date": compose.decoded(original, "Date"), "to": to, "files": compose.file_names(original)}
+
+
+async def prepare_forward(message_id: str, to: list[str]) -> dict | str:
+    """The exact email a forward would carry, for its card, or the sentence why there is none. The
+    email is fetched and fingerprinted here, and forward_email sends that one or nothing."""
+    try:
+        return await asyncio.wait_for(_prepare_forward(message_id, to), FORWARD_PREPARE_S)
+    except (compose.ComposeError, MailError) as exc:
+        text = str(exc)
+        return text if "othing was sent" in text else f"{text.rstrip('.')}. Nothing was sent."
+    except (TimeoutError, asyncio.TimeoutError):
+        return "Your mail server didn't hand over that email in time, so nothing was sent."
+
+
 async def forward_email(payload: dict) -> dict:
-    found = await _found(payload)
-    if isinstance(found, dict):
-        return found
-    account, provider, original = found
+    request = Request()
+    approved = valid_forward(payload.get("expected_forward"))
+    to = [str(a) for a in payload.get("to") or []]
+    if approved is None or approved["message_id"] != payload.get("message_id") or approved["to"] != to:
+        return _no("This forward was never approved, so nothing was sent.", "mismatch")
+    account = accounts.everyone().get(approved["account"])
+    if account is None:
+        return _no("That account isn't connected, so nothing was sent.", "not_connected")
     if refusal := _can_send(account):
         return refusal
-    to = [str(a) for a in payload.get("to") or []]
     try:
-        raw = await asyncio.wait_for(provider.raw(str(original.get("id") or ""), compose.MAX_SEND_BYTES),
-                                     PREPARE_TIMEOUT_S * 2)
+        provider = accounts.provider(account.address)
+        # The very message the card was made from, by the mailbox's own id: never looked up by
+        # Message-ID again, which anyone can put on another email.
+        raw = await asyncio.wait_for(provider.raw(approved["provider_id"], compose.MAX_SEND_BYTES),
+                                     request.left(PREPARE_TIMEOUT_S * 2))
+        if await asyncio.to_thread(_fingerprint, provider, raw) != approved["fingerprint"]:
+            return _no(_FORWARD_CHANGED, "changed")
+        original = await asyncio.to_thread(parse.gmail_shape, raw, id=approved["provider_id"], ts=0.0)
         outgoing = await asyncio.to_thread(compose.forward, account, original, raw, to=to,
                                            note=str(payload.get("body") or ""))
-        problem = await asyncio.to_thread(_checked, outgoing, to=to, cc=[], subject=str(outgoing.message["Subject"]),
-                                          sender=compose._sender_identity(account, original))
+        problem = await asyncio.to_thread(_checked, outgoing, to=to, cc=[], sender=approved["from"],
+                                          subject=compose.forward_subject(approved["subject"]))
         if problem:
             return _no(problem, "recipients_changed")
+    except MessageGone:
+        return _no("That email was moved or deleted since you approved this, so nothing was sent. "
+                   "Ask for the forward again.", "not_found")
     except (TimeoutError, asyncio.TimeoutError):
         return _no("Your mail server didn't hand over the original in time, so nothing was sent.", "timeout")
     except compose.ComposeError as exc:
         return _no(str(exc), "compose")
     except MailError as exc:
         return _no(f"{str(exc).rstrip('.')}. Nothing was sent.", exc.kind)
-    result = await deliver(provider, outgoing)
+    result = await deliver(provider, outgoing, request=request)
     if result.status == SUCCEEDED:
         _refresh(provider, "sent")
-    return _answer(result, forward={"message_id": str(payload.get("message_id") or ""), "to": to})
+    return _answer(result, forward={"message_id": approved["message_id"], "to": to})
 
 
 async def _triage(payload: dict, operation: str, on: bool) -> dict:

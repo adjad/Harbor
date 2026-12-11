@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from service import gmail_source as G
+from service.linux import executors
 from service.providers.mail import accounts, compose, executor, gmail, parse
 from service.providers.mail.base import Account, Commit
 from tests.test_linux_google_secrets import (ACCESS_TOKEN, LOCKED, ME, NEW, OLD, SECRET, connected, forget_memory,
@@ -163,7 +164,8 @@ def reply(**payload):
         asked = {"message_id": "<a1@example.com>", "body": "Sure", "account": ME, **payload}
         prepared = await executor.prepare_email_reply(asked)
         assert prepared["ok"], prepared
-        return prepared["reply"], await executor.reply_to_email({**asked, "expected_reply": prepared["reply"]})
+        with executors.unwaited():
+            return prepared["reply"], await executor.reply_to_email({**asked, "expected_reply": prepared["reply"]})
     return asyncio.run(go())
 
 
@@ -187,9 +189,30 @@ def test_a_reply_stays_in_its_conversation_and_comes_from_the_alias_it_was_sent_
     assert str(got["Subject"]) == "Re: Lunch"
 
 
+def test_copies_lists_every_email_with_the_id_but_no_hidden_one(box, monkeypatch):
+    said = {"one": ("<a1@example.com>", ["INBOX"]), "two": ("<A1@example.com>", ["SENT"]),
+            "spam": ("<a1@example.com>", ["SPAM"]), "near": ("<xa1@example.com>", ["INBOX"])}
+    asked = []
+
+    async def listed(_http, limit, *, query="", **_more):
+        asked.append((limit, query))
+        return list(said)
+
+    async def get(_http, path, _params=None):
+        rfc_id, labels = said[path.rpartition("/")[2]]
+        return {"labelIds": labels, "payload": {"headers": [{"name": "Message-Id", "value": rfc_id}]}}
+    monkeypatch.setattr(G, "_list_ids", listed)
+    monkeypatch.setattr(G, "_get", get)
+    provider = accounts.provider(ME)
+    assert asyncio.run(provider.copies("<a1@example.com>")) == ["one", "two"] and asked == [(6, "rfc822msgid:a1@example.com")]
+    assert asyncio.run(provider.copies("<a b>")) == [] and len(asked) == 1
+
+
 def test_new_mail_from_an_alias(named):
-    answer = asyncio.run(executor.send_email(
-        {"account": ALIAS, "to": ["dana@example.com"], "subject": "x", "body": "y"}))
+    async def go():
+        with executors.unwaited():
+            return await executor.send_email({"account": ALIAS, "to": ["dana@example.com"], "subject": "x", "body": "y"})
+    answer = asyncio.run(go())
     assert answer["status"] == "succeeded" and answer["account"] == ME
     assert str(named.mail()["From"]) == f"Robin Wren <{ALIAS}>" and "threadId" not in json.loads(named.sends[0].content)
 

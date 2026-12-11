@@ -11,8 +11,10 @@ Draft. Only what is merged belongs in the final text; lines marked (not merged) 
   Harbor says so and never sends it again by itself. (not merged)
 - Search, attachments, sent mail and sender checks cover every connected account. When one can't be reached, Harbor
   names it. (not merged)
-- The card for a new or scheduled email shows which account it goes out from, and it is sent from that account or not at
-  all. A forward names the account that holds the email. When no
+- Every card for an email shows which account it goes out from, and it is sent from that account or not at all. The daily
+  plan email leaves from the account shown when you turned it on. (not merged)
+- A forward's card shows the email itself: who wrote it, its subject, date and attached files. Harbor forwards that exact
+  email or nothing. If two different emails in your mailbox carry the same ID, Harbor says so and sends nothing. When no
   saved contact matches a name, Harbor asks about people you've emailed. (not merged)
 - Contacts come from Google, a CardDAV server, a folder of `.vcf` files, or the people you have written to. Harbor also
   keeps its own list. (not merged)
@@ -25,5 +27,6 @@ Draft. Only what is merged belongs in the final text; lines marked (not merged) 
   Passwords and sign-in tokens are kept only in the system keyring or Harbor's encrypted file, never in a plain file.
 - **Leaves this computer:** sign-in and mail traffic go straight to the mail, contacts or Google servers you connect,
   over TLS with the certificate checked. No Harbor server is involved.
+- **Your password:** if your mail is kept by another company, Harbor names its servers before your password goes there.
 - **When:** mail is checked on a schedule while an account is connected. An email is sent only after you confirm it.
 - **Disconnecting** an account removes its password or token, its saved mail and what Harbor learned from it.

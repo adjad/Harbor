@@ -148,8 +148,10 @@ def test_a_model_cannot_choose_the_sender(linux, senders):
     assert registry._validate_args(REGISTRY["send_email"], forged, host_bound=True)
     assert "work@" not in A.confirm_preview("send_email", forged)
     asyncio.run(A.send_email(**forged))
-    assert "account" not in senders.sent[0][1]
-    if linux:
+    if not linux:
+        assert "account" not in senders.sent[0][1]
+    else:
+        assert senders.sent == []
         args, _ = A.prepare_send_recipient(REGISTRY["send_email"], forged)
         assert args["sent_from"] == "sam@example.com" and not registry._validate_args(
             REGISTRY["send_email"], args, host_bound=True)
@@ -167,10 +169,14 @@ def test_no_card_when_no_account_can_send_or_none_is_chosen(linux, senders):
 def test_an_account_removed_after_the_card_sends_nothing(monkeypatch, senders):
     import asyncio
 
+    from service.linux import executors
     from service.providers.mail import executor
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     del senders.have["sam@example.com"]
     senders.chosen = "work@example.org"
-    out = asyncio.run(executor.send_email({"to": ["dana@example.com"], "subject": "x", "body": "y",
-                                           "account": "sam@example.com"}))
+    async def go():
+        with executors.unwaited():
+            return await executor.send_email({"to": ["dana@example.com"], "subject": "x", "body": "y",
+                                              "account": "sam@example.com"})
+    out = asyncio.run(go())
     assert out["status"] == "not_attempted" and "isn't connected" in out["error"]

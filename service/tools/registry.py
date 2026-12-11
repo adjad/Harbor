@@ -662,8 +662,8 @@ HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     # Linux: the account an email's card said it goes out from (prepare_send_recipient).
     "send_email": frozenset({"sent_from"}),
     "schedule_send": frozenset({"sent_from"}),
-    # Linux: the account that holds the email, which is the one it is forwarded from.
-    "forward_email": frozenset({"sent_from"}),
+    # Linux: the exact email a forward's card showed, with its fingerprint (settle_send).
+    "forward_email": frozenset({"expected_forward"}),
 }
 
 

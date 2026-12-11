@@ -168,6 +168,29 @@ def test_an_international_domain_is_sent_in_its_ascii_form():
     assert out.recipients == ("a@xn--bcher-kva.example",)
 
 
+@pytest.mark.parametrize("shown, wire", [("faß.example", "xn--fa-hia.example"), ("βόλος.example", "xn--nxasmm1c.example"),
+                                         ("Bücher.Example", "xn--bcher-kva.example")])
+def test_a_domain_is_never_turned_into_somebody_elses(shown, wire):
+    """The 2003 rules send faß.example's mail to fass.example."""
+    out = compose.new_mail(ME, to=[f"a@{shown}"], cc=[f"b@{shown}"], subject="x", body="x")
+    assert out.recipients == (f"a@{wire}", f"b@{wire}")
+
+
+@pytest.mark.parametrize("domain", ["ｅvil.example", "a。bücher.example", "bu\u0308cher.example", "a\u200db.example",
+                                    "\u2100.example"])
+def test_a_domain_that_would_change_is_refused(domain):
+    with pytest.raises(compose.ComposeError):
+        compose.new_mail(ME, to=[f"a@{domain}"], cc=[], subject="x", body="x")
+
+
+def test_a_reply_keeps_the_domain_it_shows():
+    got = envelope("From: dana@faß.example\nTo: robin@example.test\nSubject: x\nMessage-ID: <a1@example.org>")
+    if got["to"] == ["dana@faß.example"]:
+        assert [compose.wire_address(a) for a in got["to"]] == ["dana@xn--fa-hia.example"]
+    else:
+        pytest.fail(str(got["to"]))
+
+
 def test_nobody_to_send_to_is_refused():
     with pytest.raises(compose.ComposeError):
         compose.new_mail(ME, to=[], cc=[], subject="x", body="x")

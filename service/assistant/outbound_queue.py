@@ -33,6 +33,7 @@ import time
 import uuid
 from pathlib import Path
 
+from service import hostplatform
 from service.paths import MOE_DIR, private_sqlite_file
 
 DB_PATH = MOE_DIR / "assistant.db"
@@ -88,6 +89,8 @@ class OutboundQueue:
     def add(self, *, channel: str, recipient: str, body: str, when_ts: float,
             subject: str = "", display: str = "", sender: str = "") -> str:
         """`sender` is the account the card said an email goes out from (Linux only)."""
+        if channel == "email" and not sender and hostplatform.IS_LINUX:
+            raise ValueError("an email can't be scheduled without the account it goes out from")
         sid = uuid.uuid4().hex[:12]
         with self._lock:
             # Added with the first row that has one, so a Mac's database never changes.

@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from service.assistant import daily_workspace as daily
+from service import hostplatform
 from service.assistant.day_plan_email import EmailStore, SelfIdentity, address
 from service.assistant.today import RevisionConflict, day_bounds
 from service.paths import MOE_DIR
@@ -302,13 +303,25 @@ def get_email_settings():
                     "Waiting for a fresh complete connected Mail account read.")
 
 
+def _sending_account() -> dict:
+    """Linux: the one account the daily email will leave from, fixed when the person reviews it."""
+    if not hostplatform.IS_LINUX:
+        return {}
+    from service.providers.mail import executor
+    account = executor.new_mail_sender()
+    if isinstance(account, str):
+        raise ValueError(account.removesuffix(" Nothing was sent."))
+    return {"account": account.address}
+
+
 @router.post("/email/preview")
 def preview_email(body: Preview):
     try:
         day_bounds(body.day, body.timezone)
         now = time.time()
         data = email_contents(body.day, body.timezone, now)
-        return email_store().preview(body.model_dump(exclude={"day"}), data["subject"], data["body"], self_identity(), now=now)
+        return email_store().preview(body.model_dump(exclude={"day"}), data["subject"], data["body"], self_identity(), now=now,
+                                     **_sending_account())
     except ValueError as exc:
         fail(exc)
 

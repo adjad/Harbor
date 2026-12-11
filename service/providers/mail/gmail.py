@@ -23,8 +23,9 @@ from email.utils import getaddresses
 import httpx
 
 from service import gmail_source as G
-from service.providers.mail.base import (PARTS, SUCCEEDED, AuthError, Commit, MailError, MessageGone, Outgoing,
+from service.providers.mail.base import (MOST_COPIES, PARTS, SUCCEEDED, AuthError, Commit, MailError, MessageGone, Outgoing,
                                          Provider, SendResult, not_attempted, unknown)
+from service.providers.mail.domains import to_ascii
 
 SEND_URL = f"{G.API}/messages/send"
 # The whole of `send`, token and read-back included. Under executor.SEND_TIMEOUT_S, so the
@@ -186,6 +187,23 @@ class GmailProvider(Provider):
                 if found.casefold() == bare.casefold() and not G._HIDDEN_LABELS & set(message.get("labelIds") or []):
                     return G._noted(message)
         return None
+
+    async def copies(self, rfc_id: str) -> list[str]:
+        bare = str(rfc_id or "").strip().strip("<>").strip()
+        if not bare or len(bare) > 900 or any(c.isspace() or c in '"(){}' or not c.isprintable() for c in bare):
+            return []
+        found = []
+        async with self._reading() as http:
+            for message_id in self._ids(await G._list_ids(http, MOST_COPIES + 1, query=f"rfc822msgid:{bare}", label="")):
+                try:
+                    message = await G._get(http, f"messages/{message_id}", [
+                        ("format", "metadata"), ("metadataHeaders", "Message-ID")])
+                except G.GmailMessageGone:
+                    continue
+                same = G._header(message.get("payload") or {}, "Message-ID").strip().strip("<>").strip()
+                if same.casefold() == bare.casefold() and not G._HIDDEN_LABELS & set(message.get("labelIds") or []):
+                    found.append(message_id)
+        return found
 
     async def raw(self, message_id: str, limit: int) -> bytes:
         if not _thread(message_id):
@@ -417,7 +435,7 @@ def _wire(addresses: set[str]) -> set[str]:
     for address in addresses:
         local, _, domain = address.strip().casefold().rpartition("@")
         with contextlib.suppress(UnicodeError):
-            domain = domain if domain.isascii() else domain.encode("idna").decode("ascii")
+            domain = to_ascii(domain)
         out.add(f"{local}@{domain}")
     return out
 

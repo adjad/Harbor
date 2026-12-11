@@ -30,7 +30,7 @@ import httpx
 from service import gmail_source as G
 from service.providers import microsoft
 from service.providers.mail import accounts, publish
-from service.providers.mail.base import (MODIFY, PARTS, SEND, SUCCEEDED, AuthError, Commit, MailError, MessageGone,
+from service.providers.mail.base import (MODIFY, MOST_COPIES, PARTS, SEND, SUCCEEDED, AuthError, Commit, MailError, MessageGone,
                                          Outgoing, Provider, SendResult, not_attempted, unknown)
 from service.providers.mail.gmail import NOTHING_SENT, _newest, _refused, _wire, _words
 
@@ -207,6 +207,8 @@ class _Short:
 
 class GraphProvider(Provider):
     kind = "graph"
+
+    exact_raw = False               # Graph writes the message out again each time it is asked
 
     def __init__(self, account) -> None:
         super().__init__(account)
@@ -579,6 +581,25 @@ class GraphProvider(Provider):
         async with self._reading() as graph:
             where = await self._where(graph, rfc_id, _FULL)
             return await self._search_hit(graph, where[0]) if where else None
+
+    async def copies(self, rfc_id: str) -> list[str]:
+        bare = str(rfc_id or "").strip().strip("<>").strip()
+        if not re.fullmatch(r"[\x21-\x7e]{1,900}", bare):
+            return []
+        found: dict[str, int] = {}
+        async with self._reading() as graph:
+            for text in (f"<{bare}>", bare):
+                quoted = text.replace("'", "''")
+                answer = await graph.get("/me/messages", {
+                    "$filter": f"internetMessageId eq '{quoted}'", "$select": f"{_SHORT},internetMessageId", "$top": "25"})
+                for item in microsoft.values(answer):
+                    row = _Short(item)
+                    if (row.id and not row.draft and str(item.get("internetMessageId") or "").strip().strip("<>").casefold()
+                            == bare.casefold()):
+                        role = (await self._folder(graph, row.folder))[0]
+                        if role not in _HIDDEN:
+                            found[row.id] = {"inbox": 0, "sent": 2}.get(role, 1)
+        return sorted(found, key=found.get)[:MOST_COPIES + 1]
 
     async def _bytes(self, path: str, limit: int, gone: MailError, large: str) -> bytes:
         async with self._reading(60.0) as graph:

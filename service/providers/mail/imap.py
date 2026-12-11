@@ -35,7 +35,7 @@ from email.utils import formataddr
 
 from service import gmail_source as G
 from service.providers.mail import accounts, parse, publish, tls
-from service.providers.mail.base import (PARTS, SEND, SUCCEEDED, Account, AuthError, Commit, MailError, MessageGone,
+from service.providers.mail.base import (MOST_COPIES, PARTS, SEND, SUCCEEDED, Account, AuthError, Commit, MailError, MessageGone,
                                          Outgoing, Provider, SendResult)
 
 CONNECT_TIMEOUT_S = 15.0
@@ -1553,6 +1553,20 @@ class ImapProvider(Provider):
             return await self._run(job)
         except MessageGone:
             return None
+
+    async def copies(self, rfc_id: str) -> list[str]:
+        bare, found = _bare_rfc_id(rfc_id), []
+        folders = _readable(await self._run(self._list)) if bare else []
+        for folder in sorted(folders, key=lambda f: {"inbox": 0, "sent": 2}.get(f.role, 1)):
+            def job(c: _Connection, folder=folder) -> list[str]:
+                return [make_id(folder.raw, c.validity, uid) for uid in _locate(c, folder, bare)]
+            try:
+                found += await self._run(job)
+            except _NoFolder:
+                continue
+            if len(found) > MOST_COPIES:
+                break
+        return found[:MOST_COPIES + 1]
 
     async def raw(self, message_id: str, limit: int) -> bytes:
         raw, validity, uid = split_id(message_id)

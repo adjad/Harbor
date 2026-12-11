@@ -114,6 +114,15 @@ def test_find_prefers_the_inbox_and_never_shows_hidden_mail(box):
     assert run("find", "a b") is None and run("find", "") is None and len(box.requests) == asked
 
 
+def test_copies_lists_every_email_with_the_id_but_no_hidden_one(box):
+    box.folders["F-mine"] = {"id": "F-mine", "displayName": "Mine", "parentFolderId": "F-root"}
+    for name in ("sentitems", "mine", "inbox", "junkemail", "deleteditems", "drafts"):
+        box.add(name, name, internetMessageId="<SAME'x@example.com>")
+    assert run("copies", "<SAME'x@example.com>") == ["inbox", "mine", "sentitems"]
+    assert run("copies", "<other@example.com>") == [] and run("copies", "a b") == []
+    assert accounts.provider(ME).exact_raw is False
+
+
 # --- searching ----------------------------------------------------------------------------------------------------
 
 def test_search(box):

@@ -3,7 +3,6 @@ its sends reach the outbox. No server: the two sign-in checks are faked."""
 from __future__ import annotations
 
 import asyncio
-import sys
 import types
 
 import pytest
@@ -50,7 +49,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(imap, "check", check("imap"))
     monkeypatch.setattr(smtp, "check", check("smtp"))
     monkeypatch.setattr(reader, "refresh", refresh)
-    for store in (accounts._generations, accounts._providers, publish.last, reader.errors):
+    for store in (connect._told, accounts._generations, accounts._providers, publish.last, reader.errors):
         store.clear()
     return made
 
@@ -95,6 +94,29 @@ def test_what_can_go_wrong_before_a_server_is_asked(world):
     refused(world, "More options")
     world.google[ADDRESS] = {}
     refused(world, "through Google")
+    assert world.checked == []
+
+
+OUTSIDE = autoconfig.Settings(autoconfig.Server("imap.hosting.example", 993, "tls"),
+                              autoconfig.Server("smtp.hosting.example", 587, "starttls"), ADDRESS, "append", "ispdb")
+
+
+def test_the_person_is_told_where_the_password_goes_before_it_goes(world):
+    world.found = OUTSIDE
+    refused(world, "imap.hosting.example and smtp.hosting.example.*isn't part of example.test")
+    assert world.checked == []
+    assert run() == ADDRESS and len(world.checked) == 2
+
+
+def test_a_yes_counts_only_for_the_same_servers_and_for_a_while(world, monkeypatch):
+    world.found = OUTSIDE
+    refused(world, "hosting.example")
+    world.found = autoconfig.Settings(OUTSIDE.imap, autoconfig.Server("smtp.other.example", 587, "starttls"),
+                                      ADDRESS, "append", "ispdb")
+    refused(world, "smtp.other.example")
+    now = connect.time.monotonic()
+    monkeypatch.setattr(connect.time, "monotonic", lambda: now + connect.TOLD_FOR_S + 1)
+    refused(world, "smtp.other.example")
     assert world.checked == []
 
 
@@ -160,13 +182,9 @@ def test_the_mac_list_is_the_callers_alone(world, monkeypatch):
 # --- the outbox's rule: only a raised NotAttempted proves nothing was sent ------------------------
 
 def test_refusals_are_raised_and_doubt_is_returned(world, monkeypatch):
-    class NotAttempted(Exception):
-        pass
-    module = types.ModuleType("service.linux.executors")
+    from service.linux import executors
     registered = {}
-    module.NotAttempted, module.register = NotAttempted, registered.__setitem__
-    monkeypatch.setitem(sys.modules, "service.linux.executors", module)
-    monkeypatch.setattr(sys.modules["service.linux"], "executors", module, raising=False)
+    monkeypatch.setattr(executors, "_handlers", registered)
     answer = {"ok": False, "status": "unknown", "dispatch_started": True, "error": "Not confirmed."}
 
     async def unsure(_payload):
@@ -175,6 +193,6 @@ def test_refusals_are_raised_and_doubt_is_returned(world, monkeypatch):
         patch.setitem(executor.HANDLERS, "forward_email", unsure)
         executor.register()
     assert set(registered) == set(executor.HANDLERS)
-    with pytest.raises(NotAttempted, match="Nothing was sent"):
-        asyncio.run(registered["send_email"]({"to": ["a@example.org"], "subject": "x", "body": "y"}))
+    with pytest.raises(executors.NotAttempted, match="othing was sent"):
+        asyncio.run(executors.call("send_email", {"to": ["a@example.org"], "subject": "x", "body": "y"}))
     assert asyncio.run(registered["forward_email"]({})) is answer

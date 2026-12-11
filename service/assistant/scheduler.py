@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle
+from service import hostplatform, idle
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -476,6 +476,16 @@ async def _fire_scheduled_sends() -> None:
             # runs. Claimed first so this cannot overwrite a cancel; failed,
             # not left pending, so it cannot go out if the mode changes back.
             error = "View-only mode was on; nothing was sent"
+            outbound_queue.mark(row["id"], "failed", error)
+            await hub.publish({
+                "type": "scheduled_send_result",
+                "ok": False, "channel": row["channel"], "display": row["display"],
+                "error": error,
+            })
+            continue
+        if row["channel"] == "email" and hostplatform.IS_LINUX and not sender_of(row):
+            # Never the default account of the moment: its card named none.
+            error = "Harbor didn't know which account to send this from, so nothing was sent"
             outbound_queue.mark(row["id"], "failed", error)
             await hub.publish({
                 "type": "scheduled_send_result",

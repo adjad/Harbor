@@ -100,6 +100,28 @@ def test_it_leaves_from_the_account_on_its_card_whatever_settings_says_later(on_
     assert len(box.sent) == 1
 
 
+def test_one_that_cannot_start_in_time_never_starts(on_linux, box, monkeypatch):
+    schedule(ask())
+    monkeypatch.setattr(executor, "START_WITHIN_S", 0.05)
+    late = []
+
+    async def slow(self, _outgoing, commit):
+        await asyncio.sleep(0.3)
+        late.append(commit.begin())
+        return SendResult(SUCCEEDED)
+    monkeypatch.setattr(accounts.provider, "send", slow)
+    [row] = box.queue.pending()
+    box.queue._db.execute("UPDATE scheduled_sends SET when_ts=?", (time.time() - 5,))
+
+    async def go():
+        await scheduler._fire_scheduled_sends()
+        await asyncio.sleep(0.5)
+        await scheduler._fire_scheduled_sends()
+    asyncio.run(go())
+    row = box.queue.get(row["id"])
+    assert row["status"] == "failed" and "nothing was sent" in row["error"] and late == [False]
+
+
 def test_an_account_removed_meanwhile_sends_nothing_and_says_so(on_linux, box):
     schedule(ask())
     del box.have[SAM]
@@ -135,12 +157,23 @@ def test_nothing_is_scheduled_without_an_account_that_can_send(on_linux, box):
 
 
 def test_a_model_cannot_choose_the_sender(linux, box):
-    for name, forged in (("schedule_send", ask(sent_from=WORK)),
-                         ("forward_email", {"message_id": "<a@example.org>", "to": "d@example.com", "sent_from": WORK})):
-        assert registry._validate_args(REGISTRY[name], forged, host_bound=True)
-        assert WORK not in A.confirm_preview(name, forged)
-    asyncio.run(A.schedule_send(**ask(sent_from=WORK)))
-    assert Q.sender_of(box.queue.pending()[0]) == ""
+    forged = ask(sent_from=WORK)
+    assert registry._validate_args(REGISTRY["schedule_send"], forged, host_bound=True)
+    assert WORK not in A.confirm_preview("schedule_send", forged)
+    said = asyncio.run(A.schedule_send(**ask(sent_from=WORK)))
+    assert ("NOT scheduled" in said and box.queue.pending() == []) if linux else (
+        Q.sender_of(box.queue.pending()[0]) == "")
+
+
+def test_an_email_without_an_account_is_neither_queued_nor_fired(on_linux, box, monkeypatch):
+    with pytest.raises(ValueError):
+        box.queue.add(channel="email", recipient="a@example.com", body="x", when_ts=time.time())
+    with monkeypatch.context() as patch:            # one queued before accounts were kept
+        patch.setattr(hostplatform, "IS_LINUX", False)
+        box.queue.add(channel="email", recipient="a@example.com", body="x", when_ts=time.time())
+    row = fire(box)
+    assert row["status"] == "failed" and "which account to send this from" in row["error"] and box.sent == []
+    assert box.events[-1]["ok"] is False
 
 
 def test_the_queue_shows_the_account(on_linux, box):
@@ -167,25 +200,8 @@ def test_a_mac_card_and_database_are_unchanged(monkeypatch, box):
     assert payloads == [{"to": ["dana@example.com"], "cc": [], "subject": "Lunch", "body": "Noon?"}]
 
 
-def test_an_older_queue_gains_the_column_and_keeps_its_rows(box):
+def test_an_older_queue_gains_the_column_and_keeps_its_rows(box, monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     old = box.queue.add(channel="email", recipient="a@example.com", body="x", when_ts=1.0)
     new = box.queue.add(channel="email", recipient="a@example.com", body="x", when_ts=1.0, sender=SAM)
     assert [Q.sender_of(box.queue.get(i)) for i in (old, new)] == ["", SAM]
-
-
-@pytest.mark.parametrize("held", [[SAM], [SAM, WORK], []])
-def test_a_forward_names_the_account_that_holds_the_email(linux, box, monkeypatch, held):
-    sent = []
-
-    async def request(kind, payload, **_):
-        sent.append(payload)
-        return {"ok": True, "status": "succeeded",
-                "forward": {"message_id": payload["message_id"], "to": payload["to"]}}
-    monkeypatch.setattr(A, "app_request", request)
-    monkeypatch.setattr(executor, "holders", lambda _id: held)
-    args, problem = A.prepare_send_recipient(REGISTRY["forward_email"], {"message_id": "<a@example.org>",
-                                                                         "to": "dana@example.com"})
-    named = linux and held == [SAM]
-    assert not problem and (f"Account: {SAM}\n" in A.confirm_preview("forward_email", args)) is named
-    asyncio.run(A.forward_email(**args))
-    assert sent[0].get("account") == (SAM if named else None)

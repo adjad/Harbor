@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -121,7 +122,9 @@ def test_an_abandoned_send_never_leaves(server):
 
     async def give_up():
         task = asyncio.ensure_future(smtp.send(account(server.port), fake.PASSWORD, message(), commit))
+        until = time.monotonic() + 10
         while "DATA" not in server.commands:
+            assert not task.done() and time.monotonic() < until, "the send never got as far as the message"
             await asyncio.sleep(0.01)
         assert commit.abandon()
         server.hold_before["DATA"].set()
@@ -179,6 +182,18 @@ def test_a_pin_counts_only_on_this_computer():
         with pytest.raises(MailError):
             smtp.certificate_fingerprint(host, 465, "tls")
     assert tls.is_loopback("LOCALHOST") and tls.is_loopback("::1") and tls.is_loopback("127.0.0.1")
+
+
+def test_a_socket_whose_certificate_was_not_checked_is_refused(server):
+    loose = tls.ssl.create_default_context()
+    loose.check_hostname, loose.verify_mode = False, tls.ssl.CERT_NONE
+    client = smtp.smtplib.SMTP("localhost", server.port, timeout=5)
+    try:
+        client.starttls(context=loose)
+        with pytest.raises(MailError, match="wasn't checked"):
+            tls.check_peer(client.sock, "localhost")
+    finally:
+        client.close()
 
 
 def test_check_signs_in_and_sends_nothing(server):

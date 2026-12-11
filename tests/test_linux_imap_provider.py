@@ -737,6 +737,20 @@ async def test_finding_by_message_id(server, box):
         assert await box.find(missing) is None
 
 
+async def test_copies_lists_every_email_with_the_id_but_no_hidden_one(server, box):
+    server.make("Work")
+    for n, name in enumerate(("INBOX", "INBOX", "Work", "Sent", "Junk", "Trash")):
+        server.folder(name).add(mail(f"Copy {n}", mid="same@example.org"))
+    server.folder("INBOX").add(mail("Longer", mid="xsame@example.org"))
+    found = await box.copies("<same@example.org>")
+    said = [G.parse_metadata(parse.gmail_shape(await box.raw(i, 10 ** 6), id=i, ts=0))["subject"] for i in found]
+    assert said == ["Copy 0", "Copy 1", "Copy 2", "Copy 3"]
+    for n in range(10):
+        server.folder("INBOX").add(mail(f"More {n}", mid="same@example.org"))
+    assert len(await box.copies("<same@example.org>")) == 6
+    assert await box.copies("<nowhere@example.org>") == [] and await box.copies("<a b>") == []
+
+
 # --- searching ------------------------------------------------------------------------------------------------
 
 def subjects(found) -> list[str]:
