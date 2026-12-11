@@ -119,17 +119,61 @@ def test_an_unknown_distribution_gets_names_a_person_can_search_for(monkeypatch,
     assert "Install these with your package manager: PyGObject, GTK 4" in text
 
 
-@pytest.mark.parametrize("before", [None, 0o775])
-def test_running_doctor_first_leaves_a_data_folder_harbor_accepts(tmp_path, before):
-    """Under Ubuntu's umask 002 the folder used to be open to its group, and Harbor then refused to start."""
-    home = tmp_path / "home"
+def _as_a_program(tmp_path, home) -> subprocess.CompletedProcess:
+    """`harbor doctor --json` in a home of its own, under Ubuntu's umask 002."""
+    run = tmp_path / "run"
+    run.mkdir(mode=0o700)
+    return subprocess.run(
+        [sys.executable, "-c", "import os, runpy, sys; os.umask(0o002); sys.argv[1:] = ['--json'];"
+                               "runpy.run_module('harbor_doctor', run_name='__main__')"],
+        env={"HARBOR_HOME": str(home), "HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(run), "PATH": "/usr/bin:/bin",
+             "LANG": "C.UTF-8", "PYTHONPATH": f"{ROOT / 'linux'}{os.pathsep}{ROOT / 'linux' / 'doctor'}"},
+        capture_output=True, text=True, timeout=120)
+
+
+@pytest.mark.parametrize("before, state, words", [
+    (None, "ok", "Harbor will keep your data in ~/.moe."),
+    (0o700, "ok", "Your data is in ~/.moe, closed to other accounts."),
+    (0o775, "limited", "Other accounts on this computer may be able to open ~/.moe."),
+])
+def test_doctor_looks_at_the_data_folder_and_changes_nothing(tmp_path, before, state, words):
+    home = tmp_path / ".moe"
     if before:
         home.mkdir()
         home.chmod(before)
-    run = subprocess.run(
-        [sys.executable, "-c", "import os, runpy; os.umask(0o002); runpy.run_module('harbor_doctor', run_name='__main__')"],
-        env={"HARBOR_HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-             "PYTHONPATH": f"{ROOT / 'linux'}{os.pathsep}{ROOT / 'linux' / 'doctor'}"},
-        capture_output=True, text=True, timeout=120)
-    assert "Private folder" in run.stdout, run.stderr
-    assert home.stat().st_mode & 0o077 == 0
+    run = _as_a_program(tmp_path, home)
+    row = next(row for row in json.loads(run.stdout)["rows"] if row["name"] == "Private folder")
+    assert row["state"] == state and row["text"].startswith(words), run.stderr
+    # What people paste in a bug report does not say who they are.
+    assert str(tmp_path) not in run.stdout
+    assert not os.listdir(tmp_path / "run")
+    if before is None:
+        assert not home.exists()
+    else:
+        assert home.stat().st_mode & 0o777 == before and not os.listdir(home)
+
+
+def test_a_data_folder_harbor_cannot_use_is_missing_not_fine(tmp_path, monkeypatch):
+    folder = tmp_path / "data"
+    folder.write_text("a file")
+    row = checks.data_folder({"HARBOR_HOME": str(folder)})
+    assert row.state == MISSING and row.needed and "not a folder" in row.text
+    folder.unlink()
+    folder.symlink_to(tmp_path / "gone")
+    assert checks.data_folder({"HARBOR_HOME": str(folder)}).state == MISSING
+    folder.unlink()
+    folder.mkdir()
+    monkeypatch.setattr(checks.os, "getuid", lambda: os.stat(folder).st_uid + 1)
+    assert "another account" in checks.data_folder({"HARBOR_HOME": str(folder)}).text
+
+
+def test_every_row_and_the_python_path_leave_the_home_folder_out(tmp_path, monkeypatch):
+    environ = {"HOME": "/home/kim"}
+    said = Row("Mail", "Files in /home/kim", LIMITED, "Cannot open /home/kim/Mail; /home/kimberly/Mail is fine.")
+    monkeypatch.setattr(checks, "harbor", lambda *_: [said])
+    monkeypatch.setattr(checks, "window", lambda *_: [])
+    monkeypatch.setattr(checks, "features", lambda *_: [])
+    row = checks.everything(None, environ)[0]
+    assert (row.name, row.text) == ("Files in ~", "Cannot open ~/Mail; /home/kimberly/Mail is fine.")
+    monkeypatch.setattr(checks.sys, "executable", "/home/kim/python/bin/python3")
+    assert checks.python_note(environ).startswith("~/python/bin/python3 (")

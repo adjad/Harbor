@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None, environ=os.environ) -> int:
     try:
         layout = paths.layout(environ)
     except paths.PathError as error:
-        print(f"harbor doctor: {error}", file=sys.stderr)
+        print(f"harbor doctor: {checks.without_home(str(error), environ)}", file=sys.stderr)
         return EXIT_CANNOT_RUN
     here = distro.detect()
     rows = checks.everything(layout, environ)
@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None, environ=os.environ) -> int:
         print(json.dumps({"version": info.get("version"), "commit": info.get("commit"),
                           "distribution": here.name, "family": here.family,
                           "desktop": environ.get("XDG_CURRENT_DESKTOP"),
-                          "session": environ.get("XDG_SESSION_TYPE"), "python": checks.python_note(),
+                          "session": environ.get("XDG_SESSION_TYPE"), "python": checks.python_note(environ),
                           "rows": [row.__dict__ for row in rows], "command": command}, indent=1))
         return code
 
@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None, environ=os.environ) -> int:
 
 
 if __name__ == "__main__":
-    # As `harbor` itself does: looking may create the data folder, and under Ubuntu's umask
-    # 002 its group could write to it. Harbor refuses to start from such a folder.
+    # Doctor only looks, but it loads each part of the service. As in `harbor` itself, nothing
+    # such a part might write is open to the group, which Ubuntu's umask 002 would allow.
     os.umask(0o077)
     sys.exit(main())
