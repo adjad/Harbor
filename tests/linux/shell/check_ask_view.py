@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,14 @@ def words(widget) -> str:
     return "\n".join(x.get_text() for x in walk(widget) if isinstance(x, Gtk.Label) and x.get_mapped())
 
 
+def appears(widget, text: str) -> bool:
+    """Text counts once GTK has drawn it, which on a busy computer takes longer than a fixed wait."""
+    end = time.monotonic() + 10
+    while text not in words(widget) and time.monotonic() < end:
+        shot.settle(50)
+    return text in words(widget)
+
+
 def press(widget, title: str) -> None:
     found = [b for b in walk(widget) if isinstance(b, Gtk.Button) and b.get_mapped() and (
         getattr(b, "text_label", None) and b.text_label.get_label() == title or b.get_tooltip_text() == title)]
@@ -68,10 +77,32 @@ def ask(view, text, *events):
 
 def test_the_box_has_the_keyboard_and_a_suggestion_is_sent(view):
     assert view.window.get_focus() is view.composer.field.view
-    assert "Hi, Sam." in words(view)
+    assert appears(view, "Hi, Sam.")
     press(view, "What's due this week?")
     assert view.ctx.api.sent("STREAM", "/agent")[0]["prompt"] == "What's due this week?"
-    assert "What's due this week?" in words(view.talk)
+    assert appears(view.talk, "What's due this week?")
+
+
+def test_what_was_sent_is_in_the_very_next_frame(view):
+    """The first frames on a new computer take a tenth of a second or more each."""
+    seen = []
+    view.model.box = "hello"
+    view.queue_draw()
+    view.window.get_frame_clock().connect("before-paint", lambda *_: seen.append(view.talk.get_visible()))
+    view.model.submit()
+    shot.settle(100)
+    assert seen and seen[0]
+
+
+def test_the_shortcut_shows_once_the_desktop_has_confirmed_it(view):
+    keys = view.ctx.shell.keys
+    ask_key = next(k for k in keys if k["id"] == "ask")
+    ask_key.update(keys="Ctrl+Alt+Space", state="off")
+    view.ctx.events.emit("hotkeys")
+    assert not view.keys.get_visible()
+    ask_key["state"] = "on"
+    view.ctx.events.emit("hotkeys")
+    assert appears(view, "Ctrl+Alt+Space")
 
 
 def test_typing_enables_send_and_an_answer_shows_stop(view):
@@ -83,19 +114,19 @@ def test_typing_enables_send_and_an_answer_shows_stop(view):
     shot.settle(150)
     assert view.composer.field.text == "" and "answer" in view.ctx.holds
     press(view, "Stop")
-    assert view.ctx.api.streams[-1].cancelled and "Stopped." in words(view.talk)
+    assert view.ctx.api.streams[-1].cancelled and appears(view.talk, "Stopped.")
 
 
 def test_an_answer_is_written_once_and_its_details_open(view):
     stream = ask(view, "hi", preview.ROUTED, {"type": "delta", "text": "Hello **there"})
-    assert words(view.talk).count("Hello") == 1 and "**" not in words(view.talk)
+    assert appears(view.talk, "Hello") and words(view.talk).count("Hello") == 1 and "**" not in words(view.talk)
     stream.send({"type": "delta", "text": "**."}, {"type": "done"})
     stream.finish()
     shot.settle(200)
     assert words(view.talk).count("Hello") == 1
     assert "harbor-local" not in words(view.talk)
     press(view, "Details")
-    assert "harbor-local" in words(view.talk)
+    assert appears(view.talk, "harbor-local")
     press(view, "Copy")
     assert view.ctx.copied == ["Hello **there**."]
 
@@ -107,11 +138,20 @@ def test_an_approval_waits_for_a_press_and_sends_that_answer(view, title, approv
         {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "grantable": True,
          "scope_hint": "~/Notes", "reason": "Harbor wants to move 1 file.", "preview": "~/Notes/a.md"})
     assert view.ctx.asked_for == ["Harbor needs your approval."]
-    assert "~/Notes/a.md" in words(view) and "on ~/Notes" in words(view)
+    assert appears(view, "~/Notes/a.md") and appears(view, "on ~/Notes")
     assert view.ctx.api.sent("POST", "/agent/approve") == []
+    shot.settle(300)
     press(view, title)
     sent = view.ctx.api.sent("POST", "/agent/approve")
     assert [(s["approved"], s["scope"], s["action_id"]) for s in sent] == [(approved, scope, "a")]
+
+
+def test_an_approval_hides_nothing_about_what_it_approves(view):
+    ask(view, "move it", preview.ROUTED,
+        {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "reason": "Move <b>invoice\u202efdp.exe</b>",
+         "preview": "x" * 399 + "\u202e"})
+    assert appears(view, "Move <b>invoice[U+202E]fdp.exe</b>") and appears(view, "x[U+202E]")
+    assert appears(view, "only the start")
 
 
 def test_a_drafted_text_goes_only_when_send_is_pressed(view):
@@ -121,10 +161,11 @@ def test_a_drafted_text_goes_only_when_send_is_pressed(view):
     card = view.draft_slot.get_first_child()
     card.field.buffer.set_text("Running ten minutes late")
     press(view, "Done")
+    shot.settle(300)
     press(card, "Send")
     assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == [
         {"to": "Priya", "text": "Running ten minutes late"}]
-    assert "Message sent" in words(view)
+    assert appears(view, "Message sent")
 
 
 def test_a_picture_is_made_small_and_sent_as_jpeg(view, tmp_path):
@@ -150,7 +191,7 @@ def test_up_brings_back_the_last_question(view):
 
 
 def test_retry_is_offered_only_when_the_service_is_down(view):
-    assert "Ready" in words(view) and not view.retry.get_visible()
+    assert appears(view, "Ready") and not view.retry.get_visible()
     view.ctx.events.emit("service", state="down", detail="")
     shot.settle(150)
     press(view, "Retry")

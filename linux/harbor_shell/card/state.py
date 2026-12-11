@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Any, Callable, Iterable, Sequence
 
-from ..pages import Answer, ConfirmCard
+from ..pages import SETTLE_SECONDS, Answer, ConfirmCard
 
 COLLAPSE_SECONDS = 5.0
 """After the pointer leaves, or the person turns to another window."""
@@ -115,10 +115,6 @@ class CardState:
 
 
 # ---- questions that need a yes
-
-SETTLE_SECONDS = 0.3
-"""A press this soon after a question appears was meant for what was there before it."""
-
 
 class Questions:
     """The confirmation cards waiting, one shown at a time. Each is answered exactly once, and

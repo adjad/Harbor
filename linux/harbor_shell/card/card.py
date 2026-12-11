@@ -4,11 +4,13 @@ from __future__ import annotations
 import sys
 import time
 import traceback
+from dataclasses import replace
 from typing import Any, Callable
 
 from gi.repository import Gdk, GLib, Gtk
 
 from ..kit import tokens, widgets as w
+from ..kit.markdown_text import exact
 from ..pages import Answer, ConfirmCard, PageSpec
 from ..surface.placement import TITLE
 from .context import Context
@@ -484,6 +486,8 @@ class Card:
 
     def _show_question(self, number: int, card: ConfirmCard) -> None:
         w.clear(self.slot)
+        card = replace(card, **{name: exact(getattr(card, name)) for name in ("title", "detail", "preview", "always")
+                                if getattr(card, name)})
         deny = w.button(card.deny, lambda: self._answer(number, Answer()))
         always = w.button("Always allow", lambda: self._answer(number, Answer(True, True))) if card.always else None
         allow = w.button(card.allow, lambda: self._answer(number, Answer(True)), "danger" if card.danger else "primary")
