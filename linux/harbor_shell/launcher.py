@@ -60,6 +60,8 @@ _NOT_INHERITED = frozenset({
 })
 _PR_SET_PDEATHSIG = 1
 PRIVATE_UMASK = 0o077
+# Who runs the engine: "service" (also when unset) or "launcher".
+ENGINE_OWNER = "HARBOR_ENGINE_OWNER"
 
 
 class LaunchError(RuntimeError):
@@ -328,6 +330,10 @@ class Settings:
     engine_timeout: float = ENGINE_START_TIMEOUT
     service_timeout: float = SERVICE_START_TIMEOUT
     app_key_delivery: str = APP_KEY_DELIVERY
+    # The service starts, chooses and stops the engine itself (service/engine/linux). Then
+    # no model is needed to start: Harbor's setup downloads one. Otherwise this launcher
+    # starts one engine on a loopback port and the service only talks to it.
+    service_owns_engine: bool = False
     engine_command: Callable[..., list[str]] = engine_command
     service_command: Callable[[Path, int], list[str]] = service_command
 
@@ -342,7 +348,8 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
         runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
         service_port=PRODUCTION_SERVICE_PORT if paths.is_real_data_root(environ) else None,
         environ=dict(environ), temperature=engine_temperature(environ),
-        service_umask=service_umask)
+        service_umask=service_umask,
+        service_owns_engine=(environ.get(ENGINE_OWNER) or "service") == "service")
 
 
 class Launcher:
@@ -383,11 +390,12 @@ class Launcher:
             raise LaunchError(f"unknown app key delivery: {self.s.app_key_delivery}")
         if not self.s.engine_server.is_file():
             raise LaunchError(f"llama-server not found at {self.s.engine_server}")
-        if not self.s.model.is_file():
+        if not self.s.service_owns_engine and not self.s.model.is_file():
             raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
         try:
             self._take_runtime_lock()
-            self._start_engine()
+            if not self.s.service_owns_engine:
+                self._start_engine()
             self._start_service()
         except BaseException:
             self.stop()
@@ -467,6 +475,12 @@ class Launcher:
                                   model_id=self.s.model_id, context=self.s.context,
                                   generation=generation, site_packages=self.s.site_packages,
                                   environ=self.s.environ)
+        env.pop(ENGINE_OWNER, None)
+        if self.s.service_owns_engine:
+            env = {name: value for name, value in env.items()
+                   if name not in ("HARBOR_ENGINE_URL", "HARBOR_ENGINE_KEY_FILE", "HARBOR_ENGINE_MODEL",
+                                   "HARBOR_ENGINE_CONTEXT")}
+            env[ENGINE_OWNER] = "service"
         command = self.s.service_command(self.s.python, self.service_port)
         self.say(f"Starting the service on 127.0.0.1:{self.service_port}…")
         if self.s.app_key_delivery == "file":
