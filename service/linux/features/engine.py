@@ -42,7 +42,7 @@ def doctor() -> list[tuple[str, str, str]]:
     """From what is already known: nothing is started or measured for this."""
     if not _ours():
         return []
-    from service.engine.linux import choose
+    from service.engine.linux import choose, layout
     from service.engine.linux.devices import CPU_KIND
     engine = _runtime()
     if engine._devices is None:
@@ -54,7 +54,9 @@ def doctor() -> list[tuple[str, str, str]]:
         pace = f", about {speed.write_tps:.0f} words or word parts a second" if speed else ", not measured yet"
         where = "the processor" if plan.device.kind == CPU_KIND else plan.device.label
         slow = speed is not None and speed.turn_seconds > choose.COMFORTABLE_TURN_S * 2
-        rows.append(("Local model", "limited" if slow else "ok", f"Runs on {where}{pace}."))
+        unchecked = not managed() and not layout.checked(layout.lock().model(plan.model).file)
+        rows.append(("Local model", "limited" if slow or unchecked else "ok", f"Runs on {where}{pace}."
+                     + (" Harbor checks the model file when it next starts." if unchecked else "")))
     elif engine.recommended() is not None:
         rows.append(("Local model", "missing", "No model is downloaded yet. Harbor's setup downloads one."))
     else:

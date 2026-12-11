@@ -664,19 +664,26 @@ def test_the_doctor_writes_nothing_at_all(tmp_path, monkeypatch):
     models = home / "engine" / "models"
     models.mkdir(parents=True)
     home.chmod(0o755)
-    small = layout.lock().selftest.file
-    content = b"x" * small.size
-    (models / small.name).write_bytes(content)
-    monkeypatch.setattr(layout.shell("fetch"), "sha256_file", lambda path: small.sha256)
+    small, model = layout.lock().selftest.file, layout.lock().models[0].file
+    for asset in (small, model):
+        with (models / asset.name).open("wb") as file:
+            file.truncate(asset.size)       # takes no room on the disk
+    monkeypatch.setattr(memory, "read", lambda: Memory(32768, 30000))
+    monkeypatch.setattr(runtime.Runtime.__init__, "__kwdefaults__",
+                        {**runtime.Runtime.__init__.__kwdefaults__, "read_memory": memory.read})
+    fetch, read = layout.shell("fetch"), []
+    monkeypatch.setattr(fetch, "sha256_file", lambda path: read.append(path.name) or small.sha256)
     monkeypatch.setattr(runtime, "_runtime", None)
     before = sorted(home.rglob("*"))
     area.probe()
-    assert area.doctor() and layout.installed(small)
+    row = area.doctor()[0]
+    assert row[:2] == ("Local model", "limited") and "Runs on the processor" in row[2] and "checks the model file" in row[2]
+    assert layout.installed(small) and read == []       # doctor's own "Model" row is the one that reads it
     assert sorted(home.rglob("*")) == before and stat.S_IMODE(home.stat().st_mode) == 0o755
     # The service itself still remembers what it checked.
     monkeypatch.setenv("HARBOR_ENGINE_OWNER", "service")
     area._runtime()
-    assert layout.installed(small) and len(sorted(home.rglob("*"))) > len(before)
+    assert layout.installed(small) and read == [small.name] and layout.checked(small) and len(sorted(home.rglob("*"))) > len(before)
 
 
 def test_the_doctor_only_looks(bench, monkeypatch):

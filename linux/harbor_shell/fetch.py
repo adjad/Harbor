@@ -67,6 +67,14 @@ def _stamp(dest: Path) -> dict:
     return {"size": info.st_size, "mtime_ns": info.st_mtime_ns, "ino": info.st_ino}
 
 
+def stamped(dest: Path, asset: Asset) -> bool:
+    """True when an earlier full check of this very file is on record, so it need not be read again."""
+    try:
+        return json.loads(_stamp_path(dest).read_text()) == {**_stamp(dest), "sha256": asset.sha256}
+    except (OSError, ValueError):
+        return False
+
+
 def verified(dest: Path, asset: Asset, *, full: bool = False, remember: bool = True) -> bool:
     """True when `dest` is the pinned file. Hashing 3 GB takes a while, so after one
     full check a stamp (size, mtime, inode and digest) stands in for it until the
@@ -74,15 +82,11 @@ def verified(dest: Path, asset: Asset, *, full: bool = False, remember: bool = T
     try:
         if dest.is_symlink() or not dest.is_file() or dest.stat().st_size != asset.size:
             return False
+        if not full and stamped(dest, asset):
+            return True
         stamp = {**_stamp(dest), "sha256": asset.sha256}
-        if not full:
-            if _checked.get(dest) == stamp:
-                return True
-            try:
-                if json.loads(_stamp_path(dest).read_text()) == stamp:
-                    return True
-            except (OSError, ValueError):
-                pass
+        if not full and _checked.get(dest) == stamp:
+            return True
         if sha256_file(dest) != asset.sha256:
             return False
         if not remember:
