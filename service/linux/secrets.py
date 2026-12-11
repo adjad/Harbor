@@ -39,6 +39,7 @@ import os
 import pwd
 import stat
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -92,6 +93,8 @@ OLD_IN_KEYRING = ("Passwords are kept in an encrypted file. Older ones that Harb
                   "keyring, and Harbor would use them again if the file were deleted.")
 EMPTIED = ("Your keyring works, but the passwords Harbor saved in it are gone, perhaps because the keyring "
            "was made anew. Sign in and enter your keys again.")
+NOT_ALL_REMOVED = ("Harbor couldn't remove all of the older passwords from your keyring this time. Nothing "
+                   "you need is gone: your passwords are in Harbor's encrypted file. Try again in a moment.")
 KEPT_OLD = ("Some older passwords stay in your keyring, because Harbor's password file has none to take their "
             "place. If you don't need them, delete the entries that start with Harbor in your keyring app.")
 BUSY = "Harbor's saved passwords are in use by another program. Try again in a moment."
@@ -873,18 +876,34 @@ def forget_keyring(*, prompt: bool = True) -> str:
     if not _keyring_used():
         return ""
     limit, prompt = _limit(prompt)
+    step = "reading the file"
     try:
         _FILE.held()                  # before any dialog: a locked file ends it here
+        step = "opening the keyring"
         _KEYRING.open(limit=limit, prompt=prompt)
+        step = "waiting for the file"
         with _FILE._exclusive(CALL_S):
+            step = "reading the file again"
             held = _FILE.held()
+            step = "removing"
             emptied = _KEYRING.erase(lambda *names: names in held, limit=ERASE_S)
+            step = "updating the mark"
+            if emptied:               # under the lock, with what the file held then
+                with contextlib.suppress(OSError):
+                    _used_mark().unlink(missing_ok=True)
+        step = ""
     except NoKeyring:
         raise SecretsUnavailable(KEYRING_GONE) from None
-    if emptied:
-        with contextlib.suppress(OSError):
-            _used_mark().unlink(missing_ok=True)
-    _changed()
+    except SecretsUnavailable as error:
+        # The reset's sentence would ask the person to delete what was kept on purpose.
+        if str(error) == LEFT_IN_KEYRING:
+            raise SecretsUnavailable(NOT_ALL_REMOVED) from None
+        raise
+    finally:
+        if step:
+            log.warning("removing older keyring passwords stopped while %s (%s)", step,
+                        type(sys.exc_info()[1]).__name__)
+        _changed()                    # some may be gone even when it stopped
     return "" if emptied else KEPT_OLD
 
 
