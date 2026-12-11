@@ -1111,7 +1111,8 @@ class ResetIncomplete(Exception):
     not start, because anything it wrote could be erased by a later pass."""
 
 
-SECRETS_LEFT = "Harbor couldn't check whether its saved passwords and keys were deleted from this computer's keyring."
+# Not "keyring": they can be in Harbor's encrypted file instead.
+SECRETS_LEFT = "Harbor couldn't check whether your saved passwords and keys were deleted."
 
 
 def _password_store():
