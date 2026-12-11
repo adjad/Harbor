@@ -5,6 +5,10 @@ this user owns, inside a folder this user owns that no one else can open. Every 
 uses lstat, so a link is refused rather than followed. The folder check is what keeps
 another account from putting its own socket in the place of Harbor's.
 
+On Linux only a socket is accepted. Harbor's port there is closed unless it is wanted, so
+another account's program could be listening on it, and the gateway would hand that program
+its link key and everything the phone asks.
+
 Over a socket the Host header stays 127.0.0.1:8765: the service's loopback guard
 needs one, and http carries it anyway.
 """
@@ -17,10 +21,25 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from service import hostplatform
+
 from . import DEFAULT_BACKEND
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 UNIX_PREFIX = "unix:"
+
+
+# The service has no socket for the gateway on Linux yet. Until it has, nothing about the
+# phone link starts there: linux_problem() is asked before an address is opened, a phone is
+# saved, a unit is written or a link key is made.
+LINUX_HAS_SOCKET = False
+NOT_ON_LINUX = "Harbor on your phone isn't available on Linux yet."
+ONLY_A_SOCKET = "On Linux the phone link only uses Harbor's own socket: unix:/absolute/path."
+
+
+def linux_problem() -> str:
+    """Why the phone link can't run on this computer, or "" (always "" on a Mac)."""
+    return NOT_ON_LINUX if hostplatform.IS_LINUX and not LINUX_HAS_SOCKET else ""
 
 
 @dataclass(frozen=True)
@@ -37,6 +56,8 @@ def parse_backend(backend: str) -> Backend:
         if problem:
             raise ValueError(problem)
         return Backend(url=DEFAULT_BACKEND, socket_path=path)
+    if hostplatform.IS_LINUX:
+        raise ValueError(ONLY_A_SOCKET)
     parts = urlsplit(backend)
     if parts.scheme != "http" or (parts.hostname or "") not in LOOPBACK_HOSTS:
         raise ValueError(f"backend must be an http loopback URL or unix:/absolute/path, got {backend!r}")

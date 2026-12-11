@@ -4,7 +4,9 @@ Runs on a Mac too, with the platform switched by hand and an invented keyring.""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import subprocess
 import sys
 import types
@@ -191,6 +193,75 @@ def test_whatsapp_is_not_offered_on_linux():
                          capture_output=True, text=True, check=True).stdout.splitlines()
     assert out[0].startswith("slack discord |") and "on Linux" in out[0]
     assert out[1] == "whatsapp slack discord | WhatsApp isn't part of this build of Harbor"
+
+
+WHATSAPP_CHILD = """
+import asyncio, json, os, sys
+from pathlib import Path
+from service import build_features, hostplatform
+from service.paths import MOE_DIR
+assert MOE_DIR.resolve().is_relative_to(Path(os.environ["HARBOR_HOME"]).resolve())
+linux = sys.argv[1] == "linux"
+hostplatform.IS_LINUX, hostplatform.IS_MACOS = linux, not linux
+build_features.whatsapp_enabled = lambda: True
+chat = "15550100200@s.whatsapp.net"
+folder = MOE_DIR / "platforms" / "whatsapp"
+folder.mkdir(parents=True)
+(folder / "enabled").write_text("1")
+(folder.parent / "selection.json").write_text(json.dumps({"whatsapp": {
+    "channels": [{"id": chat, "label": "Sam", "kind": "dm"}], "selected": [chat], "missing": [], "revision": 1}}))
+from service.assistant import outbox
+asked = []
+async def request(event, payload, **more):
+    asked.append([event, payload["to"]])
+    return {"ok": True, "delivery": "sent", "action_id": "a1"}
+outbox.request = request
+from service.platforms import base, registry, whatsapp
+from service.platforms.slack import ADAPTER as slack
+from service.tools import action_tools
+from service.tools.registry import REGISTRY
+tool = REGISTRY["send_chat"]
+out = {"turned_on": whatsapp.ADAPTER.enabled(), "connected": registry.connected_ids(),
+       "reason": registry.sync_tool_availability(), "hidden": tool.unavailable_reason,
+       "apps": tool.parameters["properties"]["app"]["enum"]}
+def send(**more):
+    return str(asyncio.run(action_tools.send_chat("WhatsApp", "Sam", "running late", **more)))
+out["alone"] = send()
+out["approved"] = send(resolved_to=chat)                    # the chat a card had settled
+type(slack).status = lambda self: base.AdapterStatus(connected=True, state="connected")
+out["offered_with_slack"] = registry.sync_tool_availability() == "" and not tool.unavailable_reason
+out["beside_slack"] = send()
+out["asked"] = asked
+print(json.dumps(out))
+"""
+
+
+def whatsapp_connected_on(system: str, tmp_path: Path) -> dict:
+    """What send_chat does with WhatsApp turned on and one of its chats picked, in a process of
+    its own because the list of apps is made at import."""
+    env = {**os.environ, **{name: str(tmp_path / system) for name in ("HOME", "MOE_DIR", "HARBOR_HOME")}}
+    (tmp_path / system).mkdir()
+    done = subprocess.run([sys.executable, "-c", WHATSAPP_CHILD, system], env=env, capture_output=True, text=True,
+                          cwd=Path(__file__).resolve().parents[1], timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_connected_whatsapp_can_neither_offer_send_chat_nor_be_sent_through_on_linux(tmp_path):
+    """send_chat reaches WhatsApp's sender through its adapter, where a check that follows the
+    tool's own code can't see it."""
+    mac = whatsapp_connected_on("mac", tmp_path)            # the same set-up does send on a Mac
+    assert mac["turned_on"] and mac["connected"] == ["whatsapp"] and mac["hidden"] == ""
+    assert ["send_whatsapp", "15550100200@s.whatsapp.net"] in mac["asked"]
+
+    linux = whatsapp_connected_on("linux", tmp_path)
+    assert linux["turned_on"]                               # the same saved connection
+    assert linux["connected"] == [] and linux["reason"] and linux["hidden"] == linux["reason"]
+    assert linux["apps"] == ["slack", "discord"]
+    assert linux["offered_with_slack"]                      # the tool is offered for Slack, never for WhatsApp
+    for said in (linux["alone"], linux["approved"], linux["beside_slack"]):
+        assert "NOT sent" in said and "can't use WhatsApp on Linux" in said
+    assert linux["asked"] == []
 
 
 def test_a_saved_token_reads_back_from_the_real_password_file(monkeypatch, tmp_path):

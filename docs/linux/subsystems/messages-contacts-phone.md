@@ -75,8 +75,8 @@ and uses the data but never touches Apple's stores.
 | Permission setup (FDA, Contacts, Automation) | TCC screens | "Phone link and sources" page | works |
 | Text tools with no paired phone | n/a | Hidden with a reason | hidden with a reason |
 | Text me (own-phone texts for reminders and deadlines) | Messages through the Swift app, to a number or iMessage address | KDE Connect SMS to the person's own number, when a phone is paired and the person turned it on; phone numbers only. With no paired phone the setting is shown as unavailable with the reason | works with a limit |
-| Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and the loopback `127.0.0.1:8765` listener, which is off by default and turned on by pairing a phone (or a developer setting) | works with a limit |
-| iPhone app against a Linux host | n/a | Same app and gateway routes; the hello field `mac_name` and the pair link keep their names | works with a limit |
+| Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and a Unix socket of the service's own, which doesn't exist yet. Until it does, the gateway refuses to start or pair on Linux | hidden with a reason |
+| iPhone app against a Linux host | n/a | Same app and gateway routes; the hello field `mac_name` and the pair link keep their names. Waits for the gateway | hidden with a reason |
 | Android client of the gateway | None | None in this repository | dropped |
 | Accuracy check tool | Reads `chat.db` | Not built | dropped |
 | Air node | Second-Mac summariser | Not built | dropped |
@@ -465,11 +465,13 @@ The code runs on Linux with three swaps and a service unit.
   link key is a per-launch token: each `serve` run creates it in
   `$XDG_RUNTIME_DIR/harbor/phone_gateway/gateway-link.key` (mode 0600, directory 0700) and removes
   it when it stops, so the file exists only while the gateway runs.
-- The gateway reaches the service over `http://127.0.0.1:8765` (`DEFAULT_BACKEND`), with the
-  `X-Harbor-Gateway-Key` header. [DESIGN.md](../DESIGN.md) section 3 turns that TCP listener off by
-  default; pairing a phone turns it on (so does a developer setting). The gateway therefore works
-  once a phone is paired, or when the gateway is changed to speak to the service's Unix socket
-  (`$XDG_RUNTIME_DIR/harbor/backend.sock`; not designed here). The
+- On a Mac the gateway reaches the service over `http://127.0.0.1:8765` (`DEFAULT_BACKEND`), with
+  the `X-Harbor-Gateway-Key` header. On Linux it never uses a port. [DESIGN.md](../DESIGN.md)
+  section 3 keeps that port closed by default, so a program of another account could listen there
+  and be handed the link key and the phone's questions. It will use a Unix socket of the service's
+  own, apart from the card's, in a folder only this person can enter. Until the service has one,
+  serving, pairing and installing the unit all refuse (`backend.linux_problem`), Settings doesn't
+  offer the phone link, and `harbor doctor` says it isn't available yet. The
   service must also be running: the unit does not start it, and without it the gateway's hello
   answers `backend.reachable: false`.
 - The gateway still refuses any bind address outside Tailscale's `100.64.0.0/10`. The pairing URL
@@ -511,7 +513,7 @@ source exists.
 | Contacts: Google People, CardDAV, vCard folder | Works | Works | Works | Works | Works |
 | Contacts write | EDS, or Harbor store | Harbor store | Harbor store | Harbor store | EDS if present, else Harbor store |
 | Attachments and OCR | Works | Works | Works | Works | Works |
-| Phone gateway | Works | Works | Works | Works | Works |
+| Phone gateway | Not yet | Not yet | Not yet | Not yet | Not yet |
 
 `kdeconnectd` runs without a window. Upstream ships a D-Bus service file for the name
 `org.kde.kdeconnect`, so Harbor's first call to that name starts it. A phone can only find the
@@ -581,7 +583,7 @@ These are the places where current behaviour is wrong or unsafe on Linux.
 | `service/attention/detectors.py:100` `local_timezone` | Acts only if `$TZ` or `/etc/localtime` points into a zoneinfo directory and agrees with the clock; otherwise silently does nothing | Add `timedatectl show -p Timezone --value` and `/etc/timezone` as fallbacks, validated against the clock. Keep the refusal to guess UTC. Say why it refused. (Also listed in DESIGN.md section 10.) |
 | `service/phone_gateway/qr.py`, `__main__.py`, `tailscale.py` | `xcrun swift`, `scutil`, Mac binary paths | As in "Phone gateway". |
 | `service/phone_gateway/app.py` hello payload | Field named `mac_name` (the pair link has `mac`) | Add `host_name`; keep `mac_name` and `mac`. |
-| `service/phone_gateway/app.py` `DEFAULT_BACKEND` | `http://127.0.0.1:8765` over TCP | Needs the loopback listener on (turned on by pairing a phone; DESIGN.md section 3), or a Unix-socket client. |
+| `service/phone_gateway/app.py` `DEFAULT_BACKEND` | `http://127.0.0.1:8765` over TCP | Never a port on Linux: a Unix socket of the service's own. Refuses to start until there is one. |
 | `service/proactive/accuracy_check.py` | Opens `chat.db` and Mail's index; not gated | Gate on `sys.platform == "darwin"`. |
 | `app/Sources/HarborApp/CaughtForYou.swift`, `MessagesReader.swift`, `ContactsReader.swift`, `OutboundSender.swift` | Mac-only | Not ported. Behaviour is rebuilt in Python and GTK. Pure logic that overlaps (handle disambiguation, delivery outcomes) is covered by shared vectors. |
 

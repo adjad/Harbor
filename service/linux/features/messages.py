@@ -34,6 +34,9 @@ def doctor() -> list[tuple[str, str, str]]:
         rows.append(("texts", "limited", detail or
                      "Reads and sends texts through your phone. It can't tell whether a text was delivered."))
     rows.append(("whatsapp", "missing", NO_WHATSAPP + "."))
+    from service.phone_gateway.backend import linux_problem
+    if problem := linux_problem():
+        rows.append(("phone app", "missing", problem))
     return rows
 
 

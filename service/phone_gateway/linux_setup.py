@@ -31,7 +31,7 @@ from typing import Any
 from . import DEFAULT_BACKEND, DEFAULT_PORT
 from . import __main__ as cli
 from . import tailscale, unit
-from .backend import check_unix_socket, parse_backend
+from .backend import check_unix_socket, linux_problem, parse_backend
 from .store import DeviceStore, StoreError, atomic_write_json, clean_name, ensure_private_dir, \
     idle_expired, new_token, state_dir
 
@@ -207,6 +207,8 @@ def start_pairing(name: str, *, backend: str | None = None) -> dict[str, Any]:
     """Pair a phone. Returns {"url", "expires_in", "device_id", "name", "service",
     "service_ok"}. `url` is the text for the QR code and holds the phone's secret: show
     it, do not keep it. Raises SetupError. Runs programs."""
+    if problem := linux_problem():
+        raise SetupError(problem)
     backend = backend or DEFAULT_BACKEND
     try:
         clean = clean_name(name)

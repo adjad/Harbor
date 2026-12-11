@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import stat
+import subprocess
 import time
 
 import pytest
@@ -22,6 +23,7 @@ from tests.platform_test_home import require_isolated_harbor_home
 # folder is a temporary one (never the real ~/.moe).
 require_isolated_harbor_home()
 
+from service import hostplatform
 from service.paths import MOE_DIR
 from service.platforms import api, credentials, registry, selection, store
 from service.platforms.base import AdapterStatus, Channel, SendResult
@@ -70,6 +72,11 @@ def clean_state(monkeypatch):
     store._reset_for_tests()
     selection._reset_for_tests()
     credentials.forget()
+    # No test here asks the Keychain of the Mac it runs on whether a token is saved.
+    # (tests/test_linux_platforms.py uses this fixture too, with a keyring of its own.)
+    ask = credentials._security
+    monkeypatch.setattr(credentials, "_security", lambda args: ask(args) if hostplatform.IS_LINUX else
+                        subprocess.CompletedProcess(args, 44, b"", b""))
     registry.adapters()
     original = dict(registry._adapters)
     registry._reconnect_problems.clear()
