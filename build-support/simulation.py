@@ -109,7 +109,7 @@ def main():
             result.extend([
                 (f"native/{name}-compile", [qa.TRUSTED_SWIFTC, "-parse-as-library",
                     "-swift-version", "5", "-module-cache-path", str(build / "module-cache"),
-                    *["app/Sources/HarborApp/" + s for s in sources], "tests/" + contract, "-o", binary]),
+                    *["app/Sources/HarborApp/" + s for s in sources], "tests/" + contract, *(["tests/LinuxVectors.swift"] if name == "proactive" else []), "-o", binary]),
                 (f"native/{name}-contract", [binary]),
             ])
             qa._NATIVE_GATE_DEPENDENCIES[f"native/{name}-contract"] = f"native/{name}-compile"
