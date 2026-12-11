@@ -1178,7 +1178,7 @@ def test_a_reset_cut_off_early_still_clears_the_password_store(tmp_path, monkeyp
     monkeypatch.setitem(sys.modules, "service.linux.secrets", store)
     monkeypatch.setattr("service.linux.secrets", store, raising=False)
     monkeypatch.setattr(hostplatform, "IS_LINUX", linux)
-    monkeypatch.setattr(harbor_reset, "_service_live", lambda: False)
+    monkeypatch.setattr(harbor_reset, "_service_live", lambda _home: False)
     monkeypatch.setattr(harbor_reset, "_engine_running", lambda root: False)
     monkeypatch.setattr(harbor_reset, "_google_still_connected", lambda root: False)
     harbor_reset.write_marker(home, {**harbor_reset.new_marker(), "phase": phase})
