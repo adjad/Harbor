@@ -188,6 +188,27 @@ def test_layout_and_metadata(inputs, tmp_path):
     assert "Apache" in notices
 
 
+def test_the_sandbox_s_helper_ships_and_the_ci_scripts_beside_it_do_not(inputs, tmp_path, monkeypatch):
+    """One of those scripts starts a container with every right."""
+    linux = tmp_path / "linux"
+    linux.mkdir()
+    for each in build_tarball.LINUX.iterdir():
+        if each.name != "jail":
+            (linux / each.name).symlink_to(each)
+    shutil.copytree(build_tarball.LINUX / "jail", linux / "jail")
+    (linux / "jail" / "starts_a_container.py").write_text("raise SystemExit('only for CI')\n")
+    assert (linux / "jail" / "newer_systemd.sh").is_file()
+    monkeypatch.setattr(build_tarball, "LINUX", linux)
+    with tarfile.open(_build(inputs, tmp_path / "out")[0]) as made:
+        held = {name.split("/lib/harbor/jail/")[1]: made.getmember(name).mode for name in made.getnames()
+                if "/lib/harbor/jail/" in name}
+    assert held == {"harbor_jail.py": 0o644}
+
+    (linux / "jail" / "harbor_jail.py").unlink()            # without it nothing could run: no package
+    with pytest.raises((build_tarball.BuildError, OSError)):
+        _build(inputs, tmp_path / "again")
+
+
 def test_notices_ship_every_bundled_licence_in_full(inputs, tmp_path):
     tarball, _ = _build(inputs, tmp_path / "dist")
     top = "harbor-linux-9.8.7-x86_64/share/doc/harbor"
