@@ -39,8 +39,9 @@ _HOW = {
     "no_accounts": "Add an account in System Settings > Internet Accounts.",
 }
 
-# The same for Linux, where Harbor reads the accounts itself (service/providers). An account
-# that is only offline isn't here: there is nothing to press.
+# The only ones used on Linux, where Harbor reads the accounts itself (service/providers): the
+# Mac's name places Linux doesn't have. An account that is only offline isn't here: there is
+# nothing to press.
 _LINUX_HOW = {
     "calendar_not_connected": "Connect a calendar in Harbor's Settings.",
     "oauth_expired": "Reconnect Google in Harbor's Settings.",
@@ -74,7 +75,7 @@ def need(source: str, kind: str) -> str:
     failed for another reason, or no kind at all) notes nothing and returns "",
     so a passing failure never offers a permission button."""
     from service import hostplatform
-    how = {**_HOW, **_LINUX_HOW} if hostplatform.IS_LINUX else _HOW
+    how = _LINUX_HOW if hostplatform.IS_LINUX else _HOW
     if kind not in how:
         return ""
     collected = _noted.get()

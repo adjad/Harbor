@@ -31,6 +31,9 @@ PREFIX = "harbor-reminder:"
 # can still be answered.
 KEEP_DONE_S = 60 * 86400.0
 _VERSION = 1
+# The file remembers this many of its own last saves, each by a random id. The sync keeps the
+# newest one it has seen, so it can tell this file from a new one or an old copy of it.
+_SAVES = 500
 
 
 class StoreError(Exception):
@@ -42,6 +45,7 @@ class ReminderStore:
         self._path = path
         self._lock = threading.RLock()
         self._items: dict[str, dict] | None = None
+        self._saves: list[str] = []
         self._stamp: tuple | None = None
 
     @property
@@ -64,7 +68,7 @@ class ReminderStore:
             if self._items is not None and stamp == self._stamp:
                 return self._items
             if stamp is None:
-                self._items, self._stamp = {}, None
+                self._items, self._saves, self._stamp = {}, [], None
                 return self._items
             raw = self.path.read_bytes()
         except OSError as exc:
@@ -77,6 +81,9 @@ class ReminderStore:
             if body.get("version", 1) > _VERSION:
                 raise StoreError("The reminders file was written by a newer version of Harbor.")
             items = {row["id"]: row for row in rows if _usable(row)}
+            saves = [save for save in body.get("saves") or [] if isinstance(save, str)]
+            if len(items) < len(rows):
+                saves = []               # a damaged record is not one the person deleted
         except StoreError:
             raise
         except (ValueError, KeyError, TypeError) as exc:
@@ -87,8 +94,8 @@ class ReminderStore:
             except OSError:
                 raise StoreError("Harbor couldn't read its reminders file.") from exc
             _log.error("the reminders file was damaged and was set aside")
-            items, stamp = {}, None
-        self._items, self._stamp = items, stamp
+            items, saves, stamp = {}, [], None
+        self._items, self._saves, self._stamp = items, saves, stamp
         return items
 
     def _change(self, edit):
@@ -100,13 +107,14 @@ class ReminderStore:
             cutoff = time.time() - KEEP_DONE_S
             items = {key: row for key, row in items.items()
                      if row.get("completed_ts") is None or row["completed_ts"] > cutoff}
-            data = json.dumps({"version": _VERSION, "reminders": list(items.values())},
+            saves = [*self._saves, uuid.uuid4().hex[:12]][-_SAVES:]
+            data = json.dumps({"version": _VERSION, "saves": saves, "reminders": list(items.values())},
                               ensure_ascii=False, allow_nan=False, indent=1).encode("utf-8")
             try:
                 paths.private_write_bytes(self.path, data)
             except OSError as exc:
                 raise StoreError("Harbor couldn't save its reminders file.") from exc
-            self._items, self._stamp = items, self._file_stamp()
+            self._items, self._saves, self._stamp = items, saves, self._file_stamp()
             return copy.deepcopy(result)
 
     # --- reading --------------------------------------------------------------
@@ -124,6 +132,12 @@ class ReminderStore:
     def all(self) -> list[dict]:
         with self._lock:
             return copy.deepcopy(list(self._load().values()))
+
+    def snapshot(self) -> tuple[list[str], list[dict]]:
+        """The ids of the file's last saves, oldest first, and every record, read together."""
+        with self._lock:
+            rows = copy.deepcopy(list(self._load().values()))
+            return list(self._saves), rows
 
     def by_action(self, action_id: str) -> dict | None:
         with self._lock:

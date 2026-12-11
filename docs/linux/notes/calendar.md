@@ -9,7 +9,7 @@ The coordinator merges these into CHANGELOG.md and PRIVACY.md at each milestone.
 - **Calendars on Linux.** Connect Nextcloud, Fastmail, iCloud or another CalDAV server, Google, a shared `.ics` link or a folder of calendar files. Ask and Day use them, and Harbor can add, move and cancel events after you confirm. (#132)
 - **When to leave, on Linux.** Ask when to leave to arrive somewhere by a time. Harbor works it out from the drive without traffic, and says so. (#132)
 - **This computer's own calendars.** Harbor can read what GNOME Calendar or Evolution shows. Off until you turn it on. (#132)
-- **The same reminders on your phone.** Keep Harbor's reminders the same as one to-do list on your CalDAV account. Off until you pick a list. (#132)
+- **The same reminders on your phone.** Keep Harbor's reminders the same as one to-do list on your CalDAV account. Off until you pick a list. If one side is lost or emptied, Harbor stops, removes nothing and asks you to pick the list again. (#132)
 
 ## Privacy
 
@@ -18,7 +18,7 @@ On Linux:
 - **Reminders, timers and their history** stay in `~/.moe` on this computer. They leave it only if you pick a to-do list to keep them the same as (below).
 - **Notes.** Harbor reads only the folders you choose and never follows a link out of them. It keeps a copy of the text of the newest 500 notes in `~/.moe/cache`, so search works after a restart. It changes a note only when you ask.
 - **A calendar server (CalDAV)**, once you connect one:
-  - Harbor sends it your user name and password, and nobody else. If your server names another address, Harbor follows only a secure one that belongs to the same organisation.
+  - Harbor sends it your user name and password, and nobody else. If your server names another address, Harbor follows only a secure one: the address you typed, a name under it, or another address of iCloud or Fastmail if that is your provider.
   - It reads your events from the past 365 and next 30 days, about every 90 seconds while Harbor runs, and keeps them in `~/.moe`.
   - It sends the server an event only when you add, move or cancel one, or if you turn on writing Day's blocks to a calendar. An event carries its title, time, place and notes.
   - If you pick a to-do list, reminders go both ways: their titles, due times, repeats and notes are sent to the server. Harbor looks for changes every 5 minutes and soon after you change one.

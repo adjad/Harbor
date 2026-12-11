@@ -260,7 +260,8 @@ class DayCalendarWriter:
         account leaves the old one's events to be removed the next time that account is reachable."""
         state = await self._load()
         if account_key is not None and account_key != state["account_key"]:
-            if state["account_key"] and state["wrote_events"] and state["account_key"] not in state["cleanup"]:
+            wrote = state["wrote_events"] or state["pending"]        # a block whose answer was lost may be there
+            if state["account_key"] and wrote and state["account_key"] not in state["cleanup"]:
                 state["cleanup"].append(state["account_key"])
             state.update(account_key=account_key, written={}, wrote_events=False, pending={})
         if calendar_id is not None:

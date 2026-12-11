@@ -118,6 +118,7 @@ def test_a_bad_rule_is_a_value_error(text):
 
 
 @pytest.mark.parametrize("text", [
+    "FREQ=DAILY;BYHOUR=" + ",".join(map(str, range(24))) + ";BYMINUTE=" + ",".join(map(str, range(60))),
     "FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=5", "FREQ=HOURLY;BYHOUR=9", "FREQ=MONTHLY;RSCALE=HEBREW",
     "FREQ=MONTHLY;BYWEEKNO=3", "FREQ=WEEKLY;BYDAY=2MO", "FREQ=WEEKLY;BYMONTHDAY=3", "FREQ=DAILY;BYYEARDAY=1"])
 def test_a_rule_harbor_does_not_follow_says_so(text):
@@ -326,3 +327,18 @@ def test_the_same_dates_as_dateutil():
         assert ours == theirs, (text, start)
         checked += bool(ours)
     assert checked > 900
+
+
+def test_a_rule_for_every_second_of_the_day_is_refused_before_anything_is_built():
+    import tracemalloc
+    many = ",".join(map(str, range(60)))
+    rule = f"FREQ=YEARLY;BYHOUR={','.join(map(str, range(24)))};BYMINUTE={many};BYSECOND={many}"
+    tracemalloc.start()
+    try:
+        with pytest.raises(Unsupported):
+            next_occurrence(rule, datetime(2026, 1, 5, 9), datetime(2026, 1, 5, 10))
+        assert tracemalloc.get_traced_memory()[1] < 1_000_000
+    finally:
+        tracemalloc.stop()
+    every_five = f"FREQ=DAILY;BYHOUR={','.join(map(str, range(24)))};BYMINUTE={','.join(map(str, range(0, 60, 5)))}"
+    assert next_occurrence(every_five, datetime(2026, 1, 5, 9), datetime(2026, 1, 5, 10)) == datetime(2026, 1, 5, 10, 5)

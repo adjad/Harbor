@@ -471,7 +471,8 @@ def test_find_reads_everything_a_change_must_keep(cloud, mine):
         availability="transparent")
     assert (hit.invitees, hit.organizer_is_user, hit.writable, hit.recurring) == (2, True, True, False)
     assert run(mine.find(sid("solo"), TEN + 60)) is None
-    assert run(mine.find(sid("missing"), TEN)) is None
+    with pytest.raises(base.ProviderError):          # no calendar ever heard of it: that proves nothing
+        run(mine.find(sid("missing"), TEN))
     assert run(mine.find(f"gcal:{OTHER}:solo", TEN)) is None
 
 
@@ -970,3 +971,31 @@ def test_an_event_seen_there_before_the_insert_is_this_event_too(cloud, mine):
     with pytest.raises(base.AlreadyThere):
         run(mine.create(ME, new()))
     assert len(cloud.writes) == 1
+
+
+def test_a_calendar_no_longer_listed_does_not_say_its_event_is_gone(cloud, mine):
+    cloud.calendar(TEAM)
+    cloud.add(timed("solo", "Dentist", TEN), TEAM)
+    assert found(mine, "solo")
+    cloud.calendars.pop()
+    for _ in range(2):
+        with pytest.raises(base.ProviderError):
+            run(mine.find(sid("solo"), TEN))
+        mine._where.clear()                              # after a restart it isn't known where it was
+
+
+def test_a_deleted_event_is_known_to_be_gone_after_a_restart(cloud, mine):
+    cloud.add(timed("solo", "Dentist", TEN))
+    run(mine.remove(found(mine, "solo")))
+    mine._where.clear()
+    assert run(mine.find(sid("solo"), TEN)) is None
+
+
+@pytest.mark.parametrize("answer", [failure(404), failure(412), failure(403, "forbidden")])
+def test_google_s_refusal_is_one_to_check(cloud, mine, answer):
+    cloud.add(timed("solo", "Dentist", TEN))
+    hit = found(mine, "solo")
+    cloud.on = lambda request: answer if request.method != "GET" else None
+    for work in (mine.move(hit, TEN + 3600, TEN + 7200), mine.remove(hit), mine.create(ME, new())):
+        with pytest.raises(base.TurnedDown):
+            run(work)

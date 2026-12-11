@@ -24,6 +24,7 @@ _FREQS = ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 # gap, 29 February on a given weekday, is 40 years.
 _MAX_EMPTY = {"DAILY": 40_000, "WEEKLY": 10_000, "MONTHLY": 5_000, "YEARLY": 500}
 _MAX_STEPS = 100_000
+_MAX_TIMES = 288              # in one day: every five minutes
 
 
 class Unsupported(ValueError):
@@ -133,6 +134,8 @@ def parse_rule(text: str) -> Rule:
             or (rule.bymonthday and rule.freq == "WEEKLY")
             or (ordinals and (rule.freq in ("DAILY", "WEEKLY") or rule.byweekno))):
         raise Unsupported("Harbor doesn't follow that combination in a repeat rule")
+    if max(1, len(rule.byhour)) * max(1, len(rule.byminute)) * max(1, len(rule.bysecond)) > _MAX_TIMES:
+        raise Unsupported("That event repeats more often in a day than Harbor reads")
     return rule
 
 

@@ -36,6 +36,12 @@ class AlreadyThere(NotWritten):
     action, so that is the event itself: executor.py looks it up, and never calls it failed."""
 
 
+class TurnedDown(NotWritten):
+    """The server was asked and answered that it didn't make the change. Something between the
+    two may have sent the request twice, so this answer can be to the second one: whoever tells
+    a person "nothing was done" looks the event up first (executor.py)."""
+
+
 class WriteUnknown(Exception):
     """The change may or may not have been made. ``str(exc)`` is one plain sentence."""
 

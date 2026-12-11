@@ -2,8 +2,10 @@
 changes one side, or both, or cuts a pass short, and then reads both."""
 from __future__ import annotations
 
+import json
 import time
 
+import httpx
 import pytest
 
 from service import hostplatform, paths
@@ -245,14 +247,14 @@ async def test_an_edit_made_during_a_pass_is_not_lost(both, server, monkeypatch)
 
     async def slow(*args, **more):
         page = await read(*args, **more)
-        rows = store.all
+        rows = store.snapshot
 
         def stale():
             found = rows()
-            monkeypatch.setattr(store, "all", rows)
+            monkeypatch.setattr(store, "snapshot", rows)
             store.update(key, title="Typed just now", due_ts=TOMORROW + 5)
             return found
-        monkeypatch.setattr(store, "all", stale)
+        monkeypatch.setattr(store, "snapshot", stale)
         return page
     monkeypatch.setattr(provider._provider, "read_todos", slow)
     await sync.sync_once(store)
@@ -347,3 +349,131 @@ async def test_a_pass_started_by_a_change_is_not_held_back_by_it_and_waits_when_
     await sync.sync_once(store)
     assert set(await there(provider, server)) == {"Buy stamps", "Pay rent"}
     await settled(store)
+
+
+# -- a side that was lost is not a side where everything was deleted ----------------------
+
+async def filled(both, number):
+    store, provider = both
+    rows = [store.create(f"Item {n}")["id"] for n in range(number)]
+    await sync.sync_once(store)
+    return store, provider, rows
+
+
+async def stopped_and_joined_again(store, provider, server, titles):
+    """Nothing was sent or removed, the reason outlives a restart, and picking the list joins both."""
+    sent, held = len(server.requests("PUT", "DELETE")), store.all()
+    await sync.sync_once(store)
+    assert len(server.requests("PUT", "DELETE")) == sent and store.all() == held
+    sync._state.update(error="")                                # Harbor was restarted
+    assert "removed nothing" in sync.status()["error"] and sync.target() is None
+    sync.choose("k", server.tasks)
+    await sync.sync_once(store)
+    assert sync.status()["error"] == "" and set(here(store)) == set(await there(provider, server)) == titles
+
+
+@pytest.mark.parametrize("number", [1, 4, 5])
+@pytest.mark.parametrize("what", ["missing", "started again", "damaged", "one record damaged"])
+async def test_a_lost_or_damaged_file_never_deletes_the_list_s(both, server, number, what):
+    store, provider, _ = await filled(both, number)
+    titles = {f"Item {n}" for n in range(number)}
+    if what == "damaged":
+        store.path.write_text('{"version": 1, "remin')
+    elif what == "one record damaged":
+        body = json.loads(store.path.read_bytes())
+        body["reminders"][0]["title"] = None
+        store.path.write_text(json.dumps(body))
+    else:
+        store.path.unlink()
+        if what == "started again":
+            store.create("New one")
+            titles |= {"New one"}
+    await stopped_and_joined_again(store, provider, server, titles)
+
+
+@pytest.mark.parametrize("number", [1, 4, 5])
+async def test_an_old_copy_of_the_file_never_deletes_what_came_after_it(both, server, number):
+    store, provider = both
+    store.create("Before the copy")
+    await sync.sync_once(store)
+    old = store.path.read_bytes()
+    await filled(both, number)
+    store.path.write_bytes(old)
+    for n in range(number * 3):                                  # saved more often since than the lost one was
+        store.create(f"Later {n}")
+    await stopped_and_joined_again(store, provider, server, {"Before the copy"} | {f"Item {n}" for n in range(number)}
+                                   | {f"Later {n}" for n in range(number * 3)})
+
+
+async def test_a_file_replaced_during_a_pass_deletes_nothing(both, server, monkeypatch):
+    store, provider, _ = await filled(both, 2)
+    read = provider._provider.read_todos
+
+    async def meanwhile(*args, **more):
+        page = await read(*args, **more)
+        store.path.unlink()
+        return page
+    monkeypatch.setattr(provider._provider, "read_todos", meanwhile)
+    await sync.sync_once(store)
+    assert server.requests("DELETE") == [] and sync.target() is None
+
+
+@pytest.mark.parametrize("number", [1, 4, 5])
+async def test_an_emptied_list_never_deletes_harbor_s(both, server, number):
+    store, provider, _ = await filled(both, number)
+    server.calendars[httpx.URL(server.tasks).path]["files"].clear()
+    await stopped_and_joined_again(store, provider, server, {f"Item {n}" for n in range(number)})
+
+
+@pytest.mark.parametrize("number", [1, 4, 5])
+async def test_one_really_deleted_here_still_goes_there(both, server, number):
+    store, provider, rows = await filled(both, number)
+    store.delete(rows[0])
+    await sync.sync_once(store)
+    assert set(await there(provider, server)) == {f"Item {n}" for n in range(1, number)} and sync.target()
+    await settled(store)
+
+
+@pytest.mark.parametrize("number", [2, 4, 5])
+async def test_one_really_deleted_there_still_goes_here(both, server, number):
+    store, provider, _ = await filled(both, number)
+    await provider.delete_todo((await there(provider, server))["Item 0"])
+    await sync.sync_once(store)
+    assert set(here(store)) == {f"Item {n}" for n in range(1, number)} and sync.target()
+    await settled(store)
+
+
+async def test_the_reason_goes_away_with_the_account(both, server):
+    store, _, _ = await filled(both, 1)
+    store.path.unlink()
+    await sync.sync_once(store)
+    sync.forget_account("k")
+    assert sync.status()["error"] == ""
+
+
+async def test_a_list_no_longer_there_removes_nothing(both, server, monkeypatch):
+    store, provider, _ = await filled(both, 2)
+    read = provider._provider.read_todos
+
+    async def then_gone(*args, **more):
+        page = await read(*args, **more)
+        server.calendars.pop(httpx.URL(server.tasks).path)
+        provider._provider.__dict__.pop("_collections", None)
+        return type(page)([], True)
+    monkeypatch.setattr(provider._provider, "read_todos", then_gone)
+    await sync.sync_once(store)
+    assert len(store.all()) == 2
+
+
+async def test_many_changes_while_the_server_is_away_are_not_taken_for_another_file(both, server, monkeypatch):
+    from service.providers.tasks import store as module
+    monkeypatch.setattr(module, "_SAVES", 4)
+    store, provider, _ = await filled(both, 1)
+    server.faults = [status("REPORT", 500), status("PROPFIND", 500)]
+    for n in range(4):
+        store.create(f"Offline {n}")
+        store.create(f"Offline too {n}")
+        await sync.sync_once(store)
+    server.faults = []
+    await sync.sync_once(store)
+    assert len(await there(provider, server)) == 9 and sync.target()

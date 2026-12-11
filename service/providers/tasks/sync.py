@@ -10,8 +10,12 @@ compares both sides with it, so it knows which side changed:
   that was cut short finds what it had added instead of adding it twice.
 
 A to-do that isn't in the list any more is asked for by its id before anything is removed
-here. When most pairs vanish from one side at once (a reset server, a lost file) nothing is
-removed and syncing stops until the person picks the list again.
+here. Nothing is removed on either side, and syncing stops until the person picks the list
+again, when
+- Harbor's file is missing, damaged, or an older copy than the one last synced, whatever the
+  number: every save of it has a random id, and the newest one seen is kept here;
+- no pair at all is left in the list (a reset server, an emptied list);
+- most of many pairs vanish from one side at once.
 """
 from __future__ import annotations
 
@@ -58,19 +62,31 @@ def _path():
 
 
 def _read() -> dict:
-    """{"account", "list", "name", "links": {reminder id: {"uid", "base", "seen"}}} or {}."""
+    """{"account", "list", "name", "file": the newest save of Harbor's file seen (store.py),
+    "links": {reminder id: {"uid", "base", "seen"}}} or {}."""
     with _lock:
-        try:
-            body = json.loads(_path().read_bytes())
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            _log.warning("the reminder sync file could not be read, so nothing is synced")
-            return {}
+        body = _raw()
         if not (isinstance(body, dict) and all(isinstance(body.get(k), str) for k in ("account", "list", "name"))
                 and isinstance(body.get("links"), dict)):
             return {}
         return body
+
+
+def _raw():
+    try:
+        return json.loads(_path().read_bytes())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        _log.warning("the reminder sync file could not be read, so nothing is synced")
+        return {}
+
+
+def _stopped() -> dict:
+    """{"stopped": why Harbor stopped syncing by itself, "was": the account}, or {}."""
+    with _lock:
+        body = _raw()
+    return body if isinstance(body, dict) and isinstance(body.get("stopped"), str) else {}
 
 
 def _write(body: dict | None) -> None:
@@ -108,13 +124,14 @@ def stop() -> None:
 
 def forget_account(key: str) -> None:
     _lists.pop(key, None)
-    if (picked := target()) and picked[0] == key:
+    if ((picked := target()) and picked[0] == key) or _stopped().get("was") == key:
         stop()
 
 
 def status() -> dict:
     picked = target()
     return {"target": {"account": picked[0], "list": picked[1], "name": picked[2]} if picked else None, **_state,
+            "error": _state["error"] or _stopped().get("stopped", ""),
             "lists": [{"account": key, "list": info.id, "name": info.name, "writable": info.writable}
                       for key, infos in _lists.items() for info in infos]}
 
@@ -174,11 +191,24 @@ class _Pass:
         self.changed_here = True
         return await asyncio.to_thread(work, *args, **more)
 
+    async def rows(self) -> dict[str, dict]:
+        """Harbor's reminders by id. SyncError when its file isn't the one last synced."""
+        return self.same_file(*await asyncio.to_thread(self.store.snapshot))
+
+    def same_file(self, saves: list[str], rows: list[dict]) -> dict[str, dict]:
+        if self.links and self.body.get("file") not in saves:
+            raise SyncError("Harbor's reminders file was lost, damaged or replaced by an older copy, so Harbor "
+                            "stopped syncing and removed nothing. Pick the list again to join the two.")
+        self.body["file"] = saves[-1] if saves else ""
+        return {row["id"]: row for row in rows}
+
     async def link(self, row: dict, uid: str, base: dict) -> None:
+        await self.rows()                        # the pair is only in saves from this one on
         self.links[row["id"]] = {"uid": uid, "base": base, "seen": row.get("updated_ts")}
         await asyncio.to_thread(self.save)
 
     async def unlink(self, reminder_id: str) -> None:
+        await self.rows()
         self.links.pop(reminder_id, None)
         await asyncio.to_thread(self.save)
 
@@ -190,11 +220,15 @@ class _Pass:
             _write(self.body)
 
     async def run(self) -> None:
+        before = self.body.get("file")
+        await self.rows()
+        if self.body["file"] != before:
+            await asyncio.to_thread(self.save)
         page = await self.provider.read_todos(self.list_id)
         # One damaged to-do must not stop the others. Nothing is taken as gone from this answer
         # alone: each one missing is asked for below.
         self.skipped += not page.complete
-        rows = {row["id"]: row for row in await asyncio.to_thread(self.store.all)}
+        rows = await self.rows()
         there = {stored.todo.uid: stored for stored in page.todos}
 
         missing_here = [key for key in self.links if key not in rows]
@@ -218,6 +252,10 @@ class _Pass:
             if len(still) >= TOO_MANY_GONE and len(still) * 2 > len(self.links):
                 raise SyncError(f"Most of the synced reminders are gone from {where}, so Harbor stopped syncing "
                                 "and removed nothing. Pick the list again to join the two.")
+        ours = [key for key in gone if key in rows and rows[key].get("completed_ts") is None]
+        if ours and all(key in gone or key in unsure for key in self.links):
+            raise SyncError(f"None of the synced reminders are in {self.body['name']} any more, so Harbor stopped "
+                            "syncing and removed nothing. Pick the list again to put them back there.")
 
         for key, link in list(self.links.items()):
             if key in unsure:
@@ -229,7 +267,7 @@ class _Pass:
                 # The next pass reads both sides again and goes on from what it finds.
                 _log.info("a synced reminder has to wait for the next pass (%s)", type(exc).__name__)
                 self.skipped += 1
-        rows = {row["id"]: row for row in await asyncio.to_thread(self.store.all)}
+        rows = await self.rows()
         await self.new_there(rows, there)
         await self.new_here(rows)
 
@@ -404,15 +442,16 @@ async def sync_once(store=reminders) -> bool:
     except (SyncError, ProviderError, StoreError) as exc:
         _state["error"] = str(exc)
         if isinstance(exc, SyncError):
-            await asyncio.to_thread(_pause, str(exc))
+            await asyncio.to_thread(_pause, str(exc), body["account"])
     except _Over:
         pass
     return work.changed_here
 
 
-def _pause(reason: str) -> None:
-    stop()
-    _state["error"] = reason
+def _pause(reason: str, account: str) -> None:
+    """Off until the person picks a list. The reason is kept, so a restart doesn't hide it."""
+    _write({"stopped": reason, "was": account})
+    _state.update(error=reason, synced_at=0.0, skipped=0)
 
 
 def soon() -> None:

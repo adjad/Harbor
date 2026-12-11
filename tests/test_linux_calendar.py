@@ -22,8 +22,8 @@ from service.linux import capabilities, executors
 from service.linux.features import calendar as feature
 from service.providers.calendar import accounts, api, base, caldav, executor, google, hub
 from service.providers.calendar import tools as calendar_tools
-from service.providers.calendar.base import (AlreadyThere, CalendarInfo, CalendarProvider, Facts, Found, NotWritten,
-                                             ProviderError, Snapshot, WriteUnknown)
+from service.providers.calendar.base import (AlreadyThere, CalendarInfo, CalendarProvider, Facts, Found,
+                                             ProviderError, Snapshot, TurnedDown, WriteUnknown)
 from service.tools import assistant_tools
 from service.tools.registry import REGISTRY
 from tests.test_linux_secrets import ring  # noqa: F401 - a fixture: an invented keyring
@@ -42,7 +42,7 @@ class Account(CalendarProvider):
         self.key, self.label, self._calendars = name, f"{name}@example.org", list(calendars)
         self.rows: dict[str, dict] = {}
         self.sent: list[str] = []
-        self.lose = self.refuse = self.ignore = ""
+        self.lose = self.refuse = self.ignore = self.twice = ""
         self.down: ProviderError | None = None
         self.missing: list[str] = []
         self.before_read = lambda: None
@@ -92,9 +92,11 @@ class Account(CalendarProvider):
         executors.begin()                # as the real ones do, right before the request
         self.sent.append(name)
         if self.refuse == name:
-            raise NotWritten("The server said no; nothing was changed")
+            raise TurnedDown("The server said no; nothing was changed")
         if self.ignore != name:
             change()
+        if self.twice == name:
+            raise TurnedDown("The server said no; nothing was changed")
         if self.lose == name:
             raise WriteUnknown("The server didn't answer")
 
@@ -854,3 +856,52 @@ def test_the_linux_reasons_mean_nothing_on_a_mac(monkeypatch):
     with access_needed.noting() as noted:
         assert [access_needed.need("calendar", kind) for kind in access_needed._LINUX_HOW] == [""] * 8
         assert noted == [] and access_needed.need("calendar", "calendar_access").startswith("Click Allow")
+
+
+def test_no_fix_on_linux_names_a_place_only_a_mac_has():
+    import re
+    from service.tools import access_needed
+    mac = re.compile(r"System Settings|Internet Accounts|Full Disk Access|Privacy & Security|Automation|Apple|Mac\b|iCloud"
+                     r"|\b(?:Mail|Notes|Calendar|Reminders|Contacts|Messages|Finder|Keychain)\b")
+    with access_needed.noting() as noted:
+        said = {kind: access_needed.need("calendar", kind) for kind in access_needed.FIXABLE | set(access_needed._LINUX_HOW)}
+    assert {kind for kind, fix in said.items() if fix} == set(access_needed._LINUX_HOW) == {n["kind"] for n in noted}
+    assert [fix for fix in said.values() if mac.search(fix)] == []
+
+
+# -- a refusal is checked before it is passed on ------------------------------------------
+
+async def refused(mine, step):
+    source_id, start = mine.put("a", "Dentist", at(3)), at(3)
+    return await (ask("create_calendar_event", title="X", when_ts=at(6), duration_min=30, location="")
+                  if step == "create" else move(source_id, "Dentist", start, at(5)) if step == "move"
+                  else cancel(source_id, "Dentist", start))
+
+
+@pytest.mark.parametrize("step, status", [("create", "succeeded"), ("move", "succeeded"), ("remove", "unknown")])
+async def test_a_change_made_by_a_request_sent_twice_is_not_called_failed(mine, step, status):
+    mine.twice = step                        # something on the way repeated it: made, and then "no"
+    result = await refused(mine, step)
+    assert result["status"] == status and mine.sent == [step]
+    if step == "remove":                     # gone, but perhaps somebody else removed it
+        assert "whether it was cancelled" in result["error"]
+
+
+@pytest.mark.parametrize("step", ["create", "move", "remove"])
+async def test_a_refusal_that_cannot_be_checked_is_unknown(mine, step, monkeypatch):
+    mine.refuse, real = step, mine._step
+
+    def then_down(name, change):
+        mine.down = ProviderError("The server didn't answer.")
+        real(name, change)
+    monkeypatch.setattr(mine, "_step", then_down)
+    result = await refused(mine, step)
+    assert result["status"] == "unknown" and mine.sent == [step]
+
+
+async def test_a_refused_change_of_length_is_failed(mine):
+    mine.refuse = "move"
+    source_id, start = mine.put("a", "Dentist", at(3)), at(3)
+    result = await ask("move_calendar_event", source_id=source_id, expected_title="Dentist", expected_start_ts=start,
+                       when_ts=start, duration_min=90, invitee_count=0)
+    assert result["status"] == "failed"

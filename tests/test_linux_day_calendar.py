@@ -869,6 +869,19 @@ async def test_moving_to_another_account_removes_the_old_ones_events_when_it_is_
     assert cal.mine() == [] and (await writer.status())["cleanup_waiting"] is False
 
 
+async def test_moving_on_also_removes_a_block_whose_answer_was_lost(home):
+    writer, cal = await enabled_writer()
+    cal.create_fault, cal.lookup_down = "landed", True
+    await writer.sync(plan_for(STUDY), cal, now=NOW)
+    status = await writer.status()
+    assert len(cal.mine()) == 1 and status["waiting"] is True and status["wrote_events"] is False
+    await writer.configure(account_key="other-acct", calendar_id="cal-9")
+    assert (await writer.status())["cleanup_waiting"] is True
+    cal.create_fault, cal.lookup_down = None, False
+    await writer.run_if_due([cal], now=NOW + 100)
+    assert cal.mine() == [] and (await writer.status())["cleanup_waiting"] is False
+
+
 async def test_the_state_survives_a_restart(home):
     writer, cal = await enabled_writer()
     await writer.sync(plan_for(STUDY), cal, now=NOW)

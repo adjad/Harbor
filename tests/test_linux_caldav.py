@@ -162,9 +162,13 @@ async def test_plain_http_only_when_the_person_allowed_it(server, work):
 
 @pytest.mark.parametrize("typed, target, allowed", [
     ("https://cal.example.org/", "https://cal.example.org:8443/x", True),
-    ("https://cal.example.org/", "https://p12-cal.example.org/x", True),
+    ("https://cal.example.org/", "https://p12-cal.example.org/x", False),
     ("https://example.org/", "https://dav.example.org/x", True),
     ("https://caldav.icloud.com/", "https://p12-caldav.icloud.com/x", True),
+    ("https://me.school.nz/", "https://evil.school.nz/x", False),
+    ("https://example.org/", "https://example.org.evil.test/x", False),
+    ("https://caldav.fastmail.com/", "https://p12-caldav.icloud.com/x", False),
+    ("https://caldav.icloud.com/", "https://evilicloud.com/x", False),
     ("https://web.de/", "https://caldav.web.de/x", True),
     ("https://cal.example.org/", "/relative/path", True),
     ("https://cal.example.org/", "http://cal.example.org/x", False),
@@ -177,7 +181,7 @@ async def test_plain_http_only_when_the_person_allowed_it(server, work):
     ("https://cal.example.org/", "http://169.254.169.254/x", False),
     ("https://one.duckdns.org/", "https://two.duckdns.org/x", False),
     ("https://one.co.uk/", "https://two.co.uk/x", False),
-    ("https://cal.one.co.uk/", "https://dav.one.co.uk/x", True),
+    ("https://cal.one.co.uk/", "https://dav.one.co.uk/x", False),
     ("https://192.0.2.1/", "https://192.0.2.2/x", False),
     ("https://nas/", "https://other/x", False),
     ("http://localhost:5232/", "http://localhost:5232/x", True),
@@ -962,3 +966,26 @@ async def test_a_write_of_harbor_s_own_stops_when_it_quits_meanwhile(server, pro
     with pytest.raises(executors.NotNow):
         await provider.create(work, LUNCH)
     assert server.requests("PUT") == []
+
+
+@pytest.mark.parametrize("code", [404, 412])
+@pytest.mark.parametrize("step", ["move", "remove"])
+async def test_a_refusal_can_follow_a_change_that_was_made(server, provider, work, step, code):
+    """A proxy sent the request twice: the first one did it, and this is the second one's answer."""
+    from service.providers.calendar.base import TurnedDown
+    source_id = await provider.create(work, LUNCH)
+    found = await provider.find(source_id, LUNCH.start)
+    server.after.append(status("PUT" if step == "move" else "DELETE", code))
+    with pytest.raises(TurnedDown):                  # so that whoever asked looks before saying "failed"
+        await (provider.move(found, LUNCH.start + 3600, LUNCH.end + 3600) if step == "move" else provider.remove(found))
+    assert await provider.find(source_id, LUNCH.start) is None
+    assert (await provider.find(source_id, LUNCH.start + 3600) is not None) == (step == "move")
+
+
+async def test_a_calendar_no_longer_listed_does_not_say_its_event_is_gone(server, provider, work):
+    source_id = await provider.create(work, LUNCH)
+    server.calendars.pop(httpx.URL(work).path)
+    for look in (provider.find(source_id, LUNCH.start), provider.find_uid(work, LUNCH.uid),
+                 provider.find_todo(work, "any")):
+        with pytest.raises(ProviderError):
+            await look

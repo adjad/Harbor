@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -28,7 +27,7 @@ from service.linux import executors
 from service.providers.calendar import ical, ics, recurrence
 from service.providers.calendar.base import (
     AlreadyThere, AUTH_FAILED, UNREACHABLE, CalendarInfo, CalendarProvider, Found, NewEvent, NotWritten, ProviderError,
-    Snapshot, WriteUnknown, account_key,
+    Snapshot, TurnedDown, WriteUnknown, account_key,
 )
 from service.providers.calendar.ics import DAY, MAX_EVENTS, Refused, read_body, safe_url, tls, unlogged
 
@@ -44,12 +43,14 @@ _PAD = 3 * DAY
 _PRESETS = {"fastmail.com": "https://caldav.fastmail.com/dav/", "icloud.com": "https://caldav.icloud.com/",
             "me.com": "https://caldav.icloud.com/", "mac.com": "https://caldav.icloud.com/"}
 
+# Providers that spread one account over several hosts, all of them their own.
+_PROVIDERS = ("icloud.com", "fastmail.com")
+
 _CHANGED = "That event changed since Harbor last read your calendar; nothing was changed"
 _UNKNOWN = "The calendar server didn't confirm the change, so it may or may not have been made"
 _UNGUARDED = "This calendar server can't protect an event from being overwritten, so nothing was changed"
 
-# Names under which strangers rent a name of their own, so two hosts there are two owners.
-# Any two-letter country with a short second part (co.uk, com.au) is treated the same way.
+# Names under which strangers rent a name of their own, so a host there isn't the same owner's.
 _SHARED = {"duckdns.org", "dyndns.org", "ddns.net", "no-ip.org", "no-ip.com", "hopto.org", "zapto.org", "myftp.org",
            "nsupdate.info", "dedyn.io", "freeddns.org", "dynu.net", "mooo.com", "myfritz.net", "synology.me",
            "myqnapcloud.com", "goip.de", "spdns.de", "selfhost.eu", "github.io", "gitlab.io", "pages.dev", "workers.dev",
@@ -59,28 +60,13 @@ _SHARED = {"duckdns.org", "dyndns.org", "ddns.net", "no-ip.org", "no-ip.com", "h
            "your-storageshare.de", "uber.space", "pythonanywhere.com"}
 
 
-def _owner(host: str) -> str:
-    """The part of a host name one organisation owns; the whole host when that is unclear."""
-    host = host.casefold().rstrip(".")
-    labels = host.split(".")
-    try:
-        ipaddress.ip_address(host)
-        return host
-    except ValueError:
-        pass
-    keep = 2
-    if len(labels) > 2 and len(labels[-1]) == 2 and len(labels[-2]) <= 3:
-        keep = 3
-    for at in range(1, len(labels)):
-        if ".".join(labels[at:]) in _SHARED:
-            keep = len(labels) - at + 1
-    return ".".join(labels[-keep:]) if len(labels) >= 2 else host
-
-
-def _same_owner(host: str, typed: str) -> bool:
+def _trusted(host: str, typed: str) -> bool:
+    """Whether the password may follow the server there: the host that was typed, a name under
+    it, or another host of the same known provider. Anything else could be a stranger's."""
     host, typed = host.casefold().rstrip("."), typed.casefold().rstrip(".")
-    return (_owner(host) == _owner(typed)
-            or ("." in typed and typed not in _SHARED and host.endswith("." + typed)))
+    if host == typed or ("." in typed and typed not in _SHARED and host.endswith("." + typed)):
+        return True
+    return any(typed.endswith("." + name) and host.endswith("." + name) for name in _PROVIDERS)
 
 
 def _port(url: httpx.URL) -> int:
@@ -185,7 +171,7 @@ class _Dav:
             raise Refused from None
         url = safe_url(url, allow_http=True)
         same = (url.scheme, url.host, _port(url)) == (self.origin.scheme, self.origin.host, _port(self.origin))
-        if not same and not (url.scheme == "https" and _same_owner(url.host, self.origin.host)):
+        if not same and not (url.scheme == "https" and _trusted(url.host, self.origin.host)):
             raise Refused
         return url
 
@@ -311,10 +297,10 @@ class _Dav:
         if status in (200, 201, 204):
             return
         if status == 412:
-            raise AlreadyThere(taken) if taken else NotWritten(changed)
+            raise AlreadyThere(taken) if taken else TurnedDown(changed)
         # Each of these says the server didn't do it. A 302 or 303 can follow a change that was made.
         if status in (301, 307, 308, 401, 403, 404, 405, 409, 413, 415, 507):
-            raise NotWritten(refused)
+            raise TurnedDown(refused)
         raise WriteUnknown(_UNKNOWN)
 
 
@@ -703,8 +689,10 @@ class CalDAVProvider(CalendarProvider):
             return None
         calendar_key, _, uid = source_id.removeprefix(f"caldav:{self.key}:").partition(":")
         calendar = next((entry for entry in await self._calendars() if entry.key == calendar_key), None)
-        if calendar is None or not uid:
+        if not uid:
             return None
+        if calendar is None:                     # that says nothing about the event
+            raise ProviderError("That event's calendar isn't in this account any more.")
         mine = await self._people()
         # By time, not by UID: not every server can search for a UID.
         resources, complete = await self._report(calendar, _query("VEVENT", _window(start - DAY, start + DAY)))
@@ -749,7 +737,7 @@ class CalDAVProvider(CalendarProvider):
     async def find_uid(self, calendar_id: str, uid: str) -> tuple[str, Found] | None:
         calendar = next((entry for entry in await self._calendars() if entry.info.id == calendar_id), None)
         if calendar is None:
-            return None
+            raise ProviderError("That calendar isn't in this account any more.")
         mine = await self._people()
         resources, complete = await self._by_uid(calendar, "VEVENT", uid)
         found, whole = await asyncio.to_thread(self._look_in, resources, calendar, uid, None, mine)
@@ -906,7 +894,7 @@ class CalDAVProvider(CalendarProvider):
         collection = next((entry for entry in await self._list()
                            if entry.info.id == list_id and "VTODO" in entry.kinds), None)
         if collection is None:
-            return None
+            raise ProviderError("That list isn't in this account any more.")
         page = _todos(*await self._by_uid(collection, "VTODO", uid), list_id)
         hit = next((stored for stored in page.todos if stored.todo.uid == uid), None)
         if hit is None and not page.complete:

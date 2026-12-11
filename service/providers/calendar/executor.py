@@ -16,11 +16,12 @@ from service.linux import executors
 from service.linux.executors import NotAttempted
 from service.providers.calendar import accounts, hub, rules
 from service.providers.calendar.base import (AlreadyThere, Found, NewEvent, NotWritten, ProviderError,
-                                             WriteUnknown)
+                                             TurnedDown, WriteUnknown)
 
 _log = logging.getLogger(__name__)
 
 KINDS = ("create_calendar_event", "move_calendar_event", "cancel_calendar_event", "delete_calendar_event")
+_TURNED_DOWN = "Your calendar turned the change down, but Harbor couldn't check that nothing was"
 _LOOK = "Look at your calendar before trying again"
 _one_at_a_time: asyncio.Lock | None = None
 
@@ -69,18 +70,23 @@ async def _create(event: dict) -> dict:
     new = NewEvent(uid=event_uid(event["action_id"]), title=event["title"], start=start,
                    end=start + event["duration_min"] * 60, location=event.get("location") or "",
                    all_day=all_day, date=event.get("due_date") or "", time_zone=zone or "")
+    refused = ""             # why the server said no; "failed" only once that is seen to be true
     try:
         lost = await _write(provider.create(calendar.id, new))
     except AlreadyThere:
         # This action's own event: it landed, whatever this request was told. Looked up below.
         executors.begin()
         lost = "Your calendar already has this event, but Harbor couldn't read it back"
+    except TurnedDown as exc:
+        refused, lost = str(exc), f"{_TURNED_DOWN} added"
     except NotWritten as exc:
         return _failed(str(exc))
     try:
         hit = await provider.find_uid(calendar.id, new.uid)
     except ProviderError:
-        hit = None
+        hit, refused = None, ""
+    if hit is None and refused:
+        return _failed(refused)
     if hit is None:
         return _unknown(lost or "Your calendar took the event but Harbor couldn't read it back")
     source_id, found = hit
@@ -121,17 +127,24 @@ async def _move(event: dict) -> dict:
                                      notifies=provider.notifies_invitees)):
         return _failed(reason)
     end = rules.new_end(found.facts, start, event.get("duration_min"))
+    refused = ""
     try:
         lost = await _write(provider.move(found, start, end))
+    except TurnedDown as exc:
+        refused, lost = str(exc), f"{_TURNED_DOWN} moved"
     except NotWritten as exc:
         return _failed(str(exc))
     try:
         after = await provider.find(event["source_id"], start)
     except ProviderError:
-        after = None
+        after, refused = None, ""
+    if after is None and refused:
+        return _failed(refused)
     if after is None:
         return _unknown(lost or "Your calendar took the move but Harbor couldn't read the event back")
     if (changed := rules.mismatch(found.facts, after.facts, start, end)):
+        if refused and not rules.mismatch(found.facts, after.facts, found.facts.start, found.facts.end):
+            return _failed(refused)          # only its length was to change, and it didn't
         return _unknown(lost or f"The event was moved but doesn't read back as expected ({changed})")
     return {**_DONE, "when_ts": after.facts.start, "end_ts": after.facts.end}
 
@@ -144,14 +157,22 @@ async def _remove(event: dict, start: float, refusal, verb: str) -> dict | None:
     provider, found = hit
     if (reason := refusal(provider, found)):
         return _failed(reason)
+    refused = ""
     try:
         lost = await _write(provider.remove(found))
+    except TurnedDown as exc:
+        refused, lost = str(exc), f"{_TURNED_DOWN} {verb}"
     except NotWritten as exc:
         return _failed(str(exc))
     try:
         after = await provider.find(event["source_id"], start)
     except ProviderError:
         return _unknown(lost or f"Harbor couldn't confirm that the event was {verb}")
+    if refused:
+        # Gone, but by whose hand can't be seen: this change sent twice, or somebody else's.
+        return _failed(refused) if after is not None else _unknown(
+            f"Your calendar turned the change down, but the event isn't there any more, so Harbor can't say "
+            f"whether it was {verb}")
     if after is not None:
         return _unknown(lost or f"Your calendar accepted the change but the event still reads back, "
                                 f"so Harbor can't say it was {verb}")

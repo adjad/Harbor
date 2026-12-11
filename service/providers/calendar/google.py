@@ -32,7 +32,7 @@ from service.linux import executors
 from service.providers.calendar import ics
 from service.providers.calendar.base import (
     AlreadyThere, NOT_CONNECTED, SCOPE_MISSING, SIGN_IN_EXPIRED, CalendarInfo, CalendarProvider, Facts, Found,
-    NewEvent, NotWritten, ProviderError, Snapshot, WriteUnknown, account_key)
+    NewEvent, NotWritten, ProviderError, Snapshot, TurnedDown, WriteUnknown, account_key)
 
 # Changing events. `calendar.readonly` stays needed beside it: the list of calendars
 # does not accept this scope.
@@ -325,14 +325,19 @@ class GoogleCalendarProvider(CalendarProvider):
             return None
         if not isinstance(event, dict) or not event.get("id"):
             raise ValueError("not an event")
-        return None if event.get("status") == "cancelled" else event
+        return event
 
     async def _live(self, http: httpx.AsyncClient, info: CalendarInfo, ident: str,
-                    start: float | None) -> tuple[str, Found] | None:
+                    start: float | None, known: list | None = None) -> tuple[str, Found] | None:
         """(source_id, the event `ident` as it is now). For a repeating event: its occurrence
-        at `start`, or its first one when `start` is None."""
+        at `start`, or its first one when `start` is None. `known` gets the calendar when it
+        knows the event, also one that was deleted."""
         event = await self._event(http, info, ident)
         if event is None:
+            return None
+        if known is not None:
+            known.append(info)
+        if event.get("status") == "cancelled":
             return None
         if event.get("recurrence"):
             if start is None:
@@ -398,11 +403,17 @@ class GoogleCalendarProvider(CalendarProvider):
         ident = source_id[len(C._prefix(self.label)):].removeprefix(C.HOLIDAY_MARK)
 
         async def work(http: httpx.AsyncClient) -> Found | None:
-            came_from = self._where.get(source_id)
-            for info in await self._calendars(http):
-                if came_from in (None, info.id) and (hit := await self._live(http, info, ident, start)):
+            came_from, known = self._where.get(source_id), []
+            listed = [info for info in await self._calendars(http) if came_from in (None, info.id)]
+            for info in listed:
+                if hit := await self._live(http, info, ident, start, known):
                     self._where[source_id] = info.id
                     return hit[1]
+            # A calendar the account no longer lists says nothing about its events.
+            if came_from is not None and not listed:
+                raise ProviderError("That event's calendar isn't in this account any more")
+            if came_from is None and not known:
+                raise ProviderError("None of this account's calendars know that event")
             return None
 
         return await self._reading(work)
@@ -470,14 +481,14 @@ class GoogleCalendarProvider(CalendarProvider):
         if status == 409 and taken:
             raise AlreadyThere(taken)
         if status in refusals:
-            raise NotWritten(refusals[status])
+            raise TurnedDown(refusals[status])
         if status == 401:
-            raise NotWritten(SIGN_IN_AGAIN)
+            raise TurnedDown(SIGN_IN_AGAIN)
         if status == 429:
-            raise NotWritten(f"Google Calendar is busy right now; {nothing}. Try again in a minute")
+            raise TurnedDown(f"Google Calendar is busy right now; {nothing}. Try again in a minute")
         if status == 403 and C._scope_lost(response):
-            raise NotWritten(RECONNECT_TO_WRITE)
-        raise NotWritten(f"{C._api_error(response)}; {nothing}")
+            raise TurnedDown(RECONNECT_TO_WRITE)
+        raise TurnedDown(f"{C._api_error(response)}; {nothing}")
 
     async def _send(self, http: httpx.AsyncClient, method: str, path: str, params: dict,
                     body: dict | None, etag: str, nothing: str) -> httpx.Response:
