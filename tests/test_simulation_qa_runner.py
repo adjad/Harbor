@@ -751,6 +751,7 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
     expected = {"tests/test_bundled_attribution.py", "tests/test_bundled_engine.py",
                 "tests/test_linux_shell_client.py", "tests/test_linux_shell_launcher.py",
                 "tests/test_linux_transport.py", "tests/test_llama_server_engine.py",
+                "tests/test_linux_engine_runtime.py",
                 # Loopback listeners Simulation QA's no-network profile refuses.
                 "tests/test_bundled_engine_api.py", "tests/test_harbor_reset.py",
                 # Real kernel sandboxes, which macOS will not apply inside another one.

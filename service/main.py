@@ -452,7 +452,8 @@ async def lifespan(app: FastAPI):
         from service import parent_watch
         parent_watch.start()
     global client
-    if hostplatform.IS_LINUX and remote_only_profile() is None:
+    from service.engine.linux import managed as service_owns_engine
+    if hostplatform.IS_LINUX and remote_only_profile() is None and not service_owns_engine():
         # The launcher's engine address, model, context and key file, checked before
         # anything else runs: a missing or unsafe one stops the service with the reason.
         try:
@@ -1114,6 +1115,11 @@ async def ensure_omlx() -> None:
     if not getattr(client, "managed", True):
         raise ModelLoadError("Remote inference cannot invoke local lifecycle commands")
     from service import hostplatform
+    from service.engine.linux import managed as service_owns_engine
+    if service_owns_engine():
+        from service.engine.linux import runtime as linux_runtime
+        await linux_runtime.ensure_chat()
+        return
     if hostplatform.IS_LINUX:
         # The Linux launcher owns llama-server: Harbor never starts, restarts or stops it.
         if await _await_omlx(2):
