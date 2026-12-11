@@ -1,0 +1,2 @@
+tests/linux/voice/test_devices.py
+tests/linux/voice/test_spoken_for_real.py

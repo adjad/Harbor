@@ -1,0 +1,6 @@
+# A sound system with no hardware, the programs Harbor runs, and the system voice.
+pipewire
+pipewire-bin
+wireplumber
+speech-dispatcher
+ffmpeg
