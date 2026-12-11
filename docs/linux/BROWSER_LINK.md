@@ -1,6 +1,8 @@
 # The browser link on Linux: threat notes and design
 
-Status: written before the code. Nothing here is built until the coordinator has read it.
+Status: the design is approved to build, with the conditions now written into it. It merges only
+switched off, with no port open before pairing, and after an independent audit of the exact commit.
+Turning it on in a published build is the owner's decision.
 It covers the extension for Chromium-family browsers and Firefox, and the loopback listener it
 talks to. Browser history is separate: Harbor reads it from a private copy of the browser's own
 file, with no extension and no listener.
@@ -43,18 +45,23 @@ everything below is new attack surface, not a port.
    dies after 3 wrong tries. It is held in memory only and is never logged. Only the card's own
    route returns it; no tool does, so a model cannot read it.
 2. The extension and Harbor each send a fresh P-256 public key. Both derive
-   `HKDF-SHA256(secret = ECDH, salt = SHA-256(both public keys, both nonces, Origin), info = code)`.
-3. The extension proves it knows the code with an HMAC over the whole exchange. Harbor checks it,
-   then answers with its own HMAC, which the extension checks before it saves anything.
+   `HKDF-SHA256(secret = ECDH || code, salt = SHA-256(both public keys, both nonces, Origin),
+   info = "harbor-browser-link/1 " + purpose)`. The code is part of the secret input, where HKDF
+   expects secrets, not of `info`, which it treats as public.
+3. The extension proves it knows the code with an HMAC over the protocol version, the label
+   "extension" and the whole exchange. Harbor checks it. Only a correct proof gets an answer:
+   Harbor's own HMAC, with the label "harbor", which the extension checks before it stores any key.
+   After a wrong proof Harbor sends no HMAC at all, only a refusal.
 
 The code itself never crosses the port. Someone in the middle has to find 60 bits within 120
 seconds, about 10^16 tries a second; a recording made then is of no use later, because the key
-also needs one side's private value. A wrong proof uses up one of the 3 tries, so another local
-user can spoil a pairing but cannot win one.
+also needs one side's private value. A wrong proof uses up one of the 3 tries, counted for the
+code and not for the connection, so another local user can spoil a pairing but cannot win one.
 
-Harbor keeps the 256-bit link key in the keyring (`com.harbor.browser-link`). The extension keeps
+Harbor keeps the 256-bit link key through `service/linux/secrets.py` (`com.harbor.browser-link`):
+the keyring, or the passphrase-locked file where there is no keyring. The extension keeps
 it as a non-extractable WebCrypto key in its own storage. The record of who is paired (name,
-Origin, dates; no key) is a 0600 file. With no usable keyring, pairing is refused with the reason.
+Origin, dates; no key) is a 0600 file. When neither store is usable, pairing is refused with the reason.
 
 ## Each connection
 
@@ -68,8 +75,9 @@ Origin, dates; no key) is a 0600 file. With no usable keyring, pairing is refuse
   Then the extension proves itself the same way. The two proofs use different labels, so one
   cannot be played back as the other.
 - Both nonces go into fresh keys, one for each direction. Every message after that is AES-256-GCM
-  with a counter as the nonce, and the counter must go up by exactly one. A message that is
-  repeated, dropped, reordered or changed closes the connection.
+  with a counter as the nonce, and the counter must go up by exactly one. The protocol version and
+  the sender's role ("harbor" or "extension") are bound into both proofs and into the associated
+  data of every message. A message that is repeated, dropped, reordered or changed closes the connection.
 - Limits: 4 connections that have not proved themselves, 5 seconds and 4 KB for them to do it; one
   live connection per pairing; 256 KB a message; a bounded number of requests in flight.
 
@@ -84,10 +92,31 @@ are not changed.
 
 ### Port taken by someone else
 
-Harbor tries a short fixed list of ports starting at 8768 and the extension tries the same list.
+Harbor tries four fixed ports, 8768, 8769, 8771 and 8772, and the extension tries the same list.
+(8765 is the service, 8766 and 8767 the Air node, 8770, 8775 and 8779 are used by the test tools. A
+test fails if the list meets a port Harbor uses elsewhere.)
 If another user's program sits on one, it cannot give the first proof, so the extension moves on
 and has told it only a pairing id and a nonce. If it passes messages on to the real Harbor, it
 carries sealed ones it cannot read or alter. The worst it can do is stop the link working.
+
+### No forward secrecy
+
+The keys of a connection come from the stored link key and the two nonces, with no fresh key
+exchange. Someone who recorded the traffic and later gets the link key can read that recording.
+On loopback only root can record it, and root can already read the browser, so this is accepted.
+
+## Who may use it
+
+Reading and acting are allowed only in a turn the person started in Harbor's own window or
+terminal. The service refuses them, with a test for each, in a workflow, a scheduled job, a
+proactive cycle, a skill, a request through the phone gateway, and a message that arrived as a
+text or through Slack, Discord or WhatsApp. The source of the turn is set by the service when the
+turn starts. The default is refusal: a source that is not recognised cannot use the browser.
+
+When the model in use is a cloud one, page text would go to that provider. The existing cloud
+rules apply before anything is read, and the answer to the person names the provider. PRIVACY.md
+needs: "If you use a cloud model, the text of a browser page you ask about is sent to that
+provider, after Harbor removes what looks like a password, key or card number."
 
 ## Reading a page
 
@@ -103,6 +132,11 @@ carries sealed ones it cannot read or alter. The worst it can do is stop the lin
 - Form values, password boxes, hidden text, frames and drafts are never collected, and
   secret-looking strings are removed, by the existing `live-acquisition.js` and
   `private-filter.js`. This is a filter, not a proof.
+- The address is checked again after the page has loaded, because a name can lead to a private
+  network and a page can redirect. If the final address is this computer or a private network,
+  nothing is read.
+- The list of open tabs holds only tabs on allowed sites. It does not give the titles, addresses
+  or number of the others.
 - Only http and https pages. Never the browser's own pages, an extension's page, or a local file.
 
 ## Acting
@@ -111,7 +145,8 @@ carries sealed ones it cannot read or alter. The worst it can do is stop the lin
 |---|---|
 | List allowed tabs, read, scroll | None, as for reading a web page |
 | Open an address, follow a link | Card with the full address, every time |
-| Click | Card with the button's words and the site, every time |
+| Click that sends or submits | Card that also shows where the form goes and what would be submitted. If that cannot be worked out, it is refused |
+| Any other click | Card with the button's words and the site, every time |
 | Type or choose | Card with the field's name, the exact text and the site, every time |
 
 This is stricter than the Mac's contract, which would let a link inside the same site go without
@@ -125,6 +160,8 @@ a card. It can be relaxed later; it is not the place to start.
 - Never, even with a card: password, card-number, one-time-code and file fields; a button or link
   `model-view.js` lists as consequential (pay, delete, sign out and the like); an address that
   is not http or https, or that points at this computer or a private network.
+- A button that submits a form, or whose words are "send", "post", "publish", "submit", "buy" or
+  their like, never passes as an ordinary click.
 - One action at a time. If the connection drops after an action was sent, the result is "unknown",
   Harbor says so, and it is never sent again.
 - No arbitrary JavaScript in either direction. The extension knows a closed list of commands.
@@ -156,6 +193,10 @@ A pairing unused for 90 days lapses, as a paired phone's does.
 - A program running as this person can read what the browser shows, with or without Harbor.
 - Another local user can see that something listens on the port, and can stop the link working.
 - The filter for secrets on a page is a best effort.
+- The browser resolves names itself. A site whose name points somewhere public when checked and
+  at a private network when the page loads is caught only by the check after loading: by then the
+  browser has made the request, though nothing of the answer is read.
+- A recording of the link can be read by someone who later gets the link key.
 - "Not a private window" is the browser's word, through the extension. There is no second witness
   as the Mac plan had.
 
