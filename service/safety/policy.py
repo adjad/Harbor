@@ -1110,6 +1110,19 @@ ALWAYS_CONFIRM_DELETE_TOOLS = frozenset({"delete_note"})
 _vault_roots_warned = False
 
 
+def _linux_password_folders() -> list[Path]:
+    """On Linux, the folder of Harbor's encrypted password file, wherever XDG_DATA_HOME puts
+    it, then each folder above it up to home or the root: moving or deleting one of those
+    takes the file with it. Elsewhere, nothing."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return []
+    from service.linux.secrets import data_dir
+    folder, home = data_dir(), Path.home()
+    above = [each for each in folder.parents if each != home and each not in home.parents and each != Path("/")]
+    return [folder, *above]
+
+
 # Where keys, tokens and Harbor's own grants live. Reading one puts a secret in
 # the model's context; writing one can rewrite who Harbor trusts (access_mode.json
 # would turn Full access on at the next start). Either asks first in every mode
@@ -1131,6 +1144,8 @@ def _credential_roots() -> list[Path]:
              # their snap and flatpak copies. Listed on every platform; a Mac that has
              # none of them loses nothing.
              home / ".local" / "share" / "keyrings", home / ".local" / "share" / "kwalletd",
+             # Harbor's own encrypted password file (service/linux/secrets.py).
+             home / ".local" / "share" / "harbor", *_linux_password_folders()[:1],
              home / ".password-store", home / ".mozilla", home / ".thunderbird",
              home / ".config" / "google-chrome", home / ".config" / "chromium",
              home / ".config" / "BraveSoftware", home / ".config" / "microsoft-edge",
@@ -1219,7 +1234,7 @@ _SHELL_SECRET = [
     # The Linux secret stores _credential_roots lists.
     r"(?<![\w-])\.(?:mozilla|password-store|thunderbird)(?![\w-])",
     r"\.config/(?:google-chrome|chromium|BraveSoftware|microsoft-edge)(?![\w-])",
-    r"\.local/share/(?:keyrings|kwalletd)(?![\w-])",
+    r"\.local/share/(?:keyrings|kwalletd|harbor)(?![\w-])", r"\bharbor/secrets\.v1\b", r"(?<![\w./-])secrets\.v1\b",
     r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/snap/(?:firefox|chromium)(?![\w-])",
     r"\.var/app/(?:org\.mozilla\.(?:firefox|Thunderbird)|com\.google\.Chrome|org\.chromium\.Chromium"
     r"|com\.brave\.Browser|com\.microsoft\.Edge)(?![\w.-])",
@@ -1289,6 +1304,42 @@ def _harbor_folders() -> list[str]:
     return found
 
 
+def _password_folder_spellings() -> list[str]:
+    found: list[str] = []
+    for folder in _linux_password_folders():
+        found.append(str(folder).rstrip("/").casefold())
+        try:
+            found.append(str(folder.resolve()).rstrip("/").casefold())
+        except (OSError, RuntimeError):
+            pass
+    return list(dict.fromkeys(found))
+
+
+def _password_folder_in_shell(text: str) -> str | None:
+    """Where a command names the folder of Harbor's password file, something in it, or a
+    folder above it as a whole (`mv ~/.local/share x`, `rm -rf ~/.local`). Linux only."""
+    import posixpath
+    spellings = _password_folder_spellings()
+    if not spellings:
+        return None
+    folder = _linux_password_folders()[0]
+    inside = {str(folder).casefold(), str(folder.resolve()).casefold()}
+    home = str(Path.home()).casefold()
+    text = text.casefold().replace("\\ ", " ")
+    for name, value in (("${xdg_data_home}", posixpath.dirname(spellings[0])),
+                        ("$xdg_data_home", posixpath.dirname(spellings[0])), ("${home}", home), ("$home", home)):
+        text = text.replace(name, value)
+    text = re.sub(r"(?<![^\s'\"=:(`])~(?=/|[\s'\";|&)]|$)", lambda _: home, text)
+    # Word by word, so `..` and doubled slashes are worked out; and as a whole, for a name with a space.
+    words = [posixpath.normpath(word) for word in re.split(r"[\s'\"`;|&()<>=]+", text) if word.startswith("/")]
+    for spelled in spellings:
+        end = r"(?![\w.-])" if spelled in inside else r"/*(?=$|[\s'\"`;|&()<>])"
+        if (spelled in words or re.search(re.escape(spelled) + end, text)
+                or spelled in inside and any(word.startswith(spelled + "/") for word in words)):
+            return spelled[-60:]
+    return None
+
+
 def credential_path_hit(args: dict, tool: str | None = None, *, mutating: bool = False) -> str | None:
     """The credential location a file tool's arguments name, or None. A change
     (`mutating`) aimed at Harbor's data folder itself counts too:
@@ -1299,12 +1350,13 @@ def credential_path_hit(args: dict, tool: str | None = None, *, mutating: bool =
         return None
     folders = _harbor_folders()
     if mutating:
+        above = _password_folder_spellings()
         for _, operand in operands:
             try:
                 forms = _path_forms(operand)
             except (ValueError, OSError, RuntimeError):
                 return operand
-            if any(f.rstrip("/").casefold() in folders for f in forms):
+            if any(f.rstrip("/").casefold() in (*folders, *above) for f in forms):
                 return operand
     roots: list[str] = []
     for root in _credential_roots():
@@ -1732,7 +1784,7 @@ _HOME_SECRET_GLOBS = tuple(tuple(place.split("/")) for place in (
     ".zsh_history", ".mozilla", ".thunderbird", ".password-store", ".claude", ".claude.json",
     ".config/gh", ".config/gcloud", ".config/git/credentials", ".config/google-chrome", ".config/chromium",
     ".config/bravesoftware", ".config/microsoft-edge", ".local/share/keyrings", ".local/share/kwalletd",
-    ".docker/config.json", ".kube/config", ".omlx/settings.json", "library/keychains",
+    ".local/share/harbor", ".docker/config.json", ".kube/config", ".omlx/settings.json", "library/keychains",
     "snap/firefox", "snap/chromium"))
 _HOME_CODE_RUN_GLOBS = tuple(tuple(place.split("/")) for place in (
     *_SHELL_STARTUP_FILES, ".gitconfig", ".vimrc", ".gvimrc", ".exrc", ".emacs", ".emacs.d", ".vim", ".nanorc",
@@ -1795,6 +1847,9 @@ def shell_secret_hit(args: dict) -> str | None:
     """The credential location a shell-category call names, or None."""
     cmd = str(args.get("cmd") or "")
     folder = not (not args.get("script") and _only_lists(cmd))
+    # Before the validated reads below: XDG_DATA_HOME may name a folder that isn't hidden.
+    if folder and (hit := next((hit for form in shell_forms(args) if (hit := _password_folder_in_shell(form))), None)):
+        return hit
 
     def hit_in(form: str) -> str | None:
         return (_first_match(_SHELL_SECRET, form) or _moe_glob_hit(form)

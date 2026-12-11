@@ -83,7 +83,11 @@ async def unlock(request: Request) -> dict[str, str]:
 
 @router.post("/file")
 async def create_file(request: Request) -> dict[str, str]:
-    return await _run(secrets.create_file, _text(await _body(request), "passphrase"))
+    """`leave_keyring`: true says the person read the status route's `detail` (its `leaves`
+    is "keyring") and agreed to lose sight of what the keyring holds."""
+    body = await _body(request)
+    return await _run(secrets.create_file, _text(body, "passphrase"),
+                      leave_keyring=body.get("leave_keyring") is True)
 
 
 def _key_place(body: dict[str, Any]) -> tuple[str, str, str]:
@@ -104,6 +108,7 @@ def _key_place(body: dict[str, Any]) -> tuple[str, str, str]:
     from service.config.provider_credentials import SERVICE, keychain_account
     name, base_url = _text(body, "name"), _text(body, "base_url").rstrip("/")
     try:
+        base_url.encode("utf-8")          # JSON can carry half a character
         parts = urlsplit(base_url)
         sound = (parts.scheme == "https" and bool(parts.hostname) and not parts.username
                  and not parts.password and not parts.path and not parts.query and not parts.fragment)
