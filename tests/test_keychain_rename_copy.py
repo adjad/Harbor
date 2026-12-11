@@ -63,7 +63,8 @@ def renamed(monkeypatch, tmp_path):
     # LAUNCH), goes to a FakeKeychain the test installs with use(); the default has
     # nothing in it. Nothing here can reach a real Keychain.
     monkeypatch.setattr(subprocess, "run", FakeKeychain())
-    monkeypatch.setattr(legacy, "LAUNCH", lambda argv, **kwargs: subprocess.run(argv, **kwargs))
+    for module in (legacy, C):
+        monkeypatch.setattr(module, "LAUNCH", lambda argv, **kwargs: subprocess.run(argv, **kwargs))
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(secrets, "SERVICE", NEW)
     monkeypatch.setattr(C, "SERVICE", NEW_STUDY)

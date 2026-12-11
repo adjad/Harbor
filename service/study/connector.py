@@ -166,10 +166,19 @@ def _read_held(provider: str) -> bool:
     return failed is not None and time.monotonic() - failed < KEY_FAILURE_HOLD_S
 
 
+def _real_launch(argv: list[str], **kwargs):
+    keychain_legacy.refuse_under_tests()
+    return subprocess.run(argv, **kwargs)
+
+
+# The one place this module starts a process. A test passes its own stand-in.
+LAUNCH = _real_launch
+
+
 def _security(args: list[str]) -> subprocess.CompletedProcess:
     if hostplatform.IS_LINUX:       # the store answers there; this must never run, even by mistake
         raise PermissionError("Study's key is in the Linux password store")
-    return subprocess.run(
+    return LAUNCH(
         ["/usr/bin/security", *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False,

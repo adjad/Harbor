@@ -158,3 +158,35 @@ def test_the_macs_own_read_refuses_on_linux_and_is_the_only_one_in_study(program
     folder = Path(C.__file__).parent
     naming = {path.name: path.read_text(encoding="utf-8").count("/usr/bin/security") for path in folder.rglob("*.py")}
     assert {name: count for name, count in naming.items() if count} == {"connector.py": 1}
+
+
+def test_a_test_run_never_starts_the_macs_keychain_program_for_study(monkeypatch):
+    """Not during a test, and not from a thread that outlives one: pytest takes its own mark
+    away then, and the switch that conftest.py sets for the whole run is what is left."""
+    import threading
+    from service.config import keychain_legacy
+    started, said = [], []
+
+    class Popen:
+        def __init__(self, argv, *_args, **_kw):
+            started.append(argv)
+            raise PermissionError("a test starts no program")
+
+    def call():
+        try:
+            C._security(["find-generic-password", "-s", C.SERVICE, "-a", "openrouter", "-w"])
+        except PermissionError as error:
+            said.append(type(error))
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(subprocess, "Popen", Popen)                 # nothing can start, whatever happens
+    monkeypatch.delenv("HARBOR_KEYCHAIN_LEGACY", raising=False)
+    call()                                                          # during a test
+    monkeypatch.setenv("HARBOR_KEYCHAIN_LEGACY", "off")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    thread = threading.Thread(target=call)                          # after one
+    thread.start()
+    thread.join()
+    assert said == [keychain_legacy.RealKeychainRefused] * 2 and started == []
+    C.forget_key()
+    assert C._keychain_key("openrouter") is None and C._key_exists("openrouter") is False
+    C.forget_key()
