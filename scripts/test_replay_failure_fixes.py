@@ -234,6 +234,14 @@ def _classify_failures(
     )
 
 
+def _linux_part_sockets() -> frozenset[str]:
+    try:
+        from scripts import linux_part_lists
+    except ModuleNotFoundError:  # Direct execution puts scripts/ first on sys.path.
+        import linux_part_lists
+    return linux_part_lists.sockets()
+
+
 # These modules are listed in Simulation QA, but some of their real branches
 # skip under its OS sandbox: a loopback listener (no network), a kernel sandbox
 # (macOS refuses one inside another) or a tool the profile may not run. They
@@ -271,7 +279,7 @@ UNSANDBOXED_SOCKET_TESTS = frozenset({
     "tests/test_rc3_cache_fixture_scripts.py",
     # chmod +a: an extended ACL on a runtime tree.
     "tests/test_runtime_attestation_t0.py",
-})
+}) | _linux_part_sockets()          # a part of the Linux build adds to tests/linux/<part>/sockets.txt
 
 
 def _outside_simulation_qa(tests: list[Path]) -> list[Path]:

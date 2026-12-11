@@ -371,6 +371,13 @@ def _window_missing(environ=os.environ) -> str | None:
     return None
 
 
+def _screen_reader_bus(environ=os.environ) -> bool:
+    """Whether the desktop can start the bus screen readers use (org.a11y.Bus)."""
+    folders = (environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return any(os.path.isfile(os.path.join(folder, "dbus-1/services/org.a11y.Bus.service"))
+               for folder in folders if folder)
+
+
 def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
     problems = 0
 
@@ -414,6 +421,8 @@ def cmd_doctor(layout: paths.Layout, environ=os.environ) -> int:
         line(False, "runtime directory", str(error))
     missing = _window_missing(environ)
     line(None, "window", f"not available: {missing}" if missing else "available")
+    line(None, "screen readers", "available" if _screen_reader_bus(environ) else
+         "cannot hear Harbor: install at-spi2-core")
     return 0 if problems == 0 else 1
 
 

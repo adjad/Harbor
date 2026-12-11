@@ -561,3 +561,17 @@ def test_starting_for_the_terminal_never_downloads_unasked(window_start, monkeyp
         with pytest.raises(cli.ModelMissing):
             _terminal_start(layout, {})
     assert window_start.happened == happened
+
+
+def test_doctor_says_whether_screen_readers_can_hear_harbor(tmp_path, capsys):
+    """An information row: Harbor works without it, so it is never counted as missing."""
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(tmp_path / ".moe"), "XDG_DATA_DIRS": f":{tmp_path / 'share'}"}
+
+    def row() -> str:
+        cli.cmd_doctor(paths.layout(environ), environ)
+        return next(line for line in capsys.readouterr().out.splitlines() if "screen readers" in line)
+    assert row() == "info    screen readers: cannot hear Harbor: install at-spi2-core"
+    services = tmp_path / "share" / "dbus-1" / "services"
+    services.mkdir(parents=True)
+    (services / "org.a11y.Bus.service").write_text("[D-BUS Service]\n")
+    assert row() == "info    screen readers: available"

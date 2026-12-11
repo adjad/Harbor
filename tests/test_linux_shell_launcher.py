@@ -5,6 +5,7 @@ frame the launcher writes is checked by the same code the real service runs.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -399,6 +400,18 @@ def test_a_data_folder_on_a_disk_of_its_own_is_locked_inside_and_reset_keeps_tha
     assert launcher.INNER_LOCK == data_lock.INNER_LOCK and data_lock.INNER_LOCK not in harbor_reset._keep()
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     assert data_lock.INNER_LOCK in harbor_reset._keep()
+
+
+def test_a_disk_that_cannot_lock_is_named_with_what_to_do(setup, monkeypatch):
+    make, _, tmp = setup
+
+    def no_locks(_fd, _how):
+        raise OSError(errno.ENOLCK, "No locks available")
+    monkeypatch.setattr(launcher.fcntl, "flock", no_locks)
+    with pytest.raises(LaunchError) as caught:
+        Launcher(make()).start()
+    assert str(caught.value) == (f"the disk that holds {tmp / 'data'} can't lock files, so Harbor can't keep its "
+                                 "data safe there. Set HARBOR_HOME to a folder on this computer's own disk.")
 
 
 def test_the_card_and_the_service_name_the_same_lock(tmp_path):
