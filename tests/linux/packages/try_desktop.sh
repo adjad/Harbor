@@ -57,13 +57,9 @@ case "$1" in
         # KWin takes its own picture only with OpenGL, so it draws inside another screen here: an X
         # one, or where KWin no longer takes one without a graphics card (6.8), sway's.
         if command -v sway >/dev/null; then
-            printf 'output * resolution 1440x900\ndefault_border none\n' >/tmp/shots/sway.conf
-            WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 /tmp/kwin/sway -c /tmp/shots/sway.conf &
-            sleep 4
-            outer=$(cd "$XDG_RUNTIME_DIR" && ls -d wayland-* | grep -v lock | head -1)
-            KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --wayland-display "$outer" --no-lockscreen \
+            KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 /tmp/kwin/kwin_wayland --virtual --no-lockscreen \
                 --width 1440 --height 900 --socket harbor-test &
-            shot() { WAYLAND_DISPLAY=$outer grim "$1"; }
+            shot() { /usr/bin/python3 -B /repo/tests/linux/packages/kwin_shot.py /tmp/shots/raw.ppm && convert /tmp/shots/raw.ppm "$1"; }
         else
             Xvfb :9 -screen 0 1440x900x24 &
             sleep 2
@@ -99,23 +95,7 @@ shot "/tmp/shots/desktop-$1.png"
 kill $window $compositor 2>/dev/null || true
 SESSION
 
-# Only on this branch: does a simulated graphics device let KWin draw by itself?
-cat >/tmp/ways.sh <<'WAYS'
-export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin_core=true;kwin_scene_opengl=true"
-ls -l /dev/dri
-printf 'output * resolution 1440x900\ndefault_border none\n' >/tmp/shots/w.conf
-WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 /tmp/kwin/sway -c /tmp/shots/w.conf & outer=$!; sleep 4
-host=$(cd $XDG_RUNTIME_DIR && ls -d wayland-* | grep -v lock | head -1); echo "host $host"
-for compose in Q O2 ""; do for soft in 1 0; do
-    echo "---- inside sway, compose=$compose software=$soft"
-    env ${compose:+KWIN_COMPOSE=$compose} LIBGL_ALWAYS_SOFTWARE=$soft /tmp/kwin/kwin_wayland --wayland-display $host --no-lockscreen --width 1440 --height 900 --socket way & p=$!; sleep 7
-    if kill -0 $p 2>/dev/null; then echo "---- UP"; kill $p; else echo "---- GONE"; fi; wait $p; rm -f $XDG_RUNTIME_DIR/way
-done; done
-kill $outer
-WAYS
 chmod a+rw /dev/dri/* 2>/dev/null || true
-as_person "timeout 90 dbus-run-session -- sh /tmp/ways.sh" >/out/ways.log 2>&1 || true
-pkill -u person || true
 failed=0
 for desktop in gnome kwin; do
     step "$desktop"
