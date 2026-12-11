@@ -82,6 +82,8 @@ PROFILE_DAEMONS = (
 
 _lock = threading.RLock()
 _cache: dict[str, tuple[float, object]] = {}
+_generation = 0                                 # drop_caches() adds one; older readings aren't kept
+_lock_probes: dict[str, threading.Thread] = {}  # the lock question still out, per source
 _idle_source: Callable[[], float | None] | None = None
 _critical_streak = 0
 _swapin: int | None = None
@@ -118,15 +120,20 @@ def _cached(key: str, read: Callable[[], object], keep: float = CACHE_S):
         hit = _cache.get(key)
         if hit and now - hit[0] < keep:
             return hit[1]
+        begun = _generation
     value = read()
     with _lock:
-        _cache[key] = (time.monotonic(), value)
+        if begun == _generation:            # a lock or a wake while reading makes it stale
+            _cache[key] = (time.monotonic(), value)
     return value
 
 
 def drop_caches() -> None:
-    """Forget kept readings, so the next question reads the system again."""
+    """Forget kept readings, so the next question reads the system again. A reading already
+    under way when this is called is not kept either."""
+    global _generation
     with _lock:
+        _generation += 1
         _cache.clear()
 
 
@@ -321,10 +328,30 @@ def _lock_savers(mod, bus) -> bool | None:
     return found
 
 
+# Connecting failed because there is no bus to ask: no library, no socket file, or a socket
+# file nobody listens on. Anything else, such as a bus that refuses to let us in, may hide a lock.
+_NO_BUS = (ImportError, FileNotFoundError, ConnectionRefusedError)
+
+
+def _no_bus_at(mod, which: str) -> bool:
+    """Whether the address says there is no bus Harbor can reach: none set, switched off
+    ("disabled:"), or only transports the library can't use (tcp:). Only unix: is used."""
+    address = getattr(mod, "address", None)
+    if address is None:
+        return False
+    try:
+        found = address(which)
+    except mod.BusError:
+        return True
+    return not any(entry.strip().startswith("unix:") for entry in str(found).split(";"))
+
+
 def _ask_lock(which: str, ask: Callable) -> bool | None:
     try:
         mod = _bus_module()
     except ImportError:
+        return None
+    if _no_bus_at(mod, which):
         return None
     connected = False
     try:
@@ -332,11 +359,11 @@ def _ask_lock(which: str, ask: Callable) -> bool | None:
             connected = True
             return ask(mod, bus)
     except mod.BusError as error:
-        # No such bus here, or no library to ask it with, is no word: nothing could ever tell.
-        # A bus that is there and turns us away, or fails later, counts as locked.
-        there = isinstance(error.__context__, Exception) and not isinstance(
-            error.__context__, (ImportError, FileNotFoundError))
-        return True if connected or there else None
+        # No bus here is no word: nothing could ever tell. A bus that is there and turns us
+        # away, or fails later, counts as locked.
+        if connected or error.__context__ is None:
+            return True
+        return None if isinstance(error.__context__, _NO_BUS) else True
 
 
 def _read_lock() -> tuple[bool | None, str]:
@@ -352,8 +379,19 @@ def _read_lock() -> tuple[bool | None, str]:
         said.put((backend, locked))
 
     asks = (("logind", "system", _lock_logind), ("screensaver", "session", _lock_savers))
-    for args in asks:
-        threading.Thread(target=ask, args=args, name="harbor-signal-probe", daemon=True).start()
+    with _lock:
+        # One question out per source. One still waiting from before is a source that hasn't
+        # answered, which counts as locked; asking again would only pile up threads and sockets.
+        if any(thread.is_alive() for thread in _lock_probes.values()):
+            return True, "no answer"
+        for backend, which, probe in asks:
+            thread = threading.Thread(target=ask, args=(backend, which, probe),
+                                      name="harbor-signal-probe", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:                # no more threads: nothing can say it's unlocked
+                return True, "no answer"
+            _lock_probes[backend] = thread
     until = time.monotonic() + LOCK_PROBE_S
     found: tuple[bool | None, str] = (None, "none")
     for _ in asks:

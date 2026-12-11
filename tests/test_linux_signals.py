@@ -112,6 +112,8 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(signals, "PROC", tmp_path / "proc")
     monkeypatch.setattr(signals, "SYS", tmp_path / "sys")
     monkeypatch.setattr(signals, "_cache", {})
+    monkeypatch.setattr(signals, "_generation", 0)
+    monkeypatch.setattr(signals, "_lock_probes", {})
     monkeypatch.setattr(signals, "_idle_source", None)
     monkeypatch.setattr(signals, "_critical_streak", 0)
     monkeypatch.setattr(signals, "_swapin", None)
@@ -508,13 +510,72 @@ def test_a_lock_is_told_without_waiting_for_a_stuck_source(monkeypatch):
 
 @pytest.mark.parametrize("why, alone, beside", [
     (FileNotFoundError("no socket"), None, False), (ImportError("no jeepney"), None, False),
-    (ConnectionRefusedError("refused"), True, True), (PermissionError("not allowed"), True, True)])
+    (ConnectionRefusedError("a socket file nobody listens on"), None, False),
+    (PermissionError("not allowed"), True, True), (ValueError("the sign-in failed"), True, True)])
 def test_no_bus_is_no_word_but_a_bus_that_turns_us_away_counts_as_locked(monkeypatch, why, alone, beside):
     lock_bus(monkeypatch, None, {}).unreachable["session"] = why
     assert signals.screen_locked() is alone
     signals.drop_caches()
     lock_bus(monkeypatch, False, {}).unreachable["session"] = why
     assert signals.screen_locked() is beside
+
+
+@pytest.mark.parametrize("address, locked", [
+    ("disabled:", None), ("tcp:host=127.0.0.1,port=1", None), (FakeBusError("", "no session bus"), None),
+    ("unix:path=/run/user/1000/bus", True), ("tcp:host=x,port=1;unix:path=/run/user/1000/bus", True)])
+def test_an_address_harbor_cannot_use_is_no_bus(monkeypatch, address, locked):
+    """service.linux.bus only speaks unix:, so another address is never "there and silent"."""
+    def where(which):
+        if isinstance(address, Exception):
+            raise address
+        return address
+    fake = lock_bus(monkeypatch, None, {})
+    fake.address = where
+    fake.unreachable["session"] = RuntimeError("the library can't use this address")
+    assert signals.screen_locked() is locked
+
+
+def test_a_bus_that_never_answers_gets_one_question_at_a_time(monkeypatch):
+    hang = threading.Event()
+    fake = lock_bus(monkeypatch, False, {GNOME: hang})
+    monkeypatch.setattr(signals, "LOCK_PROBE_S", 0.1)
+    before = threading.active_count()
+    try:
+        for _ in range(12):
+            signals.drop_caches()
+            assert signals.screen_locked() is True
+        assert threading.active_count() - before <= 2
+        assert fake.connects.count("session") == 1
+    finally:
+        hang.set()
+    for thread in list(signals._lock_probes.values()):
+        thread.join(5)
+    signals.drop_caches()
+    fake.answers[GNOME] = False
+    assert signals.screen_locked() is False                 # asked again once it has answered
+
+
+def test_no_thread_to_ask_with_counts_as_locked(monkeypatch):
+    lock_bus(monkeypatch, False, {GNOME: False})
+
+    def refused(self):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(threading.Thread, "start", refused)
+    assert signals.screen_locked() is True
+
+
+def test_a_reading_begun_before_a_lock_is_not_kept(monkeypatch):
+    """The Lock signal clears what was kept; an older "unlocked" must not come back after it."""
+    lock_bus(monkeypatch, False, {})
+    reading = signals._read_lock
+
+    def lock_arrives_meanwhile():
+        found = reading()
+        signals._on_session(":1.2", "/s", "Lock", ())
+        return found
+    monkeypatch.setattr(signals, "_read_lock", lock_arrives_meanwhile)
+    assert signals.screen_locked() is False                 # what that one reading said
+    assert "lock" not in signals._cache
 
 
 def test_without_the_bus_code_the_lock_is_unknown(monkeypatch):
