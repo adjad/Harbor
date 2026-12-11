@@ -8,14 +8,16 @@ name: Linux build
 on:
   pull_request:
   push:
-    branches: [main]
+    # linux/** holds the full Linux build while it is made (docs/linux/BUILD_PLAN.md): a push
+    # there runs this workflow alone, without the macOS checks a pull request starts.
+    branches: [main, 'linux/**']
 
 permissions:
   contents: read
 
 concurrency:
   group: linux-build-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # An explicit bash shell runs with -eo pipefail, so a failure piped into tee still fails.
 defaults:
