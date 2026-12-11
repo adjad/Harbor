@@ -3,6 +3,8 @@
 IMPORTANT rules:
 - NotAttempted is raised only before KDE Connect was given the text. From then on every
   failure is unknown, and nothing here or above sends it again.
+- Right before KDE Connect is given the text, executors.begin() has the last word: once the
+  person has been told that nothing was sent, the text can't leave any more.
 - "sent" is said only when the phone's own copy of this text comes back as a sent message:
   same number, same words, dated no earlier than the sending, and not among the texts the
   phone held just before. Those are read again right before the send; if that fails, the
@@ -16,6 +18,7 @@ import asyncio
 import logging
 import time
 
+from service.linux import executors
 from service.linux.executors import NotAttempted
 from service.providers.messages import feed, source
 from service.providers.messages.feed import Text
@@ -118,11 +121,17 @@ async def send_message(event: dict) -> dict:
         return source.chosen() == phone and time.monotonic() - began <= START_WITHIN_S
     if not wanted():
         raise NotAttempted("Your phone took too long to answer, so nothing was sent.")
+
+    def may_leave() -> bool:            # in to_thread's thread, which keeps this action's context
+        if not wanted():
+            return False
+        executors.begin()
+        return True
     proof = _Proof(number, body, texts.texts(), certain)
     _open.append(proof)
     try:
-        await asyncio.to_thread(texts.link.send, phone["device"], number, body, wanted)
-    except Unavailable as why:
+        await asyncio.to_thread(texts.link.send, phone["device"], number, body, may_leave)
+    except (Unavailable, NotAttempted) as why:
         if proof in _open:
             _open.remove(proof)
         raise NotAttempted(str(why)) from None
