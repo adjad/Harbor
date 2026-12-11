@@ -1168,6 +1168,7 @@ _PUBLIC_PLANNING_SOURCES = (
     'service/discovery/store.py',
     'service/inference/__init__.py',
     'service/message_content.py',
+    'service/hostplatform.py',  # which system this is, for the scheduler's gate; stdlib only, reads no file here
     'service/paths.py',
     'service/publication_authority.py',
     'service/gmail_behavior_history.py',

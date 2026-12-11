@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "linux"))
 
@@ -394,6 +395,15 @@ def test_reply_opens_loads_draft_and_holds_the_panel():
     assert composer.recipients[0] == ("To", "sam.rivera@example.com") and composer.editable
     world.do("reply_close", reply.ref)
     assert "reply" not in world.ctx.holds
+
+
+def test_the_reply_scene_has_the_reply_open():
+    world = World()
+    page = SimpleNamespace(ready=SimpleNamespace(presenter=world.presenter))
+    pv.SCENES["reply"](world.ctx)(page)
+    world.show()
+    opened = world.view.board.opened
+    assert opened.reply == "t-sam" and world.presenter.reply_view("t-sam").text.startswith("Hi Sam")
 
 
 def test_reply_send_and_the_three_answers():

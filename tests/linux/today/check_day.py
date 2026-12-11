@@ -38,7 +38,9 @@ def test_every_scene_draws_and_keeps_drawing(day, capfd, scene, wide):
 
 
 def test_the_day_shows_what_is_on_and_what_is_still_to_fit(day):
-    words = day("day").words()
+    page = day("day")
+    page.press("Show 2 more")                       # the evening is folded away, as on the Mac
+    words = page.words()
     assert "Finish lab 5 write-up" in words and "Essay outline" in words
 
 

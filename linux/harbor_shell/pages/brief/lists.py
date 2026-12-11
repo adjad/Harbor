@@ -88,8 +88,6 @@ class ListsZone(Gtk.Box):
         self.ctx, self.live, self.store = ctx, live, live.store
         self.rows = RowActions(ctx, live)
         self._shown: present.Lists | None = None
-        # The reply being written under a text stays one widget through redraws, so no typing is lost.
-        self._composer: tuple[str, Gtk.Widget] | None = None
         self._owner = "me"
 
     def update(self, shown: present.Lists, owner_id: str) -> None:
@@ -97,9 +95,6 @@ class ListsZone(Gtk.Box):
         if shown == self._shown:
             return
         self._shown = shown
-        focused = self._composer_focus()
-        if self._composer is not None and (holder := self._composer[1].get_parent()) is not None:
-            holder.remove(self._composer[1])
         w.clear(self)
         self.append(self._heading(shown))
         todos, school, threads = self._todos(shown), self._school(shown), self._threads(shown)
@@ -110,15 +105,6 @@ class ListsZone(Gtk.Box):
             for part in (*left, threads):
                 if part is not None:
                     self.append(part)
-        if not any(row.replying for row in shown.threads):
-            self._composer = None
-        elif focused is not None:
-            focused.grab_focus()
-
-    def _composer_focus(self) -> Gtk.Widget | None:
-        root = self.get_root()
-        focus = root.get_focus() if root is not None else None
-        return focus if focus is not None and self._composer is not None and focus.is_ancestor(self._composer[1]) else None
 
     # ---- the calendar line
 
@@ -259,28 +245,13 @@ class ListsZone(Gtk.Box):
         return out
 
     def _detail(self, row: present.ThreadRow) -> Gtk.Widget:
-        thread, actions = row.thread, self.store.actions
-
-        def reply() -> None:
-            (actions.close_reply if row.replying else actions.open_reply)(thread.id)
-            self.store.changed()
-
+        # Only texts are listed here, and Harbor drafts replies to emails alone: no Reply.
+        thread = row.thread
         buttons = Wrap(
-            *([w.button(pa.reply_button_label(row.replying), reply, "small",
-                        tip="Harbor drafts a reply you edit before sending")] if row.can_reply else []),
             w.button("Ask about this", lambda: self.ctx.open("ask", prompt=f"{thread.who}: {thread.line}"), "small"),
             w.button(row.open_label, lambda: self.live.open_source(pa.open_source(thread, self._owner)), "small"))
-        box = w.vbox(w.label(row.subject, "chip", tone="muted", wrap=False) if row.subject else None, buttons, spacing=8)
-        if row.replying:
-            box.append(self._compose(thread))
-        return w.margins(box, left=32, bottom=6)
-
-    def _compose(self, thread: Any) -> Gtk.Widget:
-        from .reply import ReplyBox
-
-        if self._composer is None or self._composer[0] != thread.id:
-            self._composer = (thread.id, ReplyBox(self.ctx, self.live, thread))
-        return self._composer[1]
+        return w.margins(w.vbox(w.label(row.subject, "chip", tone="muted", wrap=False) if row.subject else None, buttons,
+                                spacing=8), left=32, bottom=6)
 
 
 def attention_foot(store: Any, foot: present.Foot) -> Gtk.Widget | None:

@@ -230,8 +230,6 @@ class ThreadRow:
     opened: bool
     # Under an opened thread: its subject, and what can be done.
     subject: str | None
-    can_reply: bool
-    replying: bool
     open_label: str
     controls: RowControls
     failure: str
@@ -337,7 +335,6 @@ def _thread_row(store: Any, state: pm.ProactiveState, thread: Any) -> ThreadRow:
         reply=thread.needs_reply,
         time=pa.time_label(thread.received_ts, today.day_interval.start, today.timezone, today.clock),
         help=pa.thread_help(thread), opened=thread.id in actions.expanded, subject=pa.thread_detail_title(thread),
-        can_reply=thread.can_reply, replying=actions.replying == thread.id,
         open_label=pa.open_label(thread, state.owner_id), controls=row_controls(pa.brief_row_thread(thread), store.needs),
         failure=store.needs.failures.get(thread.id) or store.needs.failures.get(pa.brief_row_thread(thread).id, ""))
 

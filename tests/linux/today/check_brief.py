@@ -52,10 +52,14 @@ def test_the_lists_say_what_the_day_holds(brief):
 def test_later_takes_a_row_away_and_the_next_one_comes(brief):
     page = brief("ready")
     todos = page.page.lists
-    assert "Readings" in page.words(todos)
-    later = page.buttons(LATER)
-    page.press(LATER)
-    assert "Readings" not in page.words(todos) and len(page.buttons(LATER)) == len(later)
+    # The Brief's big card has a Later of its own, so press the first one in the lists.
+    title = todos._shown.todos[0].todo.title
+    later = [b for b in page.buttons(LATER) if b.is_ancestor(todos)]
+    assert title in page.words(todos)
+    later[0].emit("clicked")
+    page.settle()
+    assert title not in page.words(todos)
+    assert len([b for b in page.buttons(LATER) if b.is_ancestor(todos)]) == len(later)
 
 
 def test_every_to_do_shows_and_folds_again(brief):

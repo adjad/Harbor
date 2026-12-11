@@ -535,8 +535,18 @@ def _panel(name: str, ref: str = "", arg: str = "", **state: bool) -> Any:
     return scene
 
 
+def _reply(ctx: Any) -> Any:
+    """Sam's email opened on the Emails tab, and a reply to it open under it."""
+    use(ctx, plan(proactive_state(), study=True))
+
+    def press(page: Any) -> None:
+        for step in (("tab", "", "emails"), ("toggle_email", "mail:t-sam"), ("reply", "t-sam")):
+            page.ready.presenter.do(*step)
+    return press
+
+
 SCENES = {
-    "draft-open": _panel("draft_open", "card-ed", dana_today=True), "reply": _panel("reply", "t-sam"),
+    "draft-open": _panel("draft_open", "card-ed", dana_today=True), "reply": _reply,
     "working": _panel("", working=True), "accounts": _panel("", many=True), "all-ready": _panel("show_all"),
     "acting-log": _panel("log"),
     "ready": _ready, "emails": _emails, "text-opened": _text_opened, "tiles": _tiles, "tile-open": _tile_open,
