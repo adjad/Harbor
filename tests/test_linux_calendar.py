@@ -846,3 +846,11 @@ async def test_accounts_work_with_the_real_password_store(ring, server, monkeypa
     with pytest.raises(ProviderError) as caught:
         await read()
     assert caught.value.kind == base.AUTH_FAILED
+
+
+def test_the_linux_reasons_mean_nothing_on_a_mac(monkeypatch):
+    from service.tools import access_needed
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    with access_needed.noting() as noted:
+        assert [access_needed.need("calendar", kind) for kind in access_needed._LINUX_HOW] == [""] * 8
+        assert noted == [] and access_needed.need("calendar", "calendar_access").startswith("Click Allow")

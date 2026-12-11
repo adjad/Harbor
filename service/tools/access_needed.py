@@ -73,12 +73,14 @@ def need(source: str, kind: str) -> str:
     sentence naming where to fix it. A kind the app has no fix for (a read that
     failed for another reason, or no kind at all) notes nothing and returns "",
     so a passing failure never offers a permission button."""
-    if kind not in FIXABLE and kind not in _LINUX_HOW:
+    from service import hostplatform
+    how = {**_HOW, **_LINUX_HOW} if hostplatform.IS_LINUX else _HOW
+    if kind not in how:
         return ""
     collected = _noted.get()
     if collected is not None and not any(n["source"] == source and n["kind"] == kind for n in collected):
         collected.append({"source": source, "kind": kind})
-    return _HOW.get(kind) or _LINUX_HOW[kind]
+    return how[kind]
 
 
 def drain(collected: list[dict]) -> list[dict]:
