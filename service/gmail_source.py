@@ -61,6 +61,12 @@ it back. When Keychain is unavailable the token stays in the file, as before,
 and the next save or launch tries again. (The Workspace server reads only files: its
 per-account copies, google_workspace.CREDENTIALS_DIR, exist only while that
 server runs, and anything it changed in them comes back here before they go.)
+
+On Linux gmail.json never holds a refresh token or a client secret, not even for the
+moment before a move: both go to the password store (service/linux/secrets.py) and are
+read back first, and only then is the file written ("Linux: no secret in the file",
+below). When the store refuses, the sign-in fails with its sentence. The sign-in there
+can also be allowed to send mail, or to change events and contacts (ACCESS_SCOPES).
 """
 from __future__ import annotations
 
@@ -347,6 +353,9 @@ def _file_lock():
 
 
 def _write_file(data: dict) -> None:
+    if _linux():
+        _write_linux_file(data)
+        return
     MOE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_PATH.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -391,6 +400,9 @@ def keychain_sync() -> None:
     3. copy tokens found only under the other app's Keychain name to ours.
 
     A token Keychain didn't confirm stays in the file for the next try."""
+    if _linux():
+        _linux_sync()
+        return
     with _history_config_lock:
         idle = not _uses_keychain(_read_file()) and "service.config.google_tokens" not in sys.modules
     if idle:
@@ -495,6 +507,9 @@ def _read_tokens() -> dict:
     make inside it finds every token cached. Returns the file it read."""
     with _history_config_lock:
         raw = _read_file()
+    if _linux():
+        _read_linux(raw)
+        return raw
     if not _uses_keychain(raw):
         return raw
     from service.config import google_tokens
@@ -515,6 +530,10 @@ def _load_cached() -> tuple[dict, bool, dict]:
     Keychain call): (config, Keychain work waiting, the file it was built from)."""
     with _history_config_lock:
         raw = _read_file()
+        if _linux():
+            data = _load_linux(raw)
+            _observe_history_config(data)
+            return data, bool(_pending_deletes or _secret_deletes) and not _linux_held(), raw
         data = json.loads(json.dumps(raw))
         if not _uses_keychain(raw):
             for item, _ in _token_slots(data):
@@ -557,9 +576,12 @@ def load_config() -> dict:
 
 def token_storage() -> str:
     """Where the connected accounts' refresh tokens are: "keychain", "file"
-    (Keychain unavailable, so the 0600 file), "mixed", or "" with none."""
+    (Keychain unavailable, so the 0600 file), "mixed", or "" with none. On Linux
+    "keyring", or "file" while an older file's plain copy waits to be moved."""
     with _history_config_lock:
         raw = _read_file()
+    if _linux():
+        return "" if not _token_slots(raw) else "file" if _plain_secrets(raw) else KEYRING
     places = {KEYCHAIN if item.get(TOKEN_STORE_KEY) == KEYCHAIN and not item.get("refresh_token")
               else "file" for item, _ in _token_slots(raw)
               if item.get("refresh_token") or item.get(TOKEN_STORE_KEY) == KEYCHAIN}
@@ -587,6 +609,8 @@ def _save_locked(cfg: dict, *, forget: set[str] | frozenset[str] = frozenset()) 
     removes it, and its Keychain item is deleted once the file no longer
     names it."""
     forget = {email.strip().lower() for email in forget}
+    if _linux():
+        return _save_linux(cfg, forget)
     # Nothing in this block starts a Keychain process: google_tokens.cached,
     # verified and needs_adopt read only its in-memory state.
     with _history_config_lock, _file_lock():
@@ -642,6 +666,587 @@ def _save_locked(cfg: dict, *, forget: set[str] | frozenset[str] = frozenset()) 
         _write_file(out)
         _observe_history_config(cfg)
         return _keychain_work_waiting(out, saving=True)
+
+
+# --- Linux: no secret in the file ----------------------------------------------
+#
+# gmail.json names each secret's place and never holds one. A refresh token is kept by
+# google_tokens under its own account name, as on a Mac; a client secret is kept here,
+# under the same service, one item per client id: account "google-client:<sha256 of the
+# client id>" (secrets.account_for), marked `client_secret_store: "keyring"`.
+#
+# The order is always: store it, read it back, then write the file. A file that already
+# holds a token or secret (copied from elsewhere, or written by an older build) is moved the
+# first time it is read. Until that works its plain copy is neither used nor written again:
+# the account reads as needing unlock, and every later load (LINUX_HOLD_S apart) tries again.
+# It is not erased either, because it may be the only copy of a sign-in that still works.
+#
+# The store can block on a person, so it is called only off the event loop and with no
+# lock of this module's that the loop takes (_keychain_barred); there, what was read before
+# is used and a worker reads the rest.
+
+CLIENT_SECRET_STORE_KEY = "client_secret_store"
+KEYRING = "keyring"
+LINUX_HOLD_S = 30.0
+NO_SAFE_STORE = "Harbor has no safe place to keep your Google sign-in on this computer, so nothing was saved."
+SIGNIN_NOT_SAVED = "Your Google sign-in could not be saved. Try again."
+NEEDS_UNLOCK = "Your saved passwords are locked. Unlock them in Settings to use this account."
+SIGNIN_MISSING = "The saved sign-in for this account is missing. Reconnect in Settings."
+OPENING_SIGNIN = "Harbor is opening this account's saved sign-in."
+
+_client_secrets: dict[str, str] = {}      # client id -> its secret, as the store read it back
+_confirmed_tokens: dict[str, str] = {}    # address -> fingerprint of the token the store holds
+_missing: set[str] = set()                # addresses and client ids the store has nothing for
+_secret_deletes: set[str] = set()         # client ids no account uses any more
+_linux_problem = ""                       # why the store could not be used at the last try
+_linux_hold_until = 0.0
+_linux_scheduled = False
+_listening = False
+
+
+def _linux() -> bool:
+    from service import hostplatform
+    return hostplatform.IS_LINUX
+
+
+def _say(text: str) -> str:
+    """Harbor's own wording for this system: Linux has no Privacy page and is no Mac."""
+    if not _linux():
+        return text
+    return text.replace("Settings ▸ Privacy", "Settings").replace("this Mac", "this computer")
+
+
+def _keyring():
+    """service.linux.secrets. GmailError when this build has none: there is no other place."""
+    global _listening
+    try:
+        from service.linux import secrets as store
+    except ImportError:
+        raise GmailError(NO_SAFE_STORE) from None
+    if not _listening:
+        _listening = True
+        if callable(getattr(store, "on_change", None)):
+            store.on_change(_store_changed)
+    return store
+
+
+def _store_changed() -> None:
+    """The person unlocked or changed the store: try again now, not after the hold."""
+    global _linux_hold_until
+    _linux_hold_until = 0.0
+    _schedule_linux()
+
+
+@contextlib.contextmanager
+def _store_errors():
+    """A refusal by the store as a GmailError with the store's own sentence (it names no
+    secret); anything unplanned as ours, with no cause attached that could quote a value."""
+    store = _keyring()
+    try:
+        yield store
+    except GmailError:
+        raise
+    except store.SecretsError as exc:
+        raise GmailError(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - never repeat what an unexpected error says
+        print(f"[gmail] the password store failed: {type(exc).__name__}", flush=True)
+        raise GmailError(SIGNIN_NOT_SAVED) from None
+
+
+def _client_account(store, client_id: str) -> str:
+    return store.account_for("google-client", client_id)
+
+
+def store_client_secret(client_id: str, client_secret: str) -> None:
+    """Keep a client secret and read it back. GmailError when that fails. Blocks."""
+    from service.config.google_tokens import SERVICE
+    with _store_errors() as store:
+        account = _client_account(store, client_id)
+        store.set(SERVICE, account, client_secret, label="Harbor: Google app")
+        if store.get(SERVICE, account) != client_secret:
+            raise GmailError(SIGNIN_NOT_SAVED)
+    _client_secrets[client_id] = client_secret
+    _missing.discard(client_id)
+    _secret_deletes.discard(client_id)
+
+
+def saved_client_secret(client_id: str) -> str:
+    """The secret kept for this client id, or "". Where the store can't be asked (the event
+    loop), only what was read before."""
+    if not client_id:
+        return ""
+    if client_id not in _client_secrets and not _keychain_barred():
+        from service.config.google_tokens import SERVICE
+        with contextlib.suppress(GmailError), _store_errors() as store:
+            value = store.get(SERVICE, _client_account(store, client_id))
+            if value:
+                _client_secrets[client_id] = value
+    return _client_secrets.get(client_id, "")
+
+
+def forget_client_secret(client_id: str) -> None:
+    """The caller no longer uses this client: drop its secret unless something else does."""
+    if client_id:
+        _secret_deletes.add(client_id)
+        _schedule_linux()
+
+
+def _store_token(email: str, token: str) -> None:
+    """Keep a refresh token through google_tokens, which reads it back. Blocks."""
+    from service.config import google_tokens
+    _keyring()
+    if not google_tokens.store(email, token):
+        raise GmailError(_store_reason(email) or SIGNIN_NOT_SAVED)
+    _confirmed_tokens[email] = google_tokens.fingerprint(token)
+    _missing.discard(email)
+
+
+def _store_reason(email: str) -> str:
+    """Why the store can't be used, in its own words, or "". google_tokens answers only
+    yes or no, so the store is asked again for its sentence. Blocks."""
+    from service.config import google_tokens
+    try:
+        with _store_errors() as store:
+            store.get(google_tokens.SERVICE, google_tokens.account_name(email))
+            answer = store.status()
+    except GmailError as exc:
+        return str(exc)
+    return "" if answer.get("state") == "ready" else str(answer.get("detail") or NEEDS_UNLOCK)
+
+
+def _client_of(item: dict, data: dict) -> str:
+    return str(item.get("client_id") or data.get("client_id") or "")
+
+
+def _secret_holders(data: dict) -> list[tuple[dict, str]]:
+    """(entry, its client id) for every place a client secret can sit."""
+    return [(data, str(data.get("client_id") or "")),
+            *((item, _client_of(item, data)) for item, _ in _token_slots(data) if item is not data)]
+
+
+def _plain_secrets(data: dict) -> bool:
+    """Whether any entry holds a token or client secret itself, slot or not."""
+    accounts = data.get("accounts")
+    entries = [data, *(accounts.values() if isinstance(accounts, dict) else ())]
+    return any(isinstance(item, dict) and (item.get("refresh_token") or item.get("client_secret"))
+               for item in entries)
+
+
+def _write_linux_file(data: dict) -> None:
+    """The last line: whatever a caller does, a secret is refused here, not written."""
+    from service.paths import private_write_bytes
+    if _plain_secrets(data):
+        raise GmailError(SIGNIN_NOT_SAVED)
+    private_write_bytes(CONFIG_PATH, json.dumps(data).encode("utf-8"))
+
+
+def make_private(path: Path) -> None:
+    """Owner-only, through an open file and never a link: a path-based chmod that refuses
+    links isn't available on every Linux."""
+    import stat
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+
+
+def _marked_clients(data: dict) -> set[str]:
+    return {client for item, client in _secret_holders(data)
+            if client and item.get(CLIENT_SECRET_STORE_KEY) == KEYRING}
+
+
+def _linux_held() -> bool:
+    return time.monotonic() < _linux_hold_until
+
+
+def _linux_unread(raw: dict) -> bool:
+    """Whether this file names something not read from the store yet (no store call)."""
+    from service.config import google_tokens
+    return any(not google_tokens.cached(email, item.get(TOKEN_FINGERPRINT_KEY) or None)
+               for item, email in _token_slots(raw) if item.get(TOKEN_STORE_KEY) == KEYCHAIN) or any(
+                   client not in _client_secrets for client in _marked_clients(raw))
+
+
+def _read_linux(raw: dict) -> None:
+    """Move what is still plain, then read every named secret into memory; on the event loop
+    or under a lock, leave both to a worker."""
+    global _linux_problem, _linux_hold_until
+    plain = _plain_secrets(raw)
+    if not (plain or (_token_slots(raw) or _marked_clients(raw)) and _linux_unread(raw)):
+        return
+    if _keychain_barred():
+        if not _linux_held():
+            _schedule_linux()
+        return
+    from service.config import google_tokens
+    problem, held = "", _linux_held()
+    if plain and not held:
+        try:
+            with _sync_lock:
+                _migrate_linux_file()
+        except GmailError as exc:
+            problem = str(exc)
+        with _history_config_lock:
+            raw = _read_file()
+    elif plain:
+        problem = _linux_problem
+    for item, email in _token_slots(raw):
+        if item.get(TOKEN_STORE_KEY) != KEYCHAIN or item.get("refresh_token"):
+            continue
+        token = google_tokens.read(email, item.get(TOKEN_FINGERPRINT_KEY) or None)
+        if token:
+            _confirmed_tokens[email] = google_tokens.fingerprint(token)
+            _missing.discard(email)
+        elif google_tokens.read_failed(email):
+            problem = problem or _store_reason(email) or NEEDS_UNLOCK
+        else:
+            _missing.add(email)
+    for client in sorted(_marked_clients(raw) - set(_client_secrets)):
+        try:
+            with _store_errors() as store:
+                value = store.get(google_tokens.SERVICE, _client_account(store, client))
+        except GmailError as exc:
+            problem = problem or str(exc)
+            continue
+        if value:
+            _client_secrets[client] = value
+            _missing.discard(client)
+        else:
+            _missing.add(client)
+    _linux_problem = problem
+    if not held and (problem or _plain_secrets(raw) or _linux_unread(raw)):
+        _linux_hold_until = time.monotonic() + LINUX_HOLD_S
+
+
+def _migrate_linux_file() -> None:
+    """Every plain token and client secret in gmail.json into the store, read back, then out
+    of the file: all of them or none, because writing the file again with one still in it
+    would be Harbor saving it. GmailError when one can't be moved. Worker only, _sync_lock held."""
+    from service.config import google_tokens
+    with _history_config_lock:
+        raw = _read_file()
+    if not _plain_secrets(raw):
+        return
+    make_private(CONFIG_PATH)                   # it stays until the move works: at least no one else reads it
+    tokens = {email: str(item["refresh_token"]) for item, email in _token_slots(raw) if item.get("refresh_token")}
+    held = [(client, str(item["client_secret"])) for item, client in _secret_holders(raw)
+            if client and item.get("client_secret")]
+    clients = dict(reversed(held))              # one per client id; the person's own entry wins
+    for client, secret in clients.items():
+        store_client_secret(client, secret)
+    for email, token in tokens.items():
+        # A value no Google token can be is dropped: it could never be stored or used.
+        if google_tokens._SAFE.fullmatch(token):
+            _store_token(email, token)
+    with _history_config_lock, _file_lock():
+        current = _read_file()
+        for item, email in _token_slots(current):
+            if item.get("refresh_token") and item.get("refresh_token") == tokens.get(email):
+                item[TOKEN_STORE_KEY] = KEYCHAIN
+                item[TOKEN_FINGERPRINT_KEY] = google_tokens.fingerprint(tokens[email])
+                del item["refresh_token"]
+        for item, client in _secret_holders(current):
+            secret = item.pop("client_secret", None)
+            if secret and client:
+                if (client, secret) not in held:
+                    raise GmailError(SIGNIN_NOT_SAVED)      # changed meanwhile: the next load moves it
+                item[CLIENT_SECRET_STORE_KEY] = KEYRING
+        accounts = current.get("accounts")
+        for key, item in list(accounts.items()) if isinstance(accounts, dict) else []:
+            if not str(key).strip() and isinstance(item, dict):
+                del accounts[key]                           # an entry with no address is no account
+        if not str(current.get("email") or "").strip() or isinstance(accounts, dict):
+            current.pop("refresh_token", None)              # a token of no account
+        try:
+            _write_file(current)
+        except OSError:
+            raise GmailError("Harbor couldn't update its saved Google sign-in. Check the free disk space.") from None
+
+
+def _load_linux(raw: dict) -> dict:
+    """gmail.json with the secrets read so far filled in (no store call). An account whose
+    token or client secret isn't in memory has no refresh_token here, so it reads as not
+    connected; a plain copy still in the file is never used."""
+    from service.config import google_tokens
+    data = json.loads(json.dumps(raw))
+    for item, client in _secret_holders(data):
+        wanted = item.pop(CLIENT_SECRET_STORE_KEY, None) == KEYRING or bool(item.get("client_secret"))
+        if wanted:
+            item["client_secret"] = _client_secrets.get(client, "")
+    plain_top = bool(raw.get("client_secret") or raw.get(CLIENT_SECRET_STORE_KEY))
+    for (item, email), (saved, _) in zip(_token_slots(data), _token_slots(raw)):
+        marked = item.pop(TOKEN_STORE_KEY, None) == KEYCHAIN
+        want = item.pop(TOKEN_FINGERPRINT_KEY, None) or None
+        plain = bool(item.pop("refresh_token", None))
+        needs_secret = bool(saved.get("client_secret") or saved.get(CLIENT_SECRET_STORE_KEY)
+                            or ("client_secret" not in saved and plain_top))
+        token = google_tokens.cached(email, want) if marked and not plain else None
+        if token and (not needs_secret or _client_secrets.get(_client_of(saved, raw))):
+            item["refresh_token"] = token
+    return data
+
+
+@mutating
+def _save_linux(cfg: dict, forget: set[str]) -> bool:
+    """_save_locked for Linux. Every secret in `cfg` must be one the store has already read
+    back this run (_store_signin, or the load it came from); otherwise nothing is written.
+    An account `cfg` lacks is kept as the file has it unless it is in `forget`."""
+    from service.config import google_tokens
+    with _history_config_lock, _file_lock():
+        old = _read_file()
+        if _plain_secrets(old) and not forget:
+            raise GmailError(_linux_problem or NEEDS_UNLOCK)
+        saved = dict(reversed([(email, item) for item, email in _token_slots(old)]))
+        out = json.loads(json.dumps(cfg))
+        for item, client in _secret_holders(out):
+            item.pop(CLIENT_SECRET_STORE_KEY, None)
+            secret = item.pop("client_secret", "")
+            if secret and secret != _client_secrets.get(client):
+                raise GmailError(SIGNIN_NOT_SAVED)
+            if secret or client in _marked_clients(old) or client in _plain_clients(old):
+                item[CLIENT_SECRET_STORE_KEY] = KEYRING
+        present = set()
+        for item, email in _token_slots(out):
+            present.add(email)
+            item.pop(TOKEN_STORE_KEY, None)
+            item.pop(TOKEN_FINGERPRINT_KEY, None)
+            token = item.pop("refresh_token", None)
+            if token:
+                print_ = google_tokens.fingerprint(str(token))
+                if _confirmed_tokens.get(email) != print_:
+                    raise GmailError(SIGNIN_NOT_SAVED)
+                item[TOKEN_STORE_KEY], item[TOKEN_FINGERPRINT_KEY] = KEYCHAIN, print_
+            elif saved.get(email, {}).get(TOKEN_STORE_KEY) == KEYCHAIN:
+                item[TOKEN_STORE_KEY] = KEYCHAIN
+                if saved[email].get(TOKEN_FINGERPRINT_KEY):
+                    item[TOKEN_FINGERPRINT_KEY] = saved[email][TOKEN_FINGERPRINT_KEY]
+        for email, entry in saved.items():
+            if email in present or email in forget:
+                continue
+            kept = {k: v for k, v in entry.items() if k != "accounts"}
+            # A disconnect can't wait for the store, and another account's plain copy may not
+            # be written again: that account stays listed and must reconnect.
+            if kept.pop("refresh_token", None):
+                kept[TOKEN_STORE_KEY] = KEYCHAIN
+            if kept.pop("client_secret", None):
+                kept[CLIENT_SECRET_STORE_KEY] = KEYRING
+            accounts = out.get("accounts")
+            if not isinstance(accounts, dict):
+                accounts = out["accounts"] = {}
+            accounts[email] = kept
+        _withdraw_history_configuration()
+        _write_file(out)
+        _queue_linux_deletes(old, out, forget)
+        _observe_history_config(cfg)
+        return bool(_pending_deletes or _secret_deletes)
+
+
+def _plain_clients(data: dict) -> set[str]:
+    return {client for item, client in _secret_holders(data) if client and item.get("client_secret")}
+
+
+def _queue_linux_deletes(old: dict, new: dict, forget: set[str]) -> None:
+    """What the store still holds for accounts and clients the file no longer names."""
+    _pending_deletes.update(forget & {email for _, email in _token_slots(old)})
+    _secret_deletes.update(_marked_clients(old) - {client for _, client in _secret_holders(new)})
+
+
+def _linux_sync() -> None:
+    """keychain_sync for Linux: delete what disconnected accounts left in the store, then move
+    anything plain (_read_linux does that on every load too)."""
+    global _linux_hold_until
+    if _keychain_barred():
+        _schedule_linux()
+        return
+    if _pending_deletes or _secret_deletes:
+        from service.config import google_tokens
+        with _sync_lock:
+            with _history_config_lock:
+                raw = _read_file()
+            named = {email for _, email in _token_slots(raw)}
+            clients = {client for _, client in _secret_holders(raw)} | _workspace_client()
+            for email in sorted(_pending_deletes - named):
+                if google_tokens.delete(email):
+                    _pending_deletes.discard(email)
+                    _confirmed_tokens.pop(email, None)
+            _pending_deletes.difference_update(named)
+            for client in sorted(_secret_deletes - clients):
+                try:
+                    with _store_errors() as store:
+                        store.delete(google_tokens.SERVICE, _client_account(store, client))
+                except GmailError:
+                    continue
+                _client_secrets.pop(client, None)
+                _secret_deletes.discard(client)
+            _secret_deletes.difference_update(clients)
+            if _pending_deletes or _secret_deletes:
+                _linux_hold_until = time.monotonic() + LINUX_HOLD_S
+                print("[gmail] a disconnected account's saved sign-in could not be removed yet", flush=True)
+
+
+def _workspace_client() -> set[str]:
+    """The client the Workspace server is set up with, which keeps its secret too."""
+    try:
+        from service import google_workspace
+        return {google_workspace.entry_client_id()} - {""}
+    except Exception:  # noqa: BLE001 - unreadable: gmail.json alone decides
+        return set()
+
+
+def _schedule_linux() -> None:
+    """Delete, move and read on a worker thread soon (once, however often asked)."""
+    global _linux_scheduled
+    with _history_config_lock:
+        if _linux_scheduled:
+            return
+        _linux_scheduled = True
+
+    def work():
+        global _linux_scheduled
+        try:
+            _linux_sync()
+            load_config()
+        except Exception as exc:  # noqa: BLE001 - the next load tries again
+            print(f"[gmail] reading saved sign-ins failed: {type(exc).__name__}", flush=True)
+        finally:
+            with _history_config_lock:
+                _linux_scheduled = False
+    threading.Thread(target=work, name="gmail-secret-read", daemon=True).start()
+
+
+def _saved_entries() -> dict[str, dict]:
+    """gmail.json's account entries as they are, for what isn't secret (no store call)."""
+    with _history_config_lock:
+        raw = _read_file()
+    return {email: {"client_id": raw.get("client_id", ""), **item} for item, email in _token_slots(raw)}
+
+
+def locked_accounts() -> dict[str, str]:
+    """address -> why, for each account in gmail.json whose sign-in can't be used now (Linux).
+    Only what is already known: safe on the event loop."""
+    if not _linux():
+        return {}
+    readable = connected_accounts()
+    out = {}
+    for email, item in _saved_entries().items():
+        if email in readable:
+            continue
+        plain = bool(item.get("refresh_token") or item.get("client_secret"))
+        if plain or _linux_problem:
+            out[email] = _linux_problem or NEEDS_UNLOCK
+        elif email in _missing or str(item.get("client_id") or "") in _missing:
+            out[email] = SIGNIN_MISSING
+        else:
+            out[email] = OPENING_SIGNIN
+    return out
+
+
+def _prepare_signin(client_id: str, client_secret: str) -> str:
+    """Before the person is sent to Google: the store must be able to keep what comes back.
+    Returns the client secret to use. GmailError with the store's reason. Blocks."""
+    global _linux_hold_until
+    _linux_hold_until = 0.0                  # the person asked: no waiting
+    with _store_errors() as store:
+        answer = store.status()
+    if answer.get("state") != "ready":
+        raise GmailError(str(answer.get("detail") or NO_SAFE_STORE))
+    with _sync_lock:
+        _migrate_linux_file()
+    return client_secret or saved_client_secret(client_id)
+
+
+def _store_signin(email: str, client_id: str, client_secret: str, token: str) -> str | None:
+    """Keep a new sign-in's secrets before gmail.json names them, and return the token this
+    one replaces (for _undo_signin). GmailError when the store refuses. Blocks."""
+    from service.config import google_tokens
+    with _sync_lock:
+        _migrate_linux_file()
+        _pending_deletes.discard(email)      # under _sync_lock no delete of it is running
+        entry = _saved_entries().get(email)
+        previous = None
+        if entry is not None:
+            previous = google_tokens.read(email, entry.get(TOKEN_FINGERPRINT_KEY) or None)
+            if previous is None and google_tokens.read_failed(email):
+                raise GmailError(_store_reason(email) or SIGNIN_NOT_SAVED)
+        try:
+            if client_secret:
+                store_client_secret(client_id, client_secret)
+            _store_token(email, token)
+        except GmailError:
+            _secret_deletes.add(client_id)       # removed later unless an account still uses it
+            if previous:                         # a half-done write may have replaced it
+                with contextlib.suppress(GmailError):
+                    _store_token(email, previous)
+            raise
+        return previous
+
+
+def _undo_signin(email: str, previous: str | None, client_id: str = "") -> None:
+    """The sign-in was stored but not saved (replaced, or the file couldn't be written): put
+    the account's earlier token back, or remove the new one. Blocks; never raises."""
+    from service.config import google_tokens
+    with _sync_lock:
+        if client_id:
+            _secret_deletes.add(client_id)
+        try:
+            if previous and email in _saved_entries():
+                _store_token(email, previous)
+                return
+        except GmailError:
+            pass
+        _confirmed_tokens.pop(email, None)
+        if not google_tokens.delete(email):
+            _pending_deletes.add(email)
+
+
+# --- Linux: what a sign-in may do ------------------------------------------------
+
+SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts"
+# Asked for on top of today's read-only consent. Each set holds the one before it.
+# calendar.events changes events on any calendar the person can edit; the narrower
+# calendar.events.owned would leave out shared ones. The People API takes nothing
+# narrower than contacts to add or change a person.
+ACCESS_SCOPES = {"read": (), "send": (SEND_SCOPE,), "full": (SEND_SCOPE, EVENTS_SCOPE, CONTACTS_SCOPE)}
+_NEEDS = {
+    "read": (SCOPE, "Harbor isn't allowed to read mail in {account}. Reconnect in Settings and allow it."),
+    "send": (SEND_SCOPE, "Harbor isn't allowed to send from {account}. Choose Allow sending in Settings."),
+    "calendar": (EVENTS_SCOPE, "Harbor isn't allowed to change the calendar in {account}. "
+                               "Reconnect in Settings and allow it."),
+    "contacts": (CONTACTS_SCOPE, "Harbor isn't allowed to change contacts in {account}. "
+                                 "Reconnect in Settings and allow it."),
+}
+
+
+def granted_access(scopes: set[str]) -> str:
+    """The largest set these scopes cover in full: a box left unticked drops it to a smaller."""
+    return next(name for name in ("full", "send", "read") if set(ACCESS_SCOPES[name]) <= scopes)
+
+
+def missing_access(account: str, need: str) -> str:
+    """"" when this account may do `need` (read, send, calendar or contacts), else the sentence
+    to show. Says nothing about an expired sign-in, which is a different repair."""
+    scope, sentence = _NEEDS[need]
+    account = str(account or "").strip().lower()
+    item = connected_accounts().get(account)
+    if item is None:
+        return locked_accounts().get(account) or "That Google account isn't connected. Connect it in Settings."
+    return "" if scope in granted_scopes(account, item) else sentence.format(account=account)
+
+
+def _access_to_ask(access: str, login_hint: str) -> str:
+    """The set the next sign-in asks for: the one named, else the account's own, else read."""
+    if access:
+        if access not in ACCESS_SCOPES:
+            raise GmailError("Harbor doesn't know that kind of Google access.")
+        return access
+    entry = _saved_entries().get(login_hint.strip().lower(), {})
+    saved = entry.get("access")
+    return saved if saved in ACCESS_SCOPES else granted_access(granted_scopes(login_hint, entry))
 
 
 def builtin_client() -> tuple[str, str]:
@@ -777,7 +1382,7 @@ def status() -> dict:
     rows = []
     for email, item in accounts.items():
         expired = bool(item.get("auth_expired"))
-        error = (SIGNIN_EXPIRED if expired else
+        error = (_say(SIGNIN_EXPIRED) if expired else
                  _errors.get(email) or sources.get(email, {}).get("error", ""))
         granted = granted_scopes(email, item)
         row = {"email": email, "workspace": bool(item.get("workspace")),
@@ -796,13 +1401,17 @@ def status() -> dict:
                                          or item.get("inferred_native_id", "") or ""),
                "calendar": has_calendar(email, item), **C.account_status(email),
                **_tasks_status(email, item)}
+        if _linux():
+            row["access"] = granted_access(granted)
+            row["can_send"] = SEND_SCOPE in granted and not expired
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
     first = rows[0] if rows else {}
+    locked = [_locked_row(email, reason) for email, reason in sorted(locked_accounts().items())]
     _, _, source = resolve_client(cfg)
-    return {"connected": bool(rows), "email": first.get("email", ""), "accounts": rows,
+    return {"connected": bool(rows), "email": first.get("email", ""), "accounts": rows + locked,
             # client_id is only ever the user's own client; the built-in one is
             # reported by its source alone, and no secret is ever returned.
-            "client_id": cfg.get("client_id", ""), "has_secret": bool(cfg.get("client_secret")),
+            "client_id": cfg.get("client_id", ""), "has_secret": bool(cfg.get("client_secret") or _linux() and _saved_client_marked()),
             "client_source": source, "builtin_client": bool(builtin_client()[0]),
             # Workspace server trouble, once for the section (only with accounts).
             "workspace_note": workspace_note(workspace) if rows else {"message": "", "detail": ""},
@@ -814,6 +1423,25 @@ def status() -> dict:
             "mail_accounts": E.native_email_accounts(), "workspace": workspace,
             # "keychain", or "file" while Keychain was unavailable (never the token itself).
             "token_storage": token_storage()}
+
+
+def _saved_client_marked() -> bool:
+    """gmail.json says the password store has the person's own client secret."""
+    with _history_config_lock:
+        return _read_file().get(CLIENT_SECRET_STORE_KEY) == KEYRING
+
+
+def _locked_row(email: str, reason: str) -> dict:
+    """A status row for an account whose sign-in can't be used now (locked_accounts)."""
+    entry = _saved_entries().get(email, {})
+    return {"email": email, "workspace": False, "workspace_full": False, "workspace_requested": False,
+            "workspace_declined": [], "last_headers_sync": None, "fresh": False, "last_error": reason,
+            "expired": False, "expired_at": None,
+            "client_source": "builtin" if entry.get("client_source") == "builtin" else "user",
+            "mail_account_id": "", "inferred_native_id": "", "calendar": False,
+            "access": granted_access(granted_scopes(email, entry)), "can_send": False,
+            "state": "needs_reconnect" if reason == SIGNIN_MISSING else "locked",
+            "message": reason, "detail": reason, "note": ""}
 
 
 # The one status line per account. Brief's sync (mail, calendar) and the
@@ -853,6 +1481,10 @@ def _workspace_problem(workspace: dict) -> tuple[str, str]:
     prepare = workspace.get("prepare") if isinstance(workspace.get("prepare"), dict) else {}
     if prepare.get("state") == "preparing":
         return "", ""
+    if _linux():
+        from service import google_workspace
+        if reason := google_workspace.unavailable():
+            return reason, reason
     if not workspace.get("uvx", True):
         from service import google_workspace
         if google_workspace.BUNDLED_UVX is not None:
@@ -862,10 +1494,12 @@ def _workspace_problem(workspace: dict) -> tuple[str, str]:
                         "this build ships no uvx")
             return ("Harbor's copy of uv is missing from the app. Reinstall Harbor, then connect Google again.",
                     "the bundled uvx is missing")
+        if _linux():
+            return google_workspace.NO_UV, "uvx was not found"
         return ("Google tools need the uv helper. Install it with: brew install uv",
                 "uvx was not found on this Mac")
     if prepare.get("state") == "failed":
-        return ("Google tools couldn't be set up. Check that this Mac is online, then choose Update settings.",
+        return (_say("Google tools couldn't be set up. Check that this Mac is online, then choose Update settings."),
                 str(prepare.get("detail") or ""))
     if not workspace.get("configured"):
         return ("Google tools aren't set up yet. Choose Update settings.",
@@ -906,7 +1540,7 @@ def account_state(row: dict, workspace: dict | None = None) -> dict:
         return {"state": "attention", "message": detail if developer and detail else plain, "detail": detail}
     if row.get("expired"):
         return {"state": "expired", "message": "Sign-in expired. Reconnect to keep this account up to date.",
-                "detail": SIGNIN_EXPIRED}
+                "detail": _say(SIGNIN_EXPIRED)}
     mail = str(row.get("last_error") or "")
     if mail and mail != _SETTING_UP:
         return attention(_plain_mail_error(mail), mail)
@@ -966,7 +1600,7 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
     if cached.get("token") and time.time() < cached.get("expires", 0) - 60:
         return cached["token"]  # Another part refreshed it while this one waited.
     if (connected_accounts().get(email) or {}).get("auth_expired"):
-        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
+        raise GmailError(_say("Google sign-in expired; reconnect this account in Settings ▸ Privacy"))
     response = await http.post(TOKEN_URL, data={
         "client_id": cfg.get("client_id", ""), "client_secret": cfg.get("client_secret", ""),
         "refresh_token": cfg.get("refresh_token", ""), "grant_type": "refresh_token"})
@@ -979,10 +1613,10 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
         if body.get("error") == "invalid_grant":
             # Testing-mode tokens for restricted scopes end after 7 days.
             _mark_expired(email, cfg)
-            raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
+            raise GmailError(_say("Google sign-in expired; reconnect this account in Settings ▸ Privacy"))
         raise GmailError("Google token refresh failed")
     if body.get("scope") and SCOPE not in str(body["scope"]).split():
-        raise GmailError("Gmail read access is missing; reconnect this account in Settings ▸ Privacy")
+        raise GmailError(_say("Gmail read access is missing; reconnect this account in Settings ▸ Privacy"))
     if not _still_connected():
         raise GmailError("Gmail connection changed during refresh")
     _access[email] = {"token": body["access_token"], "expires": time.time() + float(body.get("expires_in", 3600))}
@@ -1030,7 +1664,7 @@ def _announce_expired(email: str, stamp: int) -> None:
         from service.assistant.store import signin_expired_key
         hub.publish_sync({"type": "google_signin_expired", "account": email,
                           "expired_at": stamp, "title": "Google sign-in expired",
-                          "body": "Reconnect in Settings ▸ Privacy."},
+                          "body": _say("Reconnect in Settings ▸ Privacy.")},
                          dedupe_key=signin_expired_key(email, stamp))
     except Exception as exc:  # noqa: BLE001 — Settings still shows Reconnect
         print(f"[gmail] expired sign-in notice failed: {type(exc).__name__}", flush=True)
@@ -2043,13 +2677,18 @@ async def run() -> None:
 async def begin_authorization(client_id: str, client_secret: str = "",
                               timeout: float = 300.0, mail_account_id: str = "", *,
                               include_receipt: bool = False, client_source: str = "user",
-                              login_hint: str = "") -> str | dict:
+                              login_hint: str = "", access: str = "") -> str | dict:
     """Start the loopback listener and return the Google consent URL.
 
     `client_source` "builtin" signs in with the shipped client (it is not
     saved as the user's own); `login_hint` names the account a Reconnect is
-    for."""
+    for. `access` (Linux only) is the set to ask for: "read", "send" or "full"
+    (ACCESS_SCOPES); without it a reconnect asks for what the account had."""
     global _pending_flow, _flow_generation
+    linux = _linux()
+    if linux:
+        access = _access_to_ask(access, login_hint)
+        client_secret = await asyncio.to_thread(_prepare_signin, client_id, client_secret)
     _withdraw_history_configuration()
     _flow_generation += 1
     generation = _flow_generation
@@ -2072,7 +2711,12 @@ async def begin_authorization(client_id: str, client_secret: str = "",
             query = parse_qs(urlparse(line.split(" ")[1]).query) if " " in line else {}
             if query.get("state", [""])[0] != state or generation != _flow_generation:
                 return writer.close()  # Unrelated/stale callbacks cannot consume the active flow.
-            if query.get("code"):
+            if linux:
+                answer = await _settle(flow, query)
+                if answer is None:
+                    return writer.close()
+                message = answer[1]
+            elif query.get("code"):
                 email = await _finish(client_id, client_secret, query["code"][0], verifier, redirect,
                                       generation=generation, mail_account_id=mail_account_id,
                                       client_source=client_source)
@@ -2114,7 +2758,12 @@ async def begin_authorization(client_id: str, client_secret: str = "",
         raise GmailError("This sign-in attempt was replaced by another attempt. Try again.")
     port = server.sockets[0].getsockname()[1]
     redirect = f"http://127.0.0.1:{port}"
-    _pending_flow = {"server": server}
+    _pending_flow = flow = {"server": server}
+    if linux:
+        # What complete_from_pasted_url needs; in memory only, and gone with the flow.
+        flow.update(state=state, verifier=verifier, redirect=redirect, port=port, generation=generation,
+                    used=False, deadline=time.monotonic() + timeout, done=done, client_id=client_id,
+                    client_secret=client_secret, client_source=client_source, access=access)
 
     async def expire() -> None:
         global _pending_flow, _flow_generation
@@ -2135,7 +2784,7 @@ async def begin_authorization(client_id: str, client_secret: str = "",
     asyncio.create_task(expire())
     query = {
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-        "scope": " ".join(_consent_scopes()),
+        "scope": " ".join(_consent_scopes() + (ACCESS_SCOPES[access] if linux else ())),
         "code_challenge": challenge, "code_challenge_method": "S256",
         "state": state, "access_type": "offline", "prompt": "consent"}
     if login_hint:
@@ -2144,8 +2793,104 @@ async def begin_authorization(client_id: str, client_secret: str = "",
     return {"auth_url": url, "generation": generation} if include_receipt else url
 
 
+SIGNIN_OVER = "That Google sign-in has ended. Start it again."
+WRONG_PAGE = ("That isn't the address Harbor is waiting for. Copy the whole address of the page "
+              "Google sent you to, then paste it again.")
+GOOGLE_UNREACHABLE = "Harbor couldn't reach Google to finish the sign-in. Check your connection, then try again."
+
+
+async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
+    """Finish a Linux sign-in from the parameters Google returned, once, whichever way they
+    came (the listener or a pasted address). (connected, what to say, address), or None when
+    this sign-in is over or already being finished. `query`'s state is checked by the caller."""
+    global _flow_generation
+    generation = flow["generation"]
+    if flow["used"] or generation != _flow_generation or time.monotonic() >= flow["deadline"]:
+        return None
+    codes = query.get("code") or []
+    if not codes and not query.get("error"):
+        return None
+    flow["used"] = True
+    stored: dict = {}
+    email, message = "", ""
+    try:
+        if codes:
+            email = await _finish(flow["client_id"], flow["client_secret"], codes[0], flow["verifier"],
+                                  flow["redirect"], generation=generation, client_source=flow["client_source"],
+                                  access=flow["access"], stored=stored) or ""
+        elif query["error"][0] == "access_denied":
+            message = CANCELLED_OR_NOT_TESTER if flow["client_source"] == "builtin" else CANCELLED
+        else:
+            message = "Google sign-in was declined or cancelled. Your existing accounts were kept."
+    except GmailError as exc:
+        message = str(exc)
+    except httpx.HTTPError:
+        message = GOOGLE_UNREACHABLE
+    except Exception as exc:  # noqa: BLE001 - its text could quote Google's answer
+        print(f"[gmail] sign-in failed: {type(exc).__name__}", flush=True)
+        message = SIGNIN_NOT_SAVED
+    finally:
+        if not email and stored:
+            await asyncio.to_thread(_undo_signin, stored["email"], stored["previous"], flow["client_id"])
+    if generation != _flow_generation:
+        return None
+    if email:
+        _authorization.update(state="connected", email=email, error="")
+        message = "Google connected. You can close this tab and return to Harbor."
+    else:
+        _authorization.update(state="failed", error=message)
+    _flow_generation += 1
+    return bool(email), message, email
+
+
+async def complete_from_pasted_url(url: str) -> str:
+    """Finish the sign-in now waiting from the address of the page Google sent the browser to,
+    for a browser that can't reach this computer. Returns the connected address; GmailError
+    with the reason otherwise. A wrong address leaves the sign-in waiting; the right one
+    works once, and only until the sign-in expires."""
+    flow = _pending_flow
+    if (not flow or "state" not in flow or flow["used"] or flow["generation"] != _flow_generation
+            or time.monotonic() >= flow["deadline"]):
+        raise GmailError(SIGNIN_OVER)
+    text = url.strip() if isinstance(url, str) else ""
+    try:
+        if not text or len(text) > 8192 or any(ord(c) < 33 or ord(c) == 127 for c in text):
+            raise ValueError
+        parts = urlparse(text)
+        if (parts.scheme != "http" or parts.hostname != "127.0.0.1" or parts.port != flow["port"]
+                or parts.username is not None or parts.password is not None
+                or parts.path not in ("", "/") or parts.params):
+            raise ValueError
+        query = parse_qs(parts.query, max_num_fields=20)
+        states = query.get("state") or []
+        if len(states) != 1 or len(query.get("code") or []) > 1:
+            raise ValueError
+        if not secrets.compare_digest(states[0].encode("utf-8"), flow["state"].encode("utf-8")):
+            raise ValueError
+        if not query.get("code") and not query.get("error"):
+            raise ValueError
+    except ValueError:                       # unreadable, or not this sign-in's address
+        raise GmailError(WRONG_PAGE) from None
+    answer = await _settle(flow, query)
+    flow["done"].set()                       # close the listener
+    if answer is None:
+        raise GmailError(SIGNIN_OVER)
+    connected, message, email = answer
+    if not connected:
+        raise GmailError(message)
+    return email
+
+
+def _google_account_taken(email: str) -> bool:
+    """The address is already connected here as another kind of mail account."""
+    from service.providers.mail import accounts
+    return email in accounts.own()
+
+
 async def _finish(client_id, client_secret, code, verifier, redirect, *,
-                  generation: int, mail_account_id: str = "", client_source: str = "user") -> str | None:
+                  generation: int, mail_account_id: str = "", client_source: str = "user",
+                  access: str = "", stored: dict | None = None) -> str | None:
+    linux = _linux()
     if generation != _flow_generation:
         return None
     async with httpx.AsyncClient(timeout=30) as http:
@@ -2156,6 +2901,12 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         if generation != _flow_generation:
             return None
         body = response.json()
+        if linux and not (response.status_code == 200 and isinstance(body, dict)
+                          and all(isinstance(body.get(k), str) and body[k] for k in ("refresh_token", "access_token"))):
+            refused = str(body.get("error") or "") if isinstance(body, dict) else ""
+            raise GmailError("Google didn't accept this app's client secret. Check it in Settings, then try again."
+                             if refused == "invalid_client" else
+                             "Google didn't finish the sign-in. Try again.")
         if response.status_code != 200 or not body.get("refresh_token"):
             why = body.get("error_description") or body.get("error") or response.status_code
             hint = (" — paste your OAuth client secret in Settings ▸ Privacy and try again"
@@ -2170,6 +2921,10 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
                                  headers={"Authorization": f"Bearer {body['access_token']}"})
         data = profile.json() if profile.content else {}
         email = data.get("emailAddress", "")
+    if linux and (profile.status_code != 200 or not isinstance(email, str)
+                  or not re.fullmatch(r"[^\s/\\@\x00-\x1f\x7f]{1,64}@[^\s/\\@\x00-\x1f\x7f]{1,255}", email.strip())):
+        raise GmailError("Google wouldn't let Harbor open that mailbox. Check that the account has Gmail, "
+                         "then try again.")
     if profile.status_code != 200 or not email:
         detail = (data.get("error") or {}) if isinstance(data.get("error"), dict) else {}
         reason = detail.get("message") or f"HTTP {profile.status_code}"
@@ -2177,6 +2932,15 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
     if generation != _flow_generation:
         return
     email = email.strip().lower()
+    if linux:
+        if await asyncio.to_thread(_google_account_taken, email):
+            raise GmailError("This address is already connected another way. Remove it in Settings first.")
+        # Before anything names this sign-in: its secrets are in the store, read back.
+        previous = await asyncio.to_thread(_store_signin, email, client_id, client_secret, body["refresh_token"])
+        if stored is not None:
+            stored.update(email=email, previous=previous)
+        if generation != _flow_generation:
+            return None
     # "Learn from my use" keeps no content from now on (its Google latch,
     # service/inference/use_log.py): set before the account is saved and fetched.
     _set_use_log_latch()
@@ -2209,7 +2973,8 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
                            # This consent asked for the Workspace scopes; any
                            # missing from `granted` were declined, not unasked.
                            "workspace_requested": True,
-                           **({"client_source": "builtin"} if builtin else {})}
+                           **({"client_source": "builtin"} if builtin else {}),
+                           **({"access": access or "read"} if linux else {})}
         # The built-in client is never saved as the user's own: the top-level
         # client stays whatever the user configured (possibly none).
         _save_config({"client_id": cfg.get("client_id", "") if builtin else client_id,
@@ -2262,6 +3027,11 @@ def reconnect_client(account: str) -> tuple[str, str, str] | None:
     again with, or None when it isn't connected. A built-in sign-in uses the
     client this build ships."""
     item = connected_accounts().get(account.strip().lower())
+    if item is None and _linux():
+        # Named, but its secrets can't be read: reconnecting is the way to repair it.
+        item = _saved_entries().get(account.strip().lower())
+        if item is not None:
+            item = {**item, "client_secret": _client_secrets.get(str(item.get("client_id") or ""), "")}
     if item is None:
         return None
     if item.get("client_source") == "builtin":
@@ -2302,6 +3072,8 @@ def adopt_workspace_updates(updates: dict[str, dict]) -> int:
     newer refresh token (saved to Keychain like any other) or scopes it added on
     demand. Only for accounts still connected; values are never logged."""
     changed = 0
+    if _linux():
+        return 0                    # the server there signs nobody in: its copies are only read
     with _config_transaction():
         cfg = load_config()
         accounts = connected_accounts(cfg)
@@ -2454,7 +3226,7 @@ async def disconnect(account: str = "") -> dict:
         # token can't be revoked without reading it). Any other such account is
         # kept, so the file is deleted only when no account is left in it.
         with _history_config_lock:
-            marked = _keychain_emails(_read_file())
+            marked = {email for _, email in _token_slots(_read_file())} if _linux() else _keychain_emails(_read_file())
         wanted = marked if not account else {account.strip().lower()} & marked
         unreadable = wanted - set(removed)
         forget = set(removed) | unreadable
@@ -2478,6 +3250,8 @@ async def disconnect(account: str = "") -> dict:
                           "accounts": accounts}, forget=forget)
         else:
             with _history_config_lock, _file_lock():
+                if _linux():
+                    _queue_linux_deletes(_read_file(), {}, set())
                 CONFIG_PATH.unlink(missing_ok=True)
                 _observe_history_config({})
                 _pending_deletes.update(forget & marked)
