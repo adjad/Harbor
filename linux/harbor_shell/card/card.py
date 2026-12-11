@@ -175,6 +175,7 @@ class Card:
 
     def forget_pages(self, then: str) -> None:
         """Throws away every page with all it holds, and shows `then` newly made. For after a reset."""
+        self._unsay()
         self._questions.refuse_all()
         self._next_question()
         for page, host in self._hosts.items():
@@ -549,6 +550,15 @@ class Card:
     def _seen_it(self) -> None:
         self.window.child_focus(Gtk.DirectionType.TAB_FORWARD)      # or the keyboard would be nowhere
         self.keep("")
+
+    def _unsay(self) -> None:
+        if self._notice_timer:
+            GLib.source_remove(self._notice_timer)
+            self._notice_timer = 0
+        self.line.set_text("")
+        if self.line.get_visible():
+            self.line.set_visible(False)
+            self.came_back()
 
     def set_recording(self, on: bool) -> None:
         self.recording.set_visible(on)

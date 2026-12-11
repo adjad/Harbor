@@ -408,7 +408,9 @@ def after_a_reset():
     check("there is a chat to forget", bool(old.model.turns) or bool(old.model.chats))
     old.model.box = "half a question"
     old.model.ctx.hold("test")
+    card.notice("Text to Priya: Sent")
     app.service.events.emit({"type": "was_reset", "left": []})
+    check("a notice from before is gone", "Priya" not in card.line.get_text(), card.line.get_text())
     new = card.widget("ask")
     check("every page is made anew", new is not old and card.widget("tall") is None and card.widget("day") is None)
     check("the old page is gone from the card", old.get_parent() is None and not card.state.holding("ask:test"))
@@ -430,9 +432,11 @@ def what_a_reset_left():
     """Nothing else says it, so it stays until the person closes it."""
     card, sentence = app.card, "Your passwords could not be deleted: the keyring is locked."
     closer = lambda: button(card.window, "Close this message")      # noqa: E731
+    card.notice("Text to Priya: Sent")
     app.service.events.emit({"type": "was_reset", "left": [sentence]})
     yield Until(lambda: closer() and not card.reveal.moving, 5)
     check("what a reset could not delete is said", f"Harbor was reset. {sentence}" in words(card.window), words(card.window))
+    check("and nothing from before", not card.line.get_visible() and "Priya" not in words(card.window), words(card.window))
     yield from picture("left-behind")
     check("the whole card is on the screen with it", *on_screen())
     card.notice("Something else.")
