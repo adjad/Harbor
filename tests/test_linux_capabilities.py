@@ -7,10 +7,14 @@ Fake features and invented data only: no D-Bus, no model, no socket, no account.
 from __future__ import annotations
 
 import asyncio
+import dis
+import importlib
+import inspect
 import pkgutil
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,7 +41,8 @@ def as_linux(monkeypatch):
     monkeypatch.setattr(hostplatform, "IS_MACOS", False)
     monkeypatch.setattr(hostplatform, "IS_INTEL_MAC", False)
     monkeypatch.setattr(executors, "_handlers", {})
-    monkeypatch.setattr(executors, "_running", set())
+    monkeypatch.setattr(executors, "_running", {})
+    monkeypatch.setattr(executors, "_starts", {})
     monkeypatch.setattr(executors, "_closing", False)
     monkeypatch.setattr(capabilities, "_tasks", [])
 
@@ -127,9 +132,35 @@ def test_a_tool_turned_on_keeps_its_own_switch(monkeypatch):
     assert REGISTRY[name].unavailable_reason == ""
 
 
-def test_two_files_naming_one_tool_must_both_say_it_works():
-    use(a=Feature({"get_upcoming": ""}), b=Feature({"get_upcoming": "Invented."}))
-    assert REGISTRY["get_upcoming"].unavailable_reason == "Invented."
+@pytest.mark.parametrize("claim", ["", "Invented."])
+def test_only_the_owner_can_turn_a_tool_on_or_off(claim):
+    """mail claiming a calendar tool: refused, whichever way it answers."""
+    mail, calendar = Feature({"view_emails": "", "get_upcoming": claim}), Feature({"get_upcoming": NO_ACCOUNT})
+    capabilities.use_features({"mail": mail, "calendar": calendar}, capabilities.OWNERS)
+    hostplatform.hide_mac_only_tools()
+    assert REGISTRY["get_upcoming"].unavailable_reason == NO_ACCOUNT
+    assert REGISTRY["view_emails"].unavailable_reason == ""         # its own still work
+    assert list(capabilities.declared()["mail"]) == ["view_emails"]
+    assert [row[:2] for row in capabilities.doctor()] == [("mail", "missing")]
+    calendar.state = {"get_upcoming": ""}
+    capabilities.changed("calendar")
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""
+
+
+def test_a_claim_with_no_owner_there_turns_nothing_on():
+    capabilities.use_features({"mail": Feature({"get_upcoming": "", "run_applescript": "", "web_search": "No."})},
+                              capabilities.OWNERS)
+    hostplatform.hide_mac_only_tools()
+    for tool in ("get_upcoming", "run_applescript"):
+        assert REGISTRY[tool].unavailable_reason == hostplatform.MAC_ONLY_TOOLS[tool]
+    assert REGISTRY["web_search"].unavailable_reason == ""          # nor off: it is nobody's
+
+
+def test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one():
+    owned = [tool for tools in capabilities.OWNERS.values() for tool in tools]
+    assert len(owned) == len(set(owned))
+    assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == {"run_applescript"}      # only a Mac can
+    assert hostplatform.LINUX_ONLY_TOOLS <= set(owned)
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("invented"), SystemExit(3), {"get_upcoming": None},
@@ -263,17 +294,18 @@ def test_a_mac_never_reads_a_feature_file(monkeypatch):
 GOOD = "AREA = 'invented_good'\nTOOLS = {'get_upcoming': ()}\ndef tools(): return {'get_upcoming': ''}\n"
 
 
-def files(tmp_path, monkeypatch, **sources):
+def files(tmp_path, monkeypatch, owners, **sources):
     from service.linux import features
     for name, source in sources.items():
         (tmp_path / f"{name}.py").write_text(source)
     monkeypatch.setattr(features, "__path__", [str(tmp_path)])
-    capabilities.use_features(None)
+    capabilities.use_features(None, owners)
     hostplatform.hide_mac_only_tools()
 
 
 def test_features_are_found_by_file_name_and_a_bad_one_stops_nothing(tmp_path, monkeypatch):
-    files(tmp_path, monkeypatch, invented_good=GOOD,
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming",)},
+          invented_good=GOOD,
           invented_bad="raise RuntimeError('invented')\n",
           invented_misnamed="AREA = 'other'\nTOOLS = {}\ndef tools(): return {}\n",
           invented_silent="AREA = 'invented_silent'\ndef tools(): return {'view_emails': ''}\n",
@@ -287,9 +319,32 @@ def test_features_are_found_by_file_name_and_a_bad_one_stops_nothing(tmp_path, m
         "invented_bad", "invented_misnamed", "invented_silent", "invented_shifty"}
 
 
+def test_tools_that_cannot_be_read_are_hidden_all_the_same(tmp_path, monkeypatch):
+    # web_search stands for a Linux-only tool: no fallback list hides it.
+    files(tmp_path, monkeypatch, {"invented_web": ("web_search", "view_emails")},
+          invented_web="AREA = 'invented_web'\nTOOLS = dict(web_search=(), view_emails=())\n"
+                       "def tools(): return dict.fromkeys(TOOLS, '')\n")
+    for tool in ("web_search", "view_emails"):
+        assert "couldn't check" in REGISTRY[tool].unavailable_reason and tool not in routable_tool_names()
+    assert [row[:2] for row in capabilities.doctor()] == [("invented_web", "missing")]
+
+
+def test_a_file_that_forgets_a_tool_of_its_own_does_not_leave_it_on_offer(tmp_path, monkeypatch):
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming", "web_search")}, invented_good=GOOD)
+    assert "couldn't check" in REGISTRY["web_search"].unavailable_reason
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""
+
+
+def test_a_file_slow_to_load_is_named_in_the_log(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(capabilities, "_SLOW_LOAD_S", 0.0)
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming",)}, invented_good=GOOD)
+    assert any("invented_good" in line and "to load" in line for line in caplog.messages)
+
+
 @pytest.mark.parametrize("trouble", ["raise SystemExit(1)", "import no_such_module_invented", "def broken(:"])
 def test_a_file_that_cannot_load_still_has_its_tools_hidden(tmp_path, monkeypatch, trouble):
-    files(tmp_path, monkeypatch, invented_good=GOOD, invented_web=f"""AREA = "invented_web"
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming",), "invented_web": ("web_search", "view_emails")},
+          invented_good=GOOD, invented_web=f"""AREA = "invented_web"
 TOOLS: dict[str, tuple[str, ...]] = {{
     "web_search": (),       # stands for a Linux-only tool
 
@@ -363,13 +418,19 @@ def test_routers_are_mounted_after_the_services_own_routes():
     assert any(row["name"] == "invented" and "/taken" in row["text"] for row in report["checks"])
 
 
+def _live():
+    router = APIRouter()
+    router.websocket("/linux/live")(lambda socket: None)
+    return router
+
+
 def _leaves():
     raise SystemExit(1)
 
 
 @pytest.mark.parametrize("given", [
     lambda: [object()], lambda: [None, routed("/linux/later")], lambda: None, _leaves,
-    lambda: [APIRouter(on_startup=[lambda: None])]])
+    lambda: [APIRouter(on_startup=[lambda: None])], lambda: [_live()]])
 def test_a_router_that_cannot_be_mounted_stops_nothing(given):
     client = served(bad=Feature({}, routers=given), good=Feature({}, routers=lambda: [routed("/linux/good")]))
     with client:                                             # the service still starts
@@ -561,6 +622,7 @@ def test_a_send_runs_its_executor_with_no_shell_connected(hub):
     seen = []
 
     async def send(event):
+        executors.begin()
         seen.append(event)
         return {"ok": True}
     executors.register("send_email", send)
@@ -600,9 +662,102 @@ def test_only_a_raised_proof_counts_as_not_sent(hub):
         assert not executors.available("send_email")
 
 
+def test_an_async_executor_that_tries_to_stop_harbor_does_not(hub):
+    async def send(event):
+        raise SystemExit(3)
+
+    async def scenario():
+        executors.register("send_email", send)
+        result = await outbox.request("send_email", {"to": "pat@example.com"})
+        await asyncio.sleep(0)
+        return result
+    result = asyncio.run(scenario())
+    assert (result["ok"], result["status"]) == (False, "unknown")
+
+
+def _own_functions(function):
+    """The functions of Harbor's own that `function` names, imports inside it included."""
+    def blocks(code):
+        yield code
+        for part in code.co_consts:
+            if isinstance(part, types.CodeType):
+                yield from blocks(part)
+
+    def plain(value):
+        value = inspect.unwrap(value) if callable(value) else None
+        value = getattr(value, "__func__", value)
+        return value if isinstance(value, types.FunctionType) and value.__module__.startswith("service") else None
+    words, named = set(), []
+    for code in blocks(function.__code__):
+        module = ""
+        for step in dis.get_instructions(code):
+            if step.opname == "IMPORT_NAME":
+                module = step.argval
+            elif step.opname == "IMPORT_FROM" and module.startswith("service"):
+                named.append(getattr(importlib.import_module(module), step.argval, None))
+        named += [function.__globals__.get(name) for name in code.co_names]
+        for value in code.co_consts:
+            words.update([value] if isinstance(value, str) else
+                         [one for one in value if isinstance(one, str)] if isinstance(value, (tuple, frozenset)) else [])
+    return words, {found for value in named if (found := plain(value))}
+
+
+def _actions_of(tool):
+    """The sends and calendar or reminder changes a tool's code asks the outbox for."""
+    todo, seen, found = [inspect.unwrap(tool.func)], set(), set()
+    while todo:
+        function = todo.pop()
+        if function in seen or function is outbox.request:
+            continue
+        seen.add(function)
+        words, called = _own_functions(function)
+        if outbox.request in called:
+            found |= words & (outbox.OUTBOUND | outbox.NATIVE)
+        todo += called
+    return found
+
+
+def test_every_tool_that_acts_is_known_to_need_its_executor():
+    acting = {name: kinds for name, tool in REGISTRY.items()
+              if getattr(inspect.unwrap(tool.func), "__module__", "").startswith("service")
+              and (kinds := _actions_of(tool))}
+    assert {"send_email", "commit_private_meeting", "clear_reminders"} <= set(acting)      # the search works
+    assert set(acting) - set(capabilities.NEEDS) == set(), "add these to capabilities.NEEDS"
+    for name, kinds in acting.items():
+        assert {one for need in capabilities.NEEDS[name] for one in need.split("|")} <= kinds, name
+    # The scheduler sends it later, so its own code asks for nothing.
+    assert set(capabilities.NEEDS) - set(acting) == {"schedule_send"}
+
+
+def test_a_meeting_is_not_offered_without_a_calendar_to_put_it_in():
+    use(calendar=Feature({"commit_private_meeting": ""}))
+    assert "isn't running" in REGISTRY["commit_private_meeting"].unavailable_reason
+    executors.register("create_calendar_event", lambda event: dict(CREATED))
+    assert REGISTRY["commit_private_meeting"].unavailable_reason == ""
+
+
+def test_send_chat_is_not_offered_until_a_chat_app_is_connected():
+    # It reaches an executor only for WhatsApp, which needs the Mac app; Slack and Discord
+    # are sent by the service itself. So it needs no executor, but it does need a connected app.
+    use()
+    assert "send_chat" not in routable_tool_names() and REGISTRY["send_chat"].unavailable_reason
+    assert "send_whatsapp" not in {kind for kinds in capabilities.NEEDS.values() for kind in kinds}
+
+
+@pytest.mark.parametrize("kinds", [["send_email"], ["create_reminder", "send_message"], ["send_email", "send_email"]])
+def test_reset_names_the_unfinished_action_and_nothing_in_it(kinds):
+    said = executors.unfinished(kinds)
+    assert said.count("didn't finish in time.") == len(set(kinds)) and "_" not in said
+    assert ("email" in said) is ("send_email" in kinds) and ("reminder" in said) is ("create_reminder" in kinds)
+
+
+def test_every_action_has_a_name_for_the_person():
+    assert outbox.OUTBOUND | outbox.NATIVE <= set(executors._WHAT) | {"send_whatsapp"}
+
+
 def test_a_calendar_write_is_claimed_once_and_its_receipt_saved(hub):
     calls = []
-    executors.register("create_calendar_event", lambda event: calls.append(event) or dict(CREATED))
+    executors.register("create_calendar_event", lambda event: executors.begin() or calls.append(event) or dict(CREATED))
     key = "capture:invented"
     for _ in range(2):                                       # the second reuses the saved receipt
         assert asyncio.run(outbox.request("create_calendar_event", dict(EVENT), idempotency_key=key)) == CREATED
@@ -638,6 +793,7 @@ def test_a_stop_or_a_timeout_never_cuts_a_send_in_half(hub, stop):
         started, release, sent = asyncio.Event(), asyncio.Event(), []
 
         async def send(event):
+            executors.begin()
             started.set()
             await release.wait()
             sent.append(event["to"])
@@ -667,6 +823,7 @@ def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, p
             started, ended = asyncio.Event(), []
 
             async def work(event):
+                executors.begin()
                 started.set()
                 try:
                     await asyncio.sleep(0.05 if enough else 30)
@@ -676,7 +833,7 @@ def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, p
             undo = executors.register(kind, work)
             asked = asyncio.create_task(outbox.request(kind, dict(payload)))
             await started.wait()
-            assert await executors.finish(5 if enough else 0.05) == (0 if enough else 1)
+            assert await executors.finish(5 if enough else 0.05) == ([] if enough else [kind])
             result = await asyncio.wait_for(asked, 5)
             assert result["status"] == ("succeeded" if enough else "unknown") and ended == [True]
             # Nothing new starts while Harbor is closing, and that is said as it is.
@@ -689,7 +846,6 @@ def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, p
 
 
 def test_shutdown_and_reset_both_let_actions_finish_first():
-    import inspect
     from service import harbor_reset, main
     shutdown = inspect.getsource(main.lifespan)
     assert shutdown.index("executors.finish(") < shutdown.index("for task in (cache_sweep_task")
@@ -699,7 +855,10 @@ def test_shutdown_and_reset_both_let_actions_finish_first():
 
 def test_a_reset_reports_an_action_it_had_to_cut_off(hub, monkeypatch):
     from service import harbor_reset
+    from service.assistant import behavior_runtime
     monkeypatch.setattr(harbor_reset, "ACTIONS_TIMEOUT", 0.05)
+    # For good in a real reset; here it would leave the next forget_all() waiting forever.
+    monkeypatch.setattr(behavior_runtime, "stop_for_reset", lambda: None)
 
     async def scenario():
         started = asyncio.Event()
@@ -745,6 +904,7 @@ def test_a_calendar_change_is_never_replayed_to_a_shell(hub, outcome, state):
                 raise asyncio.CancelledError           # the process ended before the receipt
             if isinstance(outcome, Exception):
                 raise outcome
+            executors.begin()
             return dict(outcome)
         executors.register("create_calendar_event", write)
         result = await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:seen")
@@ -784,6 +944,7 @@ def test_two_requests_for_one_reminder_share_one_write(hub):
         started, release, calls = asyncio.Event(), asyncio.Event(), []
 
         async def write(event):
+            executors.begin()
             calls.append(event)
             started.set()
             await release.wait()
@@ -838,6 +999,7 @@ def test_an_action_is_confirmed_before_its_executor_runs(hub, monkeypatch, appro
             return approved
 
     def write(event):
+        executors.begin()
         order.append("write")
         return dict(CREATED)
     use(calendar=Feature({"add_calendar_event": ""}))
@@ -854,6 +1016,7 @@ def test_a_stop_or_a_timeout_never_cuts_an_action_in_half(hub, stop):
         started, release = asyncio.Event(), asyncio.Event()
 
         async def write(event):
+            executors.begin()
             started.set()
             await release.wait()
             return dict(CREATED)
@@ -874,6 +1037,171 @@ def test_a_stop_or_a_timeout_never_cuts_an_action_in_half(hub, stop):
         # The late receipt was saved, and answers the next request.
         assert await outbox.request("create_calendar_event", dict(EVENT), idempotency_key="capture:slow") == CREATED
     asyncio.run(scenario())
+
+
+ACTIONS = [("send_email", {"to": "pat@example.com"}, "not_attempted"),
+           ("send_message", {"to": "+15555550100", "text": "Hi"}, "not_attempted"),
+           ("create_calendar_event", EVENT, "failed"),
+           ("create_reminder", {"title": "Invented reminder", "commitment_kind": "reminder",
+                                "due_ts": 2_000_000_000.0}, "failed")]
+
+
+@pytest.mark.parametrize("where", ["loop", "to_thread", "carried"])
+@pytest.mark.parametrize("stop", ["timeout", "cancel", "quit"])
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_nothing_starts_once_the_person_has_been_answered(hub, kind, payload, status, stop, where):
+    """The slow part comes first: looking something up, fetching the mail to forward."""
+    async def scenario():
+        executors.bind(asyncio.get_running_loop())
+        looking, carry_on, left, refused = asyncio.Event(), asyncio.Event(), [], []
+
+        def leave(start=None):
+            try:
+                if start is None:
+                    executors.begin()
+                elif not start.begin():
+                    raise executors.NotAttempted(executors.TOO_LATE)
+            except executors.NotAttempted as late:
+                refused.append(str(late))
+                raise
+            left.append(kind)
+
+        async def work(event):
+            looking.set()
+            try:
+                await carry_on.wait()
+            except asyncio.CancelledError:
+                pass                                        # a thread would carry on too
+            if where == "loop":
+                leave()
+            elif where == "to_thread":
+                await asyncio.to_thread(leave)
+            else:                                           # run_in_executor passes no context on
+                await asyncio.get_running_loop().run_in_executor(None, leave, executors.start())
+            return dict(CREATED)
+        executors.register(kind, work)
+        asked = asyncio.create_task(outbox.request(kind, dict(payload), 0.05 if stop == "timeout" else 30))
+        await asyncio.wait_for(looking.wait(), 5)
+        running = list(executors._running)
+        if stop == "timeout":
+            result = await asked
+            assert (result["ok"], result["status"], result["error"]) == (False, status, executors.TOO_LATE)
+            assert result.get("dispatch_started", False) is False
+        elif stop == "cancel":
+            asked.cancel()
+            assert isinstance((await asyncio.gather(asked, return_exceptions=True))[0], asyncio.CancelledError)
+        else:
+            assert await executors.finish(0.01)
+        carry_on.set()
+        await asyncio.gather(*running, return_exceptions=True)
+        if stop == "quit":
+            assert (await asked)["ok"] is False
+        await asyncio.sleep(0)
+        assert left == [] and refused == [executors.TOO_LATE]
+        assert not executors._starts and not executors._running and not outbox._pending
+    try:
+        asyncio.run(scenario())
+    finally:
+        executors.bind(None)
+
+
+def test_a_change_refused_for_being_late_can_be_asked_for_again(hub):
+    async def scenario():
+        carry_on, wrote = asyncio.Event(), []
+
+        async def write(event):
+            await carry_on.wait()
+            executors.begin()
+            wrote.append(event)
+            return dict(CREATED)
+        executors.register("create_calendar_event", write)
+        ask = lambda seconds: outbox.request("create_calendar_event", dict(EVENT), seconds,  # noqa: E731
+                                             idempotency_key="capture:late")
+        assert (await ask(0.05))["status"] == "failed"
+        carry_on.set()
+        await asyncio.gather(*executors._running)
+        assert wrote == []
+        assert await ask(5) == CREATED and len(wrote) == 1
+    asyncio.run(scenario())
+
+
+def test_harbors_own_writes_and_the_action_that_started_them_never_touch_each_other(hub):
+    """A sync created during a change inherits its context. Nobody waits for the sync."""
+    async def scenario():
+        looking, carry_on, wrote = asyncio.Event(), asyncio.Event(), []
+
+        async def sync(after):
+            await after.wait()
+            with executors.unwaited():
+                executors.begin()
+                await asyncio.to_thread(executors.begin)
+                wrote.append("sync")
+        now, later, syncs = asyncio.Event(), asyncio.Event(), []
+        now.set()
+
+        async def write(event):
+            syncs.extend([asyncio.create_task(sync(now)), asyncio.create_task(sync(later))])
+            await syncs[0]
+            looking.set()
+            await carry_on.wait()
+            executors.begin()
+            wrote.append("change")
+            return dict(CREATED)
+        executors.register("create_calendar_event", write)
+        # The sync began, but the change itself had not: it is still refused for being late.
+        assert (await outbox.request("create_calendar_event", dict(EVENT), 0.2))["status"] == "failed"
+        assert looking.is_set()
+        later.set()
+        await syncs[1]                                      # not refused with the change
+        carry_on.set()
+        await asyncio.gather(*executors._running)
+        assert wrote == ["sync", "sync"]
+        executors._closing = True
+        with pytest.raises(executors.NotAttempted, match="closing"):
+            with executors.unwaited():
+                pytest.fail("started while Harbor was closing")
+    asyncio.run(scenario())
+
+
+def test_one_of_two_waiting_requests_giving_up_stops_nothing(hub):
+    async def scenario():
+        looking, carry_on = asyncio.Event(), asyncio.Event()
+        kind, payload, _ = ACTIONS[3]
+
+        async def write(event):
+            looking.set()
+            await carry_on.wait()
+            executors.begin()
+            return {**CREATED, "title": payload["title"], "due_ts": payload["due_ts"]}
+        executors.register(kind, write)
+        stays = asyncio.create_task(outbox.request(kind, dict(payload), 30))
+        await asyncio.wait_for(looking.wait(), 5)
+        assert (await outbox.request(kind, dict(payload), 0.05))["status"] == "unknown"     # it may still happen
+        carry_on.set()
+        assert (await stays)["ok"] is True
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind, payload, _status", ACTIONS)
+def test_a_success_without_the_start_check_is_never_believed(hub, kind, payload, _status):
+    executors.register(kind, lambda event: dict(CREATED))
+    assert asyncio.run(outbox.request(kind, dict(payload)))["status"] == "unknown"
+
+
+def test_the_start_check_has_one_winner_and_fails_outside_an_action():
+    import threading
+    for _ in range(200):
+        start, won = executors.Start(), {}
+        gate = threading.Barrier(2)
+        sides = [threading.Thread(target=lambda name=name, act=act: (gate.wait(), won.update({name: act()})))
+                 for name, act in (("begin", start.begin), ("give_up", start.give_up))]
+        for side in sides:
+            side.start()
+        for side in sides:
+            side.join()
+        assert won["begin"] is not won["give_up"]
+    with pytest.raises(RuntimeError, match="not inside an action"):
+        executors.begin()
 
 
 def test_one_executor_per_kind():
