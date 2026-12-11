@@ -88,6 +88,9 @@ class Context:
     def attention(self, sentence):
         self._card.attention(self.page.id, sentence)
 
+    def attention_over(self):
+        self._card.attention_over(self.page.id)
+
     def resize(self):
         self._card.fit_soon()
 

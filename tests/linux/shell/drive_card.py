@@ -49,7 +49,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
 from harbor_shell.kit import widgets  # noqa: E402
-from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
+from harbor_shell.pages import Answer, ConfirmCard, PageSpec, discover  # noqa: E402
 
 failures: list[str] = []
 service = FakeService()
@@ -198,8 +198,9 @@ def one_question():
     ask("And this?")
     yes.emit("clicked")
     check("a press before the question can be read does nothing", heard == [])
-    yield Until(seconds=0.5)
     yield from picture("question")
+    yield Until(lambda: card._questions._shown[0], 5)
+    yield Until(seconds=0.4)
     yes.emit("clicked")
     yes.emit("clicked")
     check("a second press never answers the next question", heard == [Answer(True)], heard)
@@ -211,6 +212,59 @@ def one_question():
     check("closing the card is a no", heard[2:] == [Answer()], heard)
     ask("Asked of a closed card?")
     check("a question nobody can see is a no", heard[3:] == [Answer()], heard)
+
+
+def places(*widgets_) -> list:
+    boxes = [x.compute_bounds(app.card.window)[1] for x in widgets_]
+    return [(round(b.get_x()), round(b.get_y()), round(b.get_width())) for b in boxes]
+
+
+def day(_ctx):
+    """Another page, as tall as the card is told it may be, with buttons down to its last line."""
+    lines = widgets.vbox(*[widgets.button(f"Line {i}", style="chip") for i in range(80)], spacing=6)
+    return widgets.vbox(widgets.heading("Your day"), widgets.scroll(lines, 4000), widgets.button("Plan my day"), spacing=8)
+
+
+def elsewhere(view):
+    """An approval that waits while another page is open, and one that comes back into sight."""
+    card = app.card
+    sentence = card._waiting.get("ask", "")
+    check("the approval is announced to the card", sentence and not card.call.get_visible(), card._waiting)
+    card.attention_over("ask")
+    for page in ("tall", "day"):
+        card.attention_over("ask")
+        card.show_page(page)
+        yield Until(lambda: not card.reveal.moving, 5)
+        yield Until(seconds=0.6)
+        still = [*card.tabs._buttons.values(), card.gear, card.pin,
+                 *[x for x in walk(card.widget(page)) if isinstance(x, Gtk.Button)]]
+        before = places(*still)
+        card.attention("ask", sentence)
+        yield Until(lambda: card.call.get_mapped() and not card.reveal.moving, 5)
+        check(f"{page}: another page says that an approval waits", sentence in words(card.window) and "ask" in card.tabs._marks)
+        yield from picture(f"waiting-{page}")
+        check(f"{page}: and nothing on it moved", places(*still) == before, (before[-3:], places(*still)[-3:]))
+        check(f"{page}: the whole card is still on the screen", *on_screen())
+    button(card.window, "Open Ask").emit("clicked")
+    button(view, "Allow once").emit("clicked") if button(view, "Allow once") else None
+    yield Until(lambda: button(view, "Allow once"), 3)
+    button(view, "Allow once").emit("clicked")
+    check("it leads to the approval, and a double press allows nothing",
+          card.state.page == "ask" and view.model.pending and not service.sent("/agent/approve"))
+    check("the line and the mark go", not card.call.get_visible() and not card.tabs._marks)
+    yield Until(lambda: view.model._settled(view.model.pending), 5)
+
+    back = card.aside()
+    yield Until(seconds=0.5)
+    back()
+    yield Until(lambda: button(view, "Allow once"), 5)
+    button(view, "Allow once").emit("clicked")
+    check("a press as the card comes back allows nothing", view.model.pending and not service.sent("/agent/approve"))
+    card.notice("Something else to say.")
+    button(view, "Allow once").emit("clicked")
+    check("nor one as a notice moves the page", view.model.pending and not service.sent("/agent/approve"))
+    yield Until(lambda: view.model._settled(view.model.pending), 5)
+    check("then a press counts again", view.model._settled(view.model.pending))
 
 
 def steps():
@@ -250,7 +304,9 @@ def steps():
     check("it asks before it acts", button(view, "Allow once") and not service.sent("/agent/approve"))
     yield from picture("approval")
     check("the whole card is on the screen", *on_screen())
+    yield from elsewhere(view)
     yield from read_aloud("a question", "Deny", "Always allow", "Allow once")
+    yield Until(lambda: view.model._settled(view.model.pending), 5)
     button(view, "Allow once").emit("clicked")
     yield Until(lambda: not view.model.busy)
     approved = service.sent("/agent/approve")
@@ -383,7 +439,8 @@ pointer = None
 if options.point == "sway":
     pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wayland_pointer.py")), "1440", "900"],
                                stdin=subprocess.PIPE, text=True)
-app = App(lambda say, agreed: service)
+app = App(lambda say, agreed: service, found=[*discover()[0], PageSpec("tall", "Brief", 20, day, scrolls=False), PageSpec(
+    "day", "Day", 30, lambda _ctx: widgets.vbox(widgets.label("Nothing else today."), widgets.button("Plan my day")))])
 app.settings.set("setupFinished", True)
 script, waiting = steps(), None
 

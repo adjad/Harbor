@@ -760,6 +760,16 @@ def test_only_a_press_on_its_own_yes_is_a_yes(questions, clock):
     assert questions.first is None and not questions.answer(2, Answer(True))
 
 
+def test_a_question_that_moved_or_was_covered_waits_again(questions, clock):
+    questions.unseen()
+    clock.now += 60
+    assert not questions.answer(1, Answer(True)) and questions.heard == []
+    questions.shown(1)
+    assert not questions.answer(1, Answer(True))
+    clock.now += 1
+    assert questions.answer(1, Answer(True))
+
+
 def test_closing_or_quitting_says_no_to_everything_waiting(questions):
     questions.refuse_all()
     assert questions.heard == [("first", Answer()), ("second", Answer())]

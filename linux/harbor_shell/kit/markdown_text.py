@@ -318,16 +318,75 @@ def _unseen(ch: str) -> bool:
             or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co"))
 
 
-# What an emoji or a Persian or Indian word needs, though it draws nothing itself.
-_JOINERS = frozenset((0x200C, 0x200D, *range(0xFE00, 0xFE10)))
+_BROKEN = re.compile("[\0\ud800-\udfff]")
+
+
+def whole(text: str) -> str:
+    """Text GTK can take. Half an emoji (a surrogate without its other half) would raise, and stop
+    everything after it on the page from being drawn; a NUL would end the text there. Both become
+    the sign for an unreadable character."""
+    if not _BROKEN.search(text):
+        return text
+    return text.replace("\0", "\ufffd").encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+ZWNJ, ZWJ = "\u200c", "\u200d"
+# Scripts whose letters change shape at a joiner: Arabic to Mandaic, the Indian ones, Tibetan to
+# Burmese, Khmer and Mongolian, and their later additions.
+_JOINING = ((0x0600, 0x08FF), (0x0900, 0x0DFF), (0x0F00, 0x109F), (0x1780, 0x18AF), (0xA840, 0xA87F),
+            (0xA8E0, 0xA8FF), (0xA980, 0xA9FF), (0xAA60, 0xAA7F), (0xFB50, 0xFDFF), (0xFE70, 0xFEFC),
+            (0x11000, 0x11FFF))
+_PICTURES = frozenset((0xA9, 0xAE, 0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D, 0x3297, 0x3299))
+# The only flags spelt with tags: England, Scotland and Wales.
+_FLAGS = re.compile("\U0001f3f4(?:%s)\U000e007f" % "|".join(
+    "".join(chr(0xE0000 + ord(c)) for c in name) for name in ("gbeng", "gbsct", "gbwls")))
+
+
+def _joins(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in "LM" and any(a <= ord(ch) <= b for a, b in _JOINING)
+
+
+def _picture(ch: str) -> bool:
+    """An emoji, or a sign that becomes one."""
+    o = ord(ch)
+    return 0x1F000 <= o <= 0x1FAFF or o in _PICTURES or 0x2190 <= o <= 0x2BFF and unicodedata.category(ch)[0] == "S"
+
+
+def _belongs(text: str, i: int) -> bool:
+    """Whether the joiner or variation selector at `i` does the one thing it is for there: it joins
+    two emoji, picks an emoji's form, or shapes a letter of a script that needs it."""
+    ch, before, after = text[i], text[i - 1:i], text[i + 1:i + 2]
+    if not before:
+        return False
+    if ch in "\ufe0e\ufe0f":
+        return _picture(before) or before in "0123456789#*" and after == "\u20e3"
+    if ch == ZWJ and after and _picture(after):
+        return _picture(before) or before == "\ufe0f" and i > 1 and _picture(text[i - 2])
+    if not _joins(before):
+        return False
+    # A letter after it, or the sign that silences a vowel before it: there it shows at a word's end too.
+    return ch == ZWJ or ch == ZWNJ and (bool(after) and _joins(after) or unicodedata.combining(before) == 9)
+
+
+def _address(word: str) -> bool:
+    return "@" in word or "://" in word or word.lower().startswith(("www.", "mailto:"))
 
 
 def exact(text: str) -> str:
     """Text a person is about to say yes to, with nothing hidden: a character that draws nothing or
     turns the writing direction round is shown by its number. "invoice\u202efdp.exe" would otherwise
-    read as "invoiceexe.pdf"."""
-    return "".join(ch if ch in "\n\t" or ord(ch) in _JOINERS or not _unseen(ch) else f"[U+{ord(ch):04X}]"
-                   for ch in text.replace("\r\n", "\n"))
+    read as "invoiceexe.pdf". Joiners stay where emoji, Persian or an Indian script need them, but
+    never in an address."""
+    text = text.replace("\r\n", "\n")
+    flags = {i for found in _FLAGS.finditer(text) for i in range(found.start() + 1, found.end())}
+    out: list[str] = []
+    for part in re.finditer(r"\s+|\S+", text):
+        address = _address(part[0])
+        for i in range(part.start(), part.end()):
+            ch = text[i]
+            hidden = ch not in "\n\t" and _unseen(ch) and i not in flags and (address or not _belongs(text, i))
+            out.append(f"[U+{ord(ch):04X}]" if hidden else ch)
+    return "".join(out)
 
 
 def _plain_host(host: str) -> str:

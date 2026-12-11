@@ -84,6 +84,11 @@ class Reveal(Gtk.Box):
         self._run("closing", motion.closed(self.target[0]), motion.closing(), done)
 
     @property
+    def readable(self) -> bool:
+        """False while the content is still fading in, or on its way out."""
+        return self._mode != "closing" and self._content >= 1
+
+    @property
     def moving(self) -> bool:
         return bool(self._tick)
 

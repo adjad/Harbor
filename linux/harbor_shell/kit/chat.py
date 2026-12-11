@@ -64,7 +64,7 @@ class Composer(Gtk.Box):
         self.set_queue("")
 
     def set_text(self, text: str) -> None:
-        if text != self.field.text:
+        if w.whole(text) != self.field.text:      # or it is put back, and the cursor moved, at every draw
             self.field.set_text(text)
 
     def set_state(self, can_send: bool, *, busy: bool = False) -> None:

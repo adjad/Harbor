@@ -138,6 +138,10 @@ class Questions:
     def shown(self, number: int) -> None:
         self._shown = (number, self._now())
 
+    def unseen(self) -> None:
+        """The question is not in sight yet, or has moved: no yes counts until `shown`."""
+        self._shown = (0, 0.0)
+
     def answer(self, number: int, answer: Answer) -> bool:
         """False when this press answers nothing."""
         if not self._waiting or self._waiting[0][0] != number:
