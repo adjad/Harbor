@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
 from service.linux.desktop import folders, proc
+from service.linux.desktop import session as sessions
 from service.tools.files_tools import _fmt, _wrong_account_path, _words, rank_hits
 
 _DEFAULT_HITS, _MAX_HITS = 15, 40
@@ -179,6 +180,11 @@ def _localsearch(words, kind, content, scope) -> list[str] | None:
 
 
 # -- Baloo ----------------------------------------------------------------------------
+
+def _kde() -> bool:
+    """Both indexes may be installed; on KDE its own is the one kept up to date."""
+    return sessions.detect().desktop == "kde"
+
 
 def _baloo_programs() -> tuple[str, str] | None:
     seen = _known.get("baloo")
@@ -372,6 +378,13 @@ def _accept(raw: list[str], root: Path | None, kind: str, check_kind: bool) -> l
     return out
 
 
+def _own(path: str) -> bool:
+    """A file of the person's: in their home or on a drive, not hidden, not a program's."""
+    home = str(Path.home()) + "/"
+    place = next((p for p in (home, "/media/", "/run/media/", "/mnt/") if path.startswith(p)), "")
+    return bool(place) and "/." not in path[len(place) - 1:] and not any(n in path for n in _NOISE)
+
+
 def _shown(path: Path) -> str:
     home, text = str(Path.home()), str(path)
     if text == home:
@@ -394,12 +407,20 @@ def _search(words, kind, content, root: Path | None) -> tuple[list[str], str, st
                ("Baloo", _baloo, False, ""),
                ("the file index", _plocate, False,
                 "Searched file names only, from the system's file list, which may be a day old."))
+    if _kde():
+        indexes = (indexes[1], indexes[0], indexes[2])
+    last = None                  # the system's own files: only when the person has none that fit
     for label, backend, native_kind, note in indexes:
         raw = backend(words, kind, content, root)
         if raw is None:
             continue
         hits = _accept(raw, root, kind, check_kind=not (native_kind and kind in _MIME))
-        if hits or content:
+        if backend is _plocate and root is None:
+            own = [path for path in hits if _own(path)]
+            if hits and not own:
+                last = hits, label, note
+            hits = own
+        if hits:                 # an index that finds nothing may not have seen a new file yet
             return hits, label, note
     deadline = _now() + BUDGET
     private = _private_roots()
@@ -415,6 +436,8 @@ def _search(words, kind, content, root: Path | None) -> tuple[list[str], str, st
         hits, why = _walk([Path.home()], words, kind, content, deadline, set(mine), private)
         hits = _accept(hits, None, kind, False)
         where = "in your home folder"
+    if not hits and last:
+        return last
     return hits, "Harbor", _note(what, where, why)
 
 
@@ -465,12 +488,17 @@ def find_files(query: str, folder: str = "", kind: str = "", content: bool = Fal
     return out + (f"\n\n{note}" if note else "")
 
 
+_BALOO_SAYS = "Harbor searches file names and contents with the desktop's file index (Baloo)."
+
+
 def search_backend() -> tuple[str, str]:
     """(short name, a sentence) for what find_files would use now."""
+    if _kde() and _baloo_programs():
+        return "baloo", _BALOO_SAYS
     if _tracker():
         return "localsearch", "Harbor searches file names and contents with the desktop's file index (LocalSearch)."
     if _baloo_programs():
-        return "baloo", "Harbor searches file names and contents with the desktop's file index (Baloo)."
+        return "baloo", _BALOO_SAYS
     if proc.which("plocate"):
         return "plocate", "Harbor searches file names with the system's file list (plocate), then looks through your folders itself."
     return "walk", f"No file index is running, so Harbor looks through your folders itself, for up to {BUDGET:g} seconds."

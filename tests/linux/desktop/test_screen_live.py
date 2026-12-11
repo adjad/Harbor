@@ -55,11 +55,15 @@ def window(tmp_path):
         else:
             need("xterm")
             argv = ["xterm", "-class", app_id, "-bg", f"#{colour}", "-e", "sleep", "600"]
+        wait_for(lambda: windows.reason() == "", "the window manager")
         child = Child(argv, log=tmp_path / f"window-{len(started)}.log",
                       env={**os.environ, **display.env})
         started.append(child)
-        wait_for(lambda: any(w.app_id.casefold() == app_id.casefold() and w.visible
-                             for w in windows.backend().list()), app_id, child.process, child.log)
+        try:
+            wait_for(lambda: any(w.app_id.casefold() == app_id.casefold() and w.visible
+                                 for w in windows.backend().list()), app_id, child.process, child.log)
+        except RuntimeError as error:
+            raise AssertionError(f"{error}\nwindows now: {windows.backend().list()}") from None
         return child
     yield show
     for child in started:

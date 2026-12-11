@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from service.linux.desktop import proc
 from service.linux.desktop.session import Session
@@ -10,6 +11,8 @@ from service.linux.desktop.windows.base import ACTIONS, Backend, Window, WindowE
 
 _SCRATCH = "__i3_scratch"       # where Sway keeps hidden scratchpad windows
 _MAX_DEPTH = 32
+_SETTLE = 0.15          # seconds a window gets to redraw at its new size
+_SLACK = 40             # a terminal keeps to whole characters, so its size is never exact
 _ID = re.compile(r"[0-9]{1,12}")
 _NO_SWAYMSG = "Harbor needs swaymsg (it comes with Sway) to list and move windows on Sway."
 
@@ -139,10 +142,16 @@ class Sway(Backend):
             w //= 2
         elif action == "right":
             x, w = x + w - w // 2, w // 2
-        _command(con, "fullscreen", "disable")
-        _command(con, "floating", "enable")
-        _command(con, "resize", "set", "width", str(w), "px", "height", str(h), "px")
-        _command(con, "move", "absolute", "position", str(x), str(y))
+        # One command, so Sway asks the app for its new size once. An app that was still drawing
+        # at its old size can undo the new one, so look again and repeat.
+        for _ in range(3):
+            _command(con, "fullscreen disable, floating enable,",
+                     "resize set width", str(w), "px height", str(h), "px,",
+                     "move absolute position", str(x), str(y))
+            time.sleep(_SETTLE)
+            now = next((found for found, _ in _read() if found.id == str(con)), None)
+            if now is None or (abs(now.width - w) <= _SLACK and abs(now.x - x) <= _SLACK):
+                return
 
     def focus(self, window: Window) -> None:
         con = _con(window)
