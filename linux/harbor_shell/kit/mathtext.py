@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 from typing import NamedTuple
 
 __all__ = ["prettify_math"]
@@ -144,7 +145,7 @@ def _is_nl(ch: str) -> bool:
     return ch[0] in _NL
 
 
-def _has_any(s: str, chars: str) -> bool:
+def _has_any(s: str, chars) -> bool:
     """Whether any Character of `s` is one of `chars` (all single code points)."""
     if s.isascii():
         return any(x in s for x in chars)
@@ -180,6 +181,7 @@ def _render(text: str, escaping_markdown: bool) -> str:
     i = 0
     out: list[str] = []
     literal: list[str] = []
+    marks: _Marks | None = None
 
     def flush() -> None:
         if literal:
@@ -202,7 +204,8 @@ def _render(text: str, escaping_markdown: bool) -> str:
             continue
         span: _Span | None = None
         if ch == "\\" and i + 1 < n:
-            span = _bracket_span(c, i)
+            marks = marks or _Marks(c)
+            span = _bracket_span(c, i, marks)
             if span is None:
                 # An escape such as \$ is not a delimiter; Markdown resolves it.
                 literal.append(ch)
@@ -354,7 +357,44 @@ def _price_level_end(c: list[str], i: int) -> int | None:
     return end if (not _starts_line(c, i) or _has_word(tail, 3)) else None
 
 
-def _bracket_span(c: list[str], i: int) -> _Span | None:
+class _Marks:
+    """Where a bracket span can end, found once for the whole text. Looking ahead again from
+    every opener made a reply full of unclosed ones take seconds."""
+
+    def __init__(self, c: list[str]) -> None:
+        self.n = n = len(c)
+        self.closers: dict[str, list[int]] = {")": [], "]": []}
+        self.blanks: list[int] = []        # blank lines, as a walk that skips escapes sees them
+        self.all_blanks: list[int] = []
+        self.line_ends: list[int] = []
+        self.signs: list[int] = []
+        escaped = False
+        for j, ch in enumerate(c):
+            if ch in _MATH_SIGNS:
+                self.signs.append(j)
+            if _is_nl(ch):
+                self.line_ends.append(j)
+                if _is_blank_line(c, j):
+                    self.all_blanks.append(j)
+                    if not escaped:
+                        self.blanks.append(j)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+                if j + 1 < n and c[j + 1] in self.closers:
+                    self.closers[c[j + 1]].append(j)
+
+    def next(self, places: list[int], start: int) -> int:
+        """The first of `places` at or after `start`, else the end of the text."""
+        k = bisect_left(places, start)
+        return places[k] if k < len(places) else self.n
+
+    def has_sign(self, start: int, end: int) -> bool:
+        return self.next(self.signs, start) < end
+
+
+def _bracket_span(c: list[str], i: int, marks: _Marks) -> _Span | None:
     """`\\(..\\)` or `\\[..\\]` at i. `\\[` is also how Markdown writes a literal bracket,
     so "\\[1\\]" and "\\[link\\](url)" stay prose."""
     n = len(c)
@@ -363,25 +403,22 @@ def _bracket_span(c: list[str], i: int) -> _Span | None:
         return None
     display = opener == "["
     close = "]" if display else ")"
-    j = i + 2
-    while j + 1 < n and not _is_blank_line(c, j):
-        if c[j] == "\\":
-            if c[j + 1] == close:
-                content = _join(c, i + 2, j)
-                is_link = j + 2 < n and c[j + 2] == "("
-                if display and (is_link or not _has_math_sign(content)):
-                    return None
-                return _Span(content, display, j + 2, True)
-            j += 2
-            continue
-        j += 1
-    end = _block_end(c, i + 2) if display else _line_end(c, i + 2)
-    tail = _join(c, i + 2, end)
-    return _Span(tail, display, end, False) if _has_math_sign(tail) else None
+    start = i + 2
+    j = marks.next(marks.closers[close], start)
+    if j < marks.next(marks.blanks, start):
+        is_link = j + 2 < n and c[j + 2] == "("
+        if display and (is_link or not marks.has_sign(start, j)):
+            return None
+        return _Span(_join(c, start, j), display, j + 2, True)
+    end = marks.next(marks.all_blanks if display else marks.line_ends, start)
+    return _Span(_join(c, start, end), display, end, False) if marks.has_sign(start, end) else None
+
+
+_MATH_SIGNS = frozenset("\\^_=<>+-")
 
 
 def _has_math_sign(s: str) -> bool:
-    return _has_any(s, "\\^_=<>+-")
+    return _has_any(s, _MATH_SIGNS)
 
 
 def _looks_like_math(content: str) -> bool:
