@@ -61,15 +61,20 @@ def main() -> int:
     check("a locked keyring refuses to write",
           refuses(lambda: S.set(SERVICE, "item:2", VALUE), S.SecretsLocked))
     check("a locked keyring still says what is saved", S.exists(SERVICE, ACCOUNT))
+    check("but not that something isn't", refuses(lambda: S.exists(SERVICE, "item:3"), S.SecretsLocked))
     check("the file is not offered beside a locked keyring",
           refuses(lambda: S.create_file("an invented passphrase"), S.SecretsError) and not S.file_path().exists())
     bus.close()
 
     # The same module with no bus at all: the encrypted file, at its real cost settings.
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/bus"
-    check("no bus means a choice of passphrase, not an error", S.status(fresh=True)["state"] == "setup")
+    now = S.status(fresh=True)
+    check("no bus means a choice of passphrase, not an error", now["state"] == "setup")
+    check("and it says what the keyring still holds", now.get("leaves") == "keyring")
+    check("the file doesn't hide that without a yes",
+          refuses(lambda: S.create_file("an invented passphrase"), S.SecretsError) and not S.file_path().exists())
     check("no bus means nothing is saved", refuses(lambda: S.set(SERVICE, ACCOUNT, VALUE), S.SecretsUnavailable))
-    S.create_file("an invented passphrase")
+    S.create_file("an invented passphrase", leave_keyring=True)
     S.set(SERVICE, ACCOUNT, VALUE)
     check("the file gives a value back", S.get(SERVICE, ACCOUNT) == VALUE)
     S.lock()
