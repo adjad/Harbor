@@ -6,6 +6,7 @@ This adds what a page needs: progress, cancel, a free-space check and retries.
 """
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import threading
@@ -24,6 +25,17 @@ class Cancelled(Exception):
     pass
 
 
+class DownloadError(RuntimeError):
+    """`reason`: "offline", "full", "damaged", "refused" or "other"."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+_NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
+
+
 @dataclass
 class Job:
     id: str
@@ -33,6 +45,8 @@ class Job:
     state: str = "waiting"          # waiting, downloading, checking, done, failed, cancelled
     done_bytes: int = 0
     error: str = ""
+    reason: str = ""                # why it failed, in one word (DownloadError)
+    retrying: bool = False          # waiting before another try
     cancel: threading.Event = field(default_factory=threading.Event)
 
     @property
@@ -44,7 +58,22 @@ class Job:
 
     def view(self) -> dict:
         return {"id": self.id, "label": self.label, "state": self.state, "done_bytes": self.done_bytes,
-                "total_bytes": self.total_bytes, "error": self.error}
+                "total_bytes": self.total_bytes, "error": self.error, "reason": self.reason,
+                "retrying": self.retrying}
+
+
+_WHY = {
+    "offline": "The download didn't finish. Check your connection, then try again; it carries on from where it stopped.",
+    "damaged": "What arrived isn't the file Harbor expects, so it wasn't kept. Try again.",
+    "refused": "The server wouldn't give Harbor this file. Updating Harbor may fix it.",
+}
+
+
+def free_bytes(folder: Path) -> int:
+    """Free space where `folder` is or will be."""
+    while not folder.exists():
+        folder = folder.parent
+    return shutil.disk_usage(folder).free
 
 
 def _missing_bytes(files) -> int:
@@ -123,8 +152,8 @@ class Downloads:
             need = _missing_bytes(job.files)
             free = shutil.disk_usage(folder).free
             if need + SPARE_BYTES > free:
-                raise OSError(f"This needs {(need + SPARE_BYTES) / 1e9:.1f} GB of free space and the disk has "
-                              f"{free / 1e9:.1f} GB. Free some space, then try again.")
+                raise DownloadError(f"This needs {(need + SPARE_BYTES) / 1e9:.1f} GB of free space and the disk has "
+                              f"{free / 1e9:.1f} GB. Free some space, then try again.", "full")
             before = 0
             for asset, dest in job.files:
                 self._one(fetch, job, asset, dest, before)
@@ -137,7 +166,10 @@ class Downloads:
         except Cancelled:
             job.state = "cancelled"         # the partial file stays, so a retry carries on
         except Exception as error:  # noqa: BLE001 - shown to the person, never raised in a thread
-            job.error = str(error) or "The download didn't finish. Try again."
+            full = isinstance(error, OSError) and error.errno in _NO_SPACE
+            job.reason = "full" if full else getattr(error, "reason", "") if isinstance(error, DownloadError) else "other"
+            job.error = ("The disk is full. Free some space, then try again; it carries on from where it stopped."
+                         if full else str(error) or "The download didn't finish. Try again.")
             job.state = "failed"
 
     def _one(self, fetch, job: Job, asset, dest: Path, before: int) -> None:
@@ -161,13 +193,16 @@ class Downloads:
             except fetch.FetchError as error:
                 # A connection that got further has earned a fresh set of tries.
                 failures = 1 if reached[0] > start else failures + 1
-                if failures >= RETRIES or "mismatch" in str(error) or "refusing" in str(error):
-                    raise RuntimeError("The download didn't finish. Check your connection, then try again; "
-                                       f"it carries on from where it stopped. ({error})") from None
-                for _ in range(min(2 ** failures, 30) * 4):
-                    if job.cancel.is_set():
-                        raise Cancelled from None
-                    self._sleep(0.25)
+                if failures >= RETRIES or error.kind in ("damaged", "refused"):
+                    raise DownloadError(_WHY.get(error.kind, _WHY["offline"]) + f" ({error})", error.kind) from None
+                job.retrying = True
+                try:
+                    for _ in range(min(2 ** failures, 30) * 4):
+                        if job.cancel.is_set():
+                            raise Cancelled from None
+                        self._sleep(0.25)
+                finally:
+                    job.retrying = False
 
 
 def remove(files) -> int:

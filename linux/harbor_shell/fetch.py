@@ -23,14 +23,24 @@ READ_TIMEOUT = 60
 
 
 class FetchError(RuntimeError):
-    pass
+    """`kind` says what went wrong, for a page to act on: "offline" (the server can't be
+    reached or stopped answering; trying again may work), "refused" (it won't give this
+    file), "damaged" (what arrived isn't the pinned file) or "other"."""
+
+    def __init__(self, message: str, kind: str = "other"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def _status_kind(status: int) -> str:
+    return "offline" if status in (408, 429) or status >= 500 else "refused"
 
 
 class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
     # Release and model hosts redirect to their CDNs; never to plain HTTP.
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not newurl.startswith("https://"):
-            raise FetchError(f"refusing a redirect to a non-HTTPS address: {newurl}")
+            raise FetchError(f"refusing a redirect to a non-HTTPS address: {newurl}", "refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -87,7 +97,7 @@ def fetch(asset: Asset, dest: Path, *, allowed: Iterable[str],
     """`waiting` is called when another process is already downloading `dest`, before
     this one waits for it to finish."""
     if asset.url not in frozenset(allowed):
-        raise FetchError(f"refusing a download that engine.lock.json does not name: {asset.url}")
+        raise FetchError(f"refusing a download that engine.lock.json does not name: {asset.url}", "refused")
     dest = Path(dest)
     if verified(dest, asset):
         return dest
@@ -134,11 +144,11 @@ def _fetch_locked(asset: Asset, dest: Path, urlopen: Callable | None,
     size = partial.stat().st_size
     if size != asset.size:
         # Short: the connection ended early; the next run resumes from here.
-        raise FetchError(f"{asset.name}: expected {asset.size} bytes, got {size} (run it again to resume)")
+        raise FetchError(f"{asset.name}: expected {asset.size} bytes, got {size} (run it again to resume)", "offline")
     digest = sha256_file(partial)
     if digest != asset.sha256:
         partial.unlink(missing_ok=True)
-        raise FetchError(f"{asset.name}: SHA-256 mismatch (expected {asset.sha256}, got {digest})")
+        raise FetchError(f"{asset.name}: SHA-256 mismatch (expected {asset.sha256}, got {digest})", "damaged")
     os.replace(partial, dest)
     _stamp_path(dest).write_text(json.dumps({**_stamp(dest), "sha256": asset.sha256}))
     return dest
@@ -156,33 +166,33 @@ def _download(asset: Asset, partial: Path, have: int, urlopen: Callable,
         if error.code == 416 and have:
             # The server says nothing is left past `have`: let the size check decide.
             return
-        raise FetchError(f"{asset.name}: HTTP {error.code}") from None
+        raise FetchError(f"{asset.name}: HTTP {error.code}", _status_kind(error.code)) from None
     except (urllib.error.URLError, OSError) as error:
-        raise FetchError(f"{asset.name}: {error}") from None
+        raise FetchError(f"{asset.name}: {error}", "offline") from None
     with response:
         status = getattr(response, "status", 200)
         mode = "ab"
         if status == 206:
             match = re.match(r"bytes (\d+)-", response.headers.get("Content-Range", ""))
             if not match or int(match.group(1)) != have:
-                raise FetchError(f"{asset.name}: the server resumed at the wrong offset")
+                raise FetchError(f"{asset.name}: the server resumed at the wrong offset", "damaged")
         elif status == 200:
             mode, have = "wb", 0          # no resume support: start over
         else:
-            raise FetchError(f"{asset.name}: HTTP {status}")
+            raise FetchError(f"{asset.name}: HTTP {status}", _status_kind(status))
         with open(partial, mode) as sink:
             while True:
                 try:
                     block = response.read(CHUNK)
                 except OSError as error:
-                    raise FetchError(f"{asset.name}: {error} (run it again to resume)") from None
+                    raise FetchError(f"{asset.name}: {error} (run it again to resume)", "offline") from None
                 if not block:
                     break
                 have += len(block)
                 if have > asset.size:
                     sink.close()
                     partial.unlink(missing_ok=True)
-                    raise FetchError(f"{asset.name}: more data than the pinned {asset.size} bytes")
+                    raise FetchError(f"{asset.name}: more data than the pinned {asset.size} bytes", "damaged")
                 sink.write(block)
                 if progress:
                     progress(have, asset.size)

@@ -29,6 +29,8 @@ import subprocess
 import threading
 from dataclasses import dataclass
 
+from .inference_errors import THIS_COMPUTER
+
 CHARS_PER_TOKEN = 3.5
 # Prompt tokens a picture costs in Gemma-Wisp's vision tower, and its fixed time.
 IMAGE_TOKENS = 280
@@ -52,7 +54,7 @@ class LocalTooSlow(TimeoutError):
 
 
 BUSY_MESSAGE = "Harbor is busy finishing something else. Try again in a moment."
-TOO_SLOW_MESSAGE = ("That was more than this Mac could finish in time. "
+TOO_SLOW_MESSAGE = (f"That was more than this {THIS_COMPUTER} could finish in time. "
                     "Try a shorter or smaller request.")
 
 

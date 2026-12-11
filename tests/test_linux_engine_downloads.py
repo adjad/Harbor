@@ -1,6 +1,7 @@
 """Linux: downloading models and the NVIDIA engine, and the routes Settings uses."""
 from __future__ import annotations
 
+import errno
 import io
 import tarfile
 import threading
@@ -38,7 +39,7 @@ class Fetch:
             progress(asset.size // 2 + 1, asset.size)
         outcome = (self.outcomes.get(asset.name.partition(".")[0]) or ["ok"]).pop(0)
         if outcome != "ok":
-            raise FetchError(outcome)
+            raise FetchError(*(outcome if isinstance(outcome, tuple) else (outcome, "offline")))
         progress(asset.size, asset.size)
         dest.write_bytes(b"x" * asset.size)
 
@@ -67,11 +68,12 @@ def test_a_download_finishes_and_reports(job):
 
 def test_a_dropped_connection_is_tried_again_and_a_wrong_file_is_not(job):
     waits = []
-    fetch = Fetch(one=["connection reset", "expected 100 bytes", "ok"], two=["SHA-256 mismatch"])
-    Downloads(fetch=fetch, sleep=waits.append).start(job)
+    fetch = Fetch(one=["connection reset", "expected 100 bytes", "ok"], two=[("SHA-256 mismatch", "damaged")])
+    Downloads(fetch=fetch, sleep=lambda s: waits.append(job.view()["retrying"])).start(job)
     _wait(job)
-    assert fetch.calls == ["one.gguf"] * 3 + ["two.gguf"] and waits
-    assert job.state == "failed" and "carries on" in job.error
+    assert fetch.calls == ["one.gguf"] * 3 + ["two.gguf"] and waits and all(waits)
+    assert (job.state, job.reason, job.view()["retrying"]) == ("failed", "damaged", False)
+    assert "wasn't kept" in job.error
 
 
 def test_stopping_keeps_the_part_and_a_second_request_joins_the_first(job):
@@ -92,6 +94,26 @@ def test_a_full_disk_is_said_before_anything_is_fetched(job, monkeypatch):
     fetch = Fetch()
     Downloads(fetch=fetch).start(job)
     assert _wait(job).state == "failed" and "free space" in job.error and fetch.calls == []
+    assert job.reason == "full"
+
+
+@pytest.mark.parametrize("outcome, reason", [
+    (("no route", "offline"), "offline"), (("HTTP 404", "refused"), "refused"), (("odd", "other"), "other")])
+def test_a_failure_says_why_in_one_word(job, outcome, reason):
+    fetch = Fetch(one=[outcome] * downloads.RETRIES)
+    Downloads(fetch=fetch, sleep=lambda s: None).start(job)
+    assert _wait(job).view()["reason"] == reason
+    assert len(fetch.calls) == (1 if reason == "refused" else downloads.RETRIES)
+
+
+def test_a_disk_that_fills_up_on_the_way_is_said(job):
+    fetch = Fetch()
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    fetch.fetch = full
+    Downloads(fetch=fetch).start(job)
+    assert _wait(job).reason == "full" and "disk is full" in job.error
 
 
 def test_only_files_already_begun_count_towards_the_space_needed(tmp_path):

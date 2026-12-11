@@ -84,6 +84,7 @@ from pathlib import Path
 from service import idle
 from service.attachment_child import TILE_WHEN_SIDE
 from service.inference import throughput
+from service.inference.inference_errors import THIS_COMPUTER
 from service.inference.throughput import EngineBusy, LocalTooSlow
 
 IMAGE_TOKENS = 280               # flat cost of one image, whatever its size
@@ -110,7 +111,7 @@ MAX_READ_IMAGES = 9
 _MAX_CALL_S = 300.0
 # The prompt around the pictures: instructions, the person's request, the notes.
 _PROMPT_TOKENS = 600
-TOO_SLOW_MESSAGE = ("That was more than this Mac could read in time. "
+TOO_SLOW_MESSAGE = (f"That was more than this {THIS_COMPUTER} could read in time. "
                     "Try a smaller window, part of the screen or a shorter clip.")
 # The cloud model (cloud-everything mode) ran past the call's time: this Mac did no work on it.
 CLOUD_TOO_SLOW_MESSAGE = "The cloud model took too long to answer. Try again, or ask for less."

@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from . import choose, cuda, layout, runtime
+from . import choose, cuda, downloads, layout, runtime
 from .devices import CPU, CPU_KIND
 from .state import AUTO
 
@@ -94,6 +94,9 @@ def view() -> dict[str, Any]:
         "device": device_view(), "loaded": running is not None,
         "search_model": {"installed": layout.installed(pinned.embedding.file), "size_gb": _gb(pinned.embedding.file.size)},
         "memory_gb": round(memory.total_mb / 1024, 1),
+        # Where models go; a download also leaves `spare_gb` of it alone.
+        "free_gb": round(downloads.free_bytes(layout.models_dir()) / 1e9, 1),
+        "spare_gb": round(downloads.SPARE_BYTES / 1e9, 1),
         "downloads": engine.downloads.view(),
     }
 
