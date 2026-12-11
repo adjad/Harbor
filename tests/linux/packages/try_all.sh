@@ -19,6 +19,8 @@ for image in "$@"; do
     echo "::group::$image: $result"
     cat "$out/${image//[:\/]/-}/log.txt"
     echo "::endgroup::"
+    note="$out/${image//[:\/]/-}/known-failure.txt"
+    if [ -s "$note" ]; then result="$result, but $(cat "$note")"; echo "::warning::$image: $(cat "$note")"; fi
     echo "$image: $result" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 done
 exit $failed

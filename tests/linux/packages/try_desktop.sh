@@ -96,7 +96,9 @@ for desktop in gnome kwin; do
     sleep 2
     tail -25 "/out/$desktop.log"
     cp "/tmp/shots/desktop-$desktop.png" "/out/$ID-$desktop.png" 2>/dev/null || true
-    drawn "/out/$ID-$desktop.png" || failed=1
-    if grep -q "^Traceback" "/out/$desktop.log"; then echo "Harbor's window failed on $desktop" >&2; failed=1; fi
+    worked=yes
+    drawn "/out/$ID-$desktop.png" || worked=no
+    if grep -q "^Traceback" "/out/$desktop.log"; then echo "Harbor's window failed on $desktop" >&2; worked=no; fi
+    judge "$ID" "$desktop" $worked "/out/$desktop.log" /out/known-failure.txt || failed=1
 done
 exit $failed

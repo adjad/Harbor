@@ -57,6 +57,8 @@ On `linux/full`, nightly on `main`, and on a branch or pull request that changes
 helper or the card's surface, it also opens the window on GNOME Shell and KWin, on Ubuntu 24.04
 and on the newest Fedora ([try_desktop.sh](packages/try_desktop.sh)). Both draw to a virtual
 screen without a GPU. Pictures and logs are in the `linux-distros` artifact.
+One combination is allowed to fail, Fedora with KWin, and only for the reason written in
+[pictures.sh](packages/pictures.sh). The job summary names it, and it turns red once it works.
 
 `timings.json` balances the suite's three shares. Refresh it now and then with
 `python tests/linux/run.py timings <folder of downloaded logs>`.

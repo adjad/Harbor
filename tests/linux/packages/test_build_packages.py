@@ -193,3 +193,35 @@ def test_the_compiled_parts_are_rebuilt_every_night_and_a_difference_fails():
     assert both < pushes and 'arches="$one"' not in plan[:pushes]      # only a push to a part's branch runs less
     for arch in ("x86_64", "aarch64"):
         assert (ROOT / f"linux/packaging/native/SHA256SUMS.{arch}").is_file()
+
+
+def _judge(tmp_path, distribution, desktop, worked, log):
+    (tmp_path / "log").write_text(log)
+    return subprocess.run(["/bin/sh", "-c", f". {ROOT}/tests/linux/packages/pictures.sh; "
+                           f"judge {distribution} {desktop} {worked} {tmp_path}/log {tmp_path}/note"],
+                          capture_output=True, text=True)
+
+
+def test_only_fedora_with_kwin_may_fail_and_only_for_the_reason_on_record(tmp_path):
+    reason = "kwin_wayland_x11windowed: X11 server is missing support for DRI3 1.2+, which is required\n"
+    note = tmp_path / "note"
+    for distribution in ("ubuntu", "fedora", "debian"):
+        for desktop in ("gnome", "kwin"):
+            if (distribution, desktop) != ("fedora", "kwin"):
+                assert _judge(tmp_path, distribution, desktop, "yes", "").returncode == 0
+                assert _judge(tmp_path, distribution, desktop, "no", reason).returncode == 1
+    assert not note.exists()
+    known = _judge(tmp_path, "fedora", "kwin", "no", reason)
+    assert known.returncode == 0 and "NOT PROVEN" in known.stdout and "fedora kwin" in note.read_text()
+    other = _judge(tmp_path, "fedora", "kwin", "no", "RuntimeError: Gtk couldn't be initialized")
+    assert other.returncode == 1 and "new reason" in other.stderr
+    fixed = _judge(tmp_path, "fedora", "kwin", "yes", "")
+    assert fixed.returncode == 1 and "works now" in fixed.stderr
+
+
+def test_the_combination_not_proven_is_said_in_the_readme_and_used_nowhere_else():
+    folder = ROOT / "tests/linux/packages"
+    assert "KNOWN_FAILURE=\"fedora kwin\"\n" in (folder / "pictures.sh").read_text()
+    assert [path.name for path in sorted(folder.glob("*.sh")) if "judge " in path.read_text()] == [
+        "pictures.sh", "try_desktop.sh"]
+    assert "**Not proven: Fedora with KDE Plasma.**" in (ROOT / "linux/README.md").read_text()
