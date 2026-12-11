@@ -27,8 +27,6 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
 _BAD_KEY = "That doesn't look like a key. Copy it again from the provider's page."
 _NOT_THE_CARD = "Only Harbor's own window can do that."
-
-_NOT_THE_CARD = "Only Harbor's own window can do that."
 # Set for the service by a launcher that opens the vault before it and closes it after. Without
 # one a request to turn the vault on would wait for ever, so none is offered.
 VAULT_STEP = "HARBOR_VAULT_STEP"

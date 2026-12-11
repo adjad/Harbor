@@ -6,6 +6,7 @@ linux/jail/secrets_live_check.py in CI. Every value is invented.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import stat
@@ -949,6 +950,46 @@ def _in_ring(ring):
     return sorted(item.attributes["service"] for item in ring.items)
 
 
+def test_a_removal_that_stops_part_way_says_so_without_asking_to_delete_what_was_kept(
+        ring, crypto, client, card, monkeypatch, caplog):
+    _switch_to_the_file(ring)
+    for item in list(ring.items):
+        S.set(item.attributes["service"], item.attributes["account"], "invented-new")
+    told = []
+    monkeypatch.setattr(S, "_changed", lambda: told.append(1))
+    ring.stuck = True                               # deleted items come back
+    with caplog.at_level("WARNING", logger=S.__name__):
+        said = _forget(client)
+    assert said.status_code in (409, 423, 503) and said.json()["detail"] == S.NOT_ALL_REMOVED, said.json()
+    assert "delete the entries" not in S.NOT_ALL_REMOVED and told
+    assert "stopped while removing (SecretsUnavailable)" in caplog.text
+    assert "invented" not in caplog.text and "com.harbor" not in caplog.text
+
+
+def test_the_mark_is_updated_while_the_file_is_still_shut(ring, crypto, client, card, monkeypatch):
+    _switch_to_the_file(ring)
+    for item in list(ring.items):
+        S.set(item.attributes["service"], item.attributes["account"], "invented-new")
+    shut, seen = [False], []
+    real = S._FILE._exclusive
+
+    @contextlib.contextmanager
+    def exclusive(limit):
+        with real(limit):
+            shut[0] = True
+            try:
+                yield
+            finally:
+                shut[0] = False
+    monkeypatch.setattr(S._FILE, "_exclusive", exclusive)
+    mark = S._used_mark()
+    real_unlink = type(mark).unlink
+    monkeypatch.setattr(type(mark), "unlink", lambda self, **k: (seen.append((self == mark, shut[0])),
+                                                                 real_unlink(self, **k))[1])
+    assert _forget(client).json()["kept"] == ""
+    assert (True, True) in seen and (True, False) not in seen
+
+
 def test_old_values_are_removed_only_where_the_file_has_its_own(ring, crypto, client, card):
     _switch_to_the_file(ring)
     every = _in_ring(ring)
@@ -1115,3 +1156,13 @@ def test_with_this_store_a_reset_no_longer_says_it_could_not_check(monkeypatch):
     problems = []
     asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
     assert problems == []
+
+
+
+def test_the_feature_names_each_of_its_sentences_once():
+    import ast
+    from service.linux.features import security
+    tree = ast.parse(Path(security.__file__).read_text(encoding="utf-8"))
+    names = [target.id for node in tree.body if isinstance(node, ast.Assign)
+             for target in node.targets if isinstance(target, ast.Name)]
+    assert len(names) == len(set(names)), sorted({name for name in names if names.count(name) > 1})

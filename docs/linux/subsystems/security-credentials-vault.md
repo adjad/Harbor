@@ -295,6 +295,17 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
   an old item only when the file opens and holds one of the same name; any other is kept, so the
   only copy of something is never deleted. It needs `agreed: true`, which Harbor's window sends after
   asking. Only the card may call it (`harbor_reset.caller_is_shell`); a build that can't tell refuses everybody.
+- Before it sends `agreed: true`, the card shows, in words, without values:
+  - what goes: the older copies in the keyring of passwords and keys Harbor's encrypted file also
+    holds, which the file's copies replace;
+  - what stays: anything the file doesn't hold, because that copy is the only one, and every entry
+    of other apps;
+  - that the keyring's dialog may ask to be unlocked, and that saying no there removes nothing;
+  - buttons "Remove older copies" and "Not now". Only the first sends `agreed: true`.
+  Afterwards it shows the answer's `kept` sentence when something stayed. If the removal stops part
+  way, the answer says that nothing needed is gone and that trying again is fine; it never asks the
+  person to delete entries by hand. The status is announced again either way, and the log names the
+  step it stopped at and the error's type, never a name or value.
 - If the mark is there and an open keyring holds nothing of Harbor's, the person is told their
   passwords are gone, not that none were ever saved.
 
