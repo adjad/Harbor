@@ -50,7 +50,7 @@ def apt_packages() -> list[str]:
             if not name:
                 continue
             # The list reaches a root command line, so only a package name passes.
-            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*[a-z0-9+.]", name):
                 raise SystemExit(f"{path}: not a package name: {name!r}")
             found.add(name)
     return sorted(found)
