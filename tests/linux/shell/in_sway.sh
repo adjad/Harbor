@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs a command inside a headless sway of its own, with its own bus, and returns its exit code.
 #   in_sway.sh python3 tests/linux/shell/drive_card.py --rung window
+# HARBOR_SWAY_SCALE is the screen's scale, 1.5 for a sharp laptop screen.
 set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -11,7 +12,7 @@ mkdir -m 700 "$work/run"
   printf '> %q 2>&1\necho $? > %q\nswaymsg exit\n' "$work/out" "$work/code"
 } > "$work/inner.sh"
 cat > "$work/config" <<CONF
-output HEADLESS-1 resolution 1440x900 bg #35506b solid_color
+output HEADLESS-1 resolution 1440x900 bg #35506b solid_color scale ${HARBOR_SWAY_SCALE:-1}
 default_border none
 default_floating_border none
 for_window [title=".*"] floating enable

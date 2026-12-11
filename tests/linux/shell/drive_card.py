@@ -28,6 +28,8 @@ parser.add_argument("--shot", default="", help="a command that saves the screen 
 parser.add_argument("--out", type=Path, default=Path("shots"))
 parser.add_argument("--point", default="", choices=["", "x11", "sway"], help="what moves the pointer here")
 parser.add_argument("--aloud", action="store_true", help="read the card as a screen reader does")
+parser.add_argument("--suffix", default="", help="added to the pictures' names")
+parser.add_argument("--still", action="store_true", help="with the desktop's animations off")
 parser.add_argument("--library", default="", help="the folder with Harbor's own gtk4-layer-shell")
 options = parser.parse_args()
 options.out.mkdir(parents=True, exist_ok=True)
@@ -107,7 +109,7 @@ def picture(name: str):
     yield Until(lambda: not app.card.reveal.moving, 5)
     yield Until(seconds=0.4)
     if options.shot:
-        path = (options.out / f"card-{options.rung}-{name}.png").resolve()
+        path = (options.out / f"card-{options.rung}-{name}{options.suffix}.png").resolve()
         taken = subprocess.Popen([part.format(path) for part in shlex.split(options.shot)])
         yield Until(lambda: taken.poll() is not None, 10)
         check(f"a picture of {name}", path.is_file())
@@ -189,6 +191,15 @@ def steps():
     yield Until(lambda: card.placement.rung == options.rung, 5)      # the GNOME extension answers later
     check(f"the card uses {options.rung}", card.placement.rung == options.rung, card.placement.rung)
     check("the card opens when Harbor is started", state.open)
+    if options.still:
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+        card.close()
+        check("with animations off it closes at once", not card.reveal.moving)
+        yield Until(lambda: not card.window.get_visible(), 3)
+        card.open("key")
+        yield Until(lambda: card.window.get_mapped(), 3)
+        yield Until(seconds=0.05)
+        check("and opens at once", not card.reveal.moving)
     yield from picture("home")
     yield Until(lambda: "What's due this week?" in words(card.window), 5)
     check("the chats and starters loaded", "What's due this week?" in words(card.window))

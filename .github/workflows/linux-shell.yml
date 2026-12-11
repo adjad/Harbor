@@ -104,6 +104,9 @@ jobs:
       - name: The card as a window on Wayland
         if: always()
         run: bash tests/linux/shell/in_sway.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung window --keys wtype --shot 'grim {}' --out shots
+      - name: The card on a sharp screen with animations off
+        if: always()
+        run: HARBOR_SWAY_SCALE=1.5 bash tests/linux/shell/in_sway.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung window --keys wtype --still --suffix=-sharp --shot 'grim {}' --out shots
       - name: The card at the top edge with layer-shell
         if: always()
         run: |
