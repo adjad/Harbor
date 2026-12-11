@@ -706,7 +706,7 @@ def test_toggles_and_links_and_pages():
 
 def test_report_a_problem_is_offered_only_when_there_is_a_report_card():
     d = day()
-    assert d.p.today.report is None and "Report a problem with this plan" not in repr(d.page())
+    assert d.p.today.report is None and "Report a problem with this plan" not in repr(d.page)
     opened = []
     d.p.today.report = type("Report", (), {"open": lambda self, **what: opened.append(what)})()
     d.press("report")
