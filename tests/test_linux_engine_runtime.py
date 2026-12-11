@@ -550,7 +550,7 @@ def test_making_room_leaves_the_next_search_engine_whole(bench, monkeypatch):
             go.wait(20)
         return real(self, *args, **kwargs)
     monkeypatch.setattr(process.Child, "stop", slow)
-    bench.runtime._read_memory = lambda: Memory(16384, 4000 if go.is_set() else 2000)      # no room for both
+    bench.runtime._read_memory = lambda: Memory(16384, 5000 if go.is_set() else 2000)      # none before search went
     chat = threading.Thread(target=lambda: bench.runtime.lease().close())
     chat.start()
     assert stopping.wait(10)
@@ -1053,7 +1053,8 @@ def test_memory_is_measured_again_after_search_made_room(bench, after, starts):
     assert len(bench.starts()) == starts and bench.runtime.engine(runtime.EMBED) is None
 
 
-def test_pictures_need_room_of_their_own_and_a_refusal_keeps_the_running_engine(bench):
+def test_pictures_need_room_of_their_own_and_a_refusal_keeps_the_running_engine(bench, monkeypatch):
+    monkeypatch.setattr(memory, "own_mb", lambda pid: 2900)
     bench.here.add(PICTURES)
     bench.memory = Memory(8000, 3400)
     bench.runtime.lease().close()
@@ -1065,6 +1066,93 @@ def test_pictures_need_room_of_their_own_and_a_refusal_keeps_the_running_engine(
     bench.memory = Memory(8000, 1500)                           # beside what the running one gives back
     bench.runtime._read_memory = lambda: Memory(8000, 1500 if bench.runtime.engine() else 4500)
     assert bench.runtime.lease(vision=True).engine.plan.projector
+
+
+def test_only_the_memory_an_engine_really_gives_back_counts_for_a_picture(bench, monkeypatch):
+    """2,000 MB free and 1,300 MB of the engine's own: the rest of it is the mapped model file,
+    which is in the 2,000 already. Stopping it would end in a refusal and no engine."""
+    bench.here |= {PICTURES, SEARCH}
+    bench.memory = Memory(8000, 4000)
+    bench.runtime.lease().close()
+    running, own = bench.runtime.engine(), {}
+    monkeypatch.setattr(memory, "own_mb", lambda pid: own.get(pid, 0))
+    own[running.child.pid] = 1300
+    bench.memory = Memory(8000, 2000)
+    with pytest.raises(runtime.NotEnoughMemory, match="look at pictures"):
+        bench.runtime.lease(vision=True)
+    assert bench.runtime.engine() is running and len(bench.starts()) == 1
+    # A search model nobody is using would go as well, and then there is room.
+    search = bench.runtime.lease(runtime.EMBED)
+    own[search.child.pid] = 1000
+    assert bench.runtime._no_room_for_pictures()                # in use, so it stays
+    search.close()
+    assert not bench.runtime._no_room_for_pictures()
+
+
+def test_own_memory_is_read_without_the_mapped_file(tmp_path):
+    (tmp_path / "7").mkdir()
+    (tmp_path / "7" / "status").write_text("VmRSS:\t 4096000 kB\nRssAnon:\t 1024000 kB\nRssFile:\t 3072000 kB\n")
+    assert memory.own_mb(7, tmp_path) == 1000 and memory.own_mb(8, tmp_path) == 0
+
+
+@pytest.mark.parametrize("how", ["crashes in use", "fails to start"])
+def test_a_chip_that_fails_without_its_picture_reader_is_not_picked_again(bench, how):
+    """Ordinary at 8 GB with built-in graphics: the reader was left out for lack of memory."""
+    bench.here.add(PICTURES)
+    bench.memory = Memory(16384, 3100)
+    bench.plan(devices=[IRIS], speeds={"none": [50, 5], "Vulkan0": [300, 14]})
+    bench.runtime.measure()
+    assert bench.runtime.ladder()[0].projector and bench.runtime.ladder()[0].device.id == "Vulkan0"
+    if how == "fails to start":
+        bench.plan(devices=[IRIS], fail_devices=["Vulkan0"])
+        bench.runtime.lease().close()
+        bench.runtime.unload()
+    else:
+        for _ in range(runtime.CRASHES):
+            hold = bench.runtime.lease()
+            assert hold.engine.plan.device.id == "Vulkan0" and not hold.engine.plan.projector
+            os.kill(hold.child.pid, signal.SIGKILL)
+            hold.child.process.wait(5)
+            hold.close()
+    tried = len(bench.starts())
+    bench.runtime.lease().close()
+    assert bench.starts()[tried:] == ["none"]
+    assert bench.runtime.model()[0] == SMALL
+
+
+def test_a_failure_with_pictures_says_nothing_about_text(quiet_bench):
+    quiet_bench.here.add(PICTURES)
+    plan = quiet_bench.runtime.ladder()[0]
+    text = choose.replace(plan, projector=False)
+    quiet_bench.runtime._failed[plan.key] = (quiet_bench.now, "why")
+    assert plan.projector and quiet_bench.runtime._usable([plan, text]) == [text]
+
+
+@pytest.mark.parametrize("first", [runtime.CHAT, runtime.EMBED])
+def test_chat_and_search_starting_together_never_take_the_same_memory(bench, first):
+    """3,000 MB free: enough for either. Free memory shows nothing of one that is still loading."""
+    bench.here.add(SEARCH)
+    bench.memory = Memory(7700, 3000)
+    bench.plan(load_s=1.5)
+
+    def start():
+        try:
+            bench.runtime.lease(first).close()
+        except runtime.NotEnoughMemory:
+            assert first == runtime.EMBED       # stopped for the chat model, and refused while that loads
+    starting = threading.Thread(target=start)
+    starting.start()
+    _until(bench.starts)
+    if first == runtime.CHAT:
+        with pytest.raises(runtime.NotEnoughMemory, match="search by meaning"):
+            bench.runtime.lease(runtime.EMBED)
+    else:
+        bench.runtime.lease().close()                           # chat comes first: search is stopped for it
+        assert bench.runtime.engine(runtime.EMBED) is None
+    starting.join(10)
+    assert bench.runtime.engine() is not None and bench.runtime._promised == {}
+    bench.memory = Memory(7700, 1300)                           # it has loaded: what is free is true again
+    bench.runtime.lease(runtime.EMBED).close()
 
 
 def test_the_picture_reader_stays_out_where_only_the_text_model_fits(bench):

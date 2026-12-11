@@ -149,12 +149,16 @@ def _archive(path, members):
     return path
 
 
-def test_both_nvidia_archives_end_up_side_by_side(tmp_path):
-    engine = _archive(tmp_path / "a.tar.gz", {"llama-b1/llama-server": b"e", "llama-b1/libggml-cuda.so": b"g"})
-    libraries = _archive(tmp_path / "b.tar.gz", {"cudart/libcudart.so.12": b"c"})
+def test_only_the_server_and_its_libraries_leave_the_nvidia_archives(tmp_path):
+    engine = _archive(tmp_path / "a.tar.gz", {
+        "llama-b1/llama-server": b"e", "llama-b1/libggml-cuda.so": b"g", "llama-b1/LICENSE": b"l",
+        "llama-b1/llama-connect": b"x", "llama-b1/llama-cli": b"x", "llama-b1/llama": b"x", "llama-b1/rpc-server": b"x",
+        "llama-b1/llama-server.sh": b"x", "llama-b1/bin/llama-server": b"x", "llama-b1/libx.so.py": b"x"})
+    libraries = _archive(tmp_path / "b.tar.gz", {"cudart/libcudart.so.12": b"c", "cudart/libcublas.so.12.8.4": b"c",
+                                                 "cudart/nvidia-smi": b"x"})
     cuda.unpack([engine, libraries], tmp_path / "cuda")
     assert sorted(path.name for path in (tmp_path / "cuda").iterdir()) == [
-        "libcudart.so.12", "libggml-cuda.so", "llama-server"]
+        "LICENSE", "libcublas.so.12.8.4", "libcudart.so.12", "libggml-cuda.so", "llama-server"]
 
 
 @pytest.mark.parametrize("members", [

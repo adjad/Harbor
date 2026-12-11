@@ -91,6 +91,16 @@ def read(proc: Path = Path("/proc"), sysfs: Path = Path("/sys")) -> Memory:
     return Memory(total // 2**20, available // 2**20, swap // 2**20)
 
 
+def own_mb(pid: int, proc: Path = Path("/proc")) -> int:
+    """What a process alone holds and gives back when it ends, without the files it maps.
+    0 when it can't be read."""
+    try:
+        found = re.search(r"^RssAnon:\s+(\d+) kB", (proc / str(pid) / "status").read_text(), re.M)
+    except OSError:
+        return 0
+    return int(found.group(1)) // 1024 if found else 0
+
+
 def pressure(proc: Path = Path("/proc")) -> str:
     """The kernel's own measure of time lost waiting for memory (PSI), else free memory."""
     try:
