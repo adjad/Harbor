@@ -61,8 +61,8 @@ the Data Access panel, which groups them itself.
 | `documents.readonly` | Sensitive | Ask reads a Google Doc the person asks about, through the Google tools helper's Docs tools. | Reading only; the Docs API's read scope is the narrowest that returns a document's content. |
 | `spreadsheets.readonly` | Sensitive | Ask reads a Google Sheet the person asks about (helper's Sheets tools). | Reading only, as above. |
 | `presentations.readonly` | Sensitive | Ask reads Google Slides the person asks about (helper's Slides tools). | Reading only, as above. |
-| `chat.messages.readonly` | Sensitive (check) | Ask reads Google Chat messages when the person asks what someone said (helper's Chat tools). | Reading only; there is no narrower read scope for message text. |
-| `chat.spaces.readonly` | Sensitive (check) | Ask lists the person's Chat spaces so it can find the conversation they mean. | Reading only; needed to find the space before reading its messages. |
+| `chat.messages.readonly` | Restricted ([Google's Chat list](https://developers.google.com/workspace/chat/authenticate-authorize), read 2026-12-11) | Ask reads Google Chat messages when the person asks what someone said (helper's Chat tools). | Reading only; there is no narrower read scope for message text. |
+| `chat.spaces.readonly` | Sensitive (same list) | Ask lists the person's Chat spaces so it can find the conversation they mean. | Reading only; needed to find the space before reading its messages. |
 | `contacts.readonly` | Sensitive | Ask looks up a person's Google contact by name (helper's Contacts tools, People API). | Reading only; the narrowest scope for the person's own contacts. |
 | `tasks.readonly` | Sensitive | Brief, Day and Ask list the person's Google Tasks; the Google tools helper's credential file carries only this Tasks scope. | Reading only. Kept separately from `tasks` so the helper can read tasks and never change them. |
 | `tasks` | Sensitive | When the person asks, Harbor adds, completes, edits and deletes their Google Tasks, with the same confirmations as Apple Reminders (`service/google_tasks_source.py`). | Changing a task needs write access, and Google Tasks has no narrower write scope. It is used only by Harbor's own code, never written into the helper's credentials, and the helper's task-writing tools are refused (`service/google_workspace.py` `TASK_READ_TOOLS`, `BLOCKED_TOOLS`). |
@@ -86,7 +86,9 @@ reading only (nothing added), sending mail too (`gmail.send`), changing the cale
 (`calendar.events`), or all three. They can still untick
 any of them on Google's screen. Harbor goes by what was granted: without a permission the tools
 that need it say so and point to Settings, and reading goes on as before. The same is true for a
-sign-in made before these scopes existed. Harbor does not ask again by itself.
+sign-in made before these scopes existed. Harbor does not ask again by itself. Reconnecting keeps the
+write permissions an account already has; to allow less, the person removes the account and connects it
+again.
 
 On Linux Harbor reads more of the calendar than the Mac row above says: the past 365 and next 30
 days, since there is no Apple Calendar to read the rest from.
@@ -264,12 +266,12 @@ consent screen, Harbor's approval card, and the result in Google.
 
 ## (e) Restricted scopes and the security assessment
 
-`gmail.readonly` and `drive.readonly` are restricted scopes. Google normally requires an annual
+`gmail.readonly`, `drive.readonly` and `chat.messages.readonly` are restricted scopes. Google normally requires an annual
 security assessment (CASA, by an authorised assessor) for apps that use them, and its policy has
 treated apps whose restricted data never leaves the user's device differently. Do not claim an
 exemption; ask Google's verification team:
 
-> Harbor is a desktop app for macOS. Data from restricted scopes (Gmail and Drive, read only) is
+> Harbor is a desktop app for macOS. Data from restricted scopes (Gmail, Drive and Chat messages, read only) is
 > fetched directly from Google's APIs to the user's Mac and stored only there. The developer runs no
 > server and never receives the data. If the user chooses to connect their own cloud AI provider
 > with their own API key, the Mac sends the data a request needs to that provider, directly, to
@@ -313,7 +315,7 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
       (FLOW-07); Google's reviewers may ask about it.
 - [ ] **Check:** whether `calendar.events.readonly` with `calendar.calendarlist.readonly` should
       replace `calendar.readonly` (b).
-- [ ] **Check:** the class of each scope in the Data Access panel, especially the two Chat scopes,
+- [ ] **Check:** the class of each scope in the Data Access panel, especially
       `calendar.events` and `contacts`.
 - [ ] Linux: ask Google how it treats a Mac and a Linux build that ask for different scopes, and decide
       whether to submit the three Linux scopes with the rest or later (b).
