@@ -29,7 +29,6 @@ from typing import BinaryIO
 
 _HEAD = struct.Struct(">cI")
 MAX_FRAME = 8 << 20
-_TAIL_S = 0.8               # silence after the last word, so a streaming model says it
 
 
 def write_frame(out: BinaryIO, kind: bytes, body: bytes) -> None:
@@ -67,36 +66,6 @@ def _pcm(samples) -> bytes:
 
 
 # --- the models -------------------------------------------------------------------------
-
-class StreamingEars:
-    """A model that hears while the person talks."""
-
-    def __init__(self, model: dict) -> None:
-        import sherpa_onnx
-        self._language = model.get("language") or ""
-        self._recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
-            encoder=model["encoder"], decoder=model["decoder"], joiner=model["joiner"], tokens=model["tokens"],
-            num_threads=model["threads"])
-
-    def begin(self):
-        stream = self._recognizer.create_stream()
-        if self._language:
-            stream.set_option("language", self._language)
-        return stream
-
-    def take(self, stream, pcm: bytes, *, live: bool = True) -> str:
-        stream.accept_waveform(16000, _floats(pcm))
-        while self._recognizer.is_ready(stream):
-            self._recognizer.decode_stream(stream)
-        return self._recognizer.get_result(stream).strip()
-
-    def finish(self, stream) -> str:
-        stream.accept_waveform(16000, [0.0] * int(16000 * _TAIL_S))
-        stream.input_finished()
-        while self._recognizer.is_ready(stream):
-            self._recognizer.decode_stream(stream)
-        return self._recognizer.get_result(stream).strip()
-
 
 class _Clip:
     """What one job has heard: sentences that are settled, and the sound since."""
@@ -190,7 +159,7 @@ class Kokoro:
         return _pcm(self._tts.generate(sentence, options).samples)
 
 
-BUILDERS = {"online": StreamingEars, "nemo": WholeEars, "moonshine": WholeEars, "kokoro": Kokoro}
+BUILDERS = {"nemo": WholeEars, "moonshine": WholeEars, "kokoro": Kokoro}
 
 
 # --- the conversation with Harbor -----------------------------------------------------------

@@ -16,14 +16,20 @@ import pytest
 
 from tests.linux.harness import Child, need, wait_for
 
+# A null sink takes what is played "into" the microphone and a loopback offers it as a source:
+# a stream can't be aimed at a source directly (it would go to the speakers instead).
 _DEVICES = """
 context.objects = [
   { factory = adapter args = { factory.name = support.null-audio-sink node.name = "harbor-speakers"
       node.description = "Pretend speakers" media.class = Audio/Sink audio.position = [ FL FR ]
-      object.linger = true monitor.channel-volumes = true } }
-  { factory = adapter args = { factory.name = support.null-audio-sink node.name = "harbor-microphone"
-      node.description = "Pretend microphone" media.class = Audio/Source/Virtual audio.position = [ MONO ]
-      object.linger = true } }
+      object.linger = true monitor.channel-volumes = true priority.session = 2000 } }
+]
+context.modules = [
+  { name = libpipewire-module-loopback args = { audio.position = [ MONO ]
+      capture.props = { node.name = "harbor-mouth" node.description = "Into the microphone"
+        media.class = Audio/Sink priority.session = 1 }
+      playback.props = { node.name = "harbor-microphone" node.description = "Pretend microphone"
+        media.class = Audio/Source priority.session = 2000 } } }
 ]
 """
 
@@ -56,14 +62,14 @@ class Sound:
             names = {((item.get("info") or {}).get("props") or {}).get("node.name") for item in json.loads(done.stdout)}
         except ValueError:
             return False
-        return {"harbor-speakers", "harbor-microphone"} <= names
+        return {"harbor-speakers", "harbor-microphone", "harbor-mouth"} <= names
 
     def play(self, wav: Path, target: str) -> subprocess.Popen:
         return subprocess.Popen(["pw-play", "--target", target, str(wav)], env={**os.environ, **self.env})
 
     def say(self, wav: Path) -> subprocess.Popen:
         """Into the microphone."""
-        return self.play(wav, "harbor-microphone")
+        return self.play(wav, "harbor-mouth")
 
     def stop(self) -> None:
         for child in reversed(self._children):

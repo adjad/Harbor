@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure candidate speech models on this computer's CPU, for choosing Harbor's Linux voices.
 
-Run by .github/workflows/linux-voice.yml, one job per model; it is not part of Harbor. Every sentence is invented and every recording is generated here by a speech model,
+Run by .github/workflows/linux-voice-bench.yml, one job per model; it is not part of Harbor. Every sentence is invented and every recording is generated here by a speech model,
 so a word error rate below compares recognisers on the same clean, synthetic speech. It says
 nothing about how well one hears a real person in a real room.
 
@@ -32,14 +32,6 @@ from service.linux.voice import spoken, worker  # noqa: E402
 
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 ASR = {
-    "nemotron-3.5-320ms": ("online", "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-320ms-int8-2026-06-11",
-                           "5f311142337a5c161e92d49f7a3009d8607d3836f39d610bff5307c74d1d2c53"),
-    "nemotron-3.5-560ms": ("online", "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
-                           "c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a"),
-    "parakeet-unified-en-560ms": ("online", "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-560ms",
-                                  "dd2c2698f102eafbf0ee54bdfd7cd842ec00fa6cf2475cbbb048887f794ff52e"),
-    "fastconformer-en-480ms": ("online", "sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms-int8",
-                               "da93061cbf7b708b6b65976f70b29f519be29df750d8cdcabf98c65645930f13"),
     "parakeet-v3": ("nemo", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
                     "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"),
     "parakeet-redux": ("nemo", "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
@@ -188,26 +180,13 @@ def make_asr(kind: str, folder: Path, threads: int):
     return worker.BUILDERS[kind](model)._recognizer
 
 
-def hear(recognizer, online: bool, rate: int, samples: list[float]) -> tuple[str, float, float]:
-    """(text, seconds of work, seconds of work left after the last sound)."""
+def hear(recognizer, rate: int, samples: list[float]) -> tuple[str, float]:
+    """(text, seconds of work)."""
     began = time.perf_counter()
     stream = recognizer.create_stream()
-    if not online:
-        stream.accept_waveform(rate, samples)
-        recognizer.decode_stream(stream)
-        spent = time.perf_counter() - began
-        return stream.result.text.strip(), spent, spent
-    for start in range(0, len(samples), rate // 10):
-        stream.accept_waveform(rate, samples[start:start + rate // 10])
-        while recognizer.is_ready(stream):
-            recognizer.decode_stream(stream)
-    last = time.perf_counter()
-    stream.accept_waveform(rate, [0.0] * int(rate * worker._TAIL_S))
-    stream.input_finished()
-    while recognizer.is_ready(stream):
-        recognizer.decode_stream(stream)
-    done = time.perf_counter()
-    return recognizer.get_result(stream).strip(), done - began, done - last
+    stream.accept_waveform(rate, samples)
+    recognizer.decode_stream(stream)
+    return stream.result.text.strip(), time.perf_counter() - began
 
 
 def words(text: str) -> list[str]:
@@ -226,7 +205,6 @@ def errors(said: list[str], heard: list[str]) -> int:
 
 def run_asr(name: str, folder: Path, threads: int, clips: Path, few: bool) -> dict:
     kind = ASR[name][0]
-    online = kind == "online"
     began = time.perf_counter()
     recognizer = make_asr(kind, folder, threads)
     out: dict = {"load_s": round(time.perf_counter() - began, 2)}
@@ -246,9 +224,9 @@ def run_asr(name: str, folder: Path, threads: int, clips: Path, few: bool) -> di
                 samples = [v + noise.gauss(0, loud) for v in samples]
             elif condition == "quiet":
                 samples = [round(v * 0.02 * 32768) / 32768 + noise.gauss(0, 1 / 32768) for v in samples]
-            text, spent, tail = hear(recognizer, online, rate, samples)
+            text, spent = hear(recognizer, rate, samples)
             work, length = work + spent, length + len(samples) / rate
-            tails.append(tail)
+            tails.append(spent)
             said = words(SENTENCES[int(path.stem[-2:])])
             count = errors(said, words(text))
             wrong, total = wrong + count, total + len(said)
@@ -264,7 +242,7 @@ def run_asr(name: str, folder: Path, threads: int, clips: Path, few: bool) -> di
     # What it makes of no speech at all.
     silent = {"silence": [0.0] * 96000, "hiss": [noise.gauss(0, 0.01) for _ in range(96000)],
               "hum": [0.05 * math.sin(2 * math.pi * 60 * i / 16000) for i in range(96000)]}
-    out["invented"] = {k: text for k, v in silent.items() if (text := hear(recognizer, online, 16000, v)[0])}
+    out["invented"] = {k: text for k, v in silent.items() if (text := hear(recognizer, 16000, v)[0])}
     # A meeting window: sentences back to back, 25 s at a time.
     joined: list[float] = []
     for path in files:
@@ -272,7 +250,7 @@ def run_asr(name: str, folder: Path, threads: int, clips: Path, few: bool) -> di
             rate, samples = load_wav(path)
             joined += samples + [0.0] * (rate * 2 // 5)
     began = time.perf_counter()
-    text = " ".join(hear(recognizer, online, rate, joined[i:i + 25 * rate])[0] for i in range(0, len(joined), 25 * rate))
+    text = " ".join(hear(recognizer, rate, joined[i:i + 25 * rate])[0] for i in range(0, len(joined), 25 * rate))
     out["rtf_25s_windows"] = round((time.perf_counter() - began) / (len(joined) / rate), 3)
     said = words(" ".join(SENTENCES))
     out["wer_25s_windows"] = round(100 * errors(said, words(text)) / len(said), 1)

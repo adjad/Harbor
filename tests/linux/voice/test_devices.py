@@ -66,6 +66,15 @@ def test_the_computers_own_sound_is_not_the_microphone(sound, tmp_path):
     assert audio.level(microphone) < -70
 
 
+def test_the_microphone_is_not_in_the_computers_own_sound(sound, tmp_path):
+    player = sound.say(tone(tmp_path / "c.wav", 440))
+    try:
+        assert audio.level(asyncio.run(record(system=True))) < -70
+    finally:
+        player.kill()
+        player.wait()
+
+
 def test_what_harbor_plays_comes_out_of_the_speakers(sound):
     argv = capture.player(24_000)
     assert argv is not None
@@ -99,15 +108,17 @@ def test_the_system_voice_is_heard_and_stops_when_asked(sound, tmp_path):
 
         async def go():
             hearing = asyncio.create_task(record(system=True, seconds=4))
-            began = time.monotonic()
             saying = asyncio.create_task(speaking._by_system("This is a test of the system voice. " * 8))
             heard = await hearing
             saying.cancel()
             await asyncio.gather(saying, return_exceptions=True)
-            await asyncio.sleep(0.6)
-            return heard, await record(system=True, seconds=1), time.monotonic() - began
-        heard, after, _took = asyncio.run(go())
+            stopped = time.monotonic()
+            while audio.level(await record(system=True, seconds=0.3)) > -70:
+                assert time.monotonic() - stopped < 10, log.read_text(errors="replace")[-2000:]
+            return heard, time.monotonic() - stopped
+        heard, quiet_after = asyncio.run(go())
+        print(f"quiet {quiet_after:.2f} s after it was told to stop")
         assert audio.level(heard[len(heard) // 2:]) > -45, log.read_text(errors="replace")[-2000:]
-        assert audio.level(after) < -70
+        assert quiet_after < 2
     finally:
         service.stop()

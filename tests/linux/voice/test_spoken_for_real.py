@@ -203,39 +203,39 @@ def test_a_silent_room_gives_no_words(sound):
     assert run(go())[-1] == {"type": "nothing", "detail": listening.NO_SOUND}
 
 
-def test_a_meeting_has_both_sides(sound, tmp_path, monkeypatch):
-    mine = "I will send the seed list to everyone before Friday."
-    theirs = "Good. Then I will book the hall for the fourteenth of April."
-    given = []
+MINE = "I will send the seed list to everyone before Friday."
+THEIRS = "Good. Then I will book the hall for the fourteenth of April."
 
-    async def notes(text, **_options):
-        given.append(text)
+
+@pytest.mark.parametrize("both", [True, False])
+def test_a_meeting_is_written_down(sound, tmp_path, monkeypatch, both):
+    async def notes(_text, **_options):
         return {"title": "Garden club", "summary": "Seeds and the hall.", "decisions": [], "actions": []}
     monkeypatch.setattr(meetings, "write_notes", notes)
 
     async def go():
-        await speaking.save(mine, tmp_path / "mine.wav")
-        await speaking.save(theirs, tmp_path / "theirs.wav", "kokoro-emma")
+        await speaking.save(MINE, tmp_path / "mine.wav")
+        await speaking.save(THEIRS, tmp_path / "theirs.wav", "kokoro-emma")
         await engine.mouth.close()
-        started = await meeting.start("Garden club", system_audio=True)
+        started = await meeting.start("Garden club", system_audio=both)
         assert started["state"] == "recording" and sign.recording["kind"] == "meeting"
         refused = await speaking.start("Hello", force=True)
         assert refused == {"speaking": False, "detail": speaking.IN_MEETING}
         await asyncio.to_thread(sound.say(tmp_path / "mine.wav").wait)
         await asyncio.to_thread(sound.play(tmp_path / "theirs.wav", "harbor-speakers").wait)
         await asyncio.sleep(0.5)
-        assert meeting.status()["system"]
+        assert meeting.status()["system"] is both
         ended = time.monotonic()
         await meeting.stop()
         while meeting.status()["state"] != "idle":
             await asyncio.sleep(0.05)
         return await meetings.get(started["id"]), time.monotonic() - ended
     saved, took = run(go())
-    text = json.dumps(saved)
-    heard = saved.get("transcript") if isinstance(saved.get("transcript"), str) else (given[0] if given else text)
-    note(meeting_wrong_words=wrong(mine + " " + theirs, heard), meeting_after_stop_s=round(took, 2), meeting_heard=heard)
+    said = MINE + " " + THEIRS if both else MINE
+    name = "meeting_both_sides" if both else "meeting_microphone"
+    note(**{f"{name}_wrong_words": wrong(said, saved["transcript"]), f"{name}_after_stop_s": round(took, 2),
+            f"{name}_heard": saved["transcript"]})
     assert meeting.status()["detail"] == "" and sign.recording is None
-    assert wrong(mine + " " + theirs, heard) < 20
+    assert wrong(said, saved["transcript"]) < 20
     # No sound is kept.
-    kept = [p for p in paths.moe_dir().rglob("*") if p.suffix in (".wav", ".pcm", ".raw")]
-    assert kept == []
+    assert [p for p in paths.moe_dir().rglob("*") if p.suffix in (".wav", ".pcm", ".raw")] == []

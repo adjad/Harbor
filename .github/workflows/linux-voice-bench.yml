@@ -62,8 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [nemotron-3.5-320ms, nemotron-3.5-560ms, parakeet-unified-en-560ms, fastconformer-en-480ms,
-                parakeet-v3, parakeet-redux, parakeet-110m-en, moonshine-base-en, moonshine-tiny-en]
+        model: [parakeet-v3, parakeet-redux, parakeet-110m-en, moonshine-base-en, moonshine-tiny-en]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the other workflows
         with:
