@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-import types
 
 import pytest
 
@@ -27,20 +26,14 @@ def mac(monkeypatch):
 
 
 def _executors(monkeypatch, *kinds):
-    module = types.SimpleNamespace(available=lambda kind=None: kind in kinds,
-                                   NOTHING_SET_UP="Nothing on this computer is set up for Harbor to do that.")
-    package = types.ModuleType("service.linux")
-    package.executors = module
-    monkeypatch.setitem(sys.modules, "service.linux", package)
-    monkeypatch.setitem(sys.modules, "service.linux.executors", module)
+    from service.linux import executors
+    monkeypatch.setattr(executors, "_handlers", {kind: lambda event: {"ok": True} for kind in kinds})
 
 
 def _signals(monkeypatch, **functions):
-    module = types.SimpleNamespace(**functions)
-    package = types.ModuleType("service.linux")
-    package.signals = module
-    monkeypatch.setitem(sys.modules, "service.linux", package)
-    monkeypatch.setitem(sys.modules, "service.linux.signals", module)
+    from service.linux import signals
+    for name, function in functions.items():
+        monkeypatch.setattr(signals, name, function)        # raises if the real module has no such name
 
 
 def test_background_work_needs_no_window_on_linux(linux):
@@ -91,20 +84,21 @@ def test_the_cycle_stands_down_without_the_mac_app(mac, monkeypatch, plan):
 
 
 def test_a_write_needs_something_to_carry_it_out(linux, monkeypatch):
+    from service.linux import executors
     _executors(monkeypatch, "create_reminder")
     assert host.can_write("create_reminder")
     assert not host.can_write("create_calendar_event")
     plan = {"fingerprint": "f1", "title": "Dentist", "day": "2026-12-14", "timezone": "UTC",
             "start_ts": time.time() + 86400, "duration_min": 30}
     result = asyncio.run(autoadd.create_event(plan))
-    assert result == {"ok": False, "status": "blocked", "error": "Nothing on this computer is set up for Harbor to do that."}
+    assert result == {"ok": False, "status": "blocked", "error": executors.NOTHING_SET_UP}
 
 
 def test_a_platform_layer_that_fails_writes_nothing(linux, monkeypatch):
     def broken(kind=None):
         raise RuntimeError("no bus")
-    _executors(monkeypatch)
-    sys.modules["service.linux.executors"].available = broken
+    from service.linux import executors
+    monkeypatch.setattr(executors, "available", broken)
     assert autoadd._app_connected_now("create_reminder") is False
 
 
@@ -126,6 +120,8 @@ def test_an_unreadable_idle_time_counts_as_in_use(linux, monkeypatch, reading):
 
 
 def test_no_signals_module_counts_as_in_use(linux, monkeypatch):
+    import service.linux
+    monkeypatch.delattr(service.linux, "signals", raising=False)
     monkeypatch.setitem(sys.modules, "service.linux.signals", None)
     assert host.linux_idle_seconds() is None
     assert host.linux_last_wake() == 0.0
