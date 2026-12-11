@@ -433,13 +433,12 @@ def archive_checks(home: Path, data: Path, form) -> None:
 def offered_tools(base: Path, data: Path):
     """Harbor's own list of tools, filled in by the features as in the service, and what its
     tools do when they are called through it. Nothing here switches a tool on."""
-    import service.tools  # noqa: F401 - puts Harbor's tools on the list
-    from service import skills
-    from service.linux import capabilities, sandbox
+    from service import hostplatform, skills
+    from service.linux import sandbox
     from service.linux.features import security
     from service.tools.registry import REGISTRY, routable_tool_names, run_tool
     ours = set(security.TOOLS)
-    capabilities.changed()
+    hostplatform.hide_mac_only_tools()      # what the service's startup calls to fill the list
     check("nothing is offered before the sandbox is proven", not ours & routable_tool_names()
           and {REGISTRY[name].unavailable_reason for name in ours} == {sandbox.NOT_YET},
           {name: REGISTRY[name].unavailable_reason for name in ours})
