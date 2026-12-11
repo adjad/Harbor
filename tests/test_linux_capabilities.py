@@ -541,6 +541,8 @@ def test_start_runs_once_each_and_its_background_work_is_the_services():
 @pytest.mark.parametrize("add", [
     lambda app: app.post("/linux/late")(lambda: {}), lambda app: app.include_router(routed("/linux/late")),
     lambda app: app.mount("/linux/late", FastAPI()), lambda app: app.router.routes.clear(),
+    lambda app: app.router.routes.sort(key=id), lambda app: app.router.routes.reverse(),
+    lambda app: app.router.routes.__imul__(2),
     lambda app: app.state.inner.post("/linux/late")(lambda: {})])
 def test_a_route_added_at_start_or_later_is_refused(add):
     """The auditor's case: a live route that mount() never saw."""

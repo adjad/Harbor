@@ -81,6 +81,23 @@ def test_a_button_works_once_and_only_for_the_notice_on_screen(hub):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("after", [-1.0, 0.0, 1.0])
+def test_a_button_pressed_after_the_notice_ran_out_does_nothing_and_says_so(hub, monkeypatch, after):
+    heard, expires = [], 2_000_000_000.0
+    _, event = asyncio.run(shown(hub, {"ok": True}, "Stand-up", "", key="k", actions=[("snooze", "Snooze")],
+                                 on_action=heard.append, expires=expires))
+    assert event["expires"] == expires
+    monkeypatch.setattr(notify, "time", SimpleNamespace(time=lambda: expires + after))
+    monkeypatch.setattr(peers, "is_shell", lambda request: True)
+    app = FastAPI()
+    app.include_router(api.router)
+    press = lambda: TestClient(app).post(  # noqa: E731
+        "/linux/notify", json={"notice": event["notice"], "action": "snooze"}).json()
+    assert press() == ({"ok": True} if after < 0 else {"ok": False, "error": notify.TOO_LATE})
+    assert heard == (["snooze"] if after < 0 else [])
+    assert press() == {"ok": False}                          # gone either way
+
+
 @pytest.mark.parametrize("wrong", [{"urgency": "loud"}, {"sound": "bang"}, {"key": ""}, {"actions": [("a", "A")]}])
 def test_a_malformed_notification_is_refused(wrong):
     with pytest.raises(ValueError):

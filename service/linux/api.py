@@ -63,4 +63,7 @@ async def notification_pressed(request: Request, body: Pressed) -> dict:
     may say one was pressed."""
     if not peers.is_shell(request):
         raise HTTPException(403, "Only the Harbor app can answer a notification.")
-    return {"ok": notify.pressed(body.notice, body.action)}
+    try:
+        return {"ok": notify.pressed(body.notice, body.action)}
+    except notify.TooLate as late:
+        return {"ok": False, "error": str(late)}

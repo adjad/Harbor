@@ -453,12 +453,14 @@ def mount(app: Any) -> None:
 
 
 class _Closed(list):
-    """A router's routes once the service is up: read as ever, changed never."""
+    """A router's routes once the service is up: read as ever, changed never. This stops a
+    feature that adds a route by mistake. One that puts another list in its place, or goes
+    round this one with list.append(routes, ...), isn't stopped: that is for review to see."""
 
     def _refuse(self, *_args: Any, **_kwargs: Any) -> Any:
         raise TypeError("routes are given by routers(), before the service starts")
-    append = extend = insert = remove = pop = clear = _refuse  # type: ignore[assignment]
-    __iadd__ = __setitem__ = __delitem__ = _refuse             # type: ignore[assignment]
+    append = extend = insert = remove = pop = clear = sort = reverse = _refuse     # type: ignore[assignment]
+    __iadd__ = __imul__ = __setitem__ = __delitem__ = _refuse                      # type: ignore[assignment]
 
 
 def _close_routes(router: Any) -> None:
