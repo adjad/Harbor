@@ -267,7 +267,8 @@ class Brain(Part):
                              (button("Test again", "brain_test"),), key="device"),)
         if device.get("recommend") == "cloud":
             detail = detail or plain_reason(device.get("why"), "")
-        return (spec.Row(f"{name}, {pace(speed)}" if speed else name, detail, key="device"),)
+        return (spec.Row(f"Runs on {name}", f"Writes {pace(speed)}. {detail}".strip() if speed else detail,
+                         key="device"),)
 
     def local_rows(self) -> tuple:
         return getattr(self, f"_show_{self.phase()}")()

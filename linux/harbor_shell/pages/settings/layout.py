@@ -1,5 +1,5 @@
-"""Two layouts GTK has no widget for: lines that wrap, and words beside their controls
-when there is room but above them when there isn't (SwiftUI's ViewThatFits)."""
+"""Layouts GTK has no widget for: lines that wrap, words beside their controls when there is room
+but above them when there isn't (SwiftUI's ViewThatFits), and a scroller that knows its height."""
 from __future__ import annotations
 
 import gi
@@ -154,3 +154,24 @@ class Beside(_Container):
         rtl = self.get_direction() == Gtk.TextDirection.RTL
         _at(self.words, side + self.gap if rtl else 0, (height - tall) / 2, room, tall)
         _at(self.controls, 0 if rtl else width - side, (height - controls) / 2, side, controls)
+
+
+class Body(_Container):
+    """A scroller that asks for exactly the height its content has at the width it gets. A plain
+    one measures the content without that width, so text that wraps makes it too short or tall."""
+
+    __gtype_name__ = "HarborPagesBody"
+
+    def __init__(self, scroller: Gtk.ScrolledWindow, content: Gtk.Widget):
+        super().__init__(hexpand=True, vexpand=True)
+        self.scroller, self.content = scroller, content
+        scroller.set_parent(self)
+
+    def do_measure(self, orientation, for_size):
+        least, natural, _, _ = self.scroller.measure(orientation, for_size)
+        if orientation == Gtk.Orientation.VERTICAL and for_size >= 0:
+            natural = max(least, self.content.measure(orientation, for_size)[1])
+        return least, natural, -1, -1
+
+    def do_size_allocate(self, width, height, _baseline):
+        _at(self.scroller, 0, 0, width, height)

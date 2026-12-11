@@ -18,7 +18,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 from ...kit import theme, widgets as kit  # noqa: E402
 from . import spec  # noqa: E402
-from .layout import FILLS, Beside, Wrap  # noqa: E402
+from .layout import FILLS, Beside, Body, Wrap  # noqa: E402
 
 TONE = {"plain": "secondary", "muted": "muted", "good": "primary", "warn": "warn", "bad": "bad"}
 BUTTON = {"pill": "quiet", "primary": "primary", "danger": "danger", "link": "link"}
@@ -668,8 +668,7 @@ class Mounted(Gtk.Box):
         self.tops, self.bodies, self.bottoms = (kit.vbox(spacing=10) for _ in range(3))
         self.parts = [Pieces(box, act) for box in (self.tops, self.bodies, self.bottoms)]
         self.scroller = kit.scroll(self.bodies)
-        self.scroller.set_vexpand(True)
-        kit.pack(self, self.tops, self.scroller, self.bottoms)
+        kit.pack(self, self.tops, Body(self.scroller, self.bodies), self.bottoms)
         self._due = False
         self._follow = False
         self._at_end = True

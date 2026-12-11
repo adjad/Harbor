@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+
+pytest.importorskip("fastapi")          # the service's own Python, not the shell's
 from fastapi import FastAPI
+from fastapi.routing import iter_route_contexts
 
 from service import hostplatform
 from service.linux import capabilities
@@ -15,6 +18,7 @@ from service.study import ask_tools, connector
 
 @pytest.fixture
 def ours(monkeypatch):
+    import service.main  # noqa: F401 - first, so it isn't built as on Linux for the tests after this one
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     capabilities.use_features({"accounts": accounts, "study": study})
     yield
@@ -30,9 +34,13 @@ def test_both_files_declare_their_tools_where_the_service_reads_them():
 
 def test_every_route_fits_beside_the_services_own(ours):
     from service.main import app
+    own = {(route.path, method) for module in (accounts, study) for router in module.routers()
+           for route in router.routes for method in route.methods}
     beside = FastAPI()
-    beside.router.routes.extend(route for route in app.router.routes
-                                if not str(getattr(route, "path", "")).startswith("/linux/"))
+    for route in iter_route_contexts(app.router.routes):        # on Linux ours are there already
+        methods = {method for method in route.methods or () if (route.path, method) not in own}
+        if route.path and methods:
+            beside.add_api_route(route.path, lambda: None, methods=sorted(methods), include_in_schema=False)
     capabilities.mount(beside)
     assert [row for row in capabilities.doctor() if "stopped with an error" in row[2]] == []
     paths = set(beside.openapi()["paths"])

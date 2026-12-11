@@ -268,7 +268,7 @@ def test_the_download_goes_on_under_the_later_steps_until_harbor_can_answer():
     assert "Testing how fast it is…" in said(page)
     ctx.routes["GET /engine/linux"] = engine(job("done", 4), installed=True, device=DEVICE)
     ctx.tick()
-    assert "Radeon 780M, about 18 words a second" in said(page)
+    assert "Runs on Radeon 780M" in said(page) and "Writes about 18 words a second." in said(page)
     assert "It uses Gemma Small, on this computer." in said(page)
     for _ in range(steps.LOOKS):
         ctx.tick()
