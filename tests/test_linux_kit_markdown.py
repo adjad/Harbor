@@ -682,3 +682,15 @@ def test_emphasis_rules():
     assert md.inline_markup("**a") == "**a"
     assert md.inline_markup("\\*a\\*") == "*a*"
     assert md.plain_text("[x](https://example.com) <https://a.example>") == "x https://a.example"
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("~/Notes/a.md\n\tDone", "~/Notes/a.md\n\tDone"),
+    ("invoice\u202efdp.exe", "invoice[U+202E]fdp.exe"),
+    ("rm a\u2066b\u2069\u200b\ufeff\u200f", "rm a[U+2066]b[U+2069][U+200B][U+FEFF][U+200F]"),
+    ("one\rtwo\x1b[0m", "one[U+000D]two[U+001B][0m"),
+    ("one\r\ntwo", "one\ntwo"),
+    ("שלום 👩\u200d🚀 ❤\ufe0f می\u200cخواهم", "שלום 👩\u200d🚀 ❤\ufe0f می\u200cخواهم"),
+])
+def test_what_a_person_says_yes_to_hides_nothing(text, shown):
+    assert md.exact(text) == shown

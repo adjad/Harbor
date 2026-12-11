@@ -129,9 +129,18 @@ def test_an_approval_waits_for_a_press_and_sends_that_answer(view, title, approv
     assert view.ctx.asked_for == ["Harbor needs your approval."]
     assert appears(view, "~/Notes/a.md") and appears(view, "on ~/Notes")
     assert view.ctx.api.sent("POST", "/agent/approve") == []
+    shot.settle(300)
     press(view, title)
     sent = view.ctx.api.sent("POST", "/agent/approve")
     assert [(s["approved"], s["scope"], s["action_id"]) for s in sent] == [(approved, scope, "a")]
+
+
+def test_an_approval_hides_nothing_about_what_it_approves(view):
+    ask(view, "move it", preview.ROUTED,
+        {"type": "confirm", "id": "a", "request_id": "r", "tool": "move_file", "reason": "Move <b>invoice\u202efdp.exe</b>",
+         "preview": "x" * 399 + "\u202e"})
+    assert appears(view, "Move <b>invoice[U+202E]fdp.exe</b>") and appears(view, "x[U+202E]")
+    assert appears(view, "only the start")
 
 
 def test_a_drafted_text_goes_only_when_send_is_pressed(view):
@@ -141,6 +150,7 @@ def test_a_drafted_text_goes_only_when_send_is_pressed(view):
     card = view.draft_slot.get_first_child()
     card.field.buffer.set_text("Running ten minutes late")
     press(view, "Done")
+    shot.settle(300)
     press(card, "Send")
     assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == [
         {"to": "Priya", "text": "Running ten minutes late"}]

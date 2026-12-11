@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 Done = Callable[[int, Any], Any]
+SETTLE_SECONDS = 0.3
+"""A press this soon after a question appears was meant for what was there before it."""
 
 
 @dataclass(frozen=True)

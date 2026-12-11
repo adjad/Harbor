@@ -4,13 +4,19 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ...kit import widgets as w
+from ...kit.markdown_text import exact
 from . import report, rules
 from .model import AskModel, Confirm, Draft, Turn
 
 
 def _preview(text: str, height: int) -> w.Gtk.Widget:
-    words = w.label(text, "footnote", tone="secondary", mono=True, selectable=True)
+    words = w.label(exact(text), "footnote", tone="secondary", mono=True, selectable=True)
     return w.vbox(w.scroll(words, height), css="h-code")
+
+
+PREVIEW_LIMIT = 400
+"""Where the service cuts a preview (service/agent/approver.py), without saying so."""
+CUT = "This is only the start. There may be more that isn't shown here."
 
 
 def confirm_card(model: AskModel, card: Confirm) -> w.Gtk.Box:
@@ -18,19 +24,20 @@ def confirm_card(model: AskModel, card: Confirm) -> w.Gtk.Box:
     deny = w.button("Deny", lambda: model.resolve(False, of=card))
     always = w.button("Always allow", lambda: model.resolve(True, True, of=card)) if card.grantable else None
     allow = w.button("Allow once", lambda: model.resolve(True, of=card), "primary")
-    line = w.label(rules.always_line(card.tool, card.scope), "footnote", tone="muted") if card.grantable else None
+    line = w.label(exact(rules.always_line(card.tool, card.scope)), "footnote", tone="muted") if card.grantable else None
     box = w.card(
-        w.hbox(w.icon("shield", 14, "warn"), w.label(card.reason, "callout", weight="semibold", expand=True)),
-        _preview(card.preview, 220) if card.preview else None, line,
+        w.hbox(w.icon("shield", 14, "warn"), w.label(exact(card.reason), "callout", weight="semibold", expand=True)),
+        _preview(card.preview, 220) if card.preview else None,
+        w.label(CUT, "footnote", tone="warn") if len(card.preview) >= PREVIEW_LIMIT else None, line,
         w.hbox(w.spacer(), deny, always, allow), style="ready")
-    w.spoken(box, card.reason)
+    w.spoken(box, exact(card.reason))
     box.focus_target = deny
     return box
 
 
 def announcement(card: Confirm) -> str:
     choices = "Deny, Always allow, Allow once" if card.grantable else "Deny, Allow once"
-    return f"Harbor needs your approval: {card.reason.rstrip('.')}. Choices: {choices}."
+    return f"Harbor needs your approval: {exact(card.reason).rstrip('.')}. Choices: {choices}."
 
 
 class DraftCard(w.Gtk.Box):
@@ -40,8 +47,8 @@ class DraftCard(w.Gtk.Box):
         super().__init__(orientation=w.Gtk.Orientation.VERTICAL, spacing=8, css_classes=["h-card"])
         self.model, self.draft = model, draft
         self.heading = w.label("Message draft", "callout", weight="semibold")
-        to = w.label(f"To: {draft.to or 'choose a person first'}", "footnote", tone="muted", selectable=True)
-        self.words = w.label(draft.text, "reading", selectable=True)
+        to = w.label(f"To: {exact(draft.to) or 'choose a person first'}", "footnote", tone="muted", selectable=True)
+        self.words = w.label(exact(draft.text), "reading", selectable=True)
         self.field = w.Field("Message", "Write the message", text=draft.text, role="body", multiline=True,
                              max_lines=10, return_submits=False, changed=self._typed)
         self.status = w.label("", "footnote", tone="secondary", expand=True)
@@ -59,7 +66,7 @@ class DraftCard(w.Gtk.Box):
     def update(self) -> None:
         d = self.draft
         was = self.field.get_visible()
-        self.words.set_text(d.text)
+        self.words.set_text(exact(d.text))
         self.words.get_ancestor(w.Gtk.ScrolledWindow).set_visible(not d.editing)
         self.field.set_visible(d.editing)
         if d.editing and not was:

@@ -481,6 +481,7 @@ class AskView(Gtk.Box):
             if m.pending:
                 card = confirm_card(m, m.pending)
                 self.card_slot.append(card)
+                m.drawn(m.pending)
                 w.announce(self, announcement(m.pending), urgent=True)
                 self.talk.to_end()
         self.card_slot.set_visible(m.pending is not None)
@@ -489,6 +490,7 @@ class AskView(Gtk.Box):
             w.clear(self.draft_slot)
             if m.draft:
                 self.draft_slot.append(DraftCard(m, m.draft))
+                m.drawn(m.draft)
                 self.talk.to_end()
         else:
             drawn.update()

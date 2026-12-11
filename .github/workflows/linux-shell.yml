@@ -103,9 +103,7 @@ jobs:
         if: always()
         run: |
           export GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=openbox GTK_A11Y=atspi
-          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash -c '
-            openbox & sleep 1
-            /usr/bin/python3 tests/linux/shell/drive_card.py --rung x11 --keys xdotool --point x11 --aloud --shot "import -window root {}" --out shots'
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash tests/linux/shell/in_openbox.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung x11 --keys xdotool --point x11 --aloud --shot 'import -window root {}' --out shots
       - name: The card as a window on Wayland
         if: always()
         run: bash tests/linux/shell/in_sway.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung window --keys wtype --shot 'grim {}' --out shots
