@@ -10,7 +10,6 @@ import logging
 import os
 import shutil
 import stat
-import subprocess
 import time
 from pathlib import Path
 
@@ -18,13 +17,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.platform_test_home import require_isolated_harbor_home
+from tests.platform_test_home import no_keychain, require_isolated_harbor_home
 
 # Refuses to run, before anything is created or deleted, unless Harbor's data
 # folder is a temporary one (never the real ~/.moe).
 require_isolated_harbor_home()
 
-from service import hostplatform
 from service.paths import MOE_DIR
 from service.platforms import api, credentials, registry, selection, store
 from service.platforms.base import AdapterStatus, Channel, SendResult
@@ -68,30 +66,16 @@ class ConnectedSlack(SlackAdapter):
 
 
 @pytest.fixture(autouse=True)
-def clean_state(monkeypatch):
+def clean_state():
     shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
     store._reset_for_tests()
     selection._reset_for_tests()
     credentials.forget()
-    # No test here asks the Keychain of the Mac it runs on whether a token is saved.
-    # (tests/test_linux_platforms.py uses this fixture too, with a keyring of its own.)
-    ask = credentials._security
-    monkeypatch.setattr(credentials, "_security", lambda args: ask(args) if hostplatform.IS_LINUX else
-                        subprocess.CompletedProcess(args, 44, b"", b""))
-    # Kept and checked at the end: credentials.py takes an error here for "no token saved".
-    started, start = [], subprocess.Popen.__init__
-
-    def watched(self, args, *rest, **more):
-        words = [args] if isinstance(args, (str, bytes, os.PathLike)) else list(args)
-        if any(Path(os.fsdecode(word)).name == "security" for word in words[:1]):
-            started.append(words[1:2])
-            raise AssertionError("a test started the Keychain tool")
-        return start(self, args, *rest, **more)
-    monkeypatch.setattr(subprocess.Popen, "__init__", watched)
     registry.adapters()
     original = dict(registry._adapters)
     registry._reconnect_problems.clear()
-    yield
+    with no_keychain():
+        yield
     registry._reconnect_problems.clear()
     registry._adapters.clear()
     registry._adapters.update(original)
@@ -100,7 +84,6 @@ def clean_state(monkeypatch):
     credentials.forget()
     shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
     registry.sync_tool_availability()
-    assert started == [], "this test asked the real Keychain"
 
 
 def connect_fake(monkeypatch, outcome: SendResult | None = None) -> ConnectedSlack:
