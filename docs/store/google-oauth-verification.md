@@ -79,10 +79,11 @@ code asks for these three on Linux only, on top of the 11 above. The Mac app's s
 | --- | --- | --- | --- |
 | `gmail.send` | Sensitive ([Google's Gmail list](https://developers.google.com/workspace/gmail/api/auth/scopes), read 2026-12-11) | Harbor sends a new email, a reply in its thread, or a forward when the person asks and confirms. | It can only send. `gmail.compose` also manages drafts, and `gmail.modify` and full mail access can also read and change mail. |
 | `calendar.events` | **Check** in the console; Google's page gives no class | Harbor adds, moves and cancels an event when the person asks and confirms, and writes Day's planned blocks into a calendar the person picked, if they turned that on. | `calendar.events.owned` leaves out calendars shared with the person that they may edit. `calendar` also allows changing sharing and deleting calendars. `calendar.readonly` stays needed beside it to list the calendars. |
-| `contacts` | **Check** in the console; Google's page gives no class | Harbor adds or changes a contact when the person asks and confirms. | The People API has no narrower scope that can change a contact; `contacts.readonly` only reads. |
+| `contacts` | **Check** in the console; Google's page gives no class | Harbor adds a contact, or adds a phone number or email address to one, when the person asks and confirms. It never deletes a contact or replaces a detail. | The People API has no narrower scope that can change a contact; `contacts.readonly` only reads. |
 
-On Linux the person picks one of three sign-ins (`ACCESS_SCOPES` in `service/gmail_source.py`):
-reading only (nothing added), sending mail too (`gmail.send`), or all three. They can still untick
+On Linux the person picks one of four sign-ins (`ACCESS_SCOPES` in `service/gmail_source.py`):
+reading only (nothing added), sending mail too (`gmail.send`), changing the calendar too
+(`calendar.events`), or all three. They can still untick
 any of them on Google's screen. Harbor goes by what was granted: without a permission the tools
 that need it say so and point to Settings, and reading goes on as before. The same is true for a
 sign-in made before these scopes existed. Harbor does not ask again by itself.
@@ -113,15 +114,15 @@ submitting. Handing in the 11 first and the three later keeps the two apart.
 Justifications for the console, one per scope:
 
 > `gmail.send`: On Linux, Harbor sends an email, reply or forward that the user asked for, after
-> showing it and getting the user's confirmation. It goes from the user's computer straight to
-> Google. Harbor cannot read, change or delete mail with this scope.
+> showing it and getting the user's confirmation. Harbor's own code sends it from the user's
+> computer straight to Google. Harbor cannot read, change or delete mail with this scope.
 
 > `calendar.events`: On Linux, Harbor adds, moves or cancels an event that the user asked for, after
 > the user confirms. If the user turns it on, Harbor also writes the day's planned blocks into a
 > calendar they choose, and only ever changes or removes events it created there for that purpose.
 
-> `contacts`: On Linux, Harbor adds or changes a contact that the user asked for, after the user
-> confirms.
+> `contacts`: On Linux, Harbor adds a contact, or adds a phone number or email address to an existing
+> one, when the user asks and after the user confirms. It never deletes a contact or replaces a detail.
 
 Wording for the form's "How will the scopes be used?" box (adjust to the form's length limit):
 
