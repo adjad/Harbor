@@ -1,0 +1,188 @@
+"""Live check of Harbor's GNOME extension, run by run.sh inside a headless GNOME Shell.
+
+Named check_* because the service's test environment has no GTK or GNOME. Exit 0 when all pass."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+repo = Path(os.environ.get("HARBOR_REPO") or Path(__file__).resolve().parents[3])
+sys.path.insert(0, str(repo / "linux"))
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
+
+from harbor_shell.surface import gnome  # noqa: E402
+
+ctx = GLib.MainContext.default()
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+failures: list[str] = []
+
+
+def spin(until, timeout=20.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        while ctx.iteration(False):
+            pass
+        if until():
+            return True
+        time.sleep(0.05)
+    return bool(until())
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f": {detail}" if detail and not ok else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def call(path, iface, method, signature=None, *args, reply=None):
+    """Returns (value, error text), spinning the loop so the GTK window keeps answering the shell."""
+    box: dict = {}
+
+    def done(conn, res):
+        try:
+            box["v"] = conn.call_finish(res).unpack()
+        except GLib.Error as e:
+            box["e"] = e.message
+
+    bus.call(gnome.SHELL_NAME, path, iface, method, GLib.Variant(signature, args) if signature else None,
+             GLib.VariantType(reply) if reply else None, Gio.DBusCallFlags.NONE, 5000, None, done)
+    spin(lambda: box, 8)
+    return box.get("v"), box.get("e", "" if "v" in box else "no answer")
+
+
+def shell_call(method, signature=None, *args, reply=None):
+    return call(gnome.SHELL_PATH, gnome.SHELL_IFACE, method, signature, *args, reply=reply)
+
+
+def windows():
+    v, e = call(gnome.WINDOWS_PATH, gnome.WINDOWS_IFACE, "List", reply="(s)")
+    return json.loads(v[0]) if v else []
+
+
+def my_card():
+    return next((w for w in windows() if w["title"] == "Harbor card" and w["pid"] == os.getpid()), None)
+
+
+# The stranger: a process that is not our descendant (double fork, so its parent is init).
+def stranger_list() -> str:
+    out = Path(os.environ.get("TMPDIR", "/tmp")) / f"stranger-{os.getpid()}.txt"
+    out.unlink(missing_ok=True)
+    if os.fork() == 0:
+        if os.fork() == 0:
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT, 0o600)
+            os.dup2(fd, 1)
+            os.dup2(fd, 2)
+            os.execvp("gdbus", ["gdbus", "call", "--session", "--dest", gnome.SHELL_NAME, "--object-path",
+                                gnome.WINDOWS_PATH, "--method", f"{gnome.WINDOWS_IFACE}.List"])
+        os._exit(0)
+    os.wait()
+    spin(lambda: out.exists() and out.stat().st_size > 0, 10)
+    text = out.read_text() if out.exists() else ""
+    out.unlink(missing_ok=True)
+    return text
+
+
+app = Gtk.Application(application_id=gnome.HARBOR_NAME)
+holder: dict = {}
+
+
+def activate(a):
+    win = Gtk.Window(application=a, title="Harbor card", decorated=False, default_width=420, default_height=140)
+    win.set_child(Gtk.Label(label="Harbor check card"))
+    win.present()
+    holder["win"] = win
+
+
+app.connect("activate", activate)
+app.register(None)
+app.activate()
+
+seen = {"edge": [], "key": [], "button": [], "changed": []}
+ext = gnome.GnomeExtension(
+    bus, edge=seen["edge"].append, key=seen["key"].append,
+    button=lambda b, m: seen["button"].append((b, m)), changed=seen["changed"].append,
+)
+
+check("the extension's bus name appears", spin(lambda: ext.present, 60), "extension not loaded")
+if not ext.present:
+    log = Path(os.environ.get("HARBOR_SHELL_LOG", ""))
+    print(log.read_text(errors="replace")[-3000:] if log.is_file() else "no shell log")
+    sys.exit(1)
+check("changed(True) reported", seen["changed"][:1] == [True])
+check("the card window is listed", spin(lambda: my_card() is not None, 20))
+
+v, e = shell_call("Version", reply="(i)")
+check("Version is 1", v == (1,), e)
+v, e = call(gnome.WINDOWS_PATH, gnome.WINDOWS_IFACE, "List", reply="(s)")
+check("the owner may list windows", v is not None, e)
+
+denied = stranger_list()
+check("a stranger gets AccessDenied", "AccessDenied" in denied, denied[:200])
+
+card = my_card()
+check("List reports pid, title and a frame", bool(card) and card["width"] > 0 and card["focused"] in (True, False))
+if card:
+    v, e = call(gnome.WINDOWS_PATH, gnome.WINDOWS_IFACE, "Act", "(ss)", card["id"], "focus", reply="(bs)")
+    check("Act focus on its own window", v is not None and v[0] is True, f"{v} {e}")
+    v, e = call(gnome.WINDOWS_PATH, gnome.WINDOWS_IFACE, "Act", "(ss)", card["id"], "nonsense", reply="(bs)")
+    check("Act refuses an unknown action", v is not None and v[0] is False, f"{v} {e}")
+    v, e = call(gnome.WINDOWS_PATH, gnome.WINDOWS_IFACE, "Act", "(ss)", "0", "close", reply="(bs)")
+    check("Act refuses an unknown window", v is not None and v[0] is False, f"{v} {e}")
+
+areas, e = shell_call("WorkAreas", reply="(a(iiii))")
+check("WorkAreas lists the virtual monitor", bool(areas and areas[0] and areas[0][0][2] >= 1400), f"{areas} {e}")
+v, e = shell_call("FocusedMonitor", reply="(i)")
+check("FocusedMonitor answers", v is not None and v[0] >= 0, e)
+
+v, e = shell_call("PlaceCard", "(ib)", 0, True)
+check("PlaceCard is accepted", e == "", e)
+if areas:
+    x0, y0, w0, h0 = areas[0][0]
+
+    def placed():
+        c = my_card()
+        return bool(c) and c["y"] == y0 + 8 and abs(c["x"] - (x0 + (w0 - c["width"]) // 2)) <= 1
+
+    ok = spin(placed, 10)
+    c = my_card()
+    check("the card is top-centre, 8 px under the work area top", ok, f"frame {c} work area {areas[0][0]}")
+    first = Path(os.environ.get("HARBOR_SHOT_DIR", ".")) / "card.png"
+    try:
+        _v, err = call("/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot", "(bbs)",
+                       False, False, str(first), reply="(bs)")
+    except Exception as exc:  # restricted on most shells
+        err = str(exc)
+    print("screenshot:", "saved" if first.exists() else f"skipped ({(err or 'not allowed')[:80]})")
+
+for kind, count in (("due", 3), ("recording", 0), ("downloading", 0), ("none", 0)):
+    ext.set_status(kind, count, 0.4, f"{kind} {count}")
+v, e = shell_call("SetStatus", "(sids)", "working", 0, 0.0, "Working")
+check("SetStatus is accepted", e == "", e)
+v, e = shell_call("GrabKeys", "(b)", True)
+check("GrabKeys is accepted", e == "", e)
+v, e = shell_call("GrabKeys", "(b)", False)
+check("GrabKeys off is accepted", e == "", e)
+v, e = shell_call("ClearCard")
+check("ClearCard is accepted", e == "", e)
+
+state = gnome.extension_state(os.environ["HOME"], [], enabled=([gnome.UUID], [], True),
+                              environ={"XDG_CURRENT_DESKTOP": "GNOME"})
+check("extension_state sees it installed", state["installed"] and state["offered"], str(state))
+
+spin(lambda: False, 1.0)
+log = Path(os.environ.get("HARBOR_SHELL_LOG", ""))
+text = log.read_text(errors="replace") if log.is_file() else ""
+bad = [ln for ln in text.splitlines() if re.search(r"harbor", ln, re.I) and re.search(r"JS ERROR|error|Failed", ln, re.I)]
+check("no error lines from the extension in the shell's log", not bad, "\n".join(bad[:10]))
+
+ext.close()
+print(f"{len(failures)} failed" if failures else "all passed")
+sys.exit(1 if failures else 0)

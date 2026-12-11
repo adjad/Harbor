@@ -85,7 +85,8 @@ class Api(Protocol):
     """Calls the service off the main thread; callbacks run on the main loop.
 
     `done(status, json)`: the HTTP status and the decoded body (None when it is not JSON). Status 0
-    means the service could not be reached. For `get` and `delete` the body is sent as the query."""
+    means no answer came: the service could not be reached, or the reply was lost. A stream that
+    opened ends with its status even when it broke off, so 0 there means nothing was received. For `get` and `delete` the body is sent as the query."""
 
     def get(self, path: str, body: dict | None = None, done: Done | None = None) -> None: ...
     def post(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
@@ -94,17 +95,25 @@ class Api(Protocol):
     def delete(self, path: str, body: dict | None = None, done: Done | None = None) -> None: ...
     def stream(self, path: str, body: Any, event: Callable[[dict], Any], done: Done | None = None) -> StreamHandle:
         """`event(dict)` for each server-sent event, then `done` once. After `cancel()` neither runs."""
+    def data(self, path: str, done: Callable[[int, bytes], Any]) -> None:
+        """A GET whose answer is not JSON, such as a picture."""
 
 
 class Events(Protocol):
     def on(self, kind: str, handler: Callable[[dict], Any]) -> Callable[[], None]:
-        """Hub events whose `type` is `kind` ("*" for all). Returns a function that stops it."""
+        """Hub events whose `type` is `kind` ("*" for all). Returns a function that stops it.
+
+        "service" is Harbor's own: {"state": "starting" | "ready" | "down", "detail": one line},
+        sent when it changes; `shell.service()` has the state now."""
 
 
 class Shell(Protocol):
     """What Settings and setup ask about the shell itself. Other pages should not need it."""
 
     first_run: bool
+
+    def service(self) -> dict:
+        """{"state": "starting" | "ready" | "down", "detail": one line for the person}"""
 
     def surface(self) -> dict:
         """{"rung": "layer-shell" | "x11" | "gnome" | "window", "sentence": why, in plain words}"""
@@ -127,6 +136,11 @@ class Shell(Protocol):
         """"" when it worked, else one sentence, with the config line where the desktop needs one."""
 
     def restart_service(self, done: Callable[[str], Any]) -> None: ...
+
+    def look(self, region: str, done: Callable[[dict], Any]) -> None:
+        """A picture of the screen without Harbor's card on it, which closes for the moment.
+        `region`: "screen", "window" or "area". {"ok": True, "image": PNG bytes, "label", "warning",
+        "must_confirm"} or {"ok": False, "reason": one sentence}."""
 
 
 class PageContext(Protocol):
@@ -151,6 +165,11 @@ class PageContext(Protocol):
     def hold(self, reason: str) -> None: ...
     def release(self, reason: str) -> None: ...
     def open(self, page_id: str, **args: Any) -> None: ...
+    def can(self, what: str) -> bool:
+        """Whether a page is here and usable ("ideate"), or an ability: "look", "voice"."""
+    def attention(self, sentence: str) -> None:
+        """Harbor is waiting for the person on this page. Opens the card without taking the
+        keyboard when it is closed, and tells a screen reader."""
     def resize(self) -> None: ...
 
     def confirm(self, card: ConfirmCard, done: Callable[[Answer], Any] | None = None) -> Answer | None:

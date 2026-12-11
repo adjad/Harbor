@@ -101,6 +101,9 @@ class FakeApi:
     def delete(self, path, body=None, done=None):
         self._call("DELETE", path, body, done)
 
+    def data(self, path, done):
+        self._call("GET", path, None, done)
+
     def stream(self, path, body, event, done=None) -> FakeStream:
         self.calls.append(Call("STREAM", path, body))
         handle = FakeStream(event, done)
@@ -140,6 +143,11 @@ class FakeShell:
         self.starts_at_login = False
         self.problem = ""
         self.restarts = 0
+        self.state = {"state": "ready", "detail": ""}
+        self.picture = {"ok": False, "reason": "There is no screen here."}
+
+    def service(self):
+        return dict(self.state)
 
     def surface(self):
         return dict(self.rung)
@@ -168,6 +176,9 @@ class FakeShell:
         self.restarts += 1
         done(self.problem)
 
+    def look(self, region, done):
+        done(dict(self.picture))
+
 
 class FakeContext:
     """Records what the page asked for. `answers` are the replies to `confirm`, in order; when
@@ -191,6 +202,8 @@ class FakeContext:
         self.uris: list[str] = []
         self.files: list[str] = []
         self.save_path: str | None = None
+        self.abilities: set[str] = set()
+        self.asked_for: list[str] = []
         self.count = 0
         self.resizes = 0
         self._show: list[Callable] = []
@@ -243,6 +256,12 @@ class FakeContext:
 
     def open(self, page_id, **args):
         self.opened.append((page_id, args))
+
+    def can(self, what):
+        return what in self.abilities
+
+    def attention(self, sentence):
+        self.asked_for.append(sentence)
 
     def resize(self):
         self.resizes += 1

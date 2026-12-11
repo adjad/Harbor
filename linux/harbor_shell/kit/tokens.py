@@ -173,6 +173,14 @@ def css(t: Tokens = Tokens()) -> str:
 .h-bubble {{ border-radius: 12px; padding: 7px 12px; background-color: {t.chip_fill};
   box-shadow: inset 0 0 0 1px {t.chip_stroke}; font-size: {t.px(TEXT['reading'])}; }}
 
+.h-fade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0), {t.surface}); min-height: 14px; }}
+.h-chip {{ border-radius: 999px; padding: 4px 4px 4px 10px; background-color: {t.chip_fill};
+  box-shadow: inset 0 0 0 1px {t.chip_stroke}; }}
+.h-keys {{ border-radius: 999px; padding: 3px 8px; background-color: {t.chip_fill}; color: {t.muted};
+  font-size: {t.px(TEXT['footnote'])}; }}
+.h-commands {{ border-radius: 10px; padding: 4px; background-color: {t.chip_fill};
+  box-shadow: inset 0 0 0 1px {t.chip_stroke}; }}
+
 .h-badge {{ border-radius: 999px; padding: 1px 5px; font-size: {t.px(TEXT['caption'])}; font-weight: 700;
   background-color: {_white(0.85)}; color: rgb(0,0,0); }}
 .h-badge.ready {{ background-color: transparent; color: {t.warn}; box-shadow: inset 0 0 0 1px {t.warn}; }}
