@@ -47,8 +47,12 @@ def test_the_stylesheet_has_no_errors_in_any_setting():
 
 
 def test_a_flow_shares_lines_when_there_is_room_and_takes_the_height_it_needs():
-    for width, lines in ((600, 1), (200, 2), (90, 3)):
-        buttons = [w.button(t) for t in ("Reply", "Later", "Open it")]
+    titles = ("Reply", "Later", "Open it")
+    window = shown(w.hbox(*[w.button(t) for t in titles], spacing=6), 600)
+    one, two, three = (b.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for b in walk(window) if isinstance(b, Gtk.Button))
+    window.destroy()
+    for width, lines in ((one + two + three + 12, 1), (one + two + three + 11, 2), (max(one, two, three), 3)):
+        buttons = [w.button(t) for t in titles]
         flow, under = w.flow(*buttons), w.label("Below")
         window = shown(w.vbox(flow, under, spacing=4), width)
         boxes = [b.compute_bounds(window)[1] for b in buttons]
