@@ -23,6 +23,7 @@ test, except in `linux-live`, where it fails.
 | `session_bus`, `system_bus` | A private D-Bus, already in this process's environment. `bus.mock("upower", {"OnBattery": True})` starts a python-dbusmock template; `bus.mock_object(name, path, interface)` starts an empty one; `bus.call(name, path, method, *gvariant_text)` calls a method; `bus.env` is for programs you start. |
 | `fake_openai` | An OpenAI-style server at `.base_url`. Script it with `.reply(text)`, `.reply_tool(name, arguments)` and `.fail(status)`; unscripted requests get a fixed answer. `.requests` holds every chat request. Any key is accepted; `FakeOpenAI(key=…)` checks one. |
 | `mail_server` | Dovecot: `.port`, `.user`, `.password`, `.deliver(bytes, name)`. No TLS. |
+| `tls_mail_server` | The same with TLS: STARTTLS on `.port`, encrypted from the start on `.tls_port`. `.authority` is the certificate file to trust; the name is `localhost`. |
 | `smtp_server` | Accepts mail after sign-in and keeps it in `.messages`. |
 | `dav_server` | Radicale, for CalDAV and CardDAV: `.url`, `.user`, `.password`. |
 | `sway`, `x11` | A headless screen, 1440 by 900. Start programs with `{**os.environ, **sway.env}`. `.screenshot("day-empty")` saves a picture; `sway.msg(...)` is swaymsg. |

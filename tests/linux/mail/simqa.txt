@@ -1,0 +1,2 @@
+# Connecting, reading and remembering mail: invented accounts, in-memory keyring, tmp_path stores.
+tests/test_linux_mail_memory.py

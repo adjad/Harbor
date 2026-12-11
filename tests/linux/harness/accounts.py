@@ -15,14 +15,20 @@ USER, PASSWORD = "robin@example.test", "invented-password"
 
 
 class Dovecot:
-    """IMAP without TLS on ``port``. Mail lives in ``maildir`` (drop files in new/)."""
+    """IMAP on ``port``. Mail lives in ``maildir`` (drop files in new/).
 
-    def __init__(self, folder: Path):
+    Without TLS, unless ``tls`` gives (certificate file, key file): then ``port`` offers
+    STARTTLS and refuses a password before it, and ``tls_port`` starts encrypted."""
+
+    def __init__(self, folder: Path, tls: tuple[str, str] | None = None):
         need("doveconf")
         binary = shutil.which("dovecot") or "/usr/sbin/dovecot"
         self.user, self.password, self.port = USER, PASSWORD, free_port()
         base, me = folder / "dovecot", getpass.getuser()
         self.maildir = base / "mail"
+        self.tls_port = free_port() if tls else 0
+        security = (f"ssl = required\nssl_cert = <{tls[0]}\nssl_key = <{tls[1]}\ndisable_plaintext_auth = yes" if tls
+                    else "ssl = no\ndisable_plaintext_auth = no")
         for name in ("run", "mail/cur", "mail/new", "mail/tmp"):
             (base / name).mkdir(parents=True, exist_ok=True)
         config = base / "dovecot.conf"
@@ -31,8 +37,7 @@ protocols = imap
 base_dir = {base}/run
 state_dir = {base}/run
 log_path = {base}/dovecot.log
-ssl = no
-disable_plaintext_auth = no
+{security}
 default_internal_user = {me}
 default_login_user = {me}
 default_internal_group =
@@ -68,7 +73,9 @@ service imap-login {{
     port = {self.port}
   }}
   inet_listener imaps {{
-    port = 0
+    address = 127.0.0.1
+    port = {self.tls_port}
+    ssl = yes
   }}
 }}
 service anvil {{

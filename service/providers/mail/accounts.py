@@ -98,8 +98,9 @@ def generation(address: str) -> int:
 def _changed(address: str) -> None:
     _generations[address] = _generations.get(address, 0) + 1
     _providers.pop(address, None)
-    from service.providers.mail import publish
+    from service.providers.mail import memory, publish
     publish.forget(address)
+    memory.forget(address)
 
 
 def secret_account(kind: str, address: str) -> str:
@@ -216,6 +217,11 @@ def chosen_sender() -> str:
 
 
 def set_default_sender(address: str) -> None:
+    """The account new mail goes out from; "" for no choice."""
+    if not address:
+        with _lock:
+            _write({**_read(), "default_sender": ""})
+        return
     address = clean_address(address)
     account = everyone().get(address)
     if account is None or SEND not in account.capabilities:
