@@ -248,7 +248,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           "free time from now says until when")
     check(DayTimeline.freeLine(start: at(17.5), end: at(18), startsNow: false, clock: clock) == "Free 17:30 – 18:00 · 30 min",
           "free time later says when it starts, too")
-    check(DayTimeline.length(25) == "25 min" && DayTimeline.length(60) == "1 h" && DayTimeline.length(135) == "2 h 15 min",
+    check(vector("DayTimeline.length", ["minutes": 25], DayTimeline.length(25)) == "25 min" && DayTimeline.length(60) == "1 h" && DayTimeline.length(135) == "2 h 15 min",
           "lengths read as hours and minutes")
     // What just ended folds into one line; what runs now leads, listed at its real start.
     let recentAgenda = recent.agenda(now: now, isToday: true)

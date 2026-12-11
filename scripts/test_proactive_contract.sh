@@ -10,5 +10,7 @@ swiftc -parse-as-library -swift-version 5 \
     "$project_root/app/Sources/HarborApp/NotchDay.swift" \
     "$project_root/app/Sources/HarborApp/BriefSummary.swift" \
     "$project_root/tests/ProactiveChecks.swift" \
+    "$project_root/tests/LinuxVectors.swift" \
     -o "$proactive_scratch/proactive-checks"
+cd "$project_root"   # tests/linux/vectors is read from here
 "$proactive_scratch/proactive-checks"
