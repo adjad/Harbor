@@ -84,6 +84,12 @@ async def connect_folder(body: FolderBody) -> dict:
     return await _connected(accounts.connect_folder(body.path))
 
 
+@router.post("/evolution")
+async def connect_evolution() -> dict:
+    """Turn on the calendars of this computer's own calendar app. Harbor only reads them."""
+    return await _connected(accounts.connect_evolution())
+
+
 @router.delete("/accounts/{key}")
 async def disconnect(key: str) -> dict:
     try:

@@ -145,6 +145,12 @@ def _register_screens() -> None:
         fields=(c.Field("address", "Address", "password"),)))
 
 
+    c.register(c.Kind(
+        "evolution", "This computer's calendars", "What GNOME Calendar or Evolution shows. Harbor only reads them.",
+        45, "form", accounts=listed("eds"), remove=_remove, set_option=set_option, action="Turn on",
+        start=lambda _v, _id: result(accounts.connect_evolution())))
+
+
 async def _remove(key: str) -> None:
     from service.providers.calendar import accounts
     await accounts.disconnect(key)

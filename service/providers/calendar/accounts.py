@@ -51,7 +51,7 @@ def _load() -> dict:
         data = {}
     data = data if isinstance(data, dict) else {}
     accounts = [a for a in data.get("accounts") or [] if isinstance(a, dict)
-                and isinstance(a.get("key"), str) and a.get("kind") in ("caldav", "ics", "folder")]
+                and isinstance(a.get("key"), str) and a.get("kind") in ("caldav", "ics", "folder", "eds")]
     default = data.get("default")
     hidden = data.get("hidden")
     return {"accounts": accounts,
@@ -113,6 +113,9 @@ def _make(account: dict) -> CalendarProvider:
     if account["kind"] == "folder":
         from service.providers.calendar.ics import IcsFolderProvider
         return IcsFolderProvider(account)
+    if account["kind"] == "eds":
+        from service.providers.calendar.evolution import EvolutionProvider
+        return EvolutionProvider(account)
     read = _reader(account["key"], str(account.get("label") or "that calendar"))
     if account["kind"] == "ics":
         from service.providers.calendar.ics import IcsAddressProvider
@@ -328,6 +331,18 @@ async def connect_folder(path: str) -> dict:
     return await _add(account)
 
 
+async def connect_evolution() -> dict:
+    """Read-only: the calendars this computer's own calendar app shows."""
+    from service.providers.calendar.evolution import EvolutionProvider
+    account = {"kind": "eds", "key": account_key("eds", "this computer"), "label": "This computer"}
+    try:
+        if not await EvolutionProvider(account).calendars():
+            raise AccountError("This computer's calendar app has no calendars turned on.")
+    except ProviderError as exc:
+        raise AccountError(str(exc)) from None
+    return await _add(account)
+
+
 async def _forget_secret(key: str) -> None:
     try:
         store = _store()
@@ -342,7 +357,7 @@ async def disconnect(key: str) -> bool:
         account = next((a for a in _load()["accounts"] if a["key"] == key), None)
     if account is None:
         return False
-    if account["kind"] != "folder":
+    if account["kind"] not in ("folder", "eds"):
         try:
             await _forget_secret(key)
         except Exception as exc:  # noqa: BLE001 - keep the account, so it can be tried again

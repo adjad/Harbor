@@ -262,24 +262,28 @@ def occurrence_at(found: list[Event], uid: str, start: float) -> Event | None:
 
 class _ReadOnly(CalendarProvider):
     kind = "ics"
+    prefix = "ics"                               # of its source ids
     writes = False
 
     def __init__(self, account: dict) -> None:
+        self._mine: dict[str, set[str]] = {}     # calendar id -> the person's addresses, where known
         self.key = str(account["key"])
         self.label = str(account.get("label") or "Calendar")
 
     def owns(self, source_id: str) -> bool:
-        return source_id.startswith(f"ics:{self.key}:")
+        return source_id.startswith(f"{self.prefix}:{self.key}:")
 
     def _source_id(self, calendar: CalendarInfo, uid: str) -> str:
-        return f"ics:{self.key}:{hashlib.sha256(calendar.id.encode()).hexdigest()[:10]}:{uid}"
+        return f"{self.prefix}:{self.key}:{hashlib.sha256(calendar.id.encode()).hexdigest()[:10]}:{uid}"
 
-    async def _load(self) -> tuple[list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
-        """Every calendar that was read, and the names of those that weren't, in full."""
+    async def _load(self, start: float, end: float) -> tuple[
+            list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
+        """Every calendar that was read, and the names of those that weren't. At least
+        what overlaps [start, end); a file is always read whole."""
         raise NotImplementedError
 
     async def read(self, start: float, end: float) -> Snapshot:
-        loaded, missing = await self._load()
+        loaded, missing = await self._load(start, end)
 
         def build() -> Snapshot:
             snapshot = Snapshot(calendars=[info for info, _ in loaded], missing=list(missing))
@@ -288,17 +292,17 @@ class _ReadOnly(CalendarProvider):
                 if not complete and info.name not in snapshot.missing:
                     snapshot.missing.append(info.name)
                 rows = (item(event, source_id=self._source_id(info, event.uid), calendar=info,
-                             account=self.label, mine=()) for event in found)
+                             account=self.label, mine=self._mine.get(info.id, ())) for event in found)
                 snapshot.items += [row for row in rows if row]
             return snapshot
 
         return await asyncio.to_thread(build)
 
     async def calendars(self) -> list[CalendarInfo]:
-        return [info for info, _ in (await self._load())[0]]
+        return [info for info, _ in (await self._load(0, 0))[0]]
 
     async def _find(self, start: float, matches: Callable[[CalendarInfo, str], bool]) -> tuple[str, Found] | None:
-        loaded, missing = await self._load()
+        loaded, missing = await self._load(start - DAY, start + DAY)
 
         def search() -> tuple[str, Found] | None:
             partial = bool(missing)
@@ -316,7 +320,7 @@ class _ReadOnly(CalendarProvider):
         return await asyncio.to_thread(search)
 
     def _found(self, event: Event, info: CalendarInfo, calendars: list[ical.Component]) -> Found:
-        who = people(event.occurrence.component, ())
+        who = people(event.occurrence.component, self._mine.get(info.id, ()))
         zones = ical.Zones(calendars[0] if len(calendars) == 1 else None)
         return Found(facts=facts(event, zones, info.id), writable=False, invitees=who.others,
                      organizer_is_user=None, recurring=event.occurrence.recurring)
@@ -356,7 +360,8 @@ class IcsAddressProvider(_ReadOnly):
             timeout=httpx.Timeout(20, connect=10), headers={"User-Agent": "Harbor", "Accept-Encoding": "identity"})
         self._seen: tuple[str, dict[str, str], list[ical.Component]] | None = None
 
-    async def _load(self) -> tuple[list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
+    async def _load(self, start: float, end: float) -> tuple[
+            list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
         calendars = await self._fetch()
         info = CalendarInfo(id=f"ics:{self.key}", name=_calendar_name(calendars, self.label), writable=False)
         return [(info, calendars)], []
@@ -428,7 +433,8 @@ class IcsFolderProvider(_ReadOnly):
         self._path = str(account["path"])
         self._files: dict[tuple, list[ical.Component]] = {}
 
-    async def _load(self) -> tuple[list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
+    async def _load(self, start: float, end: float) -> tuple[
+            list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
         return await asyncio.to_thread(self._walk)
 
     def _walk(self) -> tuple[list[tuple[CalendarInfo, list[ical.Component]]], list[str]]:
