@@ -12,6 +12,7 @@ from service.safety import policy
 STORES = [
     (".local/share/keyrings", "login.keyring", ".local/share/keyrings-old"),
     (".local/share/kwalletd", "kdewallet.kwl", ".local/share/kwalletd-notes"),
+    (".local/share/harbor", "secrets.v1", ".local/share/harbor-notes"),
     (".password-store", "mail/example.gpg", ".password-store-notes"),
     (".mozilla", "firefox/abcd.default/logins.json", ".mozilla-notes"),
     (".thunderbird", "abcd.default/logins.json", ".thunderbird-export"),
@@ -90,3 +91,74 @@ def test_an_ordinary_file_is_read_without_asking_as_before(invented_home, monkey
     for path in ("~/notes/plan.txt", "~/.config/app/settings.json", "~/snap/notes/readme.txt",
                  "~/.var/app/org.example.Editor/data/readme.txt"):
         assert policy.credential_path_hit({"path": path}, "read_file") is None, path
+
+
+# -- Harbor's own encrypted password file, wherever XDG_DATA_HOME puts it -----------------------------
+
+@pytest.fixture(params=["", ".data", "data", "elsewhere"])
+def password_folder(request, invented_home, monkeypatch, tmp_path):
+    from service import hostplatform
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    base = invented_home / ".local" / "share"
+    if request.param == "elsewhere":
+        base = tmp_path / "other disk" / "data"
+    elif request.param:
+        base = invented_home / request.param
+    monkeypatch.setenv("XDG_DATA_HOME", str(base) if request.param else "")
+    folder = base / "harbor"
+    folder.mkdir(parents=True)
+    (folder / "secrets.v1").write_text("invented")
+    _mode(monkeypatch, full_access=True)
+    return folder
+
+
+def _asks(category, args, tool):
+    decision = policy.decide(category, args, tool)
+    return decision.tier != policy.Tier.ALLOW
+
+
+def test_the_password_file_is_never_read_or_written_unasked(password_folder, invented_home):
+    file = password_folder / "secrets.v1"
+    spellings = [str(file), str(password_folder), str(password_folder / "." / "secrets.v1")]
+    if file.is_relative_to(invented_home):
+        spellings.append("~/" + str(file.relative_to(invented_home)))
+    for path in spellings:
+        assert _asks("fs_read", {"path": path}, "read_file"), path
+        assert _asks("fs_write", {"path": path, "content": "x"}, "write_file"), path
+
+
+def test_moving_or_deleting_it_or_a_folder_above_it_asks(password_folder, invented_home):
+    targets = [password_folder / "secrets.v1", password_folder, password_folder.parent]
+    if password_folder.parent.name == "share":
+        targets.append(invented_home / ".local")
+    for path in map(str, targets):
+        assert policy.credential_path_hit({"path": path}, "delete_file", mutating=True) == path
+        assert _asks("fs_delete", {"path": path}, "delete_file"), path
+
+
+def test_shell_commands_that_name_it_ask(password_folder, invented_home):
+    import shlex
+    file, folder, above = password_folder / "secrets.v1", password_folder, password_folder.parent
+    commands = [f"cat {shlex.quote(str(file))}", f"cp {shlex.quote(str(file))} ~/copy",
+                f"echo x > {shlex.quote(str(file))}", f"mv {shlex.quote(str(folder))} ~/aside",
+                f"mv {shlex.quote(str(above))} ~/aside", f"cp -r {shlex.quote(str(above))}/ ~/copy",
+                f"rm -rf {shlex.quote(str(above))}", f"cd {shlex.quote(str(folder))} && cat *",
+                'cat "$XDG_DATA_HOME/harbor/secrets.v1"', "mv ${XDG_DATA_HOME} ~/aside",
+                f"cd {shlex.quote(str(above))} && cat harbor/secrets.v1", "find ~ -name secrets.v1 -exec cat {} +"]
+    if folder.is_relative_to(invented_home):
+        short = "~/" + str(folder.relative_to(invented_home))
+        commands += [f"cat {short}/secrets.v1", f"cat $HOME{short[1:]}/secrets.v1", f"mv {short} ~/aside"]
+    for command in commands:
+        assert _asks("shell", {"cmd": command}, "run_shell"), command
+
+
+def test_ordinary_places_beside_it_do_not_ask(password_folder, invented_home):
+    for path in ("~/notes/plan.txt", "~/data-notes/plan.txt", str(password_folder) + "-notes/plan.txt"):
+        assert not _asks("fs_write", {"path": path, "content": "x"}, "write_file"), path
+    for command in ("cat ~/notes/plan.txt", "ls ~/data-notes"):
+        assert not _asks("shell", {"cmd": command}, "run_shell"), command
+
+
+def test_a_mac_asks_about_no_other_folder_than_before(invented_home, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(invented_home / "data"))
+    assert policy._linux_password_folders() == [] and policy._password_folder_in_shell("mv ~/data ~/x") is None
