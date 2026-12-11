@@ -298,6 +298,7 @@ def files(tmp_path, monkeypatch, owners, **sources):
     from service.linux import features
     for name, source in sources.items():
         (tmp_path / f"{name}.py").write_text(source)
+        monkeypatch.delitem(sys.modules, f"{features.__name__}.{name}", raising=False)
     monkeypatch.setattr(features, "__path__", [str(tmp_path)])
     capabilities.use_features(None, owners)
     hostplatform.hide_mac_only_tools()
@@ -1540,3 +1541,32 @@ def test_listeners_hear_events_without_counting_as_the_app(hub):
         await asyncio.sleep(0.05)
         assert len(heard) == 2
     asyncio.run(scenario())
+
+
+def test_a_reset_says_when_an_area_could_not_be_asked(tmp_path, monkeypatch):
+    files(tmp_path, monkeypatch, None, invented_good=GOOD + "def forget(): raise SystemExit(1)\n",
+          invented_bad="raise RuntimeError('invented')\n")
+    left = asyncio.run(capabilities.forget())
+    assert len(left) == 2 and all(any(area in line for line in left) for area in ("invented_bad", "invented_good"))
+
+
+def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch):
+    from service import harbor_reset
+    asked = []
+
+    async def slowly():
+        asked.append("accounts")
+        return []
+
+    def broken():
+        asked.append("broken")
+        raise RuntimeError("invented")
+
+    use(accounts=Feature({}, forget=slowly), broken=Feature({}, forget=broken),
+        keys=Feature({}, forget=lambda: ["One saved key is still in the keyring."]), plain=Feature({}))
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert asked == ["accounts", "broken"]
+    assert [p["detail"] for p in problems] == [
+        "Harbor couldn't remove everything it saved for broken outside its own folder.",
+        "One saved key is still in the keyring."]
