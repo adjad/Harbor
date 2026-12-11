@@ -1,4 +1,5 @@
 tests/linux/desktop/test_apps.py
+tests/linux/desktop/test_bus_errors.py
 tests/linux/desktop/test_bus_live.py
 tests/linux/desktop/test_clipboard.py
 tests/linux/desktop/test_core.py

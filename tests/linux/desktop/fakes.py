@@ -114,7 +114,7 @@ def use_buses(monkeypatch, session=None, system=None):
     given = {"session": session, "system": system}
 
     @contextlib.contextmanager
-    def connect(which="session"):
+    def connect(which="session", **_options):
         if given[which] is None:
             raise BusError("", f"the {which} D-Bus is not reachable")
         yield given[which]

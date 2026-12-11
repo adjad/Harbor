@@ -214,19 +214,54 @@ class Bus:
             return int(response), results
 
 
-@contextlib.contextmanager
-def connect(which: str = "session"):
-    """`with connect("system") as bus:`. BusError when there is no such bus."""
+# The sign-in and the first message (Hello) each have this long. jeepney waits for Hello forever.
+AUTH_SECONDS = 2.0
+HELLO_SECONDS = 5.0
+
+
+def _open(where: str, on_socket=None):
+    """A connection to the bus at `where`, signed in and named. `on_socket(sock)` is told the
+    socket before Hello is sent, so another thread can shut it down to stop the wait."""
+    from jeepney.bus import get_bus
+    from jeepney.bus_messages import message_bus
+    from jeepney.io.blocking import DBusConnection, DBusConnectionBase, Proxy, prep_socket
+    from jeepney.io.common import MessageFilters
+    from jeepney.wrappers import unwrap_msg
+
+    class Connection(DBusConnection):
+        def __init__(self, sock):        # DBusConnection's own, but with a limit on Hello
+            DBusConnectionBase.__init__(self, sock, False)
+            self._filters = MessageFilters()
+            self.bus_proxy = Proxy(message_bus, self)
+            if on_socket is not None:
+                on_socket(sock)
+            reply = self.send_and_get_reply(message_bus.Hello(), timeout=HELLO_SECONDS)
+            self.unique_name = unwrap_msg(reply)[0]
+
+    sock = prep_socket(get_bus(where), False, timeout=AUTH_SECONDS)
     try:
-        from jeepney.io.blocking import open_dbus_connection
+        return Connection(sock)
+    except BaseException:
+        sock.close()
+        raise
+
+
+@contextlib.contextmanager
+def connect(which: str = "session", *, on_socket=None):
+    """`with connect("system") as bus:`. BusError when there is no such bus. The error's
+    __context__ is what really went wrong, which foundation's lock check reads: ImportError,
+    FileNotFoundError or ConnectionRefusedError when there is no bus, TimeoutError when one
+    doesn't answer, None when no address is set (tests/linux/desktop/test_bus_errors.py)."""
+    try:
+        import jeepney.io.blocking  # noqa: F401
     except ImportError:
         raise BusError("", "this build has no D-Bus library") from None
     try:
-        conn = open_dbus_connection(bus=address(which))
+        conn = _open(address(which), on_socket)
     except BusError:
         raise
-    except Exception as exc:  # noqa: BLE001 - refused, unreadable socket, failed sign-in
-        raise BusError("", f"the {which} D-Bus is not reachable: {exc}") from None
+    except Exception as exc:  # noqa: BLE001 - refused, unreadable socket, failed sign-in, no Hello
+        raise BusError("", f"the {which} D-Bus is not reachable: {exc or type(exc).__name__}") from None
     try:
         yield Bus(conn)
     finally:
@@ -328,13 +363,16 @@ def subscribe(which: str, rule: dict, callback):
     def listen():
         match = MatchRule(type="signal", **rule)
         while not stopped.is_set():
+            def hold(sock):
+                with lock:
+                    if stopped.is_set():
+                        sock.shutdown(socket.SHUT_RDWR)
+                    held[:] = [sock]
             try:
-                with connect(which) as bus:
+                with connect(which, on_socket=hold) as bus:
                     conn = bus._conn
-                    with lock:
-                        if stopped.is_set():
-                            return
-                        held[:] = [conn]
+                    if stopped.is_set():
+                        return
                     conn.send_and_get_reply(message_bus.AddMatch(match), timeout=5)
                     while not stopped.is_set():
                         msg = conn.receive()
@@ -360,7 +398,7 @@ def subscribe(which: str, rule: dict, callback):
     def unsubscribe():
         stopped.set()
         with lock:
-            for conn in held:
+            for sock in held:
                 with contextlib.suppress(OSError):
-                    conn.sock.shutdown(socket.SHUT_RDWR)      # wakes the blocked receive()
+                    sock.shutdown(socket.SHUT_RDWR)      # wakes a blocked receive(), Hello's too
     return unsubscribe
