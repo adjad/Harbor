@@ -26,13 +26,13 @@ from service.linux.voice import worker
 class Ears:
     def __init__(self, model): pass
     def begin(self): return [0]
-    def take(self, heard, pcm): heard[0] += any(pcm); return "hello" if heard[0] else ""
+    def take(self, heard, pcm, live=True): heard[0] += any(pcm); return "hello" if heard[0] else ""
     def finish(self, heard): return "hello there" if heard[0] else ""
 class Mouth:
     rate = 24000
     def __init__(self, model): pass
     def say(self, sentence, voice, speed): return bytes(4800)
-worker.BUILDERS.update(online=Ears, kokoro=Mouth)
+worker.BUILDERS.update(moonshine=Ears, kokoro=Mouth)
 worker.main()
 """
 
