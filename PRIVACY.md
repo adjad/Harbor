@@ -541,8 +541,8 @@ Settings is the gear in the notch, or ⌘,.
   Study key card.
 - **Gemini handles everything** (Settings › Models) and **Learn from my use** (Settings ›
   Advanced › Privacy and data) each have a switch. You can delete the use log from the same place.
-- **The line under mail Harbor drafts:** Settings › Advanced › Replies › Mark mail drafted by
-  Harbor.
+- **The line under mail Harbor drafts** (off by default): Settings › Advanced › Replies › Mark
+  mail drafted by Harbor.
 - **Google:** **Disconnect & erase** on the account in Settings › Privacy revokes Harbor's access
   with Google and deletes the account's sign-in, the mail, calendar and Google Tasks Harbor cached,
   its mail summaries and the saved daily summary, the items it suggested from that account, alerts
