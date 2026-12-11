@@ -441,3 +441,16 @@ def test_the_feature_starts_with_and_without_the_settings_screens(monkeypatch, c
     monkeypatch.setattr(capabilities, "background", lambda work, name: (work.close(), started.append(name)))
     feature.start(None)
     assert started == ["browser-history", "browser-link"]
+
+
+def test_a_mac_never_has_these_tools():
+    """They are registered when the Linux feature file loads, which the Mac's service never does.
+    A child of its own, because this file has already loaded it."""
+    import subprocess
+    child = ("import sys; sys.path.insert(0, 'tests'); import reference_platform; reference_platform.pin()\n"
+             "import service.main\nfrom service.tools.registry import REGISTRY\n"
+             "print(sorted({'read_browser_page', 'browser_action'} & set(REGISTRY)),"
+             " sorted(m for m in sys.modules if m.startswith('service.linux.features.')))")
+    done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.splitlines()[-1] == "[] []"
