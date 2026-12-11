@@ -1,0 +1,1 @@
+tests/linux/desktop/test_screen.py  # a stand-in compositor on a Unix socket

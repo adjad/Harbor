@@ -1,6 +1,8 @@
 """Session detection, D-Bus values, window choice and the Linux tool wording."""
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from service.linux import bus
@@ -42,10 +44,11 @@ def test_no_session_bus_is_an_error_with_a_sentence():
 
 def test_a_program_gets_its_arguments_as_they_are_and_never_raises():
     nasty = "$(id); `id` 'x' \"y\" && echo"
-    assert proc.run(["printf", "%s", nasty]).out == nasty
+    # This Python, because Simulation QA's sandbox starts few other programs.
+    assert proc.run([sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1])", nasty]).out == nasty
     assert proc.run(["harbor-no-such-program"]).code == 127
-    assert proc.run(["printf", "a\0b"]).code == 127
-    assert proc.run(["sleep", "5"], timeout=0.1).code == 124
+    assert proc.run([sys.executable, "a\0b"]).code == 127
+    assert proc.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.1).code == 124
 
 
 class Desk(windows.Backend):

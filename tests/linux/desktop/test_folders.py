@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from service.linux import dirs
 from service.linux.desktop import folders
 
 
@@ -111,18 +112,9 @@ def test_localized_swaps_only_a_missing_english_folder(home):
 
 
 # -- the arguments Harbor moves to these folders before the safety check -------------------------
-# service/linux/dirs.py (the foundation part) does that. These two are skipped until its table of
-# path arguments is here, and then fail until it has "open_app": ("target",).
+# service/linux/dirs.py does that for the arguments in its _PATH_ARGS.
 
-@pytest.fixture
-def dirs():
-    from service.linux import dirs as found
-    if not hasattr(found, "_PATH_ARGS"):
-        pytest.skip("service/linux/dirs.py doesn't move path arguments yet")
-    return found
-
-
-def test_a_file_to_open_is_looked_for_in_the_localised_folder(home, dirs):
+def test_a_file_to_open_is_looked_for_in_the_localised_folder(home):
     write(home, GERMAN)
     (home / "Dokumente").mkdir()
     (home / "Dokumente" / "a.pdf").write_text("x")
@@ -134,7 +126,7 @@ def test_a_file_to_open_is_looked_for_in_the_localised_folder(home, dirs):
         assert moved(target) == {"name": "Documents", "target": target}
 
 
-def test_every_path_argument_of_these_tools_is_moved(dirs):
+def test_every_path_argument_of_these_tools_is_moved():
     import service.tools  # noqa: F401 - registers every built-in tool
     from service.linux.features import files, screen, system
     from service.tools.registry import REGISTRY

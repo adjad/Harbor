@@ -69,8 +69,24 @@ class FakeCompositor:
         os.rmdir(self.folder)
 
 
+def _refusal() -> str | None:
+    folder = tempfile.mkdtemp(prefix="hw")
+    path = os.path.join(folder, "s")
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.bind(path)
+        os.unlink(path)
+    except OSError:
+        return "needs Unix sockets (refused by this sandbox)"
+    finally:
+        os.rmdir(folder)
+    return None
+
+
 @pytest.fixture
 def compositor():
+    if reason := _refusal():
+        pytest.skip(reason)
     made = []
 
     def start(script):

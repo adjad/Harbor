@@ -1913,8 +1913,6 @@ _THREADS_THE_GUARD_LEAVES = {
     "browser-bridge-control": "a socket client; writes no file",
     "google-token-read": "reads the Keychain into memory; writes no file",
     "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
-    "harbor-dbus-signals": "Linux: passes D-Bus signals to a callback that writes no file",
-    "harbor-app-wait": "Linux: waits for an app Harbor opened to end; writes no file",
     "keyring-status": "asks the Linux keyring for its state; writes no file",
     "harbor-signal-probe": "Linux: reads idle time, power and the like; writes no file",
 }
