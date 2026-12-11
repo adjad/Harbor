@@ -236,6 +236,17 @@ def allowed(monkeypatch):
     monkeypatch.setattr(power, "SLEEP_ASKS", True)
 
 
+@pytest.mark.parametrize("hint,locked", [(True, True), (False, False)])
+def test_the_lock_state_is_read_from_this_login_session(monkeypatch, hint, locked):
+    use_buses(monkeypatch, system=login(hint))
+    assert power.screen_locked() is locked
+
+
+def test_a_computer_that_cannot_say_is_not_called_locked(monkeypatch):
+    use_buses(monkeypatch, system=None)
+    assert power.screen_locked() is False
+
+
 @pytest.mark.parametrize("lock,sleep", [(False, False), (True, False), (False, True), (True, True)])
 def test_each_action_is_hidden_and_refused_until_its_rule_is_on(monkeypatch, lock, sleep):
     monkeypatch.setattr(power, "LOCK_NEEDS_ASKING", lock)

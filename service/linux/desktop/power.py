@@ -58,6 +58,17 @@ def _session(system) -> tuple[str, str]:
     return str(sid), path
 
 
+def screen_locked() -> bool:
+    """Whether this session says right now that its screen is locked. False when nobody can say:
+    swaylock and some other lock programs never tell logind."""
+    try:
+        with bus.connect("system") as system:
+            _sid, path = _session(system)
+            return system.get(_LOGIND, path, _SESSION, "LockedHint") is True
+    except (BusError, ValueError, TypeError):
+        return False
+
+
 def _lock(system) -> str:
     try:
         sid, path = _session(system)

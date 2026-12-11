@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from service.linux import bus
-from service.linux.desktop import folders, private_apps, proc, screen, wayland_globals, windows
+from service.linux.desktop import folders, power, private_apps, proc, screen, wayland_globals, windows
 from service.linux.desktop import session as sessions
 from service.linux.desktop.windows import Backend, Window
 from service.linux.features import screen as feature
@@ -193,6 +193,7 @@ def home(tmp_path, monkeypatch):
     pictures = tmp_path / "Pictures"
     monkeypatch.setattr(folders, "folder", lambda name: pictures if name == "pictures" else None)
     monkeypatch.setattr(time, "strftime", lambda fmt, *a: "20261211-120000")
+    monkeypatch.setattr(power, "screen_locked", lambda: False)
     yield pictures
     shutil.rmtree(run, ignore_errors=True)
 
@@ -496,6 +497,35 @@ def test_look_keeps_a_private_picture_labelled_by_the_app(home, monkeypatch):
     assert screen.look("selection").label == "Selected area"
     assert screen.look("everything").blocked
     assert screen.discard(got.image) and not Path(got.image).exists()
+
+
+@pytest.mark.parametrize("kind,globals_", [("sway", WLR), ("x11", frozenset())])
+def test_no_picture_is_taken_of_a_locked_screen(home, monkeypatch, kind, globals_):
+    on_desktop(monkeypatch, session("sway") if kind == "sway" else session("xfce", wayland=False),
+               globals_=globals_, windows_=[w("org.gnome.TextEditor", id="2", focused=True, width=9, height=9)])
+    programs = Programs(monkeypatch, {("grim",): grim, ("slurp",): "0,0 9x9"})
+    monkeypatch.setattr(power, "screen_locked", lambda: True)
+    for region in screen.REGIONS:
+        if kind == "x11" and region == "selection":
+            continue                                    # needs a picker program, none here
+        assert screen.capture(region) == f"({screen.LOCKED})"
+        assert screen.look(region) == screen.Look(blocked=screen.LOCKED)
+    assert programs.calls == [] and shots(home) == []
+
+
+def test_a_picture_taken_as_the_screen_locks_is_dropped(home, monkeypatch):
+    on_desktop(monkeypatch, session("sway"), windows_=[w("org.gnome.Nautilus")])
+    locked = []
+    monkeypatch.setattr(power, "screen_locked", lambda: bool(locked))
+
+    def lock_meanwhile(argv, stdin):
+        locked.append(True)
+        return grim(argv, stdin)
+    Programs(monkeypatch, {("grim",): lock_meanwhile})
+    assert screen.capture() == f"({screen.LOCKED})" and shots(home) == []
+    locked.clear()
+    assert screen.look().blocked == screen.LOCKED
+    assert list(sessions.private_dir().glob("*")) == []
 
 
 def test_look_refuses_while_a_password_manager_shows(home, monkeypatch):

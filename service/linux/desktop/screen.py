@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlparse
 
 from service.linux import bus
 from service.linux.bus import BusError
-from service.linux.desktop import folders, private_apps, proc, wayland_globals, windows
+from service.linux.desktop import folders, power, private_apps, proc, wayland_globals, windows
 from service.linux.desktop import session as sessions
 from service.linux.desktop.windows.base import Window, WindowError
 
@@ -27,6 +27,8 @@ REGIONS = ("screen", "window", "selection")
 CANCELLED = "Screenshot cancelled — nothing was saved."
 MAX_PNG = 100 * 1024 * 1024
 LOOK_SECONDS = 600
+# X11 can still give a picture of a window behind the lock screen.
+LOCKED = "The screen is locked, so Harbor didn't take a picture."
 UNLISTED = ("Harbor can't tell whether a password manager is showing on this desktop, so look at "
             "the picture before Harbor reads it.")
 CHOSEN = ("You pick the window in your desktop's own dialog, which may also let you take the "
@@ -287,6 +289,8 @@ def _check(found: list[Window] | None, region: str, target: Window | None, route
 def _blocked_now(region: str, target: Window | None, route: str) -> str:
     """Why this picture must not be kept, judged on the windows as they are now: the person
     may have taken a while in the picker, and a window may have come up."""
+    if power.screen_locked():
+        return LOCKED
     again = _listed()
     if again is None:
         return ""
@@ -353,6 +357,8 @@ def capture(region: str = "screen", path: str = "") -> str:
             raise _Failure(f"There is already a file named {private_apps.plain(name)} there, "
                            "so Harbor didn't replace it.")
         route = _plan(region, session)
+        if power.screen_locked():
+            raise _Failure(LOCKED)
         found = _listed()
         target = _aim(route, region, found)
         verdict = _check(found, region, target, route)
@@ -411,6 +417,8 @@ def look(region: str = "screen") -> Look:
         folder = sessions.private_dir()
         _clean_old(folder)
         route = _plan(region, sessions.detect())
+        if power.screen_locked():
+            return Look(blocked=LOCKED)
         found = _listed()
         target = _aim(route, region, found)
         verdict = _check(found, region, target, route)
