@@ -102,7 +102,10 @@ step "the bus starts Harbor, and a command opens a page"
 as_person 'Xvfb :8 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
     export DISPLAY=:8 GSK_RENDERER=cairo
     dbus-run-session -- sh /repo/tests/linux/packages/bus_start.sh'
-for picture in bus search; do cp "/tmp/$picture.png" "/out/$picture-$ID.png"; done
+for picture in bus search; do
+    cp "/tmp/$picture.png" "/out/$picture-$ID.png"
+    drawn "/out/$picture-$ID.png"
+done
 pkill -u person || true
 
 # The same scripts run as for a new version; what they must not do is clean up as for a removal.
