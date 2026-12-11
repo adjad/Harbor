@@ -1122,6 +1122,8 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
+    "tests/test_linux_secrets.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
