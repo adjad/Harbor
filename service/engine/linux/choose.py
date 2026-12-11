@@ -66,7 +66,7 @@ class Plan:
 
     @property
     def key(self) -> str:
-        return f"{self.model}|{self.device.key}|{self.layers}|{self.context}"
+        return f"{self.model}|{self.device.key}|{self.layers}|{self.context}" + ("|pictures" if self.projector else "")
 
 
 def working_mb(model, context: int) -> int:
@@ -119,7 +119,7 @@ def pick_device(devices: list[Device], speeds: dict[str, Speed], refused: set[st
         if picked is not None:
             return picked
     measured = [device for device in (*usable, CPU) if device.key in speeds]
-    if measured and all(device.key in speeds for device in usable):
+    if measured and all(device.key in speeds for device in usable if device.kind == DISCRETE):
         best = min(measured, key=lambda device: speeds[device.key].turn_seconds)
         if best is CPU:
             # Near enough: the graphics side leaves the processor free for everything else.
@@ -130,6 +130,15 @@ def pick_device(devices: list[Device], speeds: dict[str, Speed], refused: set[st
     cards = [device for device in usable if device.kind == DISCRETE]
     # CUDA and Vulkan both list an NVIDIA card; the larger pack was installed to be used.
     return max(cards, key=lambda device: (device.backend == "cuda", device.total_mb), default=CPU)
+
+
+def _graphics(devices: list[Device], speeds: dict[str, Speed], refused: set[str], chosen: str) -> list[Device]:
+    found, passed = [], set(refused)
+    while (device := pick_device(devices, speeds, passed, chosen)).kind != CPU_KIND:
+        found.append(device)
+        passed.add(device.key)
+        chosen = "auto"
+    return found
 
 
 def recommend(models, devices: list[Device], memory: Memory, speeds: dict[str, Speed] | None = None,
@@ -172,17 +181,19 @@ def ladder(models, installed: set[str], devices: list[Device], memory: Memory, s
         head = next((model for model in reversed(here) if fits(model, CPU, memory)), here[0])
     # Only ever downwards: a smaller model is the remedy when one fails, a larger one isn't.
     order = [head, *(model for model in reversed(here) if model.file.size < head.file.size)]
-    device = pick_device(devices, speeds, refused, device_choice)
     plans: list[Plan] = []
-    if device.kind != CPU_KIND:
+    # Every graphics device worth using, best first: if one fails, another may not.
+    for device in _graphics(devices, speeds, refused, device_choice):
         for model in order:
             if fits(model, device, memory):
                 plans.append(_plan(model, device, memory, "Runs on the graphics processor."))
             if device.kind == DISCRETE and (fits(model, CPU, memory) or model.id == model_choice):
                 plans.append(Plan(model.id, device, CONTEXT, "auto",
                                   reason="Shared between the graphics card and the processor."))
-    # On the processor the smaller model answers about twice as fast, unless one was chosen.
-    for model in (order if model_choice != "auto" else reversed(order)):
+    # On the processor the smaller model answers about twice as fast, so it goes first, unless
+    # the larger one was chosen or this processor was measured fast enough for it.
+    quick = best is not None and best.device.kind == CPU_KIND and best.model == head.id
+    for model in (order if model_choice != "auto" or quick else reversed(order)):
         if fits(model, CPU, memory) or (model.id == model_choice and memory.total_mb >= LOCAL_FLOOR_MB):
             plans.append(_plan(model, CPU, memory, "Runs on the processor."))
     return plans

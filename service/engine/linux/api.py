@@ -66,7 +66,7 @@ def view() -> dict[str, Any]:
     engine, pinned = runtime.current(), layout.lock()
     found, memory = engine.devices(), engine._read_memory()
     here, recommended, running = engine.installed(), engine.recommended(), engine.engine()
-    speeds, results = engine.state.speeds(), engine.state.results
+    speeds, results = engine.state.speeds(), engine.state.known()
     current = engine.model()[0]
     models = []
     for model in pinned.models:
@@ -75,7 +75,7 @@ def view() -> dict[str, Any]:
         models.append({"id": model.id, "label": model.label, "size_gb": _gb(size), "installed": model.id in here,
                        "in_use": model.id in here and model.id == current, "fits": fits,
                        "recommended": recommended is not None and recommended.model == model.id,
-                       "reads_pictures": engine._has_projector(model.id)})
+                       "reads_pictures": model.id in engine._readers})
     devices = []
     for device in (*found, CPU):
         result = results.get(device.key)

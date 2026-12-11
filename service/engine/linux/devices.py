@@ -18,6 +18,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+NO_CARD = "No graphics card Harbor can use was found."
 LIST_TIMEOUT = 60       # a first driver start can compile its own shaders
 # Drivers that draw on the CPU. They list as a graphics device and are far slower than
 # the engine's own CPU code.
@@ -93,7 +94,7 @@ def parse(output: str) -> list[Device]:
 
 
 def list_devices(server: Path, *, run=subprocess.run, environ: dict | None = None) -> tuple[list[Device], str]:
-    """(devices, why there are none). A driver that crashes the listing is one more
+    """(devices, why there are none): NO_CARD, or that the listing itself failed. A driver that crashes the listing is one more
     reason to use the CPU, never an error for the person."""
     from .process import engine_environment
     try:
@@ -107,7 +108,7 @@ def list_devices(server: Path, *, run=subprocess.run, environ: dict | None = Non
     if done.returncode != 0 and "Available devices:" not in output:
         return [], "The graphics driver stopped the engine while it looked for a graphics card."
     found = parse(output)
-    return found, "" if found else "No graphics card Harbor can use was found."
+    return found, "" if found else NO_CARD
 
 
 # -- when to measure again ---------------------------------------------------------------------

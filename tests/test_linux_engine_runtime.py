@@ -4,6 +4,7 @@ unloading, the private socket and the checks on it."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import shutil
@@ -20,7 +21,8 @@ import httpx
 import pytest
 
 from service import hostplatform
-from service.engine.linux import choose, cuda, devices, layout, memory, process, runtime
+from service.engine.linux import choose, cuda, devices, layout, memory, process, runtime, selftest
+from service.engine.linux.downloads import Job
 from service.engine.linux.memory import Memory
 from service.inference import linux_transport
 from service.inference.inference_errors import ModelLoadError, ModelNotDownloadedError
@@ -449,3 +451,329 @@ def test_the_measuring_script_reports_every_device_and_nothing_private(bench, mo
     said = capsys.readouterr().out + json.dumps(done)
     assert str(bench.folder) not in said and socket.gethostname() not in said
     assert bench.runtime.state.results == {}                     # it keeps no results
+
+
+# -- what must not go wrong quietly ----------------------------------------------------------------
+
+SEARCH = layout.lock().embedding.file.name
+
+
+def _until(true, seconds: float = 15.0) -> None:
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, "it never happened"
+        time.sleep(0.02)
+
+
+def test_a_card_that_is_only_busy_is_tested_again_later(bench):
+    bench.plan(devices=[CARD], fail_devices=["Vulkan0"])        # a game holds its memory
+    bench.runtime.measure()
+    assert CARD_KEY not in bench.runtime.state.results and not bench.runtime.needs_measuring()
+    bench.plan(devices=[CARD])
+    bench.now += runtime.RETRY_AFTER_S
+    assert bench.runtime.needs_measuring()
+    bench.runtime.measure()
+    assert bench.runtime.ladder()[0].device.id == "Vulkan0"
+
+
+def test_a_crash_for_lack_of_memory_is_not_the_drivers_fault(tmp_path):
+    log = tmp_path / "engine.log"
+    for text, fault in (("vk::Device::allocateMemory: ErrorOutOfDeviceMemory", False), ("vk: ErrorDeviceLost", True)):
+        log.write_text(text)
+        assert selftest.crashed(-signal.SIGABRT, log) is fault
+    assert selftest.crashed(-signal.SIGSEGV) and not selftest.crashed(-signal.SIGKILL) and not selftest.crashed(1)
+
+
+def test_no_test_starts_without_the_memory_for_it(bench):
+    bench.memory = Memory(16384, 900)
+    bench.runtime.measure()
+    assert bench.starts() == [] and bench.runtime.state.results == {}
+
+
+def test_a_full_disk_never_costs_the_engine(bench, monkeypatch):
+    def full():
+        raise OSError(errno.ENOSPC, "No space left on device")
+    bench.plan(devices=[CARD])
+    monkeypatch.setattr(bench.runtime.state, "save", full)
+    hold = bench.runtime.lease()
+    assert hold.engine.plan.device.id == "Vulkan0" and bench.runtime.engine() is hold.engine
+    with pytest.raises(OSError):                                # a choice that wasn't kept says so
+        bench.runtime.choose(device="cpu:CPU")
+    assert bench.runtime.state.device == "auto"
+
+
+def test_a_full_disk_still_hands_over_after_a_crash(bench, monkeypatch):
+    def full():
+        raise OSError(errno.ENOSPC, "No space left on device")
+    bench.plan(devices=[CARD], crash_devices=["Vulkan0"])
+    monkeypatch.setattr(bench.runtime.state, "save", full)
+    assert bench.runtime.lease().engine.plan.device.id == "none"
+
+
+def test_an_error_after_the_start_leaves_no_engine_behind(bench, monkeypatch):
+    bench.plan(devices=[CARD])
+    made, real = [], process.Child.__init__
+
+    def init(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        made.append(self)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(process.Child, "__init__", init)
+    monkeypatch.setattr(selftest, "ask", broken)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        bench.runtime.lease()
+    assert made and not made[0].alive()
+
+
+def test_making_room_leaves_the_next_search_engine_whole(bench, monkeypatch):
+    bench.here.add(SEARCH)
+    bench.runtime.lease(runtime.EMBED).close()
+    old, real = bench.runtime.engine(runtime.EMBED).child, process.Child.stop
+    stopping, go = threading.Event(), threading.Event()
+
+    def slow(self, *args, **kwargs):
+        if self is old:
+            stopping.set()
+            go.wait(20)
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(process.Child, "stop", slow)
+    bench.memory = Memory(16384, 2000)                          # no room for both
+    chat = threading.Thread(target=lambda: bench.runtime.lease().close())
+    chat.start()
+    assert stopping.wait(10)
+    holds = []
+    search = threading.Thread(target=lambda: holds.append(bench.runtime.lease(runtime.EMBED)))
+    search.start()
+    time.sleep(0.3)
+    go.set()
+    chat.join(20)
+    search.join(20)
+    assert holds[0].child is not old and holds[0].child.alive()
+    assert holds[0].child.socket.exists() and holds[0].child.key_file.exists()
+
+
+def test_a_question_in_the_gap_keeps_its_engine(bench, monkeypatch):
+    bench.runtime.lease().close()
+    real, held = bench.runtime._clear, []
+
+    def clear(name):
+        if not held:
+            held.append(bench.runtime.lease())
+        return real(name)
+    monkeypatch.setattr(bench.runtime, "_clear", clear)
+    bench.runtime.measure()
+    assert held[0].child.alive() and bench.runtime.engine() is held[0].engine
+
+
+def test_a_broken_card_hands_over_to_the_next_card(bench):
+    bench.plan(devices=["Vulkan0: Intel Arc A770 (16000 MiB, 15000 MiB free)",
+                        "Vulkan1: AMD Radeon RX 1 (8192 MiB, 8000 MiB free)"], crash_devices=["Vulkan0"])
+    assert bench.runtime.lease().engine.plan.device.id == "Vulkan1"
+
+
+def test_a_failed_listing_drops_nothing_and_is_tried_again(bench):
+    bench.plan(devices=[CARD])
+    bench.runtime.measure()
+    bench.runtime.close()
+    answers = [([], "The graphics driver didn't answer."), devices.list_devices(bench.server)]
+    bench.runtime = again = runtime.Runtime(
+        clock=lambda: bench.now, read_memory=lambda: bench.memory, pressure=lambda: bench.pressure,
+        list_devices=lambda server: answers.pop(0))
+    assert again.devices() == [] and again.devices() == [] and len(answers) == 1
+    assert CARD_KEY in again.state.results
+    again.tick()
+    assert len(answers) == 1
+    bench.now += runtime.RELIST_AFTER_S
+    again.tick()
+    assert again.ladder()[0].device.id == "Vulkan0"
+
+
+def test_a_better_model_is_used_once_it_is_here(bench):
+    bench.plan(devices=[CARD])
+    bench.runtime.measure()
+    bench.runtime.lease().close()
+    bench.here.add(LARGE)
+    bench.runtime._downloaded(Job(LARGE, "", []))
+    assert bench.runtime._settle_wanted and bench.runtime.settle()
+    assert bench.runtime.lease().engine.plan.model == LARGE
+
+
+def test_a_model_is_not_deleted_while_it_is_tested_or_loading(bench, monkeypatch):
+    file = bench.folder / "m.gguf"
+    file.write_bytes(b"x")
+    monkeypatch.setattr(layout, "model_file", lambda asset: file)
+    bench.plan(answer_s=30)
+    measuring = threading.Thread(target=bench.runtime.measure)
+    measuring.start()
+    _until(bench.starts)
+    began = time.monotonic()
+    bench.runtime.remove_model(SMALL)
+    assert time.monotonic() - began < 10 and not file.exists() and bench.runtime.state.results == {}
+    measuring.join(10)
+    file.write_bytes(b"x")
+    bench.plan(load_s=1.0)
+    hold = []
+    loading = threading.Thread(target=lambda: hold.append(bench.runtime.lease()))
+    loading.start()
+    _until(lambda: len(bench.starts()) == 2)
+    with pytest.raises(RuntimeError, match="using this model"):
+        bench.runtime.remove_model(SMALL)
+    loading.join(10)
+    assert file.exists() and hold[0].child.alive()
+
+
+def test_closing_during_a_cards_first_test_is_quick(bench):
+    bench.plan(devices=[CARD], answer_s=30)
+    errors = []
+
+    def ask():
+        try:
+            bench.runtime.lease()
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+    asking = threading.Thread(target=ask)
+    asking.start()
+    _until(lambda: bench.runtime.testing)
+    began = time.monotonic()
+    bench.runtime.close()
+    asking.join(10)
+    assert not asking.is_alive() and time.monotonic() - began < 5
+    assert isinstance(errors[0], runtime.Stopping) and bench.runtime.state.results == {}
+
+
+def test_the_doctor_only_looks(bench, monkeypatch):
+    from service.linux.features import engine as area
+    bench.plan(devices=[CARD])
+    bench.runtime.measure()
+    before = (bench.folder / "linux.json").read_text()
+    bench.plan(devices=[])                                      # its own process sees no card
+    bench.again()
+    monkeypatch.setattr(runtime, "_runtime", bench.runtime)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    for name in ("HARBOR_ENGINE_OWNER", "HARBOR_ENGINE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    area.probe()
+    assert area.doctor() and (bench.folder / "linux.json").read_text() == before
+    monkeypatch.setenv("HARBOR_ENGINE_URL", "http://127.0.0.1:9")       # the launcher runs it instead
+    assert area.doctor() == []
+
+
+def test_old_nvidia_engines_are_removed(bench):
+    for name in ("cuda-b1", f"cuda-{layout.lock().engine_tag}"):
+        (bench.folder / name).mkdir()
+    cuda.remove_old()
+    assert [path.name for path in bench.folder.glob("cuda-*")] == [f"cuda-{layout.lock().engine_tag}"]
+
+
+async def test_a_hung_engine_is_replaced(owned, monkeypatch):
+    monkeypatch.setattr(runtime, "HUNG_S", 1.0)
+    owned.runtime.lease().close()
+    first = owned.runtime.engine().child
+    owned.runtime.check_doubted()
+    assert first.alive()
+    os.kill(first.pid, signal.SIGSTOP)
+    async with httpx.AsyncClient(transport=linux_transport.OwnedEngineTransport(runtime.CHAT_URL),
+                                 base_url=runtime.CHAT_URL, timeout=1) as client:
+        with pytest.raises(httpx.HTTPError):
+            await _ask(client)
+    await asyncio.to_thread(owned.runtime.check_doubted)
+    hold = await runtime.lease()
+    assert hold.child is not first and not first.alive()
+    hold.close()
+
+
+async def test_an_answer_the_person_stops_costs_no_restart(owned):
+    owned.plan(answer_s=0.5)
+    async with httpx.AsyncClient(transport=linux_transport.OwnedEngineTransport(runtime.CHAT_URL),
+                                 base_url=runtime.CHAT_URL, timeout=0.2) as client:
+        with pytest.raises(httpx.HTTPError):
+            await _ask(client)
+    assert owned.runtime.engine().doubted
+    await asyncio.to_thread(owned.runtime.check_doubted)
+    assert owned.runtime.engine() is not None and not owned.runtime.engine().doubted
+
+
+async def test_a_page_that_goes_away_during_a_load_keeps_no_hold(owned):
+    owned.plan(load_s=2.4)
+
+    async def gone(event):
+        raise ConnectionError("gone")
+    with pytest.raises(ConnectionError):
+        await runtime.ensure_chat(emit=gone)
+    await asyncio.to_thread(_until, lambda: owned.runtime.engine())
+    await asyncio.sleep(0.2)
+    assert owned.runtime.engine().uses == 0
+    owned.runtime.unload()
+    inside = asyncio.Event()
+
+    async def stuck(event):
+        inside.set()
+        await asyncio.sleep(60)
+    asking = asyncio.ensure_future(runtime.ensure_chat(emit=stuck))
+    await inside.wait()
+    await asyncio.to_thread(_until, lambda: owned.runtime.engine())
+    await asyncio.sleep(0.2)
+    asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    await asyncio.sleep(0.1)
+    assert owned.runtime.engine().uses == 0
+
+
+async def test_a_second_cancel_keeps_no_hold(owned, monkeypatch):
+    import httpcore
+
+    async def slow(self):
+        await asyncio.sleep(60)
+    owned.plan(answer_s=5)
+    owned.runtime.lease().close()
+    monkeypatch.setattr(httpcore.AsyncConnectionPool, "aclose", slow)
+    transport = linux_transport.OwnedEngineTransport(runtime.CHAT_URL)
+    asking = asyncio.ensure_future(transport.handle_async_request(
+        httpx.Request("POST", runtime.CHAT_URL + "/v1/chat/completions", json={"messages": []})))
+    for _ in range(2):
+        await asyncio.sleep(0.4)
+        asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    assert owned.runtime.engine().uses == 0
+
+
+async def test_questions_waiting_for_a_load_hold_up_nothing_else(owned):
+    owned.plan(load_s=3)
+    waiting = [asyncio.ensure_future(runtime.lease()) for _ in range(40)]
+    await asyncio.sleep(0.3)
+    began = time.monotonic()
+    await asyncio.to_thread(lambda: None)
+    assert time.monotonic() - began < 1
+    for hold in await asyncio.gather(*waiting):
+        hold.close()
+    assert len(owned.starts()) == 1
+
+
+async def test_naming_the_model_reads_no_files(owned, monkeypatch):
+    from service.config import role_to_model
+    owned.runtime.devices()
+    owned.runtime.installed()
+
+    def never(asset):
+        raise AssertionError("a file was checked on the event loop")
+    monkeypatch.setattr(layout, "installed", never)
+    assert role_to_model("agent") == SMALL
+
+
+async def test_the_search_model_is_neither_health_nor_in_the_way(owned):
+    from service import memory_saver
+    from service.inference.omlx_client import OMLXClient
+    owned.here = {SEARCH}
+    client = OMLXClient()
+    try:
+        with pytest.raises(ModelNotDownloadedError):
+            await client.health()
+        owned.here.add(SMALL)
+        owned.runtime.lease(runtime.EMBED).close()
+        assert await memory_saver.load_for_brief(client, asked=True) not in ("others", "pressure")
+    finally:
+        await client.aclose()

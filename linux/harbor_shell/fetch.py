@@ -20,6 +20,8 @@ from .lock import Asset
 
 CHUNK = 1 << 20
 READ_TIMEOUT = 60
+# Files checked by this process whose stamp could not be written (a read-only folder).
+_checked: dict[Path, dict] = {}
 
 
 class FetchError(RuntimeError):
@@ -74,6 +76,8 @@ def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
             return False
         stamp = {**_stamp(dest), "sha256": asset.sha256}
         if not full:
+            if _checked.get(dest) == stamp:
+                return True
             try:
                 if json.loads(_stamp_path(dest).read_text()) == stamp:
                     return True
@@ -84,7 +88,7 @@ def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
         try:
             _stamp_path(dest).write_text(json.dumps(stamp))
         except OSError:
-            pass    # read-only or shared model directory: the file is still good
+            _checked[dest] = stamp      # read-only or shared model directory: the file is still good
         return True
     except OSError:
         return False

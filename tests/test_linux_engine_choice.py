@@ -164,3 +164,23 @@ def test_memory_pressure_from_the_kernel(tmp_path, some, full, level):
     (tmp_path / "pressure" / "memory").write_text(
         f"some avg10={some}.00 avg60=0.00 avg300=0.00 total=1\nfull avg10={full}.00 avg60=0.00 avg300=0.00 total=1\n")
     assert memory.pressure(tmp_path) == level
+
+
+def test_the_larger_model_runs_on_a_processor_that_is_fast_enough():
+    for speed, first in ((FAST, LARGE), (SLOW, SMALL)):
+        speeds = {CPU.key: speed}
+        plans = choose.ladder(MODELS, {SMALL, LARGE}, [], gb(64), speeds)
+        assert plans[0].model == first == choose.recommend(MODELS, [], gb(64), speeds).model
+
+
+def test_every_graphics_device_is_tried_before_the_processor():
+    plans = choose.ladder(MODELS, {SMALL}, [card(8192, "cuda"), card(8192)], gb(16))
+    order = list(dict.fromkeys(plan.device.backend for plan in plans))
+    assert order == ["cuda", "vulkan", "cpu"]
+    measured = {CPU.key: FAST, BUILT_IN.key: SLOW}          # but never one slower than the processor
+    assert {plan.device for plan in choose.ladder(MODELS, {SMALL}, [BUILT_IN], gb(16), measured)} == {CPU}
+
+
+def test_a_picture_failing_says_nothing_about_text():
+    plan = choose.Plan(SMALL, CPU)
+    assert choose.replace(plan, projector=True).key != plan.key

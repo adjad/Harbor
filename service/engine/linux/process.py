@@ -208,6 +208,20 @@ class Child:
                     raise EngineStartError(f"Harbor's engine wasn't ready after {int(timeout)} seconds.", log=self.log)
                 time.sleep(0.1)
 
+    def responds(self, timeout: float, cancelled: Callable[[], bool] = lambda: False) -> bool:
+        """Whether the engine still works. /slots is answered by the loop that runs the
+        model, between two steps; /health would be answered even while that loop hangs."""
+        deadline = time.monotonic() + timeout
+        with self.client(min(10.0, timeout)) as client:
+            while self.alive() and not cancelled():
+                try:
+                    client.get("/slots")
+                    return True             # any answer will do, a refusal too
+                except httpx.HTTPError:
+                    if time.monotonic() >= deadline:
+                        return False
+        return True                         # it ended, or Harbor is closing: nothing to do here
+
     def how_it_ended(self) -> str:
         code = self.process.returncode
         if code is None:

@@ -7,6 +7,7 @@ This adds what a page needs: progress, cancel, a free-space check and retries.
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import shutil
 import threading
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import layout
+
+log = logging.getLogger(__name__)
 
 RETRIES = 5
 SPARE_BYTES = 2 * 2**30         # never fill the disk
@@ -141,7 +144,10 @@ class Downloads:
                     continue
             self._download(job)
             if job.state == "done":
-                self._finished(job)
+                try:
+                    self._finished(job)
+                except Exception:  # noqa: BLE001 - the file is here; the next download must still run
+                    log.exception("after the download of %s", job.id)
 
     def _download(self, job: Job) -> None:
         fetch = self._fetch or layout.shell("fetch")

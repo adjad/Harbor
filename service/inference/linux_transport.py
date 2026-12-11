@@ -55,11 +55,13 @@ class _SocketBackend(AutoBackend):
 class _Stream(httpx.AsyncByteStream):
     def __init__(self, stream, pool, lease):
         self._stream, self._pool, self._lease = stream, pool, lease
+        self._ended = False
 
     async def __aiter__(self):
         try:
             async for part in self._stream:
                 yield part
+            self._ended = True
         except (httpcore.NetworkError, httpcore.ProtocolError):
             raise httpx.ReadError("Harbor's engine stopped while it was answering.") from None
         except httpcore.TimeoutException:
@@ -70,7 +72,7 @@ class _Stream(httpx.AsyncByteStream):
             await self._stream.aclose()
             await self._pool.aclose()
         finally:
-            self._lease.close()
+            self._lease.close(cut_short=not self._ended)
 
 
 def _has_picture(request: httpx.Request) -> bool:
@@ -119,9 +121,11 @@ class OwnedEngineTransport(httpx.AsyncBaseTransport):
             return httpx.Response(response.status, headers=response.headers,
                                   stream=_Stream(response.stream, pool, lease), extensions=response.extensions)
         except BaseException as error:
-            if pool is not None:
-                await pool.aclose()
-            lease.close()
+            try:
+                if pool is not None:
+                    await pool.aclose()
+            finally:
+                lease.close(cut_short=True)
             if isinstance(error, httpcore.TimeoutException):
                 raise httpx.ReadTimeout("Harbor's engine took too long to answer.") from None
             if isinstance(error, (httpcore.NetworkError, httpcore.ProtocolError)):

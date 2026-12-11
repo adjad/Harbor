@@ -14,15 +14,21 @@ def tools() -> dict[str, str]:
 
 
 def _ours() -> bool:
-    """`harbor doctor` asks from a process of its own, which the launcher didn't start."""
-    return hostplatform.IS_LINUX and os.environ.get(OWNER_ENV, "service") == "service"
+    """Also in `harbor doctor`'s own process, which the launcher didn't start. A service
+    whose launcher runs the engine was given the engine's address."""
+    if not hostplatform.IS_LINUX or os.environ.get("HARBOR_ENGINE_URL"):
+        return False
+    return os.environ.get(OWNER_ENV, "service") == "service"
 
 
 def probe() -> None:
-    """List the graphics devices, for a process that has just started. It touches no engine."""
+    """List the graphics devices, for a process that has just started. It touches no engine
+    and saves nothing: over SSH, say, it may see other devices than the service does."""
     if _ours():
         from service.engine.linux import runtime
-        runtime.current().devices()
+        engine = runtime.current()
+        engine.state.keep = managed()
+        engine.devices()
 
 
 def doctor() -> list[tuple]:

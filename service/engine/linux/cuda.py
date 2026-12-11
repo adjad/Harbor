@@ -32,6 +32,13 @@ def folder() -> Path:
     return layout.data_dir() / f"cuda-{layout.lock().engine_tag}"
 
 
+def remove_old() -> None:
+    """The ones that belonged to earlier versions of Harbor's engine."""
+    for found in layout.data_dir().glob("cuda-*"):
+        if found != folder() and found.is_dir() and not found.is_symlink():
+            shutil.rmtree(found, ignore_errors=True)
+
+
 def server() -> Path | None:
     path = folder() / "llama-server"
     return path if path.is_file() else None

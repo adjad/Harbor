@@ -10,6 +10,9 @@ Two steps, because neither is enough alone:
 """
 from __future__ import annotations
 
+import re
+import signal
+import subprocess
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +36,10 @@ _PAGE = ("The harbour office keeps a short record of each boat. The Marigold is 
 MEASURE_PROMPT = _PAGE * 9 + "\n\nQuestion: what colour is the boat called the Marigold? Answer in a full sentence."
 MEASURE_EXPECTED = "blue"
 MEASURE_TOKENS = 48
+_FULL = re.compile(r"OutOf(?:Device|Host)Memory|out of (?:device |host )?memory|failed to allocate", re.I)
+ASK_TIMEOUT = 900.0             # without a sign of life: the slowest processors read for minutes
+# The same for a graphics device the person is waiting for. It includes compiling shaders.
+FIRST_ANSWER_TIMEOUT = 180.0
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,32 @@ class Result:
     reason: str = ""
     speed: Speed | None = None
     start_s: float = 0.0
+    # The device's own doing (wrong answers, a crash, a hang), so it isn't used again until
+    # its driver changes. Anything else, such as a card that is full just now, may pass later.
+    fault: bool = False
+
+
+def crashed(status: int | None, log: Path | None = None) -> bool:
+    """Whether the device's driver ended the engine. Being ended for memory, or by us, is
+    not that, and neither is an engine that gave up because the card was full."""
+    if status is None or status >= 0 or -status in (signal.SIGKILL, signal.SIGTERM):
+        return False
+    try:
+        return not _FULL.search(log.read_text(errors="replace")[-20_000:]) if log else True
+    except OSError:
+        return True
+
+
+def _stopped(child: Child, error: Exception) -> Result:
+    if isinstance(error, httpx.TimeoutException):
+        return Result(False, "It stopped answering in a test.", fault=True)
+    if not isinstance(error, httpx.TransportError):
+        return Result(False, "It didn't answer a test properly.")
+    try:
+        status = child.process.wait(5)          # its connection closes a moment before it ends
+    except subprocess.TimeoutExpired:
+        status = None
+    return Result(False, "It stopped during a test.", fault=crashed(status, child.log))
 
 
 def check(start: Callable[[], Child], cancelled: Callable[[], bool] = lambda: False) -> Result:
@@ -54,21 +87,21 @@ def check(start: Callable[[], Child], cancelled: Callable[[], bool] = lambda: Fa
         answer.raise_for_status()
         text = str(answer.json().get("content", ""))
         if not any(expected in text for expected in CHECK_EXPECTED):
-            return Result(False, "It gave wrong answers in a test.", start_s=seconds)
+            return Result(False, "It gave wrong answers in a test.", start_s=seconds, fault=True)
         return Result(True, start_s=seconds)
     except EngineStartError as error:
-        return Result(False, str(error))
-    except (httpx.HTTPError, ValueError):
-        return Result(False, "It stopped during a test.")
+        return Result(False, str(error), fault=crashed(error.status, error.log))
+    except (httpx.HTTPError, ValueError) as error:
+        return _stopped(child, error)
     finally:
         if child is not None:
             child.stop()
 
 
-def ask(child: Child, *, cancelled: Callable[[], bool] = lambda: False) -> Result:
+def ask(child: Child, *, cancelled: Callable[[], bool] = lambda: False, timeout: float = ASK_TIMEOUT) -> Result:
     """One measured question to a running engine, with its prompt cache off."""
     try:
-        with child.client(900.0) as client:
+        with child.client(timeout) as client:
             # Streamed, so that a question from the person can cut this short.
             read = write = 0.0
             words: list[str] = []
@@ -88,17 +121,17 @@ def ask(child: Child, *, cancelled: Callable[[], bool] = lambda: False) -> Resul
                     timings = part.get("timings") or {}
                     read = float(timings.get("prompt_per_second") or read)
                     write = float(timings.get("predicted_per_second") or write)
-    except (httpx.HTTPError, ValueError, TypeError):
-        return Result(False, "It stopped during a test.")
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        return _stopped(child, error)
     if MEASURE_EXPECTED not in "".join(words).lower():
-        return Result(False, "It gave wrong answers in a test.")
+        return Result(False, "It gave wrong answers in a test.", fault=True)
     if read <= 0 or write <= 0:
         return Result(False, "It didn't report its speed.")
     return Result(True, speed=Speed(round(read, 1), round(write, 1)))
 
 
 @contextmanager
-def _stopped_when(cancelled: Callable[[], bool], child: Child):
+def stopped_when(cancelled: Callable[[], bool], child: Child):
     """End the child as soon as `cancelled`: while it reads a prompt it sends nothing, so
     the question that cancels would otherwise wait for the whole page."""
     done = threading.Event()
@@ -125,13 +158,13 @@ def measure(start: Callable[[], Child], *, warm_up: bool,
     try:
         child = start()
         seconds = child.wait_ready(MEASURE_START_TIMEOUT, cancelled)
-        with _stopped_when(cancelled, child):
+        with stopped_when(cancelled, child):
             result = ask(child, cancelled=cancelled)
             if warm_up and result.ok:
                 result = ask(child, cancelled=cancelled)
-        return Result(result.ok, result.reason, result.speed, seconds)
+        return Result(result.ok, result.reason, result.speed, seconds, result.fault)
     except EngineStartError as error:
-        return Result(False, str(error))
+        return Result(False, str(error), fault=crashed(error.status, error.log))
     finally:
         if child is not None:
             child.stop()

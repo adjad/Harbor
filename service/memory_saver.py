@@ -737,7 +737,9 @@ async def load_for_brief(client, *, asked: bool) -> str:
             return "pressure"
         if not asked and save_memory() and _state.parked:
             return "parked"
-        if bundled_engine(client):
+        if getattr(client, "_owned_engine", False) is True:
+            pass                        # Linux: the only other model there is Harbor's own for search
+        elif bundled_engine(client):
             try:
                 warm = set(client.keep_warm())
             except Exception:  # noqa: BLE001 — unknown keep-warm set: allow nothing extra

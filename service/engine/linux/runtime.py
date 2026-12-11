@@ -13,15 +13,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import signal
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
 from . import choose, cuda, devices, layout, memory, process, selftest
 from .choose import Plan, Speed
-from .devices import CPU, CPU_KIND, Device
+from .devices import CPU, CPU_KIND, DISCRETE, Device
 from .downloads import Downloads, Job
 from .process import Child, EngineStartError
 from .state import AUTO, State
@@ -43,6 +44,11 @@ CHAT_IDLE_S, CHAT_IDLE_WARN_S, EMBED_IDLE_S = 30 * 60, 5 * 60, 3 * 60
 # A way to run that failed is left alone for this long (unless it is the last one).
 RETRY_AFTER_S = 30 * 60
 CRASHES, CRASH_WINDOW_S = 2, 10 * 60
+# A device list that failed is asked for again, this often and this many times.
+RELIST_AFTER_S, RELISTS = 5 * 60, 3
+# An engine that gives no sign of life for this long has hung. Generous: a slow processor
+# can read one batch of text for over a minute before it looks at anything else.
+HUNG_S = 180.0
 
 
 class NotDownloaded(RuntimeError):
@@ -68,6 +74,7 @@ class Engine:
     ready_s: float = 0.0
     uses: int = 0
     used: float = 0.0
+    doubted: bool = False       # an answer was cut short: is the engine still working?
 
 
 class Lease:
@@ -80,10 +87,10 @@ class Lease:
     def child(self) -> Child:
         return self.engine.child
 
-    def close(self) -> None:
+    def close(self, *, cut_short: bool = False) -> None:
         owner, self._owner = self._owner, None
         if owner is not None:
-            owner._release(self.engine)
+            owner._release(self.engine, cut_short)
 
 
 class Runtime:
@@ -103,44 +110,68 @@ class Runtime:
         self._engines: dict[str, Engine] = {}
         self._devices: list[Device] | None = None
         self._no_device_reason = ""
+        self._relist_at: float | None = None
+        self._relists = 0
+        self._here: set[str] | None = None                  # installed(), as last seen
+        self._readers: set[str] = set()                     # the models whose picture reader is here
+        self._unsure: dict[str, float] = {}                 # device key -> when a test couldn't tell
         self._failed: dict[str, tuple[float, str]] = {}     # plan key -> (when, why)
         self._crashes: dict[str, list[float]] = {}
         self._waiting = 0               # questions waiting for an engine; a measurement gives way
         self._closed = False
         self.testing = ""               # the device being tested, for the setup page
         self.last_error = ""
-        self._measure_wanted = False
+        self._measure_wanted = self._settle_wanted = False
 
     # -- what is here --------------------------------------------------------------------------
 
     def installed(self) -> set[str]:
-        return {model.id for model in layout.lock().models if layout.installed(model.file)}
+        """Reads the disk, and hashes a file not seen before: never on the event loop."""
+        models = layout.lock().models
+        self._readers = {model.id for model in models if model.projector and layout.installed(model.projector)}
+        self._here = {model.id for model in models if layout.installed(model.file)}
+        return set(self._here)
 
     def devices(self) -> list[Device]:
         """Graphics devices, listed once (the listing starts the driver). Results measured
         with another driver or engine are dropped here."""
         with self._listing:
             if self._devices is None:
-                found, reason = self._list_devices(layout.server())
-                if (server := cuda.server()) is not None:
-                    cards, _ = self._list_devices(server)
-                    found = [*[card for card in cards if card.backend == "cuda"], *found]
-                self._no_device_reason = reason if not found else ""
-                stamp = [f"engine:{layout.lock().engine_tag}", *devices.driver_stamp(),
-                         *(f"{device.key}:{device.total_mb}" for device in found)]
-                if not self.state.match(stamp):
-                    self._measure_wanted = True
-                self._devices = found
+                self._list()
             return list(self._devices)
+
+    def _list(self) -> None:
+        """Ask the engine. The caller holds _listing."""
+        found, reason = self._list_devices(layout.server())
+        failed = not found and reason != devices.NO_CARD
+        if (server := cuda.server()) is not None:
+            cards, why = self._list_devices(server)
+            failed = failed or (not cards and why != devices.NO_CARD)
+            found = [*[card for card in cards if card.backend == "cuda"], *found]
+        self._no_device_reason = reason if not found else ""
+        if failed:
+            # A driver still waking up, perhaps. What was measured before stays true.
+            self._relist_at = self._clock() + RELIST_AFTER_S if self._relists < RELISTS else None
+            self._relists += 1
+        else:
+            self._relist_at, self._relists = None, 0
+            stamp = [f"engine:{layout.lock().engine_tag}", *devices.driver_stamp(),
+                     *(f"{device.key}:{device.total_mb}" for device in found)]
+            if not self.state.match(stamp):
+                self._measure_wanted = True
+        self._devices = found
 
     def look_again(self) -> None:
         """Forget the device list: the NVIDIA engine was added or removed, or the person asked."""
         with self._listing:
-            self._devices = None
+            self._devices, self._relist_at, self._relists = None, None, 0
 
-    def ladder(self) -> list[Plan]:
-        return choose.ladder(layout.lock().models, self.installed(), self.devices(), self._read_memory(),
-                             self.state.speeds(), self.state.refused(), self.state.model, self.state.device)
+    def ladder(self, here: set[str] | None = None) -> list[Plan]:
+        plans = choose.ladder(layout.lock().models, self.installed() if here is None else here, self.devices(),
+                              self._read_memory(), self.state.speeds(), self.state.refused(),
+                              self.state.model, self.state.device)
+        return [plan if not plan.projector or plan.model in self._readers
+                else choose.replace(plan, projector=False, projector_on_device=False) for plan in plans]
 
     def recommended(self) -> Plan | None:
         return choose.recommend(layout.lock().models, self.devices(), self._read_memory(), self.state.speeds(),
@@ -153,13 +184,15 @@ class Runtime:
 
     def model(self) -> tuple[str, int]:
         """(model id, context) a chat request gets now. Never starts anything; before the
-        devices are known it answers from the choice and the default."""
+        devices and files are known it answers from the choice and the default. Called on the
+        event loop, for every request: it uses what was last seen on disk."""
         engine = self.engine()
         if engine is not None:
             return engine.plan.model, engine.plan.context
-        if self._devices is not None:
+        here = self._here
+        if self._devices is not None and here is not None:
             try:
-                plans = self._usable(self.ladder())
+                plans = self._usable(self.ladder(here))
                 plan = plans[0] if plans else self.recommended()
                 if plan is not None:
                     return plan.model, plan.context
@@ -172,10 +205,10 @@ class Runtime:
     def rows(self) -> list[dict]:
         """The installed models as the client's status lists them. Starts nothing."""
         pinned = layout.lock()
-        chat, search = self.engine(), self.engine(EMBED)
+        here, chat, search = self.installed(), self.engine(), self.engine(EMBED)
         rows = [{"id": model.id, "loaded": chat is not None and chat.plan.model == model.id,
-                 "reads_pictures": self._has_projector(model.id)}
-                for model in pinned.models if layout.installed(model.file)]
+                 "reads_pictures": model.id in self._readers}
+                for model in pinned.models if model.id in here]
         if layout.installed(pinned.embedding.file):
             rows.append({"id": pinned.embedding.id, "loaded": search is not None, "reads_pictures": False})
         return rows
@@ -203,9 +236,7 @@ class Runtime:
             return Lease(self, engine)
         if not start:
             raise EngineStartError("Harbor's engine isn't running.")
-        with self._lock:
-            self._waiting += name == CHAT
-        try:
+        with self._wanted(name):
             while True:
                 with self._starting[name]:
                     engine = self._take(name, vision)
@@ -214,10 +245,19 @@ class Runtime:
                     if self._busy(name):
                         wait = True         # it runs, but without pictures, and is in use
                     else:
-                        wait = False
-                        self._open(name, vision)
+                        wait = not self._clear(name)
+                        if not wait:
+                            self._open(name, vision)
                 if wait:
                     time.sleep(0.2)
+
+    @contextmanager
+    def _wanted(self, name: str = CHAT):
+        """While this is open, a measurement gives way."""
+        with self._lock:
+            self._waiting += name == CHAT
+        try:
+            yield
         finally:
             with self._lock:
                 self._waiting -= name == CHAT
@@ -240,8 +280,9 @@ class Runtime:
             engine = self._engines.get(name)
             return engine is not None and engine.uses > 0 and engine.child.alive()
 
-    def _release(self, engine: Engine) -> None:
+    def _release(self, engine: Engine, cut_short: bool = False) -> None:
         with self._lock:
+            engine.doubted = engine.doubted or cut_short
             engine.uses = max(0, engine.uses - 1)
             engine.used = self._clock()
 
@@ -253,23 +294,21 @@ class Runtime:
         return good or plans
 
     def _open(self, name: str, vision: bool) -> None:
-        """Start `name`. The caller holds _starting[name]."""
-        self._clear(name)
+        """Start `name`. The caller holds _starting[name] and has cleared the one before."""
         if name == EMBED:
             return self._open_embed()
         plans = self.ladder()
         if not plans:
             raise self._why_nothing()
+        if vision:
+            plans = [plan if plan.projector else choose.replace(plan, projector=True, projector_on_device=False)
+                     for plan in plans if plan.model in self._readers]
+            if not plans:
+                raise NotDownloaded()
         why = ""
         for plan in self._usable(plans):
             if plan.device.kind != CPU_KIND and plan.device.key in self.state.refused():
                 continue        # an earlier step just found that this device can't be trusted
-            if vision and not plan.projector:
-                plan = choose.replace(plan, projector=self._has_projector(plan.model), projector_on_device=False)
-                if not plan.projector:
-                    raise NotDownloaded()
-            elif plan.projector and not self._has_projector(plan.model):
-                plan = choose.replace(plan, projector=False, projector_on_device=False)
             if self._closed:
                 raise Stopping("Harbor is closing.")
             self._make_room(plan)
@@ -279,37 +318,51 @@ class Runtime:
                 why = str(error)
                 self._note_failure(plan, error)
                 continue
-            with self._lock:
-                if self._closed:
-                    engine.child.stop()
-                    raise Stopping("Harbor is closing.")
-                self._engines[CHAT] = engine
-                self._last_plan = plan
-                self._failed.pop(plan.key, None)
-                self.last_error = ""
+            self._keep(CHAT, engine)
+            self._last_plan = plan
+            self._failed.pop(plan.key, None)
+            self.last_error = ""
             return None
         self.last_error = why
         raise EngineStartError(why or "Harbor's engine couldn't start.")
 
+    def _keep(self, name: str, engine: Engine) -> None:
+        with self._lock:
+            if not self._closed:
+                self._engines[name] = engine
+                return
+        engine.child.stop()
+        raise Stopping("Harbor is closing.")
+
     def _start_chat(self, plan: Plan) -> Engine:
         child = self._chat_child(plan)
-        ready = child.wait_ready(START_TIMEOUT, lambda: self._closed)
-        if plan.device.kind != CPU_KIND and plan.device.key not in self.state.results:
-            # A graphics device that has never answered Harbor answers a test question first:
-            # a broken driver can load a model and then write nonsense.
-            self.testing = plan.device.label
-            try:
-                result = selftest.ask(child)
-                if result.ok and not self._closed:
-                    result = selftest.ask(child)        # the first one also compiled shaders
-            finally:
-                self.testing = ""
-            if not result.ok:
-                child.stop()
+        try:
+            ready = child.wait_ready(START_TIMEOUT, lambda: self._closed)
+            if plan.device.kind != CPU_KIND and plan.device.key not in self.state.results:
+                self._first_answer(child, plan)
+            return Engine(child, plan, ready, used=self._clock())
+        except BaseException:
+            child.stop()            # nobody else knows this child yet
+            raise
+
+    def _first_answer(self, child: Child, plan: Plan) -> None:
+        """A graphics device that has never answered Harbor answers a test question first:
+        a broken driver can load a model and then write nonsense."""
+        self.testing = plan.device.label
+        try:
+            with selftest.stopped_when(lambda: self._closed, child):
+                result = selftest.ask(child, timeout=selftest.FIRST_ANSWER_TIMEOUT)
+                if result.ok:
+                    result = selftest.ask(child, timeout=selftest.FIRST_ANSWER_TIMEOUT)  # the first one compiled shaders
+        finally:
+            self.testing = ""
+        if self._closed:
+            raise Stopping("Harbor is closing.")
+        if not result.ok:
+            if result.fault:
                 self.state.record(plan.device.key, False, result.reason)
-                raise EngineStartError(result.reason)
-            self.state.record(plan.device.key, True, speed=self._as_small(plan, result.speed))
-        return Engine(child, plan, ready, used=self._clock())
+            raise EngineStartError(result.reason)
+        self.state.record(plan.device.key, True, speed=self._as_small(plan, result.speed))
 
     def _as_small(self, plan: Plan, speed: Speed) -> Speed:
         """Speeds are kept as the smaller model's, so that any two devices compare."""
@@ -331,15 +384,7 @@ class Runtime:
         child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
                             log=layout.logs_dir() / "engine-search.log", label=model.label)
         ready = child.wait_ready(EMBED_TIMEOUT, lambda: self._closed)
-        with self._lock:
-            if self._closed:
-                child.stop()
-                raise Stopping("Harbor is closing.")
-            self._engines[EMBED] = Engine(child, None, ready, used=self._clock())
-
-    def _has_projector(self, model_id: str) -> bool:
-        model = layout.lock().model(model_id)
-        return bool(model and model.projector and layout.installed(model.projector))
+        self._keep(EMBED, Engine(child, None, ready, used=self._clock()))
 
     def _why_nothing(self) -> Exception:
         if not self.installed() and self.recommended() is not None:
@@ -351,12 +396,9 @@ class Runtime:
         """The search model goes first when the chat model would otherwise not fit."""
         if choose.fits(layout.lock().model(plan.model), plan.device, self._read_memory(), plan.context, now=True):
             return
-        with self._lock:
-            engine = self._engines.get(EMBED)
-            if engine is None or engine.uses:
-                return
-            del self._engines[EMBED]
-        engine.child.stop()
+        # Through its own lock (always taken after the chat model's): a new search engine
+        # uses the same socket and files as the one being stopped.
+        self.unload(EMBED)
 
     # -- failures ------------------------------------------------------------------------------
 
@@ -366,33 +408,50 @@ class Runtime:
             self._failed[plan.key] = (self._clock(), str(error))
         # A driver that crashes the engine is remembered until the driver changes. Being
         # ended for memory, or refused it, says nothing about the driver.
-        if (plan.device.kind != CPU_KIND and error.status is not None and error.status < 0
-                and -error.status not in (signal.SIGKILL, signal.SIGTERM)):
+        if plan.device.kind != CPU_KIND and selftest.crashed(error.status, error.log):
             self.state.record(plan.device.key, False, "Its driver stopped Harbor's engine.")
 
-    def _clear(self, name: str) -> None:
-        """Drop an engine that ended or is being replaced; a crash while in use counts."""
+    def _clear(self, name: str) -> bool:
+        """Drop an engine that ended or is being replaced; a crash while in use counts.
+        False: it is in use after all, and stays."""
         with self._lock:
-            engine = self._engines.pop(name, None)
-        if engine is None:
-            return
-        crashed = not engine.child.alive()
+            engine = self._engines.get(name)
+            if engine is None:
+                return True
+            crashed = not engine.child.alive()
+            if engine.uses and not crashed:
+                return False
+            del self._engines[name]
         how = engine.child.how_it_ended() if crashed else ""
         engine.child.stop()
         if not crashed or engine.plan is None:
-            return
+            return True
         log.warning("the engine stopped by itself (%s)", how)
         now = self._clock()
         seen = [when for when in self._crashes.get(engine.plan.key, []) if now - when < CRASH_WINDOW_S] + [now]
         self._crashes[engine.plan.key] = seen
         if len(seen) >= CRASHES:
             self._failed[engine.plan.key] = (now, f"It stopped {len(seen)} times ({how}).")
+        return True
+
+    def check_doubted(self) -> None:
+        """After an answer that was cut short: end an engine that no longer works, so that
+        the next question gets a new one. A hung graphics driver leaves the process there."""
+        for name in (CHAT, EMBED):
+            engine = self.engine(name)
+            if engine is None or not engine.doubted:
+                continue
+            engine.doubted = False
+            if not engine.child.responds(HUNG_S, lambda: self._closed):
+                log.warning("the engine stopped answering, so it is being replaced")
+                engine.child.process.kill()
+                engine.child.process.wait()         # gone before the next question looks
 
     # -- stopping ------------------------------------------------------------------------------
 
     def unload(self, name: str = CHAT, *, force: bool = False) -> bool:
         """Stop an engine nobody is using (`force`: even one in use)."""
-        with self._starting[name]:
+        with self._wanted(name), self._starting[name]:
             with self._lock:
                 engine = self._engines.get(name)
                 if engine is None or (engine.uses and not force):
@@ -415,6 +474,11 @@ class Runtime:
         from service import stage_mode
         if stage_mode.active():
             return
+        if self._relist_at is not None and self._clock() >= self._relist_at and self._listing.acquire(blocking=False):
+            try:
+                self._list()
+            finally:
+                self._listing.release()
         now, pressure = self._clock(), self._pressure()
         limits = {CHAT: CHAT_IDLE_S, EMBED: EMBED_IDLE_S}
         if pressure == memory.WARN:
@@ -432,15 +496,18 @@ class Runtime:
         """Once at startup: end engines an earlier Harbor left, then list the devices."""
         for name in (CHAT, EMBED, "check"):
             process.reap_orphan(layout.socket_path(name).with_suffix(".pid"))
+        cuda.remove_old()
         self.devices()
+        self.installed()
 
     def needs_measuring(self) -> bool:
         return not self._closed and bool(self.installed()) and bool(self._unmeasured())
 
     def _unmeasured(self) -> list[Device]:
-        chosen = self.state.device
+        chosen, now, results = self.state.device, self._clock(), self.state.known()
         return [device for device in (CPU, *self.devices())
-                if device.key not in self.state.results and chosen in (AUTO, device.key)]
+                if device.key not in results and chosen in (AUTO, device.key)
+                and now - self._unsure.get(device.key, -RETRY_AFTER_S) >= RETRY_AFTER_S]
 
     def measure(self) -> None:
         """Test every device and record its speed, so the fastest right one is used. Gives
@@ -451,9 +518,8 @@ class Runtime:
         if not here:
             return
         with self._starting[CHAT]:
-            if self._busy(CHAT) or given_way():
+            if given_way() or not self._clear(CHAT):
                 return
-            self._clear(CHAT)
             try:
                 for device in self._unmeasured():
                     if given_way():
@@ -474,9 +540,10 @@ class Runtime:
             if given_way():
                 return
             if not checked.ok:
-                self.state.record(device.key, False, checked.reason)
-                return
+                return self._no_result(device, checked)
         now = self._read_memory()
+        if device.kind != DISCRETE and not choose.fits(model, device, now, now=True):
+            return self._no_result(device, selftest.Result(False, "There isn't enough free memory right now."))
         layers = "0" if not graphics else "all" if choose.fits(model, device, now) else "auto"
         result = selftest.measure(lambda: self._chat_child(Plan(model.id, device, layers=layers), "engine-check.log"),
                                   warm_up=graphics, cancelled=given_way)
@@ -485,7 +552,16 @@ class Runtime:
         if result.ok:
             self.state.record(device.key, True, speed=self._as_small(Plan(model.id, device), result.speed))
         else:
-            self.state.record(device.key, False, result.reason)     # the processor is still used if all else fails
+            self._no_result(device, result)
+
+    def _no_result(self, device: Device, result: selftest.Result) -> None:
+        """Only the device's own fault counts against it. A card whose memory a game holds
+        just then, or a model deleted meanwhile, is tested again later."""
+        log.info("testing %s gave no result: %s", device.backend, result.reason)
+        if result.fault:
+            self.state.record(device.key, False, result.reason)
+        else:
+            self._unsure[device.key] = self._clock()
 
     def test_again(self) -> None:
         """The person asked: forget every result and failure."""
@@ -493,6 +569,7 @@ class Runtime:
         with self._lock:
             self._failed.clear()
             self._crashes.clear()
+            self._unsure.clear()
         self.state.match([])
 
     # -- choices and downloads -----------------------------------------------------------------
@@ -543,7 +620,10 @@ class Runtime:
         engine = self.engine()
         if engine is not None and engine.plan.device.backend == "cuda" and not self.unload(CHAT):
             raise RuntimeError("Harbor is using this. Try again when it has finished answering.")
-        with self._starting[CHAT]:
+        with self._wanted(), self._starting[CHAT]:
+            engine = self.engine()
+            if engine is not None and engine.plan.device.backend == "cuda":
+                raise RuntimeError("Harbor is using this. Try again when it has finished answering.")
             cuda.uninstall()
         self.look_again()
 
@@ -557,7 +637,8 @@ class Runtime:
         if job.id == "cuda":
             self.look_again()
             self.devices()
-        self._measure_wanted = True
+        self.installed()
+        self._measure_wanted = self._settle_wanted = True
 
     def remove_model(self, model_id: str) -> int:
         from .downloads import remove
@@ -567,7 +648,13 @@ class Runtime:
         engine = self.engine()
         if engine is not None and engine.plan.model == model_id and not self.unload(CHAT):
             raise RuntimeError("Harbor is using this model. Try again when it has finished answering.")
-        return remove([(asset, layout.model_file(asset)) for asset in (model.file, model.projector) if asset])
+        with self._wanted(), self._starting[CHAT]:      # not while a test is reading it
+            engine = self.engine()
+            if engine is not None and engine.plan.model == model_id:
+                raise RuntimeError("Harbor is using this model. Try again when it has finished answering.")
+            freed = remove([(asset, layout.model_file(asset)) for asset in (model.file, model.projector) if asset])
+        self.installed()
+        return freed
 
 
 # -- arguments -----------------------------------------------------------------------------------
@@ -606,6 +693,13 @@ def embed_arguments(model) -> list[str]:
 
 _runtime: Runtime | None = None
 _runtime_lock = threading.Lock()
+# Waiting for a load can take minutes. These threads are the engine's own, so that the
+# questions waiting don't use up the few that everything else in Harbor shares.
+_waiters = ThreadPoolExecutor(max_workers=64, thread_name_prefix="engine-wait")
+
+
+def _off_loop(work: Callable, *args) -> asyncio.Future:
+    return asyncio.get_running_loop().run_in_executor(_waiters, work, *args)
 
 
 def current() -> Runtime:
@@ -627,7 +721,13 @@ def as_load_error(error: Exception) -> Exception:
 async def lease(name: str = CHAT, *, start: bool = True, vision: bool = False) -> Lease:
     """Runtime.lease off the event loop. If the caller gives up while the engine is still
     starting, the start goes on (the next question wants it) and the hold is let go."""
-    waiting = asyncio.ensure_future(asyncio.to_thread(current().lease, name, start=start, vision=vision))
+    runtime = current()
+    try:
+        if (engine := runtime._take(name, vision)) is not None:
+            return Lease(runtime, engine)
+    except Stopping as error:
+        raise as_load_error(error) from None
+    waiting = _off_loop(lambda: runtime.lease(name, start=start, vision=vision))
     try:
         return await asyncio.shield(waiting)
     except asyncio.CancelledError:
@@ -650,10 +750,13 @@ async def ensure_chat(*, vision: bool = False, emit=None) -> None:
         while not (await asyncio.wait({work}, timeout=2.0))[0]:
             if emit:
                 await emit({"type": "status", "text": f"Loading the model… ({int(time.monotonic() - began)}s)"})
-        work.result().close()
-    except asyncio.CancelledError:
-        work.cancel()
-        raise
+        work.result()
+    finally:
+        # Whatever ended this, the hold is let go: here, or by lease() when its start ends.
+        if not work.done():
+            work.cancel()
+        elif not work.cancelled() and work.exception() is None:
+            work.result().close()
 
 
 async def run() -> None:
@@ -662,7 +765,7 @@ async def run() -> None:
     runtime = current()
     try:
         try:
-            await asyncio.to_thread(runtime.prepare)
+            await _off_loop(runtime.prepare)
         except Exception:  # noqa: BLE001 - a question then finds out, with its own message
             log.exception("the engine's devices could not be read")
         quiet = 0
@@ -672,14 +775,17 @@ async def run() -> None:
                 from service import idle
                 busy = idle.foreground_busy() or runtime._busy(CHAT) or runtime._waiting
                 quiet = 0 if busy else quiet + 1
-                if quiet and await asyncio.to_thread(runtime.needs_measuring):
+                await _off_loop(runtime.check_doubted)
+                if quiet and await _off_loop(runtime.needs_measuring):
                     # At once after a download or a driver change; else once it is quiet.
                     if runtime._measure_wanted or quiet >= 12:
-                        await asyncio.to_thread(runtime.measure)
-                        runtime._measure_wanted = False
-                        await asyncio.to_thread(runtime.settle)
+                        await _off_loop(runtime.measure)
+                        runtime._measure_wanted, runtime._settle_wanted = False, True
+                elif quiet and runtime._settle_wanted:
+                    runtime._settle_wanted = False
+                    await _off_loop(runtime.settle)
                 if quiet % 6 == 5:
-                    await asyncio.to_thread(runtime.tick)
+                    await _off_loop(runtime.tick)
             except Exception:  # noqa: BLE001 - housekeeping never ends
                 log.exception("engine housekeeping failed")
     finally:

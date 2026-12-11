@@ -1112,8 +1112,9 @@ class OMLXClient:
     async def health(self) -> dict[str, Any]:
         if getattr(self, "_owned_engine", False):
             # Started by the first question that needs it, so "healthy" is "can start".
-            if not await self.models():
-                from service.engine.linux import runtime
+            import asyncio
+            from service.engine.linux import runtime
+            if not await asyncio.to_thread(runtime.current().installed):
                 raise ModelNotDownloadedError(runtime.current().progress())
             return {"status": "ok"}
         if self._plain_engine():

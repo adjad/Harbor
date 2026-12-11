@@ -230,3 +230,29 @@ def test_removing_a_model_deletes_only_its_files(page, tmp_path):
     assert page.client.delete(f"/engine/linux/models/{SMALL}").status_code == 200
     assert not (tmp_path / model.file.name).exists() and (tmp_path / "mine.gguf").exists()
     assert page.client.delete("/engine/linux/models/..%2Fmine.gguf").status_code in (404, 422)
+
+
+def test_downloads_go_on_after_the_step_that_follows_one_fails(tmp_path):
+    def broken(job):
+        raise OSError("no space")
+    queue = Downloads(fetch=Fetch(), finished=broken)
+    for name in ("first", "second"):
+        asset = _asset(name)
+        assert _wait(queue.start(Job(name, name, [(asset, tmp_path / name)]))).state == "done"
+
+
+def test_a_file_whose_stamp_cannot_be_kept_is_read_once(tmp_path, monkeypatch):
+    import hashlib
+    fetch, folder = layout.shell("fetch"), tmp_path / "models"
+    folder.mkdir()
+    (folder / "m.gguf").write_bytes(b"x" * 1000)
+    asset = SimpleNamespace(size=1000, sha256=hashlib.sha256(b"x" * 1000).hexdigest(), name="m.gguf")
+    reads, real = [], fetch.sha256_file
+    monkeypatch.setattr(fetch, "sha256_file", lambda path: (reads.append(path), real(path))[1])
+    folder.chmod(0o500)
+    try:
+        assert all(fetch.verified(folder / "m.gguf", asset) for _ in range(3)) and len(reads) == 1
+    finally:
+        folder.chmod(0o700)
+    (folder / "m.gguf").write_bytes(b"y" * 1000)            # another file is read again
+    assert not fetch.verified(folder / "m.gguf", asset)
