@@ -320,6 +320,8 @@ jobs:
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.distros == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      NEWEST: ${{ github.event_name == 'schedule' && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
         with:
