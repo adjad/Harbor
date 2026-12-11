@@ -1138,6 +1138,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_google_signin_storage.py",
     # The real keyring library against a scripted session bus on a socket in /tmp.
     "tests/test_linux_secrets_bus.py",
+    # The Linux sandbox: its plans and system-call filter, worked out but never applied.
+    "tests/test_linux_sandbox.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
     "tests/test_linux_dirs.py",
@@ -1869,7 +1871,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "tests/NotchTabChecks.swift", "tests/WildcardTabsChecks.swift", "tests/NotchDayChecks.swift",
                 "tests/BriefSummaryChecks.swift", "tests/QuickSettingsChecks.swift",
                 "tests/StaleReminderChecks.swift", "tests/NeedsYouActionChecks.swift",
-                "tests/StudyChecks.swift", "tests/TextMeFlowChecks.swift", "-o", notch_tab,
+                "tests/StudyChecks.swift", "tests/TextMeFlowChecks.swift",
+                "tests/LinuxVectors.swift", "-o", notch_tab,
             ],
         ),
         ("native/notch-tab-contract", [notch_tab]),
@@ -1998,7 +2001,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
                 "-module-cache-path", module_cache,
                 "app/Sources/HarborApp/CheckInCancel.swift",
-                "tests/CheckInCancelChecks.swift", "-o", checkin_cancel,
+                "tests/CheckInCancelChecks.swift", "tests/LinuxVectors.swift", "-o", checkin_cancel,
             ],
         ),
         ("native/checkin-cancel-contract", [checkin_cancel]),

@@ -179,7 +179,7 @@ async def s_unknown_account(mp):
 async def s_beyond_reach(mp):
     E = _cold(mp)
     from service import gmail_source
-    mp.setattr(gmail_source, "connected_accounts", lambda: {"a@example.org": {}})
+    mp.setattr(gmail_source, "connected_accounts", lambda cfg=None: {"a@example.org": {}})
     mp.setattr(E, "native_email_accounts", lambda: [{"id": "1", "name": "Home"}])
     return E._beyond_reach_text()
 
@@ -188,7 +188,7 @@ async def s_beyond_archive_down(mp):
     E = _cold(mp)
     from service import gmail_source
     from service.mail_memory import bridge
-    mp.setattr(gmail_source, "connected_accounts", lambda: {})
+    mp.setattr(gmail_source, "connected_accounts", lambda cfg=None: {})
     mp.setattr(E, "native_email_accounts", lambda: [{"id": "1", "name": "Home"}])
 
     async def down(*_a, **_k):
@@ -201,7 +201,7 @@ async def s_sent_none(mp):
     E = _cold(mp)
     from service import gmail_source
     from service.mail_memory import bridge
-    mp.setattr(gmail_source, "connected_accounts", lambda: {})
+    mp.setattr(gmail_source, "connected_accounts", lambda cfg=None: {})
 
     async def down(_days):
         raise bridge.BridgeError("app_not_connected")
@@ -213,7 +213,7 @@ async def s_sent_with_account(mp):
     E = _cold(mp)
     from service import gmail_source
     from service.mail_memory import bridge
-    mp.setattr(gmail_source, "connected_accounts", lambda: {"a@example.org": {}})
+    mp.setattr(gmail_source, "connected_accounts", lambda cfg=None: {"a@example.org": {}})
     mp.setattr(gmail_source, "sent_rows", lambda: [])
 
     async def down(_days):
@@ -227,7 +227,7 @@ async def s_attach_none_connected(mp):
 
     async def apple(*_a):
         return [], False
-    mp.setattr(gmail_source, "connected_accounts", lambda: {})
+    mp.setattr(gmail_source, "connected_accounts", lambda cfg=None: {})
     mp.setattr(M, "_search_apple", apple)
     found = await M._find_core("invoice", None, None, None, None, 5, "mail", 10, True)
     return " ".join(found.notes)
@@ -494,7 +494,7 @@ async def test_linux_never_asks_the_app_to_sync(monkeypatch):
 
     async def refreshed(**_k):
         hubbed.calls.append("provider refresh")
-    monkeypatch.setattr(gmail_source, "connected_accounts", lambda: {})
+    monkeypatch.setattr(gmail_source, "connected_accounts", lambda cfg=None: {})
     monkeypatch.setattr(gmail_source, "refresh_if_stale", refreshed)
     await E._ensure_email_cache(want_raw=True, timeout_seconds=0)
     await E._ensure_email_cache(timeout_seconds=0)
@@ -512,7 +512,7 @@ async def test_a_mac_still_asks_the_app_to_sync(monkeypatch):
 
     async def refreshed(**_k):
         return None
-    monkeypatch.setattr(gmail_source, "connected_accounts", lambda: {})
+    monkeypatch.setattr(gmail_source, "connected_accounts", lambda cfg=None: {})
     monkeypatch.setattr(gmail_source, "refresh_if_stale", refreshed)
     await E._ensure_email_cache(want_raw=True, timeout_seconds=0)
     assert hubbed.calls == ["sync_emails_now"]
@@ -534,7 +534,7 @@ async def test_linux_reaches_for_no_apple_source(monkeypatch):
     monkeypatch.setattr(M, "_search_apple", boom)
     monkeypatch.setattr(hub, "publish", boom)
     monkeypatch.setattr(E, "native_email_accounts", lambda: [{"id": "1", "name": "Home"}])
-    monkeypatch.setattr(gmail_source, "connected_accounts", lambda: {"a@example.org": {}})
+    monkeypatch.setattr(gmail_source, "connected_accounts", lambda cfg=None: {"a@example.org": {}})
     monkeypatch.setattr(gmail_source, "sent_rows", lambda: [])
     monkeypatch.setattr(gmail_source, "search_all_mail", lambda *_a, **_k: _empty())
     monkeypatch.setattr(gmail_source, "search_attachments", lambda *_a, **_k: _empty())

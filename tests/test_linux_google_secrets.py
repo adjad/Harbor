@@ -94,9 +94,11 @@ class Store(linux_secrets.Keyring):
 def forget_memory():
     """A fresh start of the service: nothing held from the store."""
     T.forget_cache()
-    for held in (G._client_secrets, G._secret_deletes, G._pending_deletes):
+    for held in (G._client_secrets, G._pending_deletes, G._ended, G._tokens_gone, G._tokens_unusable,
+                 G._secrets_gone, G._elsewhere, G._answered):
         held.clear()
     G._linux_problem, G._linux_hold_until, G._unsaved_signin = "", 0.0, None
+    G._revoke_hold_until, G._signin_note = 0.0, ""
     G._signin_lock = asyncio.Lock()
 
 
@@ -245,7 +247,7 @@ def test_the_event_loop_never_waits_for_the_store(world):
             await asyncio.sleep(0.01)
         return first, waiting, G.connected_accounts()
     first, waiting, later = asyncio.run(poll())
-    assert first == {} and waiting == {ME: G.OPENING_SIGNIN}
+    assert first == {} and waiting == {ME: G.NOT_READ_YET}
     assert later[ME]["refresh_token"] == OLD and "gmail-keychain-sync" in world.store.threads
 
 
@@ -254,7 +256,7 @@ def test_asking_which_accounts_are_locked_never_asks_the_store(world, monkeypatc
     forget_memory()
     for name in ("get", "set", "delete", "status"):
         monkeypatch.setattr(world.store, name, lambda *a, **k: pytest.fail("the store was asked"))
-    assert G.locked_accounts() == {ME: G.OPENING_SIGNIN}
+    assert G.locked_accounts() == {ME: G.NOT_READ_YET}
 
 
 def test_a_reconnect_right_after_an_unlock_uses_the_accounts_own_client(world, google):
@@ -278,7 +280,7 @@ def test_a_sign_in_missing_from_the_store_says_reconnect(world):
     connected(world)
     world.store.held.clear()
     forget_memory()
-    assert G.connected_accounts() == {} and G.locked_accounts() == {ME: G.SIGNIN_MISSING}
+    assert G.connected_accounts() == {} and G.locked_accounts() == {ME: G.TOKEN_GONE}
     assert G.reconnect_client(ME) == (CLIENT, "", "user")       # still repairable
 
 

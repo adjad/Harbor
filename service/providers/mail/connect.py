@@ -229,7 +229,7 @@ def _register_google(c, sender_option, set_option) -> None:
         found = [c.Account(address, address, *google_state(address, item), sender_option(address))
                  for address, item in G.connected_accounts().items()]
         for address, why in G.locked_accounts().items():
-            state = {G.SIGNIN_MISSING: "reconnect", G.OPENING_SIGNIN: "working"}.get(why, "locked")
+            state = "reconnect" if why in G.NEEDS_RECONNECT else "working" if why == G.NOT_READ_YET else "locked"
             found.append(c.Account(address, address, state, why))
         return found
 

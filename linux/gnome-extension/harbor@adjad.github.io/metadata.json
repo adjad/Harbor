@@ -1,0 +1,9 @@
+{
+  "uuid": "harbor@adjad.github.io",
+  "name": "Harbor",
+  "description": "Puts Harbor's card at the top of the screen, adds its panel button, and carries its keys on GNOME. Does nothing unless Harbor is running.",
+  "shell-version": ["46", "47", "48", "49"],
+  "settings-schema": "org.gnome.shell.extensions.harbor",
+  "url": "https://github.com/adjad/Harbor",
+  "version": 1
+}

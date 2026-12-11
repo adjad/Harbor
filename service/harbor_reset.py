@@ -57,6 +57,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import secrets
@@ -70,6 +71,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import JSONResponse
+
+from service.hostplatform import say
 
 APP_BUNDLE_ID = "com.harbor.assistant"
 ROUTE = "/assistant/reset_harbor"
@@ -794,7 +797,7 @@ def require_app_caller(request: Request) -> None:
     refused, and so is a non-JSON body). On top of that the caller must be the
     parent app process itself, proven from the kernel's socket table."""
     if "origin" in request.headers or names_another_caller(request):
-        raise HTTPException(403, "Reset Harbor from its notch with /resetharbor.")
+        raise HTTPException(403, say("Reset Harbor from its notch with /resetharbor."))
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
@@ -1083,6 +1086,10 @@ def _google_still_connected(home: Path) -> bool:
     except (OSError, ValueError):
         return False
     accounts = doc.get("accounts") if isinstance(doc, dict) else None
+    # Linux: a disconnect the password store couldn't finish (gmail_source.LEFT_KEY).
+    left = doc.get("left_in_store") if isinstance(doc, dict) else None
+    if isinstance(left, list) and any(re.fullmatch("google:[0-9a-f]{64}", str(name)) for name in left):
+        return True
     # A token is in the file, or in the login Keychain with the file's marker
     # (gmail_source.TOKEN_STORE_KEY).
     return isinstance(accounts, dict) and any(
@@ -1107,6 +1114,31 @@ def _exclusive(home: Path):
 class ResetIncomplete(Exception):
     """The restart pass could not run or could not be recorded: the service must
     not start, because anything it wrote could be erased by a later pass."""
+
+
+# Not "keyring": they can be in Harbor's encrypted file instead.
+SECRETS_LEFT = "Harbor couldn't check whether your saved passwords and keys were deleted."
+
+
+def _password_store():
+    """service.linux.secrets, or None in a build without one, which saved nothing there."""
+    from importlib.util import find_spec
+    if find_spec("service.linux.secrets") is None:
+        return None
+    from service.linux import secrets
+    return secrets
+
+
+def _erase_saved_secrets() -> list[str]:
+    """Linux, in the restart pass: a reset cut off before _remove_legacy_keys left what every
+    part saved in the password store, which is outside Harbor's folder. Returns a sentence
+    for each thing left. It opens none of Harbor's own stores."""
+    try:
+        secrets = _password_store()
+        return [line for line in secrets.erase_all() if isinstance(line, str)] if secrets else []
+    except Exception as exc:  # noqa: BLE001 — reported; the files still go
+        _log(f"the password store wasn't cleared: {type(exc).__name__}")
+        return [SECRETS_LEFT]
 
 
 def resume_pending(home: Path | None = None, user_home: Path | None = None) -> dict | None:
@@ -1165,6 +1197,11 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
             try:
                 if _google_still_connected(root):
                     note(GOOGLE_NOT_REVOKED)
+                from service import hostplatform
+                if hostplatform.IS_LINUX and not doc["full_pass"] and doc["phase"] == "started":
+                    # Before the files: once they are gone nothing would try this again.
+                    for line in _erase_saved_secrets():
+                        note(line)
                 engine_stopped = not _engine_running(root)
                 if doc["full_pass"]:
                     # Also this reset's engine trash a killed cache-only pass moved but
@@ -1399,23 +1436,62 @@ async def _stop_background(app, problems: list[dict]) -> None:
         problems.append({"part": "learned", "detail": "Learning didn't stop in time; the next start erases again."})
 
 
-async def _forget_google_clients(problems: list[dict]) -> None:
-    """Linux: disconnecting keeps the person's own Google client for the next sign-in, and its
-    secret is in the password store, which deleting Harbor's files doesn't reach."""
-    from service import gmail_source, hostplatform
-    if not hostplatform.IS_LINUX:
-        return
+def _signins(count: int) -> str:
+    return f"{count} Google sign-in{'' if count == 1 else 's'}"
+
+
+GOOGLE_TIMEOUT = 30           # for each half of signing out of Google on Linux
+
+
+async def _disconnect_google_linux(problems: list[dict]) -> int:
+    """_disconnect_google where tokens and client secrets are in the password store: what an
+    earlier disconnect left there goes too. Says only what is known to have happened."""
+    from service import gmail_source
+    remove = "Remove Harbor at myaccount.google.com/permissions."
     try:
-        await asyncio.wait_for(asyncio.to_thread(gmail_source.forget_clients), timeout=30)
-    except Exception:  # noqa: BLE001 - reported; the files below still go
-        problems.append({"part": "google", "detail": "Your Google app's secret may be left in your keyring "
-                                                     "under Harbor."})
+        accounts = len(gmail_source.named_accounts())
+    except Exception:  # noqa: BLE001
+        accounts = 0
+    unended = 0
+    try:
+        result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=GOOGLE_TIMEOUT)
+        # "unreadable", "elsewhere": still listed as left, so empty_store counts it.
+        unended = sum(answer not in (*gmail_source.ENDED, "unreadable", "elsewhere")
+                      for answer in result["revoked"].values())
+    except Exception as exc:  # noqa: BLE001 — the files below still go
+        # What it had done by then is lost, and empty_store can't see it any more.
+        _log(f"Google sign-out didn't finish: {type(exc).__name__}")
+        problems.append({"part": "google", "detail": "Google sign-out didn't finish, so Google may still list Harbor as "
+                                                     f"connected. {remove}"})
+    try:
+        kept, missing, more, secret = await asyncio.wait_for(asyncio.to_thread(gmail_source.empty_store),
+                                                    timeout=GOOGLE_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"Google sign-ins weren't cleared: {type(exc).__name__}")
+        problems.append({"part": "google", "detail": "Harbor couldn't check whether your Google sign-ins were ended and "
+                                                     f"deleted from your saved passwords. {remove}"})
+        return accounts
+    if kept:
+        problems.append({"part": "google", "detail": f"Harbor couldn't open your saved passwords, so {_signins(kept)} may "
+                                                     f"be left there, and Google may not have ended "
+                                                     f"{'it' if kept == 1 else 'them'}. {remove}"})
+    if missing:
+        problems.append({"part": "google", "detail": f"{_signins(missing)} {'was' if missing == 1 else 'were'} not in your "
+                                                     f"saved passwords any more and may be left in a keyring Harbor used "
+                                                     f"before. Google may not have ended {'it' if missing == 1 else 'them'}. "
+                                                     f"{remove}"})
+    if secret:
+        problems.append({"part": "google", "detail": "Your Google app's secret may be left in your saved passwords."})
+    if unended + more:
+        problems.append({"part": "google_revoke", "detail": f"Google didn't confirm that {_signins(unended + more)} ended. "
+                                                            f"Harbor's copy is deleted. {remove}"})
+    return accounts
 
 
 async def _disconnect_google(problems: list[dict]) -> int:
     from service import gmail_source, hostplatform
-    left = ("Keychain Access under com.harbor.google" if not hostplatform.IS_LINUX
-            else "your keyring under Harbor")
+    if hostplatform.IS_LINUX:
+        return await _disconnect_google_linux(problems)
     try:
         accounts = len(gmail_source.connected_accounts())
     except Exception:  # noqa: BLE001
@@ -1423,15 +1499,10 @@ async def _disconnect_google(problems: list[dict]) -> int:
     try:
         result = await asyncio.wait_for(gmail_source.disconnect(""), timeout=30)
     except Exception:  # noqa: BLE001 — the files below still go
-        problems.append({"part": "google", "detail": "Google sign-out didn't finish. Google may still list Harbor "
-                                                     "as connected (myaccount.google.com/permissions), and a sign-in "
-                                                     f"may be left in {left}."})
-        await _forget_google_clients(problems)
+        problems.append({"part": "google", "detail": say(
+            "Google sign-out didn't finish. Google may still list Harbor as connected "
+            "(myaccount.google.com/permissions), and a sign-in may be left in Keychain Access under com.harbor.google.")})
         return accounts
-    await _forget_google_clients(problems)
-    if hostplatform.IS_LINUX and any(str(parts.get("saved_signin", "")).startswith("failed")
-                                     for parts in ((result or {}).get("erased") or {}).values()):
-        problems.append({"part": "google", "detail": f"A Google sign-in may be left in {left}."})
     revoked = (result or {}).get("revoked") or {}
     # "unreadable": its Keychain item couldn't be read, so Google was never asked.
     offline = sum(1 for v in revoked.values() if v in ("offline", "unreadable"))
@@ -1494,6 +1565,13 @@ async def _remove_legacy_keys(home: Path, problems: list[dict]) -> None:
     if hostplatform.IS_LINUX:
         from service.linux import capabilities
         problems.extend({"part": "saved", "detail": line} for line in await capabilities.forget())
+        try:
+            # The store's own feature clears it in forget(), with this. Without it nothing did.
+            unchecked = (store := _password_store()) is not None and not hasattr(store, "erase_all")
+        except Exception:  # noqa: BLE001 — a store that can't be read wasn't cleared
+            unchecked = True
+        if unchecked:
+            problems.append({"part": "saved", "detail": SECRETS_LEFT})
         return
     try:
         ok = await asyncio.wait_for(asyncio.to_thread(_remove_legacy_keys_now, home), 30)

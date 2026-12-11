@@ -20,6 +20,23 @@ class Keyring(types.ModuleType):
         super().__init__("service.linux.secrets")
         self.held: dict[tuple[str, str], str] = {}
         self.problem: Exception | None = None       # raised by every call while set
+        self.listeners: list = []                   # on_change's, never called by itself
+
+    def on_change(self, listener) -> None:
+        if listener not in self.listeners:
+            self.listeners.append(listener)
+
+    def exists(self, service: str, account: str) -> bool:
+        if self.problem:
+            raise self.problem
+        return (service, account) in self.held
+
+    def data_dir(self):
+        from pathlib import Path
+        return Path("/nonexistent-harbor-test-data")      # no file store, no keyring mark
+
+    def file_path(self):
+        return self.data_dir() / "secrets.v1"
 
     def account_for(self, kind: str, address: str) -> str:
         return f"{kind}:{address}"

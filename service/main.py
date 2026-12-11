@@ -41,6 +41,7 @@ from service.assistant.verified_reminders import expected_date_fields
 import asyncio
 import contextvars
 import dataclasses
+from service.hostplatform import say as _say
 from service.inference.remote_policy import (cloud_everything_active, remote_only_profile,
                                              require_generation_role,
                                              require_local_models_disabled)
@@ -348,12 +349,12 @@ ROLE_SYSTEM = {
               "blocks with a language tag (e.g. ```python).",
     "reasoning": "You are a careful reasoner. Think step by step and give a clear, "
                  "well-justified answer.",
-    "fast": "You are Harbor, a gentle, calm assistant on the user's Mac. "
+    "fast": _say("You are Harbor, a gentle, calm assistant on the user's Mac. ") +
             "Answer kindly and clearly: specific and unhurried. Keep it organized "
             "and easy to scan: the direct answer first, then short paragraphs or "
             "a bullet list, with the key facts in **bold**. No emoji.",
-    "general": "You are Harbor, a gentle, calm local assistant on the user's "
-               "Mac. Give full, specific answers in a kind, unhurried voice. Keep "
+    "general": _say("You are Harbor, a gentle, calm local assistant on the user's Mac. ") +
+               "Give full, specific answers in a kind, unhurried voice. Keep "
                "them organized and easy to scan: the direct answer first, then "
                "short paragraphs, bullet or numbered lists for several items or "
                "steps, and **bold** for the key facts; never a wall of text.",
@@ -2389,7 +2390,7 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again, or type your question.") from None
 
 
-_VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
+_VOICE_TOO_SLOW = _say("That recording took longer than this Mac could hear in time. "
                    "Try a shorter one, or type your question.")
 _VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
                          "Try again, or type your question.")
@@ -2912,7 +2913,7 @@ def _managed_local_agent(client, target=None) -> bool:
 # Model cloud, a remote or unmanaged endpoint) never carries the reading, except
 # in cloud-everything mode with a model that reads pictures (_cloud_reads_pictures):
 # there the same chosen cloud model made the reading and answers the turn.
-PICTURE_LOCAL_ONLY_NOTICE = ("Pictures are only read on your Mac's local model, so this one wasn't used. "
+PICTURE_LOCAL_ONLY_NOTICE = _say("Pictures are only read on your Mac's local model, so this one wasn't used. "
                              "Nothing was done with it.")
 
 
@@ -5419,7 +5420,7 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)
         if resolved is None:
-            return {"ok": False, "error": "That Google account isn't connected"}
+            return {"ok": False, "error": gmail_source.not_connected(reconnect)}
         client_id, secret, source = resolved
     else:
         client_id, secret, source = gmail_source.resolve_client(
@@ -5465,8 +5466,11 @@ async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, 
     # "unavailable" (that part isn't in this build) or "failed: ...". The
     # account itself is always removed; `partial` means something remains.
     erased = result.get("erased") or {}
-    return {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
-            "removed": result.get("removed") or [], "erased": erased}
+    answer = {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
+              "removed": result.get("removed") or [], "erased": erased}
+    if "detail" in result:      # Linux: what Google said about ending each sign-in, and what is left to do
+        answer |= {"revoked": result["revoked"], "detail": result["detail"]}
+    return answer
 
 
 def _require_native_google_removal(request: Request) -> None:

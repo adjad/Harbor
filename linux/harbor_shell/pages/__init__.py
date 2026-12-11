@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 Done = Callable[[int, Any], Any]
+SETTLE_SECONDS = 0.3
+"""A press this soon after a question appears was meant for what was there before it."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,10 @@ class PageSpec:
     """The card scrolls the page when it is too tall. False when the page scrolls inside itself."""
     unavailable: Callable[[], str] = field(default=lambda: "")
     """"" when the page can be used on this machine, else one sentence saying why not."""
+    start: Callable[["PageContext"], Any] | None = None
+    """Runs once, when the service first answers and whether or not the page is ever opened, with
+    the same ctx `build` gets later. For a badge or a background read. Until the page is shown use
+    only `api`, `events`, `badge`, `setting` and `open`, and no GTK."""
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", self.id):
@@ -89,26 +95,44 @@ class Api(Protocol):
     """Calls the service off the main thread; callbacks run on the main loop.
 
     `done(status, json)`: the HTTP status and the decoded body (None when it is not JSON). Status 0
-    means the service could not be reached. For `get` and `delete` the body is sent as the query."""
+    means no answer came: the service could not be reached, or the reply was lost. A stream that
+    opened ends with its status even when it broke off, so 0 there means nothing was received.
+
+    The body is sent as JSON, except for `get`, where it is the query. A call may take minutes: it
+    waits up to 15 for its answer."""
 
     def get(self, path: str, body: dict | None = None, done: Done | None = None) -> None: ...
     def post(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def put(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def patch(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
-    def delete(self, path: str, body: dict | None = None, done: Done | None = None) -> None: ...
+    def delete(self, path: str, body: Any = None, done: Done | None = None) -> None: ...
     def stream(self, path: str, body: Any, event: Callable[[dict], Any], done: Done | None = None) -> StreamHandle:
         """`event(dict)` for each server-sent event, then `done` once. After `cancel()` neither runs."""
+    def data(self, path: str, done: Callable[[int, bytes], Any]) -> None:
+        """A GET whose answer is not JSON, such as a picture."""
 
 
 class Events(Protocol):
     def on(self, kind: str, handler: Callable[[dict], Any]) -> Callable[[], None]:
-        """Hub events whose `type` is `kind` ("*" for all). Returns a function that stops it."""
+        """Hub events whose `type` is `kind` ("*" for all). Returns a function that stops it.
+
+        "service" is Harbor's own: {"state": "starting" | "ready" | "down", "detail": one line},
+        sent when it changes; `shell.service()` has the state now. "abilities" follows a change in
+        what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says. "moved": the page has
+        just moved, or come back from behind another window or a question, so a press may have been
+        meant for what was there before. A button that does something for good should wait again:
+        `kit.widgets.when_settled` with SETTLE_SECONDS."""
 
 
 class Shell(Protocol):
     """What Settings and setup ask about the shell itself. Other pages should not need it."""
 
     first_run: bool
+
+    def service(self) -> dict:
+        """{"state": "starting" | "ready" | "down", "detail": one line for the person}. While the
+        model downloads there is also "download", 0 to 1. "download_gb" comes with "down" when
+        Harbor only waits for a yes to that download."""
 
     def surface(self) -> dict:
         """{"rung": "layer-shell" | "x11" | "gnome" | "window", "sentence": why, in plain words}"""
@@ -130,7 +154,13 @@ class Shell(Protocol):
     def set_autostart(self, on: bool) -> str:
         """"" when it worked, else one sentence, with the config line where the desktop needs one."""
 
-    def restart_service(self, done: Callable[[str], Any]) -> None: ...
+    def restart_service(self, done: Callable[[str], Any], download: bool = False) -> None:
+        """`download=True` only from a button that names the download and its size."""
+
+    def look(self, region: str, done: Callable[[dict], Any]) -> None:
+        """A picture of the screen without Harbor's card on it, which closes for the moment.
+        `region`: "screen", "window" or "area". {"ok": True, "image": PNG bytes, "label", "warning",
+        "must_confirm"} or {"ok": False, "reason": one sentence}."""
 
 
 class PageContext(Protocol):
@@ -155,6 +185,14 @@ class PageContext(Protocol):
     def hold(self, reason: str) -> None: ...
     def release(self, reason: str) -> None: ...
     def open(self, page_id: str, **args: Any) -> None: ...
+    def can(self, what: str) -> bool:
+        """Whether a page is here and usable ("ideate"), or an ability: "look", "voice"."""
+    def attention(self, sentence: str) -> None:
+        """Harbor is waiting for the person on this page. Opens the card without taking the
+        keyboard when it is closed, and tells a screen reader. While another page is open, this
+        page's tab is marked and a line under that page leads here, until `attention_over`."""
+    def attention_over(self) -> None:
+        """It waits no longer. Harmless when it never did."""
     def resize(self) -> None: ...
 
     def confirm(self, card: ConfirmCard, done: Callable[[Answer], Any] | None = None) -> Answer | None:

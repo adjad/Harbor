@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 
+from service.hostplatform import say
 from service.tools.registry import register
 
 _UA = "Harbor/1.0 (local macOS assistant; personal use)"
@@ -100,14 +101,14 @@ def _where_inference_runs() -> str:
                 f"on, what you ask, and the data a reply needs, is sent to {host}. "
                 + until_restart(detail))
     if not detail["known"]:
-        return ("I couldn't read the cloud settings, so I can't confirm that every answer comes "
+        return say("I couldn't read the cloud settings, so I can't confirm that every answer comes "
                 "from this Mac. Check the cloud model in **Settings**.")
     if cloud == "super":
-        return ("The model above runs on this Mac. You've also turned on a cloud model: questions "
+        return say("The model above runs on this Mac. You've also turned on a cloud model: questions "
                 f"it answers, and the data they need, are sent to {host}.")
     from service.harbor_about import nodes_phrase, own_nodes
     nodes = own_nodes()
-    where = "this Mac and " + nodes_phrase(nodes) if nodes else "this Mac"
+    where = say("this Mac") + (" and " + nodes_phrase(nodes) if nodes else "")
     return f"Inference runs on {where}: no question or data is sent to a cloud model."
 
 
@@ -147,11 +148,21 @@ def _accounts_report() -> str:
         except Exception:  # noqa: BLE001
             pass
         if item.get("workspace"):
-            uses.append("Drive, Docs and Sheets")
+            if hostplatform.IS_LINUX:       # only what its sign-in asks for, and got
+                granted = {scope.rpartition("/")[2] for scope in gmail_source.granted_scopes(email, item)}
+                uses += [word for scope, word in (("drive.readonly", "Drive"), ("tasks", "Google Tasks"))
+                         if scope in granted]
+            else:
+                uses.append("Drive, Docs and Sheets")
         kind = ("work or school (Google Workspace) account" if _is_work_address(email)
                 else "personal Google account")
         note = f" (sign-in expired: reconnect it in {place})" if item.get("auth_expired") else ""
         lines.append(f"- {email}: {kind}; {', '.join(uses)}{note}")
+    try:
+        lines += [f"- {email}: linked, but Harbor can't use it right now. {why}"
+                  for email, why in gmail_source.unread_accounts().items()]
+    except Exception:  # noqa: BLE001
+        pass
     out = (["Google accounts linked to Harbor:"] + lines) if lines else [
         f"No Google account is linked to Harbor ({place} links one)."]
     try:
@@ -161,7 +172,7 @@ def _accounts_report() -> str:
     except Exception:  # noqa: BLE001
         mail, own = [], []
     if mail:
-        out.append("Accounts in Apple Mail that Harbor reads: " + ", ".join(mail) + ".")
+        out.append(say("Accounts in Apple Mail that Harbor reads: ") + ", ".join(mail) + ".")
     if hostplatform.IS_LINUX:           # the mailboxes Harbor reads over IMAP
         others = sorted(set(gmail_source.mail_accounts()) - set(accounts))
         if others:
@@ -169,7 +180,7 @@ def _accounts_report() -> str:
                 f"{e} ({'work or school' if _is_work_address(e) else 'personal'})" for e in others) + ".")
         own = sorted({*own, *others})
     elif own:
-        out.append("Your addresses in Apple Mail: " + ", ".join(
+        out.append(say("Your addresses in Apple Mail: ") + ", ".join(
             f"{e} ({'work or school' if _is_work_address(e) else 'personal'})" for e in sorted(own)) + ".")
     addresses = sorted({*accounts, *own}, key=str.lower)
     work = [e for e in addresses if _is_work_address(e)]
@@ -392,7 +403,7 @@ async def harbor_status(topic: str = "models") -> str:
         from urllib.parse import urlsplit
         lines = [f"Answering with: {profile.model_id}",
                  f"Inference runs on your remote server ({urlsplit(profile.base_url).hostname}), "
-                 "not on this Mac: what you ask, and the data a reply needs, is sent there.",
+                 + say("not on this Mac: what you ask, and the data a reply needs, is sent there."),
                  "There is no local model or embedder in this build."]
         try:
             from service.inference.remote_policy import remote_tool_allowed

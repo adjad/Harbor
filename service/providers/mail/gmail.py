@@ -77,7 +77,7 @@ class GmailProvider(Provider):
         if item is None:
             locked = G.locked_accounts().get(self.address)
             if locked:
-                return locked, "signin_expired" if locked == G.SIGNIN_MISSING else "secret_store_locked"
+                return locked, "signin_expired" if locked in G.NEEDS_RECONNECT else "secret_store_locked"
             return "That Google account isn't connected.", "not_connected"
         return (EXPIRED, "signin_expired") if item.get("auth_expired") else ("", "")
 

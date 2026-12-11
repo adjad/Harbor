@@ -263,7 +263,7 @@ def test_a_locked_or_missing_sign_in(box):
     box.world.store.held.clear()
     forget_memory()
     G.load_config()
-    assert "missing" in nothing(box, "signin_expired").error
+    assert G.TOKEN_GONE in nothing(box, "signin_expired").error
 
 
 def test_an_account_that_is_not_connected(box):

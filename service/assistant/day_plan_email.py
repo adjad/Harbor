@@ -352,6 +352,7 @@ async def _approved_native_submission(operation, payload):
     from service.assistant.daily_workspace_api import email_store, self_identity
     from service.assistant.hub import hub
     from service.assistant.outbox import request
+    from service.linux import executors
     store, now = email_store(), time.time()
     config, own = store.settings(), self_identity()
     day = datetime.fromtimestamp(now, ZoneInfo(config["timezone"])).date().isoformat()
@@ -370,7 +371,7 @@ async def _approved_native_submission(operation, payload):
         and row is not None and row["status"] == "submitting" and row["process"] == store.process
         and row["revision"] == config["revision"] and row["recipient"] == config["recipient"]
         and row["subject"] == payload["subject"] and row["body_hash"] == hashlib.sha256(payload["body"].encode()).hexdigest()
-        and _policy_allows(config["recipient"]) and hub.has_subscribers)
+        and _policy_allows(config["recipient"]) and executors.ready(hub, "send_email"))
     # Consent/native-identity mutations run on this same event loop. After
     # potentially slower policy reads, refresh the admission inputs once more;
     # there is no coroutine suspension from here until outbox publication.
@@ -400,10 +401,11 @@ def schedule_tick():
 
 async def _scheduled_sweep():
     from service.assistant.daily_workspace_api import email_store, self_identity, email_contents
+    from service.linux import executors
     from service.assistant.hub import hub
     store = email_store()
     try:
-        if not hub.has_subscribers:
+        if not executors.ready(hub, "send_email"):
             store.note("waiting_for_harbor_app", time.time())
             return
         await asyncio.wait_for(deliver_due(store, identity=self_identity, compose=email_contents,
