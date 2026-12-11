@@ -103,7 +103,7 @@ def test_recognize_sends_the_picture_to_the_reader(home, monkeypatch):
 
 
 @pytest.mark.parametrize("answer, code", [
-    (TimeoutError(), "recognize_timeout"), (ValueError("x"), "recognize_failed"),
+    (ValueError(documents.TOO_SLOW), "recognize_timeout"), (ValueError("x"), "recognize_failed"),
     ({"text": 5, "confidence": 1}, "recognize_failed"), ({"text": "a", "confidence": float("nan")}, "recognize_failed")])
 def test_failures_have_the_codes_the_callers_know(home, monkeypatch, answer, code):
     (home / "eng.traineddata").write_bytes(b"x")

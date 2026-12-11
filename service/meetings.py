@@ -84,9 +84,11 @@ _MAX_KEPT = 200
 _ID = re.compile(r"^[a-z0-9]{12}$")
 
 _lock = asyncio.Lock()
+recorded_here: set[str] = set()            # being recorded by this process (Linux), so never abandoned
 _writing: set[str] = set()                 # meetings this process is writing up right now
 _reminding: set[tuple[str, int]] = set()   # action items whose reminder is being added right now
 _INTERRUPTED = "Harbor was interrupted while writing the notes. The transcript is saved; try again."
+_CUT_SHORT = "The recording ended early, before the notes were written. The transcript is saved; try again."
 _BUSY = ("Harbor was busy with something else and couldn't write the notes. "
          "The transcript is saved; try again in a moment.")
 _TOO_SLOW = (("This computer" if hostplatform.IS_LINUX else "This Mac")
@@ -165,7 +167,8 @@ def _all() -> list[dict[str, Any]]:
 def _close_abandoned(now: float) -> None:
     """A meeting still "recording" with no recent window was cut off; keep what was heard."""
     for meeting in _all():
-        if meeting.get("status") == "recording" and now - (meeting.get("touched_at") or 0) > _STALE_RECORDING_S:
+        if (meeting.get("status") == "recording" and meeting.get("id") not in recorded_here
+                and now - (meeting.get("touched_at") or 0) > _STALE_RECORDING_S):
             meeting["status"] = "stopped"
             meeting["ended_at"] = meeting.get("touched_at") or now
             _save(meeting)
@@ -227,6 +230,21 @@ async def add_missed(meeting_id: str, seq: int, seconds: float) -> dict[str, Any
             meeting["touched_at"] = time.time()
             _save(meeting)
         return _progress(meeting, "", False)
+
+
+async def cut_short(meeting_id: str, missed: dict[int, float]) -> None:
+    """Linux's recorder ended without a write-up (Harbor quit, or a problem): keep what was
+    heard, count the windows in `missed` (seq -> seconds), and let the notes be written later."""
+    async with _lock:
+        meeting = _load(meeting_id)
+        if meeting.get("status") != "recording":
+            return
+        for seq, seconds in missed.items():
+            if not any(s.get("seq") == seq for s in meeting["segments"]):
+                meeting["segments"].append({"seq": seq, "seconds": seconds, "text": "", "heard": False})
+                meeting["missed_s"] += seconds
+        meeting["status"], meeting["ended_at"], meeting["error"] = "stopped", time.time(), _CUT_SHORT
+        _save(meeting)
 
 
 async def add_window(meeting_id: str, seq: int, data: bytes) -> dict[str, Any]:

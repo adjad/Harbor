@@ -117,10 +117,8 @@ async def recognize(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float]:
     try:
         result = await documents.run_attachment_child("ocr", chosen, bytes(jpeg),
                                                       timeout=timeout if math.isfinite(timeout) else 60.0)
-    except TimeoutError:
-        raise OcrError("recognize_timeout") from None
-    except ValueError:
-        raise OcrError("recognize_failed") from None
+    except ValueError as error:             # run_child's one kind of failure, a sentence
+        raise OcrError("recognize_timeout" if str(error) == documents.TOO_SLOW else "recognize_failed") from None
     text, confidence = result.get("text"), result.get("confidence")
     if not isinstance(text, str) or type(confidence) not in (int, float) or not math.isfinite(confidence):
         raise OcrError("recognize_failed")

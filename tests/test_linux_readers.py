@@ -1,7 +1,7 @@
 """The Linux document, audio and video readers (service/linux/voice/readers.py) and their dispatch.
 
 Programs are replaced through readers.PROGRAMS with small scripts, so process handling (timeouts, size
-ceiling, missing codec, playlists) is tested without ffmpeg or LibreOffice; the real ffmpeg is used only
+ceiling, missing codec, playlists) is tested without ffmpeg; the real ffmpeg is used only
 where it is installed. All text in the fixtures is invented.
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -18,11 +19,12 @@ import textwrap
 import time
 import wave
 import zipfile
+import zlib
 
 import pytest
 
 from service import attachment_child, document_extract as extract, hostplatform
-from service.linux.voice import readers
+from service.linux.voice import olddoc, readers
 
 REAL_FFMPEG = shutil.which("ffmpeg")
 REAL_FFPROBE = shutil.which("ffprobe")
@@ -77,7 +79,7 @@ def calls(tmp_path, name: str) -> list[list[str]]:
 
 @pytest.fixture
 def programs(monkeypatch):
-    table = {"ffmpeg": (), "ffprobe": (), "soffice": ()}
+    table = {"ffmpeg": (), "ffprobe": ()}
     monkeypatch.setattr(readers, "PROGRAMS", table)
     return table
 
@@ -276,54 +278,62 @@ def test_extract_text_odt_still_gets_the_zip_checks_and_a_cut_flag(linux):
     assert cut and len(text) == extract.MAX_TEXT_CHARS
 
 
-# --- doc through soffice ----------------------------------------------------------
+# --- doc --------------------------------------------------------------------------
 
-def test_doc_without_soffice_says_to_save_as_docx(programs):
-    programs["soffice"] = ("/nonexistent/soffice",)
-    with pytest.raises(ValueError) as error:
-        readers.office_text(b"\xd0\xcf\x11\xe0" + b"\0" * 64, "doc")
-    assert str(error.value) == readers.SAVE_AS_DOCX
-    assert ".docx" in readers.SAVE_AS_DOCX
-
-
-SOFFICE_OK = """
-    out = ARGS[ARGS.index('--outdir') + 1]
-    src = ARGS[-1]
-    assert open(src, 'rb').read(4) == b'\\xd0\\xcf\\x11\\xe0'
-    os.makedirs(next(a for a in ARGS if a.startswith('-env:UserInstallation=file://'))[29:], exist_ok=True)
-    open(os.path.join(out, os.path.basename(src).rsplit('.', 1)[0] + '.txt'), 'w').write('Notes for the trip\\n')
-"""
-
-
-def test_doc_runs_soffice_with_the_expected_arguments(tmp_path, programs, work):
-    programs["soffice"] = ("/nonexistent/soffice", make_program(tmp_path, "soffice", SOFFICE_OK))
-    text = readers.office_text(b"\xd0\xcf\x11\xe0" + b"\0" * 64, "doc", workdir=work)
-    assert text.strip() == "Notes for the trip"
-    (args,) = calls(tmp_path, "soffice")
-    assert args[:3] == ["--headless", "--norestore", f"-env:UserInstallation=file://{work}/lo"]
-    assert args[3:] == ["--convert-to", "txt:Text (encoded):UTF8", "--outdir", work, f"{work}/input.doc"]
+# An invented club notice, saved as Word 97 by macOS's textutil.
+CLUB_DOC = zlib.decompress(base64.b85decode(
+    'c-rlpO>7%Q6vzL&c49k}WD_7Y=?B{q0V+}C(iQ=Ns!mG-t<;nx65{A$r-@|ORz85-azTp31;l|160{;GBqT&ti4z7S)Jvd;wrYa}fm;9xQwgCW'
+    'u=&sIxZc<awM#@B<^8O;GjC?+&3bm$`)0Mz7rtp<JpFOk52#{40w|UuX!ey^lpSTo0Uk7E#ZsxHid;%bSXcZq_qjQtg^tg>v)s;;YN-?Ngn(8g'
+    '309#~?SP@zJekG6Q!2IHG+!pIw`YuY1~*6Tb1&-W9Ay*b3zL@lmGTpAA6I!vxpqZgpxg)HPUq{Yc_avTK7$y;D@b7+6U-%<bJ33kb(KFw?I3@P'
+    'r*HyyV;G~legZkxkFoY7wG7Krn7pBnvED^iw;g876!j!6PE+5Fz1+r4`!w?jwsi40p28l)n9I>#FVj9>4_n;{-A9s^wz<7Ll0Kt_Xz?*_L+mNb'
+    'Pg<8fsZ084;V*p8J$q=QYasVVHWoS7H*zxeQq09OSMZ(7zP)dh)<-=_%Nq{f=X)sUD0#|x%0<corATQFd49kjg{2?Ay*Qu$R4$qS$fkiK0lYvt'
+    'cq9r${o4LrR^Ki=Hwr9O@3%HuTSbduU)VyV`uu<8n*&$OJW%KVPybi=-LDk<%Fljf-mjeZD_{DRIluD$Iy;+9bUHsMAl{AbbcegG&D~b`at!p}'
+    '7M=W#ndaIR(Mn|q>c+HE$*r}$%8}|^T-Qd*e!j3Fv1AA~HXUd~3#Y*tQyT&O*$W)_tz@f|KM%*~SB=vvOXxMZtykIVW}<E-$Ia~|^IRlYYx`-$'
+    '4_qsqW~!bP9HOT+LMv0WqkO*O+RIGP!&BQFJuw%Dwcj{dV`<hrCs5Cs^w#`p1&s%z@=d<HdTM1m%Nl!6vQ&fq<~Qq__QM>MjCNmL4nhjAG9Bar'
+    's-ZZ=`hB!x*I{Rfu5X48bXE`Go;rJvYX>;dP@BpTtA}wx#KN;t6fW=}M|Jy!qv?l~)L!|P)`JK*R!wQS#0{X}$Q5&o%r)mjXK@xY=!mVobu|xn'
+    'RxUxFr?3pUAP9mW2!bF8%PDe29c-yxU8<7B*WbH#ePGo2@U1W&efX2BYTXhwbxItw@L2j=#!(OiK@bE%5ClOG*6aG;zBGU7-QF$E+wXAw-*f#V'
+    'S^o=yAP9mW2!bF8!urHAYxn@Xm*dr2^y*Fd5WN3&h%jxT+yyVXSw%>;Qrb*?J5&q-a1XrbdljkPN!e`b?`PUY*+SV$*+$t;dBD^w+3Cv{<u4ij'
+    'R|a+5tcu5YR!3fpW4fXF(}^alY)j3d=7<*(k@u<(uhgcSGGp?)F^mLGAdS>5&EHne-er+*b)a93H<1i4>gbjv4l#WhQ#yQNr3jSO=z?vjYp9X_'
+    ';p@K%L%P?Dj)s}W^Xz@(M#PPZs?O?Qlht^H{oCf+t+#(?S^w4Fys_hXg8er-{!w55f*=UO?cpEiFR5t'))
 
 
-def test_doc_without_a_work_folder_makes_and_removes_its_own(tmp_path, programs, monkeypatch):
-    made = tmp_path / "scratch"
-    made.mkdir()
-    monkeypatch.setenv("TMPDIR", str(made))
-    monkeypatch.setattr(tempfile_module(), "tempdir", None)
-    programs["soffice"] = (make_program(tmp_path, "soffice", SOFFICE_OK),)
-    assert readers.office_text(b"\xd0\xcf\x11\xe0" + b"\0" * 64, "doc").strip() == "Notes for the trip"
-    assert os.listdir(made) == []
+def test_an_old_word_file_is_read():
+    assert readers.office_text(CLUB_DOC, "doc") == (
+        "Riverside Garden Club\nThe spring meeting is on Tuesday 14 April at 6:30 pm. Bring \u201cseeds\u201d.\n"
+        "Beds\t12\nTools\t9\nGr\u00fc\u00dfe, \u4f1a\u8b70\u306f\u4e09\u6642\u3067\u3059 \U0001f600 the list")
 
 
-def tempfile_module():
-    import tempfile
-    return tempfile
+def test_a_doc_that_is_really_rtf_is_read():
+    assert readers.office_text(b"{\\rtf1\\ansi Hello club}", "doc").strip() == "Hello club"
 
 
-def test_doc_that_makes_no_output_is_damaged_and_a_stuck_soffice_is_killed(tmp_path, programs, work, monkeypatch):
-    programs["soffice"] = (make_program(tmp_path, "soffice", "sys.exit(0)\n"),)
-    with pytest.raises(ValueError) as error:
-        readers.office_text(b"\xd0\xcf\x11\xe0", "doc", workdir=work)
-    assert str(error.value) == extract.DAMAGED
+def test_instructions_and_markers_are_not_words():
+    raw = 'See \x13 HYPERLINK "https://example.invalid" \x14the list\x15\x02.\rSoft\x1fly\x0bnext\x01'
+    assert olddoc._plain(raw) == "See the list.\nSoftly\nnext"
+    assert olddoc._plain("lost \x13 never ended") == "lost"
+
+
+def test_locked_old_and_broken_doc_files_have_their_sentences():
+    header = CLUB_DOC.index(b"\xec\xa5")
+    for at, value, sentence in ((header + 0x0B, 0x01, extract.LOCKED), (header + 2, 0x65, olddoc.TOO_OLD)):
+        changed = bytearray(CLUB_DOC)
+        changed[at] = changed[at] | value if sentence == extract.LOCKED else value
+        with pytest.raises(ValueError) as error:
+            readers.office_text(bytes(changed), "doc")
+        assert str(error.value) == sentence
+    chance = random.Random(4)
+    for number in range(600):
+        changed = bytearray(CLUB_DOC[:len(CLUB_DOC) if number % 3 else chance.randrange(len(CLUB_DOC))])
+        for _ in range(chance.choice((1, 4, 30))):
+            if changed:
+                changed[chance.randrange(min(len(changed), chance.choice((600, 5000, 20000))))] = chance.randrange(256)
+        try:
+            readers.office_text(bytes(changed), "doc")
+        except ValueError as error:
+            assert str(error) in (extract.DAMAGED, extract.LOCKED, olddoc.TOO_OLD)
+
+
+def test_a_stopped_program_takes_its_children_with_it(tmp_path, work):
     pidfile = tmp_path / "child.pid"
     stuck = f"""
         import subprocess
@@ -331,13 +341,7 @@ def test_doc_that_makes_no_output_is_damaged_and_a_stuck_soffice_is_killed(tmp_p
         open({str(pidfile)!r}, 'w').write(str(kid.pid))
         time.sleep(60)
     """
-    programs["soffice"] = (make_program(tmp_path, "stuck", stuck),)
-    monkeypatch.setattr(readers, "SOFFICE_TIMEOUT_S", 0.8)
-    started = time.monotonic()
-    with pytest.raises(ValueError) as error:
-        readers.office_text(b"\xd0\xcf\x11\xe0", "doc", workdir=work)
-    assert str(error.value) == extract.TOO_COMPLEX
-    assert time.monotonic() - started < 8
+    assert readers._run([make_program(tmp_path, "stuck", stuck)], work, timeout=0.8).timed_out
     pid = int(pidfile.read_text())
     for _ in range(50):
         try:
@@ -346,7 +350,7 @@ def test_doc_that_makes_no_output_is_damaged_and_a_stuck_soffice_is_killed(tmp_p
             break
         time.sleep(0.1)
     else:
-        pytest.fail("the grandchild of a stopped soffice was left running")
+        pytest.fail("the grandchild of a stopped program was left running")
 
 
 # --- what a media file is ---------------------------------------------------------

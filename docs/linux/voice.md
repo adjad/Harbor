@@ -84,6 +84,24 @@ microphone and pretend speakers (`tests/linux/voice`):
 Not tried: a real microphone, a real voice, Bluetooth, PulseAudio without PipeWire, any other
 distribution.
 
+## The system voice
+
+Harbor speaks to speech-dispatcher over its own connection (`system_speech.py`), not through
+`spd-say`. Measured on Ubuntu 24.04, how long the talking went on after being told to stop:
+
+| Way | Quiet after |
+|---|---|
+| `spd-say --stop`, or ending `spd-say` | 12 s: the whole text is read out |
+| `spd-say --cancel` | 0.14 s, but a screen reader loses what it had waiting |
+| **`CANCEL SELF` on Harbor's own connection** | 0.01 s, and only Harbor is quiet |
+
+## Old Word files
+
+`.doc` is read by a small reader of Harbor's own (`olddoc.py`), Word 97 to 2003. LibreOffice was
+tried first: it can't start without a local socket, which the document sandbox forbids. Text deleted
+with tracked changes is still in such a file and is read too, and an empty table cell looks like the
+end of its row. Word 95 and older files are refused with a sentence.
+
 ## Text in pictures: why the distribution's Tesseract
 
 The ready-made Python package (`tesserocr`) carries JBIG-KIT, which is GPL-2.0, so it can't be in

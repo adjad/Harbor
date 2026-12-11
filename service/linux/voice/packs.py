@@ -209,11 +209,19 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def _arrived(target: Path, size: int) -> int:
+    """Bytes of an unfinished file that a resumed download goes on from."""
+    part = target.with_name(target.name + ".part")
+    have = part.stat().st_size if part.is_file() else 0
+    return have if have <= size else 0
+
+
 def _make_room(pack: Pack) -> None:
     paths.private_mkdirs(pack.folder)
     for file in pack.files:
         paths.private_mkdirs(pack.path(file.name).parent)
-    missing = sum(file.size for file in pack.files if not _has(pack.path(file.name), file.size))
+    missing = sum(file.size - _arrived(pack.path(file.name), file.size)
+                  for file in pack.files if not _has(pack.path(file.name), file.size))
     if shutil.disk_usage(pack.folder).free < missing + _SPARE_BYTES:
         raise DownloadError(NO_ROOM)
 

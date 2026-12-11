@@ -23,7 +23,6 @@ import json
 import math
 import os
 import re
-import shutil
 import signal
 import struct
 import subprocess
@@ -40,7 +39,6 @@ from service import document_extract as extract
 PROGRAMS: dict[str, tuple[str, ...]] = {
     "ffmpeg": ("/usr/bin/ffmpeg",),
     "ffprobe": ("/usr/bin/ffprobe",),
-    "soffice": ("/usr/bin/soffice", "/usr/lib/libreoffice/program/soffice"),
     "tesseract": ("/usr/bin/tesseract",),
 }
 _ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
@@ -48,7 +46,6 @@ _STDERR_KEEP = 16 * 1024       # what is read back of a program's error text
 _CAPTURE_LIMIT = 1024 * 1024   # a program that writes more than this to stdout or stderr is killed
 _POLL_S = 0.03
 
-SOFFICE_TIMEOUT_S = 35.0       # under documents' 45 s for a whole document
 RTF_MAX_DEPTH = 5000           # real documents nest a few dozen groups
 ODT_REPEAT_MAX = 1000
 
@@ -59,7 +56,6 @@ CLIP_MAX_FRAMES = 8
 CLIP_MAX_SIDE = 1568
 FRAME_MAX_BYTES = 8 * 1024 * 1024
 
-SAVE_AS_DOCX = "Harbor can't read old .doc files. Save it as .docx and try again."
 NOT_INSTALLED = ("Harbor can't read recordings or video on this computer because ffmpeg isn't installed. "
                  "Install the ffmpeg package and try again.")
 NO_TESSERACT = ("Harbor can't read text in pictures because Tesseract isn't installed. "
@@ -663,44 +659,18 @@ def _rtf(data: bytes) -> str:
     return out.text()
 
 
-def _legacy_doc(data: bytes, workdir: str | None) -> str:
-    """An old .doc through LibreOffice's own converter, with a profile folder of its own in the work folder."""
-    soffice = _program("soffice")
-    if not soffice:
-        raise ValueError(SAVE_AS_DOCX)
-    made = None
-    try:
-        if workdir is None:
-            try:
-                workdir = made = tempfile.mkdtemp(prefix="harbor-doc-")
-            except OSError:
-                raise ValueError(SAVE_AS_DOCX) from None
-        source, target = os.path.join(workdir, "input.doc"), os.path.join(workdir, "input.txt")
-        try:
-            with open(source, "wb") as stream:
-                stream.write(data)
-        except OSError:
-            raise ValueError(extract.DAMAGED) from None
-        ran = _run([soffice, "--headless", "--norestore", f"-env:UserInstallation={Path(workdir, 'lo').as_uri()}",
-                    "--convert-to", "txt:Text (encoded):UTF8", "--outdir", workdir, source], workdir, timeout=SOFFICE_TIMEOUT_S)
-        if ran.timed_out:
-            raise ValueError(extract.TOO_COMPLEX)
-        try:
-            with open(target, "rb") as stream:
-                return stream.read(extract.LARGE_TEXT_CHARS * 4 + 1).decode("utf-8", "replace")
-        except OSError:
-            raise ValueError(extract.DAMAGED) from None
-    finally:
-        if made:
-            shutil.rmtree(made, ignore_errors=True)
+def _legacy_doc(data: bytes) -> str:
+    """Some programs save RTF under the name .doc, and Word opens it."""
+    if data.lstrip()[:5] == b"{\\rtf":
+        return _rtf(data)
+    from service.linux.voice import olddoc
+    return olddoc.text(data)
 
 
-def office_text(data: bytes, fmt: str, *, workdir: str | None = None) -> str:
+def office_text(data: bytes, fmt: str) -> str:
     """Plain text of an odt, rtf, wordml (Word 2003 XML) or doc file, paragraphs on their own lines and table
     cells separated by tabs. ValueError with a plain sentence when it can't be read.
-
-    `workdir` is the one folder a doc conversion may write; without it a private folder is made and removed.
-    Only `doc` needs it (and LibreOffice); the rest read the bytes in memory.
+    They are read in memory, with no other program.
     """
     if fmt == "odt":
         return _odt(data)
@@ -709,5 +679,5 @@ def office_text(data: bytes, fmt: str, *, workdir: str | None = None) -> str:
     if fmt == "wordml":
         return _wordml(data)
     if fmt == "doc":
-        return _legacy_doc(data, workdir)
+        return _legacy_doc(data)
     raise ValueError(f"Harbor can't read .{fmt} files yet.")

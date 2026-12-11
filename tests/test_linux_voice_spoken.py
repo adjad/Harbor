@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -89,3 +90,9 @@ def test_sentences_stay_short_and_whole():
 def test_hostile_text_is_quick():
     for text in ("$" * 20000, "1-" * 20000, "(" * 20000, "a." * 20000, "\\frac{" * 5000, "1 " * 20000):
         spoken.english(spoken.plain(text))
+
+
+def test_a_strange_reply_does_not_hold_anything_up():
+    began = time.monotonic()
+    spoken.plain("\\(" * 40_000)
+    assert time.monotonic() - began < 2

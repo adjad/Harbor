@@ -15,6 +15,7 @@ import unicodedata
 
 MAX_CHARACTERS = 900
 _REST = " The rest is on screen."
+_LOOKED_AT = 20_000             # of a reply: far more Markdown than MAX_CHARACTERS words need
 
 # --- Markdown to words ------------------------------------------------------------
 
@@ -34,8 +35,10 @@ def _is_emoji(char: str) -> bool:
             or 0x2B00 <= code <= 0x2BFF or 0x231A <= code <= 0x231B or 0x23E9 <= code <= 0x23FA)
 
 
-def plain(markdown: str) -> str:
-    """The words of a Markdown reply, at most about MAX_CHARACTERS of them."""
+def plain(markdown: str, *, whole: bool = False) -> str:
+    """The words of a Markdown reply, at most about MAX_CHARACTERS of them unless `whole`."""
+    if not whole:
+        markdown = markdown[:_LOOKED_AT]
     lines = []
     in_code = False
     for raw in _math(markdown).splitlines():
@@ -62,7 +65,8 @@ def plain(markdown: str) -> str:
         if text[-1] not in ".!?:;,":
             text += "."
         lines.append(text)
-    return _cut(re.sub(r"\s{2,}", " ", " ".join(lines)))
+    words = re.sub(r"\s{2,}", " ", " ".join(lines))
+    return words if whole else _cut(words)
 
 
 def _cut(text: str) -> str:
@@ -85,7 +89,7 @@ _COMMANDS = {
     "int": "the integral of", "to": "to", "rightarrow": "to", "circ": "degrees", "quad": "",
     "left": "", "right": "", "cdots": "and so on", "ldots": "and so on", "dots": "and so on",
 }
-_SPAN = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)"
+_SPAN = re.compile(r"\$\$(.{1,1000}?)\$\$|\\\[(.{1,1000}?)\\\]|\\\((.{1,1000}?)\\\)"
                    r"|(?<![\w$])\$(?=[^\s$])([^$\n]*?[^\s$])\$(?![\w$])", re.S)
 _MATH_SIGN = re.compile(r"[\\^_=+*/<>{}]|^[A-Za-z]$")
 

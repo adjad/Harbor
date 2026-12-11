@@ -118,6 +118,27 @@ def test_the_process_ends_when_idle():
     run(work)
 
 
+def test_a_job_cancelled_over_and_over_never_spoils_the_next():
+    """A web request that goes away is cancelled again on every turn of the event loop."""
+    async def work(mouth):
+        async def speak():
+            async with mouth.open(MOUTH) as job:
+                await job.send({"op": "speak", "sentences": ["a"] * 500, "voice": {}, "speed": 1})
+                while True:
+                    await job.read()
+        task = asyncio.create_task(speak())
+        await asyncio.sleep(0.5)
+        process = mouth._process
+        while not task.done():
+            task.cancel()
+            await asyncio.sleep(0)
+        async with mouth.open(MOUTH) as job:
+            await job.send({"op": "speak", "sentences": ["a"], "voice": {}, "speed": 1})
+            seen = [len(await job.read()), len(await job.read()), await job.read()]
+        return seen, mouth._process is process
+    assert run(work) == ([48000, 12000, {"end": True}], True)
+
+
 def test_cancelling_a_job_leaves_no_job_behind():
     async def work(mouth):
         async def speak():
@@ -207,6 +228,21 @@ def test_a_wrong_file_is_never_kept(home):
         download = fetch(lambda request: httpx.Response(200, content=content))
         assert download.state == "failed" and download.problem == packs.WRONG_FILE
         assert not any(path.is_file() for path in pack().folder.rglob("*"))
+
+
+def test_room_is_needed_only_for_what_is_missing(home, monkeypatch):
+    made = pack()
+    whole = sum(file.size for file in made.files)
+    target = made.path(made.files[0].name)
+    target.parent.mkdir(parents=True)
+    target.with_name(target.name + ".part").write_bytes(b"x" * (made.files[0].size - 1))
+    monkeypatch.setattr(packs, "_SPARE_BYTES", 0)
+    monkeypatch.setattr(packs.shutil, "disk_usage",
+                        lambda _path: type("Disk", (), {"free": whole - made.files[0].size + 1}))
+    packs._make_room(made)
+    target.with_name(target.name + ".part").unlink()
+    with pytest.raises(packs.DownloadError):
+        packs._make_room(made)
 
 
 def test_no_network_and_no_room_are_said_plainly(home, monkeypatch):

@@ -98,6 +98,7 @@ class Engine:
         self._lock = asyncio.Lock()
         self._waiting = 0
         self._timer: asyncio.TimerHandle | None = None
+        self._stopping: asyncio.Task | None = None
         self._closing: set[asyncio.Task] = set()
 
     @property
@@ -126,21 +127,36 @@ class Engine:
                 raise
             finally:
                 if self._process is not None and not job.over:
-                    await asyncio.shield(self._stop(job))
+                    self._stopping = asyncio.create_task(self._stop(job))
+                    await asyncio.shield(self._stopping)
 
     @asynccontextmanager
     async def _turn(self) -> AsyncIterator[None]:
         self._waiting += 1
         try:
-            async with self._lock:
-                if self._timer is not None:
-                    self._timer.cancel()
-                    self._timer = None
-                yield
-        finally:
+            await self._lock.acquire()
+        except BaseException:
             self._waiting -= 1
-            if self._process is not None and not self._waiting:
-                self._timer = asyncio.get_running_loop().call_later(self.idle_s, self._idle)
+            raise
+        try:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            yield
+        finally:
+            # Cancelled twice (a closed web request does that), the job may still be stopping:
+            # the next one waits for it, or both would read the same answers.
+            if self._stopping is not None and not self._stopping.done():
+                self._stopping.add_done_callback(lambda _done: self._turn_over())
+            else:
+                self._turn_over()
+
+    def _turn_over(self) -> None:
+        self._stopping = None
+        self._lock.release()
+        self._waiting -= 1
+        if self._process is not None and not self._waiting:
+            self._timer = asyncio.get_running_loop().call_later(self.idle_s, self._idle)
 
     def _idle(self) -> None:
         self._timer = None

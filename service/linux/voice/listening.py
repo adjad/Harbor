@@ -63,9 +63,8 @@ def _error(detail: str, fix: str = "") -> dict:
 async def listen() -> AsyncIterator[dict]:
     """Events for POST /voice/listen (linux-voice-interface.md); ends with done, nothing or error."""
     global _stop
-    if sign.recording is not None or _stop is not None:
-        meeting = sign.recording is not None and sign.recording["kind"] == "meeting"
-        yield _error(IN_MEETING if meeting else BUSY)
+    if sign.claimed:
+        yield _error(IN_MEETING if sign.claimed == "meeting" else BUSY)
         return
     if not sign.can_show():
         yield _error(sign.NOT_SHOWN)
@@ -73,6 +72,9 @@ async def listen() -> AsyncIterator[dict]:
     ours = models.ears_ready()
     if not ours and not _cloud():
         yield _error(hearing.NEEDS_MODEL, "download_speech")
+        return
+    if not sign.claim("ask"):
+        yield _error(BUSY)
         return
     _stop = stopped = asyncio.Event()
     idle.begin_foreground()
@@ -89,6 +91,7 @@ async def listen() -> AsyncIterator[dict]:
         yield _error(FAILED)
     finally:
         _stop = None
+        sign.release()
         if heard:
             capabilities.background(speaking.warm(), "load the voice")
             asyncio.get_running_loop().call_later(_HANDOFF_S, idle.end_foreground)
@@ -115,8 +118,8 @@ async def _question(stopped: asyncio.Event, ours: bool) -> AsyncIterator[dict]:
     try:
         end, shown, reason = Endpointer(), "", "stopped"
         try:
+            sign.record("ask")
             async with capture.Recorder() as microphone:
-                sign.record("ask")
                 yield {"type": "state", "state": "listening"}
                 batch = bytearray()
                 while not stopped.is_set():

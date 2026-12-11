@@ -114,7 +114,7 @@ def test_the_system_voice_is_heard_and_stops_when_asked(sound, tmp_path):
             await asyncio.gather(saying, return_exceptions=True)
             stopped = time.monotonic()
             while audio.level(await record(system=True, seconds=0.3)) > -70:
-                assert time.monotonic() - stopped < 10, log.read_text(errors="replace")[-2000:]
+                assert time.monotonic() - stopped < 5, log.read_text(errors="replace")[-2000:]
             return heard, time.monotonic() - stopped
         heard, quiet_after = asyncio.run(go())
         print(f"quiet {quiet_after:.2f} s after it was told to stop")

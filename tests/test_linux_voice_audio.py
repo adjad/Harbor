@@ -159,6 +159,25 @@ def test_closing_ends_the_recorder_even_when_cancelled(programs, tmp_path):
         os.kill(int((tmp_path / "pid").read_text()), 0)
 
 
+def test_a_microphone_that_goes_dead_is_noticed(programs, monkeypatch):
+    """Nothing arrives and the recorder doesn't end, as when the only microphone is unplugged."""
+    programs("pw-record", """
+if '--help' in sys.argv: sys.exit()
+sys.stdout.buffer.write(bytes(640)); sys.stdout.flush(); time.sleep(60)""")
+    monkeypatch.setattr(capture, "_STALL_S", 0.2)
+
+    async def go():
+        async with capture.Recorder() as recorder:
+            await recorder.read()
+            with pytest.raises(capture.CaptureError, match="stopped"):
+                await recorder.read()
+        async with capture.Recorder(system=True) as computer:       # it may just be playing nothing
+            await computer.read()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(computer.read(), 0.6)
+    asyncio.run(go())
+
+
 def test_each_missing_piece_has_its_own_sentence(programs, tmp_path):
     assert str(capture.problem()) == capture.NO_RECORDER
     programs("pw-record", _PW)

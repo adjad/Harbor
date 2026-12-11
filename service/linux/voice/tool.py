@@ -29,7 +29,7 @@ def text_to_speech(text: str, voice: str = "", save_to: str = "") -> str:
     if loop is None or not loop.is_running():
         return "(could not speak the text: Harbor is still starting. Try again in a moment.)"
     path = _target(save_to) if save_to.strip() else None
-    plain = spoken.plain(text) or text
+    plain = spoken.plain(text, whole=True) or text
     work = speaking.save(plain, path, _named(voice)) if path else speaking.say(plain, _named(voice))
     future = asyncio.run_coroutine_threadsafe(work, loop)
     try:

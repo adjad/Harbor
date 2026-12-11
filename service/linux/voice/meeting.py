@@ -13,6 +13,7 @@ import logging
 from dataclasses import dataclass, field
 
 from service import meetings, voice
+from service.linux import capabilities
 from service.linux.voice import audio, capture, sign, speaking
 
 log = logging.getLogger(__name__)
@@ -21,12 +22,19 @@ WINDOW_S = 25.0
 _WAITING_WINDOWS = 40           # about 16 minutes behind; older sound is then counted as missed
 _REOPEN = 3                     # times a microphone that stopped is opened again
 _REOPEN_S = 2.0
+_SAVES = 3                      # tries to save one window before it is counted as missed
+_SAVE_AGAIN_S = 2.0
+_QUIT_S = 0.6                   # for the last words when Harbor quits; its tasks get 1 s in all
 _HEARD_CHARS = 400
 
 LIMIT = "Harbor listens for three hours at most, so it stopped and wrote the notes."
 UNSEEN = "Harbor couldn't show that it was recording, so it stopped. What it heard is saved."
 MIC_LOST = "The microphone stopped, so Harbor stopped recording. What it heard is saved."
 NO_SYSTEM = "Harbor couldn't record this computer's own sound, so it is listening to the microphone only."
+NOT_SAVED = "Harbor couldn't save part of this meeting. Check that the disk isn't full."
+PROBLEM = "Harbor stopped recording because of a problem. What it heard is saved."
+ALREADY = "A meeting is already being recorded. Stop it first."
+LAST_WORDS = "Harbor is still working out the last words of the meeting before. Try again in a moment."
 IN_ASK = "Harbor is listening to a question. Try again when it is done."
 
 
@@ -41,11 +49,12 @@ class Session:
     heard: str = ""
     missed_s: float = 0.0
     detail: str = ""
+    heard_out: bool = False         # every window is done; only the notes are still being written
+    unheard: dict[int, float] = field(default_factory=dict)     # seq -> seconds, not in the transcript
     task: asyncio.Task | None = None
 
 
 _now: Session | None = None
-_starting = False
 
 
 def status() -> dict:
@@ -62,30 +71,32 @@ def status() -> dict:
 
 async def start(title: str = "", system_audio: bool = False) -> dict:
     """Begin recording. Raises MeetingError, VoiceUnavailable or CaptureError with a sentence."""
-    global _now, _starting
-    if _starting or (_now is not None and _now.state != "idle"):
-        raise meetings.MeetingError("A meeting is already being recorded. Stop it first.")
-    if sign.recording is not None:
-        raise meetings.MeetingError(IN_ASK)
+    global _now
+    if sign.claimed:
+        raise meetings.MeetingError(IN_ASK if sign.claimed == "ask" else ALREADY)
+    if _now is not None and _now.state != "idle" and not _now.heard_out:
+        raise meetings.MeetingError(LAST_WORDS)
     if not sign.can_show():
         raise meetings.MeetingError(sign.NOT_SHOWN)
-    _starting = True
+    sign.claim("meeting")
+    microphone = capture.Recorder()
     try:
         await speaking.stop()
-        microphone = capture.Recorder()
+        sign.record("meeting", system=system_audio)     # before the microphone opens
         await microphone.__aenter__()
+        await microphone.read()                         # it really delivers sound
+        made = await meetings.start(title)
+    except BaseException:
         try:
-            await microphone.read()                     # it really delivers sound
-            made = await meetings.start(title)
-        except BaseException:
             await microphone.close()
-            raise
-        session = _now = Session(made["id"])
-        sign.record("meeting", system=system_audio)
-        session.task = asyncio.create_task(_run(session, microphone, system_audio), name="record a meeting")
-        return status()
-    finally:
-        _starting = False
+        finally:
+            sign.release()
+        raise
+    session = _now = Session(made["id"])
+    meetings.recorded_here.add(session.id)
+    # Cancelled when Harbor quits; _run then keeps what it can.
+    session.task = capabilities.background(_run(session, microphone, system_audio), "record a meeting")
+    return status()
 
 
 async def stop() -> dict:
@@ -98,24 +109,47 @@ async def stop() -> dict:
 async def _run(session: Session, microphone: capture.Recorder, system_audio: bool) -> None:
     windows: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue()
     hearing = asyncio.create_task(_hear(session, windows), name="hear a meeting")
+    hearing.add_done_callback(lambda _done: session.stopping.set())     # never record what nothing hears
     try:
         try:
             await _record(session, microphone, system_audio, windows)
         finally:
-            sign.record_over()
+            sign.release()
             session.state = "writing"
-        windows.put_nowait(None)
-        await hearing
+            windows.put_nowait(None)
+        await asyncio.wait({hearing})                   # cancelling this leaves `hearing` at work
+        hearing.result()
+        for seq, seconds in list(session.unheard.items()):
+            await meetings.add_missed(session.id, seq, seconds)
+            del session.unheard[seq]
+        session.heard_out = True
         await meetings.finish(session.id)
+    except asyncio.CancelledError:                      # Harbor is quitting
+        await asyncio.wait({hearing}, timeout=_QUIT_S)
+        raise
     except meetings.MeetingError as error:          # deleted meanwhile, or already being written
         session.detail = session.detail or str(error)
     except Exception as error:  # noqa: BLE001 - the transcript so far is on disk
         log.warning("voice: a meeting ended early (%s)", type(error).__name__)
-        session.detail = session.detail or "Harbor stopped recording because of a problem. What it heard is saved."
+        session.detail = session.detail or PROBLEM
     finally:
         hearing.cancel()
         await asyncio.gather(hearing, return_exceptions=True)
+        if not session.heard_out:
+            await _keep(session, windows)
+        meetings.recorded_here.discard(session.id)
         session.state = "idle"
+
+
+async def _keep(session: Session, windows: asyncio.Queue) -> None:
+    """The recording ended without its notes: say in the meeting what is missing from it."""
+    while not windows.empty():
+        if (window := windows.get_nowait()) is not None:
+            session.unheard[window[0]] = audio.seconds(window[1])
+    try:
+        await meetings.cut_short(session.id, session.unheard)
+    except (meetings.MeetingError, OSError) as error:       # deleted, or the disk is still full
+        log.warning("voice: a meeting could not be closed (%s)", type(error).__name__)
 
 
 async def _record(session: Session, microphone: capture.Recorder, system_audio: bool,
@@ -148,7 +182,11 @@ async def _record(session: Session, microphone: capture.Recorder, system_audio: 
                     session.detail = MIC_LOST
                     break
                 reopened += 1
-                await asyncio.sleep(_REOPEN_S)
+                try:
+                    await asyncio.wait_for(session.stopping.wait(), _REOPEN_S)
+                    break
+                except TimeoutError:
+                    pass
                 microphone = capture.Recorder()
                 try:
                     await microphone.__aenter__()
@@ -171,11 +209,13 @@ async def _record(session: Session, microphone: capture.Recorder, system_audio: 
                 cut(WINDOW_S)
                 reopened = 0
     finally:
-        await microphone.close()
-        if listening is not None:
-            listening.cancel()
-            await asyncio.gather(listening, return_exceptions=True)
-    cut(None)
+        try:
+            await microphone.close()
+        finally:
+            cut(None)
+            if listening is not None:
+                listening.cancel()
+                await asyncio.gather(listening, return_exceptions=True)
 
 
 async def _listen_to_computer(session: Session, call: bytearray) -> None:
@@ -192,15 +232,28 @@ async def _listen_to_computer(session: Session, call: bytearray) -> None:
     except capture.CaptureError:
         session.system = False
         session.detail = NO_SYSTEM
-        sign.record("meeting", system=False)
+        sign.microphone_only()
 
 
 async def _hear(session: Session, windows: asyncio.Queue) -> None:
     while (window := await windows.get()) is not None:
         seq, pcm = window
         behind = windows.qsize() > _WAITING_WINDOWS
-        result = await (meetings.add_missed(session.id, seq, audio.seconds(pcm)) if behind
-                        else meetings.add_window(session.id, seq, audio.wav(pcm)))
-        session.missed_s = result["missed_s"]
+        session.unheard[seq] = audio.seconds(pcm)
+        for attempt in range(_SAVES):
+            try:
+                result = await (meetings.add_missed(session.id, seq, audio.seconds(pcm)) if behind
+                                else meetings.add_window(session.id, seq, audio.wav(pcm)))
+                break
+            except OSError as error:
+                log.warning("voice: a meeting could not be saved (%s)", type(error).__name__)
+                if attempt + 1 < _SAVES:
+                    await asyncio.sleep(_SAVE_AGAIN_S)
+        else:
+            session.detail = NOT_SAVED
+            session.missed_s += audio.seconds(pcm)
+            continue
+        del session.unheard[seq]
+        session.missed_s = result["missed_s"] + sum(session.unheard.values())
         if result["text"]:
             session.heard = (session.heard + " " + result["text"]).strip()[-_HEARD_CHARS:]

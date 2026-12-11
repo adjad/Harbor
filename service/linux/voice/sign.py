@@ -3,6 +3,9 @@
 Harbor never records without showing it. A recording starts only while something that can
 draw the sign is connected to /assistant/events, and a meeting ends when nothing has been
 for SIGHT_S (service/linux/voice/meeting.py checks).
+
+One thing records at a time. It claims the microphone before its first await and shows the sign
+before it opens it, so nothing else can record, speak or take the sign down meanwhile.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ SIGHT_S = 90.0
 NOT_SHOWN = ("Harbor can't show that it is listening right now, so it didn't start. "
              "Open Harbor's window and try again.")
 
+claimed = ""                    # "ask" or "meeting" from the claim to the release
 recording: dict | None = None
 speaking: dict | None = None
 _seen_at = 0.0
@@ -33,14 +37,40 @@ def out_of_sight(now: float | None = None) -> bool:
     return now - _seen_at > SIGHT_S
 
 
+def claim(kind: str) -> bool:
+    """Take the one right to record. False when something else has it."""
+    global claimed
+    if claimed:
+        return False
+    claimed = kind
+    return True
+
+
+def release() -> None:
+    """The owner of the claim is done, its microphone closed."""
+    global claimed
+    record_over()
+    claimed = ""
+
+
 def record(kind: str, *, system: bool = False) -> None:
-    global recording, _seen_at
+    global claimed, recording, _seen_at
+    claimed = kind
     _seen_at = time.monotonic()
     recording = {"kind": kind, "since": time.time(), "system": system}
     _tell("recording", recording)
 
 
+def microphone_only() -> None:
+    """The computer's own sound turned out not to be recorded."""
+    global recording
+    if recording is not None and recording["system"]:
+        recording = {**recording, "system": False}
+        _tell("recording", recording)
+
+
 def record_over() -> None:
+    """The microphone is closed. The claim stays until release()."""
     global recording
     if recording is not None:
         recording = None

@@ -12,11 +12,10 @@ import asyncio
 import logging
 import re
 import secrets
-import shutil
 from contextlib import aclosing
 from pathlib import Path
 
-from service.linux.voice import audio, capture, engine, models, prefs, sign, spoken
+from service.linux.voice import audio, capture, engine, models, prefs, sign, spoken, system_speech
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +31,7 @@ ENGLISH_ONLY = "Harbor can save only English speech to a file."
 _SYSTEM_S = 600.0
 
 _task: asyncio.Task | None = None
+_changing = asyncio.Lock()      # held while one speech is replaced by another, or by nothing
 
 
 class SpeakError(Exception):
@@ -41,7 +41,7 @@ class SpeakError(Exception):
 # --- which voice ------------------------------------------------------------------------
 
 def system_voice() -> bool:
-    return shutil.which("spd-say") is not None
+    return system_speech.available()
 
 
 def voices() -> list[dict]:
@@ -122,22 +122,30 @@ async def sample(voice: str) -> dict:
 
 
 async def _begin(text: str, voice: str | None = None) -> dict:
-    global _task
     try:
-        chosen = _usable(text, voice)
+        speech_id, _speech = await _replace(text, voice)
     except SpeakError as error:
         return {"speaking": False, "detail": str(error)}
-    await stop()
-    speech_id = secrets.token_hex(6)
-    _task = asyncio.create_task(_spoken(speech_id, text, chosen), name="read aloud")
-    _task.add_done_callback(lambda done: done.cancelled() or done.exception())   # already said so
     return {"speaking": True, "id": speech_id}
+
+
+async def _replace(text: str, voice: str | None) -> tuple[str, asyncio.Task]:
+    """Stop what is being said and say this. Whatever records claims the microphone first and
+    then calls stop(), which waits here: speech begun just before the claim is always ended."""
+    global _task
+    async with _changing:
+        chosen = _usable(text, voice)
+        await _silence()
+        speech_id = secrets.token_hex(6)
+        _task = asyncio.create_task(_spoken(speech_id, text, chosen), name="read aloud")
+        _task.add_done_callback(lambda done: done.cancelled() or done.exception())   # already said so
+        return speech_id, _task
 
 
 def _usable(text: str, voice: str | None = None) -> str:
     """The voice for `text`, or SpeakError saying why it can't be said now."""
-    if sign.recording is not None:
-        raise SpeakError(IN_MEETING if sign.recording["kind"] == "meeting" else LISTENING)
+    if sign.claimed:
+        raise SpeakError(IN_MEETING if sign.claimed == "meeting" else LISTENING)
     chosen = using(voice)
     if chosen and chosen != "system" and language(text) != "en" and system_voice():
         chosen = "system"
@@ -150,6 +158,11 @@ def _usable(text: str, voice: str | None = None) -> str:
 
 async def stop() -> None:
     """Stop whatever is being said, and wait until it is quiet."""
+    async with _changing:
+        await _silence()
+
+
+async def _silence() -> None:
     global _task
     task, _task = _task, None
     if task is not None and not task.done():
@@ -159,11 +172,13 @@ async def stop() -> None:
 
 async def say(text: str, voice: str | None = None) -> None:
     """Say `text` and wait for its end. SpeakError when it can't be said; stopped early is fine."""
-    chosen = _usable(text, voice)
-    await stop()
-    global _task
-    _task = task = asyncio.create_task(_spoken(secrets.token_hex(6), text, chosen), name="read aloud")
-    await asyncio.wait({task})
+    _speech_id, task = await _replace(text, voice)
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
     if not task.cancelled() and (error := task.exception()):
         raise error
 
@@ -211,33 +226,12 @@ async def _by_system(text: str) -> None:
     rate = prefs.load()["rate"]
     # speech-dispatcher's rate runs from -100 to 100; 100 is about twice the normal speed.
     slower_or_faster = round((rate - 1) * (100 if rate >= 1 else 200))
-    speaker = await asyncio.create_subprocess_exec(
-        "spd-say", "--wait", "--application-name", "Harbor", "--rate", str(slower_or_faster),
-        *(["--language", code] if (code := language(text)) else []), "--", text,
-        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     try:
         async with asyncio.timeout(_SYSTEM_S):
-            if await speaker.wait() != 0:
-                raise SpeakError(FAILED)
-    except TimeoutError:
+            await system_speech.say(text, rate=slower_or_faster, language=language(text))
+    except (system_speech.SpeechError, TimeoutError) as error:
+        log.info("voice: the system voice failed (%s)", error)
         raise SpeakError(FAILED) from None
-    except asyncio.CancelledError:
-        # Ending spd-say does not silence the speech service; asking it to stop does.
-        quiet = await asyncio.create_subprocess_exec(
-            "spd-say", "--stop", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL)
-        await asyncio.shield(_within(quiet, 2.0))
-        raise
-    finally:
-        await _ended(speaker)
-
-
-async def _within(process: asyncio.subprocess.Process, seconds: float) -> None:
-    try:
-        async with asyncio.timeout(seconds):
-            await process.wait()
-    except TimeoutError:
-        await _ended(process)
 
 
 async def _ended(process: asyncio.subprocess.Process) -> None:

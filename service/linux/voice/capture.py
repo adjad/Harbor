@@ -28,6 +28,7 @@ MIC_STOPPED = "The microphone stopped."
 _PROBE_S = 3.0
 _PROBE_KEPT_S = 2.0
 _START_S = 5.0
+_STALL_S = 3.0                  # a microphone delivers sound all the time, silence too
 
 
 class CaptureError(Exception):
@@ -150,7 +151,10 @@ def _raw(program: str) -> list[str]:
     """What makes this pw-record or pw-play handle bare samples on "-". PipeWire 1.4 and
     later wants --raw; before it, bare samples were the only choice and there is no option."""
     if program not in _raw_option:
-        _raw_option[program] = ["--raw"] if "--raw" in (_run(program, "--help") or "") else []
+        said = _run(program, "--help")
+        if said is None:                    # no answer this once: ask again next time
+            return []
+        _raw_option[program] = ["--raw"] if "--raw" in said else []
     return _raw_option[program]
 
 
@@ -207,12 +211,14 @@ class Recorder:
         await self.close()
 
     async def read(self) -> bytes:
-        """The next 20 ms. Raises CaptureError when the recorder ended or never began."""
+        """The next 20 ms. Raises CaptureError when the recorder ended, never began, or
+        a microphone went quiet altogether. What the computer plays may pause for any time."""
         if self._process is None or self._process.stdout is None:
             raise CaptureError(MIC_STOPPED)
         try:
             frame = self._process.stdout.readexactly(audio.FRAME_BYTES)
-            data = await (frame if self._started else asyncio.wait_for(frame, _START_S))
+            limit = _START_S if not self._started else None if self.system else _STALL_S
+            data = await asyncio.wait_for(frame, limit)
         except (asyncio.IncompleteReadError, TimeoutError):
             raise CaptureError(MIC_STOPPED if self._started else "Harbor couldn't start the microphone.",
                                "sound_settings") from None
