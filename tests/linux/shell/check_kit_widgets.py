@@ -1,0 +1,175 @@
+"""The kit on a real display (Xvfb in .github/workflows/linux-shell.yml). Named check_* because the
+service's test environment has no GTK; that workflow runs this folder by name."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    pytest.skip("needs a display: run it under xvfb-run", allow_module_level=True)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "linux"))
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+from harbor_shell.kit import gallery, shot, theme, widgets as w  # noqa: E402
+from harbor_shell.kit.markdown import Markdown, RollingMarkdown  # noqa: E402
+
+assert Gtk.init_check()
+look = theme.install(portal=False)
+
+
+def shown(widget: Gtk.Widget, width: int = 400) -> Gtk.Window:
+    window = Gtk.Window(child=w.Pinned(w.vbox(widget, css="harbor h-surface"), width), decorated=False)
+    window.present()
+    shot.settle(150)
+    return window
+
+
+def walk(widget: Gtk.Widget):
+    yield widget
+    child = widget.get_first_child()
+    while child is not None:
+        yield from walk(child)
+        child = child.get_next_sibling()
+
+
+def test_the_stylesheet_has_no_errors_in_any_setting():
+    for options in ({"contrast": True}, {"reduced_motion": True}, {"text_size": 1.3}, {"text_size": 1.0}):
+        look.set(**options)
+    assert look.css_errors == []
+
+
+def test_a_button_calls_its_action_and_its_title_can_change():
+    pressed = []
+    button = w.button("Send", lambda: pressed.append(1), "primary")
+    button.emit("clicked")
+    w.set_title(button, "Sending…")
+    assert pressed == [1] and button.text_label.get_label() == "Sending…"
+
+
+def test_setting_a_choice_in_code_never_calls_back():
+    heard = []
+    switch = w.Switch("On", False, heard.append)
+    switch.set_on(True)
+    assert switch.get_active() and heard == []
+    switch.set_active(False)
+    assert heard == [False]
+    tabs = w.Segmented([("a", "A"), ("b", "B", 3)], "a", heard.append, name="Tabs")
+    tabs.select("b")
+    assert tabs.selected == "b" and heard == [False]
+    tabs._buttons["a"].set_active(True)
+    assert tabs.selected == "a" and heard == [False, "a"]
+
+
+def test_a_pager_stops_at_both_ends_and_hides_for_one_page():
+    heard = []
+    pager = w.Pager(3, 0, heard.append)
+    pager._back.emit("clicked") if pager._back.get_sensitive() else None
+    pager._next.emit("clicked")
+    pager._next.emit("clicked")
+    assert heard == [1, 2] and not pager._next.get_sensitive()
+    pager.set_page(1, 0)
+    assert not pager.get_visible()
+
+
+def test_return_submits_shift_return_does_not_and_composing_is_left_alone():
+    sent = []
+    field = w.Field("Ask", "Ask anything…", "hello", role="input", multiline=True, submitted=sent.append)
+    press = lambda state=0: field._key(None, Gdk.KEY_Return, 0, Gdk.ModifierType(state), True)  # noqa: E731
+    assert press() and sent == ["hello"]
+    assert not press(Gdk.ModifierType.SHIFT_MASK) and sent == ["hello"]
+    field._preedit(None, "に")
+    assert not press() and sent == ["hello"]
+
+
+def test_long_text_wraps_inside_the_card_instead_of_widening_it():
+    window = shown(w.label("word " * 200, "reading"), 320)
+    assert window.get_width() == 320 and window.get_height() > 200
+    window.destroy()
+
+
+def test_text_from_outside_is_never_read_as_markup():
+    sly = "<b>bold</b> & <a href='file:///etc/passwd'>click</a>"
+    for widget in (w.label(sly), w.row(sly, sly), w.button(sly), w.tag(sly), w.empty_state(sly, sly)):
+        for part in walk(widget):
+            if isinstance(part, Gtk.Label):
+                assert not part.get_use_markup()
+
+
+def test_a_growing_answer_keeps_the_blocks_it_has():
+    view = Markdown("First.\n\n- one")
+    before = [widget for _, widget in view._blocks]
+    view.set_text("First.\n\n- one\n- two\n\n```sh\nls\n```")
+    assert [widget for _, widget in view._blocks][:2] == before
+    for end in range(len(gallery.ANSWER) + 1):
+        view.set_text(gallery.ANSWER[:end])
+    fresh = Markdown(gallery.ANSWER)
+    assert [b for b, _ in view._blocks] == [b for b, _ in fresh._blocks]
+    view.set_text("")
+    assert view.get_first_child() is None
+
+
+def test_an_answers_link_goes_through_the_one_opener():
+    opened = []
+    view = Markdown("[a](https://example.com/x)", open_link=opened.append)
+    for other in ("file:///tmp/x", "https://evil.example\\@bank.example/", "", "mailto:a@example.com"):
+        view._blocks[0][1].emit("activate-link", other)
+    assert opened == []
+    view._blocks[0][1].emit("activate-link", "https://example.com/x")
+    assert opened == ["https://example.com/x"]
+
+
+def test_a_rolling_answer_ends_whole_and_reduced_motion_shows_it_at_once():
+    look.set(reduced_motion=False)
+    rolling = RollingMarkdown("word " * 40)
+    window = shown(rolling)
+    shot.settle(900)
+    assert rolling.full.get_opacity() == 1 and rolling.shown.get_parent() is None
+    window.destroy()
+    look.set(reduced_motion=True)
+    assert RollingMarkdown("word " * 40).full.get_opacity() == 1
+
+
+def test_every_icon_only_button_in_the_gallery_has_a_tip():
+    for build in gallery.SCENES.values():
+        for part in walk(build()):
+            if isinstance(part, w.IconButton):
+                assert part.get_tooltip_text()
+
+
+def test_a_field_is_tall_enough_for_its_lines_at_once():
+    field = w.Field("Notes", "", "One", multiline=True, max_lines=3)
+    window = shown(field)
+    one = field.get_height()
+    field.buffer.set_text("One\ntwo, with a g")
+    shot.settle(60)
+    two = field.get_height()
+    field.buffer.set_text("\n".join("abcdefgh"))
+    shot.settle(60)
+    assert one + 12 < two < field.get_height() < one * 4
+    window.destroy()
+
+
+def test_a_switch_has_a_round_knob():
+    switch = w.Switch("On", True)
+    window = shown(w.hbox(switch))
+    knob = next(child for child in walk(switch) if child.get_css_name() == "slider")
+    assert knob.get_width() == knob.get_height()
+    window.destroy()
+
+
+def test_an_answer_that_takes_focus_is_not_selected():
+    answer = Markdown("Some **words** to read")
+    window = shown(answer)
+    label = next(child for child in walk(answer) if isinstance(child, Gtk.Label))
+    label.grab_focus()
+    bounds = label.get_selection_bounds()
+    assert not (bounds and bounds[0])
+    window.destroy()
