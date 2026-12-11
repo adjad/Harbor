@@ -32,6 +32,7 @@ SETTLE_S = 2.0              # quiet time after a signal before reading
 THREADS = 300
 DEEP_THREADS, DEEP, SHALLOW, AGAIN = 25, 200, 50, 30
 LOAD_WAIT_S = 8.0
+SILENT = 3                  # conversations in a row without an answer end a round
 REFRESH_S = 4.0
 
 OFF = "No phone is connected for texts. Connect one in Harbor's Settings."
@@ -67,9 +68,9 @@ class Source:
         self._loaded: dict[int, tuple] = {}     # thread -> its newest text when last loaded
         self._more: set[int] = set()            # threads that hold more than was read
         self._owner = ""
-        self._read_once = False                 # every conversation was read since the daemon started
+        self._read_once = False                 # every conversation's newest text is known
         self._unpublished = False               # a new text came after the last feed was built
-        self._writing: asyncio.Future | None = None     # the thread now saving a feed
+        self._switching = asyncio.Lock()        # one connect or disconnect at a time
         self._watchers: list[Callable[[Text], None]] = []
         self._file_watchers: list[Callable[[str, str], None]] = []
         self._task: asyncio.Task | None = None
@@ -97,21 +98,28 @@ class Source:
             await asyncio.gather(task, return_exceptions=True)
         self._quiet()
         self._forget()
-        # Cancelling the task doesn't stop a thread that is saving a feed. Whoever erases the
-        # texts next must come after it.
-        if self._writing is not None:
-            await asyncio.wait({self._writing})
+
+    async def connect(self, device: str, name: str) -> None:
+        """Read this phone from now on, in place of any other."""
+        async with self._switching:
+            if (chosen() or {}).get("device") != device:
+                await self.stop()
+            choose(device, name)
+            self.start()
 
     async def disconnect(self) -> None:
         """Stop, forget the phone and erase the texts read from it."""
         from service.providers.messages import send
         from service.tools import cache_store, imessage_tools
+        # At once, before any wait: a send checks it at the last moment.
         _settings_path().unlink(missing_ok=True)
-        await self.stop()
-        send.forget()
-        self._set("off", OFF)
-        await asyncio.to_thread(imessage_tools.cache_messages, "", False, OFF, "not_paired")
-        await asyncio.to_thread(cache_store.save, "messages", "")
+        async with self._switching:
+            _settings_path().unlink(missing_ok=True)
+            await self.stop()
+            send.forget()
+            self._set("off", OFF)
+            await asyncio.to_thread(imessage_tools.cache_messages, "", False, OFF, "not_paired")
+            await asyncio.to_thread(cache_store.save, "messages", "")
 
     def _quiet(self) -> None:
         stop, self._stop_listening = self._stop_listening, None
@@ -227,22 +235,27 @@ class Source:
         await asyncio.sleep(SETTLE_S)
         for text in await asyncio.to_thread(link.newest, device):
             self._keep(text, self._owner)
+        self._read_once = True          # enough to send: a send reads its own conversation again
         first = not self._loaded
         if first:
             await self._publish()
         loaded = await self._load(device)
-        self._read_once = True
         if loaded or not first:
             await self._publish()
 
     async def refresh(self, device: str, person: str) -> bool:
         """Read one person's newest texts again, so that everything already on the phone is
-        known. False when the phone didn't answer in time."""
+        known. False when the phone didn't answer in time, so that may not be so."""
         mine = [t for t in self._newest() if t.people == (person,) and not t.group]
         if not mine:
             # No conversation was found by the last full reading. One begun since then
             # announces itself, and asking for all of them brings back any that did not.
+            # KDE Connect says nothing when that finds nothing new, so another conversation
+            # is asked for after it: its answer shows that the phone is there and reached it.
             await asyncio.to_thread(self.link.request_all, device)
+            others = self._newest()
+            if not others or await self._load_thread(device, others[0].thread, 1, REFRESH_S) is None:
+                return False
             await asyncio.sleep(min(SETTLE_S, REFRESH_S))
             mine = [t for t in self._newest() if t.people == (person,) and not t.group]
         for top in mine:
@@ -260,7 +273,7 @@ class Source:
 
     async def _load(self, device: str) -> bool:
         cutoff = (time.time() - feed.WINDOW_DAYS * 86400) * 1000
-        loaded = False
+        loaded, silent = False, 0
         for place, top in enumerate(self._newest()[:THREADS]):
             if top.date_ms < cutoff or len(self._texts) >= feed.RECORD_LIMIT:
                 break
@@ -271,7 +284,13 @@ class Source:
             held = await self._load_thread(device, top.thread, want)
             if held is None:
                 self._more.add(top.thread)
+                silent += 1
+                if silent == SILENT:
+                    # The phone has most likely gone: say so now, not after every conversation.
+                    await asyncio.to_thread(self.link.check, device)
+                    break
                 continue
+            silent = 0
             if not before:
                 (self._more.add if held >= want else self._more.discard)(top.thread)
             self._loaded[top.thread] = top.key
@@ -323,8 +342,14 @@ class Source:
         self._set("ok", "")
 
     async def _save(self, write: Callable[[], None]) -> None:
-        self._writing = asyncio.get_running_loop().run_in_executor(None, write)
-        await asyncio.shield(self._writing)
+        writing = asyncio.get_running_loop().run_in_executor(None, write)
+        try:
+            await asyncio.shield(writing)
+        except asyncio.CancelledError:
+            # Cancelling doesn't stop the thread. Whoever erases the texts waits for this
+            # task, so it must not end before the save has.
+            await asyncio.wait({writing})
+            raise
 
     async def _publish_failure(self, kind: str, reason: str) -> None:
         from service.tools.imessage_tools import cache_messages

@@ -57,8 +57,7 @@ async def start(values: dict[str, str], account_id: str | None = None) -> Any:
     old = source.chosen()
     if old is not None and old["device"] != phone.id:
         await source.SOURCE.disconnect()
-    await asyncio.to_thread(source.choose, phone.id, phone.name)
-    source.SOURCE.start()
+    await source.SOURCE.connect(phone.id, phone.name)
     return Result(state="ok", detail=f"Harbor can now read and send texts through {phone.name}. "
                                      "It asks you before it sends one.")
 

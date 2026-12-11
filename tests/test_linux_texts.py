@@ -138,6 +138,8 @@ async def ready(phone):
 
 @pytest.mark.parametrize("bad", ["", "Ana", "ana@example.com", None, 5, "12025550123;ext=4",
                                  "555-0123/0188", "5550123\n5550188", "5550123\u20285550188", "+44 (0)7700 900123",
+                                 "(+44) (0)7700 900123", "\u200e+44 (0)7700 900123", "00 44 (0)7700 900123",
+                                 "+44 (07700) 900123", "5550123 5550188",
                                  "+12025550123\n+12025550188", "tel:+12025550123", "٠١٢٣٤٥٦٧٨٩"])
 def test_a_text_goes_only_to_something_that_is_a_phone_number(bad):
     with pytest.raises(ValueError):
@@ -147,6 +149,15 @@ def test_a_text_goes_only_to_something_that_is_a_phone_number(bad):
 def test_a_full_number_and_a_short_code_are_dialable():
     assert numbers.dialable("+1 (202) 555-0123") == ANA
     assert numbers.dialable("22821") == "22821"
+    assert numbers.dialable("(0044) 7700 900123") == "00447700900123"
+    assert numbers.dialable("(07700) 900123") == "07700900123"
+
+
+def test_a_zero_that_is_not_dialled_is_refused_without_brackets_but_italy_keeps_its_own():
+    pytest.importorskip("phonenumbers")
+    with pytest.raises(ValueError):
+        numbers.dialable("+44 07700 900123")
+    assert numbers.dialable("+39 06 5550 1234") == "+390655501234"
 
 
 # -- the feed --------------------------------------------------------------------------
@@ -431,6 +442,65 @@ def test_with_the_conversation_unread_a_copy_proves_nothing_but_is_still_claimed
     finally:
         source.REFRESH_S = before
     assert len(phone.sent) == 1
+
+
+@pytest.mark.parametrize("answers, delivery", [(True, "sent"), (False, "uncertain")])
+def test_a_silent_phone_proves_nothing_about_someone_new(phone, monkeypatch, answers, delivery):
+    """The same words typed by hand a moment ago to a person Harbor knows no texts with."""
+    monkeypatch.setattr(source, "REFRESH_S", 0.05)
+    typed = text("On my way", thread=9, uid=80, ago=1, people=(BEN,), kind=SENT, read=True)
+
+    async def go():
+        await ready(phone)
+        if not answers:
+            phone.request = lambda *a: None
+        phone.after_send = [copy(uid=81, thread=9) if answers else lambda number, body: typed]
+        return await send.send_message(event(BEN))
+    assert asyncio.run(go())["delivery"] == delivery
+
+
+def test_a_phone_that_goes_silent_ends_the_round_and_does_not_hold_up_sends(phone):
+    phone.held = [text(f"hello {n}", thread=n, uid=n, people=(f"+1202555{n:04}",)) for n in range(100, 130)]
+    phone.request = lambda device, thread, count: phone.asked.append(("thread", thread, count))
+
+    async def go():
+        real = source.SOURCE._load
+
+        async def loading(device):
+            assert source.SOURCE.listening          # sends don't wait for the long reading
+            phone.problem = OFFLINE
+            return await real(device)
+        source.SOURCE._load = loading
+        with pytest.raises(Unavailable):
+            await source.SOURCE._round(DEVICE)
+    asyncio.run(go())
+    assert len([a for a in phone.asked if a[0] == "thread"]) == source.SILENT
+
+
+def test_connecting_during_a_disconnect_comes_after_its_erase(phone, monkeypatch):
+    import time
+    real = imessage_tools.cache_messages
+
+    def slow(lines, available, *a, **k):
+        if not available:
+            time.sleep(0.3)
+        return real(lines, available, *a, **k)
+
+    async def go():
+        source.SOURCE.start()
+        await asyncio.sleep(0.1)
+        monkeypatch.setattr(imessage_tools, "cache_messages", slow)
+        leaving = asyncio.create_task(source.SOURCE.disconnect())
+        await asyncio.sleep(0.05)
+        await source.SOURCE.connect(DEVICE, "Test phone")
+        assert leaving.done()
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if "Lunch" in imessage_tools._lines:
+                break
+        await source.SOURCE.stop()
+    asyncio.run(go())
+    assert "Lunch" in imessage_tools._lines and source.chosen()
 
 
 def test_disconnecting_stops_a_send_that_has_not_left(phone):
