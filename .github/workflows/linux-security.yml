@@ -83,7 +83,8 @@ jobs:
           cache: pip
           cache-dependency-path: build-support/requirements-linux-test.lock
       - name: Install dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
       - name: Both forms with systemd 258 or later
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
