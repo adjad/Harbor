@@ -4,6 +4,10 @@ Capture runs in the service (`/meetings/record`), so this page only starts it, s
 reads it. Leaving the page does not stop a meeting: on show the page reads the state and
 carries on from there. It polls only while a meeting is recording or being written and the
 page is shown.
+
+IMPORTANT: where the audio goes is said only while it is known. Showing the page, a restart of
+the service and a read that fails each make it unknown again, and Start waits until it is known.
+Start sends what the person was shown, so the service can refuse if that has changed.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ from harbor_shell.pages.settings import spec
 
 POLL_RECORDING = 1.0
 POLL_WRITING = 2.0
+ASK_AGAIN = 2.0              # seconds before asking again where the audio goes
 SILENT_AFTER = 15            # seconds without any sound before the page says so
 QUIET = 0.02                 # a level below this is not sound
 HEARD_SHOWN = 1500           # characters of the words so far kept on screen
@@ -23,6 +28,8 @@ CONSENT = "Please tell the other people in the meeting that you are recording."
 NO_MIC = "No microphone is connected, so Harbor hears nothing."
 SILENT = "The microphone is silent. Check that it is not muted."
 NOT_ANSWERING = "Harbor isn't answering. Trying again."
+GOES_UNKNOWN = "No audio is kept. Harbor is checking whether the audio leaves this computer."
+START_WAITS = " You can start once it knows."
 
 
 def span(seconds: float) -> str:
@@ -111,6 +118,7 @@ class MeetModel(spec.Model):
         self.loaded = False                 # the recording state has been read once
         self.failed = ""                    # why it could not be read at first
         self.phase = "idle"                 # idle | starting | recording | writing
+        self.starting = False               # Start was sent and has no answer yet
         self.gen = 0                        # raised when an earlier answer must not count
         self.reading = False
         self.cancel = None                  # the pending poll timer
@@ -129,6 +137,8 @@ class MeetModel(spec.Model):
         self.past: list[dict] = []
         self.audio_to: str | None = None
         self.audio_known = False
+        self.sent_to = ""                   # who got audio of the meeting being recorded, as seen here
+        self.cancel_ask = None              # the pending timer for asking again where audio goes
         self.current: dict | None = None
         self.opening = ""
         self.rewriting = ""
@@ -138,31 +148,50 @@ class MeetModel(spec.Model):
         ctx.on_show(self.show)
         ctx.on_hide(self.hide)
         ctx.events.on("recording", lambda _data: self.read_state())
+        ctx.events.on("service", self.service_changed)
+        ctx.events.on("connected", lambda _data: self.read_again())
 
     # --- showing and hiding -------------------------------------------------------
 
     def show(self) -> None:
         self.shown = True
-        self.read_state()
-        self.read_list()
+        self.read_again()
+
+    def read_again(self) -> None:
+        """Nothing read before counts for where the audio goes."""
+        self.forget_audio()
+        if self.shown:
+            self.read_state()
+            self.read_list()
+            self.changed()
+
+    def service_changed(self, data: dict) -> None:
+        self.gen += 1                       # an answer from before the restart is an old one
+        if data.get("state") == "ready":
+            self.read_again()
+        else:
+            self.forget_audio()
+            self.changed()
 
     def hide(self) -> None:
         self.shown = False
         self.gen += 1
+        self.forget_audio()
         self.stop_timer()
 
     def stop_timer(self) -> None:
-        if self.cancel:
-            self.cancel()
-            self.cancel = None
+        for name in ("cancel", "cancel_ask"):
+            if getattr(self, name):
+                getattr(self, name)()
+                setattr(self, name, None)
 
     def wanted(self) -> bool:
-        return self.shown and self.phase in ("recording", "writing")
+        return self.shown and self.phase in ("starting", "recording", "writing")
 
     def schedule(self) -> None:
         if self.cancel or not self.wanted():
             return
-        self.cancel = self.ctx.after(POLL_RECORDING if self.phase == "recording" else POLL_WRITING, self.poll)
+        self.cancel = self.ctx.after(POLL_WRITING if self.phase == "writing" else POLL_RECORDING, self.poll)
 
     def poll(self) -> None:
         self.cancel = None
@@ -188,13 +217,40 @@ class MeetModel(spec.Model):
             self.reading = False
             if mine != self.gen:
                 return self.read_state()
+            self.forget_audio()
             if self.loaded:
                 self.trouble = NOT_ANSWERING
             else:
                 self.failed = says
+            self.ask_audio_later()
             self.schedule()
 
         self.get("/meetings/record", done, failed)
+
+    # --- where the audio goes ---------------------------------------------------------
+
+    def forget_audio(self) -> None:
+        self.audio_known, self.audio_to = False, None
+        self.list_seq += 1                  # an answer on its way was true before this
+
+    def hear_audio(self, data: dict) -> None:
+        """Both reads carry "audio_destination": a name, or null when nothing leaves this computer."""
+        destination = data.get("audio_destination", "")
+        if destination is None or isinstance(destination, str) and destination.strip():
+            self.audio_known, self.audio_to = True, destination and destination.strip()
+        else:
+            self.audio_known, self.audio_to = False, None
+        if self.phase == "recording" and self.audio_to:
+            self.sent_to = self.audio_to
+
+    def ask_audio_later(self) -> None:
+        if self.shown and not self.audio_known and not self.cancel_ask and self.phase == "idle":
+            self.cancel_ask = self.ctx.after(ASK_AGAIN, self.ask_audio)
+
+    def ask_audio(self) -> None:
+        self.cancel_ask = None
+        if self.shown and not self.audio_known and self.phase == "idle":
+            self.read_list()
 
     def read_list(self) -> None:
         self.list_seq += 1
@@ -206,17 +262,24 @@ class MeetModel(spec.Model):
             listed = data.get("meetings") or []
             rows = [m for m in listed if isinstance(m, dict) and m.get("status") != "recording"]
             self.past = sorted(rows, key=lambda m: m.get("started_at") or 0, reverse=True)
-            destination = data.get("audio_destination")
-            self.audio_to = destination.strip() if isinstance(destination, str) and destination.strip() else None
-            self.audio_known = True
+            if self.phase == "idle":        # during a meeting the recording itself says it
+                self.hear_audio(data)
+                self.ask_audio_later()
 
-        self.get("/meetings", done, lambda _says: None)
+        def failed(_says: str) -> None:
+            if mine == self.list_seq and self.phase == "idle":
+                self.forget_audio()
+                self.ask_audio_later()
+
+        self.get("/meetings", done, failed)
 
     def apply(self, data: dict) -> None:
         state, mid = data.get("state"), str(data.get("id") or "")
         if state == "recording":
             if mid != self.live_id:
-                self.heard, self.last_sound = "", 0.0
+                self.heard, self.last_sound, self.sent_to = "", 0.0, ""
+            if self.phase == "starting":
+                self.message = ""           # it did start, whatever the answer to Start was
             self.phase, self.live_id = "recording", mid
             self.seconds = float(data.get("seconds") or 0)
             self.level = max(0.0, min(1.0, float(data.get("level") or 0)))
@@ -227,17 +290,22 @@ class MeetModel(spec.Model):
             if self.level >= QUIET or self.seconds < self.last_sound:
                 self.last_sound = self.seconds
             self.current, self.opening = None, ""
+            self.hear_audio(data)
         elif state == "writing":
             self.phase, self.live_id = "writing", mid or self.live_id
             self.level = 0.0
             self.detail = str(data.get("detail") or self.detail)
         elif state == "idle" and self.phase in ("recording", "writing"):
             self.ended(str(data.get("detail") or self.detail))
+        elif state == "idle" and self.phase == "starting" and not self.starting:
+            self.phase = "idle"             # Start never reached the service, or was refused
+            self.read_list()
 
     def ended(self, detail: str) -> None:
         """The meeting is over: show its notes."""
         mid, self.phase, self.level = self.live_id, "idle", 0.0
         self.message, self.live_id = detail, ""
+        self.forget_audio()
         if mid:
             self.open_meeting(mid)
         self.read_list()
@@ -245,16 +313,19 @@ class MeetModel(spec.Model):
     # --- start and stop -----------------------------------------------------------
 
     def do_start(self) -> None:
-        if self.phase != "idle" or self.rewriting:
+        if self.phase != "idle" or self.rewriting or not self.audio_known:
             return
         self.gen += 1
         mine = self.gen
+        self.starting = True
         self.phase, self.message, self.current = "starting", "", None
         self.heard, self.seconds, self.level, self.missed, self.detail = "", 0.0, 0.0, 0.0, ""
-        self.last_sound, self.live_id = 0.0, ""
-        body = {"title": " ".join(self.draft("title").split())[:80], "system_audio": self.include_call}
+        self.last_sound, self.live_id, self.sent_to = 0.0, "", ""
+        body = {"title": " ".join(self.draft("title").split())[:80], "system_audio": self.include_call,
+                "audio_destination": self.audio_to}
 
         def done(data: dict) -> None:
+            self.starting = False
             if mine != self.gen:
                 return self.read_state()            # the page was left meanwhile: the state will say
             self.live_id = str(data.get("id") or "")
@@ -265,8 +336,11 @@ class MeetModel(spec.Model):
             self.schedule()
 
         def failed(says: str) -> None:
-            if mine == self.gen:
-                self.phase, self.message = "idle", says
+            # A lost answer doesn't mean it didn't start, so only the service's word ends this.
+            self.starting, self.message = False, says
+            self.gen += 1
+            self.forget_audio()
+            self.read_state()
 
         self.post("/meetings/record", body, done, failed)
 
@@ -291,8 +365,7 @@ class MeetModel(spec.Model):
 
     def do_reload(self) -> None:
         self.failed = ""
-        self.read_state()
-        self.read_list()
+        self.read_again()
 
     def do_call(self, on: bool) -> None:
         self.include_call = bool(on)
@@ -426,8 +499,11 @@ class MeetModel(spec.Model):
 
     def privacy_line(self) -> str:
         if not self.audio_known:
-            return "No audio is kept."
+            return GOES_UNKNOWN + (START_WAITS if self.phase == "idle" else "")
         if self.audio_to is None:
+            if self.phase == "recording" and self.sent_to:
+                return (f"No audio is kept. Some of this meeting was sent to {self.sent_to}. "
+                        "From now on nothing leaves this computer.")
             return "No audio is kept and nothing leaves this computer."
         return (f"No audio is kept. While {self.audio_to} handles everything, "
                 f"the audio and the words are sent to {self.audio_to}.")
@@ -440,7 +516,8 @@ class MeetModel(spec.Model):
                      controls=(spec.Switch("Include the other side of a call", self.include_call, ("call",)),)),
             spec.Note(CONSENT),
             spec.Note(self.privacy_line()),
-            spec.Controls((spec.Button("Start meeting", ("start",), style="primary", icon="record"),)),
+            spec.Controls((spec.Button("Start meeting", ("start",), style="primary", icon="record",
+                                       enabled=self.audio_known),)),
         ), key="start")
         return spec.View(body=(*self.lines(), card, *self.past_blocks()))
 
@@ -476,7 +553,8 @@ class MeetModel(spec.Model):
 
     def recording_view(self) -> spec.View:
         if self.phase == "starting":
-            return spec.View(body=(*self.lines(), spec.Spinner("Starting the meeting")))
+            return spec.View(body=(*self.lines(), spec.Spinner(
+                "Starting the meeting" if self.starting else "Checking whether the meeting started")))
         rows: list[Any] = [spec.Row("Listening", clock(self.seconds), icon="record"), spec.Level(self.level)]
         trouble, tone = self.mic_line()
         if trouble:

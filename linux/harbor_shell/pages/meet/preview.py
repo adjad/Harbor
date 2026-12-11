@@ -28,12 +28,23 @@ def start(ctx):
 
 def recording(ctx):
     _with(ctx, {"state": "recording", "id": "ccc", "seconds": 754, "level": 0.6, "mic": True, "system": True,
-                "heard": "So the venue holds forty people, and we have thirty-two who said yes.", "missed_s": 0})
+                "heard": "So the venue holds forty people, and we have thirty-two who said yes.", "missed_s": 0,
+                "audio_destination": None})
+
+
+def recording_to_a_provider(ctx):
+    _with(ctx, {"state": "recording", "id": "ccc", "seconds": 754, "level": 0.6, "mic": True, "system": False,
+                "heard": "So the venue holds forty people.", "missed_s": 0, "audio_destination": "OpenRouter"})
+
+
+def unknown(ctx):
+    _with(ctx, {"state": "idle"})
+    ctx.api.reply("GET", "/meetings", {"detail": ""}, 503)
 
 
 def no_microphone(ctx):
     _with(ctx, {"state": "recording", "id": "ccc", "seconds": 4, "level": 0, "mic": False, "system": False,
-                "heard": "", "missed_s": 0})
+                "heard": "", "missed_s": 0, "audio_destination": None})
 
 
 def notes(ctx):
@@ -46,4 +57,5 @@ def delete(ctx):
     return lambda page: page.model.act(("ask", "delete:bbb"))
 
 
-SCENES = {**whole({"start": start, "recording": recording, "no-microphone": no_microphone, "notes": notes, "delete": delete}), "notes-short": short(notes)}
+SCENES = {**whole({"start": start, "recording": recording, "recording-cloud": recording_to_a_provider,
+                   "unknown": unknown, "no-microphone": no_microphone, "notes": notes, "delete": delete}), "notes-short": short(notes)}

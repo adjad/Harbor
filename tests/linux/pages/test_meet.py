@@ -1,12 +1,14 @@
 """The Meet page's model, driven the way a person drives it."""
 from __future__ import annotations
 
-from tests.linux.pages.fakes import FakeContext, check_words, press, said, type_in  # sets the import path
+import pytest
+
+from tests.linux.pages.fakes import FakeContext, check_words, nodes, press, said, type_in  # sets the import path
 from harbor_shell.pages.meet.model import MeetModel, notes_markdown  # noqa: E402
 from harbor_shell.pages.settings import spec  # noqa: E402
 
 IDLE = {"state": "idle", "id": "", "seconds": 0, "level": 0.0, "mic": True, "system": False,
-        "heard": "", "missed_s": 0.0, "detail": ""}
+        "heard": "", "missed_s": 0.0, "detail": "", "audio_destination": None}
 
 
 def recording(mid="aaa", **more):
@@ -49,13 +51,115 @@ def test_audio_that_leaves_is_named():
     assert "sent to OpenRouter" in said(m)
 
 
+HERE, WAITS = "nothing leaves this computer", "Harbor is checking whether the audio leaves this computer."
+TO_CLOUD = {"meetings": [], "audio_destination": "OpenRouter"}
+
+
+def may_start(m):
+    return any(isinstance(n, spec.Button) and n.action == ("start",) and n.enabled for n in nodes(m.view()))
+
+
+def test_a_failed_read_after_a_restart_never_keeps_the_old_answer():
+    """Everything was just turned on: the service restarts, and for a moment nothing answers."""
+    ctx, m, _ = page()
+    assert HERE in said(m) and may_start(m)
+    ctx.events.send("service", {"state": "starting"})
+    assert HERE not in said(m) and WAITS in said(m) and not may_start(m)
+    ctx.routes["GET /meetings"] = (503, {})
+    ctx.events.send("service", {"state": "ready"})
+    assert HERE not in said(m) and not may_start(m)
+    m.act(("start",))                       # Enter in the title box asks for it too
+    assert not [s for s in ctx.sent if s[0] == "POST"]
+    check_words(m)
+    ctx.routes["GET /meetings"] = TO_CLOUD
+    ctx.tick()                              # it asks again by itself
+    assert "sent to OpenRouter" in said(m) and may_start(m)
+
+
+@pytest.mark.parametrize("answer", [(0, None), (503, {}), {"meetings": []}, {"meetings": [], "audio_destination": " "}])
+def test_showing_the_page_again_asks_afresh(answer):
+    ctx, m, _ = page()
+    ctx.hide()
+    ctx.routes["GET /meetings"] = answer
+    ctx.show()
+    assert HERE not in said(m) and WAITS in said(m) and not may_start(m)
+
+
+def test_an_answer_from_before_the_restart_does_not_count():
+    ctx, m, _ = page()
+    ctx.slow = True
+    m.read_list()
+    ctx.slow = False
+    ctx.routes["GET /meetings"] = (503, {})
+    ctx.events.send("service", {"state": "starting"})
+    ctx.answer()                            # the old "nothing leaves" arrives only now
+    assert HERE not in said(m) and not may_start(m)
+
+
+def test_start_says_what_the_person_was_shown_and_a_refusal_shows_the_new_place():
+    ctx, m, _ = page()
+    ctx.routes["GET /meetings"] = TO_CLOUD
+    ctx.routes["POST /meetings/record"] = (409, {"detail": "Where the audio goes has changed. Check it first."})
+    press(m, "start")
+    assert [b["audio_destination"] for method, _, b in ctx.sent if method == "POST"] == [None]
+    assert "has changed" in said(m) and "sent to OpenRouter" in said(m) and HERE not in said(m)
+    press(m, "start")
+    assert ctx.sent[-3][2]["audio_destination"] == "OpenRouter"
+
+
+def test_the_line_follows_a_change_during_a_recording():
+    ctx, m, box = page(state=recording())
+    assert HERE in said(m)
+    box["state"] = recording(audio_destination="OpenRouter")
+    ctx.tick()
+    assert "sent to OpenRouter" in said(m) and HERE not in said(m)
+    box["state"] = recording(audio_destination=None)
+    ctx.tick()
+    assert "Some of this meeting was sent to OpenRouter" in said(m)
+    check_words(m)
+    box["state"] = {k: v for k, v in recording().items() if k != "audio_destination"}
+    ctx.tick()
+    assert WAITS in said(m) and HERE not in said(m)
+    box["state"] = (503, {})
+    ctx.tick()
+    assert WAITS in said(m) and "isn't answering" in said(m) and ctx.timers
+
+
+def test_a_lost_answer_to_start_finds_the_recording():
+    ctx, m, box = page({"POST /meetings/record": (0, None)})
+    box["state"] = (0, None)                # nothing answers at first
+    press(m, "start")
+    assert "Checking whether the meeting started" in said(m) and "Start meeting" not in said(m)
+    check_words(m)
+    box["state"] = recording()              # it had started
+    ctx.tick()
+    assert "Listening" in said(m) and spec.find(m.view(), "stop") and "isn't answering" not in said(m)
+
+
+def test_a_start_that_never_arrived_can_be_pressed_again():
+    ctx, m, box = page({"POST /meetings/record": (0, None)})
+    press(m, "start")
+    assert "isn't answering" in said(m) and may_start(m)
+
+
+def test_leaving_while_it_starts_never_leaves_the_page_stuck():
+    ctx, m, _ = page({"POST /meetings/record": (409, {"detail": "No microphone."})})
+    ctx.slow = True
+    press(m, "start")
+    ctx.hide()
+    ctx.slow = False
+    ctx.answer()
+    ctx.show()
+    assert may_start(m)
+
+
 def test_loading_then_failure_offers_try_again():
     ctx = FakeContext({"GET /meetings/record": (503, {}), "GET /meetings": (503, {})})
     m = MeetModel(ctx)
     ctx.show()
     assert "isn't answering" in said(m)
     check_words(m)
-    ctx.routes["GET /meetings/record"] = IDLE
+    ctx.routes.update({"GET /meetings/record": IDLE, "GET /meetings": {"meetings": [], "audio_destination": None}})
     press(m, "reload")
     assert "Start meeting" in said(m)
 
@@ -66,7 +170,8 @@ def test_start_sends_title_and_call_choice_then_polls():
     press(m, "call", value=True)
     box["state"] = recording()
     press(m, "start")
-    assert ("POST", "/meetings/record", {"title": "Launch plan", "system_audio": True}) in ctx.sent
+    assert ("POST", "/meetings/record", {"title": "Launch plan", "system_audio": True,
+                                                 "audio_destination": None}) in ctx.sent
     text = said(m)
     assert "Listening" in text and "0:12" in text and "Hello Sam." in text and "Stop" in text
     assert "Hearing the microphone only." in text
