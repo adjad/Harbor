@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 from types import SimpleNamespace
 
 import pytest
@@ -243,6 +244,22 @@ def test_bubblewrap_empty_view_holds_only_what_is_named(tmp_path):
     assert not any(path in (top + "/read", top + "/write", top + "/read/secret") for _, path in pairs)
     assert argv[argv.index("--chdir") - 2:argv.index("--chdir")] == ["--remount-ro", "/"]
     assert ("--bind", "/") not in {(argv[i], argv[i + 1]) for i in range(len(argv) - 1)}
+
+
+def test_a_form_is_proven_with_the_rules_that_will_be_used(ready, monkeypatch):
+    """All of them: without `give`, an archive install's helper was out of its own reach."""
+    rules = {"view": "host", "hide": ["/a/store"], "freeze": ["/a/rc"], "give": ["/a/store/program"]}
+    asked = []
+    monkeypatch.setattr(S, "_shell_rules", lambda: rules)
+    monkeypatch.setattr(S, "_command", lambda form, argv, **given: asked.append(given) or ["true"])
+    monkeypatch.setattr(S.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no"))
+    listening = MagicMock()
+    listening.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 9)
+    monkeypatch.setattr(S.socket, "socket", lambda *a: listening)
+    assert S._try(S.Form("bwrap", "/usr/bin/bwrap", True, False)) == "exit 1: no"
+    given = asked[0]
+    for name, value in rules.items():
+        assert value == given[name] if isinstance(value, str) else {*value} <= {*given[name]}, name
 
 
 # -- what each kind of program is given ---------------------------------------------------------
