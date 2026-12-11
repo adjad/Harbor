@@ -15,23 +15,27 @@ case "$ID" in
         apt-get -y -qq install --no-install-recommends /dist/*.deb >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { apt-get -y -qq install --no-install-recommends "$@" >>/out/install.log 2>&1; }
         screen="xvfb imagemagick fonts-dejavu-core adwaita-icon-theme dbus"
+        again() { apt-get -y -qq install --reinstall /dist/*.deb; }
         remove() { apt-get -y -qq remove harbor; } ;;
     fedora)         # util-linux: the container has no su
-        dnf -y -q install --setopt=install_weak_deps=False util-linux /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
+        dnf -y -q install --setopt=install_weak_deps=False util-linux procps-ng /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { dnf -y -q install --setopt=install_weak_deps=False "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-sans-fonts adwaita-icon-theme dbus-daemon"
+        again() { rpm -U --replacepkgs /dist/*.rpm; }
         remove() { dnf -y -q remove harbor; } ;;
     opensuse*)
         zypper --non-interactive --quiet refresh
         zypper --non-interactive --quiet --no-gpg-checks install --no-recommends --allow-unsigned-rpm /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { zypper --non-interactive --quiet install --no-recommends "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-fonts adwaita-icon-theme dbus-1-daemon"
+        again() { rpm -U --replacepkgs /dist/*.rpm; }
         remove() { zypper --non-interactive --quiet remove harbor; } ;;
     arch)
         pacman -Syu --noconfirm >/out/install.log 2>&1
         pacman -U --noconfirm /dist/*.pkg.tar.zst >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { pacman -S --noconfirm --needed "$@" >>/out/install.log 2>&1; }
         screen="xorg-server-xvfb imagemagick ttf-dejavu adwaita-icon-theme dbus"
+        again() { pacman -U --noconfirm /dist/*.pkg.tar.zst; }
         remove() { pacman -R --noconfirm harbor; } ;;
     *) echo "no recipe for $ID" >&2; exit 2 ;;
 esac
@@ -79,8 +83,15 @@ as_person "Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
 cp /tmp/window.png "/out/window-$ID.png"
 pkill -u person || true
 
+# The same scripts run as for a new version; what they must not do is clean up as for a removal.
+step "install over it"
+rm "$tree/engine/llama-server.real" "$tree/engine/openai_server.py"
+again >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
+as_person harbor version
+as_person "$tree/engine/llama-server --version"
+test -f /usr/share/applications/com.harbor.assistant.desktop
+
 step "remove"
-mv "$tree/engine/llama-server.real" "$tree/engine/llama-server"
 remove
 for left in /usr/lib/harbor /usr/bin/harbor /usr/share/applications/com.harbor.assistant.desktop /usr/share/doc/harbor; do
     if [ -e "$left" ] || [ -L "$left" ]; then echo "still here after removing: $left" >&2; exit 1; fi

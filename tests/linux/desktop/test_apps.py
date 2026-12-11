@@ -668,6 +668,12 @@ def test_without_windows_the_list_comes_from_control_groups(me, desk):
 
 
 def test_which_tools_work_here(me, desk, monkeypatch):
+    entry = me.entry("z", "Z")
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+        monkeypatch.delenv(name, raising=False)
+    assert "not running inside a desktop session" in apps.available()["open_app"]
+    monkeypatch.setenv("DISPLAY", ":9")
+    entry.unlink()
     assert "found no installed apps" in apps.available()["open_app"]
     me.entry("a", "A")
     me.process(1010, unit="app-a-1.scope", exe="a")
