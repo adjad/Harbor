@@ -69,7 +69,7 @@ _NO_STUDY = "The Study tab " + _NOT_YET
 MAC_ONLY_TOOLS = {
     "open_app": _NEEDS_MACOS,
     "quit_app": _NEEDS_MACOS,
-    "run_applescript": _NEEDS_MACOS,
+    "run_applescript": "AppleScript runs only on a Mac, so the Linux build of Harbor can't run it.",
     "find_files": _NEEDS_MACOS,
     "text_to_speech": _NEEDS_MACOS,
     "clipboard_read": _NEEDS_MACOS,
@@ -151,6 +151,8 @@ MAC_ONLY_TOOLS = {
     "study_make": _NO_STUDY,
     "study_slides": _NO_STUDY,
 }
+# Dropped on Linux for good. No feature file may name these.
+DROPPED_TOOLS = frozenset({"run_applescript"})
 # Registered only on Linux (the desktop part's tools), so the Mac's tool list stays as it is.
 LINUX_ONLY_TOOLS = frozenset({"set_level", "media_control", "lock_or_sleep"})
 

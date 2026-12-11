@@ -326,6 +326,42 @@ def test_every_real_feature_file_keeps_to_the_interface():
             assert name and state in {"ok", "limited", "missing"} and text.strip(), area
 
 
+# Tools hidden on Linux that no feature file names yet. Only take names out: each part's
+# feature file removes its own, and the list is empty when the Linux build is finished.
+UNOWNED = frozenset("""
+add_calendar_event add_reminder append_note cancel_event cancel_scheduled_send
+clear_past_reminders clear_reminders clipboard_read clipboard_write collect_task_evidence
+commit_private_meeting complete_reminder contact_dates correct_pattern create_note create_tool
+daily_brief delete_note describe_me draft_email draft_message email_triage find_files
+find_free_time forward_email get_my_day_plan get_past_events get_recent_activity get_upcoming
+harbor_skills list_contacts list_running_apps list_scheduled_sends lookup_contact
+manage_contacts manage_timers my_patterns open_app organize_files plan_meeting predict_my_day
+quit_app read_email_attachments read_message_attachments reply_to_email route_to_arrive
+run_shell save_email_attachment scan_subscriptions schedule_send screen_capture
+search_browser_history search_coverage search_notes search_reminders send_email send_message
+set_timer study_make study_slides summarize_emails summarize_messages system_status
+text_to_speech toggle_setting triage_inbox update_event update_reminder use_skill view_emails
+view_messages window_control
+""".split())
+
+
+def test_every_hidden_tool_has_an_owner_or_is_dropped_for_good():
+    capabilities.use_features(None)
+    owned = [tool for tools in capabilities.declared().values() for tool in tools]
+    assert len(owned) == len(set(owned)), "two feature files declare the same tool"
+    assert not set(owned) & hostplatform.DROPPED_TOOLS
+    assert hostplatform.DROPPED_TOOLS <= set(hostplatform.MAC_ONLY_TOOLS) and not UNOWNED & hostplatform.DROPPED_TOOLS
+    assert UNOWNED <= set(hostplatform.MAC_ONLY_TOOLS), "UNOWNED names a tool that is not hidden"
+    gaps = set(hostplatform.MAC_ONLY_TOOLS) - set(owned) - hostplatform.DROPPED_TOOLS
+    assert gaps <= UNOWNED, f"no feature file owns {sorted(gaps - UNOWNED)}"
+
+
+def test_a_tool_dropped_for_good_never_says_not_yet():
+    for tool in hostplatform.DROPPED_TOOLS:
+        why = hostplatform.MAC_ONLY_TOOLS[tool]
+        assert "yet" not in why and why[0].isupper() and why.endswith("."), tool
+
+
 # -- what the service does with them -------------------------------------------------
 
 def routed(*paths, method="get", **more):
