@@ -13,7 +13,7 @@ from service.agent import loop
 from service.engine.linux import instructions, layout
 from service.model_only import ASK_STYLE_HINT
 from service.router.model_led import _COMPACT_RULES
-from tests.test_model_led_integration import call, run, synthetic  # noqa: F401  (fixture)
+from tests.test_model_led_integration import Approval, call, run, synthetic  # noqa: F401  (fixture)
 
 SMALL, LARGE = (model.id for model in layout.lock().models)
 
@@ -156,3 +156,102 @@ def test_ordinary_knowledge_questions_still_take_the_short_path(monkeypatch, pro
 
 def test_the_style_keeps_to_the_days_asked_about():
     assert 'never call a count over several days "today"' in instructions.STYLE
+
+
+SAVED = ["I have remembered that your locker number is 4417.", "I have saved that your locker number is 4417.",
+         "I have saved your locker number as 4417.", "I'll remember that your locker number is 4417.",
+         "Got it, your locker number is 4417.", "Your locker number is now saved.", "Noted! Your locker is 4417."]
+
+
+KEEP = "Remember that my locker number is 4417."
+
+
+def _remember_tool(synthetic):
+    _, register = synthetic
+    register("remember", "memory_tools", "fs_write", parameters={"type": "object", "properties": {
+        "fact": {"type": "string"}}, "required": ["fact"]})
+
+
+@pytest.mark.parametrize("words", SAVED)
+def test_remembered_is_not_said_when_nothing_was_saved(synthetic, monkeypatch, words):
+    _remember_tool(synthetic)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    client, _, answer = run([words, words], prompt=KEEP, ask_quality=True)
+    assert len(client.requests) == 2                # told once to call the tool
+    assert answer == instructions.NOT_KEPT
+
+
+def test_no_call_is_asked_for_when_the_tool_is_not_there(synthetic, monkeypatch):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    client, _, answer = run([SAVED[0]], prompt=KEEP, ask_quality=True)
+    assert len(client.requests) == 1 and answer == instructions.NOT_KEPT
+    _remember_tool(synthetic)
+    client, _, answer = run([SAVED[0]], prompt=KEEP, ask_quality=True, forbidden_tools=frozenset({"remember"}))
+    assert len(client.requests) == 1 and answer == instructions.NOT_KEPT
+
+
+def test_told_once_it_calls_the_tool(synthetic, monkeypatch):
+    _remember_tool(synthetic)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    _, events, answer = run([SAVED[0], [call("remember", fact="my locker number is 4417")], SAVED[0]],
+                            prompt=KEEP, ask_quality=True, approval=Approval(allowed=True))
+    # This harness has no store for the action, so it is asked for here and fails.
+    assert [(e["name"], e["args"]) for e in events if e["type"] == "tool_call"] == [
+        ("remember", {"fact": "my locker number is 4417"})]
+    # The receipt check speaks about a save that failed, not this one.
+    assert answer not in (instructions.NOT_KEPT, SAVED[0]) and "did not return a verified success" in answer
+
+
+def test_what_is_already_known_may_be_said(synthetic, monkeypatch):
+    from service.agent import loop as agent_loop
+    _remember_tool(synthetic)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    known = "I already remember that your locker number is 4417."
+    assert run([known, known], prompt=KEEP, ask_quality=True)[2] == instructions.NOT_KEPT
+    # Saved in an earlier turn, so it is among what Harbor knows.
+    facts = ["\n\nREMEMBERED: My locker number is 4417"]
+    monkeypatch.setattr(agent_loop.prompt_blocks, "memory_block", lambda **kwargs: facts[0])
+    real = agent_loop.run_agent
+    monkeypatch.setattr(agent_loop, "run_agent",
+                        lambda *args, **kwargs: real(*args, **{**kwargs, "include_memory_context": True}))
+    client, _, answer = run([known], prompt=KEEP, ask_quality=True)
+    assert len(client.requests) == 1 and answer == known
+    facts[0] = "\n\nREMEMBERED: My locker number is 2203"         # it knows something else
+    assert run([known, known], prompt=KEEP, ask_quality=True)[2] == instructions.NOT_KEPT
+
+
+@pytest.mark.parametrize("prompt", [
+    KEEP, "remember my locker number is 4417", "Please remember: I'm allergic to nuts.",
+    "Can you remember that my locker number is 4417?", "Hey Harbor, remember that Pat prefers tea!",
+])
+def test_a_request_to_remember(monkeypatch, prompt):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert instructions.asks_to_keep(prompt)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert not instructions.asks_to_keep(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Do you remember my locker number?", "What did I ask you to remember?", "I can't remember where I parked",
+    "Remember when we went to Lisbon?", "Remember to be brief", "Remind me to call Pat",
+    "Remember that email from Pat? Reply to it", "Can you remember what I said?", "Remember me?", "Remember",
+    "Correct this sentence: I has a cat.", "Save this as notes.txt",
+])
+def test_not_a_request_to_remember(monkeypatch, prompt):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert not instructions.asks_to_keep(prompt)
+    assert not instructions.kept_claim(prompt, "I have noted that.")
+
+
+@pytest.mark.parametrize("words", ["I couldn't save that.", "What should I call it?"])
+def test_an_honest_answer_is_left_alone(monkeypatch, words):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert not instructions.kept_claim(KEEP, words)
+
+
+def test_the_check_is_linux_only(synthetic, monkeypatch):
+    _remember_tool(synthetic)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert not any(instructions.kept_claim(KEEP, words) for words in SAVED)
+    client, _, answer = run([SAVED[0]], prompt=KEEP, ask_quality=True)
+    assert len(client.requests) == 1 and answer == SAVED[0]     # as it is today

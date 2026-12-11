@@ -3286,7 +3286,8 @@ async def run_agent(
     if ask_quality:
         from service.router.model_led import answers_offer as _answers_offer
         from service.router.router import has_write_intent as _has_write_intent
-        _ask_wanted_change = bool(_has_write_intent(memory_query)
+        from service.engine.linux.instructions import asks_to_keep
+        _ask_wanted_change = bool(_has_write_intent(memory_query) or asks_to_keep(memory_query)
                                   or _answers_offer(guard_prompt, guard_last_assistant))
         if not _ask_wanted_change:
             # The answer to the assistant's own question about a change the
@@ -3307,6 +3308,13 @@ async def run_agent(
         if pure_writing(memory_query):
             return None
         claim = claimed_effect(text)
+        if claim is None:
+            from service.engine.linux.instructions import already_known, kept_claim
+            if kept := kept_claim(memory_query, text):      # Linux: "I'll remember that", and nothing was saved
+                from service.model_only import _CLAIM_BACKREF, EffectClaim
+                claim = EffectClaim(kept, bool(_CLAIM_BACKREF.search(kept)), True)
+                if claim.backref and already_known(memory_query, memory_hint):
+                    return None             # "I already remember that", and it does
         if claim is None and _ask_wanted_change:
             # Any other wording of "it is done" ("The note now has four
             # bullets.") on a turn that asked for a change and made none.
@@ -3327,7 +3335,11 @@ async def run_agent(
 
     def _ask_offers_change(step_schemas) -> bool:
         """This step offers some change tool (a real schema or a name stub)."""
+        from service.engine.linux.instructions import asks_to_keep
         from service.router.model_led import needs_effect_owner
+        if asks_to_keep(memory_query):      # only the tool that remembers will do
+            return ("remember" not in forbidden_tools and get_tool("remember") is not None
+                    and any(schema["function"]["name"] == "remember" for schema in step_schemas or ()))
         for schema in step_schemas or ():
             tool_name = schema["function"]["name"]
             registered = get_tool(tool_name)
@@ -5737,7 +5749,8 @@ async def run_agent(
                 audit("ask_claim_not_done", step=_step, nudged=ask_claim_nudged)
                 if content_streamed:
                     await emit({"type": "clear_answer"})
-                text = ASK_CLAIM_NOT_DONE
+                from service.engine.linux.instructions import NOT_KEPT, asks_to_keep
+                text = NOT_KEPT if asks_to_keep(memory_query) else ASK_CLAIM_NOT_DONE
             # Publish once, after checking receipts and obligations.
             verified = _verified_final(text, narration=bool(text.strip()) and text == narrated)
             if verified != text:
