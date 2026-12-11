@@ -734,6 +734,8 @@ UNGATED_CHANGES = {
     "POST /platforms/{platform}/channels", "POST /platforms/{platform}/channels/refresh",
     "POST /platforms/{platform}/connect", "POST /platforms/{platform}/disconnect",
     "POST /platforms/{platform}/sync",
+    # Linux only (404 on a Mac): the person's own tokens, into the keyring.
+    "POST /platforms/{platform}/tokens",
     # service/power_api.py
     "POST /power",
     # service/proactive/api.py. Analyze adds nothing itself; adding on its own needs Act on,
