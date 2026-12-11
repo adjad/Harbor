@@ -4,25 +4,11 @@ on:
     branches: ['linux/shell-crash']
 permissions: {contents: read}
 jobs:
-  bare:
+  probe:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgl1-mesa-dri libglib2.0-bin dbus xvfb xauth fonts-dejavu-core adwaita-icon-theme
-          for p in 200 100; do for r in "" cairo; do for i in 1 2 3; do
-            echo "== bare priority $p renderer ${r:-default}"
-            env ${r:+GSK_RENDERER=$r} xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 tests/linux/shell/probe.py $p 2>&1 | grep -v "^ *from\|PyGI" || true
-          done; done; done
-  portal:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgl1-mesa-dri libglib2.0-bin dbus xvfb xauth fonts-dejavu-core adwaita-icon-theme xdg-desktop-portal xdg-desktop-portal-gtk
-          for p in 200 100; do for r in "" cairo; do for i in 1 2 3; do
-            echo "== portal priority $p renderer ${r:-default}"
-            env ${r:+GSK_RENDERER=$r} xvfb-run -a -s "-screen 0 1440x900x24" /usr/bin/python3 tests/linux/shell/probe.py $p 2>&1 | grep -v "^ *from\|PyGI" || true
-          done; done; done
+          sudo apt-get install --no-install-recommends -y $(python3 tests/linux/run.py packages)
+          for p in 200 100; do for r in default cairo; do for c in cold warm; do python3 tests/linux/shell/probe2.py $p $r $c; done; done; done

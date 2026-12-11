@@ -232,7 +232,7 @@ class AskView(Gtk.Box):
         drawing it is slow, so that a huge answer never takes more than a fifth of the window's time."""
         if not self._due:
             wait = max(REDRAW_MS, min(4 * self._took, 2000)) if self.model.answer else 0
-            self._due = GLib.timeout_add(wait, self._redraw) if wait else GLib.idle_add(self._redraw, priority=__import__('builtins').PROBE)
+            self._due = GLib.timeout_add(wait, self._redraw) if wait else GLib.idle_add(self._redraw, priority=int(__import__('os').environ['PROBE']))
 
     def _redraw(self) -> bool:
         self._due = 0
