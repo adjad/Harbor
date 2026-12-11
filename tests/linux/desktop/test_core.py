@@ -1,0 +1,139 @@
+"""Session detection, D-Bus values, window choice and the Linux tool wording."""
+from __future__ import annotations
+
+import pytest
+
+from service.linux import bus
+from service.linux.desktop import proc, session, tools, windows
+from service.linux.desktop.windows import Window, WindowError
+from service.tools import registry
+
+
+@pytest.mark.parametrize("env,desktop,wayland", [
+    ({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME", "WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, "gnome", True),
+    ({"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_TYPE": "wayland"}, "kde", True),
+    ({"XDG_CURRENT_DESKTOP": "Budgie:GNOME", "DISPLAY": ":0"}, "budgie", False),
+    ({"XDG_CURRENT_DESKTOP": "XFCE", "DISPLAY": ":0"}, "xfce", False),
+    ({"SWAYSOCK": "/run/s", "WAYLAND_DISPLAY": "wayland-1"}, "sway", True),
+    ({"HYPRLAND_INSTANCE_SIGNATURE": "x", "WAYLAND_DISPLAY": "wayland-1"}, "hyprland", True),
+    ({"NIRI_SOCKET": "/run/n", "WAYLAND_DISPLAY": "wayland-1"}, "niri", True),
+    ({"XDG_CURRENT_DESKTOP": "SomethingNew", "DISPLAY": ":0"}, "", False),
+    ({}, "", False),
+])
+def test_the_desktop_is_read_from_the_environment(env, desktop, wayland):
+    found = session.detect(env)
+    assert (found.desktop, found.wayland) == (desktop, wayland)
+    assert found.x11 == (bool(env.get("DISPLAY")) and not wayland)
+
+
+def test_variants_are_replaced_and_structs_kept():
+    assert bus.plain("a{sv}", {"a": ("s", "x"), "b": ("a{sv}", {"c": ("i", 3)})}) == {"a": "x", "b": {"c": 3}}
+    # A struct that begins with a string is not a variant.
+    assert bus.plain("a(ss)", [("s", "x")]) == [("s", "x")]
+    assert bus.plain_body("sa{sv}u", ("n", {"k": ("ay", b"hi")}, 7)) == ("n", {"k": b"hi"}, 7)
+    assert bus._types("a{oa{sa{sv}}}(ii)s") == ["a{oa{sa{sv}}}", "(ii)", "s"]
+
+
+def test_no_session_bus_is_an_error_with_a_sentence():
+    with pytest.raises(bus.BusError, match="no D-Bus session bus"):
+        bus.address("session", {})
+    assert bus.address("session", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x"}) == "unix:path=/x"
+
+
+def test_a_program_gets_its_arguments_as_they_are_and_never_raises():
+    nasty = "$(id); `id` 'x' \"y\" && echo"
+    assert proc.run(["printf", "%s", nasty]).out == nasty
+    assert proc.run(["harbor-no-such-program"]).code == 127
+    assert proc.run(["printf", "a\0b"]).code == 127
+    assert proc.run(["sleep", "5"], timeout=0.1).code == 124
+
+
+class Desk(windows.Backend):
+    name = "Test"
+    actions = frozenset({"close", "minimize", "left"})
+    limits = {"zoom": "Test can't zoom a window."}
+
+    def __init__(self, *open_windows, stubborn=False):
+        self.open, self.stubborn, self.acted = list(open_windows), stubborn, []
+
+    def list(self):
+        return list(self.open)
+
+    def act(self, window, action):
+        self.acted.append((window.id, action))
+        if action == "close" and not self.stubborn:
+            self.open = [w for w in self.open if w.id != window.id]
+
+
+HARBOR = Window("1", app_id="com.harbor.assistant", focused=True)
+
+
+def test_this_window_is_never_harbors_own():
+    desk = Desk(HARBOR, Window("2", app_id="org.gnome.Nautilus"), Window("3", app_id="foot"))
+    assert windows.control("close", use=desk) == "Closed the front window."
+    assert desk.acted == [("2", "close")]
+    assert windows.control("close", use=Desk(HARBOR)) == "(No app has a window open right now.)"
+
+
+def test_a_focused_window_comes_before_a_more_recent_one():
+    desk = Desk(Window("2", app_id="a"), Window("3", app_id="b", focused=True))
+    windows.control("close", use=desk)
+    assert desk.acted == [("3", "close")]
+
+
+def test_what_did_not_happen_is_not_called_done(monkeypatch):
+    monkeypatch.setattr(windows, "_SETTLE_SECONDS", 0)
+    said = windows.control("close", use=Desk(Window("2"), stubborn=True))
+    assert said.startswith("(I asked the window to close, but it is still open.")
+    assert windows.control("minimize", use=Desk(Window("2"))).startswith("(I asked Test")
+    assert windows.control("zoom", use=Desk(Window("2"))) == "(Test can't zoom a window.)"
+    assert windows.control("explode", use=Desk()).startswith("(error: unknown action")
+
+    class Broken(Desk):
+        def list(self):
+            raise WindowError("Test stopped answering.")
+    assert windows.control("close", use=Broken()) == "(Test stopped answering.)"
+
+
+def test_a_session_without_a_window_interface_says_so():
+    assert "not running inside a desktop session" in windows.reason(session.detect({}))
+    cosmic = session.detect({"XDG_CURRENT_DESKTOP": "COSMIC", "WAYLAND_DISPLAY": "wayland-0"})
+    assert windows.reason(cosmic) == "COSMIC gives other apps no way to list or move windows."
+
+
+@pytest.fixture
+def linux_registry(monkeypatch):
+    import copy
+
+    import service.tools  # noqa: F401
+    kept = {name: copy.copy(tool) for name, tool in registry.REGISTRY.items()}
+    monkeypatch.setattr(registry, "REGISTRY", kept)
+    monkeypatch.setattr(tools, "REGISTRY", kept)
+    tools.install()
+    return kept
+
+
+def test_the_linux_wording_names_no_mac(linux_registry):
+    import json
+    names = [*tools._REPLACED, *tools._ADDED]
+    assert len(names) == 13
+    for name in names:
+        tool = linux_registry[name]
+        text = json.dumps([tool.description, tool.parameters, tool.effective_retrieval_description])
+        for word in ("mac", "Mac", "Spotlight", "Desktop.", "Finder", "Safari", "AirDrop"):
+            assert word not in text.replace("machine", ""), (name, word)
+        assert set(tool.parameters.get("required", [])) <= set(tool.parameters["properties"])
+
+
+def test_installing_linux_tools_leaves_the_macs_schemas_alone(linux_registry):
+    # The fixture copied each Tool but not its schema: install() must copy before it edits.
+    from service.tools import system_extras
+    assert "airdrop" not in linux_registry["toggle_setting"].parameters["properties"]["setting"]["enum"]
+    assert linux_registry["toggle_setting"].func is not system_extras.toggle_setting
+
+
+def test_only_working_choices_are_offered(linux_registry):
+    tools.narrow("toggle_setting", "setting", ["wifi"])
+    assert linux_registry["toggle_setting"].parameters["properties"]["setting"]["enum"] == ["wifi"]
+    tools.narrow("toggle_setting", "setting", [])
+    assert linux_registry["toggle_setting"].parameters["properties"]["setting"]["enum"] == ["wifi"]
