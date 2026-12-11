@@ -1122,6 +1122,8 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux Settings and setup: the accounts, extras and progress routes, over invented providers.
+    "tests/test_linux_setup_accounts.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

@@ -163,6 +163,11 @@ def _read_held(provider: str) -> bool:
 
 
 def _security(args: list[str]) -> subprocess.CompletedProcess:
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # The same arguments and exit codes, answered by the keyring (service/linux/secrets.py).
+        from service.linux.secrets import security_command
+        return security_command(args)
     return subprocess.run(
         ["/usr/bin/security", *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
