@@ -16,4 +16,5 @@ tests/linux/pages/test_settings_vault.py
 tests/linux/pages/test_setup.py
 tests/test_linux_pages_wording.py
 tests/test_linux_study_key.py
+tests/test_linux_reset_says.py
 tests/test_linux_pages_features.py

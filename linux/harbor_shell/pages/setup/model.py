@@ -86,6 +86,27 @@ class SetupModel(spec.Model):
         self.question = self.adopt(FirstQuestion(ctx, self.brain, self.computer))
         ctx.on_show(self._on_show)
         ctx.on_hide(self._on_hide)
+        ctx.events.on("was_reset", lambda _data: self._was_reset())
+
+    def _was_reset(self) -> None:
+        """Setup starts over, and nothing the person gave before the reset is saved again."""
+        self._leave_step()
+        self.question.forget()
+        self.brain.chosen = ""
+        self.parts = [part for part in self.parts if part not in self._made.values()]
+        self._made.clear()
+        self.drafts.clear()
+        self.open.clear()
+        self.asking = ""
+        self.outbox.drop()
+        self.outbox = Outbox(self.ctx, self.changed)
+        self.about.forget()
+        self.step, self.done, self.finished = "model", set(), False
+        self.known = self._moved = self._read_progress = False
+        if self._shown:
+            self.brain.refresh()
+            self._get_progress()
+        self.changed()
 
     # --- showing and hiding -------------------------------------------------------------------
 

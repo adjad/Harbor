@@ -830,6 +830,23 @@ def test_the_shell_is_told_only_when_setup_was_finished():
     assert ctx.settings["setupFinished"] is True
 
 
+def test_after_a_reset_setup_starts_over_and_never_saves_the_old_name():
+    ctx, page = setup(at="about", **{"PATCH /profile": (0, None)})
+    type_in(page, about_you.NAME, "Robin")
+    press(page, "step_next")                            # saved here; the service's copy is still waiting
+    assert ctx.settings["userName"] == "Robin" and page.about.outbox.busy
+    ctx.settings.clear()                                # as the card does
+    ctx.sent.clear()
+    ctx.routes["PATCH /profile"] = PROFILE
+    ctx.events.send("was_reset", {"left": []})
+    assert page.step == "model" and not page.done and not page.finished
+    page.open_at("about")
+    ctx.hide()
+    ctx.show()
+    assert page.draft(about_you.NAME) == "Sam"          # this computer's own suggestion again
+    assert "userName" not in ctx.settings and "Robin" not in str(ctx.sent) + str(page.drafts) + said(page)
+
+
 def test_the_shell_learns_the_name_to_greet_with():
     ctx, page = setup(at="about")
     type_in(page, about_you.NAME, "Sam")

@@ -117,8 +117,18 @@ def _same(a: str, b: str) -> bool:
 class AboutYou(spec.Model):
     def __init__(self, ctx: Any):
         super().__init__(ctx)
-        self.outbox = Outbox(ctx, self.changed)
         self.h24 = uses_24_hours()
+        self.outbox: Outbox | None = None
+        self.resets = 0
+        self._read = 0
+        self.forget()
+
+    def forget(self) -> None:
+        """As if nothing was ever read or answered: at first, and after Harbor was reset. An
+        answer on its way, or a save still waiting, belongs to before and is dropped."""
+        if self.outbox:
+            self.outbox.drop()
+        self.outbox = Outbox(self.ctx, self.changed)
         self.state = "loading"                  # loading | failed | ready
         self.at = 0                             # a question, or SUMMARY
         self.saved: dict[str, Any] = {}
@@ -129,8 +139,8 @@ class AboutYou(spec.Model):
         self.hours_set = True
         self.status: dict[str, Any] = {}
         self.preview: list[str] = []
-        self.resets = 0
-        self._read = 0
+        self.resets += 1
+        self._read += 1
 
     # --- reading ----------------------------------------------------------------------------
 

@@ -545,6 +545,108 @@ def test_deleting_asks_first(key, verb, method, path, body):
     assert ctx.shell.restarts == (key == "reset")
 
 
+RESET = "/assistant/reset_harbor"
+KEYS_LEFT = "Harbor couldn't check whether its saved passwords and keys were deleted from this computer's keyring."
+
+
+def resetting(answer, problem=""):
+    """Reset pressed, and the service not started again yet."""
+    ctx, part = privacy({f"POST {RESET}": answer})
+    starts = []
+    ctx.shell.restart_service = lambda done, **_: starts.append(lambda: done(problem))
+    press(part, "ask", "privacy_delete:reset")
+    press(part, "privacy_reset")
+    return ctx, part, starts
+
+
+def test_a_reset_is_done_only_when_the_next_start_says_so():
+    ctx, part, (start,) = resetting({"ok": True, "erased": True, "problems": []})
+    assert "Harbor is being reset" in said(part) and "Harbor was reset" not in said(part)
+    part.was_reset([])
+    start()
+    assert "Harbor was reset." in said(part)
+    check_words(part)
+
+
+def test_every_problem_of_a_reset_is_shown_to_the_end():
+    google = "Google was signed out here, but it didn't confirm it."
+    ctx, part, (start,) = resetting({"ok": False, "erased": False, "problems": [
+        {"part": "saved", "detail": KEYS_LEFT}, {"part": "google_revoke", "detail": google},
+        {"part": "files", "detail": "chats.db is still there."}]})
+    for line in (KEYS_LEFT, google, "chats.db is still there.", "couldn't delete everything"):
+        assert line in said(part)
+    assert "Harbor was reset" not in said(part)
+    part.was_reset([google, "A folder is still there."])        # the files went in the end; a folder didn't
+    start()
+    text = said(part)
+    for line in (KEYS_LEFT, google, "A folder is still there.", "Harbor was reset, but something is left:"):
+        assert line in text
+    assert "chats.db" not in text and "Harbor was reset." not in text and text.count(google) == 1
+    check_words(part)
+    ctx.hide()                              # the card opens setup by itself
+    ctx.show()
+    assert KEYS_LEFT in said(part)
+
+
+@pytest.mark.parametrize("problem,says", [("", "couldn't confirm that everything was deleted"),
+                                          ("The disk is full.", "Harbor didn't start again")])
+def test_a_reset_nobody_confirmed_is_never_called_done(problem, says):
+    _, part, (start,) = resetting({"ok": True, "problems": []}, problem)
+    start()
+    assert says in said(part) and problem in said(part) and "Harbor was reset" not in said(part)
+    check_words(part)
+
+
+@pytest.mark.parametrize("answer", [(0, None), (503, {"detail": "Harbor was reset and is closing."})])
+def test_a_reset_whose_answer_was_lost_is_finished_by_a_start(answer):
+    _, part, (start,) = resetting(answer)
+    assert "can't say whether it was reset" in said(part)
+    check_words(part)
+
+
+def test_an_answer_without_ok_is_no_success():
+    _, part, _ = resetting({"problems": []})
+    assert "couldn't delete everything" in said(part)
+
+
+def test_a_reset_says_that_the_encrypted_folder_stays():
+    _, part = privacy({"GET /linux/vault": {"available": True, "state": "active", "open": True}})
+    press(part, "ask", "privacy_delete:reset")
+    assert "encrypted folder stays" in said(part)
+    _, part = privacy()
+    press(part, "ask", "privacy_delete:reset")
+    assert "encrypted folder" not in said(part)
+
+
+def test_after_a_reset_settings_holds_and_writes_nothing_from_before():
+    ctx = FakeContext({f"GET {CLOUD}": ON, "GET /linux/secrets": READY, f"POST {RESET}": {"ok": True, "problems": []}})
+    ctx.settings.update({"HarborCloudConsents": ["openrouter|openrouter.ai#reasoning"],
+                         "HarborCloudUnusedKeys": [["cloud-old", "https://openrouter.ai"]], "harbor.name": "Sam"})
+    model = SettingsModel(ctx)
+    ctx.show(section="models")
+    press(model, "cloud_change")
+    type_in(model, "cloud_key", SECRET)
+    assert "example/model-1" in str(model.drafts)
+    press(model, "section", value="privacy")
+    press(model, "ask", "privacy_delete:reset")
+
+    def restart(done, **_):
+        ctx.settings.clear()                # as the card does, when the service says it is done
+        ctx.routes[f"GET {CLOUD}"] = OFF
+        ctx.events.send("was_reset", {"left": [KEYS_LEFT]})
+        done("")
+    ctx.shell.restart_service = restart
+    press(model, "privacy_reset")
+    assert KEYS_LEFT in said(model) and "Harbor was reset, but" in said(model)
+    press(model, "section", value="models")
+    ctx.hide()
+    ctx.show(section="models")
+    assert not {"HarborCloudConsents", "HarborCloudUnusedKeys", "harbor.name"} & set(ctx.settings)
+    assert SECRET not in str(model.drafts) and "example/model-1" not in said(model) + str(model.drafts)
+    press(model, "cloud_kind", "reasoning", value=True)
+    assert model.asking == "cloud_kind:reasoning"               # the yes from before is gone too
+
+
 def test_a_failed_deletion_says_so():
     _, part = privacy({"POST /assistant/reset_harbor": (403, {"detail": "Nothing was reset."})})
     press(part, "ask", "privacy_delete:reset")

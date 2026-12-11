@@ -147,6 +147,26 @@ class SettingsModel(spec.Model):
         self.section = saved if saved in MAKERS else "general"
         ctx.on_show(self._on_show)
         ctx.on_hide(self._on_hide)
+        ctx.events.on("was_reset", self._was_reset)
+
+    def _was_reset(self, data: dict) -> None:
+        """Nothing read or typed before the reset is shown again, or saved in the window's settings
+        again. Only how the reset ended is kept."""
+        privacy = self._made.get("privacy")
+        if privacy:
+            privacy.was_reset(data.get("left") or [])
+        self._leave()
+        self._made.clear()
+        self.parts.clear()
+        self.drafts.clear()
+        self.open.clear()
+        self.asking = ""
+        if privacy:
+            self._made["privacy"] = self.adopt(self._makers["privacy"](self.ctx))
+            self._made["privacy"].said["reset"] = privacy.said["reset"]
+        if self._shown:
+            self._part().load()
+        self.changed()
 
     def _on_show(self) -> None:
         self._shown = True

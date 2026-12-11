@@ -34,7 +34,7 @@ class Outbox:
     def __init__(self, ctx: Any, changed: Callable[[], None]):
         self.ctx, self._changed = ctx, changed
         self._jobs: list[tuple] = []
-        self._sending = False
+        self._sending = self._dropped = False
         self.stuck = False
         self.refused = ""                       # the service's reason for turning one down
 
@@ -49,6 +49,11 @@ class Outbox:
         self.refused = ""
         self.flush()
 
+    def drop(self) -> None:
+        """Harbor was reset: nothing waiting is sent, and an answer on its way counts for nothing."""
+        self._dropped = True
+        self._jobs.clear()
+
     def flush(self) -> None:
         if self._sending or not self._jobs:
             return
@@ -58,6 +63,8 @@ class Outbox:
 
         def answer(status: int, data: Any) -> None:
             self._sending = False
+            if self._dropped:
+                return
             if status == 0 or status >= 500:
                 if not key or all(other[0] != key for other in self._jobs):
                     self._jobs.insert(0, job)
@@ -658,6 +665,10 @@ class FirstQuestion(spec.Model):
         self.note = ""
         self.stream: Any = None
         self.resets = 0
+
+    def forget(self) -> None:
+        self._end("")
+        self.asked, self.turn, self.first, self.connected = "", TurnState(), True, set()
 
     def load(self) -> None:
         self.computer.load()                    # the shortcut may have changed

@@ -32,6 +32,10 @@ FORGET_FACTS = ("This deletes what Harbor learned from your mail and the text it
 RESET = ("This signs Harbor out of your accounts. It deletes its copies of your mail, messages, notes, calendar and "
          "reminders, your chats, what it learned, its saved keys and its settings. The downloaded model stays, and so "
          "does everything outside Harbor. It can't be undone.")
+RESET_ENCRYPTED = " Harbor's encrypted folder stays, empty, and so does its key."
+RESET_UNANSWERED = ("No answer came back, so Harbor can't say whether it was reset. It starts again now, and finishes "
+                    "the reset if it had begun.")
+RESET_UNSURE = "Harbor started again, but it couldn't confirm that everything was deleted. Reset it again."
 MAIL_LINES = {"live": "Finds dates and deadlines in older mail and shows the important ones on the Brief.",
               "shadow": "Finds them but shows nothing, so you can check them first.",
               "off": "Harbor doesn't read older mail for suggestions."}
@@ -49,6 +53,10 @@ POLICY = "https://github.com/adjad/Harbor/blob/main/PRIVACY.md"
 LOOKS, LOOK_EVERY = 10, 3.0                  # the service checks Full access for a moment after it starts
 
 
+def _sentences(lines: Any) -> list[str]:
+    return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+
+
 class PrivacyPart(Nest, Part):
     def __init__(self, ctx: Any):
         super().__init__(ctx)
@@ -61,6 +69,8 @@ class PrivacyPart(Nest, Part):
         self._epoch = 0                             # raised with each press of the learning switch
         self.working = ""                           # the deletion being done
         self.said: dict[str, tuple[str, str]] = {}  # deletion -> (what happened, tone)
+        self._left: list[str] = []                  # what the service said it couldn't delete in a reset
+        self._reset_over = False                    # the start after it said how the reset ended
 
     def load(self) -> None:
         for part in self.parts:
@@ -77,7 +87,8 @@ class PrivacyPart(Nest, Part):
         for part in self.parts:
             if hasattr(part, "leave"):
                 part.leave()
-        self.said.clear()
+        # How a reset ended stays: the card opens setup by itself then, and this is where it can be read.
+        self.said = {key: said for key, said in self.said.items() if key == "reset"}
 
     def _look(self, key: str) -> None:
         def done(data: dict) -> None:
@@ -177,7 +188,7 @@ class PrivacyPart(Nest, Part):
 
     # --- deleting
 
-    def _delete(self, key: str, method: str, path: str, body: dict, done: Any) -> None:
+    def _delete(self, key: str, method: str, path: str, body: dict, done: Any, failed: Any = None) -> None:
         if self.working:
             return
         self.asking, self.working = "", key
@@ -188,7 +199,7 @@ class PrivacyPart(Nest, Part):
             if 200 <= status < 300:
                 self.said[key] = done(data if isinstance(data, dict) else {})
             else:
-                self.said[key] = (spec.problem(status, data), "bad")
+                self.said[key] = (failed(status) if failed else None) or (spec.problem(status, data), "bad")
             self.changed()
         getattr(self.ctx.api, method)(path, body, answer)
         self.changed()
@@ -215,19 +226,46 @@ class PrivacyPart(Nest, Part):
         self._delete("facts", "post", "/assistant/mail_memory/forget_facts", {}, done)
 
     def do_privacy_reset(self) -> None:
+        """The service deletes, and the start after it deletes once more and has the last word
+        ("was_reset"). Only then is Harbor said to be reset, and never without what is left."""
+        self._left, self._reset_over = [], False
+
         def done(data: dict) -> tuple[str, str]:
+            problems = [p for p in data.get("problems") or () if isinstance(p, dict)]
+            # Files are tried again by the next start, which names the ones that are still there.
+            self._left = _sentences(p.get("detail") for p in problems if p.get("part") != "files")
+            now = _sentences(p.get("detail") for p in problems)
             self.ctx.shell.restart_service(self._restarted)
-            if data.get("problems"):
-                return "Harbor was reset, but some of it couldn't be deleted. Try again after it restarts.", "warn"
-            return "Harbor was reset. It starts again now.", "good"
-        self._delete("reset", "post", "/assistant/reset_harbor", {"confirm": "reset harbor"}, done)
+            if self._reset_over:
+                return self.said["reset"]
+            if now or data.get("ok") is not True:
+                return "\n".join(["Harbor couldn't delete everything. It starts again now and tries once more.",
+                                  *now]), "warn"
+            return "Harbor is being reset. It starts again now.", "plain"
+
+        def failed(status: int) -> tuple[str, str] | None:
+            if status not in (0, 503):              # 503: it was reset, and only a new start is missing
+                return None
+            self.ctx.shell.restart_service(self._restarted)
+            return self.said["reset"] if self._reset_over else (RESET_UNANSWERED, "warn")
+        self._delete("reset", "post", "/assistant/reset_harbor", {"confirm": "reset harbor"}, done, failed)
 
     def _restarted(self, problem: str) -> None:
-        if problem:
-            self.said["reset"] = (f"Harbor was reset, but it didn't start again. {problem}", "warn")
-        else:
+        if self._reset_over:
+            return
+        self.said["reset"] = ("\n".join([
+            f"Harbor didn't start again, so the reset may not be finished. {problem}" if problem else RESET_UNSURE,
+            *self._left]), "warn")
+        if not problem:
             self.load()
         self.changed()
+
+    def was_reset(self, left: list[str]) -> None:
+        """The start after a reset finished it. `left` is what is still there."""
+        self._reset_over = True
+        left = list(dict.fromkeys([*self._left, *_sentences(left)]))
+        self.said["reset"] = ("\n".join(["Harbor was reset, but something is left:", *left]), "warn") if left \
+            else ("Harbor was reset.", "good")
 
     # --- drawing
 
@@ -336,6 +374,7 @@ class PrivacyPart(Nest, Part):
         return (*rows, spec.Row("What Harbor learned", "See it, change it or remove it.", action=("go", "learned")))
 
     def _delete_rows(self) -> tuple:
+        encrypted = (self.vault.state or {}).get("state", "off") != "off"
         return (*self._deletion("learned", "What Harbor learned", "Routines, patterns, and what it added on its own.",
                                 "Forget", "Forget what Harbor learned?", FORGET_LEARNED, "privacy_forget"),
                 *self._deletion("facts", "What it learned from mail", "Facts from mail and text from attachments.",
@@ -344,7 +383,8 @@ class PrivacyPart(Nest, Part):
                 *self._deletion("log", "The log of your requests", "Kept on this computer for up to 90 days.",
                                 "Delete", "Delete the log?", FORGET_LOG, "privacy_forget_log"),
                 *self._deletion("reset", "Everything", "Start again as if Harbor was new.", "Reset Harbor",
-                                "Reset Harbor?", RESET, "privacy_reset"))
+                                "Reset Harbor?", RESET + (RESET_ENCRYPTED if encrypted else ""),
+                                "privacy_reset"))
 
     def _deletion(self, key: str, title: str, detail: str, label: str, question: str, message: str,
                   verb: str) -> tuple:
