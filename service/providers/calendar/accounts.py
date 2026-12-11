@@ -22,7 +22,7 @@ import threading
 from pathlib import Path
 
 from service import paths
-from service.providers.calendar.base import (AUTH_FAILED, SECRETS_LOCKED, CalendarInfo, CalendarProvider,
+from service.providers.calendar.base import (AUTH_FAILED, SECRETS_LOCKED, UNREACHABLE, CalendarInfo, CalendarProvider,
                                              ProviderError, account_key)
 
 log = logging.getLogger(__name__)
@@ -98,8 +98,8 @@ def _reader(key: str, label: str):
             value = await store.aget(SECRET_SERVICE, _secret_name(key))
         except store.SecretsLocked as exc:
             raise ProviderError(str(exc), SECRETS_LOCKED) from None
-        except store.SecretsError as exc:
-            raise ProviderError(str(exc), AUTH_FAILED) from None
+        except store.SecretsError as exc:       # it can't say: that doesn't mean "sign in again"
+            raise ProviderError(str(exc), UNREACHABLE) from None
         if not value:
             raise ProviderError(f"Harbor has no saved sign-in for {label}. Connect it again in Settings.",
                                 AUTH_FAILED)

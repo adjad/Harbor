@@ -26,6 +26,7 @@ from service.providers.calendar.base import (AlreadyThere, CalendarInfo, Calenda
                                              ProviderError, Snapshot, WriteUnknown)
 from service.tools import assistant_tools
 from service.tools.registry import REGISTRY
+from tests.test_linux_secrets import ring  # noqa: F401 - a fixture: an invented keyring
 
 HOME = CalendarInfo("cal-home", "Home", True, primary=True)
 CLUB = CalendarInfo("cal-club", "Club", False)
@@ -820,3 +821,28 @@ async def test_an_event_the_server_says_is_there_already_is_never_called_failed(
         "title": "Lunch", "when_ts": at(26), "duration_min": 60, "location": ""})
     assert said["status"] == ("succeeded" if readable else "unknown"), said
     assert len(mine.rows) == 1
+
+
+# -- with the real password store, over the stand-in keyring its own tests use ------------
+
+async def test_accounts_work_with_the_real_password_store(ring, server, monkeypatch, tmp_path):
+    from service.linux import secrets
+    name = (accounts.SECRET_SERVICE, accounts._secret_name("k1"))
+    await accounts.connect_caldav("https://dav.example.org", "ana", "invented-password")
+    read = accounts._reader("k1", "ana")
+    assert secrets.get(*name) == await read() == "invented-password"
+    ring.locked = True
+    with pytest.raises(ProviderError) as caught:
+        await read()
+    assert caught.value.kind == base.SECRETS_LOCKED and ring.prompts == 0
+    ring.locked, ring.present = False, False            # the keyring stopped: not "sign in again"
+    with pytest.raises(ProviderError) as caught:
+        await read()
+    assert caught.value.kind == base.UNREACHABLE and "invented-password" not in str(caught.value)
+    ring.present = True
+    assert await accounts.disconnect("k1") is True and ring.items == []
+    await accounts.connect_caldav("https://dav.example.org", "ana", "invented-password")
+    assert await feature.forget() == [] and ring.items == []
+    with pytest.raises(ProviderError) as caught:
+        await read()
+    assert caught.value.kind == base.AUTH_FAILED
