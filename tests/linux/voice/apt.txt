@@ -1,6 +1,8 @@
-# A sound system with no hardware, the programs Harbor runs, and the system voice.
+# A sound system with no hardware, the programs Harbor runs, and a system voice. Test machine only.
 pipewire
 pipewire-bin
+pipewire-pulse
 wireplumber
 speech-dispatcher
+speech-dispatcher-espeak-ng
 ffmpeg

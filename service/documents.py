@@ -507,6 +507,7 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
         where = sandbox.work_root()         # /tmp is open to every command
         if job == "ocr":
             reads = _LINUX_READS.set((MOE_DIR / "models" / "ocr",))
+            argv.append(str(MOE_DIR / "models" / "ocr"))
     try:
         if job in (_LINUX_WORKDIR_JOBS if hostplatform.IS_LINUX else _WORKDIR_JOBS):
             workdir = tempfile.mkdtemp(prefix="harbor-picture-", dir=where)

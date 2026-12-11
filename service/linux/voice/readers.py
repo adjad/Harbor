@@ -41,6 +41,7 @@ PROGRAMS: dict[str, tuple[str, ...]] = {
     "ffmpeg": ("/usr/bin/ffmpeg",),
     "ffprobe": ("/usr/bin/ffprobe",),
     "soffice": ("/usr/bin/soffice", "/usr/lib/libreoffice/program/soffice"),
+    "tesseract": ("/usr/bin/tesseract",),
 }
 _ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 _STDERR_KEEP = 16 * 1024       # what is read back of a program's error text
@@ -61,6 +62,8 @@ FRAME_MAX_BYTES = 8 * 1024 * 1024
 SAVE_AS_DOCX = "Harbor can't read old .doc files. Save it as .docx and try again."
 NOT_INSTALLED = ("Harbor can't read recordings or video on this computer because ffmpeg isn't installed. "
                  "Install the ffmpeg package and try again.")
+NO_TESSERACT = ("Harbor can't read text in pictures because Tesseract isn't installed. "
+                "Install the tesseract-ocr package (tesseract on Fedora and Arch) and try again.")
 NO_SOUND = "That file has no sound Harbor can read."
 NO_CODEC = "That file needs codecs your system lacks. A fuller ffmpeg package may add them."
 AUDIO_UNREADABLE = "That recording couldn't be read."

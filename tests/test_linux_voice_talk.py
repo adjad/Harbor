@@ -182,7 +182,7 @@ def test_a_model_that_fails_is_said_and_the_microphone_closes(monkeypatch):
 def test_the_shared_voice_module_hears_on_this_computer():
     clip = base64.b64encode(audio.wav(LOUD * 50)).decode()
     assert run(voice.transcribe(clip)) == "hello there"
-    assert voice._resolve() == (hearing.EARS, models.EARS_NAME) and meetings_api.audio_destination() is None
+    assert voice._resolve() == (hearing.EARS, models.ears_name()) and meetings_api.audio_destination() is None
 
 
 def test_without_the_speech_model_the_sentence_is_about_this_computer(monkeypatch):
@@ -413,6 +413,6 @@ def test_the_list_of_what_is_wrong_is_never_about_a_mac(monkeypatch):
         monkeypatch.setattr(models, "ears_ready", lambda: ready)
         monkeypatch.setattr(models, "voices_ready", lambda: ready)
         rows = voice_feature.doctor() + meeting_feature.doctor()
-        assert all(state in ("ok", "limited", "missing") and text.endswith(".") for _, state, text in rows)
-        assert not any(word in text for _, _, text in rows for word in ("Mac", "notch", "System Settings"))
+        assert all(state in ("ok", "limited", "missing") and text.endswith(".") for _, state, text, *_ in rows)
+        assert not any(word in text for _, _, text, *_ in rows for word in ("Mac", "notch", "System Settings"))
     assert voice_feature.tools() == {"text_to_speech": speaking.NO_VOICE}

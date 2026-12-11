@@ -11,7 +11,7 @@ def tools() -> dict[str, str]:
     return {"text_to_speech": "" if models.voices_ready() or speaking.system_voice() else speaking.NO_VOICE}
 
 
-def doctor() -> list[tuple[str, str, str]]:
+def doctor() -> list[tuple]:
     from service.linux.voice import capture, hearing, models, speaking
     trouble = capture.problem()
     rows = [("microphone", "missing", str(trouble)) if trouble
@@ -25,6 +25,13 @@ def doctor() -> list[tuple[str, str, str]]:
                      "Harbor uses the system voice. More natural voices can be downloaded in Settings."))
     else:
         rows.append(("read aloud", "missing", speaking.NO_VOICE))
+    from service.linux.voice import ocr, readers
+    if not ocr.installed():
+        rows.append(("text in pictures", "missing", readers.NO_TESSERACT, ("tesseract",)))
+    elif not ocr.ready():
+        rows.append(("text in pictures", "missing", ocr.NEEDS_DATA))
+    else:
+        rows.append(("text in pictures", "ok", "Harbor can read scans and photos of text."))
     return rows
 
 

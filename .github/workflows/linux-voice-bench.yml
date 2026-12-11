@@ -1,0 +1,91 @@
+name: Linux voice bench
+
+# Voice on Linux (docs/linux/BUILD_PLAN.md, part `voice`): measures candidate speech models
+# on a hosted CPU. Generated speech only, no secrets, nothing published. Model files are
+# never put in the Actions cache: they would push out the engine's model.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['linux/voice']
+    paths:
+      - scripts/linux_voice_bench.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-voice-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  voices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [kokoro-int8, kokoro-full, supertonic]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the other workflows
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the locked packages
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Measure
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          python scripts/linux_voice_bench.py "$MODEL" --work "$RUNNER_TEMP/bench" --clips "$RUNNER_TEMP/clips"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voice-${{ matrix.model }}
+          path: |
+            ${{ runner.temp }}/bench/*.json
+            ${{ runner.temp }}/clips
+          retention-days: 14
+          if-no-files-found: warn
+
+  hearing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [nemotron-3.5-320ms, nemotron-3.5-560ms, parakeet-unified-en-560ms, fastconformer-en-480ms,
+                parakeet-v3, parakeet-redux, parakeet-110m-en, moonshine-base-en, moonshine-tiny-en]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the other workflows
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the locked packages
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Make the clips, then measure
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          python scripts/linux_voice_bench.py kokoro-full --work "$RUNNER_TEMP/voice" --clips "$RUNNER_TEMP/clips" > /dev/null
+          python scripts/linux_voice_bench.py "$MODEL" --work "$RUNNER_TEMP/bench" --clips "$RUNNER_TEMP/clips"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hearing-${{ matrix.model }}
+          path: |
+            ${{ runner.temp }}/bench/*.json
+          retention-days: 14
+          if-no-files-found: warn

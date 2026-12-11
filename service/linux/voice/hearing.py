@@ -19,7 +19,7 @@ EARS = LocalEars()
 
 def local() -> tuple[LocalEars, str] | None:
     """(client, model name) when the speech model is downloaded."""
-    return (EARS, models.EARS_NAME) if models.ears_ready() else None
+    return (EARS, models.ears_name()) if models.ears_ready() else None
 
 
 async def words(wav: bytes, deadline: float | None = None) -> str:

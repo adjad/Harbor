@@ -14,7 +14,7 @@ def register() -> None:
                   stop=download.stop, remove=download.remove,
                   size_mb=lambda: round(download.pack.size / 1_000_000)))
     entry("speech", "Ask by voice and meeting notes",
-          "A speech model that turns what is said into words on this computer.", 10, models.EARS_DOWNLOAD)
+          "Turns what is said into words on this computer, in its own language where Harbor has a model for it.", 10, models.EARS_DOWNLOAD)
     entry("voices", "Natural voices",
           "Six English voices for reading answers aloud. Without them Harbor uses the system voice.", 20,
           models.MOUTH_DOWNLOAD)

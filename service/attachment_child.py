@@ -1308,12 +1308,17 @@ _OCR_MIN_WORD_CONFIDENCE = 30       # below this it is usually a stain read as a
 
 
 def ocr(languages: str, data: bytes, folder: str) -> dict:
-    """{text, confidence 0..1} of a JPEG that `ocr_images` or `tiles` made."""
+    """{text, confidence 0..1} of a JPEG that `ocr_images` or `tiles` made, read by the
+    computer's own Tesseract with the language files in `folder`."""
     from service import hostplatform
     if not hostplatform.IS_LINUX or not _OCR_LANGUAGES.fullmatch(languages) or not os.path.isdir(folder):
         raise ValueError("Unknown job.")
-    import tesserocr
+    import subprocess
     from PIL import Image
+    from service.linux.voice import readers
+    program = readers._program("tesseract")
+    if program is None:
+        raise ValueError(readers.NO_TESSERACT)
     Image.MAX_IMAGE_PIXELS = _OCR_MAX_PIXELS
     unreadable = ValueError("That picture couldn't be read.")
     try:
@@ -1325,27 +1330,36 @@ def ocr(languages: str, data: bytes, folder: str) -> dict:
         raise unreadable from None
     if max(picture.size) < _OCR_ENLARGE_BELOW:
         picture = picture.resize((picture.width * 2, picture.height * 2), Image.LANCZOS)
+    # Bare pixels, so none of Tesseract's own picture decoders sees the file.
+    pixels = b"P5 %d %d 255\n" % picture.size + picture.tobytes()
+    try:
+        done = subprocess.run(
+            [program, "stdin", "stdout", "--tessdata-dir", folder, "-l", languages, "--psm", "3", "--dpi", "300",
+             "-c", "tessedit_create_tsv=1"],
+            input=pixels, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={**readers._ENV, "OMP_THREAD_LIMIT": "1"})
+    except OSError:
+        raise unreadable from None
+    if done.returncode != 0:
+        raise unreadable
     lines: list[str] = []
     sure: list[tuple[float, int]] = []
-    with tesserocr.PyTessBaseAPI(path=folder, lang=languages, psm=tesserocr.PSM.AUTO) as reader:
-        reader.SetImage(picture)
-        reader.SetSourceResolution(300)
-        block = line = None
-        for row in reader.GetTSVText(0).splitlines():
-            cells = row.split("\t", 11)
-            if len(cells) < 12 or cells[0] != "5" or not cells[11].strip():
-                continue
-            confidence = float(cells[10])
-            if confidence < _OCR_MIN_WORD_CONFIDENCE:
-                continue
-            if cells[2:5] != line:
-                if block is not None and cells[2:4] != block:
-                    lines.append("")
-                lines.append(cells[11].strip())
-                block, line = cells[2:4], cells[2:5]
-            else:
-                lines[-1] += " " + cells[11].strip()
-            sure.append((confidence, len(cells[11].strip())))
+    block = line = None
+    for row in done.stdout.decode("utf-8", "replace").splitlines():
+        cells = row.split("\t", 11)
+        if len(cells) < 12 or cells[0] != "5" or not cells[11].strip():
+            continue
+        confidence = float(cells[10])
+        if confidence < _OCR_MIN_WORD_CONFIDENCE:
+            continue
+        if cells[2:5] != line:
+            if block is not None and cells[2:4] != block:
+                lines.append("")
+            lines.append(cells[11].strip())
+            block, line = cells[2:4], cells[2:5]
+        else:
+            lines[-1] += " " + cells[11].strip()
+        sure.append((confidence, len(cells[11].strip())))
     letters = sum(count for _, count in sure)
     return {"text": "\n".join(lines),
             "confidence": round(sum(c * n for c, n in sure) / letters / 100, 3) if letters else 0.0}

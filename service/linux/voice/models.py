@@ -5,6 +5,8 @@ docs/linux/voice.md. None is in the package: each is a download the person start
 """
 from __future__ import annotations
 
+import locale
+
 from service.linux.voice import engine, packs
 from service.linux.voice.packs import File, Pack
 
@@ -15,21 +17,41 @@ def _hub(repo: str, revision: str, *files: tuple[str, int, str]) -> tuple[File, 
     return tuple(File(name, size, digest, f"{_HUB}/{repo}/resolve/{revision}/{name}") for name, size, digest in files)
 
 
-# NVIDIA Nemotron 3.5 ASR streaming 0.6B, 8-bit, in 320 ms steps.
-EARS = Pack("voice/nemotron-3.5-asr-320ms", _hub(
-    "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-320ms-int8-2026-06-11",
-    "424ce58898995b713f84341f2e1492f9207a26aa",
-    ("encoder.int8.onnx", 657601518, "f79c3fcc149f268b54b7d5754bdc2ba5c47c16b1fc70d15728a56f6efbf60ca5"),
-    ("decoder.int8.onnx", 14978075, "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0"),
-    ("joiner.int8.onnx", 9504438, "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce"),
-    ("tokens.txt", 131440, "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a")))
-EARS_NAME = "Nemotron 3.5 speech"
+# Moonshine v2 base, English (MIT). Moonshine's other languages are under a non-commercial
+# licence, so they are not offered.
+ENGLISH = Pack("voice/moonshine-base-en", _hub(
+    "csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27", "8f4d6c58c03d40bcea40043bb7120a878f2bbef6",
+    ("encoder_model.ort", 31326816, "7c66495948d0d08ec1af454cd4b5514862ae6511e94712a60e6d83eaec8dc8cf"),
+    ("decoder_model_merged.ort", 109424400, "d9d7b333af34bc552580576ddcf248a1c6c839e0d3b43b09afb9376ed009899d"),
+    ("tokens.txt", 549350, "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049")))
 
-# Kokoro 82M v1.0, 8-bit (Apache-2.0), with its American and British word lists. The same
-# repository's espeak-ng folder is GPL and is never fetched.
+# NVIDIA Parakeet TDT 0.6B v3, 8-bit (CC-BY-4.0): English and 24 other European languages,
+# told apart by itself.
+EUROPEAN = Pack("voice/parakeet-v3", _hub(
+    "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8",
+    ("encoder.int8.onnx", 652282294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+    ("decoder.int8.onnx", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+    ("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+    ("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d")))
+EUROPEAN_LANGUAGES = frozenset("bg cs da de el es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split())
+
+
+def ears_pack() -> Pack:
+    """The one that understands this computer's language. English where neither does."""
+    language = (locale.getlocale()[0] or "").split("_")[0].lower()
+    return EUROPEAN if language in EUROPEAN_LANGUAGES else ENGLISH
+
+
+def ears_name() -> str:
+    return "Moonshine speech" if ears_pack() is ENGLISH else "Parakeet speech"
+
+
+# Kokoro 82M v1.0 (Apache-2.0), with its American and British word lists. The same repository's
+# espeak-ng folder is GPL and is never fetched. The 8-bit version is a third of the size but five
+# times slower: it only just keeps up with speech on a 4-thread computer.
 MOUTH = Pack("voice/kokoro-1.0", _hub(
-    "csukuangfj/kokoro-int8-multi-lang-v1_0", "57adb37fc0e8d4bd430cfc1b8f8c2294945b9af2",
-    ("model.int8.onnx", 114202993, "75635ea3b85a32d00094dcdd61a258aba87c160f7c264c304a7b3ae9d734195e"),
+    "csukuangfj/kokoro-multi-lang-v1_0", "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b",
+    ("model.onnx", 325560556, "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11"),
     ("voices.bin", 28200960, "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29"),
     ("tokens.txt", 687, "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425"),
     ("lexicon-us-en.txt", 5956885, "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"),
@@ -48,7 +70,7 @@ VOICES = (_voice(16, "Michael", "male"), _voice(14, "Fenrir", "male"), _voice(3,
 
 
 def ears_ready() -> bool:
-    return EARS.ready
+    return ears_pack().ready
 
 
 def voices_ready() -> bool:
@@ -57,13 +79,15 @@ def voices_ready() -> bool:
 
 def ears() -> dict:
     """What the worker needs to load the hearing model."""
-    return {"kind": "online", "threads": engine.threads(), "language": "auto",
-            "encoder": str(EARS.path("encoder.int8.onnx")), "decoder": str(EARS.path("decoder.int8.onnx")),
-            "joiner": str(EARS.path("joiner.int8.onnx")), "tokens": str(EARS.path("tokens.txt"))}
+    pack = ears_pack()
+    files = (("encoder", "encoder_model.ort"), ("decoder", "decoder_model_merged.ort")) if pack is ENGLISH else (
+        ("encoder", "encoder.int8.onnx"), ("decoder", "decoder.int8.onnx"), ("joiner", "joiner.int8.onnx"))
+    return {"kind": "moonshine" if pack is ENGLISH else "nemo", "threads": engine.threads(),
+            "tokens": str(pack.path("tokens.txt"))} | {part: str(pack.path(name)) for part, name in files}
 
 
 def mouth() -> dict:
-    return {"kind": "kokoro", "threads": engine.threads(), "model": str(MOUTH.path("model.int8.onnx")),
+    return {"kind": "kokoro", "threads": engine.threads(), "model": str(MOUTH.path("model.onnx")),
             "voices": str(MOUTH.path("voices.bin")), "tokens": str(MOUTH.path("tokens.txt")),
             "lexicons": {"us": str(MOUTH.path("lexicon-us-en.txt")), "gb": str(MOUTH.path("lexicon-gb-en.txt"))}}
 
@@ -78,5 +102,5 @@ def _changed() -> None:
             capabilities.changed(area)
 
 
-EARS_DOWNLOAD = packs.Download(lambda: EARS, changed=_changed)
+EARS_DOWNLOAD = packs.Download(ears_pack, changed=_changed)
 MOUTH_DOWNLOAD = packs.Download(lambda: MOUTH, changed=_changed)

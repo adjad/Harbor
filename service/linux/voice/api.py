@@ -98,7 +98,7 @@ async def speak_stop(_body: Body) -> dict:
 
 def _speech() -> dict:
     if models.ears_ready():
-        return {"state": "ready", "model": models.EARS_NAME, "detail": ""}
+        return {"state": "ready", "model": models.ears_name(), "detail": ""}
     download = models.EARS_DOWNLOAD
     if download.state == "getting":
         return {"state": "getting", "model": "", "detail": ""}

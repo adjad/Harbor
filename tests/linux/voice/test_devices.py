@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import math
-import shutil
 import struct
 import subprocess
+import time
 import wave
 
-from service.linux.voice import audio, capture
+from service.linux.voice import audio, capture, speaking
+from tests.linux.harness import Child, wait_for
 
 
 def tone(path, hertz, seconds=4, rate=48_000):
@@ -87,5 +88,26 @@ def test_no_recorder_is_left_behind(sound):
     assert left.stdout == ""
 
 
-def test_the_programs_harbor_runs_are_here(sound):
-    assert shutil.which("spd-say") and shutil.which("ffmpeg")
+def test_the_system_voice_is_heard_and_stops_when_asked(sound, tmp_path):
+    """The no-download choice: speech-dispatcher, with whichever voice the distribution gives it."""
+    log = tmp_path / "speechd.log"
+    service = Child(["speech-dispatcher", "--run-single", "--timeout", "0"], log=log)
+    try:
+        wait_for(lambda: list(sound.runtime.glob("speech-dispatcher/speechd.sock")), "speech-dispatcher",
+                 service.process, log)
+        assert speaking.using() == "system"
+
+        async def go():
+            hearing = asyncio.create_task(record(system=True, seconds=4))
+            began = time.monotonic()
+            saying = asyncio.create_task(speaking._by_system("This is a test of the system voice. " * 8))
+            heard = await hearing
+            saying.cancel()
+            await asyncio.gather(saying, return_exceptions=True)
+            await asyncio.sleep(0.6)
+            return heard, await record(system=True, seconds=1), time.monotonic() - began
+        heard, after, _took = asyncio.run(go())
+        assert audio.level(heard[len(heard) // 2:]) > -45, log.read_text(errors="replace")[-2000:]
+        assert audio.level(after) < -70
+    finally:
+        service.stop()

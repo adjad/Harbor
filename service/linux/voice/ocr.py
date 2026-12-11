@@ -2,8 +2,9 @@
 
 `recognize` is the Linux stand-in for mail_memory.bridge.recognize_text, with the same
 limits and the same error codes. The picture must be a JPEG Harbor's own child re-encoded
-from decoded pixels. Tesseract itself runs in the child (service/attachment_child.py, job
-`ocr`), which may read only the language files downloaded here and reach nothing else.
+from decoded pixels. The child (service/attachment_child.py, job `ocr`) runs the
+distribution's own `tesseract` program and may read only the language files downloaded here.
+Harbor doesn't carry Tesseract: the ready-made Python package brings JBIG-KIT, which is GPL.
 """
 from __future__ import annotations
 
@@ -57,7 +58,7 @@ _CODES = {"en": "eng", "es": "spa", "fr": "fra", "de": "deu", "it": "ita", "pt":
 
 class OcrError(Exception):
     """`str()` is one of bridge.recognize_text's codes: bad_image, too_large, recognize_timeout,
-    recognize_failed; or not_downloaded."""
+    recognize_failed; or not_downloaded or not_installed."""
 
 
 def own_language() -> str:
@@ -85,8 +86,13 @@ def _changed() -> None:
 DOWNLOAD = packs.Download(pack, changed=_changed)
 
 
+def installed() -> bool:
+    from service.linux.voice import readers
+    return readers._program("tesseract") is not None
+
+
 def ready() -> bool:
-    return pack().ready
+    return installed() and pack().ready
 
 
 def languages() -> str:
@@ -102,6 +108,8 @@ async def recognize(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float]:
         raise OcrError("bad_image")
     if len(jpeg) > MAX_BYTES:
         raise OcrError("too_large")
+    if not installed():
+        raise OcrError("not_installed")
     chosen = languages()
     if not chosen:
         raise OcrError("not_downloaded")

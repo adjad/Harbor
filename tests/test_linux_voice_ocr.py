@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import subprocess
 import sys
 import types
 
@@ -10,7 +11,7 @@ import pytest
 from PIL import Image
 
 from service import attachment_child, documents, hostplatform
-from service.linux.voice import ocr
+from service.linux.voice import ocr, readers
 
 TSV = ("5\t1\t1\t1\t1\t1\t0\t0\t1\t1\t96\tTotal\n5\t1\t1\t1\t1\t2\t0\t0\t1\t1\t90\tdue:\n"
        "5\t1\t1\t1\t2\t1\t0\t0\t1\t1\t94\t$42.10\n4\t1\t1\t1\t2\t0\t0\t0\t1\t1\t-1\t\n"
@@ -27,6 +28,7 @@ def jpeg(size=(400, 100)) -> bytes:
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path))
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setitem(readers.PROGRAMS, "tesseract", (sys.executable,))
     folder = tmp_path / "models" / "ocr"
     folder.mkdir(parents=True)
     return folder
@@ -34,37 +36,39 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def tesseract(monkeypatch):
-    seen = {}
+    """Stands in for the program: keeps what it was given and prints `tsv`."""
+    seen = {"tsv": TSV, "code": 0}
 
-    class Reader:
-        def __init__(self, **options):
-            seen.update(options)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-        def SetImage(self, picture):
-            seen["size"] = picture.size
-
-        def SetSourceResolution(self, _dpi):
-            return None
-
-        def GetTSVText(self, _page):
-            return seen.get("tsv", TSV)
-    module = types.SimpleNamespace(PyTessBaseAPI=Reader, PSM=types.SimpleNamespace(AUTO=3))
-    monkeypatch.setitem(sys.modules, "tesserocr", module)
+    def run(argv, *, input, **_options):  # noqa: A002 - subprocess's own name
+        head, pixels = input.split(b"\n", 1)
+        kind, width, height, _top = head.split()
+        assert kind == b"P5" and len(pixels) == int(width) * int(height)
+        seen.update(argv=argv, size=(int(width), int(height)))
+        return types.SimpleNamespace(returncode=seen["code"], stdout=seen["tsv"].encode())
+    monkeypatch.setattr(subprocess, "run", run)
     return seen
 
 
 def test_the_child_keeps_lines_and_drops_stains(home, tesseract):
     result = attachment_child.ocr("eng", jpeg(), str(home))
     assert result["text"] == "Total due:\n$42.10\n\nThanks" and 0.9 < result["confidence"] < 0.96
-    assert tesseract["path"] == str(home) and tesseract["size"] == (800, 200)
+    assert tesseract["size"] == (800, 200)
+    assert tesseract["argv"][1:7] == ["stdin", "stdout", "--tessdata-dir", str(home), "-l", "eng"]
     tesseract["tsv"] = ""
     assert attachment_child.ocr("eng", jpeg(), str(home)) == {"text": "", "confidence": 0.0}
+    tesseract["code"] = 1
+    with pytest.raises(ValueError, match="couldn't be read"):
+        attachment_child.ocr("eng", jpeg(), str(home))
+
+
+def test_without_tesseract_each_place_says_so(home, tesseract, monkeypatch):
+    (home / "eng.traineddata").write_bytes(b"x")
+    monkeypatch.setitem(readers.PROGRAMS, "tesseract", ("/nowhere/tesseract",))
+    with pytest.raises(ValueError, match="Install the tesseract-ocr package"):
+        attachment_child.ocr("eng", jpeg(), str(home))
+    with pytest.raises(ocr.OcrError, match="not_installed"):
+        asyncio.run(ocr.recognize(jpeg()))
+    assert not ocr.ready()
 
 
 @pytest.mark.parametrize("languages", ["", "../eng", "eng+../x", "eng --psm 0", "a+b+c+d+e", "ENG"])

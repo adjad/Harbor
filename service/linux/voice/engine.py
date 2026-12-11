@@ -36,8 +36,10 @@ class VoiceFailed(Exception):
 
 
 def threads() -> int:
-    """Four at most: more gains little, and the chat model is using the same cores."""
-    return max(1, min(4, (os.cpu_count() or 2) // 2 if (os.cpu_count() or 2) > 4 else (os.cpu_count() or 2)))
+    """Half the processor's threads, four at most. The other half of a pair adds nothing
+    (measured: docs/linux/voice.md), and the chat model is using the same cores."""
+    count = os.cpu_count() or 2
+    return max(min(2, count), min(4, count // 2))
 
 
 def _environment() -> dict[str, str]:

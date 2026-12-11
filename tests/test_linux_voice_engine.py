@@ -9,7 +9,7 @@ import sys
 import httpx
 import pytest
 
-from service.linux.voice import engine, packs
+from service.linux.voice import engine, models, packs, worker
 from service.linux.voice.engine import Engine, VoiceFailed
 
 ROOT = engine._ROOT
@@ -20,7 +20,7 @@ class Ears:
     def __init__(self, model):
         if model.get("broken"): raise RuntimeError("secret words")
     def begin(self): return []
-    def take(self, heard, pcm): heard.append(len(pcm)); return str(sum(heard))
+    def take(self, heard, pcm, live=True): heard.append(len(pcm)); return str(sum(heard))
     def finish(self, heard): return "total " + str(sum(heard))
 class Mouth:
     rate = 24000
@@ -224,3 +224,76 @@ def test_a_shared_folder_keeps_other_files(home):
     (made.folder / "deu.traineddata").write_bytes(b"mine")
     packs._remove(made)
     assert [path.name for path in made.folder.iterdir()] == ["deu.traineddata"]
+
+
+# --- a model that hears whole clips, heard again while the person talks ----------------------
+
+class FakeRecognizer:
+    """One word for each second of sound, and a record of how much it was given."""
+
+    def __init__(self):
+        self.given = []
+
+    def create_stream(self):
+        outer = self
+
+        class Stream:
+            def accept_waveform(self, _rate, samples):
+                outer.given.append(len(samples) / 16000)
+                self.result = type("Result", (), {"text": " ".join(["word"] * round(len(samples) / 16000))})
+        return Stream()
+
+    def decode_stream(self, _stream):
+        return None
+
+
+def whole_ears(recognizer, moonshine=False):
+    ears = object.__new__(worker.WholeEars)
+    ears._recognizer, ears._moonshine = recognizer, moonshine
+    return ears
+
+
+def test_words_appear_while_the_person_talks():
+    recognizer = FakeRecognizer()
+    ears = whole_ears(recognizer)
+    clip = ears.begin()
+    shown = [ears.take(clip, bytes(3200)) for _ in range(30)]          # 3 s, a tenth at a time
+    assert shown[0] == "" and shown[-1] == "word word word"
+    assert len(recognizer.given) == 5                                   # every 0.6 s, not every piece
+    assert ears.finish(clip) == "word word word"
+
+
+def test_a_long_recording_is_heard_in_windows_and_only_once():
+    recognizer = FakeRecognizer()
+    ears = whole_ears(recognizer)
+    clip = ears.begin()
+    ears.take(clip, bytes(60 * 32000), live=False)
+    words = ears.finish(clip)
+    assert abs(len(words.split()) - 60) <= 1 and max(recognizer.given) <= ears.WINDOW_S
+    assert abs(sum(recognizer.given) - 60) < 0.01
+
+
+def test_what_no_one_said_is_dropped():
+    class Says(FakeRecognizer):
+        def __init__(self, text):
+            super().__init__()
+            self.text = text
+
+        def decode_stream(self, stream):
+            stream.result.text = self.text
+    for said, heard in (("1. Move the review.", "Move the review."), ("♪♪♪", ""), ("15% of $80", "15% of $80")):
+        ears = whole_ears(Says(said), moonshine=True)
+        clip = ears.begin()
+        ears.take(clip, bytes(32000), live=False)
+        assert ears.finish(clip) == heard
+
+
+@pytest.mark.parametrize("computer, pack, kind", [
+    ("en_GB", models.ENGLISH, "moonshine"), ("de_AT", models.EUROPEAN, "nemo"),
+    ("ja_JP", models.ENGLISH, "moonshine"), (None, models.ENGLISH, "moonshine")])
+def test_the_speech_model_fits_the_computers_language(monkeypatch, computer, pack, kind):
+    monkeypatch.setattr(models.locale, "getlocale", lambda: (computer, "UTF-8"))
+    assert models.ears_pack() is pack and models.EARS_DOWNLOAD.pack is pack
+    asked = models.ears()
+    assert asked["kind"] == kind and {name for name in ("encoder", "decoder", "tokens")} <= asked.keys()
+    assert ("joiner" in asked) is (kind == "nemo")

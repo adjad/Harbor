@@ -30,7 +30,7 @@ context.objects = [
 
 class Sound:
     def __init__(self, folder: Path) -> None:
-        need("pipewire", "wireplumber", "pw-play", "pw-dump", "pw-record")
+        need("pipewire", "wireplumber", "pipewire-pulse", "pw-play", "pw-dump", "pw-record")
         self.folder = folder
         # A socket path has a length limit that pytest's folders can pass.
         self.runtime = Path(tempfile.mkdtemp(prefix="hv-"))
@@ -41,11 +41,13 @@ class Sound:
                     "XDG_STATE_HOME": str(folder / "state")}
         env = {**os.environ, **self.env}
         self._children = []
-        for program in ("pipewire", "wireplumber"):
+        for program in ("pipewire", "wireplumber", "pipewire-pulse"):
             log = folder / f"{program}.log"
             self._children.append(Child([program], log=log, env=env))
             if program == "pipewire":
                 wait_for(lambda: (self.runtime / "pipewire-0").exists(), program, self._children[0].process, log)
+        wait_for(lambda: (self.runtime / "pulse" / "native").exists(), "pipewire-pulse",
+                 self._children[2].process, folder / "pipewire-pulse.log")
         wait_for(self._ready, "the pretend devices", self._children[1].process, folder / "wireplumber.log")
 
     def _ready(self) -> bool:

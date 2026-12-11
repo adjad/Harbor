@@ -18,10 +18,10 @@ python-pptx==1.0.2
 pypdf==6.21.4
 # Slack Socket Mode and the Discord Gateway (service/platforms), as on macOS.
 websockets==17.1
-# Linux only. Speech to text and read aloud (service/linux/voice), and Tesseract for text
-# in pictures. On a Mac, Apple's own frameworks do this. Models are separate downloads.
+# Linux only. Speech to text and read aloud (service/linux/voice). On a Mac, Apple's own
+# frameworks do this. Models are separate downloads. Text in pictures uses the distribution's
+# tesseract: the tesserocr package carries JBIG-KIT, which is GPL.
 sherpa-onnx==2.0.4
-tesserocr==2.13.0
 # Security floors for transitive dependencies, as in requirements-runtime.txt
 # (filelock is left out: nothing on Linux pulls it in).
 pillow>=13.0.0

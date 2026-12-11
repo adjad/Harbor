@@ -22,6 +22,7 @@ import queue
 import struct
 import sys
 import threading
+import time
 from array import array
 from pathlib import Path
 from typing import BinaryIO
@@ -83,7 +84,7 @@ class StreamingEars:
             stream.set_option("language", self._language)
         return stream
 
-    def take(self, stream, pcm: bytes) -> str:
+    def take(self, stream, pcm: bytes, *, live: bool = True) -> str:
         stream.accept_waveform(16000, _floats(pcm))
         while self._recognizer.is_ready(stream):
             self._recognizer.decode_stream(stream)
@@ -97,12 +98,27 @@ class StreamingEars:
         return self._recognizer.get_result(stream).strip()
 
 
+class _Clip:
+    """What one job has heard: sentences that are settled, and the sound since."""
+
+    def __init__(self) -> None:
+        self.settled: list[str] = []
+        self.sound = bytearray()
+        self.text, self.upto, self.cost = "", 0, 0.0
+
+
 class WholeEars:
-    """A model that hears a finished clip. While listening it keeps the sound and says nothing."""
+    """A model that hears a finished clip. It is far faster than speech, so while the person
+    talks it hears the clip so far again every moment, and the words still appear live."""
+
+    WINDOW_S = 25.0             # longer sound is heard in pieces cut at quiet places
+    _EVERY_S = 0.6
+    _SHARE = 4                  # at most a quarter of the time goes to words not yet final
 
     def __init__(self, model: dict) -> None:
         import sherpa_onnx
-        if model["kind"] == "moonshine":
+        self._moonshine = model["kind"] == "moonshine"
+        if self._moonshine:
             self._recognizer = sherpa_onnx.OfflineRecognizer.from_moonshine_v2(
                 encoder=model["encoder"], decoder=model["decoder"], tokens=model["tokens"],
                 num_threads=model["threads"])
@@ -111,19 +127,39 @@ class WholeEars:
                 encoder=model["encoder"], decoder=model["decoder"], joiner=model["joiner"], tokens=model["tokens"],
                 num_threads=model["threads"], model_type="nemo_transducer")
 
-    def begin(self):
-        return self._recognizer.create_stream(), bytearray()
+    def begin(self) -> _Clip:
+        return _Clip()
 
-    def take(self, stream, pcm: bytes) -> str:
-        stream[1].extend(pcm)
-        return ""
+    def _words(self, pcm: bytes) -> str:
+        stream = self._recognizer.create_stream()
+        stream.accept_waveform(16000, _floats(pcm))
+        self._recognizer.decode_stream(stream)
+        text = stream.result.text.strip()
+        if self._moonshine:
+            text = text.removeprefix("1. ")                 # it sometimes begins a list by itself
+        return text if any(c.isalnum() for c in text) else ""       # a hum can come out as notes
 
-    def finish(self, stream) -> str:
-        if not stream[1]:
-            return ""
-        stream[0].accept_waveform(16000, _floats(bytes(stream[1])))
-        self._recognizer.decode_stream(stream[0])
-        return stream[0].result.text.strip()
+    def take(self, clip: _Clip, pcm: bytes, *, live: bool = True) -> str:
+        clip.sound += pcm
+        self._settle(clip)
+        new = (len(clip.sound) - clip.upto) / 32000
+        if live and new >= max(self._EVERY_S, self._SHARE * clip.cost):
+            began = time.monotonic()
+            clip.text, clip.upto = self._words(bytes(clip.sound)), len(clip.sound)
+            clip.cost = time.monotonic() - began
+        return " ".join(filter(None, [*clip.settled, clip.text]))
+
+    def _settle(self, clip: _Clip) -> None:
+        from service.linux.voice import audio
+        while len(clip.sound) > self.WINDOW_S * 32000:
+            at = audio.quiet_cut(bytes(clip.sound), self.WINDOW_S)
+            clip.settled.append(self._words(bytes(clip.sound[:at])))
+            del clip.sound[:at]
+            clip.text, clip.upto = "", 0
+
+    def finish(self, clip: _Clip) -> str:
+        last = self._words(bytes(clip.sound)) if clip.sound else ""
+        return " ".join(filter(None, [*clip.settled, last]))
 
 
 class Kokoro:
@@ -222,7 +258,7 @@ class Worker:
     def _hear(self, _message: dict) -> None:
         sound = self._frames.get()
         stream = self._model.begin()
-        self._model.take(stream, sound if isinstance(sound, bytes) else b"")
+        self._model.take(stream, sound if isinstance(sound, bytes) else b"", live=False)
         self._say(final=self._model.finish(stream))
 
     def _speak(self, message: dict) -> None:
