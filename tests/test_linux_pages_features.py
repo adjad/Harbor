@@ -1,4 +1,4 @@
-"""The accounts and study feature files under the rules of service/linux/capabilities.py: they
+"""The accounts, study and usage feature files under the rules of service/linux/capabilities.py: they
 load, every route of theirs is served by the real service, and Study's two tools are offered."""
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from fastapi.routing import iter_route_contexts
 
 from service import hostplatform
 from service.linux import capabilities
-from service.linux.features import accounts, study
+from service.linux.features import accounts, study, usage
 from service.study import ask_tools, connector
 
 
@@ -25,8 +25,8 @@ def ours(monkeypatch):
     capabilities.use_features(None)
 
 
-def test_both_files_declare_their_tools_where_the_service_reads_them():
-    for module, tools in ((accounts, {}), (study, {"study_slides": (), "study_make": ()})):
+def test_the_files_declare_their_tools_where_the_service_reads_them():
+    for module, tools in ((accounts, {}), (usage, {}), (study, {"study_slides": (), "study_make": ()})):
         with open(module.__file__, encoding="utf-8") as source:
             assert capabilities.declared_in(source.read()) == module.TOOLS == tools
         assert set(module.tools()) == set(tools)
@@ -46,6 +46,34 @@ def test_every_route_fits_beside_the_services_own(ours):
     paths = set(beside.openapi()["paths"])
     assert {"/setup/accounts", "/setup/accounts/{kind}/{account}/option", "/setup/extras/{extra}",
             "/setup/progress", "/setup/computer"} <= paths
+
+
+CHANGES = {("POST", "/setup/accounts/{kind}"), ("DELETE", "/setup/accounts/{kind}/{account}"),
+           ("POST", "/setup/accounts/{kind}/{account}/option"), ("POST", "/setup/extras/{extra}"),
+           ("PUT", "/setup/progress")}
+
+
+def test_only_the_card_can_change_anything(monkeypatch):
+    """No web page, no other program and not the phone gateway: for each route that changes something."""
+    from starlette.datastructures import Headers
+
+    from service import credential_pipe, gateway_link, local_http
+    from service.memory_saver_api import native_only
+    monkeypatch.setattr(credential_pipe, "app_key_state", lambda: (True, "the-launch-key"))
+    monkeypatch.setattr(gateway_link, "read_secret", lambda: "the-gateway-key")
+    found = set()
+    for router in accounts.routers():
+        for route in router.routes:
+            for method in route.methods - {"GET", "HEAD", "OPTIONS"}:
+                found.add((method, route.path))
+                assert native_only in [need.dependency for need in route.dependencies], route.path
+                path = route.path.format_map({"kind": "imap", "account": "a", "extra": "speech"})
+                for sent in ({}, {local_http.APP_KEY_HEADER: "wrong"},
+                             {gateway_link.GATEWAY_KEY_HEADER: "the-gateway-key"}):
+                    assert local_http.app_key_problem(path, Headers(sent), method)
+                assert local_http.app_key_problem(path, Headers({local_http.APP_KEY_HEADER: "the-launch-key"}),
+                                                  method) is None
+    assert found == CHANGES
 
 
 def test_studys_tools_are_offered_on_linux(ours):
