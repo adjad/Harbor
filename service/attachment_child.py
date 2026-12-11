@@ -13,7 +13,8 @@ Eight jobs, picked by argv[1]:
 - `inspect`: what a file really is, without opening it as anything, and a plain risk verdict.
 - `structured`: an invite (.ics) or contact card (.vcf) read as plain data. Pure Python, never executed.
 - `ocr_images`: a picture, or the page pictures of a scanned PDF, re-encoded as JPEGs for text recognition.
-- `audio`: a recording converted by macOS's afconvert to 16 kHz mono WAV windows of at most 29.5 s.
+- `audio`: a recording converted by macOS's afconvert (ffmpeg on Linux) to 16 kHz mono WAV windows of at most 29.5 s.
+- `video` (Linux only): a short clip as sampled frames and its sound, by service/linux/voice/readers.
 - `eml` / `eml_part`: an attached email read in memory (headers, body, file list), and one file from it by index.
 
 Rules:
@@ -518,6 +519,9 @@ def _jpeg_url(image, max_side: int = OVERVIEW_SIDE) -> str:
 
 def _through_sips(data: bytes, workdir: str):
     """A format Pillow can't read, converted by macOS. ValueError when it can't be."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        raise ValueError("Harbor can't read that kind of picture here. Save it as a JPEG or PNG and try again.")
     from PIL import Image
     if not workdir or not os.path.isdir(workdir):
         raise ValueError("Harbor can't read that kind of picture here.")
@@ -1083,6 +1087,7 @@ def structured(name: str, data: bytes) -> dict:
 
 _AFCONVERT = "/usr/bin/afconvert"
 _AFCONVERT_TIMEOUT_S = 30.0
+_VIDEO_TIMEOUT_S = 45.0
 _AFCONVERT_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
 AUDIO_RATE = 16000
 AUDIO_MAX_SECONDS = 600.0
@@ -1110,6 +1115,12 @@ def _convert_to_wav(data: bytes, workdir: str) -> tuple[Path, bool]:
     # afconvert picks its decoder from the content, not from a file name: the file is just "input".
     source, target = Path(workdir, "input"), Path(workdir, "output.wav")
     source.write_bytes(data)
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux.voice import readers
+        done = Path(readers.audio_to_wav(str(source), workdir, max_bytes=AUDIO_MAX_CONVERTED_BYTES,
+                                         timeout=_AFCONVERT_TIMEOUT_S))
+        return done, done.stat().st_size > AUDIO_MAX_CONVERTED_BYTES
     argv = [_AFCONVERT, "-f", "WAVE", "-d", f"LEI16@{AUDIO_RATE}", "-c", "1", str(source), str(target)]
     try:
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1271,6 +1282,19 @@ def audio(name: str, data: bytes, workdir: str = "") -> dict:
             "dropped_tail": round(dropped, 4),
             "stopped_early": bool(cut or total_frames > keep or dropped >= AUDIO_MIN_SECONDS
                                   or seconds - heard - dropped > 0.5)}
+
+
+def video(data: bytes, workdir: str = "") -> dict:
+    """{frames, seconds, audio} for a short clip (Linux only: the Mac app samples clips itself)."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        raise ValueError("Unknown job.")
+    if not workdir or not os.path.isdir(workdir):
+        raise ValueError("Harbor can't read that kind of video here.")
+    from service.linux.voice import readers
+    source = Path(workdir, "input")
+    source.write_bytes(data)
+    return readers.video_sample(str(source), workdir, timeout=_VIDEO_TIMEOUT_S)
 
 
 # --- attached emails ------------------------------------------------------------------
@@ -1642,6 +1666,8 @@ def main() -> None:
             result = pdf_pages(data)
         elif job == "audio":
             result = audio(name, data, workdir)
+        elif job == "video":
+            result = video(data, workdir)
         elif job == "eml":
             result = eml(name, data)
         elif job == "eml_part":
