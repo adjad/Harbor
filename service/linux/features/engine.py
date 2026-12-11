@@ -32,7 +32,7 @@ def probe() -> None:
         engine.devices()
 
 
-def doctor() -> list[tuple]:
+def doctor() -> list[tuple[str, str, str]]:
     """From what is already known: nothing is started or measured for this."""
     if not _ours():
         return []
@@ -59,8 +59,7 @@ def doctor() -> list[tuple]:
         rows.append(("Graphics", "limited", f"{failed[0]} didn't pass Harbor's test, so the processor is used. "
                                             "A newer graphics driver may fix it."))
     elif engine._no_device_reason:
-        rows.append(("Graphics", "limited", f"{engine._no_device_reason} Harbor uses the processor.",
-                     ("vulkaninfo",)))
+        rows.append(("Graphics", "limited", f"{engine._no_device_reason} Harbor uses the processor."))
     return rows
 
 

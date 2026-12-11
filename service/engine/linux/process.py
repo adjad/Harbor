@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import secrets
 import signal
@@ -22,7 +23,10 @@ from typing import Callable
 
 import httpx
 
+log = logging.getLogger(__name__)
+
 STOP_TIMEOUT = 8.0
+KILL_TIMEOUT = 5.0      # a process stuck inside a graphics driver can outlast even a kill
 MAX_THREADS = 8
 _PR_SET_PDEATHSIG = 1
 
@@ -168,11 +172,16 @@ class Child:
         self.pid = self.process.pid
         self.started = start_time(self.pid)
         try:
+            write_private(self.record, json.dumps({"pid": self.pid, "started": self.started,
+                                                   "server": str(self.server)}))
+        except BaseException:
+            self.stop(0)
+            raise
+        try:
             # If memory runs out, the kernel should end the model before the person's programs.
             Path(f"/proc/{self.pid}/oom_score_adj").write_text("200")
         except OSError:
             pass
-        write_private(self.record, json.dumps({"pid": self.pid, "started": self.started, "server": str(self.server)}))
 
     @property
     def record(self) -> Path:
@@ -208,19 +217,30 @@ class Child:
                     raise EngineStartError(f"Harbor's engine wasn't ready after {int(timeout)} seconds.", log=self.log)
                 time.sleep(0.1)
 
-    def responds(self, timeout: float, cancelled: Callable[[], bool] = lambda: False) -> bool:
-        """Whether the engine still works. /slots is answered by the loop that runs the
-        model, between two steps; /health would be answered even while that loop hangs."""
-        deadline = time.monotonic() + timeout
-        with self.client(min(10.0, timeout)) as client:
+    def hung(self, limit: float, cancelled: Callable[[], bool] = lambda: False) -> bool:
+        """Whether the engine has made no progress for `limit` seconds with a question in
+        hand. Being answered is not enough: llama-server answers /slots from another thread
+        while the model runs, so only the counters tell a slow step from a stuck one."""
+        before, since = None, time.monotonic()
+        with self.client(min(10.0, limit)) as client:
             while self.alive() and not cancelled():
                 try:
-                    client.get("/slots")
-                    return True             # any answer will do, a refusal too
-                except httpx.HTTPError:
-                    if time.monotonic() >= deadline:
+                    reply = client.get("/slots")
+                    if reply.status_code != 200:
                         return False
-        return True                         # it ended, or Harbor is closing: nothing to do here
+                    now = [(slot.get("id_task"), slot.get("n_prompt_tokens"), slot.get("n_prompt_tokens_processed"),
+                            [part.get("n_decoded") for part in slot.get("next_token") or ()])
+                           for slot in reply.json() if slot.get("is_processing")]
+                    if not now:
+                        return False
+                    if now != before:
+                        before, since = now, time.monotonic()
+                except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+                    pass
+                if time.monotonic() - since >= limit:
+                    return True
+                time.sleep(min(1.0, limit / 4))
+        return False
 
     def how_it_ended(self) -> str:
         code = self.process.returncode
@@ -249,7 +269,11 @@ class Child:
                 self.process.wait(grace)
             except subprocess.TimeoutExpired:
                 self.process.kill()
-                self.process.wait()
+                try:
+                    self.process.wait(KILL_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    # Nothing more can be done; the next engine makes its own socket and key.
+                    log.warning("the engine (%s) could not be ended", self.name)
         else:
             self.process.wait()
         for path in (self.socket, self.key_file, self.record):

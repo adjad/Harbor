@@ -373,7 +373,8 @@ def ask_turn_kwargs(prompt: str = WARM_PROMPT) -> dict[str, Any] | None:
         ask_forbidden = mo.ask_forbidden_tools(prompt, REGISTRY)
         if mo.pure_writing(prompt):
             guidance.insert(1, mo.ASK_COMPOSE_HINT)
-        knowledge = mo.knowledge_question(prompt)
+        from service.engine.linux.instructions import needs_working_out
+        knowledge = mo.knowledge_question(prompt) and not needs_working_out(prompt)     # as in main.py
         if knowledge:
             guidance.insert(1, mo.ASK_KNOWLEDGE_HINT)
         ask_direct = bool((mo.pure_writing(prompt) and mo.compose_only(prompt)) or knowledge)

@@ -673,12 +673,16 @@ async def test_a_hung_engine_is_replaced(owned, monkeypatch):
     first = owned.runtime.engine().child
     owned.runtime.check_doubted()
     assert first.alive()
-    os.kill(first.pid, signal.SIGSTOP)
+    owned.runtime.unload()
+    owned.plan(answer_s=3600)                       # stuck in the driver, yet it answers /slots
+    owned.runtime.lease().close()
+    first = owned.runtime.engine().child
     async with httpx.AsyncClient(transport=linux_transport.OwnedEngineTransport(runtime.CHAT_URL),
                                  base_url=runtime.CHAT_URL, timeout=1) as client:
         with pytest.raises(httpx.HTTPError):
             await _ask(client)
     await asyncio.to_thread(owned.runtime.check_doubted)
+    owned.plan()
     hold = await runtime.lease()
     assert hold.child is not first and not first.alive()
     hold.close()
@@ -777,3 +781,164 @@ async def test_the_search_model_is_neither_health_nor_in_the_way(owned):
         assert await memory_saver.load_for_brief(client, asked=True) not in ("others", "pressure")
     finally:
         await client.aclose()
+
+
+def test_the_engines_area_loads_and_its_routes_mount(owned):
+    from fastapi import FastAPI
+    from service.linux import capabilities
+    from service.linux.features import engine as area
+    app = FastAPI()
+    capabilities.use_features({"engine": area})
+    try:
+        capabilities.mount(app)
+        assert len([path for path in app.openapi()["paths"] if path.startswith("/engine/linux")]) == 7
+        owned.runtime.devices()                 # none here, which is a row of its own
+        assert [row[:2] for row in capabilities.doctor()] == [("Local model", "ok"), ("Graphics", "limited")]
+    finally:
+        capabilities.use_features(None)
+
+
+IRIS = "Vulkan0: Intel(R) Iris(R) Xe Graphics (12000 MiB, 11000 MiB free)"
+IRIS_KEY = "vulkan:Intel(R) Iris(R) Xe Graphics"
+
+
+async def test_an_engine_that_is_only_slow_is_kept(owned, monkeypatch):
+    monkeypatch.setattr(runtime, "HUNG_S", 3.0)
+    owned.plan(answer_s=1.5)
+    async with httpx.AsyncClient(transport=linux_transport.OwnedEngineTransport(runtime.CHAT_URL),
+                                 base_url=runtime.CHAT_URL, timeout=0.5) as client:
+        with pytest.raises(httpx.HTTPError):
+            await _ask(client)
+    first = owned.runtime.engine()
+    await asyncio.to_thread(owned.runtime.check_doubted)
+    assert owned.runtime.engine() is first and not first.hung
+
+
+async def test_listing_again_never_holds_up_the_event_loop(owned):
+    from service.config import role_to_model
+    inside, go = threading.Event(), threading.Event()
+    answers = [([], "The graphics driver didn't answer.")]
+
+    def lister(server):
+        if answers:
+            return answers.pop()
+        inside.set()
+        go.wait(20)
+        return [], "The graphics driver didn't answer."
+    owned.runtime._list_devices = lister
+    owned.runtime.installed()
+    owned.runtime.devices()
+    owned.now += runtime.RELIST_AFTER_S
+    ticking = threading.Thread(target=owned.runtime.tick)
+    ticking.start()
+    assert await asyncio.to_thread(inside.wait, 10)
+    began = time.monotonic()
+    role_to_model("agent")
+    took = time.monotonic() - began
+    go.set()
+    ticking.join(10)
+    assert took < 1
+
+
+async def test_a_choice_made_during_an_answer_is_applied_after_it(owned, monkeypatch):
+    owned.plan(devices=[CARD])
+    owned.runtime.measure()
+    hold = owned.runtime.lease()
+    owned.runtime.choose(device="cpu:CPU")
+    hold.close()
+    real = asyncio.sleep
+    monkeypatch.setattr(runtime.asyncio, "sleep", lambda seconds: real(0.01 if seconds == 5 else seconds))
+    housekeeping = asyncio.ensure_future(runtime.run())
+    try:
+        for _ in range(500):
+            if owned.runtime.engine() is None:
+                break
+            await real(0.02)
+        assert owned.runtime.engine() is None and not owned.runtime._settle_wanted
+    finally:
+        housekeeping.cancel()
+
+
+def test_an_engine_left_behind_is_cleared_away_before_a_new_one_starts(bench, monkeypatch):
+    order = []
+
+    def reap(record):
+        order.append(record.stem)
+        time.sleep(0.3 if record.stem == "chat" else 0)
+        record.with_suffix(".sock").unlink(missing_ok=True)
+    monkeypatch.setattr(process, "reap_orphan", reap)
+    preparing = threading.Thread(target=bench.runtime.prepare)
+    preparing.start()
+    _until(lambda: order)
+    hold = bench.runtime.lease()
+    preparing.join(10)
+    assert hold.child.alive() and hold.child.socket.exists()
+
+
+def test_the_small_test_gives_way_too(bench):
+    bench.here.add(layout.lock().selftest.file.name)
+    bench.plan(devices=[IRIS], check_s=30)
+    bench.runtime.devices()
+    bench.runtime.state.record("cpu:CPU", True, speed=choose.Speed(100, 10))
+    measuring = threading.Thread(target=bench.runtime.measure)
+    measuring.start()
+    _until(bench.starts)
+    time.sleep(0.5)
+    began = time.monotonic()
+    bench.runtime.lease().close()
+    assert time.monotonic() - began < 8
+    measuring.join(10)
+    assert IRIS_KEY not in bench.runtime.state.results
+
+
+def test_no_engine_is_left_when_its_record_cannot_be_written(bench, monkeypatch):
+    real, pids = process.write_private, []
+
+    def write(path, value):
+        if path.suffix == ".pid":
+            pids.append(json.loads(value)["pid"])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, value)
+    monkeypatch.setattr(process, "write_private", write)
+    with pytest.raises(OSError):
+        bench.runtime.lease()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pids[0], 0)
+
+
+def test_a_chosen_device_that_is_gone_leaves_the_choice_to_harbor(bench):
+    bench.plan(devices=[IRIS], speeds={"none": [50, 5], "Vulkan0": [300, 14]})
+    bench.runtime.measure()
+    bench.runtime.choose(device=IRIS_KEY)
+    bench.plan(devices=[IRIS.replace("Graphics", "Graphics (TGL)")], speeds={"none": [50, 5], "Vulkan0": [300, 14]})
+    again = bench.again()
+    assert again.needs_measuring()
+    again.measure()
+    assert again.ladder()[0].device.id == "Vulkan0"
+
+
+def test_an_engine_that_cannot_be_ended_holds_nothing_up(bench, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(process, "KILL_TIMEOUT", 0.2)
+    bench.runtime.lease().close()
+    stuck = bench.runtime.engine().child
+    real = stuck.process.wait
+
+    def wait(timeout=None):
+        assert timeout is not None, "an endless wait"
+        raise subprocess.TimeoutExpired("engine", timeout)
+    stuck.process.wait = wait
+    assert bench.runtime.unload()
+    assert bench.runtime.lease().child is not stuck
+    real(10)
+
+
+def test_closing_gives_all_engines_one_deadline(bench):
+    bench.here.add(SEARCH)
+    holds = [bench.runtime.lease(), bench.runtime.lease(runtime.EMBED)]
+    for hold in holds:
+        os.kill(hold.child.pid, signal.SIGSTOP)             # deaf to a polite request
+    began = time.monotonic()
+    bench.runtime.close()
+    assert time.monotonic() - began < runtime.CLOSE_S + 2
+    assert not any(hold.child.alive() for hold in holds)

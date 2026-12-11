@@ -4433,7 +4433,9 @@ async def agent(body: dict[str, Any]):
                     if pure_writing(prompt):
                         synthesis_guidance.insert(1, ASK_COMPOSE_HINT)
                     from service.model_only import ASK_KNOWLEDGE_HINT, compose_only, knowledge_question
-                    knowledge = knowledge_question(prompt, last_tools or "")
+                    from service.engine.linux.instructions import needs_working_out
+                    knowledge = (knowledge_question(prompt, last_tools or "")
+                                 and not needs_working_out(prompt))      # Linux: these keep their tools
                     if knowledge:
                         synthesis_guidance.insert(1, ASK_KNOWLEDGE_HINT)
                     # "From now on keep answers short" has no tool route (remember

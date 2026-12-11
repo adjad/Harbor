@@ -42,6 +42,9 @@ read, write = plan.get("speeds", {}).get(device, [500.0, 20.0])
 wrong = device in plan.get("wrong_devices", [])
 
 
+busy = set()        # questions in hand, for /slots
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -58,6 +61,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/slots":       # answered while the model runs, as by the real one
+            return self._json([{"id": 0, "id_task": n, "is_processing": True, "n_prompt_tokens": 5,
+                                "n_prompt_tokens_processed": 0, "next_token": [{"n_decoded": 0}]} for n in busy]
+                              or [{"id": 0, "is_processing": False}])
         self._json({"status": "ok"})
 
     def do_POST(self):
@@ -65,11 +72,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {key}":
             return self._json({"error": "key"}, 401)
         if self.path == "/completion":
+            time.sleep(plan.get("check_s", 0))
             return self._json({"content": "zzzz" if wrong else ", there was a little girl named Lily"})
         if self.path == "/v1/embeddings":
             return self._json({"data": [{"index": i, "embedding": [0.6, 0.8]} for i in range(len(body["input"]))]})
         text = "zzzz" if wrong else "The Marigold is blue."
+        busy.add(id(self))
         time.sleep(plan.get("answer_s", 0))
+        busy.discard(id(self))
         if not body.get("stream"):
             return self._json({"choices": [{"message": {"role": "assistant", "content": text}}], "device": device})
         self.send_response(200)

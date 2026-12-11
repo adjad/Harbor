@@ -184,3 +184,9 @@ def test_every_graphics_device_is_tried_before_the_processor():
 def test_a_picture_failing_says_nothing_about_text():
     plan = choose.Plan(SMALL, CPU)
     assert choose.replace(plan, projector=True).key != plan.key
+
+
+def test_a_graphics_processor_too_small_for_a_model_leaves_the_processor():
+    tiny = Device("Vulkan0", "vulkan", "Invented Graphics", devices.INTEGRATED, 1024, 900)
+    plan = choose.recommend(MODELS, [tiny], gb(16), {tiny.key: FAST, CPU.key: SLOW})
+    assert plan.model == SMALL and plan.device is CPU

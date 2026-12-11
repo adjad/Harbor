@@ -162,6 +162,8 @@ def recommend(models, devices: list[Device], memory: Memory, speeds: dict[str, S
         return _plan(large, device, memory, "Fast enough here for the more capable model.")
     if fits(small, device, memory):
         return _plan(small, device, memory, "The quicker model suits this computer.")
+    if device.kind != CPU_KIND and fits(small, CPU, memory):
+        return _plan(small, CPU, memory, "The graphics processor has too little memory for a model.")
     return None
 
 
