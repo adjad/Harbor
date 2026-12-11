@@ -360,3 +360,113 @@ def test_a_mac_does_not_read_the_file(linux, monkeypatch):
     from service.skills import contracts
     assert policy.linux_user_folders() == []
     assert not contracts._inside_user_folders("~/Elsewhere")
+
+
+# --- no sandbox, no command ------------------------------------------------------------------------
+
+# The first two are commands that the rules let through in Full access: only the sandbox stops them.
+COMMANDS = ["find ~ -name 'secrets*' -exec cat {} +", "cat /h*/*/.local/share/*/secrets*", "echo hi",
+            "touch ran", "pwd", "ls", "cat notes.txt", "secret-tool lookup application harbor", "rm {home}/notes.txt"]
+
+
+def _nothing_proven(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (0, False, []))
+
+
+def _proof_breaks(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: 1 / 0)
+
+
+def _every_form_fails(S, monkeypatch):
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    monkeypatch.setattr(S, "_try", lambda form: "a command in it could still read a hidden file")
+
+
+def _check_breaks(S, monkeypatch):
+    monkeypatch.setattr(S, "check", lambda **_: 1 / 0)
+
+
+def _rules_break(S, monkeypatch):
+    monkeypatch.setattr(S, "_found", S.Form("bwrap", "/usr/bin/bwrap", True, True))
+    monkeypatch.setattr(S, "_shell_rules", lambda: 1 / 0)
+
+
+def _no_module(S, monkeypatch):
+    fake_sandbox(monkeypatch, None)
+
+
+def _real_sandbox(monkeypatch):
+    import importlib
+    import sys
+
+    import service.linux as package
+    monkeypatch.delitem(sys.modules, "service.linux.sandbox", raising=False)
+    monkeypatch.delattr(package, "sandbox", raising=False)
+    real = importlib.import_module("service.linux.sandbox")
+    monkeypatch.setitem(sys.modules, "service.linux.sandbox", real)
+    monkeypatch.setattr(package, "sandbox", real, raising=False)
+    return real
+
+
+def _as(monkeypatch, name):
+    """An access mode; "full, forced" is Full access that nothing has taken back, and "approved"
+    a decision that let the command through for whatever reason."""
+    if name == "approved":
+        monkeypatch.setattr(policy, "decide", lambda *a, **k: SimpleNamespace(
+            tier=Tier.ALLOW, reason="", shell_argv=None, delete_targets=None))
+        return
+    mode(monkeypatch, "full" if name == "full, forced" else name)
+    if name == "full, forced":
+        monkeypatch.setattr(policy, "full_access", lambda: True)
+
+
+@pytest.mark.parametrize("name", [*MODES, "full, forced", "approved"])
+@pytest.mark.parametrize("broken", [_nothing_proven, _proof_breaks, _every_form_fails, _check_breaks, _rules_break,
+                                    _no_module])
+def test_no_command_runs_at_all_without_a_sandbox(linux, monkeypatch, name, broken):
+    """Every way to start a program is watched, below run_shell and whatever it calls."""
+    import os
+    import subprocess
+
+    from service.tools import builtin
+    broken(_real_sandbox(monkeypatch), monkeypatch)
+    _as(monkeypatch, name)
+    started = []
+
+    def start(*args, **kwargs):
+        started.append(args)
+        raise PermissionError("started")
+    monkeypatch.setattr(subprocess.Popen, "__init__", start)
+    for each in ("system", "popen", "execv", "execve", "execvp", "execvpe", "posix_spawn", "posix_spawnp", "fork"):
+        if hasattr(os, each):
+            monkeypatch.setattr(os, each, start)
+    for cmd in COMMANDS:
+        cmd = cmd.replace("{home}", str(linux))
+        for run in (builtin.run_shell, builtin._run_private_shell_read):
+            said = str(run(cmd))
+            assert started == [] and said.startswith("(error"), (cmd, said)
+    assert (linux / "notes.txt").read_text() == "invented" and not (linux / "ran").exists()
+
+
+@pytest.mark.parametrize("name", [*MODES, "full, forced", "approved"])
+def test_a_sandbox_that_will_not_start_runs_nothing(linux, monkeypatch, name):
+    """Proven once, and broken since: the real helper is started, and can't start bubblewrap."""
+    from service.tools import builtin
+    S = _real_sandbox(monkeypatch)
+    _as(monkeypatch, name)
+    real_run = builtin.subprocess.run
+    seen = []
+
+    def run(argv, **kwargs):
+        done = real_run(argv, **kwargs)
+        seen.append((argv[3].endswith("harbor_jail.py"), done.returncode))
+        return done
+    monkeypatch.setattr(builtin.subprocess, "run", run)
+    for cmd in (f"touch {linux}/ran", "pwd", "cat notes.txt", f"rm {linux}/notes.txt"):
+        monkeypatch.setattr(S, "_found", S.Form("bwrap", "/nowhere/bwrap", True, False))
+        said = str(builtin.run_shell(cmd))
+        assert "invented" not in said and str(linux) + "\n" not in said
+        if not said.startswith("(error: blocked by safety policy"):
+            assert seen.pop() == (True, S.REFUSED), (cmd, said)
+            assert S._found is None or cmd in ("pwd", "cat notes.txt")        # and the proof is dropped
+    assert seen == [] and (linux / "notes.txt").exists() and not (linux / "ran").exists()

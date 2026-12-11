@@ -531,6 +531,14 @@ def test_a_wildcard_is_worked_out_where_the_data_folder_was_moved_to(linux, monk
     assert shell("cat ~/files/shared/*/a.txt").tier is policy.Tier.ALLOW
 
 
+@pytest.mark.parametrize("cmd", ["secret-tool lookup application harbor", "cat ~/.local/share/*/secrets*"])
+def test_the_two_commands_the_audit_named_never_run_unasked(linux, monkeypatch, cmd):
+    """On #130 alone the first was let through in Full access; the rules here came with #135."""
+    for name in MODES:
+        mode(monkeypatch, name)
+        assert shell(cmd).tier in (policy.Tier.CONFIRM, policy.Tier.DENY), name
+
+
 @pytest.mark.parametrize("path, reaches", [
     ("/h*/*/.local/share/*/secrets*", True), ("/*/*/.local/share/h*/s*", True),
     ("/h*/*/.local/share/*/a.txt", False), ("/h*/*/*/share/harbor/secrets.v1", False)])   # `*` never means `.local`
