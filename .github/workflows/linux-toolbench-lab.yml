@@ -17,7 +17,70 @@ defaults:
     shell: bash
 
 jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [0]
+        arm: [full, short]
+        world: [complete]
+        shard: [0]
+    name: canary (${{ matrix.arm }}, ${{ matrix.world }}, ${{ matrix.shard }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: build-support/requirements-linux-test.lock
+      - name: Install test dependencies
+        run: |
+          python -m pip install --quiet --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Fetch the pinned engine
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"
+          import json
+          e = json.load(open("linux/engine.lock.json"))["engine"]; a = e["assets"]["x86_64"]
+          print(e["base_url"] + a["name"], a["sha256"], a["name"], e["root"])
+          PY
+          read -r url sha name root < "$RUNNER_TEMP/engine.txt"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/$name" "$url"
+          echo "$sha  $RUNNER_TEMP/$name" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/engine" && tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/engine"
+          echo "SERVER=$RUNNER_TEMP/engine/$root/llama-server" >> "$GITHUB_ENV"
+      - name: Fetch the pinned model
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/model.txt"
+          import json, os
+          doc = json.load(open("linux/engine.lock.json")); m = doc["models"][int(os.environ["MODEL"])]
+          print(f"https://huggingface.co/{m['repo']}/resolve/{m['revision']}/{m['file']}", m["sha256"], m["file"], m["id"])
+          PY
+          read -r url sha file id < "$RUNNER_TEMP/model.txt"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/$file" "$url"
+          echo "$sha  $RUNNER_TEMP/$file" | sha256sum -c -
+          echo "MODEL_FILE=$RUNNER_TEMP/$file" >> "$GITHUB_ENV"; echo "MODEL_ID=$id" >> "$GITHUB_ENV"
+      - name: Run
+        env:
+          SHARD: ${{ matrix.shard }}
+          CANARY: 1
+          ARM: ${{ matrix.arm }}
+          LAB_WORLD: ${{ matrix.world }}
+        run: bash scripts/linux_engine_lab/toolbench.sh "$SHARD" 4
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canary-${{ matrix.arm }}-${{ matrix.world }}-${{ matrix.shard }}
+          path: lab-out
+          retention-days: 30
+
   bench:
+    needs: canary
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     strategy:

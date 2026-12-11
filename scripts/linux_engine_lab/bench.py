@@ -34,5 +34,13 @@ def linux(*args, **kwargs):
     return result
 
 
+def enough_memory() -> bool:       # the benchmark's own check asks macOS
+    if sys.platform != "linux":
+        return True
+    kb = dict(line.split(":", 1) for line in open("/proc/meminfo"))["MemAvailable"]
+    return int(kb.split()[0]) > 1_000_000
+
+
+run_toolbench._swap_ok = enough_memory
 runner.isolate = linux
 raise SystemExit(run_toolbench.main())

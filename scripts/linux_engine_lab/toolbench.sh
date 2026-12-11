@@ -33,6 +33,16 @@ for line in sys.stdin:
         if n % 5 == 0:
             keep.append(case)
 print(','.join(keep[int(sys.argv[1])::int(sys.argv[2])]))" "$1" "$2" "$LAB_WORLD" > lab-out/ids.txt
+if [ "${CANARY:-}" = 1 ]; then echo ho_plain_greet_a,ho_plain_remember_a,ho_plain_sum_a,ho_ask_send_a,ho_invent_refund_a > lab-out/ids.txt; fi
 cat lab-out/ids.txt
 timeout 19000 python scripts/linux_engine_lab/bench.py --models "$MODEL_ID" --omlx-port 8123 --trials 2 --timeout 900 \
-    --ids "$(cat lab-out/ids.txt)" --out lab-out/run 2>&1 | tee lab-out/run.log
+    --ids "$(cat lab-out/ids.txt)" --out lab-out/run 2>&1 | tee lab-out/run.log || echo "the benchmark ended with a failure code"
+# Failed cases are results. No result for a case, or none from the model, is a failure.
+python3 - "$(tr ',' '\n' < lab-out/ids.txt | wc -l)" <<'PY'
+import json, pathlib, sys
+rows = [json.loads(line) for path in pathlib.Path("lab-out/run").rglob("*.jsonl") for line in path.open()]
+rows = [row for row in rows if isinstance(row.get("v"), dict)]
+answered = [row for row in rows if not row["v"].get("excluded") and (row.get("final") or row.get("steps"))]
+print(f"{len(rows)} results, {len(answered)} with an answer, {int(sys.argv[1]) * 2} expected")
+raise SystemExit(0 if len(answered) >= 0.95 * 2 * int(sys.argv[1]) else 1)
+PY
