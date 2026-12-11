@@ -697,6 +697,9 @@ def test_a_client_secret_the_store_no_longer_has_is_said_to_be_gone(world):
     assert G.unread_accounts() == {OTHER: G.TOKEN_GONE} and tokens() == {ME: (NEW, SECRET)}
     assert G.not_connected(OTHER) == G.TOKEN_GONE
     assert sign_in(world, OTHER, OLDER, SECRET_2) == "" and G.unread_accounts() == {}
+    world.store.lock()
+    T.forget_cache()                           # locked is not the same as gone
+    assert G.unread_accounts()[OTHER] != G.TOKEN_GONE
 
 
 def test_linux_names_only_what_it_asks_for(world, monkeypatch):
@@ -905,6 +908,16 @@ def test_a_second_disconnect_says_what_the_first_left(world, monkeypatch):
     assert "myaccount.google.com/permissions" in answer["detail"]
 
 
+def test_a_second_disconnect_never_repeats_an_answer_from_before(world, monkeypatch):
+    """What Google said of an earlier sign-in of this account says nothing of this one."""
+    sign_in(world)
+    world.store.lock()
+    restart()
+    disconnect_route(monkeypatch, ME)
+    G._ended[T.account_name(ME)] = "revoked"
+    assert disconnect_route(monkeypatch, ME)["revoked"] == {ME: "unreadable"}
+
+
 @pytest.mark.parametrize("online", [True, False])
 def test_a_second_disconnect_once_the_store_is_open_finishes_the_first(world, monkeypatch, online):
     sign_in(world)
@@ -930,6 +943,13 @@ def test_names_the_list_could_not_have_are_dropped(world):
         G.CONFIG_PATH.write_text(json.dumps({**saved(), G.LEFT_KEY: odd}))
         restart()
         assert tokens() == {ME: (NEW, SECRET)} and G.LEFT_KEY not in saved()
+    G.CONFIG_PATH.write_text(json.dumps({**saved(), G.LEFT_KEY: ["google:short"]}))
+    G.load_config()                            # nothing else to do, and it goes all the same
+    assert G.LEFT_KEY not in saved()
+    S.set(T.SERVICE, "invented:other", "x")    # and the list can't be used to delete anything else
+    G.CONFIG_PATH.write_text(json.dumps({**saved(), G.LEFT_KEY: ["invented:other"]}))
+    G.load_config()
+    assert G.LEFT_KEY not in saved() and S.exists(T.SERVICE, "invented:other")
     from service import harbor_reset
     G.CONFIG_PATH.write_text(json.dumps({G.LEFT_KEY: ["google:short"]}))
     assert not harbor_reset._google_still_connected(world.home)
@@ -972,6 +992,7 @@ def test_changing_from_the_keyring_to_the_file_forgets_nothing(world, monkeypatc
     answer = disconnect_route(monkeypatch, OTHER)
     assert not answer["ok"] and answer["revoked"] == {OTHER: "elsewhere"}
     assert "keyring Harbor used before" in answer["detail"] and "still in" not in answer["erased"][OTHER]["saved_signin"]
+    assert not G._linux_waiting(saved())       # nothing more to do, so no work at every poll
     count, said = reset_google()
     assert "2 Google sign-ins were not in your saved passwords any more" in said and "keyring Harbor used before" in said
     assert "secret may be left" in said and "is deleted" not in said and not world.google.asked_to_end

@@ -2396,8 +2396,6 @@ def _delete_unused(last_try: set[str] | frozenset[str] = frozenset()) -> None:
     `last_try`. One name the store refuses doesn't stop the others. Worker only, _sync_lock held."""
     with _history_config_lock:
         raw = _read_file()
-    if _plain_secrets(raw):
-        return                                 # the file can't be written until those are moved
     left = _left(raw)
     if raw.get(LEFT_KEY, []) != sorted(left):
         with _history_config_lock, _file_lock():
@@ -2709,22 +2707,18 @@ def _undo_unsaved_signin() -> None:
     _linux_sync()
 
 
-def _still_used(client_id: str) -> bool | None:
+def _still_used(client_id: str) -> bool:
     """Whether a saved sign-in rests on the same consent as the one that just failed: then Google
-    lists Harbor rightly. None: can't tell. Google didn't say whose it was and another account
-    uses this app, or the saved one can't be read. Worker only."""
+    lists Harbor rightly. False too when that can't be told: whose it was isn't known, or the
+    saved one can't be read. Worker only."""
     from service.config import google_tokens
     with _history_config_lock:
         raw = _read_file()
     email = str(_answered.get("email") or "")
-    same = [(item, name) for item, name in _token_slots(raw)
-            if item.get(TOKEN_STORE_KEY) == KEYCHAIN and (item.get("client_id") or raw.get("client_id")) == client_id]
-    if not email:
-        return None if same else False
-    for item, name in same:
-        if name == email and email not in _tokens_gone:
-            return True if google_tokens.cached(email, item.get(TOKEN_FINGERPRINT_KEY) or None) else None
-    return False
+    return any(name == email and item.get(TOKEN_STORE_KEY) == KEYCHAIN
+               and (item.get("client_id") or raw.get("client_id")) == client_id
+               and bool(google_tokens.cached(email, item.get(TOKEN_FINGERPRINT_KEY) or None))
+               for item, name in _token_slots(raw))
 
 
 async def _note_unused_signin(client_id: str) -> None:
