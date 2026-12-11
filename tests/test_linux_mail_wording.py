@@ -7,6 +7,7 @@ Nothing is sent, nothing is read from a real account; every address is invented.
 from __future__ import annotations
 
 import re
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -552,6 +553,37 @@ async def test_text_in_a_picture_is_read_by_the_service_on_linux(monkeypatch):
     assert "4471" in (await M._recognised(ctx, "scan.jpg", b"x", paged=False)).text
     monkeypatch.setattr(M.bridge, "can_recognize", lambda: False)
     assert await M._recognised(ctx, "scan.jpg", b"x", paged=False) is None
+
+
+async def test_the_linux_text_reader_is_used_only_when_set_up_and_its_errors_are_ours(monkeypatch):
+    """A stand-in with the shape of service/linux/voice/ocr.py, which another part ships."""
+    import types
+    from service import mail_attachments as M
+    platform(monkeypatch, True)
+
+    class OcrError(Exception):
+        pass
+    state = {"ready": True, "fail": ""}
+
+    async def recognize(jpeg, timeout=20.0):
+        if state["fail"]:
+            raise OcrError(state["fail"])
+        return "Invented words", 0.9
+    ocr = types.ModuleType("service.linux.voice.ocr")
+    ocr.OcrError, ocr.recognize, ocr.ready = OcrError, recognize, lambda: state["ready"]
+    voice = types.ModuleType("service.linux.voice")
+    voice.ocr, voice.__path__ = ocr, []
+    monkeypatch.setitem(sys.modules, "service.linux.voice", voice)
+    monkeypatch.setitem(sys.modules, "service.linux.voice.ocr", ocr)
+    assert M.bridge.can_recognize()
+    assert await M.bridge.recognize_text(b"\xff\xd8\xffx", 5.0) == ("Invented words", 0.9)
+    state["ready"] = False
+    assert not M.bridge.can_recognize()
+    for code in ("not_installed", "not_downloaded", "recognize_timeout"):
+        state["fail"] = code
+        with pytest.raises(M.bridge.BridgeError) as caught:
+            await M.bridge.recognize_text(b"\xff\xd8\xffx", 5.0)
+        assert str(caught.value) == code
 
 
 def test_replies_go_from_the_persons_own_accounts_on_linux(monkeypatch):

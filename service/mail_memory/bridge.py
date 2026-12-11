@@ -290,12 +290,13 @@ _RECOGNIZE_ERRORS = {"bad_image", "too_large", "failed"}
 
 
 def can_recognize() -> bool:
-    """Linux: whether this build has its own text reader. A Mac asks the app instead."""
-    from importlib.util import find_spec
+    """Linux: whether Harbor's own text reader is here and set up (its program and a language).
+    A Mac asks the app instead."""
     try:
-        return find_spec("service.linux.voice.ocr") is not None
-    except (ImportError, ValueError):
+        from service.linux.voice import ocr
+    except ImportError:
         return False
+    return ocr.ready()
 
 
 async def recognize_text(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float]:
