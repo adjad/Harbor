@@ -9,38 +9,39 @@ import Foundation
     static func main() async {
         await MainActor.run { mappingChecks() }
         await queueChecks()
+        LinuxVectors.finish("checkin_cancel")
         print("CheckInCancel checks passed")
     }
 
     @MainActor static func mappingChecks() {
         precondition(CheckInCancel.undoWindow == 5, "the user confirmed a 5-second Undo")
         precondition(CheckInCancel.requestTimeout >= 60, "the service may wait 8 s + 45 s before answering")
-        precondition(CheckInCancel.undoLabel(inviteeCount: 0) == "Cancelled")
-        precondition(CheckInCancel.undoLabel(inviteeCount: 1) == "Cancelled · its 1 invitee will be notified")
-        precondition(CheckInCancel.undoLabel(inviteeCount: 3) == "Cancelled · its 3 invitees will be notified")
-        precondition(CheckInCancel.doneLabel(title: "Dentist", inviteeCount: 0) == "“Dentist” cancelled")
-        precondition(CheckInCancel.doneLabel(title: "Sync", inviteeCount: 2) == "“Sync” cancelled · 2 invitees notified")
-        precondition(CheckInCancel.blockedReason("Only the organizer can cancel it.") == "Only the organizer can cancel it.")
-        precondition(CheckInCancel.blockedReason("").contains("Calendar"), "an older service gives no reason")
+        precondition(CheckInV.undoLabel(inviteeCount: 0) == "Cancelled")
+        precondition(CheckInV.undoLabel(inviteeCount: 1) == "Cancelled · its 1 invitee will be notified")
+        precondition(CheckInV.undoLabel(inviteeCount: 3) == "Cancelled · its 3 invitees will be notified")
+        precondition(CheckInV.doneLabel(title: "Dentist", inviteeCount: 0) == "“Dentist” cancelled")
+        precondition(CheckInV.doneLabel(title: "Sync", inviteeCount: 2) == "“Sync” cancelled · 2 invitees notified")
+        precondition(CheckInV.blockedReason("Only the organizer can cancel it.") == "Only the organizer can cancel it.")
+        precondition(CheckInV.blockedReason("").contains("Calendar"), "an older service gives no reason")
 
         // What replaces Cancel: a read-only calendar is final even if the service allowed it;
         // someone else's event is declined in Calendar; other blocks open the event there.
-        precondition(CheckInCancel.blockedControl(canCancel: true, calendarWritable: true, organizerIsUser: nil) == .cancel)
-        precondition(CheckInCancel.blockedControl(canCancel: true, calendarWritable: nil, organizerIsUser: true) == .cancel,
+        precondition(CheckInV.blockedControl(canCancel: true, calendarWritable: true, organizerIsUser: nil) == .cancel)
+        precondition(CheckInV.blockedControl(canCancel: true, calendarWritable: nil, organizerIsUser: true) == .cancel,
                      "an older app that didn't say is not read-only")
-        precondition(CheckInCancel.blockedControl(canCancel: true, calendarWritable: false, organizerIsUser: nil) == .readOnly,
+        precondition(CheckInV.blockedControl(canCancel: true, calendarWritable: false, organizerIsUser: nil) == .readOnly,
                      "a subscribed calendar never gets a Cancel, whatever the service row said")
-        precondition(CheckInCancel.blockedControl(canCancel: false, calendarWritable: false, organizerIsUser: false) == .readOnly)
-        precondition(CheckInCancel.blockedControl(canCancel: false, calendarWritable: true, organizerIsUser: false) == .decline,
+        precondition(CheckInV.blockedControl(canCancel: false, calendarWritable: false, organizerIsUser: false) == .readOnly)
+        precondition(CheckInV.blockedControl(canCancel: false, calendarWritable: true, organizerIsUser: false) == .decline,
                      "an invitation is declined in Calendar")
-        precondition(CheckInCancel.blockedControl(canCancel: false, calendarWritable: true, organizerIsUser: nil) == .open)
-        precondition(CheckInCancel.blockedControl(canCancel: false, calendarWritable: nil, organizerIsUser: true) == .open)
+        precondition(CheckInV.blockedControl(canCancel: false, calendarWritable: true, organizerIsUser: nil) == .open)
+        precondition(CheckInV.blockedControl(canCancel: false, calendarWritable: nil, organizerIsUser: true) == .open)
 
         // The Day timeline's ⋯ menu for a Calendar block: the card's rules, in menu form.
         typealias Entry = CheckInCancel.MenuEntry
         func menu(described: Bool = true, canCancel: Bool, canMove: Bool, writable: Bool?, organizer: Bool?,
                   reason: String = "", past: Bool = false) -> [Entry] {
-            CheckInCancel.menuEntries(described: described, canCancel: canCancel, canMove: canMove,
+            CheckInV.menuEntries(described: described, canCancel: canCancel, canMove: canMove,
                                       calendarWritable: writable, organizerIsUser: organizer,
                                       cancelReason: reason, isPast: past)
         }
@@ -57,17 +58,17 @@ import Foundation
                      == [.reason("On a read-only calendar"), .open])
         precondition(menu(canCancel: false, canMove: false, writable: true, organizer: false) == [.decline],
                      "someone else's event: Decline in Calendar")
-        precondition(CheckInCancel.cancelLabel(inviteeCount: 0, retry: false) == "Delete event",
+        precondition(CheckInV.cancelLabel(inviteeCount: 0, retry: false) == "Delete event",
                      "an event only the user is on is deleted")
-        precondition(CheckInCancel.cancelLabel(inviteeCount: 3, retry: false) == "Cancel event"
-                     && CheckInCancel.cancelLabel(inviteeCount: nil, retry: false) == "Cancel event",
+        precondition(CheckInV.cancelLabel(inviteeCount: 3, retry: false) == "Cancel event"
+                     && CheckInV.cancelLabel(inviteeCount: nil, retry: false) == "Cancel event",
                      "invitees, or none synced yet, keep Cancel")
-        precondition(CheckInCancel.cancelLabel(inviteeCount: 0, retry: true) == "Try cancelling again")
+        precondition(CheckInV.cancelLabel(inviteeCount: 0, retry: true) == "Try cancelling again")
         let unsynced = "Harbor hasn't synced this event's invitees yet; cancel it in Calendar."
         precondition(menu(canCancel: false, canMove: false, writable: true, organizer: nil, reason: unsynced)
                      == [.reason(unsynced), .open], "another block on Cancel: the service's reason, then Open")
         precondition(menu(canCancel: false, canMove: false, writable: nil, organizer: true, reason: "")
-                     == [.reason(CheckInCancel.blockedReason("")), .open], "no reason given: the older-service line")
+                     == [.reason(CheckInV.blockedReason("")), .open], "no reason given: the older-service line")
         precondition(menu(canCancel: true, canMove: true, writable: true, organizer: true, past: true) == [.open],
                      "an event that is over can't be cancelled or moved from here")
         precondition(menu(described: false, canCancel: true, canMove: true, writable: true, organizer: true) == [.open],
@@ -78,55 +79,55 @@ import Foundation
         // A timeline cancel is judged only by a plan of the day and zone it was tapped on:
         // another day's plan (the week row picked inside the Undo window) lacks the event,
         // so it must neither drop the cancel nor say the event left the timeline.
-        precondition(CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
+        precondition(CheckInV.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
                                                       planDay: "2031-03-04", planZone: "Europe/Lisbon"),
                      "a fresh plan of the same day still drops a cancel whose block changed or left")
-        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
+        precondition(!CheckInV.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
                                                        planDay: "2031-03-05", planZone: "Europe/Lisbon"),
                      "tomorrow's plan says nothing about today's event")
-        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-05", cancelZone: "Europe/Lisbon",
+        precondition(!CheckInV.reconcilesTimeline(cancelDay: "2031-03-05", cancelZone: "Europe/Lisbon",
                                                        planDay: "2031-03-04", planZone: "Europe/Lisbon"),
                      "nor today's plan about a cancel started on a later day")
-        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
+        precondition(!CheckInV.reconcilesTimeline(cancelDay: "2031-03-04", cancelZone: "Europe/Lisbon",
                                                        planDay: "2031-03-04", planZone: "Asia/Tokyo"),
                      "the same date in another zone is another day")
-        precondition(!CheckInCancel.reconcilesTimeline(cancelDay: "", cancelZone: "Europe/Lisbon",
+        precondition(!CheckInV.reconcilesTimeline(cancelDay: "", cancelZone: "Europe/Lisbon",
                                                        planDay: "", planZone: "Europe/Lisbon"),
                      "a cancel without its day is left to the service's own check")
 
         // The request: exactly the three fields the service accepts, from the row.
-        let body = CheckInCancel.requestBody(sourceId: "abc", startTs: 1_900_000_000, inviteeCount: 2)
+        let body = CheckInV.requestBody(sourceId: "abc", startTs: 1_900_000_000, inviteeCount: 2)
         precondition(body?.count == 3)
         precondition(body?["source_id"] as? String == "abc")
         precondition(body?["expected_start_ts"] as? Double == 1_900_000_000)
         precondition(body?["expected_invitees"] as? Int == 2)
-        precondition(CheckInCancel.requestBody(sourceId: "", startTs: 1, inviteeCount: 0) == nil, "no calendar id")
-        precondition(CheckInCancel.requestBody(sourceId: "abc", startTs: nil, inviteeCount: 0) == nil, "no start")
-        precondition(CheckInCancel.requestBody(sourceId: "abc", startTs: .nan, inviteeCount: 0) == nil)
-        precondition(CheckInCancel.requestBody(sourceId: "abc", startTs: 0, inviteeCount: 0) == nil)
-        precondition(CheckInCancel.requestBody(sourceId: "abc", startTs: 1, inviteeCount: nil) == nil, "invitees not synced")
-        precondition(CheckInCancel.requestBody(sourceId: "abc", startTs: 1, inviteeCount: -1) == nil)
+        precondition(CheckInV.requestBody(sourceId: "", startTs: 1, inviteeCount: 0) == nil, "no calendar id")
+        precondition(CheckInV.requestBody(sourceId: "abc", startTs: nil, inviteeCount: 0) == nil, "no start")
+        precondition(CheckInV.requestBody(sourceId: "abc", startTs: .nan, inviteeCount: 0) == nil)
+        precondition(CheckInV.requestBody(sourceId: "abc", startTs: 0, inviteeCount: 0) == nil)
+        precondition(CheckInV.requestBody(sourceId: "abc", startTs: 1, inviteeCount: nil) == nil, "invitees not synced")
+        precondition(CheckInV.requestBody(sourceId: "abc", startTs: 1, inviteeCount: -1) == nil)
 
         // The answer: only {ok: true} on 2xx is a verified cancel.
-        precondition(CheckInCancel.failure(status: 200, body: ["ok": true, "invitee_count": 2]) == nil)
-        let odd = CheckInCancel.failure(status: 200, body: ["ok": false])
+        precondition(CheckInV.failure(status: 200, body: ["ok": true, "invitee_count": 2]) == nil)
+        let odd = CheckInV.failure(status: 200, body: ["ok": false])
         precondition(odd?.outcome == "unknown" && odd?.isUncertain == true && odd?.canRetry == false)
-        precondition(CheckInCancel.failure(status: 200, body: nil)?.outcome == "unknown")
+        precondition(CheckInV.failure(status: 200, body: nil)?.outcome == "unknown")
         // No answer: a timeout may mean it was cancelled, so no retry; a connection
         // that never opened means nothing was sent, so a retry is fine.
-        let timedOut = CheckInCancel.failure(status: nil, body: nil, transport: .timedOut)
+        let timedOut = CheckInV.failure(status: nil, body: nil, transport: .timedOut)
         precondition(timedOut?.outcome == "no_answer" && timedOut?.isUncertain == true && timedOut?.canRetry == false)
         precondition(timedOut?.message.contains("Check Calendar") == true)
-        precondition(CheckInCancel.failure(status: nil, body: nil)?.isUncertain == true, "no error at all is still uncertain")
-        let down = CheckInCancel.failure(status: nil, body: nil, transport: .cannotConnectToHost)
+        precondition(CheckInV.failure(status: nil, body: nil)?.isUncertain == true, "no error at all is still uncertain")
+        let down = CheckInV.failure(status: nil, body: nil, transport: .cannotConnectToHost)
         precondition(down?.outcome == "unreachable" && down?.isUncertain == false && down?.canRetry == true)
         precondition(down?.message.contains("nothing was cancelled") == true)
-        precondition(CheckInCancel.failure(status: nil, body: nil, transport: .notConnectedToInternet)?.outcome == "unreachable")
-        let dropped = CheckInCancel.failure(status: nil, body: nil, transport: .networkConnectionLost)
+        precondition(CheckInV.failure(status: nil, body: nil, transport: .notConnectedToInternet)?.outcome == "unreachable")
+        let dropped = CheckInV.failure(status: nil, body: nil, transport: .networkConnectionLost)
         precondition(dropped?.isUncertain == true && dropped?.canRetry == false,
                      "a connection lost mid-request may have delivered the cancel")
         func failure(_ status: Int, _ outcome: String, _ message: String = "msg.") -> CheckInCancel.Failure? {
-            CheckInCancel.failure(status: status, body: ["detail": ["outcome": outcome, "message": message]])
+            CheckInV.failure(status: status, body: ["detail": ["outcome": outcome, "message": message]])
         }
         precondition(failure(404, "not_found", "Gone.")?.message == "Gone.", "the service's message is shown as is")
         precondition(failure(404, "not_found")?.canRetry == false)
@@ -138,22 +139,22 @@ import Foundation
         precondition(failure(503, "unavailable")?.canRetry == true)
         precondition(failure(502, "failed")?.canRetry == true)
         precondition(failure(502, "failed")?.isUncertain == false)
-        let invalid = CheckInCancel.failure(status: 422, body: ["detail": [["loc": ["body"], "msg": "x"]]])
+        let invalid = CheckInV.failure(status: 422, body: ["detail": [["loc": ["body"], "msg": "x"]]])
         precondition(invalid?.outcome == "invalid" && invalid?.message.contains("Nothing was cancelled") == true,
                      "pydantic's list detail gets a plain line")
         precondition(invalid?.canRetry == false, "the same body would fail again")
-        let crashed = CheckInCancel.failure(status: 500, body: nil)
+        let crashed = CheckInV.failure(status: 500, body: nil)
         precondition(crashed?.isUncertain == true && crashed?.canRetry == false,
                      "an error without a structured outcome may have come after the app cancelled")
-        precondition(CheckInCancel.failure(status: 502, body: ["detail": "plain text"])?.isUncertain == true)
-        precondition(CheckInCancel.failure(status: 502, body: ["detail": ["outcome": "failed"]])?.isUncertain == true,
+        precondition(CheckInV.failure(status: 502, body: ["detail": "plain text"])?.isUncertain == true)
+        precondition(CheckInV.failure(status: 502, body: ["detail": ["outcome": "failed"]])?.isUncertain == true,
                      "outcome without a message is not the service's structured refusal")
-        let changed = CheckInCancel.changed(title: "Sync")
+        let changed = CheckInV.changed(title: "Sync")
         precondition(changed.canRetry == true && changed.isUncertain == false && changed.message.contains("“Sync”"))
 
-        precondition(CheckInCancel.notifiedCount(body: ["invitee_count": 3], rowCount: 1) == 3, "the service's count wins")
-        precondition(CheckInCancel.notifiedCount(body: [:], rowCount: 1) == 1)
-        precondition(CheckInCancel.notifiedCount(body: nil, rowCount: nil) == 0)
+        precondition(CheckInV.notifiedCount(body: ["invitee_count": 3], rowCount: 1) == 3, "the service's count wins")
+        precondition(CheckInV.notifiedCount(body: [:], rowCount: 1) == 1)
+        precondition(CheckInV.notifiedCount(body: nil, rowCount: nil) == 0)
     }
 
     /// Drives the queue with a sleep that waits for the test to release it.
@@ -259,5 +260,79 @@ import Foundation
         await slow.settle()
         precondition(slow.committed == ["c"], "the undone window sent nothing more")
         precondition(h.changes > 0, "the model is told about every change")
+    }
+}
+
+/// Records each call for the Linux port (tests/LinuxVectors.swift) and returns its answer.
+enum CheckInV {
+    static func undoLabel(inviteeCount: Int) -> String {
+        vector("CheckInCancel.undoLabel", ["inviteeCount": inviteeCount], CheckInCancel.undoLabel(inviteeCount: inviteeCount))
+    }
+    static func doneLabel(title: String, inviteeCount: Int) -> String {
+        vector("CheckInCancel.doneLabel", ["title": title, "inviteeCount": inviteeCount],
+               CheckInCancel.doneLabel(title: title, inviteeCount: inviteeCount))
+    }
+    static func blockedReason(_ serviceReason: String) -> String {
+        vector("CheckInCancel.blockedReason", ["serviceReason": serviceReason], CheckInCancel.blockedReason(serviceReason))
+    }
+    static func blockedControl(canCancel: Bool, calendarWritable: Bool?, organizerIsUser: Bool?) -> CheckInCancel.BlockedControl {
+        vector("CheckInCancel.blockedControl",
+               ["canCancel": canCancel, "calendarWritable": calendarWritable, "organizerIsUser": organizerIsUser],
+               CheckInCancel.blockedControl(canCancel: canCancel, calendarWritable: calendarWritable, organizerIsUser: organizerIsUser))
+    }
+    static func menuEntries(described: Bool, canCancel: Bool, canMove: Bool, calendarWritable: Bool?, organizerIsUser: Bool?,
+                            cancelReason: String, isPast: Bool) -> [CheckInCancel.MenuEntry] {
+        vector("CheckInCancel.menuEntries",
+               ["described": described, "canCancel": canCancel, "canMove": canMove, "calendarWritable": calendarWritable,
+                "organizerIsUser": organizerIsUser, "cancelReason": cancelReason, "isPast": isPast],
+               CheckInCancel.menuEntries(described: described, canCancel: canCancel, canMove: canMove,
+                                         calendarWritable: calendarWritable, organizerIsUser: organizerIsUser,
+                                         cancelReason: cancelReason, isPast: isPast))
+    }
+    static func reconcilesTimeline(cancelDay: String, cancelZone: String, planDay: String, planZone: String) -> Bool {
+        vector("CheckInCancel.reconcilesTimeline",
+               ["cancelDay": cancelDay, "cancelZone": cancelZone, "planDay": planDay, "planZone": planZone],
+               CheckInCancel.reconcilesTimeline(cancelDay: cancelDay, cancelZone: cancelZone, planDay: planDay, planZone: planZone))
+    }
+    static func cancelLabel(inviteeCount: Int?, retry: Bool) -> String {
+        vector("CheckInCancel.cancelLabel", ["inviteeCount": inviteeCount, "retry": retry],
+               CheckInCancel.cancelLabel(inviteeCount: inviteeCount, retry: retry))
+    }
+    static func requestBody(sourceId: String?, startTs: Double?, inviteeCount: Int?) -> [String: Any]? {
+        vector("CheckInCancel.requestBody", ["sourceId": sourceId, "startTs": startTs, "inviteeCount": inviteeCount],
+               CheckInCancel.requestBody(sourceId: sourceId, startTs: startTs, inviteeCount: inviteeCount))
+    }
+    /// A transport error is recorded by its name; the Linux port takes the name.
+    private static func transportName(_ code: URLError.Code?) -> String? {
+        guard let code else { return nil }
+        switch code {
+        case .timedOut: return "timedOut"
+        case .cannotConnectToHost: return "cannotConnectToHost"
+        case .cannotFindHost: return "cannotFindHost"
+        case .dnsLookupFailed: return "dnsLookupFailed"
+        case .notConnectedToInternet: return "notConnectedToInternet"
+        case .networkConnectionLost: return "networkConnectionLost"
+        case .unknown: return "unknown"
+        default: return "code\(code.rawValue)"
+        }
+    }
+    static func failure(status: Int?, body: [String: Any]?, transport: URLError.Code? = nil) -> CheckInCancel.Failure? {
+        let result = CheckInCancel.failure(status: status, body: body, transport: transport)
+        vector("CheckInCancel.failure", ["status": status, "body": body, "transport": transportName(transport)], result)
+        if let result { record(result) }
+        return result
+    }
+    static func changed(title: String) -> CheckInCancel.Failure {
+        let result = vector("CheckInCancel.changed", ["title": title], CheckInCancel.changed(title: title))
+        record(result)
+        return result
+    }
+    private static func record(_ failure: CheckInCancel.Failure) {
+        vector("CheckInCancel.Failure.isUncertain", ["self_": failure], failure.isUncertain)
+        vector("CheckInCancel.Failure.canRetry", ["self_": failure], failure.canRetry)
+    }
+    static func notifiedCount(body: [String: Any]?, rowCount: Int?) -> Int {
+        vector("CheckInCancel.notifiedCount", ["body": body, "rowCount": rowCount],
+               CheckInCancel.notifiedCount(body: body, rowCount: rowCount))
     }
 }
