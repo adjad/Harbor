@@ -92,8 +92,8 @@ OLD_IN_KEYRING = ("Passwords are kept in an encrypted file. Older ones that Harb
                   "keyring, and Harbor would use them again if the file were deleted.")
 EMPTIED = ("Your keyring works, but the passwords Harbor saved in it are gone, perhaps because the keyring "
            "was made anew. Sign in and enter your keys again.")
-KEPT_FOR_VAULT = ("The old passwords were removed from your keyring. The key to Harbor's encrypted folder "
-                  "stays there, because the password file doesn't hold it.")
+KEPT_OLD = ("Some older passwords stay in your keyring, because Harbor's password file has none to take their "
+            "place. If you don't need them, delete the entries that start with Harbor in your keyring app.")
 BUSY = "Harbor's saved passwords are in use by another program. Try again in a moment."
 FULL = "There is no room left for more passwords, so this one wasn't saved."
 WEAK = "Choose a passphrase of at least 10 characters, and not the same few repeated."
@@ -362,19 +362,25 @@ class _Keyring:
     def _any(collection) -> bool:
         return any(True for _ in collection.search_items({"xdg:schema": SCHEMA, "application": APP}))
 
-    def erase(self, keep: str, *, limit: float, prompt: bool = False) -> bool:
-        """Delete every item Harbor saved except `keep`'s, and look again. True when nothing
-        at all is left. A dialog only with `prompt`."""
+    def open(self, *, limit: float, prompt: bool) -> None:
         with self._bus(limit) as bus:
-            collection = self._collection(bus, prompt=prompt)
+            self._collection(bus, prompt=prompt)
+
+    def erase(self, goes, *, limit: float) -> bool:
+        """Delete the items Harbor saved for which `goes(service, account)`, and look again.
+        True when nothing at all is left. Never shows a dialog."""
+        with self._bus(limit) as bus:
+            collection = self._collection(bus, prompt=False)
             if collection is None:
                 return True
             ours = {"xdg:schema": SCHEMA, "application": APP}
 
             def found() -> tuple[list, list]:
-                items = list(collection.search_items(ours))
-                kept = [item for item in items if item.get_attributes().get("service") == keep]
-                return [item for item in items if item not in kept], kept
+                go, kept = [], []
+                for item in collection.search_items(ours):
+                    names = item.get_attributes()
+                    (go if goes(names.get("service"), names.get("account")) else kept).append(item)
+                return go, kept
             for item in found()[0]:
                 item.delete()
             left, kept = found()
@@ -618,6 +624,12 @@ class _File:
             raise SecretsLocked(FILE_LOCKED)
         return data, self._key, self._open_box(data, self._key)
 
+    def held(self) -> frozenset[tuple[str, str]]:
+        """(service, account) of every value in the file, read from the disk now."""
+        with self._held(CALL_S):
+            return frozenset((service, account) for service, values in self._unlocked()[2].items()
+                             for account, value in values.items() if value)
+
     def get(self, service, account, *, limit, prompt):
         with self._held(limit):
             value = self._unlocked()[2].get(service, {}).get(account)
@@ -852,25 +864,28 @@ def create_file(passphrase: str, *, leave_keyring: bool = False) -> dict[str, st
 
 
 def forget_keyring(*, prompt: bool = True) -> str:
-    """The person's own button, once the encrypted file is the store: delete what Harbor saved
-    in the keyring before it. Returns "" or a sentence about what was kept on purpose."""
+    """The person's own button, once the encrypted file is the store: delete from the keyring
+    each item the file has too, whichever value is newer. The file must open, and stays shut
+    to other writers meanwhile. Any other item is kept, so the only copy of something is never
+    deleted. Returns "", or a sentence when something was kept."""
     if not _FILE.present():
         raise SecretsError("Your keyring is where Harbor keeps your passwords, so they stay there.")
     if not _keyring_used():
         return ""
     limit, prompt = _limit(prompt)
-    keep = ""
-    if _vault_here() and not _FILE.exists(VAULT_SERVICE, VAULT_ACCOUNT, limit=limit):
-        keep = VAULT_SERVICE          # the only copy of the key to the encrypted folder
     try:
-        emptied = _KEYRING.erase(keep, limit=limit, prompt=prompt)
+        _FILE.held()                  # before any dialog: a locked file ends it here
+        _KEYRING.open(limit=limit, prompt=prompt)
+        with _FILE._exclusive(CALL_S):
+            held = _FILE.held()
+            emptied = _KEYRING.erase(lambda *names: names in held, limit=ERASE_S)
     except NoKeyring:
         raise SecretsUnavailable(KEYRING_GONE) from None
     if emptied:
         with contextlib.suppress(OSError):
             _used_mark().unlink(missing_ok=True)
     _changed()
-    return "" if emptied else KEPT_FOR_VAULT
+    return "" if emptied else KEPT_OLD
 
 
 def lock() -> None:
@@ -881,7 +896,7 @@ def lock() -> None:
 
 # The encrypted folder outlives a reset, emptied, as on a Mac. Without its key Harbor could
 # not open its own folder again (service/linux/vault.py, SERVICE and its fixed place).
-VAULT_SERVICE, VAULT_ACCOUNT = "com.harbor.assistant.vault", "vault-key-v1"
+VAULT_SERVICE = "com.harbor.assistant.vault"
 ERASE_S = 8.0
 
 
@@ -911,7 +926,7 @@ def erase_all() -> list[str]:
         left.append(LEFT_IN_FILE)
     if _keyring_used():
         try:
-            if _KEYRING.erase(VAULT_SERVICE if vault else "", limit=ERASE_S):
+            if _KEYRING.erase(lambda service, _: not (vault and service == VAULT_SERVICE), limit=ERASE_S):
                 _used_mark().unlink(missing_ok=True)
         except (SecretsError, OSError):
             left.append(LEFT_IN_KEYRING)

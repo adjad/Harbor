@@ -99,9 +99,12 @@ async def create_file(request: Request) -> dict[str, str]:
 
 
 @router.delete("/keyring")
-async def forget_keyring() -> dict[str, str]:
-    """With the encrypted file in use: remove what Harbor saved in the keyring before it.
-    `kept` is a sentence about what stayed on purpose, or ""."""
+async def forget_keyring(request: Request) -> dict[str, str]:
+    """With the encrypted file in use: remove from the keyring what the file holds too.
+    `agreed`: true says the person was asked in Harbor's window and said yes. `kept` is a
+    sentence when something stayed, or ""."""
+    if (await _body(request)).get("agreed") is not True:
+        raise HTTPException(status_code=400, detail=_BAD_REQUEST)
     kept = await _run(secrets.forget_keyring)
     return {**await asyncio.to_thread(secrets.status, fresh=True), "kept": kept}
 
