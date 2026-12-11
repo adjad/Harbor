@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle
+from service import hostplatform, idle
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -409,6 +409,15 @@ async def _stop_scheduled_sends() -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
+async def _can_send(channel: str) -> bool:
+    """Linux: whether a send of this kind could go out at this moment."""
+    from service.assistant.outbox import app_connected
+    if channel == "email":
+        return await app_connected(0, kind="send_email")
+    from service.providers.messages import source
+    return await app_connected(0, kind="send_message") and await source.can_text_now()
+
+
 async def _fire_scheduled_sends_quietly() -> None:
     try:
         await _fire_scheduled_sends()
@@ -465,7 +474,12 @@ async def _fire_scheduled_sends() -> None:
     # (outbound_queue._STALE_AFTER_S), so leave it pending, unclaimed, and try
     # again next tick. sweep_stale above retires it as missed if the app never
     # comes. app_connected allows for the app's routine reconnect.
-    if rows and not await app_connected():
+    if hostplatform.IS_LINUX:
+        # Each kind has its own way out here: a phone that is out of reach holds only the
+        # texts, and a mail account that isn't connected only the mail.
+        ready = {channel: await _can_send(channel) for channel in {row["channel"] for row in rows}}
+        rows = [row for row in rows if ready[row["channel"]]]
+    elif rows and not await app_connected():
         return
     for row in rows:
         if not outbound_queue.claim(row["id"]):
@@ -495,11 +509,14 @@ async def _fire_scheduled_sends() -> None:
         # Only the host can say this: the send never reached publication.
         not_started = (res.get("ok") is False and res.get("status") == "not_attempted"
                        and res.get("dispatch_started") is False)
-        if not_started and not await app_connected(0):
+        if not_started and not (await _can_send(row["channel"]) if hostplatform.IS_LINUX
+                                else await app_connected(0)):
             # The app dropped between the check above and this send. Nothing
             # was dispatched, so the row goes back to pending for the next
             # tick. The rest of this pass would only meet the same absence.
             outbound_queue.release(row["id"])
+            if hostplatform.IS_LINUX:
+                continue
             break
         # Messages accepting a text is not the text going out: the app reads
         # its row back and says which, as send_message reports it. Raised

@@ -183,6 +183,12 @@ def status() -> dict[str, Any]:
 def devices() -> list[dict[str, Any]]:
     """The paired phones. Never a secret or a hash. May run systemctl (see sweep)."""
     sweep()
+    return saved_devices()
+
+
+def saved_devices() -> list[dict[str, Any]]:
+    """The same list as it stands in Harbor's folder. Runs nothing, so a screen may ask for
+    it on every drawing."""
     pending = _read_pending()
     out = []
     for d in DeviceStore(state_dir(create=False)).devices():

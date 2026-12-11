@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator
 
+from service import hostplatform
 from service.assistant.outbox import request as app_request
 from service.platforms.base import NO_WHATSAPP, PLATFORM_IDS, chat_app_names
 from service.platforms.base import words as chat_words
@@ -1348,6 +1349,10 @@ async def schedule_send(channel: str, to: str, when: str, body: str = "",
     channel = (channel or "").strip().lower()
     if channel not in ("email", "message"):
         return _not_sent("(channel must be 'email' or 'message')")
+    if hostplatform.IS_LINUX and channel == "message":
+        from service.providers.messages import source
+        if why := source.why_not():
+            return _not_sent(f"({why})")
     recipients = _split_recipients(to)
     if len(recipients) > 1:
         return _not_sent("(NOT scheduled — schedule_send supports exactly one recipient. "
@@ -1944,7 +1949,8 @@ MESSAGE_HANDED_OVER = ("Delivery isn't confirmed yet, so don't tell the user it 
 # person only QUIET_NOT_DELIVERED, in the failure style. The model, the audit log
 # and the debug export get the full failure below, nothing is retried, and no
 # reply says Sent. (The name is historical: the line is no longer quiet.)
-NOT_DELIVERED_TEXT = "Messages shows it as Not Delivered."
+NOT_DELIVERED_TEXT = ("Your phone shows it as not sent." if hostplatform.IS_LINUX else
+                      "Messages shows it as Not Delivered.")
 QUIET_NOT_DELIVERED = "Not delivered"
 
 
@@ -1953,12 +1959,17 @@ def quiet_not_delivered(result) -> bool:
     return NOT_DELIVERED_TEXT in str(result or "")
 
 
+# Where the person looks to see what became of a text.
+_TEXTS_PLACE = "the phone" if hostplatform.IS_LINUX else "Messages"
+
 TEXT_FORWARDING_HINT = ("To send SMS texts from this Mac, turn on Text Message Forwarding for it "
                         "on your iPhone: Settings › Apps › Messages › Text Message Forwarding.")
 
 @register(
     "send_message",
-    "Send an iMessage/SMS NOW from the user's Messages. For 'text/message/tell X ...', send "
+    ("Send a text (SMS) NOW through the user's paired phone. " if hostplatform.IS_LINUX else
+       "Send an iMessage/SMS NOW from the user's Messages. ")
+    + "For 'text/message/tell X ...', send "
     "it: don't stop at a draft or a contact lookup (draft_message only if they say draft / "
     "don't send; schedule_send only for a later time they name). If the text needs facts "
     "(schedule, weather, a price), read them first, then call this in the same turn. `to`: a "
@@ -2036,7 +2047,7 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
                 and res.get("dispatch_started") is False):
             from service.tools.registry import _OutboundUnknownResult
             return _OutboundUnknownResult(
-                "Message outcome unknown — sending was not confirmed. Check Messages before trying again; do not retry automatically.",
+                f"Message outcome unknown — sending was not confirmed. Check {_TEXTS_PLACE} before trying again; do not retry automatically.",
                 operation="send_message", action_id=res.get("action_id") or "")
         return _not_sent(f"(the message was NOT sent: {res.get('error') or 'unknown error'})")
     # Messages accepting a text is not the text going out: a short code with
@@ -2056,10 +2067,10 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
         by_imessage = not by_sms and res.get("delivery_service") == "iMessage"
         from service.tools.registry import _NotDeliveredResult
         return _NotDeliveredResult(f"The text to {display} was not delivered: {NOT_DELIVERED_TEXT}"
-                + (f" {TEXT_FORWARDING_HINT}" if by_sms else "")
+                + (f" {TEXT_FORWARDING_HINT}" if by_sms and not hostplatform.IS_LINUX else "")
                 + (" Messages couldn't reach them by iMessage. In Messages, Control-click the "
                    "failed message and choose Send as Text Message." if by_imessage else "")
-                + " Check Messages before trying again; do not retry automatically.")
+                + f" Check {_TEXTS_PLACE} before trying again; do not retry automatically.")
     if delivery in ("delivered", "sent"):
         _note_verified_send(f"the text to {display}")
         await _answered_in_brief("text", handle=to)
@@ -2072,6 +2083,9 @@ async def send_message(to: str, text: str, confirmed_self_send: bool = False,
         # to see whether the text was queued. Not resent, not claimed either way.
         from service.tools.registry import _OutboundUnknownResult
         return _OutboundUnknownResult(
+            "Message outcome unknown — the text was handed to the phone, but the phone hasn't shown it "
+            "as sent. Check the phone before trying again; do not retry automatically."
+            if hostplatform.IS_LINUX else
             "Message outcome unknown — Messages reported an error and this Mac can't tell whether "
             "the text was queued. Check Messages before trying again; do not retry automatically.",
             operation="send_message", action_id=res.get("action_id") or "")

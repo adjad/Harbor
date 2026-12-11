@@ -35,7 +35,10 @@ _unavailable_reason = ""
 # SQLite said "authorization denied"; "missing" for no chat.db; "transient" for
 # a busy, locked or interrupted read (after one retry); "unreadable" otherwise.
 _unavailable_kind = ""
-_READ_FAILURE_KINDS = frozenset({"full_disk_access", "missing", "transient", "unreadable"})
+# The second line is Linux's: the phone's texts through KDE Connect (service/providers/messages).
+_READ_FAILURE_KINDS = frozenset({"full_disk_access", "missing", "transient", "unreadable",
+                                 "kdeconnect_missing", "not_paired", "phone_offline", "plugin_disabled",
+                                 "permission_missing"})
 FULL_DISK_ACCESS_REASON = ("Harbor needs Full Disk Access to read Messages. Open System Settings "
                            "\u2192 Privacy & Security \u2192 Full Disk Access and turn on Harbor.")
 # A restored cache belongs to the previous process. Only cache_messages(),
@@ -48,7 +51,7 @@ _sync_completed = False
 # still clear, and the last good read is kept at most _STALE_GRACE_SECONDS.
 _stale_since = 0.0
 _stale_reason = ""
-_TRANSIENT_READ_FAILURE_KINDS = frozenset({"transient", "unreadable"})
+_TRANSIENT_READ_FAILURE_KINDS = frozenset({"transient", "unreadable", "phone_offline"})
 _STALE_GRACE_SECONDS = 30 * 60
 
 _client: OMLXClient | None = None

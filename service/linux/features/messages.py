@@ -1,0 +1,45 @@
+"""Texts through a paired Android phone (service/providers/messages), and the phone app's
+link to this computer (service/phone_gateway)."""
+from __future__ import annotations
+
+import importlib.util
+
+AREA = "messages"
+
+TOOLS = ("send_message", "draft_message", "view_messages", "summarize_messages", "read_message_attachments")
+# These serve mail and texts alike, so either way of sending is enough.
+SCHEDULE = ("schedule_send", "cancel_scheduled_send", "list_scheduled_sends")
+
+
+def tools() -> dict[str, str]:
+    from service.providers.messages import source
+    from service.linux import executors
+    why = source.why_not()
+    can_mail = executors.available("send_email")
+    return {**dict.fromkeys(TOOLS, why), **dict.fromkeys(SCHEDULE, "" if can_mail else why)}
+
+
+def doctor() -> list[tuple[str, str, str]]:
+    from service.platforms.base import NO_WHATSAPP
+    from service.providers.messages import source
+    rows = []
+    phone = source.chosen()
+    if phone is None:
+        rows.append(("texts", "missing", source.OFF))
+    else:
+        kind, detail = source.SOURCE.state
+        rows.append(("texts", "limited", detail or
+                     "Reads and sends texts through your phone. It can't tell whether a text was delivered."))
+    rows.append(("whatsapp", "missing", NO_WHATSAPP + "."))
+    return rows
+
+
+def start(app) -> None:
+    from service.linux import executors
+    from service.providers.messages import send, setup, source
+    executors.register("send_message", send.send_message)
+    source.SOURCE.start()
+    if importlib.util.find_spec("service.setup") is not None:     # the Settings screens' part
+        from service.phone_gateway import connection
+        setup.register()
+        connection.register()

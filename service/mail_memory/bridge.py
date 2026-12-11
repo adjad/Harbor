@@ -20,6 +20,8 @@ import re
 import secrets
 import time
 
+from service import hostplatform
+
 _pending: dict[str, tuple[str, asyncio.Future]] = {}
 
 
@@ -381,8 +383,12 @@ async def read_message_attachment_index(terms: list[str], handles: list[str], si
     wanted = list(dict.fromkeys(
         h for h in (x.strip()[:_MESSAGE_HANDLE_CHARS] for x in _strings(handles)) if h and not _has_control(h)
     ))[:MESSAGE_HANDLES_MAX]
-    reply = await _ask("message_attachments", timeout, terms=cleaned, handles=wanted,
-                       since=_clean_seconds(since), until=_clean_seconds(until), limit=_clean_limit(limit))
+    if hostplatform.IS_LINUX:
+        from service.providers.messages import attachments
+        reply = attachments.index(cleaned, wanted, _clean_seconds(since), _clean_seconds(until), _clean_limit(limit))
+    else:
+        reply = await _ask("message_attachments", timeout, terms=cleaned, handles=wanted,
+                           since=_clean_seconds(since), until=_clean_seconds(until), limit=_clean_limit(limit))
     if reply.get("ok") is not True:
         raise BridgeError(str(reply.get("error") or "message_attachments_failed")[:40])
     return _message_attachment_rows(reply), reply.get("capped") is True
@@ -394,6 +400,9 @@ async def read_message_attachment(attachment_id: str, timeout: float = 45.0) -> 
     not valid base64, are `unreadable`). The request carries only the id, never a path. Raises BridgeError only when the app can't be asked."""
     if not isinstance(attachment_id, str) or not _MESSAGE_ATTACHMENT_ID.fullmatch(attachment_id):
         return None, "", "not_found"
+    if hostplatform.IS_LINUX:
+        from service.providers.messages import attachments
+        return await attachments.fetch(attachment_id)
     reply = await _ask("message_attachment", timeout, attachment_id=attachment_id)
     if reply.get("ok") is not True:
         error = str(reply.get("error") or "")

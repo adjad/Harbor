@@ -38,7 +38,7 @@ import threading
 import time
 from pathlib import Path
 
-from service import paths
+from service import hostplatform, paths
 
 log = logging.getLogger(__name__)
 
@@ -122,8 +122,11 @@ def normalize_handle(value) -> str:
     """A phone number ("+1 (555) 010-0199" -> "+15550100199") or an email address (lower-cased).
     Raises ValueError for anything else."""
     if not isinstance(value, str):
-        raise ValueError("Type a phone number or an iMessage email address")
+        raise ValueError("Type a phone number" if hostplatform.IS_LINUX else
+                         "Type a phone number or an iMessage email address")
     text = value.strip()
+    if "@" in text and hostplatform.IS_LINUX:
+        raise ValueError("Texts from this computer go to a phone number")
     if "@" in text:
         if len(text) > 254 or not _EMAIL.fullmatch(text):
             raise ValueError("That email address doesn't look right")
@@ -137,6 +140,8 @@ def normalize_handle(value) -> str:
 def suggested_handle() -> str:
     """The person's Apple ID address from their Mail accounts, if Harbor has one. Only a
     suggestion: nothing is texted until the person saves a handle themselves."""
+    if hostplatform.IS_LINUX:
+        return ""           # an address can't be texted through a phone
     try:
         from service.memory.identity import user_emails
         emails = [str(e).casefold() for e in user_emails() or []]
@@ -183,7 +188,15 @@ def settings() -> dict:
         handle = ""
     stored = raw.get("kinds") if isinstance(raw.get("kinds"), dict) else {}
     kinds = {k: stored[k] if type(stored.get(k)) is bool else DEFAULT_KINDS[k] for k in KINDS}
-    return {"enabled": raw.get("enabled") is True and bool(handle), "handle": handle, "kinds": kinds}
+    return {"enabled": raw.get("enabled") is True and bool(handle) and not unavailable(), "handle": handle, "kinds": kinds}
+
+
+def unavailable() -> str:
+    """Linux: why no text can go out (no phone is connected), else "". Always "" on a Mac."""
+    if not hostplatform.IS_LINUX:
+        return ""
+    from service.providers.messages import source
+    return source.why_not()
 
 
 def save(*, enabled: bool, handle: str, kinds: dict | None = None) -> dict:
@@ -193,7 +206,10 @@ def save(*, enabled: bool, handle: str, kinds: dict | None = None) -> dict:
         raise ValueError("enabled must be true or false")
     handle = normalize_handle(handle) if (handle or "").strip() else ""
     if enabled and not handle:
-        raise ValueError("Type the number or iMessage address texts should go to")
+        raise ValueError("Type the number texts should go to" if hostplatform.IS_LINUX else
+                         "Type the number or iMessage address texts should go to")
+    if enabled and (why := unavailable()):
+        raise ValueError(why)
     current = settings()["kinds"]
     for key, value in (kinds or {}).items():
         if key not in KINDS or type(value) is not bool:
@@ -217,7 +233,8 @@ def status(now: float | None = None) -> dict:
     tests = [(k, e) for k, e in queue.items() if e.get("kind") == "test"]
     test_key, test = max(tests, key=lambda kv: float(kv[1].get("queued_at") or 0), default=("", {}))
     last_test = {"key": test_key, "state": test.get("state"), "reason": test.get("reason") or ""} if test_key else None
-    return {**state, "suggested_handle": suggested_handle(), "sent_today": len(sent),
+    linux = {"unavailable": unavailable()} if hostplatform.IS_LINUX else {}
+    return {**state, **linux, "suggested_handle": suggested_handle(), "sent_today": len(sent),
             "daily_cap": DAILY_CAP, "last_result": last.get("state"), "last_reason": last.get("reason") or "",
             "last_test": last_test}
 
@@ -415,6 +432,9 @@ def _read_only() -> bool:
 
 
 async def _app_connected(grace: float | None = None) -> bool:
+    if hostplatform.IS_LINUX:
+        from service.providers.messages import source
+        return await source.can_text_now()
     from service.assistant.outbox import app_connected
     return await app_connected(grace)
 
@@ -509,7 +529,8 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
             # Messages marked Not Delivered, or a Mac with no SMS account, did not reach the phone.
             delivery = result.get("delivery")
             if ok and delivery == "failed":
-                _finish(queue, key, "not_sent", "Messages shows it as Not Delivered", t)
+                _finish(queue, key, "not_sent", "Your phone shows it as not sent" if hostplatform.IS_LINUX
+                        else "Messages shows it as Not Delivered", t)
             elif ok and delivery == "no_sms_account":
                 _finish(queue, key, "not_sent", "This Mac can't send SMS texts", t)
             elif ok and delivery == "uncertain":
@@ -521,7 +542,8 @@ async def flush(now: float | None = None, *, bridge=None, connected=None) -> lis
                 # Messages never showed it as sent (still unsent, or not seen): not a clear success.
                 _finish(queue, key, "unknown", "Sending was not confirmed", t)
             elif not_started:
-                _finish(queue, key, "not_sent", str(result.get("error") or "Messages did not send it")[:200], t)
+                _finish(queue, key, "not_sent", str(result.get("error") or ("It was not sent" if hostplatform.IS_LINUX
+                                                                          else "Messages did not send it"))[:200], t)
             else:
                 _finish(queue, key, "unknown", "Sending was not confirmed", t)
             _save_queue(queue, t)
