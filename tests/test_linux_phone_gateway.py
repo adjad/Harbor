@@ -385,6 +385,26 @@ def test_a_missing_socket_waits_for_the_service(tmp_path):
         backend_mod.check_unix_socket(path)
 
 
+def test_a_missing_folder_waits_too_and_one_made_by_someone_else_is_refused(tmp_path):
+    """After a restart the folder isn't there until Harbor runs."""
+    folder = tmp_path.resolve() / "run" / "harbor-phone"
+    path = str(folder / "b.sock")
+    create_app(state=tmp_path / "pg", backend=f"unix:{path}")
+    transport = backend_mod.CheckedUnixTransport(path)
+    request = httpx.Request("GET", "http://127.0.0.1:8765/mode")
+
+    def ask():
+        with pytest.raises(httpx.ConnectError) as refused:
+            asyncio.run(transport.handle_async_request(request))
+        return str(refused.value)
+    assert "isn't there yet" in ask()
+    folder.parent.mkdir()
+    make_socket(folder, 0o755)                      # it turned up, but others can open it
+    assert "closed to everyone else" in ask()
+    with pytest.raises(ValueError, match="closed to everyone else"):
+        create_app(state=tmp_path / "pg", backend=f"unix:{path}")
+
+
 def test_transport_rechecks_before_each_request(tmp_path):
     path = make_socket(tmp_path.resolve() / "run")
     transport = backend_mod.CheckedUnixTransport(path)

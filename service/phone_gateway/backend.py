@@ -75,8 +75,9 @@ def _path_problem(path: str) -> str | None:
 def check_unix_socket(path: str, *, allow_missing: bool = False) -> None:
     """Raise ValueError unless `path` is this user's own socket in this user's private folder.
 
-    With allow_missing, a socket that is not there yet passes (the service may start
-    after the gateway); its folder is still checked, and every request checks again.
+    With allow_missing, a socket or a folder that is not there yet passes: the service makes
+    both, may start after the gateway, and the folder is gone after a restart. One that is
+    there is still checked, and every request checks again without allow_missing.
     """
     problem = _path_problem(path)
     if problem:
@@ -85,6 +86,10 @@ def check_unix_socket(path: str, *, allow_missing: bool = False) -> None:
     folder = os.path.dirname(path)
     try:
         info = os.lstat(folder)
+    except FileNotFoundError:
+        if allow_missing:
+            return
+        raise ValueError("The backend socket isn't there yet.") from None
     except OSError:
         raise ValueError("The backend socket's folder can't be read.") from None
     if not stat.S_ISDIR(info.st_mode):
