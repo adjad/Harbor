@@ -43,8 +43,34 @@ os.environ.update({
     # are on; tests for slower Macs force their own class with monkeypatch.
     "HARBOR_PERF_CLASS": "m5_pro",
     "PYTHONDONTWRITEBYTECODE": "1",
+    # Keychain, and the Linux password store, are off for the whole run. Their launchers also
+    # look at PYTEST_CURRENT_TEST, but pytest sets that only while a test runs, so a worker
+    # thread that outlived its test used to get past them.
+    "HARBOR_KEYCHAIN_LEGACY": "off",
 })
 os.environ.update(_KEPT_ENV)
+
+
+class KeychainProgramRefused(PermissionError):
+    """This test run tried to start the Keychain program."""
+
+
+def _refuse_the_keychain_program(event: str, args: tuple) -> None:
+    """Some callers (provider_credentials, platforms/credentials, study/connector) start
+    `security` themselves and never look at the switch above. A test's stand-in doesn't get
+    here, because it starts no process. This covers this process, not the ones it starts."""
+    if event not in ("subprocess.Popen", "os.posix_spawn", "os.exec", "os.system"):
+        return
+    words = []
+    for value in args[:2]:
+        words += value if isinstance(value, (list, tuple)) else [value]
+    words = [os.fsdecode(word) for word in words if isinstance(word, (str, bytes, os.PathLike))]
+    programs = words[:2] + [command for flag, command in zip(words, words[1:]) if flag == "-c"]
+    if any(os.path.basename(word.split()[0]) == "security" for word in programs if word.strip()):
+        raise KeychainProgramRefused("a test run may not start the Keychain program (security)")
+
+
+sys.addaudithook(_refuse_the_keychain_program)       # nothing can take it out again
 
 # service/local_http.py refuses any request whose Host is not this Mac's
 # loopback address. In-process test clients use made-up names instead, so the
@@ -82,6 +108,16 @@ def _reader_children_unsandboxed_off_macos(monkeypatch):
         else:
             monkeypatch.setattr(documents, "CHILD_SANDBOX", False)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_linux_features():
+    """Tests that act as Linux see no feature file unless they choose some
+    (capabilities.use_features), so what one area can do never changes another's tests."""
+    from service.linux import capabilities
+    capabilities.use_features({})
+    yield
+    capabilities.use_features({})
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

@@ -27,6 +27,8 @@ from contextvars import ContextVar
 from datetime import date, timedelta
 from typing import NamedTuple
 
+from service.hostplatform import say as _say
+
 
 # Set by service/main.py for one /agent turn that cannot be model-led (an agent
 # role bound to a cloud or local-provider endpoint): that turn takes the rules
@@ -1214,12 +1216,13 @@ def harbor_self_hint() -> str:
     against the registry and harbor_about, so the sheet cannot drift."""
     from service import hostplatform
     if hostplatform.IS_LINUX:
+        from service.linux import wording
         # Every fact below describes the Mac app: its hotkeys, Settings, Google sign-in, acting.
         return ("ABOUT HARBOR (this question is about you, Harbor; this is the Linux build):\n"
                 "- Answer from Harbor's own report, not from memory: call harbor_capabilities for what "
                 "you can do, who you are and what leaves this computer; harbor_status for which model "
                 "is answering. Pass its text on in your words.\n"
-                "- " + hostplatform.LINUX_INDEX_NOTE + "\n"
+                "- " + wording.index_note() + "\n"
                 "- You cannot change your own permissions or switches. Never say you did.\n"
                 "- Never call yourself GPT, Claude, Siri or another assistant, and never invent a "
                 "setting, menu or shortcut.")
@@ -1253,7 +1256,7 @@ def harbor_self_hint() -> str:
     return "\n".join(lines) + "\n" + ASK_CAPABILITY_HINT
 
 
-ASK_KNOWLEDGE_HINT = (
+ASK_KNOWLEDGE_HINT = _say(
     "GENERAL QUESTION: no personal data is involved, so answer from your own "
     "knowledge, directly and briefly. No tool is needed and none is available. "
     "Start with the answer itself (begin with Yes or No only for a yes/no "

@@ -760,6 +760,25 @@ def status(*, fresh: bool = False) -> dict[str, str]:
     return dict(answer)
 
 
+_asking: threading.Thread | None = None
+NO_ANSWER_YET = "Harbor is waiting for your keyring to answer."
+
+
+def quick_status(wait: float = 0.2) -> dict[str, str]:
+    """status() for a caller that may not wait: the answer if it comes within `wait`, else
+    that there is none yet. One question at a time, however often this is called."""
+    global _asking
+    asking = _asking
+    if asking is None or not asking.is_alive():
+        asking = _asking = threading.Thread(target=status, name="keyring-status", daemon=True)
+        asking.start()
+    asking.join(wait)
+    held = _status
+    if asking.is_alive() or held is None:
+        return {"backend": "none", "state": "unavailable", "detail": NO_ANSWER_YET}
+    return dict(held[1])
+
+
 _listeners: list[Callable[[], None]] = []
 
 

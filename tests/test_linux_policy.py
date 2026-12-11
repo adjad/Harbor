@@ -300,7 +300,27 @@ pkill gnome-shell
 passwd
 modprobe x""".splitlines()
 
-ASKED = """cat /proc/self/root/etc/shadow
+ASKED = """cat ~/.local/share/*/secrets*
+cat ~/.local/share/*/s*
+cat ~/.local/share/*/*
+cat .local/share/*/sec*
+cat ~/.local/share/**/secrets.v1
+cat ~/.local/*/*/secrets.v1
+cat $HOME/.local/share/[gh]*/sec?ets.v1
+cat ~/.local/share/{a,h*}/secrets.*
+cat ~/.local/share/*/login.keyring
+cp ~/.local/share/*/* /tmp
+cd ~/.local/share; cat */secrets*
+cd ~/.local && cd share && cat */secrets*
+tar -C ~/.local/share -cf /tmp/a */sec*
+grep -r x ~/.local/share
+secret-tool lookup application harbor
+env secret-tool search --all application harbor
+keyring get harbor x
+keyring -b some.backend get harbor x
+python3 -c 'import secretstorage'
+gnome-keyring-daemon --replace
+cat /proc/self/root/etc/shadow
 cat /proc/123/environ
 ls /proc/1/cwd/
 cat /dev/fd/5
@@ -491,3 +511,87 @@ def test_a_mac_decides_without_the_linux_rules(monkeypatch, tmp_path):
     assert policy.full_access_offer() == (True, "")
     assert policy.linux_harbor_dirs() == policy.linux_user_folders() == []
     assert policy.linux_always_asks("clipboard_read", {}) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.local/share/notes/*", "cat ~/.local/share/*/a.txt", "cat ~/.local/share/*/*.txt", "ls ~/.local/share/*",
+    "cat ~/Documents/*.txt", "grep -rn x ~/project/*/src", "cp ~/Documents/a* ~/work", "git log --grep keyring",
+    "cat ~/.local/state/*/a.log"])
+def test_a_wildcard_that_can_not_name_a_password_file_is_let_through(linux, monkeypatch, cmd):
+    mode(monkeypatch, "full")
+    assert shell(cmd).tier is policy.Tier.ALLOW, shell(cmd).reason
+
+
+def test_a_wildcard_is_worked_out_where_the_data_folder_was_moved_to(linux, monkeypatch):
+    mode(monkeypatch, "full")
+    monkeypatch.setenv("XDG_DATA_HOME", str(linux / "files" / "shared"))
+    for cmd in ("cat ~/files/shared/*/secrets*", "cat ~/files/*/*/secrets*", 'cat "$XDG_DATA_HOME"/*/secrets*',
+                "cat ~/.local/share/*/secrets*"):
+        assert shell(cmd).tier is policy.Tier.CONFIRM, cmd
+    assert shell("cat ~/files/shared/*/a.txt").tier is policy.Tier.ALLOW
+
+
+@pytest.mark.parametrize("cmd", ["secret-tool lookup application harbor", "cat ~/.local/share/*/secrets*"])
+def test_the_two_commands_the_audit_named_never_run_unasked(linux, monkeypatch, cmd):
+    """On #130 alone the first was let through in Full access; the rules here came with #135."""
+    for name in MODES:
+        mode(monkeypatch, name)
+        assert shell(cmd).tier in (policy.Tier.CONFIRM, policy.Tier.DENY), name
+
+
+@pytest.mark.parametrize("path, reaches", [
+    ("/h*/*/.local/share/*/secrets*", True), ("/*/*/.local/share/h*/s*", True),
+    ("/h*/*/.local/share/*/a.txt", False), ("/h*/*/*/share/harbor/secrets.v1", False)])   # `*` never means `.local`
+def test_a_wildcard_for_the_home_folder_itself_is_worked_out(path, reaches):
+    assert policy._linux_pattern_names(path, "/home/invented/.local/share", False) is reaches
+
+
+_SPEECH = [("a", "a"), ("a.txt", "a"), ("a.wav", "a"), ("sub/", "sub/Speech"), ("sub", "sub/Speech"), ("new/", "new/Speech")]
+
+
+@pytest.mark.parametrize("save_to, name", _SPEECH)
+def test_the_card_for_saved_speech_names_the_file_the_tool_writes(linux, monkeypatch, save_to, name):
+    """The Linux voice tool takes its name from speech_output_path too."""
+    mode(monkeypatch, "normal")
+    (linux / "sub").mkdir()
+    real = linux / f"{name}.wav"
+    args = {"text": "invented", "save_to": f"{linux}/{save_to}"}
+    assert policy.speech_output_path(args["save_to"]) == real
+    said = policy.decide("app_control", args, "text_to_speech")
+    assert said.tier is policy.Tier.CONFIRM and f"{name}.wav" in said.reason and ".aiff" not in said.reason
+    real.parent.mkdir(exist_ok=True)
+    real.write_bytes(b"x")
+    said = policy.decide("app_control", args, "text_to_speech")
+    assert said.tier is policy.Tier.DENY and f"refusing to overwrite {real}" in said.reason
+
+
+def test_a_backslash_is_part_of_a_name_on_linux_and_ends_a_folder_s_on_a_mac(linux, monkeypatch):
+    assert policy.speech_output_path("/x/a\\") == policy.Path("/x/a\\.wav")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert policy.speech_output_path("/x/a\\") == policy.Path("/x/a\\/Speech.aiff")
+
+
+@pytest.mark.parametrize("save_to, name", _SPEECH + [(" a.wav ", "a")])
+def test_the_mac_s_say_writes_the_file_its_card_names(monkeypatch, tmp_path, save_to, name):
+    from service.tools import speech_tools
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    seen = []
+    monkeypatch.setattr(speech_tools.subprocess, "run",
+                        lambda argv, **kw: seen.append(argv) or types.SimpleNamespace(returncode=0))
+    speech_tools.text_to_speech("invented", save_to=save_to)
+    written = seen[0][seen[0].index("-o") + 1]
+    assert written == f"{name}.aiff" == dict(policy._derived_path_operands(
+        "text_to_speech", {"save_to": save_to}))["derived output"]
+
+
+@pytest.mark.parametrize("name, category", [("media_control", "app_control"), ("system_status", "system_read")])
+def test_names_other_people_choose_count_as_outside_text(linux, monkeypatch, name, category):
+    """A track's title, a Wi-Fi network's or a Bluetooth device's name can hold instructions."""
+    assert policy.turn_reads_untrusted(name, category, {})
+    allowed = policy.Decision(policy.Tier.ALLOW, "full-access mode")
+    after = policy.after_untrusted_read_decision("add_reminder", "assistant_write", {"title": "invented"}, allowed)
+    assert after.tier is policy.Tier.CONFIRM          # what the loop does once such a read is in the turn
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert policy.turn_reads_untrusted(name, category, {}) is False    # the Mac's choice, kept

@@ -747,7 +747,7 @@ def _parse_args(raw: str) -> dict:
         return {}
 
 
-_CALENDAR_BATCH_STALE_MESSAGE = (
+_CALENDAR_BATCH_STALE_MESSAGE = _host.say(
     "Your Mac's clock or time zone changed while I was waiting, so I didn't change "
     "your calendar. Ask me again and I'll set it up with the new times."
 )
@@ -1580,9 +1580,9 @@ def build_system(offered: set[str], *, planner: bool = False) -> str:
     # question, which contradicts the plan step's "fewest calls" rule and is
     # the measured over-collection shape (LFM2.5-24B, "whats on my todo list":
     # 7 calls, 5 outside what the question needed).
-    return "\n".join(text for named, text in _blocks()
-                     if (not named or (named & offered))
-                     and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX)))
+    return _host.say("\n".join(text for named, text in _blocks()
+                               if (not named or (named & offered))
+                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 
 def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = False) -> str:
@@ -1594,9 +1594,9 @@ def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = Fal
     engine has cached for this turn and re-prefills everything, so the rules
     for newly loaded tools travel with the discovery receipt instead and the
     system message stays exactly as step 0 sent it."""
-    return "\n".join(text for named, text in _blocks()
-                     if named and (named & offered) and not (named & sent)
-                     and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX)))
+    return _host.say("\n".join(text for named, text in _blocks()
+                               if named and (named & offered) and not (named & sent)
+                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 def explicit_skill_named(text: str) -> bool:
     """Whether `text` names an enabled skill as @name or $name, as a word of its
@@ -3244,7 +3244,8 @@ async def run_agent(
             own_text = harbor_about.own_answer(own_kind)
         if own_text and _host.IS_LINUX:
             # The fixed answers describe the Mac app (the notch, its Settings, its hotkeys).
-            own_text = _host.LINUX_NO_SWITCHES if own_kind == "switch" else _host.LINUX_ABOUT
+            from service.linux import wording as _wording
+            own_text = _wording.NO_SWITCHES if own_kind == "switch" else _wording.about()
         if own_text:
             audit("ask_own_answer", kind=own_kind)
             await emit({"type": "text", "text": own_text})
@@ -3703,6 +3704,14 @@ async def run_agent(
     attempted_tools: set[str] = set()
     tool_outcomes: list[tuple[str, object]] = []
     fresh_personal_evidence = False
+
+    def has_personal_source() -> bool:
+        """The source this question is about can be read here. Always true on a Mac."""
+        if not _host.IS_LINUX:
+            return True
+        from service.router.model_led import fresh_personal_obligation
+        scope = fresh_personal_scope or fresh_personal_obligation(memory_query, "")
+        return _host.personal_source(scope.get("scope", ""))
     completed_effects: dict[str, str] = {}
     # The words this turn's successful writes carried (a text's body, a
     # reminder's title), for model_only.own_switch_claim.
@@ -3972,8 +3981,8 @@ async def run_agent(
         from service.agent.verification import verify_delivery_claims
         text = verify_delivery_claims(text, tool_outcomes)
         if ((require_fresh_personal or fresh_personal_scope) and not fresh_personal_evidence
-                and not test_mode and not _host.IS_LINUX):
-            # Linux has no personal source to check, so its plain "isn't available in the
+                and not test_mode and has_personal_source()):
+            # A Linux computer may have no such source to check: then its plain "isn't available in the
             # Linux build yet" stands instead of a question about which source to use.
             # Preserve reference history, but refuse to promote an old answer,
             # memory or unrelated public search into a current personal fact.
@@ -5482,7 +5491,7 @@ async def run_agent(
                         and not _ask_capability_prompt and not test_mode
                         and not pure_writing(memory_query)
                         and (((asks_personal_data(memory_query) or fresh_personal_scope)
-                              and not _host.IS_LINUX) or stalled)
+                              and has_personal_source()) or stalled)
                         and not _ask_personal_source_ran()
                         and (web_only or not _ask_short_question(text))):
                     # Personal data answered with no tool at all, or from a
@@ -5493,7 +5502,7 @@ async def run_agent(
                     from service.model_only import _DEVICE_STATE, harbor_self_question
                     ask_reprompt_personal = bool(
                         (asks_personal_data(memory_query) or fresh_personal_scope)
-                        and not _host.IS_LINUX
+                        and has_personal_source()
                         and not _DEVICE_STATE.search(memory_query)
                         and not harbor_self_question(memory_query))
                     ask_expect_tool = True
@@ -5945,6 +5954,9 @@ async def run_agent(
             name = _clean_tool_name(tc["function"]["name"])
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
+            if _host.IS_LINUX:
+                from service.linux import dirs as _dirs
+                args = _dirs.in_args(name, args)
             args = _schedule_title_clean(name, args, last_user_text)
             if (_draft_swap := _draft_instead_of_send(name, args, last_user_text)) is not None:
                 _draft_name, _draft_args = _draft_swap

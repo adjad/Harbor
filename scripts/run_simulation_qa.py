@@ -1114,6 +1114,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_shell_cli.py",
     "tests/test_linux_shell_launcher.py",
     "tests/test_linux_packaging.py",
+    # The Linux shell's page interface, its fake context, tokens and markdown: no GTK, no display.
+    "tests/test_linux_pages_interface.py",
+    "tests/test_linux_kit_markdown.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
     # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.
@@ -1134,6 +1137,12 @@ ADDITIONAL_FULL_TESTS = {
     # The Linux vault, against a stand-in gocryptfs and a stand-in password store.
     "tests/test_linux_vault.py",
     "tests/test_linux_vault_crashes.py",
+    # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
+    "tests/test_linux_capabilities.py",
+    "tests/test_linux_dirs.py",
+    "tests/test_linux_hardware.py",
+    "tests/test_linux_signals.py",
+    "tests/test_linux_transport.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
@@ -1156,7 +1165,20 @@ MINI_RUNTIME_INTEGRATION_TESTS = {
 }
 PROFILE_TESTS["reliability"].update(MINI_RUNTIME_INTEGRATION_TESTS)
 
-SAFE_FULL_TESTS = set().union(*PROFILE_TESTS.values(), ADDITIONAL_FULL_TESTS)
+
+
+def _linux_part_tests(root: Path) -> set[str]:
+    """Reviewed tests of the Linux build, listed by each part in its own
+    tests/linux/<part>/simqa.txt (one path a line, # for a comment), so that parts
+    built side by side do not all edit the list above."""
+    listed: set[str] = set()
+    for path in sorted((root / "tests" / "linux").glob("*/simqa.txt")):
+        lines = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+        listed.update(line for line in lines if line)
+    return listed
+
+
+SAFE_FULL_TESTS = set().union(*PROFILE_TESTS.values(), ADDITIONAL_FULL_TESTS, _linux_part_tests(ROOT))
 
 NATIVE_PROFILES = {"sources", "outbound", "reliability"}
 EXCLUDED_LIVE_COMMANDS = [
@@ -1846,7 +1868,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "tests/NotchTabChecks.swift", "tests/WildcardTabsChecks.swift", "tests/NotchDayChecks.swift",
                 "tests/BriefSummaryChecks.swift", "tests/QuickSettingsChecks.swift",
                 "tests/StaleReminderChecks.swift", "tests/NeedsYouActionChecks.swift",
-                "tests/StudyChecks.swift", "tests/TextMeFlowChecks.swift", "-o", notch_tab,
+                "tests/StudyChecks.swift", "tests/TextMeFlowChecks.swift",
+                "tests/LinuxVectors.swift", "-o", notch_tab,
             ],
         ),
         ("native/notch-tab-contract", [notch_tab]),
@@ -1975,7 +1998,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
                 "-module-cache-path", module_cache,
                 "app/Sources/HarborApp/CheckInCancel.swift",
-                "tests/CheckInCancelChecks.swift", "-o", checkin_cancel,
+                "tests/CheckInCancelChecks.swift", "tests/LinuxVectors.swift", "-o", checkin_cancel,
             ],
         ),
         ("native/checkin-cancel-contract", [checkin_cancel]),

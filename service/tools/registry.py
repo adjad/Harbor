@@ -612,13 +612,14 @@ def model_schema(name: str, description: str, parameters: dict) -> dict:
     hands schemas to the model goes through here, including model-led schema
     discovery, so the model never sees a mix it was not trained on."""
     from service.config import terse_tool_schemas_enabled
+    from service.hostplatform import say
     if terse_tool_schemas_enabled():
         from service.tools.short_descriptions import KEEP_PARAMETER_PROSE, SHORT
         # Only tools the model was trained on in terse form are shortened.
         # Skill/MCP/user-authored tools have no entry and keep every word,
         # parameters included: nothing else would tell the model their rules.
         if name in SHORT:
-            description = SHORT[name]
+            description = say(SHORT[name])
             return {"type": "function",
                     "function": {"name": name, "description": description,
                                  "parameters": _strip_parameter_descriptions(
@@ -628,7 +629,7 @@ def model_schema(name: str, description: str, parameters: dict) -> dict:
     # the next turn's model sees, and dispatch validates against, the edit.
     parameters = copy.deepcopy(parameters)
     return {"type": "function",
-            "function": {"name": name, "description": description, "parameters": parameters}}
+            "function": {"name": name, "description": say(description), "parameters": parameters}}
 
 
 def tool_schemas(names: list[str] | None = None) -> list[dict]:

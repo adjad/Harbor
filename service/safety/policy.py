@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import importlib
 import json
 import os
 import re
@@ -582,14 +583,16 @@ def _path_forms(raw: str) -> list[str]:
     return sorted(forms)
 
 
-def _speech_target(save_to: str) -> Path:
-    """Where text_to_speech's `say -o` writes for this `save_to`."""
+def speech_output_path(save_to: str) -> Path:
+    """The file text_to_speech saves for this `save_to`: .aiff from the Mac's `say`, .wav on
+    Linux, and Speech.* inside a folder ("~/Desktop" must not become "~/Desktop.aiff").
+    Shared by the tools of both systems and the floor, so the card names the file they write."""
     raw = save_to.strip()
     target = Path(raw).expanduser()
-    # Same naming as speech_tools.text_to_speech: a folder gets Speech.aiff inside it.
-    if raw.endswith(("/", "\\")) or target.is_dir():
-        target = target / "Speech.aiff"
-    return target if target.suffix.lower() == ".aiff" else target.with_suffix(".aiff")
+    suffix, folder_ends = (".wav", "/") if _on_linux() else (".aiff", ("/", "\\"))
+    if raw.endswith(folder_ends) or target.is_dir():
+        target = target / ("Speech" + suffix)
+    return target if target.suffix.lower() == suffix else target.with_suffix(suffix)
 
 
 def speech_saves_file(tool: str | None, args: dict) -> bool:
@@ -616,7 +619,7 @@ def _speech_save_problem(args: dict) -> str | None:
     if (msg := _wrong_account_path(raw)):
         return msg
     try:
-        target = _speech_target(raw)
+        target = speech_output_path(raw)
         if target.exists() or target.is_symlink():
             return (f"(refusing to overwrite {target} — it already exists. "
                     "Pick a different name.)")
@@ -648,11 +651,11 @@ def _derived_path_operands(tool: str | None, args: dict):
     # three were retired in the 182 -> 100 tool consolidation, so nothing could
     # reach them (test_every_tool_name_policy_names_is_registered keeps it so).
     if tool == "text_to_speech":
-        # `say -o` writes the audio where the tool names it: an .aiff suffix
-        # replaces any other one ("~/.zshrc" stays ".zshrc.aiff" beside it).
+        # The audio's own suffix replaces any other one ("~/.zshrc" stays
+        # ".zshrc.aiff" beside it).
         if not isinstance(args.get("save_to"), str) or not args["save_to"].strip():
             return
-        yield "derived output", str(_speech_target(args["save_to"]))
+        yield "derived output", str(speech_output_path(args["save_to"]))
     elif tool in {"write_document", "spreadsheet_ops"}:
         if not isinstance(args.get("path"), str):
             return
@@ -2004,6 +2007,7 @@ def shell_secret_hit(args: dict) -> str | None:
     def hit_in(form: str) -> str | None:
         return (_first_match(_SHELL_SECRET, form) or _moe_glob_hit(form)
                 or (_linux_secret_hit(form) if _on_linux() else None)
+                or (_linux_glob_reaches_passwords(form) if folder and _on_linux() else None)
                 or ((_moe_folder_hit(form) or _home_glob_hit(form, _HOME_SECRET_GLOBS)) if folder else None))
 
     if not args.get("script") and len(cmd) <= SHELL_TEXT_LIMIT:
@@ -3123,7 +3127,9 @@ _LINUX_SHELL_SECRET = [
     r"/dev/(?:fd(?![\w])|(?:nvme|mmcblk|vd|sd|hd|xvd|dm-|md|loop|sr|nbd|zram|pmem|mapper|disk|mem|kmem|port)[\w/]*)",
     r"/run/(?:user|credentials|secrets)\b", r"\$\{?XDG_(?:RUNTIME_DIR|(?:CONFIG|DATA|STATE|CACHE)_HOME)\b",
     _LINUX_START + r"(?:secret-tool|keyctl|kwallet-query|kwalletcli|kwalletmanager5?|keepassxc-cli|gopass|rbw"
-    r"|pass-cli|lssecret)" + _LINUX_END,
+    r"|pass-cli|lssecret|gnome-keyring(?:-daemon|-3)?|seahorse)" + _LINUX_END,
+    r"\bkeyring\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:get|set|del|diagnose)\b", r"\bsecretstorage\b",
+    r"\borg\.(?:freedesktop\.secrets?|gnome\.keyring|kde\.kwalletd?\d*)\b",
     _LINUX_CMD_POS + r"(?:pass|bw|op)(?=\s)",
     r"\bgpg2?\b[^;&|\n]*--(?:export-secret|delete-secret|export-ownertrust|edit-key)",
     r"\.(?:config|cache|local/(?:share|state))/harbor(?![\w-])",
@@ -3257,6 +3263,69 @@ def _linux_secret_hit(form: str) -> str | None:
             or _linux_moved_data(form))
 
 
+# What the folders that hold passwords have in them: a wildcard is judged by whether it can name one.
+_LINUX_PASSWORD_FILES = {"harbor": ("secrets.v1", "keyring-used", "vault"),
+                         "keyrings": ("login.keyring", "default", "user.keystore"),
+                         "kwalletd": ("kdewallet.kwl", "kdewallet.salt")}
+
+
+def _linux_glob_reaches_passwords(form: str) -> str | None:
+    """A wildcard that the shell can expand to a folder of passwords or a file in it, also when
+    no part of the folder's name is left: `cat ~/.local/share/*/secrets*`. From home, from
+    each folder the command changes to, and wherever XDG_DATA_HOME points. One that could
+    only name other files (`~/.local/share/*/a.txt`) is not a hit."""
+    import posixpath
+    if not any(mark in form for mark in "*?["):
+        return None
+    home, data = str(Path.home()).casefold(), str(_linux_password_folders()[0].parent).casefold()
+    shares = list(dict.fromkeys((data, home + "/.local/share", str(Path(data).resolve()).casefold(),
+                                 str(Path(home).resolve()).casefold() + "/.local/share")))
+    text = form.casefold().replace("\\ ", " ")
+    for name, value in (("${xdg_data_home}", data), ("$xdg_data_home", data), ("${home}", home), ("$home", home)):
+        text = text.replace(name, value)
+    words = [home + word[1:] if word == "~" or word.startswith("~/") else word
+             for word in _SHELL_WORD_BREAK.split(text) if word]
+    bases = [home, str(Path.cwd()).casefold()]
+    for before, word in zip(words, words[1:]):
+        if before in ("cd", "pushd") or before in ("-c", "--directory"):       # also `git -C`, `tar -C`
+            bases += [posixpath.normpath(posixpath.join(base, word)) for base in bases[:8]]
+    dotglob = bool(_SHELL_DOTGLOB.search(form))
+    for word in words:
+        if not any(mark in word for mark in "*?["):
+            continue
+        opened = _brace_options(_glob_unbalanced(word), _GLOB_BUDGET) if len(word) <= _GLOB_WORD_CHARS else None
+        if opened is None:
+            return word[:60]                      # too long to work out
+        for option in opened[0]:
+            # `--file=x*` and `a:b*` start a path after the sign as well.
+            for start in dict.fromkeys((option, *re.split(r"[=:,]", option)[1:])):
+                for base in dict.fromkeys(bases):
+                    path = posixpath.normpath(posixpath.join(base, start))
+                    if any(_linux_pattern_names(path, share, dotglob) for share in shares):
+                        return word.replace(_GLOB_ANY, "…")[:60]
+    return None
+
+
+def _linux_pattern_names(path: str, share: str, dotglob: bool) -> bool:
+    """Whether the wildcard `path` can name a password folder below `share`, or a file in one."""
+    parts = path.strip("/").split("/")
+    spread = [parts]
+    if "**" in parts:                             # bash's globstar: any number of folders
+        at = parts.index("**")
+        spread = [parts[:at] + ["*"] * count + parts[at + 1:] for count in range(8)]
+    above = share.strip("/").split("/")
+    for pattern in spread:
+        if len(pattern) <= len(above) or not all(
+                _glob_segment_matches(name, part, dotglob) for name, part in zip(above, pattern)):
+            continue
+        folder, rest = pattern[len(above)], pattern[len(above) + 1:]
+        for name, files in _LINUX_PASSWORD_FILES.items():
+            if _glob_segment_matches(name, folder, dotglob) and (
+                    not rest or any(_glob_segment_matches(each, rest[0], dotglob) for each in files)):
+                return True
+    return False
+
+
 def _linux_code_run_hit(form: str) -> str | None:
     if (hit := _first_match(_LINUX_SHELL_CODE_RUN, form)):
         return hit
@@ -3286,8 +3355,8 @@ def _linux_runs_what_it_is_given(name: str) -> bool:
     if base in _LINUX_ACTING_APPS or re.search(r"terminal|konsole|ptyxis|[\w-]term$", base):
         return True
     try:
-        from service.linux.desktop.apps import runs_what_it_is_given
-        return bool(runs_what_it_is_given(name))
+        apps = importlib.import_module("service.linux.desktop.apps")
+        return bool(apps.runs_what_it_is_given(name))
     except Exception:  # noqa: BLE001 - not there, or it failed: the list is the answer
         return False
 
@@ -5512,7 +5581,9 @@ def _fs_change(category: str, tool: str | None, args: dict) -> str:
     if tool == "move_path":
         return f"moving {_card_text(args.get('source'))} to {_card_text(args.get('destination'))}"
     if tool == "text_to_speech":
-        return f"saving spoken audio to {_card_text(args.get('save_to'))}"
+        # Judged by _speech_save_problem first, so the name can be worked out here.
+        named = speech_output_path(str(args["save_to"])) if _on_linux() else args.get("save_to")
+        return f"saving spoken audio to {_card_text(named)}"
     verb = "deleting" if category == "fs_delete" else "writing"
     return f"{verb} {_card_text(args.get('path'))}"
 
@@ -6029,6 +6100,9 @@ UNTRUSTED_CONTENT_CATEGORIES = frozenset({
 })
 # Window titles, and text other people wrote (installed skills, MCP servers).
 UNTRUSTED_CONTENT_TOOLS = frozenset({"clipboard_read", "list_running_apps", "harbor_skills", "harbor_mcp"})
+# On Linux, names that others choose too: the playing track's title, and the Wi-Fi network's and
+# nearby Bluetooth devices' names. The Mac's system_status stays out (test_outbound_shell_gate).
+_LINUX_UNTRUSTED_CONTENT_TOOLS = frozenset({"media_control", "system_status"})
 # Validated read-only programs whose output is not file text: names and counts.
 _NON_CONTENT_READS = frozenset({"pwd", "echo", "whoami", "uname", "ls", "wc"})
 
@@ -6047,6 +6121,8 @@ def turn_reads_untrusted(tool: str, category: str, args: dict) -> bool:
     if tool in OWN_DATA_READ_TOOLS:
         return False
     if category in UNTRUSTED_CONTENT_CATEGORIES or tool in UNTRUSTED_CONTENT_TOOLS:
+        return True
+    if tool in _LINUX_UNTRUSTED_CONTENT_TOOLS and _on_linux():
         return True
     if category != "shell":
         return False

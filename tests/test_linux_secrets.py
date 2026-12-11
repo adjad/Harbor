@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -222,6 +223,22 @@ def test_a_keyring_that_never_answers_is_cut_off(ring, monkeypatch):
     with pytest.raises(S.SecretsUnavailable) as caught:
         S.get("s", "a")
     assert str(caught.value) == S.KEYRING_SILENT
+
+
+def test_harbor_doctor_never_waits_for_the_keyring(ring, monkeypatch):
+    """Foundation's rule for doctor(): answer from what is known, at once."""
+    from service.linux.features import security
+    monkeypatch.setattr(S, "_asking", None)
+    assert security.doctor()[0][:2] == ("Passwords", "ok")
+    monkeypatch.setattr(S, "_status", None)
+    ring.hang = threading.Event()
+    began = time.monotonic()
+    assert security.doctor()[0] == security.doctor()[0] == ("Passwords", "missing", S.NO_ANSWER_YET)
+    assert time.monotonic() - began < 2
+    assert len([t for t in threading.enumerate() if t.name == "keyring-status"]) == 1
+    ring.hang.set()
+    S._asking.join(10)
+    assert not S._asking.is_alive()
 
 
 def test_no_keyring_is_a_refusal_and_writes_no_file(no_ring, tmp_path):
@@ -822,3 +839,18 @@ def test_reset_works_before_the_service_has_started(no_ring, crypto):
     assert left == [S.LEFT_IN_KEYRING] and took < 2 * S.ERASE_S
     assert not S.file_path().exists() and S._keyring_used() and kept.exists()
     assert loaded == ["service.hostplatform", "service.linux", "service.linux.secrets", "service.paths"]
+
+
+def test_with_this_store_a_reset_no_longer_says_it_could_not_check(monkeypatch):
+    """foundation-3's reset said so while no store could erase everything; this one can."""
+    from service import harbor_reset, hostplatform
+    from service.linux import capabilities
+
+    async def forgotten():
+        return []
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(capabilities, "forget", forgotten)
+    assert harbor_reset._password_store() is S
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert problems == []

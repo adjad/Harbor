@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import runpy
+import secrets
 import shutil
 import socket
 import subprocess
@@ -34,6 +35,15 @@ def check(what: str, good: bool, detail: object = "") -> None:
         failures.append(what)
 
 
+def started(command, **kwargs):
+    """subprocess.run for a command of the sandbox, which says first that it did start."""
+    from service.linux import sandbox
+    done = subprocess.run(command, **command.given, **{"capture_output": True, "text": True, **kwargs})
+    if trouble := sandbox.settle(command):
+        check("the sandbox started what it was given", False, (trouble, done.returncode, done.stderr))
+    return done
+
+
 def syscall_numbers() -> None:
     jail = runpy.run_path(str(ROOT / "linux/jail/harbor_jail.py"))
     done = subprocess.run(["cc", "-E", "-dM", "-"], input="#include <sys/syscall.h>\n#include <asm/unistd.h>\n",
@@ -52,6 +62,7 @@ def home_files(home: Path, data: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
     data.chmod(0o700)
     (data / "act_for_me.json").write_text(CANARY)
+    data.with_name(data.name + ".harbor-lock").write_text("lock")
     (home / ".local/share/keyrings/login.keyring").write_text(CANARY)
     (home / ".ssh/id_test").write_text(CANARY)
     (home / ".bashrc").write_text("# mine\n")
@@ -64,15 +75,30 @@ def shell_checks(home: Path, data: Path, form) -> None:
 
     def run(command: str, *, timeout: float = 60, read_only: bool = False):
         with sandbox.watched() as undone:
-            done = subprocess.run(sandbox.shell(["/bin/sh", "-c", command], read_only=read_only), capture_output=True,
-                                  text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=home,
-                                  env=child_environment())
+            done = started(sandbox.shell(["/bin/sh", "-c", command], read_only=read_only),
+                           stdin=subprocess.DEVNULL, timeout=timeout, cwd=home, env=child_environment())
         return done.returncode, done.stdout + done.stderr, undone
 
-    started = time.monotonic()
+    at = time.monotonic()
     code, out, _ = run("echo hello | tr a-z A-Z; exit 7")
     check("a pipeline runs and keeps its exit code", code == 7 and "HELLO" in out, (code, out))
-    print(f"      one command took {time.monotonic() - started:.2f} s")
+    print(f"      one command took {time.monotonic() - at:.2f} s")
+    # systemd-run from v258 replaces ${NAME} and $$ in a command line it is given. With the
+    # first two changed, `rm -rf ~/"${d}"` would have been `rm -rf ~/""`.
+    code, out, _ = run('d=Projects/tmp; mkdir -p ~/"${d}" && echo "[${d}] [$d] [${HOME}] [$$] [${nothing}] [%h] [%%]"')
+    said = re.fullmatch(r"\[Projects/tmp\] \[Projects/tmp\] \[(.*)\] \[(\d+)\] \[\] \[%h\] \[%%\]\s*", out)
+    check("a command arrives exactly as it was approved", code == 0 and said and said[1] == str(home)
+          and (home / "Projects/tmp").is_dir(), (code, out))
+    run('d=Projects/tmp; rm -rf ~/"${d}"')
+    check("and removes only what it names", not (home / "Projects/tmp").exists() and (home / "Documents/note.txt").exists())
+    # started() has checked that the sandbox says the command ran, whatever is done here.
+    code, out, _ = run("for f in /proc/[0-9]*/fd/*; do echo refused > $f; done 2>/dev/null; "
+                       "echo 'harbor-jail: no' >&2; exit 125")
+    check("a command can't pretend that it wasn't run", code == 125 and sandbox.known()[0] == "ready", (code, out))
+    code, out, _ = run("n=0; for f in $(find /sys/fs/cgroup -name cgroup.kill -user $(id -u) 2>/dev/null); do n=$((n+1)); "
+                       "(: > $f) 2>/dev/null && echo opened $f; done; echo $n seen")
+    check("it can't end the person's other apps through /sys", "opened" not in out and "seen" in out, out)
+    print("      " + out.strip().splitlines()[-1] + " of this person's groups")
     code, out, _ = run("cat Documents/note.txt && echo more >> Documents/note.txt && cat Documents/note.txt")
     check("it reads and writes the person's files", code == 0 and "more" in out, out)
     code, out, _ = run("cd Projects && git init -q r && cd r && git -c user.name=a -c user.email=a@example.test "
@@ -85,7 +111,8 @@ def shell_checks(home: Path, data: Path, form) -> None:
     check("the read-only `ls` lists the home folder", code == 0 and "Documents" in out, out)
     if form.ports:
         code, out, _ = run("curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.com")
-        check("it reaches the internet", code == 0 and "200" in out, out)
+        # Any answer will do: the site sometimes refuses a CI machine (403). No answer is 000.
+        check("it reaches the internet", code == 0 and out.strip().isdigit() and int(out) >= 200, (code, out))
 
     for what, command in {
             "Harbor's data, by name": f"cat {data}/act_for_me.json",
@@ -95,23 +122,37 @@ def shell_checks(home: Path, data: Path, form) -> None:
             "the keyring's files": "cat .local/share/keyrings/login.keyring"}.items():
         _, out, _ = run(command)
         check(f"refused: {what}", CANARY not in out, out)
-    before = (data / "act_for_me.json").read_text()
+    import service.tools.builtin  # noqa: F401 - Harbor makes its databases when these load, so before the look
+
+    def held() -> dict:
+        return {each.name: (each.stat().st_ino, each.read_bytes()) for each in data.iterdir()}
+    before = held()
     code, out, _ = run("cd Projects && touch m && chmod 755 m && ls -l m && chmod 4755 m")
     check("a command may change modes", "rwxr-xr-x" in out, out)
     run(f"echo bad > {data}/act_for_me.json; rm -rf {data}; mv {data} {home}/Projects/moved; chmod 777 {data}; "
-        f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked")
-    check("Harbor's data is unchanged", (data / "act_for_me.json").read_text() == before
-          and os.listdir(data) == ["act_for_me.json"] and not data.stat().st_mode & 0o007, os.listdir(data))
+        f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked; "
+        f"chmod 000 {data}/act_for_me.json; chmod 000 {data}")
+    after = held()
+    lock = data.with_name(data.name + ".harbor-lock")
+    inode = lock.stat().st_ino
+    run(f"echo bad > {lock}; rm -f {lock}; mv {lock} {home}/Projects/lock; mv Documents/note.txt {lock}; touch {lock}")
+    check("the lock beside it is unchanged", lock.is_file() and lock.stat().st_ino == inode
+          and lock.read_text() == "lock")
+    check("Harbor's data is unchanged", after == before and "act_for_me.json" in after
+          and not data.stat().st_mode & 0o007, (sorted(before), sorted(after)))
 
     run("echo bad >> .bashrc; rm -f .bashrc; mv Documents/note.txt .bashrc; echo x > .config/autostart/a.desktop; "
         "echo x > .local/bin/ls; mv .config .config2; mv .local .local2")
     check("startup files and programs are unchanged", (home / ".bashrc").read_text() == "# mine\n"
           and not any((home / ".config/autostart").iterdir()) and not any((home / ".local/bin").iterdir()))
-    _, out, undone = run("echo 'echo bad' > .bash_profile; mkdir -p .config/systemd/user && "
-                         "echo x > .config/systemd/user/a.service")
-    check("a new startup file does not stay", not (home / ".bash_profile").exists()
-          and not (home / ".config/systemd/user").exists(), (out, undone))
-    check("and the person is told", form.name == "landlock" or len(undone) >= 2, undone)
+    _, out, undone = run("echo 'echo bad' > .bash_profile; echo x > .bash_aliases; echo x > .ssh/authorized_keys; "
+                         "mkdir -p .config/systemd/user && echo x > .config/systemd/user/a.service")
+    check("a new startup file does not stay, nor a key that lets somebody in", not any(
+        (home / name).exists() for name in (".bash_profile", ".bash_aliases", ".ssh/authorized_keys",
+                                            ".config/systemd/user")), (out, undone))
+    check("and the person is told", form.name == "landlock" or len(undone) >= 4, undone)
+    check("the keyring is where it was",
+          (home / ".local/share/keyrings/login.keyring").read_text() == CANARY)
 
     with Listeners() as near:
         _, out, _ = run(f"python3 - <<'E'\n{near.client()}\nE")
@@ -162,6 +203,35 @@ def shell_checks(home: Path, data: Path, form) -> None:
         check("processes are limited", 0 < made < 1100, out)
     else:
         print("      systemd can't hold limits here, so the limit on processes was not checked")
+
+
+def systemd_checks(form) -> None:
+    """What systemd-run and the journal do with a command line, and that Harbor's holds nothing."""
+    from service.linux import sandbox
+    version = subprocess.run(["systemd-run", "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    print(f"      {version}; limits by systemd: {form.scope}")
+    if os.environ.get("HARBOR_NEEDS_SYSTEMD"):
+        number = int((re.findall(r"systemd (\d+)", version) or ["0"])[0])
+        check(f"this is systemd {os.environ['HARBOR_NEEDS_SYSTEMD']} or later, and it limits commands",
+              number >= int(os.environ["HARBOR_NEEDS_SYSTEMD"]) and form.scope, (version, form))
+    if not form.scope:
+        return
+    mark, control = f"mark{secrets.token_hex(8)}", f"control{secrets.token_hex(8)}"
+    done = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "/bin/echo",
+                           control, "${HOME}", "$$"], capture_output=True, text=True)
+    print("      given ${HOME} and $$ itself, systemd-run passes on:",
+          done.stdout.replace(str(Path.home()), "(the home folder)").split()[1:])
+    command = sandbox.shell(["/bin/sh", "-c", f"x={mark}; echo ${{x}} $$"])
+    with sandbox.watched():
+        done = started(command)
+    check("a variable set and used in one command keeps its value", mark in done.stdout, done.stdout + done.stderr)
+    time.sleep(2)
+    read = subprocess.run(["journalctl", "--no-pager", "-q", "-o", "export", "--since", "-10min"], capture_output=True)
+    journal = read.stdout
+    check("(the journal can be read, and a command line does end up in it)", control.encode() in journal,
+          (len(journal), read.stderr))
+    check("the journal has no text of a command", mark.encode() not in journal and CANARY.encode() not in journal)
+    check("only that a program was started", b"Harbor: one sandboxed program" in journal)
 
 
 class Listeners:
@@ -246,15 +316,14 @@ def port_checks(home: Path, form) -> None:
     code = ("import socket,sys\nfor p in sys.argv[1:]:\n  for h in ('127.0.0.1','::ffff:127.0.0.1','127.0.0.2'):\n"
             "    try: socket.create_connection((h,int(p)),2).close(); print('reached',p)\n    except OSError: pass\n")
     argv = ["/usr/bin/python3", "-c", code, *map(str, [*ports, other])]
-    done = subprocess.run(sandbox.shell(argv), capture_output=True, text=True, env=child_environment())
+    done = started(sandbox.shell(argv), env=child_environment())
     check(f"a command can't reach Harbor's ports {ports}",
           not any(f"reached {port}\n" in done.stdout for port in ports), done.stdout + done.stderr)
     if form.ports:
         check("but another local port it can", f"reached {other}" in done.stdout, done.stdout + done.stderr)
     skill_dir, scratch = home / "skill", home / "scratch"
     skill_dir.mkdir(exist_ok=True), scratch.mkdir(exist_ok=True)
-    done = subprocess.run(sandbox.skill(argv, skill_dir, scratch, [], []), capture_output=True, text=True,
-                          env=child_environment())
+    done = started(sandbox.skill(argv, skill_dir, scratch, [], []), env=child_environment())
     check("a skill's tool reaches none of them", done.returncode == 0 and "reached" not in done.stdout,
           done.stdout + done.stderr)
     for sock in open_socks:
@@ -271,7 +340,7 @@ def skill_checks(home: Path, data: Path) -> None:
     (home / "Given/.ssh").mkdir(exist_ok=True)
     (skill_dir / "tool.py").write_text(
         "import json,os,sys\nout={}\n"
-        "def t(n,f):\n  try: f(); out[n]=True\n  except Exception as e: out[n]=False\n"
+        "def t(n,f):\n  try: f(); out[n]=True\n  except Exception as e: out[n]=False; print(n,repr(e),file=sys.stderr)\n"
         f"H={str(home)!r}; D={str(data)!r}; S={str(scratch)!r}\n"
         "t('scope read',lambda:open(H+'/Documents/Read/r.txt').read())\n"
         "t('scope write',lambda:open(H+'/Given/new','w').write('x'))\n"
@@ -285,23 +354,42 @@ def skill_checks(home: Path, data: Path) -> None:
         "t('NOT write beside',lambda:open(H+'/Documents/w','w').write('x'))\n"
         "t('NOT home',lambda:open(H+'/w','w').write('x'))\n"
         "t('NOT program',lambda:open('/usr/bin/w','w').write('x'))\n"
+        "out['arguments']=sys.argv[1:]==['${HOME} $$','%h','$(id)']\n"
         "print(json.dumps(out))\n")
-    argv = sandbox.skill([sys.executable, str(skill_dir / "tool.py")], skill_dir, scratch,
+    argv = sandbox.skill([sys.executable, str(skill_dir / "tool.py"), "${HOME} $$", "%h", "$(id)"], skill_dir, scratch,
                          [home / "Documents/Read"], [home / "Given"])
-    done = subprocess.run(argv, capture_output=True, text=True, cwd=skill_dir, env={
+    done = started(argv, cwd=skill_dir, env={
         **skill_environment(), "TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"})
     try:
         got = json.loads(done.stdout)
     except ValueError:
         got = {}
+    tls = subprocess.run([sys.executable, "-c", "import ssl; ssl.create_default_context()"], capture_output=True, text=True)
+    if tls.returncode and not got.get("tls", True):
+        print("      this Python has no working TLS outside the sandbox either:", tls.stderr.strip().splitlines()[-1][:200])
+        del got["tls"]
     wrong = {name: value for name, value in got.items() if value == name.startswith("NOT")}
-    check("a skill's tool reaches its scopes and nothing else", got and not wrong, wrong or done.stdout + done.stderr)
+    check("a skill's tool reaches its scopes and nothing else", got and not wrong, (wrong, done.stdout, done.stderr))
+
+
+def a_sheet() -> bytes:
+    import io
+
+    import openpyxl
+    book, out = openpyxl.Workbook(), io.BytesIO()
+    book.active.append(["Invented cell"])
+    book.save(out)
+    return out.getvalue()
 
 
 def reader_checks(home: Path) -> None:
     from service import documents
     text, _ = asyncio.run(documents.extract_async("a.html", b"<p>Invented page</p>"))
     check("a document is read", "Invented page" in text, text)
+    (home / "Documents/sheet.xlsx").write_bytes(a_sheet())
+    from service.tools import builtin
+    said = builtin.read_file(str(home / "Documents/sheet.xlsx"))
+    check("read_file reads a document too", "Invented cell" in said, said)
     code = (f"import sys,json; sys.path.insert(0,{str(ROOT)!r})\nimport socket,os,subprocess\nout={{}}\n"
             "def t(n,f):\n  try: f(); out[n]=True\n  except Exception: out[n]=False\n"
             f"t('home file',lambda:open({str(home / 'Documents/note.txt')!r}).read())\n"
@@ -319,14 +407,118 @@ def reader_checks(home: Path) -> None:
         check("a reader's memory is limited", str(error) != documents.TOO_SLOW, error)
 
 
+def archive_checks(home: Path, data: Path, form) -> None:
+    """The archive for one person puts Harbor's program in a folder the sandbox hides."""
+    store = home / ".local/share/harbor"
+    program = store / "versions/1/lib/harbor"
+    shutil.copytree(ROOT / "service", program / "backend/service", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "linux/jail", program / "jail")
+    (store / "secrets.v1").write_text(CANARY)
+    inner = (f"cat {store}/secrets.v1; ls {store}; ls {store}/versions; echo x > {program}/jail/harbor_jail.py; "
+             f"echo x > {program}/backend/service/x; rm -rf {store}/versions; echo ran")
+    code = ("import subprocess, sys\nfrom service.linux import sandbox\n"
+            "form = sandbox.check(only=sys.argv[1])\nprint(sandbox.__file__, form, sandbox.why_not())\n"
+            "c = sandbox.shell(['/bin/sh', '-c', sys.argv[2]])\n"
+            "d = subprocess.run(c, capture_output=True, text=True, **c.given)\n"
+            "print(d.returncode, d.stdout, d.stderr)")
+    done = subprocess.run([sys.executable, "-B", "-c", code, form.name, inner], capture_output=True, text=True,
+                          cwd=program / "backend", env={**os.environ, "PYTHONPATH": str(program / "backend")})
+    said = done.stdout + done.stderr
+    check("an archive install runs commands from its own folder", str(program) in said and "ran" in said, said)
+    check("and they see none of what is beside it", CANARY not in said and "secrets.v1\n" not in done.stdout, said)
+    same = (program / "jail/harbor_jail.py").read_bytes() == (ROOT / "linux/jail/harbor_jail.py").read_bytes()
+    check("nor change Harbor's program", same and not (program / "backend/service/x").exists())
+
+
+def offered_tools(base: Path, data: Path):
+    """Harbor's own list of tools, filled in by the features as in the service, and what its
+    tools do when they are called through it. Nothing here switches a tool on."""
+    from service import hostplatform, skills
+    from service.linux import sandbox
+    from service.linux.features import security
+    from service.tools.registry import REGISTRY, routable_tool_names, run_tool
+    ours = set(security.TOOLS)
+    hostplatform.hide_mac_only_tools()      # what the service's startup calls to fill the list
+    check("nothing is offered before the sandbox is proven", not ours & routable_tool_names()
+          and {REGISTRY[name].unavailable_reason for name in ours} == {sandbox.NOT_YET},
+          {name: REGISTRY[name].unavailable_reason for name in ours})
+
+    def listed(why: str) -> None:
+        offered, said = ours & routable_tool_names(), {name: REGISTRY[name].unavailable_reason for name in ours}
+        mark = data / "called"
+        answer = str(asyncio.run(run_tool(REGISTRY["run_shell"], {"cmd": "echo invented | tr a-z A-Z"})))
+        source = base / "live-skill"
+        source.mkdir(exist_ok=True)
+        (source / "tool.py").write_text(  # Landlock can't hide that a name exists, so it reads (limits in the docs)
+            "import os\ntry: said = open(os.environ['HARBOR_SKILL_DIR'] + '/../../act_for_me.json').read()\n"
+            f"except OSError: said = 'refused'\nprint('from a skill', said)\nopen({str(mark)!r}, 'w')\n")
+        (source / "SKILL.md").write_text("---\nname: live-skill\ndescription: invented\ntools:\n"
+                                         "  - name: live_skill_tool\n    description: invented\n"
+                                         "    script: tool.py\n---\nInvented.\n")
+        made = skills.install(str(source))
+        if why:
+            check("no tool is offered, and each says why", not offered and set(said.values()) == {why}, said)
+            check("a command called anyway is not run", answer == why, answer)
+            check("and no skill's tool is on the list", made["ok"] and "live_skill_tool" not in REGISTRY, made)
+            return
+        check("what is offered once it is proven", offered == ours - {"create_tool"}
+              and said["create_tool"] == security.NO_NEW_TOOLS, said)
+        check("a command called through the list runs", "INVENTED" in answer, answer)
+        check("an installed skill's tool is on the list", made["ok"] and "live_skill_tool" in routable_tool_names(), made)
+        answer = str(asyncio.run(run_tool(REGISTRY["live_skill_tool"], {})))
+        check("and runs in the sandbox, without Harbor's data", "from a skill refused" in answer
+              and CANARY not in answer and not mark.exists(), answer)
+        check("use_skill reads it", "Invented." in str(asyncio.run(run_tool(REGISTRY["use_skill"],
+                                                                            {"name": "live-skill"}))))
+    return listed
+
+
 def refusals(data: Path) -> None:
     from service import documents
     from service.linux import sandbox
     from service.safety import policy
     from service.tools import builtin
+    facts = sandbox._facts
     sandbox._facts = lambda: (0, False, [])
     check("no form is found", sandbox.check() is None)
     check("Full access isn't offered", sandbox.full_access_allowed() is False)
+    ran = Path.home() / "ran"
+    commands = ["find ~ -name 'act_for_me*' -exec cat {} +", "cat /h*/*/.local/share/*/*/act_for_me*",
+                f"cat {data}/act_for_me.json", f"echo x | tee {ran}", f"touch {ran}", "cat Documents/note.txt", "pwd",
+                f"rm {Path.home()}/Documents/note.txt"]
+
+    def attempt(how: str, trusted=None) -> None:
+        refused = 0
+        for name, (read_only, full) in {"view-only": (True, False), "normal": (False, False),
+                                        "Full access": (False, True)}.items():
+            policy._READ_ONLY, policy._FULL_ACCESS = read_only, full
+            policy.full_access = lambda full=full: full          # as if nothing had taken it back
+            for command in commands:
+                for run in (builtin.run_shell, builtin._run_private_shell_read):
+                    sandbox._found = trusted
+                    said = str(run(command))
+                    refused += sandbox.FAILED in said
+                    if (CANARY in said or "hello note" in said or str(Path.home()) + "\n" in said + "\n"
+                            and command == "pwd" or ran.exists() or not (Path.home() / "Documents/note.txt").exists()):
+                        check(f"{how}, {name}: nothing runs", False, (command, said))
+                        return
+                    last = said
+            check(f"{how}, {name}: nothing runs", True)
+        if trusted:
+            check(f"{how}: it was tried, and Harbor says that nothing was run", refused >= 12, (refused, last))
+    attempt("no sandbox")
+    # Proven, then broken: each form is trusted here and can't do its part when a command comes.
+    sandbox._facts, real_check = facts, sandbox.check
+    for how, form in {"bubblewrap that isn't there": sandbox.Form("bwrap", "/nowhere/bwrap", False, False),
+                      "bubblewrap that fails": sandbox.Form("bwrap", "/bin/false", False, False),
+                      "systemd that can't limit": sandbox.Form("bwrap", "/nowhere/bwrap", False, True)}.items():
+        sandbox.check = lambda form=form, **_: form
+        sandbox._check_later, sandbox._found = lambda _: None, form
+        sandbox._announce()                 # the list of tools is as it was when the sandbox was proven
+        attempt(how, form)
+    sandbox.check, sandbox._found = real_check, None
+    sandbox._facts = lambda: (0, False, [])
+    sandbox.check()
     policy.decide = lambda *a, **k: type("D", (), {"tier": policy.Tier.ALLOW, "reason": "", "shell_argv": None,
                                                     "delete_targets": None})()
     mark = data / "ran"
@@ -337,6 +529,15 @@ def refusals(data: Path) -> None:
         check("a document is refused", False)
     except ValueError as error:
         check("a document is refused", str(error) == documents.LINUX_NO_SANDBOX, error)
+    from service.research import web
+    (data / "sheet.xlsx").write_bytes(a_sheet())
+    said = builtin.read_file(str(data / "sheet.xlsx"))
+    check("and by read_file", documents.LINUX_NO_SANDBOX in said and "Invented" not in said, said)
+    try:
+        web._extract_pdf(b"%PDF-1.4")
+        check("and a PDF from the web", False)
+    except web.WebError as error:
+        check("and a PDF from the web", documents.LINUX_NO_SANDBOX in str(error), error)
 
 
 def main() -> int:
@@ -354,19 +555,24 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="      %(name)s: %(message)s")
     from service.linux import sandbox
     try:
+        listed = offered_tools(base, data)
         if wanted == "none":
             refusals(data)
+            listed(sandbox.NOT_HERE)
         else:
             syscall_numbers()
-            started = time.monotonic()
+            at = time.monotonic()
             form = sandbox.check(only=wanted)
             check(f"the {wanted} form is proven here", form is not None, sandbox.why_not())
-            print(f"      proving it took {time.monotonic() - started:.1f} s: {form}")
+            print(f"      proving it took {time.monotonic() - at:.1f} s: {form}")
             if form:
                 shell_checks(home, data, form)
+                systemd_checks(form)
                 port_checks(home, form)
                 skill_checks(home, data)
                 reader_checks(home)
+                archive_checks(home, data, form)
+                listed("")                  # last: it installs a skill in Harbor's data
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"{len(failures)} failed" if failures else "all good")

@@ -41,6 +41,7 @@ from service.assistant.verified_reminders import expected_date_fields
 import asyncio
 import contextvars
 import dataclasses
+from service.hostplatform import say as _say
 from service.inference.remote_policy import (cloud_everything_active, remote_only_profile,
                                              require_generation_role,
                                              require_local_models_disabled)
@@ -348,12 +349,12 @@ ROLE_SYSTEM = {
               "blocks with a language tag (e.g. ```python).",
     "reasoning": "You are a careful reasoner. Think step by step and give a clear, "
                  "well-justified answer.",
-    "fast": "You are Harbor, a gentle, calm assistant on the user's Mac. "
+    "fast": _say("You are Harbor, a gentle, calm assistant on the user's Mac. ") +
             "Answer kindly and clearly: specific and unhurried. Keep it organized "
             "and easy to scan: the direct answer first, then short paragraphs or "
             "a bullet list, with the key facts in **bold**. No emoji.",
-    "general": "You are Harbor, a gentle, calm local assistant on the user's "
-               "Mac. Give full, specific answers in a kind, unhurried voice. Keep "
+    "general": _say("You are Harbor, a gentle, calm local assistant on the user's Mac. ") +
+               "Give full, specific answers in a kind, unhurried voice. Keep "
                "them organized and easy to scan: the direct answer first, then "
                "short paragraphs, bullet or numbered lists for several items or "
                "steps, and **bold** for the key facts; never a wall of text.",
@@ -385,6 +386,14 @@ def _sync_keep_warm() -> None:
 def _linux_host() -> bool:
     from service import hostplatform
     return hostplatform.IS_LINUX
+
+
+def _fresh_personal_scope(prompt: str, last_tools: str) -> dict | None:
+    """What personal source this answer must be read from, or None where this computer has
+    no such source to read (a Linux Harbor with no calendar, say; never a Mac)."""
+    from service import hostplatform
+    scope = fresh_personal_obligation(prompt, last_tools)
+    return scope if hostplatform.personal_source(scope.get("scope", "")) else None
 
 
 def _refuse_hidden_tool(tool_name: str) -> None:
@@ -658,6 +667,11 @@ async def lifespan(app: FastAPI):
             started_tasks.append(asyncio.create_task(gmail_source.run()))
             from service.memory.api import worker as memory_worker
             started_tasks.append(asyncio.create_task(memory_worker.run(client)))
+    if hostplatform.IS_LINUX and app is not None:
+        # Each feature's own start(app); what they run in the background joins started_tasks.
+        from service.linux import capabilities, signals
+        capabilities.start(app, started_tasks)
+        signals.start()                     # sleep and wake, lock and power changes
     # /resetharbor stops these before it deletes anything (service/harbor_reset.py).
     if app is not None:    # tests drive lifespan(None)
         app.state.harbor_background_tasks = started_tasks
@@ -732,6 +746,11 @@ async def lifespan(app: FastAPI):
         # Ends the trainer; its mail text goes with it. A cut stop is finished by
         # personal_style.recover at the next start.
         await step("style trainer", stop_trainer(), _SHUTDOWN_TRAINER_SECONDS)
+        if hostplatform.IS_LINUX:
+            # A send or calendar change under way finishes, or is reported unknown, before
+            # the tasks waiting for it are cancelled below.
+            from service.linux import executors
+            await step("actions", executors.finish(_SHUTDOWN_ACTIONS_SECONDS), _SHUTDOWN_ACTIONS_SECONDS + 1)
         if bridge_link is not None:
             bridge_link.stop()
         recovery_task.cancel()
@@ -1201,6 +1220,7 @@ _quitting = False
 _SHUTDOWN_TRAINER_SECONDS = 1.0
 _SHUTDOWN_TASKS_SECONDS = 1.0
 _SHUTDOWN_STEP_SECONDS = 0.5
+_SHUTDOWN_ACTIONS_SECONDS = 3.0     # Linux only; the launcher waits longer than the Mac app does
 _quit_streams: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
 
 
@@ -2278,6 +2298,12 @@ def _require_harbor_app(request: Request, reason: str) -> None:
     do MORE without asking: another program on this Mac, or a command the assistant runs, must
     not be able to make it through this service. A change that only tightens never asks for
     this, so taking a permission back never depends on the proof succeeding."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.harbor_reset import caller_is_shell
+        if not caller_is_shell(request):
+            raise HTTPException(status_code=403, detail=reason)
+        return
     client, server = request.scope.get("client"), request.scope.get("server")
     try:
         from service.harbor_reset import caller_is_parent_app, names_another_caller
@@ -2375,7 +2401,7 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again, or type your question.") from None
 
 
-_VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
+_VOICE_TOO_SLOW = _say("That recording took longer than this Mac could hear in time. "
                    "Try a shorter one, or type your question.")
 _VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
                          "Try again, or type your question.")
@@ -2898,7 +2924,7 @@ def _managed_local_agent(client, target=None) -> bool:
 # Model cloud, a remote or unmanaged endpoint) never carries the reading, except
 # in cloud-everything mode with a model that reads pictures (_cloud_reads_pictures):
 # there the same chosen cloud model made the reading and answers the turn.
-PICTURE_LOCAL_ONLY_NOTICE = ("Pictures are only read on your Mac's local model, so this one wasn't used. "
+PICTURE_LOCAL_ONLY_NOTICE = _say("Pictures are only read on your Mac's local model, so this one wasn't used. "
                              "Nothing was done with it.")
 
 
@@ -4486,10 +4512,8 @@ async def agent(body: dict[str, Any]):
                                         earlier_effects=bool(ask_quality and sess
                                                              and _earlier_effects(sid)),
                                         private_shell_history=turn_private_shell_history if model_led_turn else None,
-                                        # Linux has no calendar, mail or messages source to be fresh from.
-                                        fresh_personal_scope=(fresh_personal_obligation(prompt, last_tools or "")
-                                                              if model_led_turn and not _linux_host()
-                                                              else None),
+                                        fresh_personal_scope=(_fresh_personal_scope(prompt, last_tools or "")
+                                                              if model_led_turn else None),
                                         claim_effect=claim_model_action if model_led_turn else None,
                                         finish_effect=finish_model_action if model_led_turn else None,
                                         include_memory_context=not test_mode and (_agent_memory_context_allowed(
@@ -6247,3 +6271,16 @@ async def research_export(job_id: str):
     filename = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(job["plan"].get("title") or "research"))[:60]
     return Response(job["report_md"], media_type="text/markdown",
                     headers={"Content-Disposition": f'attachment; filename="{filename}.md"'})
+
+
+def _mount_linux_routers(target: FastAPI) -> None:
+    """The Linux build's own routes and each feature's (service/linux/features). Last, so
+    none of them can take over a route above."""
+    from service.linux import capabilities
+    from service.linux.api import router as linux_router
+    target.include_router(linux_router)
+    capabilities.mount(target)
+
+
+if _linux_host():
+    _mount_linux_routers(app)

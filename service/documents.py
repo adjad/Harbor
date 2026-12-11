@@ -58,13 +58,15 @@ import logging
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePath
 
 from service import document_extract as extract
-from service import idle, large_document
+from service import hostplatform, idle, large_document
 from service import vision
 from service.inference import throughput
 
@@ -90,7 +92,7 @@ _CLOUD_PROMPT_RESERVE_TOKENS = 2000         # system prompt, question and quotin
 TRUNCATED = "\n\n(This document is long, so I read only its first part.)"
 TOO_SLOW = "That document took too long to read. Try a shorter one."
 # The model's own work ran past its budget on this Mac (not a busy engine).
-TOO_SLOW_TO_ANSWER = ("That document was more than this Mac could read in time. "
+TOO_SLOW_TO_ANSWER = hostplatform.say("That document was more than this Mac could read in time. "
                       "Try a shorter document, or ask about one part of it (for example pages 1 to 10).")
 
 _ROOT = str(Path(__file__).resolve().parents[1])
@@ -191,7 +193,7 @@ LINUX_NO_SANDBOX = ("Harbor reads documents only inside a sandbox, and none work
                     "this document wasn't read. Installing the bubblewrap package may fix it.")
 # Jobs that get a private folder to write in (run_attachment_child).
 _WORKDIR_JOBS = ("tiles", "ocr_images", "audio")
-_LINUX_WORKDIR_JOBS = (*_WORKDIR_JOBS, "video", "office")
+_LINUX_WORKDIR_JOBS = (*_WORKDIR_JOBS, "video")
 
 # Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
 # be applied (_contained) that is logged once, and only the person's own files are read.
@@ -409,6 +411,80 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
     return argv
 
 
+_ONE_THREAD_AT_A_TIME = threading.Lock()
+# The most a reader may answer: LARGE_TEXT_CHARS, every one written as two JSON escapes, and room.
+_CHILD_ANSWER_BYTES = 8 * 1024 * 1024
+_CHILD_MEDIA_BYTES = 128 * 1024 * 1024      # a child of run_child may answer with pictures and files
+
+
+async def _capped_answer(child, data: bytes) -> tuple[bytes, None]:
+    """child.communicate(data), but a child that answers more than it ever should is stopped
+    before it fills Harbor's own memory."""
+    async def feed():
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            child.stdin.write(data)
+            await child.stdin.drain()
+        child.stdin.close()
+    feeding = asyncio.create_task(feed())
+    out = bytearray()
+    try:
+        while chunk := await child.stdout.read(1 << 16):
+            out += chunk
+            if len(out) > _CHILD_MEDIA_BYTES:
+                raise ValueError(extract.TOO_COMPLEX)
+        await child.wait()
+    finally:
+        feeding.cancel()
+    return bytes(out), None
+
+
+def _not_started(command) -> bool:
+    """Linux: whether the sandbox can't say that the reader it was given ever started."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return False
+    from service.linux import sandbox
+    return bool(sandbox.settle(command))
+
+
+def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_S) -> tuple[str, bool]:
+    """(text, cut short) of a document, read by a child in the Linux sandbox, for the two callers
+    that work in a thread: read_file and a PDF on the web. On a Mac they parse it themselves."""
+    if not _ONE_THREAD_AT_A_TIME.acquire(timeout=timeout):
+        raise ValueError(TOO_SLOW)
+    try:
+        command = _contained([sys.executable, "-I", "-B", "-c", _CHILD, PurePath(name or "").name[:200], "large"], None)
+        from service.linux import sandbox
+        with sandbox.private_file("harbor-document", data) as given:       # never on disk
+            child = subprocess.Popen(command, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True,
+                                     **getattr(command, "given", {}))
+        late = threading.Event()
+        timer = threading.Timer(timeout, lambda: (late.set(), _kill_group(child)))
+        timer.start()
+        try:
+            out = child.stdout.read(_CHILD_ANSWER_BYTES + 1)
+        finally:
+            timer.cancel()
+            _kill_group(child)
+            child.wait()
+            child.stdout.close()
+            refused = _not_started(command)
+        if late.is_set():
+            raise ValueError(TOO_SLOW)
+        if len(out) > _CHILD_ANSWER_BYTES:
+            raise ValueError(extract.TOO_COMPLEX)
+    except OSError:
+        raise ValueError(_NO_READER) from None
+    finally:
+        _ONE_THREAD_AT_A_TIME.release()
+    result = _child_answer(refused, out)
+    text = result.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("That document has no text Harbor can read.")
+    return text[:extract.LARGE_TEXT_CHARS], bool(result.get("cut"))
+
+
 async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, fallback=None) -> dict:
     """The JSON object a child process prints after reading `data` on stdin.
 
@@ -438,7 +514,7 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         try:
             child = await asyncio.create_subprocess_exec(
                 *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True)
+                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True, **getattr(command, "given", {}))
         except OSError:
             if fallback is None or hostplatform.IS_LINUX:
                 raise ValueError(_NO_READER) from None
@@ -456,7 +532,8 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
                 await asyncio.sleep(_WATCH_S)
         watcher = asyncio.create_task(watch())
         try:
-            out, _ = await asyncio.wait_for(child.communicate(data), max(0.1, deadline - time.monotonic()))
+            answer = _capped_answer(child, data) if hostplatform.IS_LINUX else child.communicate(data)
+            out, _ = await asyncio.wait_for(answer, max(0.1, deadline - time.monotonic()))
         except (TimeoutError, asyncio.TimeoutError):
             _kill_group(child)
             await child.wait()
@@ -468,14 +545,17 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         finally:
             watcher.cancel()
             _kill_group(child)       # a grandchild left behind by a child that exited
+            refused = _not_started(command)
     finally:
         _ONE_AT_A_TIME.release()
     if too_big:
         raise ValueError(extract.TOO_COMPLEX)
-    if hostplatform.IS_LINUX:
-        from service.linux import sandbox
-        if sandbox.failed(child.returncode):
-            raise ValueError(LINUX_NO_SANDBOX)
+    return _child_answer(refused, out)
+
+
+def _child_answer(refused: bool, out: bytes) -> dict:
+    if refused:
+        raise ValueError(LINUX_NO_SANDBOX)
     try:
         result = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -596,7 +676,8 @@ def local_model():
     try:
         return vision._resolve()
     except vision.VisionUnavailable:
-        raise vision.VisionUnavailable("Harbor reads documents only with a model on this Mac.") from None
+        raise vision.VisionUnavailable(
+            hostplatform.say("Harbor reads documents only with a model on this Mac.")) from None
 
 
 _local = local_model

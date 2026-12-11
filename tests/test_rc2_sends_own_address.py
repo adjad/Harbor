@@ -297,7 +297,7 @@ def test_a_typed_number_the_model_wrote_with_plus_one_is_not_rewritten_to_me(wor
 
 def test_a_speech_save_to_a_folder_is_checked_where_the_file_really_lands(tmp_path):
     from service.safety import policy
-    assert policy._speech_target(str(tmp_path)) == tmp_path / "Speech.aiff"
-    assert policy._speech_target(str(tmp_path / "talk")) == tmp_path / "talk.aiff"
+    assert policy.speech_output_path(str(tmp_path)) == tmp_path / "Speech.aiff"
+    assert policy.speech_output_path(str(tmp_path / "talk")) == tmp_path / "talk.aiff"
     (tmp_path / "Speech.aiff").write_bytes(b"x")
     assert "refusing to overwrite" in policy._speech_save_problem({"save_to": str(tmp_path)})

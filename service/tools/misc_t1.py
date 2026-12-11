@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 
+from service.hostplatform import say
 from service.tools.registry import register
 
 _UA = "Harbor/1.0 (local macOS assistant; personal use)"
@@ -100,14 +101,14 @@ def _where_inference_runs() -> str:
                 f"on, what you ask, and the data a reply needs, is sent to {host}. "
                 + until_restart(detail))
     if not detail["known"]:
-        return ("I couldn't read the cloud settings, so I can't confirm that every answer comes "
+        return say("I couldn't read the cloud settings, so I can't confirm that every answer comes "
                 "from this Mac. Check the cloud model in **Settings**.")
     if cloud == "super":
-        return ("The model above runs on this Mac. You've also turned on a cloud model: questions "
+        return say("The model above runs on this Mac. You've also turned on a cloud model: questions "
                 f"it answers, and the data they need, are sent to {host}.")
     from service.harbor_about import nodes_phrase, own_nodes
     nodes = own_nodes()
-    where = "this Mac and " + nodes_phrase(nodes) if nodes else "this Mac"
+    where = say("this Mac") + (" and " + nodes_phrase(nodes) if nodes else "")
     return f"Inference runs on {where}: no question or data is sent to a cloud model."
 
 
@@ -160,9 +161,9 @@ def _accounts_report() -> str:
     except Exception:  # noqa: BLE001
         mail, own = [], []
     if mail:
-        out.append("Accounts in Apple Mail that Harbor reads: " + ", ".join(mail) + ".")
+        out.append(say("Accounts in Apple Mail that Harbor reads: ") + ", ".join(mail) + ".")
     if own:
-        out.append("Your addresses in Apple Mail: " + ", ".join(
+        out.append(say("Your addresses in Apple Mail: ") + ", ".join(
             f"{e} ({'work or school' if _is_work_address(e) else 'personal'})" for e in sorted(own)) + ".")
     addresses = sorted({*accounts, *own}, key=str.lower)
     work = [e for e in addresses if _is_work_address(e)]
@@ -357,7 +358,7 @@ def whats_new() -> str:
 async def harbor_status(topic: str = "models") -> str:
     topic = (topic or "models").strip().lower().replace("-", "_").replace(" ", "_")
     from service import hostplatform
-    if hostplatform.IS_LINUX and topic in ("sync", "accounts"):
+    if topic in ("sync", "accounts") and not hostplatform.personal_source():     # always one on a Mac
         return "Mail, messages, notes and accounts aren't available in the Linux build yet, so nothing syncs."
     if hostplatform.IS_LINUX and topic == "models":
         from service.config import role_to_model as _role
@@ -385,7 +386,7 @@ async def harbor_status(topic: str = "models") -> str:
         from urllib.parse import urlsplit
         lines = [f"Answering with: {profile.model_id}",
                  f"Inference runs on your remote server ({urlsplit(profile.base_url).hostname}), "
-                 "not on this Mac: what you ask, and the data a reply needs, is sent there.",
+                 + say("not on this Mac: what you ask, and the data a reply needs, is sent there."),
                  "There is no local model or embedder in this build."]
         try:
             from service.inference.remote_policy import remote_tool_allowed
@@ -446,6 +447,7 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
     ("can you send texts?") gets the Yes/No report, honest "No" rows included."""
     from service import harbor_about, hostplatform
     if hostplatform.IS_LINUX:
+        from service.linux import wording
         # Every other answer here describes the Mac app. A question about one ability
         # ("can you send texts?") gets that ability's own sentence first.
         asked = (query or "").lower()
@@ -461,9 +463,9 @@ def harbor_capabilities(query: str = "", topic: str = "") -> str:
                   r"quiz(?:zes)?|books?|teachers?|projects?|courses?|assignments?)\b)",
                   "search_browser_history"),
                  ("skill", "use_skill"))
-        said = list(dict.fromkeys(hostplatform.MAC_ONLY_TOOLS[tool] for word, tool in areas
+        said = list(dict.fromkeys(wording.ability_answer(tool) for word, tool in areas
                                   if re.search(word, asked)))
-        return "\n\n".join([*said, hostplatform.LINUX_ABOUT])
+        return "\n\n".join([*said, wording.about()])
     if topic in harbor_about.TOPICS:
         return harbor_about.answer(topic, query)
     if harbor_about.is_general_inventory(query):

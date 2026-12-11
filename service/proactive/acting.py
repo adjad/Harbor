@@ -57,6 +57,7 @@ from typing import Any, Awaitable, Callable
 
 from service.platforms.base import PLATFORM_IDS
 from service.proactive import guard
+from service.proactive.wording import said
 
 FILE = "act_for_me.json"               # in Harbor's home; see _path()
 ASKED_FILE = "act_for_me_asked.json"   # "Not now", beside it; see _notes_path()
@@ -505,13 +506,13 @@ def state() -> dict[str, Any]:
     return {"enabled": on, "enabled_at": enabled_at(), "asked": asked(),
             # What a yes would cover (everything Harbor does on its own now), and, while the gate is
             # on, what the person HAS agreed to and what is new since: Harbor does only the former.
-            "does": list(DOES), "never": NEVER, "scope": SCOPE,
-            "agreed": [ACTIONS[k] for k in ACTIONS if on and k not in waiting],
-            "new": [ACTIONS[k] for k in waiting],
+            "does": [said(line) for line in DOES], "never": NEVER, "scope": said(SCOPE),
+            "agreed": [said(ACTIONS[k]) for k in ACTIONS if on and k not in waiting],
+            "new": [said(ACTIONS[k]) for k in waiting],
             # The same three lists in a few words each (SHORT), for the Settings row.
-            "does_short": [SHORT[k] for k in ACTIONS],
-            "agreed_short": [SHORT[k] for k in ACTIONS if on and k not in waiting],
-            "new_short": [SHORT[k] for k in waiting],
+            "does_short": [said(SHORT[k]) for k in ACTIONS],
+            "agreed_short": [said(SHORT[k]) for k in ACTIONS if on and k not in waiting],
+            "new_short": [said(SHORT[k]) for k in waiting],
             # Per kind, for the inline question after a tapped action: whether it is on, and
             # whether asking is allowed now ("Not now" holds it for a week).
             "kinds": {k: {"on": kind_on(k), "ask": should_ask(k)} for k in KIND_KEYS}}
@@ -704,11 +705,12 @@ def recent(store, now: float, limit: int = 20) -> list[dict]:
     rows = [r for r in store.auto_added().values()
             if isinstance(r, dict) and r.get("status") in ("added", "undone", "unknown") and r.get("title")]
     rows.sort(key=lambda r: -float(r.get("at") or 0))
-    where = {"calendar": "Calendar", "reminder": "Reminders", "follow_up": "Reminders", "hold": "your Day plan"}
+    where = {"calendar": said("Calendar"), "reminder": said("Reminders"), "follow_up": said("Reminders"),
+             "hold": "your Day plan"}
     return [{"kind": r.get("kind", ""),
              "title": guard.clean_title(str(r["title"] if r.get("status") == "unknown"
                                             else (r.get("card") or {}).get("title") or r["title"])),
              "who": str(r.get("who") or ""), "at": float(r.get("at") or 0), "undone": r.get("status") == "undone",
              # Never empty for an uncertain one: an empty `check` reads as "done" in Settings.
-             "check": where.get(r.get("kind"), "Calendar and Reminders") if r.get("status") == "unknown" else ""}
+             "check": where.get(r.get("kind"), said("Calendar and Reminders")) if r.get("status") == "unknown" else ""}
             for r in rows[:limit]]

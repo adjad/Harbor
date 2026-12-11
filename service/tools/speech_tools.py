@@ -42,14 +42,8 @@ def text_to_speech(text: str, voice: str = "", save_to: str = "") -> str:
         argv += ["-v", voice.strip()]
     out_path = None
     if save_to.strip():
-        from pathlib import Path
-        out_path = Path(save_to).expanduser()
-        if save_to.strip().endswith(("/", "\\")) or out_path.is_dir():
-            # A folder is not a file name: "~/Desktop" must not become
-            # "~/Desktop.aiff".
-            out_path = out_path / "Speech.aiff"
-        if out_path.suffix.lower() != ".aiff":
-            out_path = out_path.with_suffix(".aiff")
+        from service.safety.policy import speech_output_path
+        out_path = speech_output_path(save_to)
         argv += ["-o", str(out_path)]
     # "--" ends the options, so text that starts with "-" (a bullet list,
     # "-5 degrees") is read aloud instead of failing as an unknown option.
