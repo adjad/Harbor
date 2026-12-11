@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import threading
 import time
@@ -314,11 +315,11 @@ class Runtime:
         """Speeds are kept as the smaller model's, so that any two devices compare."""
         return speed if plan.model == layout.lock().models[0].id else speed.scaled(1 / choose.LARGE_SPEED)
 
-    def _chat_child(self, plan: Plan, name: str = CHAT) -> Child:
+    def _chat_child(self, plan: Plan, log_name: str = "engine.log") -> Child:
         model = layout.lock().model(plan.model)
         server = cuda.server() if plan.device.backend == "cuda" else layout.server()
-        return self._child(server, chat_arguments(plan, model), name=name, socket=layout.socket_path(name),
-                           log=layout.logs_dir() / "engine.log", label=model.label)
+        return self._child(server, chat_arguments(plan, model), name=CHAT, socket=layout.socket_path(CHAT),
+                           log=layout.logs_dir() / log_name, label=model.label)
 
     def _open_embed(self) -> None:
         model = layout.lock().embedding
@@ -477,7 +478,7 @@ class Runtime:
                 return
         now = self._read_memory()
         layers = "0" if not graphics else "all" if choose.fits(model, device, now) else "auto"
-        result = selftest.measure(lambda: self._chat_child(Plan(model.id, device, layers=layers)),
+        result = selftest.measure(lambda: self._chat_child(Plan(model.id, device, layers=layers), "engine-check.log"),
                                   warm_up=graphics, cancelled=given_way)
         if given_way() and not result.ok:
             return
@@ -583,6 +584,10 @@ def chat_arguments(plan: Plan, model) -> list[str]:
     if plan.device.kind == CPU_KIND or plan.layers == "all":
         # What fits was worked out already; the engine would otherwise shrink the context.
         arguments += ["--fit", "off"]
+    if temperature := (os.environ.get("HARBOR_ENGINE_TEMPERATURE") or "").strip():
+        # For requests that name none; at 0 one question gets one answer (the smoke test).
+        # Anything that isn't a temperature is refused by the engine's own parser.
+        arguments += ["--temp", temperature]
     if plan.projector:
         arguments += ["--mmproj", str(layout.model_file(model.projector))]
         if not plan.projector_on_device:
