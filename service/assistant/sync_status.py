@@ -11,7 +11,6 @@ import asyncio
 import time
 from typing import Iterable
 
-from service import hostplatform
 from service.assistant import scheduler
 
 DAILY_SOURCE_IDS = ("calendar", "reminders", "email", "messages")
@@ -63,6 +62,7 @@ def _stalled_reason(source: str, raw: dict) -> str:
     if not raw.get("last_sync"):
         return (f"The Harbor app hasn't reported {label} yet. Make sure Harbor is running, "
                 "then try again.")
+    from service import hostplatform        # not at the top: the planner loads this module on its own
     if hostplatform.IS_LINUX:
         return f"Harbor hasn't finished reading {label}. Quit and reopen Harbor if this doesn't clear."
     return (f"{label} access hasn't been granted. Open System Settings > Privacy & Security > "
@@ -285,6 +285,7 @@ async def refresh_notes(timeout_seconds: float | None = None) -> dict:
     and is therefore never accepted as fresh; neither is a publish that carries
     no start stamp at all, since it cannot be told apart from that case.
     """
+    from service import hostplatform
     from service.tools import notes_tools as notes
     # Assumes the service and the Swift app share one host clock.
     requested_at = time.time()

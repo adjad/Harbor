@@ -6,7 +6,6 @@ import math
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from service import hostplatform
 from service.assistant.day_titles import anchored_title_time, display_title, title_timestamp
 
 
@@ -261,6 +260,7 @@ def source_access(source: str, live: dict | None, *, now: float, started_at: flo
     stalled = syncing and isinstance(since, (int, float)) and now - since > stall
     if live.get("available") and not syncing:
         return dict(state="ready", blocked=None, reason="Up to date")
+    from service import hostplatform        # not at the top: planning alone imports nothing else
     if hostplatform.IS_LINUX and (named in ACCESS_KINDS or (
             diagnostics.get("authorized") is False and (stalled or not syncing))):
         return dict(state="unavailable", blocked=named if named in ACCESS_KINDS else kind,
