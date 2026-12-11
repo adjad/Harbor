@@ -1,3 +1,5 @@
 tests/linux/connect/test_texts_live.py
 tests/test_linux_browser_link.py
 tests/test_linux_browser_tools.py
+tests/browser_linux/test_extension.py
+tests/linux/connect/test_browser_live.py

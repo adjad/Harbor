@@ -238,6 +238,17 @@ A pairing unused for 90 days lapses, as a paired phone's does.
 - "Not a private window" is the browser's word, through the extension. There is no second witness
   as the Mac plan had.
 
+## What it can't do
+
+- A form with a hidden security token can't be sent: the card can't show everything that would go,
+  so Harbor refuses. Many forms behind a login have one.
+- "Submit", "Pay", "Confirm" and the like are never pressed, and neither is a "Send" button with no
+  form behind it. The list of words is English. A button in another language that sends through the
+  page's own script gets the card of an ordinary click, with its words and the site.
+- A page is read up to about 32,000 characters, without frames. Harbor says when a part is missing.
+- Rich-text editors, file choosers and lists that take several answers can't be filled in.
+- Disconnecting in the browser doesn't tell Harbor, so the panel says to remove it there too.
+
 ## Proof before it ships
 
 - Unit tests for every refusal above, driven by a raw client that sends what a browser would not.

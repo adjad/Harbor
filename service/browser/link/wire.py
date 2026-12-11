@@ -1,5 +1,5 @@
 """The browser link's cryptography: pairing with a typed code, proofs, sealed messages.
-browser-extension/linux/wire.js is the other end; tests/browser_link holds vectors both must meet.
+browser-extension/linux/wire.js is the other end; tests/browser_linux holds vectors both must meet.
 
 IMPORTANT rules:
 - The code is part of HKDF's secret input, never of `info`.
