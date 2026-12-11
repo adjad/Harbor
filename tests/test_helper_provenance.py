@@ -212,10 +212,11 @@ def is_linux_workflow(name):
     return name is not None and re.fullmatch(r'linux-[a-z-]+\.yml', name) is not None
 
 
-def linux_workflow_is_harmless(document, text):
+def linux_workflow_is_harmless(document):
     """No secret is named and no token can write, for the workflow or any job."""
     import re
-    if re.search(r'\bsecrets\b', text) or document.get('permissions') != {'contents': 'read'}:
+    named = re.search(r'\bsecrets\b', str(document))      # the parsed file, so not its comments
+    if named or document.get('permissions') != {'contents': 'read'}:
         return False
     return all(isinstance(job.get('permissions', {}), dict)
                and set(job.get('permissions', {}).values()) <= {'read'}
@@ -270,7 +271,7 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
         document = yaml.safe_load(path.read_text())
         inventories[path.name] = release_install_inventory(document, path.name)
         if is_linux_workflow(path.name):
-            assert linux_workflow_is_harmless(document, path.read_text()), path.name
+            assert linux_workflow_is_harmless(document), path.name
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
     linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
@@ -343,9 +344,9 @@ def test_the_live_tests_list_is_the_one_run_py_checked():
     {'jobs': {'a': {'permissions': 'write-all'}}}, {'jobs': {'a': {'environment': 'release'}}}])
 def test_a_linux_workflow_with_anything_to_take_is_refused(change):
     plain = {'permissions': {'contents': 'read'}, 'jobs': {'a': {'permissions': {'pull-requests': 'read'}}}}
-    assert linux_workflow_is_harmless(plain, 'env: {}')
-    assert not linux_workflow_is_harmless({**plain, **change}, 'env: {}')
-    assert not linux_workflow_is_harmless(plain, 'KEY: ${{ secrets.KEY }}')
+    assert linux_workflow_is_harmless(plain)
+    assert not linux_workflow_is_harmless({**plain, **change})
+    assert not linux_workflow_is_harmless({**plain, 'env': {'KEY': '${{ secrets.KEY }}'}})
 
 
 def test_a_linux_job_installs_distribution_packages_only_once():
