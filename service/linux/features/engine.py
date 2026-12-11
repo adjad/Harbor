@@ -1,0 +1,57 @@
+"""Harbor's local models on Linux: llama.cpp, owned by the service (service/engine/linux)."""
+from __future__ import annotations
+
+from service.engine.linux import managed
+
+AREA = "engine"
+
+
+def tools() -> dict[str, str]:
+    return {}
+
+
+def doctor() -> list[tuple]:
+    """From what is already known: nothing is started or measured for this."""
+    if not managed():
+        return []
+    from service.engine.linux import choose, runtime
+    from service.engine.linux.devices import CPU_KIND
+    engine = runtime.current()
+    if engine._devices is None:
+        return [("Local model", "limited", "Harbor is still looking at this computer.")]
+    rows = []
+    plans = engine.ladder()
+    if plans:
+        plan, speed = plans[0], engine._speed_of(plans[0])
+        pace = f", about {speed.write_tps:.0f} words or word parts a second" if speed else ", not measured yet"
+        where = "the processor" if plan.device.kind == CPU_KIND else plan.device.label
+        slow = speed is not None and speed.turn_seconds > choose.COMFORTABLE_TURN_S * 2
+        rows.append(("Local model", "limited" if slow else "ok", f"Runs on {where}{pace}."))
+    elif engine.recommended() is not None:
+        rows.append(("Local model", "missing", "No model is downloaded yet. Harbor's setup downloads one."))
+    else:
+        rows.append(("Local model", "missing", "This computer doesn't have enough memory for a local model. "
+                                               "Connect a cloud provider in Settings."))
+    failed = [key.partition(":")[2] for key in engine.state.refused() if not key.startswith("cpu:")]
+    if failed:
+        rows.append(("Graphics", "limited", f"{failed[0]} didn't pass Harbor's test, so the processor is used. "
+                                            "A newer graphics driver may fix it."))
+    elif engine._no_device_reason:
+        rows.append(("Graphics", "limited", f"{engine._no_device_reason} Harbor uses the processor.",
+                     ("vulkaninfo",)))
+    return rows
+
+
+def start(app) -> None:
+    if managed():
+        from service.engine.linux import api, runtime
+        from service.linux import capabilities
+        api.register_cuda()
+        capabilities.background(runtime.run(), "engine")
+
+
+def routers() -> list:
+    if not managed():
+        return []
+    from service.engine.linux.api import router
+    return [router]

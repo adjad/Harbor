@@ -1,0 +1,188 @@
+"""Which model, device and context suit this computer. Pure rules, no reading or starting.
+
+The person never has to know what a model or a device is: with both left on "auto" this
+answers for them, and every answer has a next step down (`ladder`), ending at "connect a
+cloud provider".
+
+Sizes. Gemma 4 E2B and E4B keep a large table of per-layer embeddings that is looked up a
+row at a time. llama.cpp leaves it in system memory, mapped from the file, so it costs a
+graphics card nothing and little of it is ever resident. `_LOOKUP_MB` is that table at the
+file's 4.5 bits a weight (vocabulary 262,144 x 256 x layers); the rest is "working" memory.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from .devices import CPU, CPU_KIND, DISCRETE, INTEGRATED, Device
+from .memory import Memory
+
+MB = 2**20
+_LOOKUP_MB = {"gemma-4-E2B-it-qat-q4_0": 1260, "gemma-4-E4B-it-qat-q4_0": 1512}
+# Attention memory per 1,000 tokens of context, rounded up (both models use a 512-token
+# window in most layers, so it stays small), and the engine's scratch buffers.
+_KV_MB_PER_1K = {"gemma-4-E2B-it-qat-q4_0": 6, "gemma-4-E4B-it-qat-q4_0": 14}
+_SCRATCH_MB = 700
+_PROJECTOR_SCRATCH_MB = 250
+
+# Left for the desktop on a separate card, and for everything else in system memory.
+CARD_RESERVE_MB = 500
+SYSTEM_RESERVE_MB = 1500
+# Computers sold as 8 GB report a little less; below this nothing local is offered.
+LOCAL_FLOOR_MB = 7000
+# The larger model on shared memory needs room for the person's other programs too.
+LARGE_SHARED_MB = 15000
+CONTEXT, LONG_CONTEXT = 16384, 32768
+
+# A typical question once the tools are cached: new text read, then words written.
+_TURN_READ, _TURN_WRITE = 1500, 150
+# The larger model runs at a little over half the smaller one's speed.
+LARGE_SPEED = 0.55
+COMFORTABLE_TURN_S = 15.0
+
+
+@dataclass(frozen=True)
+class Speed:
+    read_tps: float
+    write_tps: float
+
+    @property
+    def turn_seconds(self) -> float:
+        return _TURN_READ / max(self.read_tps, 0.1) + _TURN_WRITE / max(self.write_tps, 0.1)
+
+    def scaled(self, factor: float) -> "Speed":
+        return Speed(self.read_tps * factor, self.write_tps * factor)
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One way to start the chat model."""
+    model: str
+    device: Device
+    context: int = CONTEXT
+    layers: str = "all"             # what --gpu-layers takes: "all", "auto" or "0"
+    projector: bool = False         # keep the picture reader loaded
+    projector_on_device: bool = False
+    reason: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.model}|{self.device.key}|{self.layers}|{self.context}"
+
+
+def working_mb(model, context: int) -> int:
+    size = model.file.size // MB
+    return size - _LOOKUP_MB.get(model.id, 0) + _KV_MB_PER_1K.get(model.id, 20) * context // 1024 + _SCRATCH_MB
+
+
+def projector_mb(model) -> int:
+    return model.projector.size // MB + _PROJECTOR_SCRATCH_MB if model.projector else 0
+
+
+def room_mb(device: Device, memory: Memory, *, now: bool = False) -> int:
+    """What the model may use there. `now` counts what is free at this moment (before a
+    load); otherwise what the computer can be expected to free up."""
+    if device.kind == DISCRETE:
+        return max(0, (device.free_mb if now else device.total_mb) - CARD_RESERVE_MB)
+    system = memory.available_mb if now else memory.total_mb - SYSTEM_RESERVE_MB
+    if device.kind == INTEGRATED and device.total_mb:
+        system = min(system, device.total_mb)
+    return max(0, system)
+
+
+def fits(model, device: Device, memory: Memory, context: int = CONTEXT, *, now: bool = False) -> bool:
+    if device.kind != DISCRETE and memory.total_mb < LOCAL_FLOOR_MB:
+        return False
+    return working_mb(model, context) <= room_mb(device, memory, now=now)
+
+
+def _plan(model, device: Device, memory: Memory, reason: str) -> Plan:
+    context = CONTEXT
+    room = room_mb(device, memory)
+    if device.kind == DISCRETE and room >= working_mb(model, LONG_CONTEXT) + projector_mb(model) + 2000:
+        context = LONG_CONTEXT
+    spare = room - working_mb(model, context)
+    on_device = device.kind != CPU_KIND and spare >= projector_mb(model)
+    # Elsewhere the projector sits in system memory: kept loaded only where that is easy.
+    keep = bool(model.projector) and (on_device or memory.total_mb >= LARGE_SHARED_MB)
+    return Plan(model.id, device, context, "0" if device.kind == CPU_KIND else "all", keep,
+                keep and on_device, reason)
+
+
+def pick_device(devices: list[Device], speeds: dict[str, Speed], refused: set[str], chosen: str = "auto") -> Device:
+    """The fastest device that gave right answers. Unmeasured: a separate graphics card is
+    trusted, a built-in one is not yet, because many are slower than the processor."""
+    usable = [device for device in devices if device.key not in refused]
+    if chosen == CPU.key:
+        return CPU
+    if chosen != "auto":
+        picked = next((device for device in usable if device.key == chosen), None)
+        if picked is not None:
+            return picked
+    measured = [device for device in (*usable, CPU) if device.key in speeds]
+    if measured and all(device.key in speeds for device in usable):
+        best = min(measured, key=lambda device: speeds[device.key].turn_seconds)
+        if best is CPU:
+            # Near enough: the graphics side leaves the processor free for everything else.
+            near = [device for device in measured if device is not CPU
+                    and speeds[device.key].turn_seconds <= 1.1 * speeds[CPU.key].turn_seconds]
+            best = min(near, key=lambda device: speeds[device.key].turn_seconds) if near else CPU
+        return best
+    cards = [device for device in usable if device.kind == DISCRETE]
+    # CUDA and Vulkan both list an NVIDIA card; the larger pack was installed to be used.
+    return max(cards, key=lambda device: (device.backend == "cuda", device.total_mb), default=CPU)
+
+
+def recommend(models, devices: list[Device], memory: Memory, speeds: dict[str, Speed] | None = None,
+              refused: set[str] = frozenset(), device_choice: str = "auto") -> Plan | None:
+    """The model this computer should have, downloaded or not; None: none fits, so a
+    cloud provider is offered. `speeds` are the small model's, by device key."""
+    speeds = speeds or {}
+    small, large = models[0], models[-1]
+    device = pick_device(devices, speeds, refused, device_choice)
+    if device.kind == DISCRETE:
+        for model in (large, small):
+            if fits(model, device, memory):
+                return _plan(model, device, memory, "Fits on the graphics card.")
+        if fits(small, CPU, memory):
+            return replace(_plan(small, device, memory, "Shared between the graphics card and the processor."),
+                           layers="auto", projector_on_device=False)
+        return None
+    speed = speeds.get(device.key)
+    if (speed is not None and memory.total_mb >= LARGE_SHARED_MB and fits(large, device, memory)
+            and speed.scaled(LARGE_SPEED).turn_seconds <= COMFORTABLE_TURN_S):
+        return _plan(large, device, memory, "Fast enough here for the more capable model.")
+    if fits(small, device, memory):
+        return _plan(small, device, memory, "The quicker model suits this computer.")
+    return None
+
+
+def ladder(models, installed: set[str], devices: list[Device], memory: Memory, speeds: dict[str, Speed] | None = None,
+           refused: set[str] = frozenset(), model_choice: str = "auto", device_choice: str = "auto") -> list[Plan]:
+    """Every way to run an installed model here, best first. The engine starts the first;
+    each one that fails hands over to the next. Empty: nothing local can run."""
+    speeds = speeds or {}
+    here = [model for model in sorted(models, key=lambda model: model.file.size) if model.id in installed]
+    if not here:
+        return []
+    best = recommend(models, devices, memory, speeds, refused, device_choice)
+    first = model_choice if model_choice != "auto" else best.model if best is not None else ""
+    head = next((model for model in here if model.id == first), None)
+    if head is None:
+        # The right model isn't here: the largest that fits stands in for it until it is.
+        head = next((model for model in reversed(here) if fits(model, CPU, memory)), here[0])
+    # Only ever downwards: a smaller model is the remedy when one fails, a larger one isn't.
+    order = [head, *(model for model in reversed(here) if model.file.size < head.file.size)]
+    device = pick_device(devices, speeds, refused, device_choice)
+    plans: list[Plan] = []
+    if device.kind != CPU_KIND:
+        for model in order:
+            if fits(model, device, memory):
+                plans.append(_plan(model, device, memory, "Runs on the graphics processor."))
+            if device.kind == DISCRETE and (fits(model, CPU, memory) or model.id == model_choice):
+                plans.append(Plan(model.id, device, CONTEXT, "auto",
+                                  reason="Shared between the graphics card and the processor."))
+    # On the processor the smaller model answers about twice as fast, unless one was chosen.
+    for model in (order if model_choice != "auto" else reversed(order)):
+        if fits(model, CPU, memory) or (model.id == model_choice and memory.total_mb >= LOCAL_FLOOR_MB):
+            plans.append(_plan(model, CPU, memory, "Runs on the processor."))
+    return plans

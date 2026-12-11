@@ -1,0 +1,142 @@
+"""Does a device give right answers, and how fast is it with the real model?
+
+Two steps, because neither is enough alone:
+
+1. `check`: a 19 MB story model answers a fixed prompt. A broken driver crashes here or
+   writes nonsense, before gigabytes are downloaded for it. Its speed says nothing: a
+   model that small is quickest on any processor.
+2. `measure`: the real model reads a page of text and answers from it. This gives the
+   speeds Harbor chooses by and sizes its time limits with.
+"""
+from __future__ import annotations
+
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import httpx
+
+from .choose import Speed
+from .process import Child, EngineStartError
+
+CHECK_START_TIMEOUT = 120       # includes the driver's first shader compilation
+MEASURE_START_TIMEOUT = 600
+CHECK_PROMPT = "Once upon a time"
+# What the story model writes next on every correct device (greedy, so it never varies).
+CHECK_EXPECTED = ("little girl named Lily", "there was a little")
+
+_PAGE = ("The harbour office keeps a short record of each boat. The Marigold is a blue fishing boat "
+         "that belongs to Petra and leaves at six. The Osprey is a white ferry that carries forty people "
+         "across the bay twice a day. The Tern is a small grey rowing boat kept behind the shed. ")
+MEASURE_PROMPT = _PAGE * 9 + "\n\nQuestion: what colour is the boat called the Marigold? Answer in a full sentence."
+MEASURE_EXPECTED = "blue"
+MEASURE_TOKENS = 48
+
+
+@dataclass(frozen=True)
+class Result:
+    ok: bool
+    reason: str = ""
+    speed: Speed | None = None
+    start_s: float = 0.0
+
+
+def check(start: Callable[[], Child], cancelled: Callable[[], bool] = lambda: False) -> Result:
+    child = None
+    try:
+        child = start()
+        seconds = child.wait_ready(CHECK_START_TIMEOUT, cancelled)
+        with child.client(120.0) as client:
+            answer = client.post("/completion", json={"prompt": CHECK_PROMPT, "n_predict": 24, "temperature": 0,
+                                                      "cache_prompt": False})
+        answer.raise_for_status()
+        text = str(answer.json().get("content", ""))
+        if not any(expected in text for expected in CHECK_EXPECTED):
+            return Result(False, "It gave wrong answers in a test.", start_s=seconds)
+        return Result(True, start_s=seconds)
+    except EngineStartError as error:
+        return Result(False, str(error))
+    except (httpx.HTTPError, ValueError):
+        return Result(False, "It stopped during a test.")
+    finally:
+        if child is not None:
+            child.stop()
+
+
+def ask(child: Child, *, cancelled: Callable[[], bool] = lambda: False) -> Result:
+    """One measured question to a running engine, with its prompt cache off."""
+    try:
+        with child.client(900.0) as client:
+            # Streamed, so that a question from the person can cut this short.
+            read = write = 0.0
+            words: list[str] = []
+            body = {"messages": [{"role": "user", "content": MEASURE_PROMPT}], "max_tokens": MEASURE_TOKENS,
+                    "temperature": 0, "stream": True, "cache_prompt": False, "timings_per_token": True,
+                    "chat_template_kwargs": {"enable_thinking": False}}
+            with client.stream("POST", "/v1/chat/completions", json=body) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if cancelled():
+                        return Result(False, "Cancelled.")
+                    if not line.startswith("data: {"):
+                        continue
+                    part = httpx.Response(200, content=line[6:]).json()
+                    for choice in part.get("choices") or ():
+                        words.append((choice.get("delta") or {}).get("content") or "")
+                    timings = part.get("timings") or {}
+                    read = float(timings.get("prompt_per_second") or read)
+                    write = float(timings.get("predicted_per_second") or write)
+    except (httpx.HTTPError, ValueError, TypeError):
+        return Result(False, "It stopped during a test.")
+    if MEASURE_EXPECTED not in "".join(words).lower():
+        return Result(False, "It gave wrong answers in a test.")
+    if read <= 0 or write <= 0:
+        return Result(False, "It didn't report its speed.")
+    return Result(True, speed=Speed(round(read, 1), round(write, 1)))
+
+
+@contextmanager
+def _stopped_when(cancelled: Callable[[], bool], child: Child):
+    """End the child as soon as `cancelled`: while it reads a prompt it sends nothing, so
+    the question that cancels would otherwise wait for the whole page."""
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(0.1):
+            if cancelled():
+                child.process.terminate()
+                return
+    watcher = threading.Thread(target=watch, name="engine-measure-watch", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done.set()
+        watcher.join()
+
+
+def measure(start: Callable[[], Child], *, warm_up: bool,
+            cancelled: Callable[[], bool] = lambda: False) -> Result:
+    """Start the real model on one device, ask, stop. `warm_up`: ask once first, so that
+    compiling shaders (graphics devices, first run only) is not counted as speed."""
+    child = None
+    try:
+        child = start()
+        seconds = child.wait_ready(MEASURE_START_TIMEOUT, cancelled)
+        with _stopped_when(cancelled, child):
+            result = ask(child, cancelled=cancelled)
+            if warm_up and result.ok:
+                result = ask(child, cancelled=cancelled)
+        return Result(result.ok, result.reason, result.speed, seconds)
+    except EngineStartError as error:
+        return Result(False, str(error))
+    finally:
+        if child is not None:
+            child.stop()
+
+
+def check_arguments(model_path: Path, device) -> list[str]:
+    return ["--model", str(model_path), "--device", device.id, "--gpu-layers", "0" if device.id == "none" else "all",
+            "--ctx-size", "256", "--parallel", "1"]

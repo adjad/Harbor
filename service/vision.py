@@ -442,6 +442,8 @@ async def _require_vision(client, model: str) -> None:
     except Exception:  # noqa: BLE001 — an engine that can't say is not proof of a vision tower
         raise VisionUnavailable("Harbor's model engine isn't answering yet. Try again in a moment.") from None
     row = next((m for m in status.get("models") or [] if m.get("id") == model), None)
+    if (row or {}).get("reads_pictures") is True:
+        return          # the Linux build's engine, with the model's picture reader installed
     path = (row or {}).get("model_path")
     if (not row or (row.get("model_type") != "vlm" and row.get("engine_type") != "vlm")
             or not isinstance(path, str) or not await asyncio.to_thread(checkpoint_has_vision, path)):

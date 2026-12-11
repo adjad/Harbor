@@ -1,0 +1,210 @@
+"""Linux: downloading models and the NVIDIA engine, and the routes Settings uses."""
+from __future__ import annotations
+
+import io
+import tarfile
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from service.engine.linux import cuda, devices, downloads, layout, memory, runtime
+from service.engine.linux.downloads import Downloads, Job
+from service.engine.linux.memory import Memory
+
+SMALL, LARGE = (model.id for model in layout.lock().models)
+FetchError = layout.shell("fetch").FetchError
+
+
+def _asset(name: str, size: int = 100):
+    return SimpleNamespace(name=name, size=size, url=f"https://example.invalid/{name}")
+
+
+class Fetch:
+    """The shell's fetch: each name's outcomes in turn, "ok" or an error's text."""
+    FetchError = FetchError
+
+    def __init__(self, **outcomes):
+        self.outcomes, self.calls, self.hold = outcomes, [], None
+
+    def fetch(self, asset, dest, *, allowed, progress):
+        self.calls.append(asset.name)
+        progress(asset.size // 2, asset.size)
+        if self.hold is not None:
+            self.hold.wait(5)
+            progress(asset.size // 2 + 1, asset.size)
+        outcome = (self.outcomes.get(asset.name.partition(".")[0]) or ["ok"]).pop(0)
+        if outcome != "ok":
+            raise FetchError(outcome)
+        progress(asset.size, asset.size)
+        dest.write_bytes(b"x" * asset.size)
+
+
+def _wait(job: Job, seconds: float = 5) -> Job:
+    end = time.monotonic() + seconds
+    while job.active() and time.monotonic() < end:
+        time.sleep(0.01)
+    return job
+
+
+@pytest.fixture
+def job(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloads, "SPARE_BYTES", 0)
+    return Job("m", "A model", [(_asset(name), tmp_path / name) for name in ("one.gguf", "two.gguf")])
+
+
+def test_a_download_finishes_and_reports(job):
+    done = []
+    Downloads(fetch=Fetch(), finished=done.append).start(job)
+    _wait(job)
+    assert (job.state, job.view()["done_bytes"], job.view()["total_bytes"]) == ("done", 200, 200)
+    time.sleep(0.05)
+    assert done == [job]
+
+
+def test_a_dropped_connection_is_tried_again_and_a_wrong_file_is_not(job):
+    waits = []
+    fetch = Fetch(one=["connection reset", "expected 100 bytes", "ok"], two=["SHA-256 mismatch"])
+    Downloads(fetch=fetch, sleep=waits.append).start(job)
+    _wait(job)
+    assert fetch.calls == ["one.gguf"] * 3 + ["two.gguf"] and waits
+    assert job.state == "failed" and "carries on" in job.error
+
+
+def test_stopping_keeps_the_part_and_a_second_request_joins_the_first(job):
+    fetch = Fetch()
+    fetch.hold = threading.Event()
+    queue = Downloads(fetch=fetch)
+    queue.start(job)
+    while not fetch.calls:
+        time.sleep(0.01)
+    assert queue.start(Job("m", "A model", job.files)) is job
+    assert queue.cancel("m") and not queue.cancel("other")
+    fetch.hold.set()
+    assert _wait(job).state == "cancelled" and len(fetch.calls) == 1
+
+
+def test_a_full_disk_is_said_before_anything_is_fetched(job, monkeypatch):
+    monkeypatch.setattr(downloads.shutil, "disk_usage", lambda path: SimpleNamespace(free=150))
+    fetch = Fetch()
+    Downloads(fetch=fetch).start(job)
+    assert _wait(job).state == "failed" and "free space" in job.error and fetch.calls == []
+
+
+def test_only_files_already_begun_count_towards_the_space_needed(tmp_path):
+    (tmp_path / "one.gguf.partial").write_bytes(b"x" * 40)
+    assert downloads._missing_bytes([(_asset("one.gguf"), tmp_path / "one.gguf")]) == 60
+
+
+# -- the NVIDIA engine ---------------------------------------------------------------------------
+
+def _nvidia(root, version):
+    (root / "sys/module/nvidia").mkdir(parents=True, exist_ok=True)
+    (root / "sys/module/nvidia/version").write_text(version + "\n")
+
+
+def test_the_nvidia_engine_is_offered_only_where_it_works(tmp_path):
+    assert "No NVIDIA card" in cuda.available(tmp_path, "x86_64")
+    _nvidia(tmp_path, "550.90.07")
+    assert "570.26 or newer" in cuda.available(tmp_path, "x86_64")
+    _nvidia(tmp_path, "580.65.06")
+    assert cuda.available(tmp_path, "x86_64") == ""
+    assert cuda.available(tmp_path, "aarch64")
+
+
+def _archive(path, members):
+    with tarfile.open(path, "w:gz") as out:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            if data is None:
+                info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            else:
+                info.size = len(data)
+            out.addfile(info, io.BytesIO(data or b""))
+    return path
+
+
+def test_both_nvidia_archives_end_up_side_by_side(tmp_path):
+    engine = _archive(tmp_path / "a.tar.gz", {"llama-b1/llama-server": b"e", "llama-b1/libggml-cuda.so": b"g"})
+    libraries = _archive(tmp_path / "b.tar.gz", {"cudart/libcudart.so.12": b"c"})
+    cuda.unpack([engine, libraries], tmp_path / "cuda")
+    assert sorted(path.name for path in (tmp_path / "cuda").iterdir()) == [
+        "libcudart.so.12", "libggml-cuda.so", "llama-server"]
+
+
+@pytest.mark.parametrize("members", [
+    {"x/llama-server": b"e"},                                                   # no CUDA library in it
+    {"x/llama-server": b"e", "x/libggml-cuda.so": b"g", "x/../../out": b"o"},   # outside the folder
+    {"x/llama-server": b"e", "x/libggml-cuda.so": b"g", "x/link": None}])       # a link to elsewhere
+def test_a_bad_nvidia_archive_leaves_nothing(tmp_path, members):
+    archive = _archive(tmp_path / "a.tar.gz", members)
+    with pytest.raises(Exception):
+        cuda.unpack([archive], tmp_path / "p" / "cuda")
+    assert not list((tmp_path / "p").iterdir()) and not (tmp_path / "out").exists()
+
+
+# -- routes --------------------------------------------------------------------------------------
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    here: set[str] = set()
+    for name in ("data_dir", "logs_dir", "run_dir", "models_dir"):
+        monkeypatch.setattr(layout, name, lambda: tmp_path)
+    monkeypatch.setattr(layout, "installed", lambda asset: asset.name in here)
+    monkeypatch.setattr(cuda, "server", lambda: None)
+    monkeypatch.setattr(devices, "driver_stamp", lambda: [])
+    card = devices.Device("Vulkan0", "vulkan", "AMD Radeon RX 1", devices.DISCRETE, 8192, 8000)
+    engine = runtime.Runtime(list_devices=lambda server: ([card], ""), read_memory=lambda: Memory(16384, 12000),
+                             pressure=lambda: memory.NORMAL)
+    monkeypatch.setattr(runtime, "_runtime", engine)
+    from service.engine.linux.api import router
+    app = FastAPI()
+    app.include_router(router)
+    return SimpleNamespace(client=TestClient(app), engine=engine, here=here)
+
+
+def test_the_page_names_one_recommended_model_and_where_it_runs(page):
+    body = page.client.get("/engine/linux").json()
+    assert [(row["id"], row["recommended"], row["installed"]) for row in body["models"]] == [
+        (SMALL, False, False), (LARGE, True, False)]
+    assert body["device"]["name"] == "AMD Radeon RX 1" and body["device"]["recommend"] == "local"
+    assert [row["kind"] for row in body["devices"]] == ["gpu", "cpu"] and body["local"]
+
+
+def test_a_computer_too_small_is_sent_to_a_cloud_provider(page, monkeypatch):
+    monkeypatch.setattr(page.engine, "_read_memory", lambda: Memory(4096, 3000))
+    monkeypatch.setattr(page.engine, "_devices", [])
+    body = page.client.get("/engine/linux").json()
+    assert not body["local"] and "cloud provider" in body["no_local_reason"]
+    assert body["device"]["recommend"] == "cloud" and body["recommended"] is None
+
+
+def test_choices_are_saved_and_checked(page):
+    body = page.client.post("/engine/linux/choice", json={"model": SMALL, "device": "cpu:CPU"}).json()
+    assert body["choice"] == {"model": SMALL, "device": "cpu:CPU"}
+    assert page.client.post("/engine/linux/choice", json={"model": "../x"}).status_code == 422
+    assert page.client.post("/engine/linux/choice", json={}).status_code == 422
+    assert page.client.post("/engine/linux/choice", json={"model": ["x"]}).status_code == 422
+
+
+def test_downloading_takes_the_model_its_picture_reader_and_the_search_and_test_models(page, monkeypatch):
+    queued = []
+    monkeypatch.setattr(page.engine.downloads, "start", queued.append)
+    assert page.client.post("/engine/linux/download", json={"model": SMALL}).status_code == 200
+    pinned = layout.lock()
+    names = [asset.name for asset, _ in queued[0].files]
+    assert names == [pinned.selftest.file.name, pinned.models[0].file.name, pinned.models[0].projector.name,
+                     pinned.embedding.file.name]
+    assert page.client.post("/engine/linux/download", json={"model": "other"}).status_code == 422
+
+
+def test_removing_a_model_deletes_only_its_files(page, tmp_path):
+    model = layout.lock().models[0]
+    (tmp_path / model.file.name).write_bytes(b"x")
+    (tmp_path / "mine.gguf").write_bytes(b"x")
+    assert page.client.delete(f"/engine/linux/models/{SMALL}").status_code == 200
+    assert not (tmp_path / model.file.name).exists() and (tmp_path / "mine.gguf").exists()
+    assert page.client.delete("/engine/linux/models/..%2Fmine.gguf").status_code in (404, 422)

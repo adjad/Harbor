@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "engine": {
     "name": "llama.cpp",
     "license": "MIT",
@@ -9,26 +9,90 @@
     "server": "llama-server",
     "assets": {
       "x86_64": {
-        "name": "llama-b12977-bin-ubuntu-x64.tar.gz",
-        "size": 23770604,
-        "sha256": "59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b"
+        "name": "llama-b12977-bin-ubuntu-vulkan-x64.tar.gz",
+        "size": 36505403,
+        "sha256": "0c594d3959fc30b3bec61f7a6a488552bc78d97f3793ebd9e96400a4c168381a"
       },
       "aarch64": {
-        "name": "llama-b12977-bin-ubuntu-arm64.tar.gz",
-        "size": 19314037,
-        "sha256": "529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d"
+        "name": "llama-b12977-bin-ubuntu-vulkan-arm64.tar.gz",
+        "size": 29302450,
+        "sha256": "de471cf4f19b56cf41e08ea224ab821977a5d04073e493719e1b37fea0148611"
+      }
+    },
+    "cuda": {
+      "license": "MIT; NVIDIA CUDA Toolkit EULA for the runtime libraries",
+      "min_driver": "570.26",
+      "assets": {
+        "x86_64": [
+          {
+            "name": "llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz",
+            "size": 229754183,
+            "sha256": "894a5a682bf6dd95782b2f3225da8eb042ec99dc1d934b0d6d8ac1088a2b9ef9"
+          },
+          {
+            "name": "cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz",
+            "size": 594373580,
+            "sha256": "55bdcd57443b431f9397a7256dc9d292ceb9b001e452405be0d72662bc948964"
+          }
+        ]
       }
     }
   },
-  "model": {
-    "id": "gemma-4-E2B-it-qat-q4_0",
+  "models": [
+    {
+      "id": "gemma-4-E2B-it-qat-q4_0",
+      "label": "Gemma 4 E2B",
+      "license": "Apache-2.0",
+      "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+      "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+      "file": "gemma-4-E2B_q4_0-it.gguf",
+      "size": 3349516256,
+      "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+      "projector": {
+        "file": "gemma-4-E2B-it-mmproj.gguf",
+        "size": 986833664,
+        "sha256": "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
+      },
+      "context": 16384
+    },
+    {
+      "id": "gemma-4-E4B-it-qat-q4_0",
+      "label": "Gemma 4 E4B",
+      "license": "Apache-2.0",
+      "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+      "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+      "file": "gemma-4-E4B_q4_0-it.gguf",
+      "size": 5154941280,
+      "sha256": "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee",
+      "projector": {
+        "file": "gemma-4-E4B-it-mmproj.gguf",
+        "size": 991552256,
+        "sha256": "7498a37cb619e55f2fcf87eb931f56e99389ed6d432e4c5c66110694c0d65578"
+      },
+      "context": 16384
+    }
+  ],
+  "embedding": {
+    "id": "Qwen3-Embedding-0.6B-Q8_0",
+    "label": "Qwen3 Embedding 0.6B",
     "license": "Apache-2.0",
-    "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
-    "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
-    "file": "gemma-4-E2B_q4_0-it.gguf",
-    "size": 3349516256,
-    "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
-    "context": 16384
+    "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+    "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+    "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "size": 639150592,
+    "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+    "context": 8192
+  },
+  "selftest": {
+    "id": "stories15M-q4_0",
+    "label": "Device check",
+    "license": "MIT",
+    "repo": "ggml-org/tiny-llamas",
+    "revision": "99dd1a73db5a37100bd4ae633f4cfce6560e1567",
+    "file": "stories15M-q4_0.gguf",
+    "size": 19077344,
+    "sha256": "6151b1929d7f5aa3385d9ddef3393e55587c0a55de661562322bc51dfda93a04",
+    "context": 256
   },
   "python": {
     "name": "CPython",

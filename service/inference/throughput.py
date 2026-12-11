@@ -99,6 +99,9 @@ _CLASSES: dict[str, PerfClass] = {
 # Unknown chip: budgets as long as the slowest supported Mac's, features kept.
 _FALLBACK = PerfClass("unknown", 280, 22, known=False)
 
+# Linux before its first measurement: an older laptop processor.
+_LINUX_UNMEASURED = PerfClass("linux_unmeasured", 60, 6, known=False)
+
 _BRAND_RE = re.compile(r"\bM(\d+)(?:\s+(Pro|Max|Ultra))?\b", re.IGNORECASE)
 
 
@@ -142,11 +145,18 @@ def _brand() -> str:
 
 def perf_class() -> PerfClass:
     """This Mac's class: HARBOR_PERF_CLASS when set, else from the chip name.
-    Read once per process."""
+    Read once per process, except on Linux (the engine's own measurement)."""
     global _class
     forced = os.environ.get("HARBOR_PERF_CLASS", "").strip().lower()
     if forced:
         return _CLASSES.get(forced, _FALLBACK)
+    from service.engine.linux import managed
+    if managed():
+        # Measured on this computer, and different again after the engine changes device.
+        from service.engine.linux.runtime import current
+        speed = current().speed()
+        return (_LINUX_UNMEASURED if speed is None
+                else PerfClass("linux", speed.read_tps, speed.write_tps))
     with _lock:
         if _class is None:
             _class = classify(_brand())
