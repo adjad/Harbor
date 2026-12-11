@@ -6,9 +6,19 @@ permissions: {contents: read}
 jobs:
   probe:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        priority: [200, 100]
+        load: [0, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: |
+      - env:
+          P: ${{ matrix.priority }}
+          L: ${{ matrix.load }}
+        run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y $(python3 tests/linux/run.py packages)
-          for p in 200 100; do for r in default cairo; do for c in cold warm; do python3 tests/linux/shell/probe2.py $p $r $c; done; done; done
+          for i in $(seq "$L"); do timeout 100 python3 -c "while True: pass" & done
+          echo "LOAD $L"
+          python3 tests/linux/shell/probe2.py "$P" default cold
