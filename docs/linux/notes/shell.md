@@ -10,8 +10,10 @@
   Escape or no answer never counts as a yes.
 - If that happens while you are on another page, Ask gets a mark and a line at the bottom of the card takes you there.
 - A drafted text stays until you send it or throw it away, also when you ask something else meanwhile.
-- The status icon shows when Harbor is working, how much is due, and downloads.
+- The status icon shows when Harbor is working, how much is due, and downloads. On GNOME the extension's button in the
+  top bar replaces it: tap or click to open Harbor, right-click or hold for a menu with Settings and Quit.
 - `harbor ctl` opens and closes it, or starts Ask, voice or search, from your own shortcuts.
+- A screen reader says each answer when it is finished, unless Harbor's own voice reads it.
 - Works with the keyboard alone, with screen readers (package at-spi2-core), on sharp screens, and with animations
   turned off.
 
@@ -23,4 +25,8 @@
 - The clipboard is read only when you press a button or say yes, once each time.
 - Notifications go to your desktop, which may keep them in its own history.
 - A problem report is saved as a file on this computer. Harbor does not send it.
+- Nothing is read aloud while the screen is locked, as far as the desktop says that it is.
+- Resetting Harbor also empties the card: every page, draft, picture and file in it, its settings and its
+  notifications. Text you copied stays on the clipboard, and starting at login, desktop shortcuts and the GNOME
+  extension stay as you set them.
 - Nothing leaves the computer because of the card itself. A link opens in your browser when you press it.

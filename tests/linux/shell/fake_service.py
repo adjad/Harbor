@@ -1,7 +1,7 @@
 """Harbor's service, reduced to what the card needs, with invented data. Standard library only.
 
-It answers every question with one sentence, except one that asks to move files: that waits for
-the approval, like the real service, and says what was decided."""
+It answers every question with one sentence, except two. One that asks to move files waits for
+the approval, like the real service, and says what was decided. One that begins "Tell" drafts a text."""
 from __future__ import annotations
 
 import http.server
@@ -11,6 +11,7 @@ import shutil
 import socketserver
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 
@@ -19,7 +20,9 @@ class FakeService:
 
     app_key = "test-key"
 
-    def __init__(self) -> None:
+    def __init__(self, *, patience: float = 30, pause: float = 0) -> None:
+        """`patience`: seconds an approval waits. `pause`: seconds between the words of an answer."""
+        self.patience, self.pause = patience, pause
         self.calls: list[tuple[str, str, object]] = []
         self.decided: queue.Queue = queue.Queue()
         self.subscribers: list[queue.Queue] = []
@@ -114,10 +117,18 @@ class FakeService:
             self._event(request, {"type": "confirm", "id": "a1", "request_id": "r1", "tool": "move_file",
                                   "reason": "Harbor wants to move 1 file.", "preview": "~/Notes/boat.md → ~/Archive",
                                   "grantable": True, "scope_hint": "~/Notes"})
-            said = "I moved it to **Archive**." if self.decided.get(timeout=30) else "I left it where it was."
+            try:
+                said = "I moved it to **Archive**." if self.decided.get(timeout=self.patience) else "I left it where it was."
+            except queue.Empty:
+                self._event(request, {"type": "confirm_timeout", "id": "a1"})
+                said = "Nobody answered, so I left it where it was."
+        elif question.lower().startswith("tell"):
+            self._event(request, {"type": "message_draft", "to": "Priya", "text": "Hi Priya, I'm running ten minutes late."})
+            said = ""
         else:
             said = ("You have two things today:\n\n- **2:00 PM:** Call the library about the late book\n"
                     "- **5:30 PM:** Pick up the boat from *Priya*")
-        for word in said.split(" "):
+        for word in said.split(" ") if said else ():
+            time.sleep(self.pause)
             self._event(request, {"type": "delta", "text": word + " "})
         self._event(request, {"type": "done"})
