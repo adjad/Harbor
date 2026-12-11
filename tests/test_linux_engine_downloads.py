@@ -137,6 +137,9 @@ def test_the_nvidia_engine_is_offered_only_where_it_works(tmp_path):
     assert cuda.available(tmp_path, "aarch64")
 
 
+NVIDIA = {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"}
+
+
 def _archive(path, members):
     with tarfile.open(path, "w:gz") as out:
         for name, data in members.items():
@@ -150,23 +153,25 @@ def _archive(path, members):
 
 
 def test_only_the_server_and_its_libraries_leave_the_nvidia_archives(tmp_path):
-    engine = _archive(tmp_path / "a.tar.gz", {
-        "llama-b1/llama-server": b"e", "llama-b1/libggml-cuda.so": b"g", "llama-b1/LICENSE": b"l",
-        "llama-b1/llama-connect": b"x", "llama-b1/llama-cli": b"x", "llama-b1/llama": b"x", "llama-b1/rpc-server": b"x",
-        "llama-b1/llama-server.sh": b"x", "llama-b1/bin/llama-server": b"x", "llama-b1/libx.so.py": b"x"})
-    libraries = _archive(tmp_path / "b.tar.gz", {"cudart/libcudart.so.12": b"c", "cudart/libcublas.so.12.8.4": b"c",
-                                                 "cudart/nvidia-smi": b"x"})
+    others = ("llama-connect", "ggml-rpc-server", "libggml-rpc.so", "llama-cli", "llama", "libllama-cli-impl.so",
+              "llama-server.sh", "bin/llama-server", "libx.so")
+    engine = _archive(tmp_path / "a.tar.gz", {f"llama-b1/{name}": b"e" for name in (*cuda._NEEDED, *others)})
+    libraries = _archive(tmp_path / "b.tar.gz", {f"cudart/{name}": b"c" for name in (*NVIDIA, "nvidia-smi", "libcuda.so.1")})
     cuda.unpack([engine, libraries], tmp_path / "cuda")
-    assert sorted(path.name for path in (tmp_path / "cuda").iterdir()) == [
-        "LICENSE", "libcublas.so.12.8.4", "libcudart.so.12", "libggml-cuda.so", "llama-server"]
+    assert {path.name for path in (tmp_path / "cuda").iterdir()} == cuda._NEEDED | NVIDIA
 
 
-@pytest.mark.parametrize("members", [
-    {"x/llama-server": b"e"},                                                   # no CUDA library in it
-    {"x/llama-server": b"e", "x/libggml-cuda.so": b"g", "x/../../out": b"o"},   # outside the folder
-    {"x/llama-server": b"e", "x/libggml-cuda.so": b"g", "x/link": None}])       # a link to elsewhere
-def test_a_bad_nvidia_archive_leaves_nothing(tmp_path, members):
-    archive = _archive(tmp_path / "a.tar.gz", members)
+@pytest.mark.parametrize("lost", ["llama-server", "libggml-cuda.so", "libggml-cpu-haswell.so", "libcublasLt.so.12"])
+def test_an_nvidia_archive_without_a_needed_file_is_refused(tmp_path, lost):
+    archive = _archive(tmp_path / "a.tar.gz", {f"x/{name}": b"e" for name in (cuda._NEEDED | NVIDIA) - {lost}})
+    with pytest.raises(RuntimeError, match="incomplete"):
+        cuda.unpack([archive], tmp_path / "p" / "cuda")
+    assert not list((tmp_path / "p").iterdir())
+
+
+@pytest.mark.parametrize("extra", [{"x/../../out": b"o"}, {"x/link": None}])       # outside the folder; a link to elsewhere
+def test_a_bad_nvidia_archive_leaves_nothing(tmp_path, extra):
+    archive = _archive(tmp_path / "a.tar.gz", {**{f"x/{name}": b"e" for name in cuda._NEEDED | NVIDIA}, **extra})
     with pytest.raises(Exception):
         cuda.unpack([archive], tmp_path / "p" / "cuda")
     assert not list((tmp_path / "p").iterdir()) and not (tmp_path / "out").exists()

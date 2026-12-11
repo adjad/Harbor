@@ -16,7 +16,7 @@
   and say what to run.
 - Harbor starts without a model, so setup can download one. Where no model fits, it offers a cloud provider.
 - On a computer with a suitable NVIDIA card, setup offers an optional engine made for it (824 MB to download). Only
-  the model server, its libraries and their licences are kept from that download.
+  the model server and what it loads are kept from that download.
 
 ## Privacy
 
