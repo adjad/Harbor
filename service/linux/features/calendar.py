@@ -1,6 +1,8 @@
 """Calendars on Linux: Google, CalDAV servers, and .ics addresses and folders."""
 from __future__ import annotations
 
+import threading
+
 AREA = "calendar"
 TOOLS = {
     "get_upcoming": (), "get_past_events": (), "find_free_time": (), "plan_meeting": (),
@@ -21,12 +23,41 @@ def _writable(provider) -> bool:
     return provider.writes
 
 
+_known = threading.Lock()
+_asked = 0                  # how many times tools() has been asked
+_found: tuple[bool, bool] | None = None    # what the newest tools() found: (connected, writable)
+
+
 def tools() -> dict[str, str]:
+    global _asked, _found
     from service.providers.calendar import accounts, hub
+    with _known:
+        _asked += 1
+        turn = _asked
+        _found = None       # until this answer is in, nothing is known to be writable
     connected = accounts.providers()
+    writes = any(_writable(p) for p in connected)
+    with _known:
+        if _asked == turn:
+            _found = (bool(connected), writes)
     none = "" if connected else hub.NONE_CONNECTED
-    closed = none or ("" if any(_writable(p) for p in connected) else READ_ONLY)
+    closed = none or ("" if writes else READ_ONLY)
     return {"route_to_arrive": "", **dict.fromkeys(_READS, none), **dict.fromkeys(_WRITES, closed)}
+
+
+def can_change() -> bool:
+    """Whether a calendar change could work now (executors.ready). From what tools() last
+    found, so it waits for no file, keyring or network. tools() is asked again when an
+    account is connected here, and after a read that finds otherwise (stale())."""
+    found = _found
+    return found is not None and found[1] is True
+
+
+def stale(providers) -> bool:
+    """Whether the newest tools() answer no longer fits these accounts, as a read found them
+    (a Google sign-in, or calendar changes allowed or taken away). Reads the keyring for
+    Google, so call it off the event loop."""
+    return _found != (bool(providers), any(_writable(p) for p in providers))
 
 
 def doctor() -> list[tuple[str, str, str]]:
@@ -166,7 +197,7 @@ def start(app) -> None:
     from service.providers.calendar import executor, hub, tools as calendar_tools
     calendar_tools.install()
     for kind in executor.KINDS:
-        executors.register(kind, executor.handle, calls_begin=True)
+        executors.register(kind, executor.handle, calls_begin=True, can_run=can_change)
     events.listen("sync_assistant_sources_now", lambda event: hub.refresh_soon()
                   if "calendar" in (event.get("sources") or ["calendar"]) else None)
     _register_screens()

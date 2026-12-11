@@ -124,6 +124,7 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(accounts, "_made", {})
     monkeypatch.setattr(executor, "_one_at_a_time", None)
     monkeypatch.setattr(google, "providers", lambda: [])
+    monkeypatch.setattr(feature, "_found", None)
     with assistant_store.transaction() as db:
         db.execute("DELETE FROM commitments WHERE source='calendar'")
     for kind in executor.KINDS:
@@ -639,6 +640,79 @@ def test_tools_follow_what_the_account_allows(connect):
     connect(reader, Account())
     assert set(feature.tools().values()) == {""}
     assert feature.doctor()[0][1] == "limited"
+
+
+def test_a_change_can_run_only_with_an_account_harbor_can_change(connect, monkeypatch):
+    reader = Account("reader")
+    reader.writes = False
+    assert feature.can_change() is False                # nothing asked yet: not now
+    feature.tools()
+    assert feature.can_change() is False                # no account
+    connect(reader)
+    feature.tools()
+    assert feature.can_change() is False                # one Harbor can only read
+    connect(reader, Account())
+    feature.tools()
+    assert feature.can_change() is True
+
+    def broken():
+        raise OSError("the accounts file can't be read")
+    monkeypatch.setattr(accounts, "providers", broken)
+    with pytest.raises(OSError):
+        feature.tools()
+    assert feature.can_change() is False                # an answer that never came is not "yes"
+
+
+def test_an_older_answer_never_replaces_a_newer_one(monkeypatch):
+    reader = Account("reader")
+    reader.writes = False
+    calls = []
+
+    def providers():
+        calls.append(1)
+        if len(calls) == 1:                 # while this slow answer is read, a newer one comes
+            monkeypatch.setattr(accounts, "providers", lambda: [Account()])
+            feature.tools()
+            return [reader]
+        return [Account()]
+    monkeypatch.setattr(accounts, "providers", providers)
+    feature.tools()
+    assert feature.can_change() is True
+
+
+def test_can_change_asks_nothing_slow(connect, monkeypatch):
+    connect(Account())
+    feature.tools()
+    for name in ("providers", "_load", "saved"):
+        monkeypatch.setattr(accounts, name, lambda *_: pytest.fail("can_change read the accounts"))
+    monkeypatch.setattr(google, "can_write", lambda *_: pytest.fail("can_change asked Google"))
+    assert feature.can_change() is True
+
+
+async def test_start_registers_the_check_executors_ready_asks(connect, monkeypatch):
+    monkeypatch.setattr(events, "listen", lambda *_: lambda: None)
+    monkeypatch.setattr(executors, "_handlers", {})
+    monkeypatch.setattr(executors, "_checks", {})
+    monkeypatch.setattr(capabilities, "background", lambda work, name: work.close())
+    feature.start(SimpleNamespace())
+    feature.tools()
+    assert not any(executors.ready(None, kind) for kind in executor.KINDS)
+    connect(Account())
+    feature.tools()
+    assert all(executors.ready(None, kind) for kind in executor.KINDS)
+
+
+async def test_a_read_that_finds_other_accounts_asks_the_tools_again(connect, monkeypatch):
+    asked = []
+    monkeypatch.setattr(capabilities, "changed", lambda area=None: (asked.append(area), feature.tools()))
+    feature.tools()
+    await hub.read_and_post()
+    assert asked == []                                  # nothing new
+    connect(Account())                                  # as a Google sign-in elsewhere does
+    await hub.read_and_post()
+    assert asked == ["calendar"] and feature.can_change() is True
+    await hub.read_and_post()
+    assert asked == ["calendar"]                        # told once
 
 
 async def test_start_registers_every_write_and_one_loop(monkeypatch):
