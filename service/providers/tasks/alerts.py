@@ -48,11 +48,25 @@ def _body(event: dict, now: float) -> str:
     return f"{'Starting now' if lead == 'now' else lead[0].upper() + lead[1:]}, {_clock(when)}"
 
 
-async def _finish(sid: str, title: str) -> None:
-    """The Done button: the same checked action Ask uses, for the reminder as it is now."""
+def _time(row: dict) -> tuple:
+    """The time it is set for, whatever it was snoozed to."""
+    return row.get("due_ts"), row.get("due_date")
+
+
+async def _moved_on(title: str) -> None:
+    await notices.show("That reminder has another time now, so nothing was changed", title, key="reminder-problem")
+
+
+async def _finish(sid: str, title: str, rang: tuple | None) -> None:
+    """The Done button: the same checked action Ask uses, for the reminder as it is now. It may
+    be pressed hours later. A repeating one that has moved on is another time's, and finishing
+    that would keep it from ringing."""
     from service.assistant import outbox
     row = await asyncio.to_thread(reminders.get, sid)
     if row is None or row.get("completed_ts") is not None or row["title"] != title:
+        return
+    if row.get("repeat") and _time(row) != rang:
+        await _moved_on(title)
         return
     target = {"source_id": sid, "expected_title": row["title"], "expected_due_ts": due(row)}
     if row.get("due_date"):
@@ -62,7 +76,13 @@ async def _finish(sid: str, title: str) -> None:
         await notices.show("That reminder wasn't marked as done", title, key="reminder-problem")
 
 
-async def _snooze(sid: str) -> None:
+async def _snooze(sid: str, title: str, rang: tuple | None) -> None:
+    row = await asyncio.to_thread(reminders.get, sid)
+    if row is None or row.get("completed_ts") is not None:
+        return
+    if _time(row) != rang:                       # snoozing would take the place of its new time
+        await _moved_on(title)
+        return
     if await asyncio.to_thread(reminders.snooze, sid, time.time() + SNOOZE_S) is not None:
         feed.refresh_soon()
 
@@ -72,14 +92,17 @@ async def _show(event: dict, commitment: dict | None, now: float) -> bool:
     mine = (commitment or {}).get("source") == "reminders" and sid.startswith(PREFIX)
     actions, on_action = [], None
     if mine:
+        row = await asyncio.to_thread(reminders.get, sid)
+        rang = _time(row) if row and due(row) == float(event["when_ts"]) else None
         actions = [("done", "Done"), ("snooze", "Remind me in 10 minutes")]
 
         def on_action(action: str):
-            return _finish(sid, event["title"]) if action == "done" else (
-                _snooze(sid) if action == "snooze" else None)
+            return _finish(sid, event["title"], rang) if action == "done" else (
+                _snooze(sid, event["title"], rang) if action == "snooze" else None)
+    # No `expires`: the buttons would be refused from then on, and Done is as true an hour later.
     shown = await notices.show(
         event["title"], _body(event, now), key="reminder:" + event["event_id"],
-        sound="reminder", actions=actions, on_action=on_action, expires=event.get("expires_at"))
+        sound="reminder", actions=actions, on_action=on_action)
     if shown and mine:
         await asyncio.to_thread(reminders.mark_rang, sid, float(event["when_ts"]))
     return shown

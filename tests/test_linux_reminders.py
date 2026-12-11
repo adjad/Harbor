@@ -569,3 +569,54 @@ async def test_failed_is_said_only_when_the_file_proves_it(monkeypatch, kind, th
     monkeypatch.setattr(executor, "_find", read)
     said = await outbox.request(kind, payload)
     assert saved and said["status"] == ("succeeded" if then == "landed" else "unknown"), said
+
+
+# One alert per title and minute, whichever reminder it is for, so each test has its own title.
+
+async def pressed(desktop, number, button):
+    desktop.shown[number].on_action(button)
+    await asyncio.sleep(0.3)
+
+
+async def test_the_buttons_have_no_end(running, desktop):
+    await added("Ring the dentist", -5)
+    await alerts.step(assistant_store, hub)
+    assert desktop.shown[0].expires is None and desktop.shown[0].actions
+
+
+@pytest.mark.parametrize("button", ["done", "snooze"])
+@pytest.mark.parametrize("how", ["moved on", "done in Ask"])
+async def test_a_late_button_leaves_the_next_time_of_a_repeat_alone(running, desktop, button, how):
+    row = reminders.create(f"Take tablets, {how}, {button}", due_ts=time.time() - 5, repeat="FREQ=DAILY", now=time.time() - 60)
+    feed.refresh_soon()
+    await settled()
+    await alerts.step(assistant_store, hub)
+    if how == "done in Ask":
+        reminders.complete(row["id"])
+    else:
+        reminders.roll(time.time() + 86400)
+    after = reminders.get(row["id"])
+    assert after["due_ts"] > time.time()
+    await pressed(desktop, 0, button)
+    assert reminders.get(row["id"]) == after
+    assert desktop.shown[1].title == "That reminder has another time now, so nothing was changed"
+
+
+async def test_done_in_time_moves_a_repeat_to_its_next(running, desktop):
+    row = reminders.create("Take the evening tablets", due_ts=time.time() - 5, repeat="FREQ=DAILY", now=time.time() - 60)
+    feed.refresh_soon()
+    await settled()
+    await alerts.step(assistant_store, hub)
+    await pressed(desktop, 0, "done")
+    assert 86000 < reminders.get(row["id"])["due_ts"] - row["due_ts"] < 90100 and len(desktop.shown) == 1
+
+
+async def test_a_reminder_set_to_another_day_can_be_finished_but_not_snoozed_from_the_old_notice(running, desktop):
+    row = await added("Ring the garage", -5)
+    await alerts.step(assistant_store, hub)
+    later = time.time() + 5 * 86400
+    reminders.update(row["id"], title="Ring the garage", due_ts=later)
+    await pressed(desktop, 0, "snooze")
+    assert due(reminders.get(row["id"])) == later
+    await pressed(desktop, 0, "done")
+    assert reminders.get(row["id"])["completed_ts"]
