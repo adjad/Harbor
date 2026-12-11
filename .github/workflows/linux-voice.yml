@@ -1,0 +1,52 @@
+name: Linux voice
+
+# Voice on Linux (docs/linux/BUILD_PLAN.md, part `voice`): measures candidate speech models
+# on a hosted CPU. Generated speech only, no secrets, nothing published. Model files are
+# never put in the Actions cache: they would push out the engine's model.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['linux/voice']
+    paths:
+      - scripts/linux_voice_bench.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-voice-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the other workflows
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the speech runtime
+        run: |
+          python -m pip install --only-binary=:all: sherpa-onnx==2.0.4 sherpa-onnx-core==2.0.4 numpy==2.5.5
+      - name: Measure
+        run: |
+          python scripts/linux_voice_bench.py --work "$RUNNER_TEMP/bench"
+          cat "$RUNNER_TEMP/bench/results.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the results and the generated clips
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voice-bench
+          path: |
+            ${{ runner.temp }}/bench/results.*
+            ${{ runner.temp }}/bench/clips
+          retention-days: 14
+          if-no-files-found: warn
