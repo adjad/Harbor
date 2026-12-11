@@ -43,7 +43,7 @@ jobs:
       - name: Tests for these parts
         run: python -m pytest -q tests/test_linux_secrets.py tests/test_linux_sandbox.py
       - name: The keyring, for real
-        run: bash linux/jail/secrets_live_check.sh
+        run: bash linux/jail/with_test_keyring.sh python linux/jail/secrets_live_check.py --on-a-test-bus
       # As Ubuntu 24.04 ships: bubblewrap may not start, so this is the Landlock form.
       - name: The sandbox without Harbor's AppArmor profile
         run: |
