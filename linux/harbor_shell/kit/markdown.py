@@ -23,7 +23,7 @@ def open_web_page(uri: str) -> None:
 
 
 def copy_text(text: str) -> None:
-    Gdk.Display.get_default().get_clipboard().set(text)
+    Gdk.Display.get_default().get_clipboard().set(markdown_text.whole(text))
 
 
 class CodeBlock(Gtk.Box):
@@ -39,7 +39,7 @@ class CodeBlock(Gtk.Box):
         extra = actions(lang, code) if actions else []
         self.append(widgets.hbox(widgets.label(lang, "caption", tone="muted", weight="medium") if lang else None,
                                  widgets.spacer(), copy, *extra))
-        self.text = Gtk.Label(label=markdown_text.drawable(code), xalign=0, selectable=True, wrap=True,
+        self.text = widgets.Text(markdown_text.drawable(code), xalign=0, selectable=True, wrap=True,
                               wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["code-text"])
         self.append(self.text)
 
@@ -95,7 +95,7 @@ class Markdown(Gtk.Box):
         return marked.replace("<tt>", f"<span font_family='{_MONO}'>").replace("</tt>", "</span>")
 
     def _words(self, text: str, *classes: str, heading: bool = False) -> Gtk.Label:
-        widget = Gtk.Label(xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True,
+        widget = widgets.Text(xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True,
                            hexpand=True, css_classes=list(classes),
                            accessible_role=Gtk.AccessibleRole.HEADING if heading else Gtk.AccessibleRole.LABEL)
         widget.set_markup(self._markup(text))

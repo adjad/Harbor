@@ -690,7 +690,31 @@ def test_emphasis_rules():
     ("rm a\u2066b\u2069\u200b\ufeff\u200f", "rm a[U+2066]b[U+2069][U+200B][U+FEFF][U+200F]"),
     ("one\rtwo\x1b[0m", "one[U+000D]two[U+001B][0m"),
     ("one\r\ntwo", "one\ntwo"),
-    ("שלום 👩\u200d🚀 ❤\ufe0f می\u200cخواهم", "שלום 👩\u200d🚀 ❤\ufe0f می\u200cخواهم"),
+    ("ana@exa\u200cmple.com", "ana@exa[U+200C]mple.com"),
+    ("exa\u200dmple.com pay\ufe0fpal 1\ufe0f 2\u200d", "exa[U+200D]mple.com pay[U+FE0F]pal 1[U+FE0F] 2[U+200D]"),
+    ("https://بانک\u200cها.example", "https://بانک[U+200C]ها.example"),
+    ("سارا\u200cب@example.com", "سارا[U+200C]ب@example.com"),
+    ("❤\ufe0f\ufe0f 👩\u200d\u200d🚀 👩\u200dx", "❤\ufe0f[U+FE0F] 👩[U+200D][U+200D]🚀 👩[U+200D]x"),
+    ("می\u200c\u200cخواهم می\u200c \u200cمی", "می[U+200C][U+200C]خواهم می[U+200C] [U+200C]می"),
+    ("\u200d", "[U+200D]"),
+    ("🏴\U000e0067\U000e0062\U000e0078\U000e007f", "🏴[U+E0067][U+E0062][U+E0078][U+E007F]"),
+    ("half \ud83d an emoji", "half [U+D83D] an emoji"),
 ])
 def test_what_a_person_says_yes_to_hides_nothing(text, shown):
     assert md.exact(text) == shown
+
+
+@pytest.mark.parametrize("text", [
+    "שלום", "👩\u200d🚀", "👩🏽\u200d🚀", "👨\u200d👩\u200d👧\u200d👦", "🏳\ufe0f\u200d🌈", "🧔\u200d♂\ufe0f", "❤\ufe0f\u200d🔥",
+    "1\ufe0f\u20e3", "☺\ufe0e", "©\ufe0f", "🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f",
+    "می\u200cخواهم", "گزارش\u200cها.pdf", "۱۴۰۳ ه\u200d.", "क्\u200dष", "क्\u200c", "ന്\u200d", "ශ්\u200dරී", "র\u200d্য"])
+def test_emoji_and_scripts_that_need_a_joiner_are_shown_as_they_are(text):
+    assert md.exact(text) == text
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("plain 👩\u200d🚀", "plain 👩\u200d🚀"), ("a\ud83d", "a\ufffd"), ("\ude00b", "\ufffdb"), ("a\ud83d b", "a\ufffd b"),
+    ("\ud83d\ude00", "😀"), ("a\0b", "a\ufffdb"), ("caf\udce9.txt", "caf\ufffd.txt")])
+def test_any_text_can_be_given_to_gtk(text, shown):
+    assert md.whole(text) == shown
+    md.whole(text).encode()

@@ -658,7 +658,8 @@ to the Secret Service through SecretStorage in the service: `jeepney` for D-Bus 
 - Where no usable keyring exists, Harbor offers an encrypted file unlocked by a passphrase at
   launch (defined in the security file), never a plain file. Today's code keeps Google refresh
   tokens in `~/.moe/gmail.json` (0600) when `/usr/bin/security` is missing, and the OAuth client
-  secret is in that file on every platform; both move to the store.
+  secret is in that file on every platform; both move to the store. Until that is done Linux
+  refuses to connect a Google account.
 - Cloud provider keys are read today only through `/usr/bin/security`, and no service route can
   save one (the Mac app writes them), so M0 needs a Secret Service backend and a save route.
 

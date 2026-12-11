@@ -7,7 +7,7 @@ from typing import Any
 from ...kit import markdown_text, widgets as w
 from ...kit.chat import Composer, Transcript, bubble, question_leads
 from ...kit.markdown import Markdown, RollingMarkdown
-from .. import ConfirmCard
+from .. import SETTLE_SECONDS, ConfirmCard
 from . import attachments, rules
 from .cards import DraftCard, announcement, confirm_card, report_card
 from .model import AskModel, Chat, Turn
@@ -33,6 +33,8 @@ class AskView(Gtk.Box):
         self._live_key: Any = None
         self._answer_seen = False
         self._card: Any = None
+        self._waits: dict[str, Any] = {}
+        self._above: tuple = ()
         self._listed: list[str] = []
         self._offered: list[str] = []
         self._again: list[str] = []
@@ -41,6 +43,7 @@ class AskView(Gtk.Box):
         ctx.events.on("speaking", self.voice.spoke)
         ctx.events.on("abilities", self._abilities)
         ctx.events.on("hotkeys", self._shortcut)
+        ctx.events.on("moved", self._moved)
         ctx.on_show(self._show)
         ctx.on_hide(self._hide)
         self._service(ctx.shell.service())
@@ -116,6 +119,7 @@ class AskView(Gtk.Box):
         if isinstance(saved, str) and saved:
             self.model.open_chat(Chat(saved, str(args.get("title") or "")))
         self._draw()
+        self._moved()
         if self.model.turns and not self.model.busy:
             self._to_reply()
         if args.get("voice"):
@@ -124,6 +128,23 @@ class AskView(Gtk.Box):
             self.look()
         else:
             self.composer.focus()
+
+    def _moved(self, _event: Any = None) -> None:
+        """What was under the pointer may not be what is there now."""
+        self._in_sight("approval", self.model.pending, self.card_slot)
+        self._in_sight("draft", self.model.draft, self.draft_slot)
+
+    def _in_sight(self, which: str, card: Any, slot: Gtk.Box) -> None:
+        """No yes counts until the card has been on the screen for a moment."""
+        stop = self._waits.pop(which, None)
+        if stop:
+            stop()
+        widget = slot.get_first_child()
+        if card is not None:
+            self.model.drawn(card, in_sight=False)
+            if widget is not None:
+                self._waits[which] = w.when_settled(
+                    widget, widget.yes, SETTLE_SECONDS, lambda: self.model.drawn(card))
 
     def _hide(self) -> None:
         self.voice.cancel()
@@ -253,6 +274,8 @@ class AskView(Gtk.Box):
         self._draw_voice()
         self._draw_commands()
         self._draw_service()
+        if not m.pending:
+            self.ctx.attention_over()
         talking = bool(m.turns) or m.busy
         self.home.set_visible(not talking)
         self.talk.set_visible(talking)
@@ -474,7 +497,11 @@ class AskView(Gtk.Box):
 
     def _draw_live(self) -> None:
         m = self.model
-        self.line.set_visible(m.busy and not m.pending and not m.answer)
+        above = (len(m.turns), m.busy and not m.pending and not m.answer, m.pending and m.pending.action)
+        if above != self._above:        # what stands above a draft has changed, so the draft moves
+            self._above = above
+            self._in_sight("draft", m.draft, self.draft_slot)
+        self.line.set_visible(above[1])
         self.line.words.set_text(m.working_line)
         if self._card is not m.pending:
             self._card = m.pending
@@ -482,17 +509,17 @@ class AskView(Gtk.Box):
             if m.pending:
                 card = confirm_card(m, m.pending)
                 self.card_slot.append(card)
-                m.drawn(m.pending)
                 w.announce(self, announcement(m.pending), urgent=True)
                 self.talk.to_end()
+            self._in_sight("approval", m.pending, self.card_slot)
         self.card_slot.set_visible(m.pending is not None)
         drawn = self.draft_slot.get_first_child()
         if m.draft is None or drawn is None or drawn.draft is not m.draft:
             w.clear(self.draft_slot)
             if m.draft:
                 self.draft_slot.append(DraftCard(m, m.draft))
-                m.drawn(m.draft)
                 self.talk.to_end()
+            self._in_sight("draft", m.draft, self.draft_slot)
         else:
             drawn.update()
         self.draft_slot.set_visible(m.draft is not None)

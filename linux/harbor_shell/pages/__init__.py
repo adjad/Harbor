@@ -118,7 +118,10 @@ class Events(Protocol):
 
         "service" is Harbor's own: {"state": "starting" | "ready" | "down", "detail": one line},
         sent when it changes; `shell.service()` has the state now. "abilities" follows a change in
-        what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says."""
+        what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says. "moved": the page has
+        just moved, or come back from behind another window or a question, so a press may have been
+        meant for what was there before. A button that does something for good should wait again:
+        `kit.widgets.when_settled` with SETTLE_SECONDS."""
 
 
 class Shell(Protocol):
@@ -186,7 +189,10 @@ class PageContext(Protocol):
         """Whether a page is here and usable ("ideate"), or an ability: "look", "voice"."""
     def attention(self, sentence: str) -> None:
         """Harbor is waiting for the person on this page. Opens the card without taking the
-        keyboard when it is closed, and tells a screen reader."""
+        keyboard when it is closed, and tells a screen reader. While another page is open, this
+        page's tab is marked and a line under that page leads here, until `attention_over`."""
+    def attention_over(self) -> None:
+        """It waits no longer. Harmless when it never did."""
     def resize(self) -> None: ...
 
     def confirm(self, card: ConfirmCard, done: Callable[[Answer], Any] | None = None) -> Answer | None:

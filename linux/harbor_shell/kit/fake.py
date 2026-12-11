@@ -205,6 +205,7 @@ class FakeContext:
         self.save_path: str | None = None
         self.abilities: set[str] = set()
         self.asked_for: list[str] = []
+        self.waiting = ""
         self.count = 0
         self.resizes = 0
         self._show: list[Callable] = []
@@ -268,6 +269,10 @@ class FakeContext:
 
     def attention(self, sentence):
         self.asked_for.append(sentence)
+        self.waiting = sentence
+
+    def attention_over(self):
+        self.waiting = ""
 
     def resize(self):
         self.resizes += 1

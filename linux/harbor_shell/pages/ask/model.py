@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ...kit.markdown_text import whole
 from .. import SETTLE_SECONDS
 from . import rules
 from .rules import Attachment, Prompt
@@ -87,8 +88,8 @@ class Confirm:
     scope: str = ""
     preview: str = ""
     earlier_allow: bool = False
-    drawn: float = 0.0
-    """When it appeared: see `_settled`."""
+    drawn: float | None = None
+    """When it came into sight, or None while it is not: see `_settled`."""
 
 
 @dataclass
@@ -100,11 +101,19 @@ class Draft:
     state: str = "draft"
     """"draft", "sending", "sent", "failed" or "unknown" (may have gone out: never sent again)."""
     status: str = ""
-    drawn: float = 0.0
+    drawn: float | None = None
 
     @property
     def can_send(self) -> bool:
         return self.state in ("draft", "failed") and bool(self.text.strip())
+
+    @property
+    def line(self) -> str:
+        """What the chat says about it."""
+        who = self.to or "the recipient"
+        if self.state == "discarded":
+            return f"The text to {who} was discarded. It was not sent."
+        return f"Text to {who}: {self.status}" if self.status else f"Drafted a text to {who}. It goes only when you press Send."
 
 
 @dataclass(frozen=True)
@@ -115,7 +124,7 @@ class Chat:
 
 class AskModel:
     def __init__(self, ctx: Any, changed: Callable[[], Any] = lambda: None, *,
-                 now: Callable[[], float] = time.time):
+                 now: Callable[[], float] = time.monotonic):
         self.ctx, self.changed, self._now = ctx, changed, now
         self.box = ""
         self.attachment: Attachment | None = None
@@ -153,6 +162,7 @@ class AskModel:
         self.loop_turn = False
         self.details = Details()
         self.trace = ""
+        self._drafted: Draft | None = None
         self._spoken = False
         self.started = 0.0
 
@@ -370,7 +380,9 @@ class AskModel:
             self._retry = None
         self.turns.append(Turn("user", prompt.shown))
         self._clear_turn()
-        self.pending = self.draft = None
+        self.pending = None
+        if self.draft and self.draft.state == "sent":
+            self.draft = None       # any other is still the person's to send, read or throw away
         self.phase, self.started = ROUTING, self._now()
         self.details.started = self.started
         self._spoken = prompt.by_voice
@@ -446,7 +458,8 @@ class AskModel:
                 self.activity.append("No answer in time, so it was declined")
         elif kind == "message_draft":
             self._drafts += 1
-            self.draft = Draft(self._drafts, _text(event, "to"), _text(event, "text"))
+            self._put_away_draft()
+            self.draft = self._drafted = Draft(self._drafts, whole(_text(event, "to")), whole(_text(event, "text")))
             self.phase = STREAMING
         elif kind == "heartbeat":
             self.beats += 1
@@ -472,10 +485,8 @@ class AskModel:
     def _done(self, turn: int) -> None:
         if self.answer.strip():
             reply = Turn("assistant", self.answer.strip(), self.activity, rolls=self.rolls)
-        elif self.draft:
-            who = self.draft.to or "the recipient"
-            reply = Turn("assistant", f"Drafted a text to {who}. It goes only when you press Send.",
-                         self.activity, draft=self.draft.id)
+        elif self._drafted:
+            reply = Turn("assistant", self._drafted.line, self.activity, draft=self._drafted.id)
         else:
             reply = Turn("assistant", "The model returned an empty answer.", self.activity, error=True)
         if not reply.error and self.ctx.can("voice"):
@@ -487,6 +498,8 @@ class AskModel:
         self.details.finished = self._now()
         reply.details, reply.trace = self.details, self.trace
         self.turns.append(reply)
+        if self._drafted and not reply.draft:       # the answer had words of its own
+            self.turns.append(Turn("assistant", self._drafted.line, draft=self._drafted.id))
         self._settle()
         following = self.queue.complete(turn)
         if following:
@@ -579,13 +592,14 @@ class AskModel:
         self._answer(card, allow, always, retried=False)
         self.changed()
 
-    def drawn(self, card: "Confirm | Draft") -> None:
-        """The view has just put this card on the screen."""
-        card.drawn = self._now()
+    def drawn(self, card: "Confirm | Draft", *, in_sight: bool = True) -> None:
+        """The view says when this card came into sight, and when it left it or moved."""
+        card.drawn = self._now() if in_sight else None
 
     def _settled(self, card: "Confirm | Draft") -> bool:
-        """False while a press may still have been meant for what was there before the card."""
-        return not 0 <= self._now() - card.drawn < SETTLE_SECONDS      # below 0: the clock was set back
+        """False while nobody has seen the card, or a press may still have been meant for what was
+        there before it."""
+        return card.drawn is not None and self._now() - card.drawn >= SETTLE_SECONDS
 
     def _answer(self, card: Confirm, allow: bool, always: bool, *, retried: bool) -> None:
         body = {"session_id": card.session, "action_id": card.action, "approved": allow,
@@ -629,17 +643,42 @@ class AskModel:
                 "session_id": card.session, "action_id": card.action, "approved": False, "scope": "once",
                 **({"request_id": card.request} if card.request else {})})
 
-    def edit_draft(self) -> None:
+    def _outdated(self, pressed: Draft | None) -> bool:
+        """`of` is the draft whose card was pressed: a late press on an old one never acts on the next."""
+        if pressed is None or pressed is self.draft:
+            return False
+        self.ctx.notice("That draft isn't here any more. Nothing was done.")
+        return True
+
+    def edit_draft(self, *, of: Draft | None = None) -> None:
+        if self._outdated(of):
+            return
         if self.draft and self.draft.state in ("draft", "failed"):
             self.draft.editing = not self.draft.editing
             self.changed()
 
-    def discard_draft(self) -> None:
+    def discard_draft(self, *, of: Draft | None = None) -> None:
+        if self._outdated(of):
+            return
         if self.draft and self.draft.state != "sending":
-            self.draft = None
+            self._put_away_draft()
             self.changed()
 
-    def send_draft(self) -> None:
+    def _put_away_draft(self) -> None:
+        """The chat never goes on saying that a text waits for Send when its card has gone."""
+        draft, self.draft = self.draft, None
+        if draft and draft.state in ("draft", "failed"):
+            draft.state = "discarded"
+            self._say_of(draft)
+
+    def _say_of(self, draft: Draft) -> None:
+        for turn in self.turns:
+            if turn.draft == draft.id:
+                turn.text = draft.line
+
+    def send_draft(self, *, of: Draft | None = None) -> None:
+        if self._outdated(of):
+            return
         draft = self.draft
         if draft is None or not draft.can_send or not self._settled(draft):
             return
@@ -648,12 +687,9 @@ class AskModel:
 
         def replied(status: int, body: Any) -> None:
             draft.state, draft.status = rules.draft_outcome(status, body)
-            line = f"Text to {draft.to or 'the recipient'}: {draft.status}"
-            for turn in self.turns:
-                if turn.draft == draft.id:
-                    turn.text = line
+            self._say_of(draft)
             if self.draft is not draft:
-                self.ctx.notice(line, bad=draft.state != "sent")
+                self.ctx.notice(draft.line, bad=draft.state != "sent")
             self.changed()
 
         self.ctx.api.post("/assistant/send_message_draft", {"to": draft.to, "text": draft.text}, replied)

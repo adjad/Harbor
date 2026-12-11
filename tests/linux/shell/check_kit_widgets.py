@@ -18,7 +18,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk  # noqa: E402
 
-from harbor_shell.kit import gallery, shot, theme, widgets as w  # noqa: E402
+from harbor_shell.kit import gallery, markdown, shot, theme, widgets as w  # noqa: E402
 from harbor_shell.kit.markdown import Markdown, RollingMarkdown  # noqa: E402
 
 assert Gtk.init_check()
@@ -140,6 +140,68 @@ def test_a_growing_answer_keeps_the_blocks_it_has():
     assert [b for b, _ in view._blocks] == [b for b, _ in fresh._blocks]
     view.set_text("")
     assert view.get_first_child() is None
+
+
+def test_any_text_can_be_drawn():
+    """Half an emoji and a NUL: GTK refuses the one and ends the text at the other."""
+    bad, shown_as = "a\ud83d\0z", "a\ufffd\ufffdz"
+    for widget in (w.label(bad), w.heading(bad), w.row(bad, bad), w.button(bad, tip=bad), w.tag(bad.upper()),
+                   w.empty_state(bad, bad), w.icon_button("close", bad), Markdown(f"{bad}\n\n- {bad}\n\n```\n{bad}\n```")):
+        assert widget is not None
+    label = w.label("")
+    for give in (label.set_text, label.set_label, label.set_markup):
+        give(bad)
+        assert label.get_text() == shown_as
+    button = w.button("Send")
+    w.set_title(button, bad)
+    w.announce(button, bad)
+    for field in (w.Field(bad, bad, bad), w.Field(bad, bad, bad, multiline=True)):
+        assert field.text == shown_as
+        field.set_placeholder(bad)
+
+
+def test_a_mark_on_a_tab_moves_nothing_and_is_spoken():
+    tabs = w.Segmented([("a", "Ask"), ("b", "Brief", 2)], "b", name="Tabs")
+    window = shown(tabs)
+    before = [(b.get_x(), b.get_width()) for b in (t.compute_bounds(window)[1] for t in tabs._buttons.values())]
+    tabs.set_mark("a", True)
+    shot.settle(100)
+    assert before == [(b.get_x(), b.get_width()) for b in (t.compute_bounds(window)[1] for t in tabs._buttons.values())]
+    assert tabs._marks == {"a"}
+    tabs.set_mark("a", False)
+    assert not tabs._marks
+    window.destroy()
+
+
+BAD_LINKS = ("file:///tmp/x", "https://evil.example\\@bank.example/", "", "mailto:a@example.com", "javascript:alert(1)",
+             "data:text/html,x", "smb://host/x", "https://", "http:/x", "//example.com", "https://exa\u200bmple.com/")
+
+
+@pytest.mark.parametrize("text", ["[a](https://example.com/x)", "# [a](https://example.com/x)", "- [a](https://example.com/x)",
+                                  "| T |\n|---|\n| [a](https://example.com/x) |"])
+def test_every_kind_of_block_checks_a_link_again_when_it_is_pressed(text):
+    look.set(reduced_motion=True)
+    for kind in (Markdown, RollingMarkdown):
+        opened = []
+        view = kind(text, open_link=opened.append)
+        linked = [x for x in walk(view) if isinstance(x, Gtk.Label) and "<a href" in x.get_label()]
+        assert len(linked) == 1
+        for bad in BAD_LINKS:
+            assert linked[0].emit("activate-link", bad), "GTK must not open it either"
+        assert opened == []
+        linked[0].emit("activate-link", "https://example.com/x")
+        assert opened == ["https://example.com/x"]
+
+
+def test_the_kits_own_opener_takes_only_web_pages(monkeypatch):
+    opened = []
+    monkeypatch.setattr(markdown.Gio, "AppInfo", type("AppInfo", (), {
+        "launch_default_for_uri": staticmethod(lambda uri, _context: opened.append(uri))}))
+    for bad in BAD_LINKS:
+        markdown.open_web_page(bad)
+    assert opened == []
+    markdown.open_web_page("https://example.com/x")
+    assert opened == ["https://example.com/x"]
 
 
 def test_an_answers_link_goes_through_the_one_opener():
