@@ -260,6 +260,9 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         return _action_preview(tool, args)
     if tool == "cancel_scheduled_send":
         return _cancel_scheduled_preview(args)
+    if tool == "browser_action":
+        from service.browser.link.tools import card
+        return card(args)
     if tool not in _OUTBOUND_PREVIEW_TOOLS:
         # Mail written through the Google tools helper: the card shows its text, with the
         # "Drafted with Harbor" line already added (service/mail_mark.py).
