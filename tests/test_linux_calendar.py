@@ -3,6 +3,7 @@ same tools, receipts and store as the Mac's. The account is a fake that can fail
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from datetime import datetime, timedelta
@@ -321,6 +322,89 @@ async def test_past_events_and_free_time_read_the_same_calendar(mine):
     said = await call("find_free_time", period="tomorrow", minutes=30)
     asker()
     assert "error" not in said.casefold() and "12" in said
+
+
+@contextlib.contextmanager
+def meeting(mine):
+    """A request in a conversation, with the calendar read when a tool asks for it."""
+    from service.memory.capture import current_source
+    from service.tools import schedule_extras
+    schedule_extras._meeting_capabilities.clear()
+    asker = events.listen("sync_assistant_sources_now",
+                          lambda e: capabilities.background(hub.read_and_post(), "read"))
+    handle = current_source.set({"source_type": "user_request", "source_id": "request.sam",
+                                 "session_id": "session.sam", "quote": "Create a private calendar block after the dentist tomorrow."})
+    noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    mine.put("d", "Dentist", noon.timestamp(), 45)
+    try:
+        yield noon.timestamp()
+    finally:
+        current_source.reset(handle)
+        asker()
+        schedule_extras._meeting_capabilities.clear()
+
+
+async def plan(**more):
+    await hub.read_and_post()
+    said = await call("plan_meeting", title="Write notes", duration_min=30, **more)
+    return json.loads(said[said.index("{"):])
+
+
+async def commit(args):
+    from service.tools import schedule_extras
+    with schedule_extras.approved_private_meeting(args):
+        return await call("commit_private_meeting", **args)
+
+
+async def test_a_block_after_a_meeting_is_planned_then_created_once_approved(mine):
+    with meeting(mine) as noon:
+        args = (await plan(after_event_title="Dentist", event_period="tomorrow", offset_minutes=15))["commit_args"]
+        assert mine.sent == []
+        assert (await call("commit_private_meeting", **args)).startswith("(error") and mine.sent == []
+        args = (await plan(after_event_title="Dentist", event_period="tomorrow", offset_minutes=15))["commit_args"]
+        assert (await commit(args)).startswith("Private calendar block created")
+        row = next(r for r in mine.rows.values() if r["title"] == "Write notes")
+        assert (row["when_ts"], row["end_ts"]) == (noon + 3600, noon + 5400)
+        with pytest.raises(ValueError, match="already used"):
+            await commit(args)
+        assert mine.sent == ["create"]
+
+
+async def test_a_planned_block_is_not_made_over_a_meeting_that_came_since(mine):
+    with meeting(mine) as noon:
+        args = (await plan(when_iso=iso(noon + 7200)))["commit_args"]
+        mine.put("n", "Board call", noon + 7200)
+        said = await commit(args)
+        assert "no event created" in said and mine.sent == [], said
+        assert "commit_args" not in await plan(when_iso=iso(noon + 7200))
+
+
+async def test_a_planned_block_waits_out_a_read_but_not_a_calendar_that_went_away(mine):
+    with meeting(mine) as noon:
+        args = (await plan(when_iso=iso(noon + 7200)))["commit_args"]
+        await hub.read_and_post()                        # the next routine read, nothing new in it
+        assert (await commit(args)).startswith("Private calendar block created")
+        args = (await plan(when_iso=iso(noon + 10800)))["commit_args"]
+        mine.down = ProviderError("The server didn't answer.")
+        assert "no event created" in await commit(args) and mine.sent == ["create"]
+
+
+async def test_a_planned_block_is_not_made_while_the_calendar_keeps_changing(mine):
+    with meeting(mine) as noon:
+        args = (await plan(when_iso=iso(noon + 7200)))["commit_args"]
+        mine.before_read = lambda: setattr(hub, "_generation", hub._generation + 1)     # as a write does
+        assert "changing right now" in await commit(args) and mine.sent == []
+
+
+async def test_a_planned_block_whose_answer_is_lost_is_never_sent_twice(mine):
+    with meeting(mine) as noon:
+        args = (await plan(when_iso=iso(noon + 7200)))["commit_args"]
+        mine.lose, mine.ignore = "create", "create"
+        said = await commit(args)
+        assert "outcome unknown" in said and mine.sent == ["create"]
+        with pytest.raises(ValueError, match="already used"):
+            await commit(args)
+        assert mine.sent == ["create"]
 
 
 async def test_the_descriptions_name_no_mac(mine):

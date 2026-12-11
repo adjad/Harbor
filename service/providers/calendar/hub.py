@@ -153,6 +153,15 @@ async def _post(body: dict) -> None:
     await ingest.ingest_calendar({"source": "calendar", "events": [], **body})
 
 
+async def read_now() -> bool:
+    """Read again before something is decided on it. A read that fails is posted as that, so
+    whoever asked sees a calendar that isn't current. False when changes kept overlapping it."""
+    for _ in range(3):
+        if await read_and_post():
+            return True
+    return False
+
+
 async def read_and_post() -> bool:
     """One read of everything. False when it has to be made again (a change of Harbor's
     own overlapped it)."""
