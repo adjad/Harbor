@@ -22,11 +22,12 @@ jobs:
     timeout-minutes: 170
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 6
       matrix:
         model: [0]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    name: toolbench (model ${{ matrix.model }}, ${{ matrix.shard }})
+        arm: [full, short]
+        shard: [0, 1, 2, 3, 4]
+    name: toolbench (${{ matrix.arm }}, ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,10 +68,11 @@ jobs:
       - name: Run
         env:
           SHARD: ${{ matrix.shard }}
-        run: bash scripts/linux_engine_lab/toolbench.sh "$SHARD" 8
+          ARM: ${{ matrix.arm }}
+        run: bash scripts/linux_engine_lab/toolbench.sh "$SHARD" 5
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: toolbench-${{ matrix.model }}-${{ matrix.shard }}
+          name: toolbench-${{ matrix.arm }}-${{ matrix.shard }}
           path: lab-out
           retention-days: 30

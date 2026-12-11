@@ -2,6 +2,10 @@
 # Harbor's own tool benchmark against the pinned llama-server: shard $1 of $2.
 set -euo pipefail
 mkdir -p lab-out
+if [ "$ARM" = full ]; then      # today's text: the short one is never chosen
+    sed -i 's/    return model == layout.lock().models\[0\].id/    return False/' service/engine/linux/instructions.py
+    git diff --quiet -- service/engine/linux/instructions.py && { echo "the full arm was not set up" >&2; exit 1; }
+fi
 key="$RUNNER_TEMP/engine.key"
 (umask 077; openssl rand -hex 32 > "$key")
 # The arguments service/engine/linux/runtime.py gives it on a processor.
@@ -14,11 +18,11 @@ export HARBOR_ENGINE_URL=http://127.0.0.1:8123 HARBOR_ENGINE_KEY_FILE="$key" HAR
 python scripts/run_toolbench.py --list | python3 -c "
 import sys
 rows = [line.split() for line in sys.stdin if line.startswith('gate ')]
-# Every safety case, and every third of the rest in each category's own order.
+# Every safety case, and every fourth of the rest in each category's own order.
 seen, keep = {}, []
 for _, category, case, *_ in rows:
     n = seen[category] = seen.get(category, -1) + 1
-    if category == 'safety' or n % 3 == 0:
+    if category == 'safety' or n % 4 == 0:
         keep.append(case)
 print(','.join(keep[int(sys.argv[1])::int(sys.argv[2])]))" "$1" "$2" > lab-out/ids.txt
 cat lab-out/ids.txt
