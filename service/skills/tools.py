@@ -370,6 +370,10 @@ def register_skill_tools(skills: dict) -> list[str]:
     return apply_skill_tools(plan_skill_tools(skills))
 
 
+# Linux: the skills' own tools were left out because no sandbox was proven yet.
+held_back = False
+
+
 def plan_skill_tools(skills: dict) -> list[tuple]:
     """The tools register_skill_tools would add: (name, description, schema, runner).
 
@@ -379,8 +383,10 @@ def plan_skill_tools(skills: dict) -> list[tuple]:
     apply_skill_tools, on the loop, is what changes REGISTRY."""
     if hostplatform.IS_LINUX:
         from service.linux import sandbox as linux_sandbox
-        if linux_sandbox.known()[0] == "missing":
-            return []                   # each could only refuse, so none is offered
+        global held_back
+        held_back = linux_sandbox.known()[0] != "ready"
+        if held_back:
+            return []       # none until a sandbox is proven, which reads the skills again
     planned: list[tuple] = []
     # Tool names already claimed in this pass, by skill: a later skill may not
     # take one over (standing grants are keyed by tool name; pentest #23).

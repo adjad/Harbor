@@ -51,10 +51,13 @@ DEPENDENCIES = {
         "depends": ["python3 (>= 3.11)", "python3-gi", "python3-gi-cairo", "gir1.2-gtk-4.0 (>= 4.14)",
                     "gir1.2-adw-1 (>= 1.4)", "bubblewrap", "libgomp1", "libssl3t64 | libssl3",
                     "libstdc++6", "ca-certificates"],
-        "recommends": ["gnome-keyring | kwalletmanager | keepassxc", "libglib2.0-bin", "xdg-utils",
+        "recommends": ["gnome-keyring | kwalletmanager | keepassxc", "gir1.2-gtk4layershell-1.0",
+                       "at-spi2-core",       # for screen readers
+                       "fonts-inter",        # the typeface Harbor is drawn for; others stand in
+                       "libglib2.0-bin", "xdg-utils",
                        "wireplumber", "pipewire-bin | pulseaudio-utils", "speech-dispatcher", "ffmpeg", "tesseract-ocr",
                        "gocryptfs", "fuse3", "libvulkan1", "mesa-vulkan-drivers"],
-        "suggests": ["gir1.2-gtk4layershell-1.0", "wl-clipboard", "xclip", "grim", "slurp", "maim",
+        "suggests": ["wl-clipboard", "xclip", "grim", "slurp", "maim",
                      "plocate", "brightnessctl", "kdeconnect"],
     },
     "rpm": {
@@ -64,18 +67,25 @@ DEPENDENCIES = {
                     "bubblewrap", "libgomp.so.1()(64bit)", "libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)",
                     "libstdc++.so.6()(64bit)", "ca-certificates"],
         "recommends": ["(gnome-keyring or kwalletmanager or keepassxc)", _rpm("typelib-1_0-Gtk4LayerShell-1_0", "gtk4-layer-shell"),
-                       "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
+                       "at-spi2-core", "(rsms-inter-fonts or inter-fonts)", "xdg-utils", "wireplumber", "pipewire-utils", "speech-dispatcher", "gocryptfs",
+                       _rpm("glib2-tools", "glib2"),       # glib-compile-schemas, for the GNOME extension's keys
                        _rpm("tesseract-ocr", "tesseract"),
                        "fuse3", "(vulkan-loader or libvulkan1)"],
         "suggests": ["wl-clipboard", "xclip", "grim", "slurp", "maim", "plocate", "brightnessctl"],
     },
     "archlinux": {
-        "depends": ["python>=3.11", "python-gobject", "python-cairo", "gtk4", "libadwaita",
+        "depends": ["python>=3.11", "python-gobject", "python-cairo", "gtk4", "libadwaita", "gtk4-layer-shell",
                     "bubblewrap", "gcc-libs", "openssl", "ca-certificates"],
         "recommends": [], "suggests": [],
     },
 }
 # Arch has no "recommends"; its post-install note points at `harbor doctor` instead.
+
+
+# Harbor's own gtk4-layer-shell is only for what has no package of it: Ubuntu 24.04, which shares
+# its .deb with Debian. Harbor uses the distribution's first. Arch depends on its own; the .rpm only
+# recommends it, as RHEL 10 has none and Harbor opens as a plain window there.
+OWN_LAYER_SHELL = (f"{PREFIX}/lib/harbor/layer-shell",)
 
 
 class PackageError(RuntimeError):
@@ -100,25 +110,32 @@ def stage(tree: Path, into: Path) -> Path:
     shutil.move(str(tree), home)
     (home / "install.sh").unlink()          # the per-user installer; the package manager does its work here
     share = top / "usr" / "share"
-    for name in ("applications", "icons", "metainfo", "doc"):
+    for name in ("applications", "dbus-1", "icons", "metainfo", "doc"):
         source = home / "share" / name
         if source.is_dir():
             share.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), share / name)
     # The service and `harbor doctor` look for the documents beside the tree.
     (home / "share" / "doc").symlink_to("/usr/share/doc")
-    entry = share / "applications" / f"{APP_ID}.desktop"
-    entry.write_text(entry.read_text(encoding="utf-8").replace("@EXEC@", "/usr/bin/harbor"), encoding="utf-8")
+    for entry in (share / "applications" / f"{APP_ID}.desktop", share / "dbus-1" / "services" / f"{APP_ID}.service"):
+        entry.write_text(entry.read_text(encoding="utf-8").replace("@EXEC@", "/usr/bin/harbor"), encoding="utf-8")
     (top / "usr" / "bin").mkdir()
     (top / "usr" / "bin" / "harbor").symlink_to(f"{PREFIX}/bin/harbor")
     return top
+
+
+# Off until the sandbox's part has shown on Ubuntu that the profile gives an ordinary account nothing
+# new: a loaded profile may be usable by its name (aa-exec), whoever may start harbor-bwrap. Before
+# it goes on, postinstall.sh must also switch the profile off where there is no copy, through
+# /etc/apparmor.d/disable, and leave an administrator's own such link alone.
+SHIP_APPARMOR_PROFILE = False
 
 
 def apparmor(top: Path) -> bool:
     """Debian and Ubuntu: the profile that lets Harbor's sandbox make user namespaces.
     The sandbox's part keeps it in linux/jail/apparmor/."""
     source = HERE.parent / "jail" / "apparmor" / "harbor-bwrap"
-    if not source.is_file():
+    if not SHIP_APPARMOR_PROFILE or not source.is_file():
         return False
     target = top / "etc" / "apparmor.d" / "harbor-bwrap"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -126,7 +143,7 @@ def apparmor(top: Path) -> bool:
     return True
 
 
-def contents(top: Path, etc: bool = True) -> list[dict]:
+def contents(top: Path, etc: bool = True, leave_out: tuple[str, ...] = ()) -> list[dict]:
     """Every file, link and folder of Harbor's own, listed one by one so that modes and
     links are exactly the tree's. Shared folders (/usr/share/icons) are left to the system.
     /etc holds only the AppArmor profile, which is for Debian and Ubuntu."""
@@ -134,6 +151,8 @@ def contents(top: Path, etc: bool = True) -> list[dict]:
     for path in sorted(top.rglob("*")):
         where = "/" + path.relative_to(top).as_posix()
         if not etc and (where == "/etc" or where.startswith("/etc/")):
+            continue
+        if any(where == folder or where.startswith(folder + "/") for folder in leave_out):
             continue
         if path.is_symlink():
             listed.append({"type": "symlink", "src": os.readlink(path), "dst": where})
@@ -197,7 +216,7 @@ def build(*, tarball: Path, release: int, out: Path, formats: list[str], nfpm: P
         for fmt in formats:
             settings = work / f"nfpm-{fmt}.json"         # YAML reads JSON
             settings.write_text(json.dumps(config(fmt=fmt, info=info, release=release,
-                                                  listed=contents(top, etc=fmt == "deb")), indent=1))
+                                                  listed=contents(top, etc=fmt == "deb", leave_out=() if fmt == "deb" else OWN_LAYER_SHELL)), indent=1))
             target = out / f"harbor-{info['version']}-{release}-{info['arch']}.{FORMATS[fmt]}"
             command = [str(nfpm), "package", "--config", str(settings), "--packager", fmt, "--target", str(target)]
             running.append((target, command, subprocess.Popen(command)))
