@@ -682,7 +682,8 @@ async def prewarm(client) -> str:
     note_intent()
     if remote_only_profile() is not None or getattr(client, "managed", False) is not True:
         return "remote"
-    bundled = bundled_engine(client)
+    # On Linux the service runs its own engine, for Harbor alone, as the bundled one is.
+    bundled = bundled_engine(client) or getattr(client, "_owned_engine", False) is True
     if not bundled and not (omlx_app(client) and _state.parked):
         return "external"              # only a model Save memory parked comes back early there
     if idle.foreground_busy():

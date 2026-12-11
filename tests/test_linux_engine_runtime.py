@@ -322,6 +322,19 @@ async def test_the_client_starts_the_engine_on_its_first_question(owned):
         await client.aclose()
 
 
+async def test_opening_harbor_starts_the_engine_early(owned):
+    from service import memory_saver
+    from service.inference.omlx_client import OMLXClient
+    client = OMLXClient()
+    try:
+        assert await client.loaded_models() == []
+        assert await memory_saver.prewarm(client) == "loading"
+        await memory_saver.settle_prewarm()
+        assert len(await client.loaded_models()) == 1
+    finally:
+        await client.aclose()
+
+
 async def test_a_hold_lasts_as_long_as_the_answer(owned):
     owned.plan(between_s=0.3)
     async with httpx.AsyncClient(transport=linux_transport.OwnedEngineTransport(runtime.CHAT_URL),
