@@ -45,22 +45,11 @@ def test_turning_it_on_asks_first_then_waits_for_a_restart():
     check_words(part)
     press(part, "vault_ask", True)
     assert posts(ctx) == [{"on": True}] and ctx.settings[KEY_SAVED] is False
-    assert "the next time it starts" in said(part) and "On." not in said(part)
+    assert "Quit Harbor and open it again" in said(part) and "On." not in said(part)
     check_words(part)
     press(part, "vault_ask", False)                 # Cancel takes the request back
     assert posts(ctx)[-1] == {"on": False} and spec.find(part.view(), "vault_turn", True) is not None
     assert ctx.shell.restarts == 0
-
-
-def test_restarting_reads_the_result_and_a_failure_is_said():
-    ctx, part = vault({**OFF, "pending": "on"})
-    ctx.routes[f"GET {PATH}"] = ON
-    press(part, "vault_restart")
-    assert ctx.shell.restarts == 1 and "On." in said(part) and "Save it now" in said(part)
-    ctx, part = vault({**OFF, "pending": "on"})
-    ctx.shell.problem = "Harbor didn't start."
-    press(part, "vault_restart")
-    assert "didn't start" in said(part)
 
 
 def test_turning_it_off_asks_first_and_can_be_taken_back():
@@ -68,7 +57,7 @@ def test_turning_it_off_asks_first_and_can_be_taken_back():
     press(part, "vault_turn", False)
     assert "ordinary files" in said(part) and not posts(ctx)
     press(part, "vault_ask", False)
-    assert posts(ctx) == [{"on": False}] and "decrypts its files the next time" in said(part)
+    assert posts(ctx) == [{"on": False}] and "to stop encrypting" in said(part)
     press(part, "vault_ask", True)
     assert posts(ctx)[-1] == {"on": True}
 
@@ -96,6 +85,14 @@ def test_a_key_that_comes_after_the_page_closed_is_not_kept():
     ctx.slow = False
     ctx.answer()
     assert part.recovery == ""
+
+
+@pytest.mark.parametrize("state", ["migrating", "disabling", "unreadable"])
+def test_a_vault_caught_halfway_shows_its_problem_once(state):
+    _, part = vault({**ON, "state": state, "open": False, "can_turn_off": False, "problem": "Harbor stopped halfway."})
+    assert said(part).count("Harbor stopped halfway.") == 1 and "On." not in said(part)
+    assert spec.find(part.view(), "vault_key") is None and spec.find(part.view(), "vault_turn") is None
+    check_words(part)
 
 
 def test_problems_are_said_and_an_unopened_vault_is_not_drawn_as_on():

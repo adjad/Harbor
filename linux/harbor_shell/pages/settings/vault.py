@@ -2,8 +2,8 @@
 
 IMPORTANT rules:
 - Nothing is drawn until the service says there is a vault to offer (GET /linux/vault).
-- Turning it on or off only asks: the work is done as Harbor starts, so it is never drawn as
-  done before the service says so.
+- Turning it on or off only asks: the launcher does the work as Harbor starts, so it is never
+  drawn as done before the service says so. Restarting the service alone doesn't do it.
 - The recovery key is fetched when the person presses Show, is kept in no draft and no setting,
   and is dropped when the page is hidden.
 """
@@ -16,11 +16,11 @@ from .accounts import Part, button, confirm
 
 PATH = "/linux/vault"
 KEY_SAVED = "vaultKeySaved"         # a setting: the person said they kept the recovery key
-TURN_ON = ("Harbor encrypts its files as it starts, and opens them with a key kept with your saved passwords. You also "
+TURN_ON = ("Harbor encrypts its files the next time it starts, which can take a few minutes. It opens them with a key kept with your saved passwords. You also "
            "get a recovery key. If you lose both, nobody can open the files.")
 TURN_OFF = "Harbor's files go back to being ordinary files that other programs on this computer can read."
-WAITING = {"on": "Harbor encrypts its files the next time it starts.",
-           "off": "Harbor decrypts its files the next time it starts."}
+WAITING = {"on": "Quit Harbor and open it again to encrypt its files. That can take a few minutes.",
+           "off": "Quit Harbor and open it again to stop encrypting its files. That can take a few minutes."}
 
 
 class VaultPart(Part):
@@ -71,18 +71,6 @@ class VaultPart(Part):
         self.change("post", PATH, {"on": on}, done, failed)
         self.changed()
 
-    def do_vault_restart(self) -> None:
-        if self.busy:
-            return
-        self.busy, self.problem = "Restarting Harbor…", ""
-
-        def done(problem: str) -> None:
-            self.busy, self.problem = "", problem
-            self.look()
-            self.changed()
-        self.ctx.shell.restart_service(done)
-        self.changed()
-
     # --- the recovery key
 
     def do_vault_key(self) -> None:
@@ -118,7 +106,8 @@ class VaultPart(Part):
         if self.state is None:
             return ()
         rows = [*self._main(), *self._key()]
-        if self.state.get("problem"):
+        shown = any(isinstance(row, spec.Row) and row.detail == self.state.get("problem") for row in rows)
+        if self.state.get("problem") and not shown:
             rows.append(spec.Note(self.state["problem"], "warn"))
         if self.problem:
             rows.append(spec.Note(self.problem, "bad"))
@@ -135,8 +124,7 @@ class VaultPart(Part):
         pending = state.get("pending")
         if pending in WAITING:
             return [spec.Row(title, WAITING[pending], controls=(
-                button("Cancel", "vault_ask", pending == "off", enabled=free),
-                button("Restart Harbor", "vault_restart", style="primary", enabled=free)))]
+                button("Cancel", "vault_ask", pending == "off", enabled=free),))]
         if state["state"] == "off":
             if not state.get("available"):
                 return [spec.Row(title, state.get("detail", ""))]
@@ -145,7 +133,7 @@ class VaultPart(Part):
         turn = (button("Turn off", "vault_turn", False, enabled=free),) if state.get("can_turn_off") else ()
         if state["state"] == "active" and state.get("open"):
             return [spec.Row(title, "On. Nobody can read them while Harbor isn't running.", controls=turn)]
-        return [spec.Row(title, "Harbor hasn't finished this yet.", "warn", turn)]
+        return [spec.Row(title, state.get("problem") or "Harbor hasn't finished this yet.", "warn", turn)]
 
     def _key(self) -> list[Any]:
         if self.state["state"] != "active" or not self.state.get("open"):
