@@ -151,7 +151,7 @@ refresh token:
 
 | Choice | Gmail scopes | Other scopes |
 |---|---|---|
-| Read | `https://www.googleapis.com/auth/gmail.readonly` | Today's read-only calendar, Drive, Docs, Sheets, Slides, Chat, Tasks, Contacts set |
+| Read | `https://www.googleapis.com/auth/gmail.readonly` | Read-only calendar, Drive, Contacts and Tasks, and changing Google Tasks; never Docs, Sheets, Slides or Chat |
 | Read and send | `gmail.readonly`, `gmail.send` | Same |
 | Read, send, and calendar, tasks and contacts writes | `gmail.readonly`, `gmail.send` | Same, with the calendar, tasks and contacts write scopes that the calendar and contacts subsystems need |
 

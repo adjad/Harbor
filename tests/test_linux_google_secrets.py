@@ -298,6 +298,8 @@ def test_a_disconnect_erases_mail_memory_once_on_linux_only(world, monkeypatch):
 # Written out, so a scope added or dropped anywhere is seen here: Google's review is of this list.
 AUTH = "https://www.googleapis.com/auth/"
 READ = [AUTH + name for name in (
+    "gmail.readonly", "calendar.readonly", "drive.readonly", "contacts.readonly", "tasks.readonly", "tasks")]
+MAC_READ = [AUTH + name for name in (
     "gmail.readonly", "calendar.readonly", "drive.readonly", "documents.readonly", "spreadsheets.readonly",
     "presentations.readonly", "chat.messages.readonly", "chat.spaces.readonly", "tasks.readonly",
     "contacts.readonly", "tasks")]
@@ -310,6 +312,30 @@ SEND, EVENTS, CONTACTS = (AUTH + name for name in ("gmail.send", "calendar.event
 def test_each_choice_asks_for_exactly_its_scopes(world, google, access, extra):
     asked, _ = asyncio.run(begin(google, access=access))
     assert asked["scope"] == " ".join(READ + extra)
+
+
+@pytest.mark.parametrize("access", ["", "full"])
+def test_a_mac_asks_for_exactly_what_it_always_did(world, google, monkeypatch, access):
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    asked, _ = asyncio.run(begin(google, access=access))
+    assert asked["scope"] == " ".join(MAC_READ)
+
+
+def test_a_scope_added_for_the_mac_does_not_reach_linux(world, google, monkeypatch):
+    from service import google_workspace
+    monkeypatch.setattr(google_workspace, "WORKSPACE_SCOPES", (*google_workspace.WORKSPACE_SCOPES, AUTH + "new.readonly"))
+    asked, _ = asyncio.run(begin(google))
+    assert asked["scope"] == " ".join(READ)
+
+
+def test_only_what_was_asked_for_can_be_called_not_shared(world):
+    def note(*without):
+        connected(world, scopes=[s for s in READ if s not in without], workspace=True, workspace_requested=True)
+        [found] = G.status()["accounts"]
+        return found["workspace_declined"], found["note"]
+    assert note() == ([], "")
+    declined, said = note(AUTH + "drive.readonly")
+    assert declined == [AUTH + "drive.readonly"] and "Drive" in said and "Docs" not in said
 
 
 def had(world, access, *granted, **more):
@@ -725,7 +751,7 @@ def test_a_locked_account_is_listed_with_the_reason(world):
 def test_a_mac_asks_for_the_same_consent_and_keeps_its_file_as_it_was(world, monkeypatch, google):
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     asked, good = asyncio.run(begin(google, access="full"))
-    assert set(asked["scope"].split()) == READ_SET and set(G._pending_flow) == {"server"}
+    assert asked["scope"].split() == MAC_READ and set(G._pending_flow) == {"server"}
     with pytest.raises(G.GmailError, match="has ended"):
         asyncio.run(G.complete_from_pasted_url(good))
     monkeypatch.setattr(T, "LAUNCH", T._real_launch)              # refused: Keychain unavailable

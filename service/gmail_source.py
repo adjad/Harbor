@@ -106,6 +106,16 @@ CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 # (google_workspace.WORKSPACE_SCOPES, see _consent_scopes): one sign-in per
 # account serves Brief's sync and the Workspace tools. Only SCOPE is required.
 CONSENT_SCOPES = (SCOPE, CALENDAR_SCOPE)
+# What every sign-in on Linux asks for, before any write scope the person chose
+# (ACCESS_SCOPES). Its own list, not the Mac's with some left out: nothing there uses Docs,
+# Sheets, Slides or Chat, and a scope added for the Mac must not arrive here by itself.
+LINUX_CONSENT_SCOPES = (
+    SCOPE, CALENDAR_SCOPE,
+    "https://www.googleapis.com/auth/drive.readonly",       # Study's imports
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/tasks.readonly",
+    "https://www.googleapis.com/auth/tasks",                # the reminder tools change Google Tasks
+)
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -852,7 +862,8 @@ def status() -> dict:
         row = {"email": email, "workspace": bool(item.get("workspace")),
                "workspace_full": W.has_full_scopes(email, item),
                "workspace_requested": bool(item.get("workspace_requested")),
-               "workspace_declined": [scope for scope in W.WORKSPACE_SCOPES if scope not in granted],
+               "workspace_declined": [scope for scope in W.WORKSPACE_SCOPES
+                                      if scope not in granted and scope in _consent_scopes()],
                "last_headers_sync": sources.get(email, {}).get("last_success"),
                "fresh": sources.get(email, {}).get("fresh", False) and not expired,
                "last_error": error,
@@ -983,6 +994,8 @@ def account_note(row: dict) -> str:
     scopes at a consent that asked for them, else "". Settings shows it once
     (the user can dismiss it); it never changes the account's state."""
     if row.get("workspace") and row.get("workspace_requested") and row.get("workspace_declined"):
+        if _linux():
+            return "Some of what Harbor asked for (Drive, contacts or Google Tasks) wasn't shared. Reconnect to add it."
         return "Some Google tools (Drive, Docs, Chat…) weren't shared. Reconnect to add them."
     return ""
 
@@ -3166,6 +3179,8 @@ def _consent_scopes() -> tuple[str, ...]:
     of those tools still asks before it runs (service.mcp._category_for)."""
     from service import google_workspace
     from service.google_tasks_source import TASKS_SCOPE
+    if _linux():
+        return LINUX_CONSENT_SCOPES
     # Google Tasks is the one write scope: Harbor's reminder tools add, complete, edit
     # and delete tasks with it (service/google_tasks_source.py), each on the same
     # confirm rules as a reminder.
