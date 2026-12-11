@@ -133,11 +133,23 @@ async def create_file(request: Request) -> dict[str, str]:
                       leave_keyring=body.get("leave_keyring") is True)
 
 
+def _from_the_card(request: Request) -> bool:
+    """Not just the app key: the connection itself is the card's. While this build can't tell
+    (service/linux/peers.py is foundation's), nobody is."""
+    try:
+        from service.linux.peers import is_shell
+    except ImportError:
+        return False
+    return is_shell(request) is True
+
+
 @router.delete("/keyring")
 async def forget_keyring(request: Request) -> dict[str, str]:
     """With the encrypted file in use: remove from the keyring what the file holds too.
     `agreed`: true says the person was asked in Harbor's window and said yes. `kept` is a
-    sentence when something stayed, or ""."""
+    sentence when something stayed, or "". Only the card may ask."""
+    if not _from_the_card(request):
+        raise HTTPException(status_code=403, detail="Only Harbor's own window can do that.")
     if (await _body(request)).get("agreed") is not True:
         raise HTTPException(status_code=400, detail=_BAD_REQUEST)
     kept = await _run(secrets.forget_keyring)

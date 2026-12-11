@@ -294,7 +294,7 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
   keyring and would be used again if the file were deleted. `DELETE /linux/secrets/keyring` removes
   an old item only when the file opens and holds one of the same name; any other is kept, so the
   only copy of something is never deleted. It needs `agreed: true`, which Harbor's window sends after
-  asking. The route needs the launch's app key, and the phone and web pages are refused.
+  asking. Only the card may call it (`peers.is_shell`); a build that can't tell refuses everybody.
 - If the mark is there and an open keyring holds nothing of Harbor's, the person is told their
   passwords are gone, not that none were ever saved.
 
