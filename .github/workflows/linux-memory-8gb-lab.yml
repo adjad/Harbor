@@ -1,15 +1,15 @@
-name: Linux model memory lab
+name: Linux model memory lab at 8 GB
 
 # Measurements only, on this lab branch: one job, numbers in its log, nothing uploaded.
 on:
   push:
-    branches: ['lab/linux-memory']
+    branches: ['lab/linux-memory-8gb']
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-memory-${{ github.ref }}
+  group: linux-memory-8gb-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -42,8 +42,19 @@ jobs:
           echo "$sha  $RUNNER_TEMP/$name" | sha256sum -c -
           mkdir "$RUNNER_TEMP/engine" && tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/engine"
           echo "HARBOR_ENGINE_DIR=$RUNNER_TEMP/engine/$root" >> "$GITHUB_ENV"
-      - name: Measure
+      - name: NVIDIA engine, server and libraries only
+        continue-on-error: true
         run: |
-          df -h "$RUNNER_TEMP" | tail -1; free -m; lscpu | grep -E 'Model name|Flags' | cut -c1-1500
           export HARBOR_HOME="$RUNNER_TEMP/home"
-          linux/engine/measure.sh --memory
+          python scripts/linux_engine_lab/limited.py nvidia
+          rm -rf "$RUNNER_TEMP"/home/*/*/cuda-* "$RUNNER_TEMP"/home/*/cuda-*
+      - name: Measure at 8 GB
+        run: |
+          export HARBOR_HOME="$RUNNER_TEMP/home"
+          python scripts/linux_engine_lab/limited.py fetch
+          for way in "text 3000" "text 2500" "pictures 4200" "pictures 3000"; do
+            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+            sudo systemd-run --scope --quiet -p MemoryMax=7700M -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" \
+              env HOME="$HOME" PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" HARBOR_HOME="$HARBOR_HOME" HARBOR_ENGINE_DIR="$HARBOR_ENGINE_DIR" \
+              timeout 4200 python scripts/linux_engine_lab/limited.py gemma-4-E2B-it-qat-q4_0 $way || echo "ended with $?"
+          done
