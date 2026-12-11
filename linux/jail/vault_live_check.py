@@ -437,7 +437,6 @@ def the_command(root: Path) -> None:
           and answer.get("pending") == "on", said[-1])
     status, answer = run("mount", "--agreed-on")
     check("command: turns it on and opens it", status == 0 and answer.get("open") is True, said[-1])
-    reader_inside_the_vault(one, env)
     program = one.home / "engine" / "invented-program"
     program.parent.mkdir(exist_ok=True)
     shutil.copy("/usr/bin/env", program)
@@ -490,7 +489,15 @@ print(json.dumps({"form": form.name, "got": got, "inside": inside, "gone": not P
 """
 
 
-def reader_inside_the_vault(one: "Person", env: dict) -> None:
+def reader_inside_the_vault(root: Path) -> None:
+    """A person of its own: what the service's modules leave in ~/.moe must not upset the others."""
+    one = Person(root, "reader person", small=True)
+    problem = one.ask(on=True)
+    if not one.vault().is_unlocked():
+        check("a reader's vault opens", False, problem)
+        return
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_DATA", "HARBOR_"))} | {"HOME": str(one.user)}
+    before = one.look()
     done = subprocess.run([sys.executable, "-c", _READER], cwd=REPO, env=env, capture_output=True, text=True,
                           timeout=300)
     try:
@@ -505,6 +512,10 @@ def reader_inside_the_vault(one: "Person", env: dict) -> None:
     check(f"a reader ({said['form']}) works in the open vault and sees none of Harbor's data",
           out == {"writes": True, "reads Harbor data": False} and said["inside"] and said["gone"]
           and one.vault().is_unlocked() and Path(said["root"]).is_relative_to(one.home), said)
+    after = one.look()
+    print("     the service's modules added to ~/.moe: "
+          + (", ".join(sorted(set(after) - set(before))) or "nothing"))
+    one.clear()
 
 
 def main() -> int:
@@ -527,6 +538,7 @@ def main() -> int:
     ordinary_life(root)
     refusals(root)
     crashes(root)
+    reader_inside_the_vault(root)
     if chosen.keyring:
         the_command(root)
     print(f"{failures} failed")
