@@ -89,7 +89,9 @@ export WAYLAND_DISPLAY=harbor-test GDK_BACKEND=wayland
 harbor window &
 window=$!
 shown /tmp/shots/before.png "/tmp/shots/desktop-$1.png" shot
-sleep 15        # until the service is up, and longer than the card stays by itself
+sleep 15        # until the service is up
+harbor ctl toggle        # closes the card, so the next command really opens it
+sleep 2
 ready || true
 harbor ctl open
 shown /tmp/shots/before.png "/tmp/shots/desktop-$1.png" shot
