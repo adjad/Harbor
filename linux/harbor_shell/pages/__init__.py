@@ -104,7 +104,8 @@ class Events(Protocol):
         """Hub events whose `type` is `kind` ("*" for all). Returns a function that stops it.
 
         "service" is Harbor's own: {"state": "starting" | "ready" | "down", "detail": one line},
-        sent when it changes; `shell.service()` has the state now."""
+        sent when it changes; `shell.service()` has the state now. "abilities" follows a change in
+        what `can()` says."""
 
 
 class Shell(Protocol):

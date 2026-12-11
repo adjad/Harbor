@@ -24,7 +24,8 @@ TITLE = "private-title-9f3a1c"
 GTK_APP = f"""
 import sys, gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, Gtk
+from gi.repository import Gio, GLib, Gtk
+GLib.set_prgname(sys.argv[1])
 app = Gtk.Application(application_id=sys.argv[1], flags=Gio.ApplicationFlags.NON_UNIQUE)
 def go(a):
     Gtk.ApplicationWindow(application=a, title={TITLE!r}, default_width=240, default_height=120,

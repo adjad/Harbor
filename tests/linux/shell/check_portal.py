@@ -109,7 +109,8 @@ class FakePortal:
     def change(self, action: str, words: str) -> None:
         self.bound[action] = words
         self.conn.emit_signal(None, PATH, IFACE, "ShortcutsChanged",
-                              GLib.Variant("(o@a(sa{sv}))", (self.session, self.listing({action: words}))))
+                              GLib.Variant.new_tuple(GLib.Variant("o", self.session),
+                                                     self.listing({action: words})))
 
     def names(self) -> list[str]:
         return [name for name, _ in self.calls]

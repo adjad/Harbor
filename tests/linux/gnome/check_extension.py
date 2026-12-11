@@ -156,6 +156,9 @@ if areas:
     check("the card is top-centre, 8 px under the work area top", ok, f"frame {c} work area {areas[0][0]}")
     first = Path(os.environ.get("HARBOR_SHOT_DIR", ".")) / "card.png"
     try:
+        # The shell takes pictures only for the programs it knows, by their bus names.
+        Gio.bus_own_name_on_connection(bus, "org.gnome.Screenshot", Gio.BusNameOwnerFlags.NONE, None, None)
+        spin(lambda: False, 0.5)
         _v, err = call("/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot", "(bbs)",
                        False, False, str(first), reply="(bs)")
     except Exception as exc:  # restricted on most shells

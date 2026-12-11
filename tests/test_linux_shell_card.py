@@ -1,0 +1,422 @@
+"""The card's rules without a display: staying open, tabs, the keyboard, the movement, what
+hub events say, the settings file, and the connection to the service."""
+from __future__ import annotations
+
+import http.server
+import json
+import math
+import queue
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
+
+from harbor_shell.card import autostart, notices  # noqa: E402
+from harbor_shell.card.backend import Api, Service  # noqa: E402
+from harbor_shell.card.settings import Settings  # noqa: E402
+from harbor_shell.card.state import CardState, strip  # noqa: E402
+from harbor_shell.surface import motion  # noqa: E402
+
+
+# ---- staying open
+
+class Clock:
+    now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+def test_the_card_closes_five_seconds_after_the_pointer_leaves(clock):
+    card = CardState(clock)
+    assert card.wait() is None
+    card.opened("edge")
+    assert card.wait() is None, "the pointer opened it, so it is on it"
+    card.pointer(False)
+    assert card.wait() == 5
+    clock.now += 3
+    assert card.wait() == 2
+    card.pointer(True)
+    assert card.wait() is None
+    card.pointer(False)
+    assert card.wait() == 5
+
+
+def test_a_hold_or_a_pin_keeps_it_open_and_the_wait_starts_when_the_last_one_goes(clock):
+    card = CardState(clock)
+    card.opened("key")
+    card.hold("ask:typed")
+    card.hold("ask:answer")
+    clock.now += 60
+    assert card.wait() is None
+    card.release("ask:typed")
+    assert card.wait() is None
+    card.release("ask:answer")
+    assert card.wait() == 5
+    card.pinned = True
+    assert card.wait() is None
+
+
+def test_the_edge_reopens_the_last_tab_for_ten_minutes_and_a_key_always_opens_ask(clock):
+    card = CardState(clock)
+    shown = ["ask", "brief", "day"]
+    assert card.tab_for("edge", shown) == "ask"
+    card.opened("edge")
+    card.page = "day"
+    card.closed()
+    clock.now += 599
+    assert card.tab_for("edge", shown) == "day"
+    assert card.tab_for("key", shown) == card.tab_for("icon", shown) == "ask"
+    assert card.tab_for("edge", ["ask"]) == "ask", "a tab that was taken out of the strip"
+    clock.now += 2
+    assert card.tab_for("edge", shown) == "ask"
+
+
+def test_nobody_loses_the_keyboard_to_a_card_they_did_not_open(clock):
+    card = CardState(clock)
+    assert card.keyboard == "none"
+    card.opened("attention")
+    assert card.keyboard == "none"
+    card.used()
+    assert card.keyboard == "exclusive"
+    card.hold("ask:typed")
+    assert card.keyboard == "on-demand", "only a hold keeps it there, so a click elsewhere is free to type"
+    card.pointer(True)
+    assert card.keyboard == "exclusive"
+    card.closed()
+    assert card.keyboard == "none" and card.asked
+
+
+def test_the_strip_has_the_three_fixed_tabs_and_at_most_two_others():
+    tabs = [("ask", False), ("brief", False), ("day", False), ("meet", True), ("study", True), ("ideate", True)]
+    assert strip(tabs, None) == ["ask", "brief", "day", "meet", "study"]
+    assert strip(tabs, ["ideate"]) == ["ask", "brief", "day", "ideate"]
+    assert strip(tabs, []) == ["ask", "brief", "day"]
+    assert strip(tabs, ["ideate", "study", "meet"]) == ["ask", "brief", "day", "meet", "study"]
+    assert strip(tabs, "nonsense") == ["ask", "brief", "day", "meet", "study"]
+    assert strip(tabs[:1], None) == ["ask"]
+
+
+# ---- movement
+
+def test_the_springs_settle_and_never_jump():
+    opening = motion.opening(600)
+    assert opening[0] == 0 and opening[-1] == 1 and max(opening) == 1
+    assert all(b >= a for a, b in zip(opening, opening[1:]))
+    assert max(b - a for a, b in zip(opening, opening[1:])) < 0.08
+    assert 0.2 < motion.duration(opening) < 0.6
+    closing = motion.closing()
+    assert closing[0] == 0 and closing[-1] == 1 and 0.2 < motion.duration(closing) < 0.7
+
+
+def test_a_spring_is_damped_to_the_overshoot_it_is_allowed():
+    spring = motion.Spring(0.4, 0.5)
+    assert spring.capped(1) == spring
+    assert spring.capped(0).damping == 1
+    assert math.isclose(spring.capped(0.01).overshoot, 0.01, rel_tol=1e-6)
+    assert math.isclose(motion.Spring(0.4, 1).position(5), 1, abs_tol=1e-6)
+
+
+def test_a_path_is_read_between_its_steps_and_the_content_follows_the_shape():
+    path = [0.0, 0.5, 1.0]
+    assert motion.at(path, -1) == 0 and motion.at(path, 9) == 1
+    assert math.isclose(motion.at(path, motion.STEP / 2), 0.25)
+    assert motion.veil(0.05) == 0 and motion.veil(1) == 1 and 0 < motion.veil(0.15) < 1
+    small, full = motion.closed(640), motion.Shape(640, 400, 24)
+    assert small.toward(full, 0) == small and small.toward(full, 1) == full
+    assert motion.closed(100).width == 100
+
+
+# ---- what hub events say
+
+def said(event, now=1000.0):
+    return notices.for_event(event, now)
+
+
+def test_events_that_are_not_for_the_person_say_nothing():
+    for kind in ("heartbeat", "hello", "changed", "recording", "send_email", "something_new"):
+        assert said({"type": kind}) is None
+
+
+def test_a_reminder_is_said_once_under_its_event():
+    [note] = said({"type": "reminder", "event_id": "e1", "title": "Call the library", "commitment_id": "c",
+                   "stage": "soon", "context": "Errands", "when_label": "at 2 PM"})
+    assert (note.key, note.title, note.body, note.page) == ("e1", "Call the library", "Errands · at 2 PM", "day")
+    with pytest.raises(notices.Malformed):
+        said({"type": "reminder", "title": "", "commitment_id": "c", "stage": "soon"})
+
+
+NUDGE = {"type": "nudge", "event_id": "e2", "nudge_id": "n-1", "kind": "prep", "title": "Pack for the trip",
+         "body": "You leave at 7.", "because": "It's on your calendar.", "actions": [
+             {"type": "add_reminder", "auto": True, "params": {"title": "Pack"}},
+             {"type": "open_prompt", "label": "Make a list", "params": {"prompt": "Write me a packing list"}}]}
+
+
+def test_a_suggestion_offers_undo_for_what_was_done_and_puts_a_prompt_in_the_box_unsent():
+    [note] = said(NUDGE)
+    assert [a for a, _ in note.actions] == ["undo", "do", "useful", "not_now", "wrong"]
+    assert note.body == "Already done: Added a reminder: Pack\nYou leave at 7.\nIt's on your calendar."
+    act = notices.pressed("do", note.info)
+    assert (act.path, act.body) == ("/behavior/nudges/n-1/act", {"action_index": 1})
+    assert (act.page, act.args) == ("ask", {"prompt": "Write me a packing list"})
+    assert notices.pressed("undo", note.info).path == "/behavior/nudges/n-1/undo"
+    assert notices.pressed("wrong", note.info).body == {"verdict": "wrong"}
+    assert notices.pressed("default", {**note.info, "page": "day"}).page == "day"
+
+
+def test_what_the_service_says_it_did_wins_over_what_it_planned():
+    [note] = said({**NUDGE, "auto_performed": []})
+    assert "undo" not in [a for a, _ in note.actions] and "Already done" not in note.body
+
+
+def test_an_old_or_unsafe_suggestion_is_not_shown():
+    assert said({**NUDGE, "expires_at": 999}) == []
+    with pytest.raises(notices.Malformed):
+        said({**NUDGE, "nudge_id": "../../x"})
+    [note] = said({**NUDGE, "kind": "contact_window"})
+    assert note.title == "Review an older routine suggestion" and "do" not in [a for a, _ in note.actions]
+
+
+def test_a_scheduled_text_says_exactly_what_is_known():
+    base = {"type": "scheduled_send_result", "channel": "text", "display": "Priya", "event_id": "e"}
+    assert said({**base, "ok": True, "delivery": "delivered"})[0].title == "Text sent"
+    assert said({**base, "ok": True, "delivery": "handed_off"})[0].title == "Scheduled text not confirmed"
+    assert said({**base, "ok": False, "error": "no signal"})[0].body == "Couldn't send to Priya: no signal"
+    assert said({**base, "channel": "email", "ok": True})[0].title == "Email sent"
+    [missed] = said({"type": "scheduled_send_missed", "channel": "email", "display": "Priya"})
+    assert "wasn't sent" in missed.body
+
+
+def test_a_brief_says_its_parts_or_its_opening_lines_and_a_rewrite_says_nothing():
+    brief = {"type": "daily_brief", "event_id": "b", "text": "**Two** things today\n- Dentist at 9\nLet me know",
+             "part_of_day": "morning"}
+    assert [(n.title, n.body) for n in said(brief)] == [("Morning brief", "Two things today\nDentist at 9")]
+    assert [n.title for n in said({**brief, "today_summary": "a", "messages_summary": "b"})] == ["Today", "Messages"]
+    assert said({**brief, "recomposed": True}) == []
+
+
+def test_only_a_stored_event_is_acknowledged():
+    assert notices.acknowledgement({"type": "reminder"}) is None
+    assert notices.acknowledgement({"type": "reminder", "event_id": "a/b"}) == \
+        ("/assistant/events/a%2Fb/ack", {"kind": "reminder", "state": "handled"})
+    assert notices.acknowledgement({"type": "scheduled_send_unknown", "notice_id": "7"})[0] == \
+        "/assistant/scheduled_send/7/ack"
+
+
+def test_notifications_never_name_another_computer():
+    words = Path(notices.__file__).read_text().split('"""', 2)[2]
+    for word in ("Mac", "notch", "System Settings", "iMessage", "Keychain"):
+        assert word not in words
+
+
+# ---- small files
+
+def test_settings_survive_a_restart_and_a_broken_file(tmp_path):
+    file = tmp_path / "harbor" / "shell.json"
+    assert Settings(file).set("pinned", True)
+    assert file.stat().st_mode & 0o777 == 0o600
+    again = Settings(file)
+    assert again.get("pinned") is True and again.get("other", 3) == 3
+    again.set("pinned", None)
+    assert Settings(file).get("pinned") is None
+    file.write_text("{half")
+    assert Settings(file).get("pinned") is None
+    assert [p.name for p in file.parent.iterdir()] == ["shell.json"]
+
+
+def test_starting_at_login_is_one_file_that_can_be_taken_away(tmp_path):
+    env = {"HOME": str(tmp_path), "PATH": "", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
+    assert not autostart.enabled(env)
+    assert autostart.set_enabled(True, env) == ""
+    assert autostart.enabled(env)
+    assert 'Exec="harbor" window --hidden' in autostart.file(env).read_text()
+    assert autostart.set_enabled(False, env) == "" and not autostart.enabled(env)
+    assert "startup" in autostart.set_enabled(True, {**env, "XDG_CURRENT_DESKTOP": "sway"})
+
+
+# ---- the service
+
+class FakeService(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    log_message = lambda *_: None  # noqa: E731
+
+    def _json(self, value, status=200):
+        data = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.seen.append((self.path, self.headers.get("X-Harbor-App-Key")))
+        if self.path == "/assistant/events":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'data: {"type": "changed"}\n\n')
+            self.wfile.flush()
+            self.server.stop.wait(10)
+        elif self.path == "/picture":
+            self.send_response(200)
+            self.send_header("Content-Length", "3")
+            self.end_headers()
+            self.wfile.write(b"\x89PN")
+        else:
+            self._json({"path": self.path}, 404 if "missing" in self.path else 200)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/agent":
+            self._json({"got": body})
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for n in range(body["pieces"]):
+            self.wfile.write(b'data: {"type": "delta", "n": %d}\n\n' % n)
+            self.wfile.flush()
+        if body.get("hang"):
+            self.server.stop.wait(10)
+
+
+@pytest.fixture
+def server():
+    made = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeService)
+    made.daemon_threads = True
+    made.seen, made.stop = [], threading.Event()
+    threading.Thread(target=made.serve_forever, daemon=True).start()
+    yield made
+    made.stop.set()
+    made.shutdown()
+    made.server_close()
+
+
+class Loop:
+    """A main loop in miniature: what other threads post runs when the test turns it."""
+
+    def __init__(self):
+        self.waiting = queue.Queue()
+
+    def post(self, fn, *args):
+        self.waiting.put((fn, args))
+
+    def until(self, ready, seconds=5):
+        end = time.monotonic() + seconds
+        while not ready() and time.monotonic() < end:
+            try:
+                fn, args = self.waiting.get(timeout=0.02)
+            except queue.Empty:
+                continue
+            fn(*args)
+        assert ready()
+
+
+def test_calls_carry_the_key_and_come_back_on_the_main_loop(server):
+    loop = Loop()
+    api, got = Api(loop.post), []
+    api.get("/x", None, lambda *a: got.append(a))
+    loop.until(lambda: got)
+    assert got == [(0, None)], "before the service is up"
+    api.connect_to(server.server_port, "k")
+    api.get("/x", {"limit": 8}, lambda *a: got.append(a))
+    loop.until(lambda: len(got) == 2)
+    assert got[1] == (200, {"path": "/x?limit=8"})
+    assert server.seen[-1] == ("/x?limit=8", "k")
+    api.post("/y", {"a": 1}, lambda *a: got.append(a))
+    loop.until(lambda: len(got) == 3)
+    assert got[2] == (200, {"got": {"a": 1}})
+    api.data("/picture", lambda *a: got.append(a))
+    loop.until(lambda: len(got) == 4)
+    assert got[3] == (200, b"\x89PN")
+
+
+def test_a_stream_ends_once_and_is_silent_after_cancel(server):
+    loop = Loop()
+    api, events, ends = Api(loop.post), [], []
+    api.connect_to(server.server_port, None)
+    api.stream("/agent", {"pieces": 3}, events.append, lambda *a: ends.append(a))
+    loop.until(lambda: ends)
+    assert [e["n"] for e in events] == [0, 1, 2] and ends == [(200, None)]
+    events.clear()
+    handle = api.stream("/agent", {"pieces": 2, "hang": True}, events.append, lambda *a: ends.append(a))
+    loop.until(lambda: len(events) == 2)
+    handle.cancel()
+    time.sleep(0.2)
+    while not loop.waiting.empty():
+        fn, args = loop.waiting.get()
+        fn(*args)
+    assert len(events) == 2 and len(ends) == 1
+
+
+class FakeLauncher:
+    def __init__(self, port):
+        self.service_port, self.app_key, self.stopped, self.dead = port, "k", False, None
+
+    def exited(self, wait=0):
+        return self.dead
+
+    def stop(self):
+        self.stopped = True
+
+
+class Died(Exception):
+    def tail(self):
+        return "last line"
+
+
+def test_the_service_is_watched_and_can_be_started_again(server):
+    loop, made, states, heard = Loop(), [], [], []
+
+    def start(say):
+        say("Loading the model…")
+        made.append(FakeLauncher(server.server_port))
+        return made[-1]
+
+    service = Service(start, loop.post)
+    service.events.on("service", lambda e: states.append((e["state"], e["detail"])))
+    service.events.on("connected", lambda e: heard.append("connected"))
+    service.events.on("changed", lambda e: heard.append("changed"))
+    service.begin()
+    loop.until(lambda: heard == ["connected", "changed"])
+    assert states == [("starting", ""), ("starting", "Loading the model…"), ("ready", "")]
+    made[0].dead = Died("The engine stopped")
+    loop.until(lambda: states[-1][0] == "down")
+    assert states[-1] == ("down", "The engine stopped.") and made[0].stopped and service.log_tail == "last line"
+    answers = []
+    service.restart(answers.append)
+    loop.until(lambda: answers)
+    assert answers == [""] and service.state()["state"] == "ready" and len(made) == 2
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 2)
+    assert made[1].stopped, "a service that still runs is stopped before another is started"
+    service.close()
+    assert made[2].stopped and not service.thread.is_alive()
+
+
+def test_a_service_that_cannot_start_says_why_and_keeps_the_card(server):
+    loop, tries = Loop(), []
+
+    def start(_say):
+        tries.append(1)
+        if len(tries) == 1:
+            raise Died("the model file is missing")
+        return FakeLauncher(server.server_port)
+
+    service = Service(start, loop.post)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    assert service.state()["detail"] == "Harbor could not start: the model file is missing"
+    answers = []
+    service.restart(answers.append)
+    loop.until(lambda: answers)
+    assert answers == [""]
+    service.close()

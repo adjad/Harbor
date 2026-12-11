@@ -121,7 +121,7 @@ def test_a_drafted_text_goes_only_when_send_is_pressed(view):
     card = view.draft_slot.get_first_child()
     card.field.buffer.set_text("Running ten minutes late")
     press(view, "Done")
-    press(view, "Send")
+    press(card, "Send")
     assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == [
         {"to": "Priya", "text": "Running ten minutes late"}]
     assert "Message sent" in words(view)

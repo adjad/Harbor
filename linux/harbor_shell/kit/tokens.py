@@ -107,6 +107,9 @@ def css(t: Tokens = Tokens()) -> str:
 .h-surface {{ background-color: {t.surface}; border-radius: {CARD_RADIUS}px; }}
 .h-surface.square {{ border-radius: 0; }}
 .h-surface.outlined {{ box-shadow: inset 0 0 0 1px {t.hairline}; }}
+window.h-card-window, window.h-sensor {{ background: none; box-shadow: none; border-radius: 0; }}
+.h-notice {{ font-size: {t.px(TEXT['body'])}; color: {t.secondary}; }}
+.h-notice.bad {{ color: {t.bad}; }}
 .h-mono {{ font-family: {MONO}; }}
 .h-tabular {{ font-feature-settings: "tnum"; }}
 .h-primary {{ color: {t.primary}; }} .h-secondary {{ color: {t.secondary}; }}

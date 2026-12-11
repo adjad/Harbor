@@ -342,6 +342,10 @@ class MenuItem:
         self.enabled, self.danger, self.checked = enabled, danger, checked
 
 
+on_menu: "Callable[[Gtk.Popover], Any] | None" = None
+"""Set by the card, which stays open while a menu is."""
+
+
 def open_menu(anchor: Gtk.Widget, items: "Iterable[MenuItem | None]") -> Gtk.Popover:
     """Shows `items` under `anchor`; None draws a line between groups."""
     column = vbox()
@@ -367,6 +371,8 @@ def open_menu(anchor: Gtk.Widget, items: "Iterable[MenuItem | None]") -> Gtk.Pop
         column.append(row)
     popover.set_child(scroll(column, 340))
     popover.set_parent(anchor)
+    if on_menu:
+        on_menu(popover)
     popover.connect("closed", lambda p: GLib.idle_add(lambda: p.unparent() if p.get_parent() else None))
     popover.popup()
     return popover
@@ -473,6 +479,16 @@ class Segmented(Gtk.Box):
             self._quiet = True
             self._buttons[key].set_active(True)
             self._quiet = False
+
+    def select_none(self) -> None:
+        """For a page that is in none of the tabs."""
+        self._quiet = True
+        for toggle in self._buttons.values():
+            toggle.set_active(False)
+        self._quiet = False
+        self.selected, self._from = "", None
+        self._restyle()
+        self.queue_draw()
 
     def _toggled(self, toggle: Gtk.ToggleButton, key: str) -> None:
         if not toggle.get_active() or key == self.selected:

@@ -1,0 +1,56 @@
+"""Starting at login: the desktop's own autostart folder, which every desktop but a bare
+window manager reads."""
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from typing import Mapping
+
+NAME = "com.harbor.assistant.desktop"
+READS_IT = ("GNOME", "KDE", "XFCE", "X-CINNAMON", "CINNAMON", "MATE", "LXQT", "LXDE", "BUDGIE", "COSMIC", "PANTHEON",
+            "UNITY", "DEEPIN", "UBUNTU")
+
+
+def file(environ: Mapping[str, str] = os.environ) -> Path:
+    base = environ.get("XDG_CONFIG_HOME", "")
+    folder = Path(base) if os.path.isabs(base) else Path(environ.get("HOME") or Path.home()) / ".config"
+    return folder / "autostart" / NAME
+
+
+def command(environ: Mapping[str, str] = os.environ) -> str:
+    return shutil.which("harbor", path=environ.get("PATH")) or "harbor"
+
+
+def _quoted(path: str) -> str:
+    """An Exec argument, by the Desktop Entry rules."""
+    for char in "\\`$\"":
+        path = path.replace(char, "\\" + char)
+    return '"' + path.replace("\\", "\\\\").replace("%", "%%") + '"'
+
+
+def enabled(environ: Mapping[str, str] = os.environ) -> bool:
+    try:
+        lines = file(environ).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return not any(line.strip().lower() == "hidden=true" for line in lines)
+
+
+def set_enabled(on: bool, environ: Mapping[str, str] = os.environ) -> str:
+    """"" when it worked, else one sentence."""
+    target = file(environ)
+    try:
+        if not on:
+            target.unlink(missing_ok=True)
+            return ""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("[Desktop Entry]\nType=Application\nName=Harbor\nIcon=com.harbor.assistant\n"
+                          f"Exec={_quoted(command(environ))} window --hidden\n"
+                          "X-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+    except OSError as error:
+        return f"Harbor could not write {target}: {error.strerror}."
+    names = environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    if not any(name in READS_IT for name in names):
+        return f"Your desktop may not start this by itself. Add this to its startup: {command(environ)} window --hidden"
+    return ""

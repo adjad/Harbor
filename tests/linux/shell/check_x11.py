@@ -88,6 +88,13 @@ def xdotool(*args: str) -> None:
     subprocess.run(["xdotool", *args], env=_server()["env"], check=True)
 
 
+def point(x: int, y: int) -> None:
+    """Puts the pointer there as a mouse would. `mousemove` alone warps it, which makes no raw
+    motion, so the last pixel is a real movement."""
+    xdotool("mousemove", str(x), str(y + 1))
+    xdotool("mousemove_relative", "--", "0", "-1")
+
+
 def window(*flags: str) -> tuple[subprocess.Popen, int]:
     """A GTK window on the server; returns its process and X id once it is on screen."""
     child = subprocess.Popen([sys.executable, "-c", CHILD, *flags], env=_server()["env"], stdout=subprocess.PIPE, text=True)
@@ -165,9 +172,9 @@ def test_the_pointer_at_the_top_edge_opens_after_a_rest():
     sensor = EdgeSensorX11(xd, lambda: [SCREEN], pushed.append)
     sensor.start()
     assert not sensor.polling, "this server has XInput2"
-    xdotool("mousemove", "640", "400")
+    point(640, 400)
     assert not wait(lambda: pushed, 0.3, xds=[xd])
-    xdotool("mousemove", "640", "0")
+    point(640, 0)
     assert wait(lambda: pushed, 3, xds=[xd])
     assert not wait(lambda: len(pushed) > 1, 0.6, xds=[xd]), "once, until the card closes and the pointer leaves"
     sensor.stop()
@@ -179,18 +186,18 @@ def test_brushing_past_and_a_pointer_left_at_the_edge_do_not_open():
     pushed = []
     sensor = EdgeSensorX11(xd, lambda: [SCREEN], pushed.append)
     sensor.start()
-    xdotool("mousemove", "640", "400")
-    xdotool("mousemove", "640", "0")
-    xdotool("mousemove", "640", "300")
+    point(640, 400)
+    point(640, 0)
+    point(640, 300)
     assert not wait(lambda: pushed, 0.6, xds=[xd])
-    xdotool("mousemove", "640", "0")
+    point(640, 0)
     assert wait(lambda: pushed, 3, xds=[xd])
     pushed.clear()
     sensor.card_closed()
-    xdotool("mousemove", "700", "0")
+    point(700, 0)
     assert not wait(lambda: pushed, 0.6, xds=[xd])
-    xdotool("mousemove", "700", "300")
-    xdotool("mousemove", "700", "0")
+    point(700, 300)
+    point(700, 0)
     assert wait(lambda: pushed == [0], 3, xds=[xd])
     sensor.stop()
     xd.close()
@@ -201,10 +208,10 @@ def test_without_xinput2_the_edge_is_polled():
     xd.select_raw_motion = lambda: False
     pushed = []
     sensor = EdgeSensorX11(xd, lambda: [SCREEN], pushed.append)
-    xdotool("mousemove", "640", "400")
+    point(640, 400)
     sensor.start()
     assert sensor.polling
-    xdotool("mousemove", "640", "0")
+    point(640, 0)
     assert wait(lambda: pushed == [0], 3, xds=[xd])
     sensor.stop()
     xd.close()
@@ -231,13 +238,13 @@ def test_a_full_screen_window_keeps_the_edge_quiet():
     pushed = []
     sensor = EdgeSensorX11(xd, lambda: [SCREEN], pushed.append)
     sensor.start()
-    xdotool("mousemove", "640", "300")
-    xdotool("mousemove", "640", "0")
+    point(640, 300)
+    point(640, 0)
     assert not wait(lambda: pushed, 0.8, xds=[xd])
     child.terminate()
     assert wait(lambda: not xd.is_fullscreen(xd.active_window()), xds=[xd])
-    xdotool("mousemove", "640", "300")
-    xdotool("mousemove", "640", "0")
+    point(640, 300)
+    point(640, 0)
     assert wait(lambda: pushed == [0], 3, xds=[xd])
     sensor.stop()
     xd.close()

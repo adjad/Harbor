@@ -55,7 +55,7 @@ jobs:
       - name: Install GTK and the headless displays
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pytest xvfb xauth sway dbus openbox xdotool gcc make libwayland-dev libwayland-bin wayland-protocols fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
+          sudo apt-get install --no-install-recommends -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pytest xvfb xauth sway dbus openbox xdotool gcc make libwayland-dev libwayland-bin wayland-protocols grim wtype x11-apps imagemagick fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji
       - name: Kit and page tests
         run: |
           # --noconftest: the repository's conftest needs the service's packages; these tests do not.
@@ -92,6 +92,16 @@ jobs:
           test -n "$socket" || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
           export WAYLAND_DISPLAY="$(basename "$socket")" GDK_BACKEND=wayland
           /usr/bin/python3 -m harbor_shell.kit.preview --out shots --suffix=-sway
+      - name: The card on X11
+        if: always()
+        run: |
+          export GTK_A11Y=none GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=openbox
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash -c '
+            openbox & sleep 1
+            /usr/bin/python3 tests/linux/shell/drive_card.py --rung x11 --keys xdotool --shot "import -window root {}" --out shots'
+      - name: The card as a window on Wayland
+        if: always()
+        run: bash tests/linux/shell/in_sway.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung window --keys wtype --shot 'grim {}' --out shots
       - name: Upload the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

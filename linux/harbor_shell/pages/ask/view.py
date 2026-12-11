@@ -38,6 +38,7 @@ class AskView(Gtk.Box):
         self._again: list[str] = []
         self._build()
         ctx.events.on("service", self._service)
+        ctx.events.on("abilities", self._abilities)
         ctx.on_show(self._show)
         ctx.on_hide(self._hide)
         self._service(ctx.shell.service())
@@ -51,14 +52,13 @@ class AskView(Gtk.Box):
         self.switcher.text_label.set_max_width_chars(34)
         self.hint = w.label("Type / for commands", "footnote", tone="muted", wrap=False)
         self.banner = w.vbox(spacing=8)
-        look = w.icon_button("eye", "Ask about what's on the screen", self.look, style="bare", glyph=18)
+        self.eye = w.icon_button("eye", "Ask about what's on the screen", self.look, style="bare", glyph=18)
         self.mic = w.icon_button("mic", "Ask by voice", self.voice.toggle, style="bare", glyph=18)
         attach = w.icon_button("attach", "Attach a picture, a PDF or a document", self._choose, style="bare", glyph=17)
-        look.set_visible(self.ctx.can("look"))
-        self.mic.set_visible(self.ctx.can("voice"))
+        self._abilities()
         self.composer = Composer(
             "Ask Harbor", "Ask anything…", changed=self._typed, submit=m.submit, stop=m.stop, arrow=m.arrow,
-            files=self._files, picture=self._pasted, tools=(attach, look, self.mic), unattach=lambda: m.attach(None))
+            files=self._files, picture=self._pasted, tools=(attach, self.eye, self.mic), unattach=lambda: m.attach(None))
         self.commands = w.vbox(css="h-commands")
         self.hearing = w.working("")
         self.home = w.vbox(spacing=8)
@@ -73,7 +73,7 @@ class AskView(Gtk.Box):
         self.reasoning = w.Disclosure("Show reasoning", w.scroll(self.thoughts, 160))
         self.answer_slot = w.vbox()
         w.pack(self.live, self.line, self.card_slot, self.draft_slot, self.reasoning, self.answer_slot)
-        self.dot = w.icon("dot", 7, "ok")
+        self.dot = w.icon("dot", 16, "ok")
         self.state = w.label("", "footnote", tone="secondary", wrap=False)
         self.retry = w.button("Retry", self._restart, "small")
         self.keys = w.label("", "footnote", tone="muted", wrap=False)
@@ -81,6 +81,11 @@ class AskView(Gtk.Box):
         w.pack(self, w.hbox(self.switcher, w.spacer(), self.hint), self.banner, self.composer, self.hearing,
                self.commands, w.divider(), self.home, self.talk,
                w.hbox(self.dot, self.state, self.retry, w.spacer(), self.keys, spacing=6))
+
+    def _abilities(self, _event: Any = None) -> None:
+        """The service says what this computer can do once it has started."""
+        self.eye.set_visible(self.ctx.can("look"))
+        self.mic.set_visible(self.ctx.can("voice"))
 
     def _chat_items(self) -> list:
         m = self.model
