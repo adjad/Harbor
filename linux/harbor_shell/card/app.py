@@ -372,6 +372,7 @@ class App:
         on(WRITE, clipboard.event)
         on("was_reset", self._was_reset)
         on("connected", lambda _event: self._learn_abilities())
+        on("capabilities", lambda _event: self._learn_abilities())     # the tools on offer changed
         on("recording", lambda event: self._recording(isinstance(event.get("recording"), dict)))
 
     def _was_reset(self, event: dict) -> None:
