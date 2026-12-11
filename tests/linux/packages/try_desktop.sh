@@ -87,6 +87,21 @@ shot "/tmp/shots/desktop-$1.png"
 kill $window $compositor 2>/dev/null || true
 SESSION
 
+# Only on this branch: which way of starting KWin stays up here.
+cat >/tmp/ways.sh <<'WAYS'
+export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin*=true"
+/tmp/kwin/kwin_wayland --version
+Xvfb :8 -noreset -screen 0 1440x900x24 2>/dev/null & sleep 2
+try() { echo "---- way: $*"; rm -f $XDG_RUNTIME_DIR/way*; "$@" --no-lockscreen --width 1440 --height 900 --socket way & p=$!; sleep 8
+    if kill -0 $p 2>/dev/null; then echo "---- UP"; kill $p; wait $p; else c=0; wait $p || c=$?; echo "---- ENDED $c"; fi; }
+try env KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --x11-display :8
+try env KWIN_COMPOSE=O2 /tmp/kwin/kwin_wayland --x11-display :8
+try /tmp/kwin/kwin_wayland --x11-display :8
+try env KWIN_COMPOSE=Q /tmp/kwin/kwin_wayland --virtual
+try /tmp/kwin/kwin_wayland --virtual
+WAYS
+as_person "timeout 120 dbus-run-session -- sh /tmp/ways.sh" >/out/ways.log 2>&1 || true
+pkill -u person || true
 failed=0
 for desktop in gnome kwin; do
     step "$desktop"
