@@ -1,0 +1,2 @@
+tests/linux/desktop/test_core.py
+tests/linux/desktop/test_document.py
