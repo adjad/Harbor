@@ -1098,6 +1098,24 @@ class ResetIncomplete(Exception):
     not start, because anything it wrote could be erased by a later pass."""
 
 
+SECRETS_LEFT = "Harbor couldn't check whether its saved passwords and keys were deleted from this computer's keyring."
+
+
+def _erase_saved_secrets() -> list[str]:
+    """Linux, in the restart pass: a reset cut off before _remove_legacy_keys left what every
+    part saved in the password store, which is outside Harbor's folder. Returns a sentence
+    for each thing left. It opens none of Harbor's own stores."""
+    from importlib.util import find_spec
+    if find_spec("service.linux.secrets") is None:
+        return []                                   # a build with no password store saved nothing
+    try:
+        from service.linux import secrets
+        return [line for line in secrets.erase_all() if isinstance(line, str)]
+    except Exception as exc:  # noqa: BLE001 — reported; the files still go
+        _log(f"the password store wasn't cleared: {type(exc).__name__}")
+        return [SECRETS_LEFT]
+
+
 def resume_pending(home: Path | None = None, user_home: Path | None = None) -> dict | None:
     """The restart pass: run by the backend the app launched, before any other
     import (service/main.py via resume_or_exit), so no store is open.
@@ -1152,6 +1170,11 @@ def resume_pending(home: Path | None = None, user_home: Path | None = None) -> d
             try:
                 if _google_still_connected(root):
                     note(GOOGLE_NOT_REVOKED)
+                from service import hostplatform
+                if hostplatform.IS_LINUX and not doc["full_pass"] and doc["phase"] == "started":
+                    # Before the files: once they are gone nothing would try this again.
+                    for line in _erase_saved_secrets():
+                        note(line)
                 engine_stopped = not _engine_running(root)
                 if doc["full_pass"]:
                     # Also this reset's engine trash a killed cache-only pass moved but

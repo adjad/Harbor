@@ -1147,6 +1147,47 @@ def test_a_reset_says_when_an_area_could_not_be_asked(tmp_path, monkeypatch):
     assert len(left) == 2 and all(any(area in line for line in left) for area in ("invented_bad", "invented_good"))
 
 
+def test_reset_asks_features_to_forget_while_their_files_are_still_there():
+    """calendar finds its saved passwords through its accounts file."""
+    from service import harbor_reset
+    source = inspect.getsource(harbor_reset.reset_harbor)
+    assert source.index("_stop_background(") < source.index("_remove_legacy_keys(") < source.index("erase_home")
+
+
+@pytest.mark.parametrize("linux, phase, erase, said", [
+    (True, "started", lambda: [], []),
+    (True, "started", lambda: ["One saved key is still in the keyring."], ["One saved key is still in the keyring."]),
+    (True, "started", lambda: 1 / 0, None), (True, "started", None, None),     # None: the general sentence
+    (True, "first-pass", lambda: 1 / 0, []),                                   # already asked before the files went
+    (False, "started", lambda: 1 / 0, [])])
+def test_a_reset_cut_off_early_still_clears_the_password_store(tmp_path, monkeypatch, linux, phase, erase, said):
+    import importlib.util
+    from service import harbor_reset
+    home = tmp_path / "user" / ".moe"
+    home.mkdir(parents=True)
+    (home / "config.json").write_text("{}")
+    saved = []
+
+    def erase_all():
+        saved.append((home / "config.json").exists())
+        return erase()
+    store = SimpleNamespace(erase_all=erase_all) if erase else SimpleNamespace()
+    find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *rest: name if name == "service.linux.secrets" else find(name, *rest))
+    monkeypatch.setitem(sys.modules, "service.linux.secrets", store)
+    monkeypatch.setattr("service.linux.secrets", store, raising=False)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", linux)
+    monkeypatch.setattr(harbor_reset, "_service_live", lambda: False)
+    monkeypatch.setattr(harbor_reset, "_engine_running", lambda root: False)
+    monkeypatch.setattr(harbor_reset, "_google_still_connected", lambda root: False)
+    harbor_reset.write_marker(home, {**harbor_reset.new_marker(), "phase": phase})
+    doc = harbor_reset.resume_pending(home, tmp_path / "user")
+    assert doc["phase"] == "erased" and not (home / "config.json").exists()
+    assert doc["problems"] == ([harbor_reset.SECRETS_LEFT] if said is None else said)
+    assert saved == ([True] if linux and phase == "started" and erase else [])      # before the files
+
+
 def test_reset_asks_every_feature_to_forget_and_reports_what_stayed(monkeypatch):
     from service import harbor_reset
     asked = []
