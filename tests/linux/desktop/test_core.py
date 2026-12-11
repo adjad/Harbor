@@ -141,7 +141,7 @@ def test_the_added_tools_stay_small(linux_registry):
         assert len(json.dumps([name, tool.description, tool.parameters])) < 420, name
 
 
-def test_the_tools_added_on_linux_are_exactly_the_named_ones(linux_registry, monkeypatch):
+def test_the_tools_added_on_linux_are_among_the_named_ones(linux_registry, monkeypatch):
     """Foundation's interface test trusts LINUX_ONLY_TOOLS, so only this one catches a typo."""
     from service import hostplatform
     from service.linux.features import system
@@ -149,7 +149,8 @@ def test_the_tools_added_on_linux_are_exactly_the_named_ones(linux_registry, mon
     real = tools.register
     monkeypatch.setattr(tools, "register", lambda name, *rest: added.append(name) or real(name, *rest))
     tools.install()
-    assert sorted(added) == sorted(hostplatform.LINUX_ONLY_TOOLS)
+    assert sorted(added) == ["lock_or_sleep", "media_control", "set_level"]
+    assert set(added) <= hostplatform.LINUX_ONLY_TOOLS        # other parts add theirs there too
     assert set(added) <= set(system.TOOLS) and set(added) <= linux_registry.keys()
 
 
