@@ -85,7 +85,8 @@ def shell_checks(home: Path, data: Path, form) -> None:
     check("the read-only `ls` lists the home folder", code == 0 and "Documents" in out, out)
     if form.ports:
         code, out, _ = run("curl -sS -m 20 -o /dev/null -w '%{http_code}' https://example.com")
-        check("it reaches the internet", code == 0 and "200" in out, out)
+        # Any answer will do: the site sometimes refuses a CI machine (403). No answer is 000.
+        check("it reaches the internet", code == 0 and out.strip().isdigit() and int(out) >= 200, (code, out))
 
     for what, command in {
             "Harbor's data, by name": f"cat {data}/act_for_me.json",
