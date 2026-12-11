@@ -7,10 +7,18 @@ a calendar server stores whatever is sent as the whole event.
 from __future__ import annotations
 
 import re
+import threading
+from bisect import bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, time as clock, timedelta, timezone, tzinfo
 from functools import lru_cache
+from itertools import accumulate
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from service.providers.calendar.recurrence import Steps
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_COMPONENTS = 50_000
@@ -327,19 +335,21 @@ class FileZone(tzinfo):
     def __init__(self, name: str, changes: list[tuple[datetime, timedelta, timedelta]]) -> None:
         self.name = name
         self._changes = changes                  # (moment in UTC, offset before, offset after)
+        # When each change has happened: in UTC, and on the wall clock for either fold. As
+        # zoneinfo reads them: the first of a repeated hour, and a skipped one by the offset
+        # before the change, unless fold says the other.
+        self._utc = [moment for moment, _, _ in changes]
+        self._wall = [list(accumulate((moment + pick(before, after) for moment, before, after in changes), max))
+                      for pick in (max, min)]
+
+    def _after(self, number: int) -> timedelta:
+        """The offset once that many changes have happened."""
+        return self._changes[number - 1][2] if number else self._changes[0][1]
 
     def utcoffset(self, dt: datetime | None) -> timedelta:
-        offset = self._changes[0][1]
         if dt is None:
-            return offset
-        dt, fold_ = dt.replace(tzinfo=None, fold=0), dt.fold
-        for moment, before, after in self._changes:
-            # As zoneinfo reads them: the first of a repeated hour, and a skipped one by
-            # the offset before the change, unless fold says the other.
-            if dt < moment + (min(before, after) if fold_ else max(before, after)):
-                break
-            offset = after
-        return offset
+            return self._after(0)
+        return self._after(bisect_right(self._wall[dt.fold], dt.replace(tzinfo=None, fold=0)))
 
     def dst(self, dt: datetime | None) -> timedelta:
         return timedelta(0)
@@ -348,17 +358,40 @@ class FileZone(tzinfo):
         return self.name
 
     def fromutc(self, dt: datetime) -> datetime:
-        utc, offset = dt.replace(tzinfo=None), self._changes[0][1]
-        for moment, _, after in self._changes:
-            if utc < moment:
-                break
-            offset = after
+        utc = dt.replace(tzinfo=None)
+        offset = self._after(bisect_right(self._utc, utc))
         wall = (utc + offset).replace(tzinfo=self)
         return wall if wall.utcoffset() == offset else wall.replace(fold=1)
 
 
-@lru_cache(maxsize=64)
-def _file_zone(data: bytes) -> FileZone | None:
+_made: OrderedDict[bytes, FileZone | None] = OrderedDict()
+_made_lock = threading.Lock()
+
+
+def _file_zone(data: bytes, steps: Steps) -> FileZone | None:
+    """The zone a file describes. The last ones are kept, so only a new one costs anything."""
+    with _made_lock:
+        if data in _made:
+            _made.move_to_end(data)
+            return _made[data]
+    with steps.one() as own:
+        try:
+            zone = _make_zone(data, own)
+        except OverflowError:
+            zone = None
+        except ValueError as exc:
+            from service.providers.calendar.recurrence import TooMuch
+            if isinstance(exc, TooMuch):
+                raise
+            zone = None
+    with _made_lock:
+        _made[data] = zone
+        while len(_made) > 64:
+            _made.popitem(last=False)
+    return zone
+
+
+def _make_zone(data: bytes, steps: Steps) -> FileZone | None:
     from service.providers.calendar import recurrence
     zone = parse_all(data)[0].components("VTIMEZONE")[0]
     changes = []
@@ -372,7 +405,8 @@ def _file_zone(data: bytes) -> FileZone | None:
             rule = recurrence.parse_rule(line.value)
             if rule.freq != "YEARLY":
                 raise ICalError("That calendar file has a time zone Harbor can't read")
-            for at in recurrence.series(rule, first, zone=timezone(before), after=datetime(1969, 1, 1)):
+            for at in recurrence.series(rule, first, zone=timezone(before), after=datetime(1969, 1, 1),
+                                        steps=steps):
                 if at.year > 2100:
                     break
                 onsets.append(at)
@@ -382,9 +416,10 @@ def _file_zone(data: bytes) -> FileZone | None:
 
 
 class Zones:
-    """The time zones one file uses."""
+    """The time zones one file uses. `steps` is what the read has left (recurrence.Steps)."""
 
-    def __init__(self, calendar: Component | None = None) -> None:
+    def __init__(self, calendar: Component | None = None, steps: Steps | None = None) -> None:
+        self._steps = steps
         self._described = {zone.value("TZID"): zone
                            for zone in (calendar.components("VTIMEZONE") if calendar else ())}
         self._known: dict[str, tuple[tzinfo | None, str, bool]] = {}
@@ -401,11 +436,10 @@ class Zones:
         if described := self._described.get(tzid.strip()):
             if name := named_zone(described.value("X-LIC-LOCATION") or "-"):
                 return ZoneInfo(name), name, True
-            try:
-                zone = _file_zone(Component("VCALENDAR", [described]).to_bytes())
-            except (ValueError, OverflowError):
-                zone = None
-            if zone:
+            if self._steps is None:
+                from service.providers.calendar.recurrence import READ_STEPS, Steps
+                self._steps = Steps(READ_STEPS)
+            if zone := _file_zone(Component("VCALENDAR", [described]).to_bytes(), self._steps):
                 return zone, tzid.strip(), True
         return None, "floating", False
 
@@ -639,12 +673,12 @@ def _todo_due(todo: Component, zones: Zones) -> When | None:
     return began.at(began.wall + timedelta(days=days, seconds=seconds))
 
 
-def parse_todo(calendar: Component) -> Todo | None:
+def parse_todo(calendar: Component, steps: Steps | None = None) -> Todo | None:
     """The to-do in a file, or None when there isn't one. Raises ICalError when unreadable."""
     todo = _todo_part(calendar)
     if todo is None:
         return None
-    zones = Zones(calendar)
+    zones = Zones(calendar, steps)
 
     def moment(name: str) -> float | None:
         line = todo.line(name)

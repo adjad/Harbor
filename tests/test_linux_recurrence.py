@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from service.providers.calendar import ical
+from service.providers.calendar import ical, recurrence
 from service.providers.calendar.recurrence import Unsupported, expand, next_occurrence, parse_rule, series
 
 NY = ZoneInfo("America/New_York")
@@ -284,6 +284,36 @@ def test_the_number_of_occurrences_is_bounded():
     parts = event("DTSTART:20260101T000000Z", "RRULE:FREQ=DAILY;BYHOUR=1,2,3,4,5,6;BYMINUTE=0,10,20,30,40,50")
     with pytest.raises(Unsupported):
         expand(parts, ical.Zones(), *YEAR, limit=1000)
+
+
+def test_one_event_has_few_rules_and_a_share_of_the_read():
+    rows = ["DTSTART:20260101T090000Z", *["RRULE:FREQ=DAILY"] * 10]
+    assert len(expand(event(*rows), ical.Zones(), *YEAR)) == 365
+    with pytest.raises(Unsupported, match="more repeat rules"):
+        expand(event(*rows, "RRULE:FREQ=WEEKLY"), ical.Zones(), *YEAR)
+    steps = recurrence.Steps(recurrence.READ_STEPS)
+    with pytest.raises(recurrence.TooMuch):
+        expand(event("DTSTART:19700101T090000Z", "RRULE:FREQ=DAILY;COUNT=99999;BYHOUR=1,2,3;BYMINUTE=1,2,3"),
+               ical.Zones(), *YEAR, steps=steps)
+    assert steps.left == recurrence.READ_STEPS - recurrence.EVENT_STEPS
+
+
+@pytest.mark.parametrize("rows", [
+    ["RRULE:FREQ=YEARLY;BYMONTH=2;BYYEARDAY=300"] * 3,                         # years looked through, no date in any
+    ["RRULE:FREQ=MONTHLY;COUNT=500;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1;BYHOUR=" + ",".join(map(str, range(24)))
+     + ";BYMINUTE=0,5,10,15,20,25,30,35,40,45,50,55"]])                        # many times made, one kept
+def test_work_that_names_no_date_counts_too(rows):
+    with pytest.raises(recurrence.TooMuch):
+        expand(event("DTSTART:20000101T090000Z", *rows), ical.Zones(), *YEAR)
+
+
+def test_a_full_real_calendar_stays_well_within_the_budget():
+    steps = recurrence.Steps(recurrence.READ_STEPS)
+    for rule in ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "FREQ=MONTHLY;BYDAY=2TU", "FREQ=YEARLY", "FREQ=DAILY",
+                 "FREQ=WEEKLY;COUNT=520", "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH"):
+        for _ in range(100):
+            expand(event("DTSTART:20160101T090000Z", f"RRULE:{rule}"), ical.Zones(), *YEAR, steps=steps)
+    assert steps.left > recurrence.READ_STEPS / 2
 
 
 # Against another implementation ------------------------------------------------------------

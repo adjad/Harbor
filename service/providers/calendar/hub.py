@@ -110,7 +110,7 @@ async def _read_one(provider: CalendarProvider, lo: float, hi: float) -> Snapsho
         return None
     known.calendars, known.read_at, known.error, known.kind = list(snapshot.calendars), time.time(), "", ""
     if snapshot.missing:
-        known.error = "Some calendars couldn't be read: " + ", ".join(snapshot.missing[:5]) + "."
+        known.error = "Some events couldn't be read from " + ", ".join(snapshot.missing[:5]) + "."
     return snapshot
 
 

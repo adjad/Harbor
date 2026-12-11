@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from service.linux import executors
-from service.providers.calendar import ical, ics, rules
+from service.providers.calendar import ical, ics, recurrence, rules
 from service.providers.calendar.base import (
     AUTH_FAILED, NOT_CONNECTED, UNREACHABLE, NewEvent, NotWritten, ProviderError, WriteUnknown,
 )
@@ -180,6 +180,8 @@ async def test_plain_http_only_when_the_person_allowed_it(server, work):
     ("https://cal.example.org/", "http://127.0.0.1/x", False),
     ("https://cal.example.org/", "http://169.254.169.254/x", False),
     ("https://one.duckdns.org/", "https://two.duckdns.org/x", False),
+    ("https://duckdns.org/", "https://evil.duckdns.org/x", False),
+    ("https://one.duckdns.org/", "https://dav.one.duckdns.org/x", True),
     ("https://one.co.uk/", "https://two.co.uk/x", False),
     ("https://cal.one.co.uk/", "https://dav.one.co.uk/x", False),
     ("https://192.0.2.1/", "https://192.0.2.2/x", False),
@@ -363,6 +365,55 @@ async def test_an_event_that_cannot_be_followed_is_reported(server, provider, wo
     server.put(work, "b.ics", vevent("b", *rows))
     snapshot = await read(provider)
     assert [row["uid"] for row in snapshot.items] == ["a"] and snapshot.missing == ["Work"]
+
+
+CRAFTED = ("DTSTART:19700101T090000Z", "RRULE:FREQ=DAILY;COUNT=99999;BYHOUR=" + ",".join(map(str, range(24)))
+           + ";BYMINUTE=" + ",".join(map(str, range(0, 60, 5))))
+
+
+def _spent(monkeypatch) -> list[int]:
+    """Every number of steps taken, whoever took them."""
+    taken, take = [], recurrence.Steps.take
+
+    def counted(self, number):
+        taken.append(number)
+        take(self, number)
+    monkeypatch.setattr(recurrence.Steps, "take", counted)
+    return taken
+
+
+async def test_many_costly_events_use_up_one_budget_and_are_reported(server, provider, monkeypatch):
+    taken = _spent(monkeypatch)
+    names = [server.calendar(f"c{n}", f"Crafted {n}") for n in range(3)]
+    for name in names:
+        for number in range(15):                     # each within what one event may take
+            server.put(name, f"{number}.ics", vevent(f"{number}", *CRAFTED))
+        server.put(name, "plain.ics", vevent("plain", *SINGLE))
+    snapshot = await read(provider)
+    # For the account, not for each calendar. Three are read at a time, each with one event under way.
+    assert sum(taken) < 1.5 * recurrence.READ_STEPS
+    assert {f"Crafted {n}" for n in range(3)} <= set(snapshot.missing)
+    assert [row["uid"] for row in snapshot.items] == ["plain"] * 3      # one that doesn't repeat is still read
+
+
+async def test_one_costly_event_leaves_the_others_their_share(server, provider, work):
+    server.put(work, "a.ics", vevent("a", *CRAFTED))
+    server.put(work, "b.ics", vevent("b", "DTSTART:20200101T090000Z", "RRULE:FREQ=DAILY"))
+    snapshot = await read(provider)
+    assert {row["uid"] for row in snapshot.items} == {"b"} and snapshot.missing == ["Work"]
+
+
+async def test_made_up_time_zones_come_out_of_the_same_budget(server, provider, work, monkeypatch):
+    taken = _spent(monkeypatch)
+    for number in range(40):
+        part = ("BEGIN:STANDARD\r\nDTSTART:19700101T020000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n"
+                "RRULE:FREQ=YEARLY;BYMONTH=10\r\nEND:STANDARD\r\n") * 40
+        zone = f"BEGIN:VTIMEZONE\r\nTZID:Made/Up{number}\r\n{part}END:VTIMEZONE\r\n"
+        text = vevent(str(number), f"DTSTART;TZID=Made/Up{number}:20260602T090000")
+        server.put(work, f"{number}.ics", text.replace("BEGIN:VEVENT", zone + "BEGIN:VEVENT", 1))
+    snapshot = await read(provider)
+    assert sum(taken) < 1.2 * recurrence.READ_STEPS and snapshot.missing == ["Work"]
+    assert 0 < len(snapshot.items) < 40
 
 
 async def test_a_file_deleted_during_the_answer_is_not_a_failure(server, provider, work):

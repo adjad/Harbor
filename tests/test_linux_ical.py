@@ -283,3 +283,32 @@ def test_a_new_todo_reads_back():
     assert (todo.uid, todo.summary, todo.description, todo.due_ts, todo.priority, todo.created) == (
         "n-1", "Call Robin", "about x; y", due, 5, NOW)
     assert ical.parse_todo(ical.parse(ical.build_todo("n-2", "Someday", now=NOW))).due is None
+
+
+def test_a_costly_time_zone_is_a_to_do_that_could_not_be_read(monkeypatch):
+    from service.providers.calendar import caldav, recurrence
+    costly = DESCRIBED.replace(b"BEGIN:STANDARD", b"BEGIN:STANDARD\r\nRRULE:FREQ=YEARLY;BYYEARDAY="
+                               + b",".join(b"%d" % n for n in range(1, 367)))
+    todo = lines("BEGIN:VTODO", "UID:t-1", "SUMMARY:Pay", "DUE;TZID=Office:20260305T180000", "END:VTODO", "END:VCALENDAR")
+    data = costly.replace(b"END:VCALENDAR\r\n", b"") + todo
+    steps = recurrence.Steps(recurrence.READ_STEPS)
+    with pytest.raises(ical.ICalError):
+        ical.parse_todo(ical.parse(data), steps)
+    assert steps.left == recurrence.READ_STEPS - recurrence.EVENT_STEPS
+    page = caldav._todos([caldav._Resource(None, "", data)], True, "list")
+    assert page.todos == [] and page.complete is False
+    # A list of them shares one budget, so the last ones aren't worked out at all.
+    taken, take = [], recurrence.Steps.take
+    monkeypatch.setattr(recurrence.Steps, "take", lambda self, number: (taken.append(number), take(self, number)))
+    caldav._todos([caldav._Resource(None, "", data)] * 30, True, "list")
+    assert sum(taken) < 1.5 * recurrence.READ_STEPS
+
+
+def test_a_time_zone_is_worked_out_once():
+    from service.providers.calendar import recurrence
+    steps = recurrence.Steps(recurrence.READ_STEPS)
+    calendar = ical.parse(DESCRIBED.replace(b"TZID:Office", b"TZID:Only here"))
+    assert ical.Zones(calendar, steps).get("Only here")[2] is True
+    left = steps.left
+    assert left < recurrence.READ_STEPS and ical.Zones(calendar, steps).get("Only here")[2] is True
+    assert steps.left == left

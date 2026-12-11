@@ -602,12 +602,12 @@ class CalDAVProvider(CalendarProvider):
         mine = await self._people()
         calendars = await self._calendars()
         self._cache = {key: kept for key, kept in self._cache.items() if key in {c.info.id for c in calendars}}
-        gate = asyncio.Semaphore(3)
+        gate, steps = asyncio.Semaphore(3), recurrence.Steps(recurrence.READ_STEPS)
 
         async def one(calendar: _Collection) -> tuple[list[dict], bool] | ProviderError:
             async with gate:
                 try:
-                    return await self._read_calendar(calendar, start, end, mine)
+                    return await self._read_calendar(calendar, start, end, mine, steps)
                 except ProviderError as exc:
                     return exc
 
@@ -625,7 +625,7 @@ class CalDAVProvider(CalendarProvider):
         return snapshot
 
     async def _read_calendar(self, calendar: _Collection, start: float, end: float,
-                             mine: set[str]) -> tuple[list[dict], bool]:
+                             mine: set[str], steps: recurrence.Steps) -> tuple[list[dict], bool]:
         kept = self._cache.get(calendar.info.id)
         if not (kept and calendar.tag and kept.tag == calendar.tag and kept.start <= start and end <= kept.end):
             begin, finish = start - _PAD, end + _PAD
@@ -644,7 +644,7 @@ class CalDAVProvider(CalendarProvider):
             self._cache[calendar.info.id] = kept
 
         def build() -> tuple[list[dict], bool]:
-            found, complete = ics.events(kept.calendars, start, end, MAX_EVENTS)
+            found, complete = ics.events(kept.calendars, start, end, MAX_EVENTS, steps)
             rows = (ics.item(event, source_id=self._source_id(calendar, event.uid), calendar=calendar.info,
                              account=self.label, mine=mine) for event in found)
             return [row for row in rows if row], complete and kept.complete
@@ -656,7 +656,7 @@ class CalDAVProvider(CalendarProvider):
     def _look_in(self, resources: list[_Resource], calendar: _Collection, uid: str, start: float | None,
                  mine: set[str]) -> tuple[Found | None, bool]:
         """(the occurrence, whether every file could be read)."""
-        hits, complete = [], True
+        hits, complete, steps = [], True, recurrence.Steps(recurrence.READ_STEPS)
         for resource in resources:
             try:
                 parsed = ical.parse(resource.data)
@@ -665,13 +665,13 @@ class CalDAVProvider(CalendarProvider):
                 continue
             if not any(part.text("UID").strip() == uid for part in parsed.components("VEVENT")):
                 continue
-            zones = ical.Zones(parsed)
+            zones = ical.Zones(parsed, steps)
             try:
                 at = start if start is not None else recurrence.span(parsed.components("VEVENT")[0], zones)[0].ts
             except ValueError:
                 complete = False
                 continue
-            found, whole = ics.events([parsed], at - DAY, at + DAY)
+            found, whole = ics.events([parsed], at - DAY, at + DAY, steps=steps)
             complete = complete and whole
             if event := ics.occurrence_at(found, uid, at):
                 who = ics.people(event.occurrence.component, mine)
@@ -930,10 +930,10 @@ _TODO_CHANGED = "That to-do changed since Harbor last read your list; nothing wa
 
 
 def _todos(resources: list[_Resource], complete: bool, list_id: str) -> TodoPage:
-    out = []
+    out, steps = [], recurrence.Steps(recurrence.READ_STEPS)
     for resource in resources:
         try:
-            todo = ical.parse_todo(ical.parse(resource.data))
+            todo = ical.parse_todo(ical.parse(resource.data), steps)
         except ical.ICalError:
             complete = False
             continue

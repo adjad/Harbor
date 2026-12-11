@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from calendar import monthrange
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 
@@ -23,12 +24,43 @@ _FREQS = ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 # Periods in a row with no date before a rule is taken to have no more. The longest real
 # gap, 29 February on a given weekday, is 40 years.
 _MAX_EMPTY = {"DAILY": 40_000, "WEEKLY": 10_000, "MONTHLY": 5_000, "YEARLY": 500}
-_MAX_STEPS = 100_000
+_EACH = 4                     # steps one occurrence costs after it was found
 _MAX_TIMES = 288              # in one day: every five minutes
+_MAX_RULES = 10               # RRULE lines of one event; the standard advises against a second
+# What working out dates may cost, in steps of about a microsecond: one event, and everything
+# read at once. The busiest real calendars need a fraction of it.
+EVENT_STEPS = 300_000
+READ_STEPS = 3_000_000
 
 
 class Unsupported(ValueError):
     """A valid rule this file doesn't follow."""
+
+
+class TooMuch(Unsupported, ical.ICalError):
+    """Working it out costs more than a read may take."""
+
+
+class Steps:
+    """What is left to spend. A read shares one, so many small costs can't add up unseen."""
+
+    def __init__(self, left: int = EVENT_STEPS) -> None:
+        self.left = left
+
+    def take(self, number: int) -> None:
+        self.left -= number
+        if self.left < 0:
+            raise TooMuch("Those repeat rules are too long to follow")
+
+    @contextmanager
+    def one(self) -> Iterator[Steps]:
+        """What one event, or one time zone, may spend of it."""
+        own = Steps(min(self.left, EVENT_STEPS))
+        given = own.left
+        try:
+            yield own
+        finally:
+            self.left -= given - max(0, own.left)
 
 
 @dataclass(frozen=True)
@@ -248,7 +280,18 @@ def _first_period(rule: Rule, start: date, after: date) -> int:
     return max(0, gone // rule.interval - 1)
 
 
-def walls(rule: Rule, start: datetime, after: datetime | None = None) -> Iterator[datetime]:
+def _cost(rule: Rule) -> int:
+    """The steps of finding one period's dates: the days looked at, and what each is held against."""
+    lists = 1 + (len(rule.byday) + len(rule.bymonthday) + len(rule.byyearday) + len(rule.byweekno)) // 4
+    if rule.freq == "YEARLY":
+        months = len(rule.bymonth) or (12 if rule.bymonthday else 1)
+        return 2 + (366 if rule.byweekno or rule.byyearday or (rule.byday and not rule.bymonth)
+                    else 31 * months) * lists
+    return 2 + {"MONTHLY": 31, "WEEKLY": 7}.get(rule.freq, 1) * lists
+
+
+def walls(rule: Rule, start: datetime, after: datetime | None = None,
+          steps: Steps | None = None) -> Iterator[datetime]:
     """The wall-clock times the rule names from `start` on, in order, COUNT and UNTIL
     aside. With `after`, earlier ones may be skipped."""
     if rule.freq == "HOURLY":
@@ -256,12 +299,14 @@ def walls(rule: Rule, start: datetime, after: datetime | None = None) -> Iterato
     times = [time(hour, minute, second) for hour in rule.byhour or (start.hour,)
              for minute in rule.byminute or (start.minute,) for second in rule.bysecond or (start.second,)]
     index = _first_period(rule, start.date(), after.date()) if after else 0
-    empty = 0
+    empty, steps, cost = 0, steps or Steps(), _cost(rule)
     while empty <= _MAX_EMPTY[rule.freq]:
+        steps.take(cost)
         try:
             days = _period(rule, start.date(), index)
         except (OverflowError, ValueError):
             return
+        steps.take(len(days) * len(times) * (1 + len(rule.bysetpos) // 4))
         found = [datetime.combine(day, clock) for day in days for clock in times]
         if rule.bysetpos:
             found = [at for number, at in enumerate(found)
@@ -291,7 +336,7 @@ def _ended(rule: Rule, at: datetime, zone: tzinfo | None, all_day: bool) -> bool
 
 
 def series(rule: Rule, start: datetime, *, zone: tzinfo | None = None, all_day: bool = False,
-           after: datetime | None = None) -> Iterator[datetime]:
+           after: datetime | None = None, steps: Steps | None = None) -> Iterator[datetime]:
     """Every occurrence as a wall-clock time in `zone`, the start first. With `after`,
     earlier ones may be skipped."""
     start = start.replace(microsecond=0)
@@ -300,10 +345,9 @@ def series(rule: Rule, start: datetime, *, zone: tzinfo | None = None, all_day: 
         skip = None
     else:
         skip = after
-    number = 1
-    for steps, at in enumerate(walls(rule, start, None if rule.count else skip)):
-        if steps > _MAX_STEPS:
-            raise Unsupported("That repeat rule is too long to follow")
+    number, steps = 1, steps or Steps()
+    for at in walls(rule, start, None if rule.count else skip, steps):
+        steps.take(_EACH)
         if at == start:
             continue
         number += 1
@@ -401,9 +445,16 @@ def _later(begins: ical.When, length: str) -> float:
 
 
 def expand(components: list[ical.Component], zones: ical.Zones, start: float, end: float,
-           limit: int = 5000) -> list[Occurrence]:
+           limit: int = 5000, steps: Steps | None = None) -> list[Occurrence]:
     """Every occurrence of one event (all its components share a UID) overlapping
-    [start, end), in order. Raises Unsupported or ICalError rather than leave any out."""
+    [start, end), in order. Raises Unsupported or ICalError rather than leave any out.
+    `steps` is what a whole read has left; no event gets more than EVENT_STEPS of it."""
+    with (steps or Steps()).one() as own:
+        return _expand(components, zones, start, end, limit, own)
+
+
+def _expand(components: list[ical.Component], zones: ical.Zones, start: float, end: float,
+            limit: int, steps: Steps) -> list[Occurrence]:
     masters, overrides = [], {}
     whole_days = _whole_days(components, zones)
     for part in components:
@@ -466,9 +517,11 @@ def expand(components: list[ical.Component], zones: ical.Zones, start: float, en
 
         first = datetime.fromtimestamp(max(start - seconds - 3 * _DAY, 0), begins.zone).replace(tzinfo=None)
         if rules := master.lines("RRULE"):
+            if len(rules) > _MAX_RULES:
+                raise Unsupported("That event has more repeat rules than Harbor reads")
             for line in rules:
                 for wall in series(parse_rule(line.value), begins.wall, zone=begins.zone,
-                                   all_day=begins.all_day, after=first):
+                                   all_day=begins.all_day, after=first, steps=steps):
                     at = begins.at(wall)
                     if at.ts >= end:
                         break

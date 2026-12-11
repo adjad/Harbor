@@ -177,13 +177,15 @@ class Event:
 
 
 def events(calendars: list[ical.Component], start: float, end: float,
-           limit: int = MAX_EVENTS) -> tuple[list[Event], bool]:
+           limit: int = MAX_EVENTS, steps: recurrence.Steps | None = None) -> tuple[list[Event], bool]:
     """Every occurrence overlapping [start, end), and whether that is all of them: an event
-    that can't be read or followed is left out and makes it False."""
+    that can't be read or followed is left out and makes it False. `steps` is shared by
+    everything read at once; when it is used up, only events that don't repeat are read."""
+    steps = steps or recurrence.Steps(recurrence.READ_STEPS)
     out: list[Event] = []
     complete = True
     for calendar in calendars:
-        zones = ical.Zones(calendar)
+        zones = ical.Zones(calendar, steps)
         groups: dict[str, list[ical.Component]] = {}
         for part in calendar.components("VEVENT"):
             groups.setdefault(part.text("UID").strip(), []).append(part)
@@ -192,7 +194,7 @@ def events(calendars: list[ical.Component], start: float, end: float,
                 complete = False
                 continue
             try:
-                found = recurrence.expand(parts, zones, start, end, limit)
+                found = recurrence.expand(parts, zones, start, end, limit, steps)
             except (ValueError, OverflowError, OSError):
                 complete = False
                 continue
@@ -287,8 +289,9 @@ class _ReadOnly(CalendarProvider):
 
         def build() -> Snapshot:
             snapshot = Snapshot(calendars=[info for info, _ in loaded], missing=list(missing))
+            steps = recurrence.Steps(recurrence.READ_STEPS)
             for info, calendars in loaded:
-                found, complete = events(calendars, start, end)
+                found, complete = events(calendars, start, end, steps=steps)
                 if not complete and info.name not in snapshot.missing:
                     snapshot.missing.append(info.name)
                 rows = (item(event, source_id=self._source_id(info, event.uid), calendar=info,
@@ -305,9 +308,9 @@ class _ReadOnly(CalendarProvider):
         loaded, missing = await self._load(start - DAY, start + DAY)
 
         def search() -> tuple[str, Found] | None:
-            partial = bool(missing)
+            partial, steps = bool(missing), recurrence.Steps(recurrence.READ_STEPS)
             for info, calendars in loaded:
-                found, complete = events(calendars, start - DAY, start + DAY)
+                found, complete = events(calendars, start - DAY, start + DAY, steps=steps)
                 partial = partial or not complete
                 uids = {event.uid for event in found if matches(info, event.uid)}
                 for uid in uids:
