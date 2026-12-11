@@ -84,6 +84,16 @@ def _reader_children_unsandboxed_off_macos(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_linux_features():
+    """Tests that act as Linux see no feature file unless they choose some
+    (capabilities.use_features), so what one area can do never changes another's tests."""
+    from service.linux import capabilities
+    capabilities.use_features({})
+    yield
+    capabilities.use_features({})
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Fail closed if Harbor storage escaped the disposable test directory."""
     from service.paths import MOE_DIR
