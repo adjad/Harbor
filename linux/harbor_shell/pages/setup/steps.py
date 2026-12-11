@@ -5,20 +5,25 @@ Each is a part of SetupModel (model.py) with `blocks()` and, where it reads some
 """
 from __future__ import annotations
 
-import os
 import re
-import shutil
+from collections import deque
+from time import monotonic as clock
 from typing import Any, Callable
 
 from harbor_shell.client import TurnState
 from harbor_shell.pages.settings import spec
+from harbor_shell.pages.settings.accounts import Part, button
+from harbor_shell.pages.settings.extras import size_words
 from harbor_shell.pages.settings.general import EXTRA_TABS, MOST_TABS, TABS_KEY, chosen_tabs
+from harbor_shell.pages.settings.models import LOOKS, MOVING, gigabytes, pace, plain_error
 
 PRIVACY = "https://github.com/adjad/Harbor/blob/main/PRIVACY.md"
-WORDS_PER_TOKEN = 0.75                  # English text, the usual rule of thumb
-POLL, SLOW_POLL, OFFLINE_POLL = 2, 3, 30
+POLL, AGAIN = 2, 30                     # seconds: while something moves, and after a failed download
 SLOW_START = 30                         # unanswered polls before setup says Harbor is slow: a minute
-MOST_TRIES = 20                         # polls for a finished download to become the model: a minute
+PACE_LOOKS, PACE_SECONDS = 15, 8        # how much of the download its time left is worked out from
+# Failures that asking again can't help: a full disk, and a file that isn't the right one.
+FINAL = re.compile(r"\bspace\b|mismatch|refusing")
+NO_SPACE = "There isn't enough free space on this computer. Free some space, then try again."
 
 
 class Outbox:
@@ -71,20 +76,10 @@ class Outbox:
 
 # --- the model ------------------------------------------------------------------------------
 
-def plain_label(label: Any) -> str:
-    """"Gemma 4 E4B · 4-bit" reads "Gemma 4 E4B"."""
-    return str(label or "").split(" · ")[0].strip() or "the model"
-
-
 def plain_reason(text: Any, otherwise: str) -> str:
     """The service's sentence, unless it speaks of another system."""
     text = str(text or "").strip()
     return otherwise if not text or re.search(r"\b(macs?|macos|omlx|terminal)\b", text, re.I) else text
-
-
-def answers(model: Any) -> bool:
-    """Whether a download is a model that can answer. Search has its own."""
-    return bool(model) and not re.search(r"embedding|rerank", str(model), re.I)
 
 
 def time_left(seconds: float) -> str:
@@ -96,387 +91,306 @@ def time_left(seconds: float) -> str:
     return f"about {minutes / 60:.1f} hours left"
 
 
-def space_needed(size_gb: float) -> int:
-    """The model, and room to work while it arrives."""
-    return int(-(-size_gb * 1.45 // 1))
+class Brain(Part):
+    """The model that answers: what this computer can run, and its download.
 
-
-class Brain(spec.Model):
-    """The model that answers: what this computer can run, its download, and switching to it.
-
-    `phase()` is the one word everything here is drawn from:
-    starting | ready | get | asking | downloading | offline | finishing | stopped | failed | stuck | none
+    The service owns the rest: it switches to a finished download, tests the device and
+    resumes what stopped. `phase()` is the one word everything here is drawn from:
+    starting | ready | get | asking | downloading | offline | stopped | failed | none
     """
 
     def __init__(self, ctx: Any):
         super().__init__(ctx)
-        self.status: dict[str, Any] | None = None
-        self.tasks: list[dict] = []
+        self.engine: dict[str, Any] | None = None       # GET /engine/linux
+        self.remote: dict[str, Any] | None = None       # GET /setup/status, for the provider only
         self.chosen = ""                        # what the person picked: local | cloud
         self.model_id = ""                      # the download being followed
-        self.free_gb: float | None = None
-        self.busy = ""                          # download | stop | apply: a press being sent
+        self.busy = ""                          # download | stop | test: a press being sent
         self.failure = ""                       # why a press didn't work
-        self.trouble = ""                       # why a finished download isn't the model yet
         self.offline = False
-        self._offline_at = 0
-        self._silent = 0                        # polls in a row with no answer
-        self._tries = 0
-        self._applied = ""                      # switched to already; only waiting for it to start
-        self._tested = False
-        self._read = 0
-        self._shown = False
-        self._timer: Callable[[], None] | None = None
+        self.looks = 0                          # after a change, before its effect shows
+        self._held = 0                          # bytes there when the connection was lost
+        self._silent = 0                        # looks in a row with no answer
+        self._asked_remote = False
+        self._pace: deque[tuple[float, int]] = deque(maxlen=PACE_LOOKS)
 
     # --- reading ----------------------------------------------------------------------------
 
     def load(self) -> None:
-        self._shown = True
+        super().load()
         self.refresh()
 
-    def leave(self) -> None:
-        self._shown = False
-        self._read += 1                         # an answer on its way starts no new poll
-        self._cancel()
-
-    def _cancel(self) -> None:
-        if self._timer:
-            self._timer()
-            self._timer = None
-
-    def _later(self, seconds: float, work: Callable[[], None]) -> None:
-        self._cancel()
-        if not self._shown:
-            return
-
-        def due() -> None:
-            self._timer = None
-            work()
-        self._timer = self.ctx.after(seconds, due)
-
     def refresh(self) -> None:
-        if self.busy:
-            return                              # its answer reads what is needed next
-        self._cancel()
-        self._read += 1
-        turn = self._read
+        self._asked_remote = False
+        self._read()
 
-        def answer(status: int, data: Any) -> None:
-            if turn != self._read or self.busy:
-                return
-            if 200 <= status < 300 and isinstance(data, dict):
-                self._got_status(data)
-            else:
-                self._silent += 1
-                self._later(POLL, self.refresh)
-            self.changed()
-        self.ctx.api.get("/setup/status", None, answer)
-
-    def _got_status(self, data: dict) -> None:
-        self.status, self._silent = data, 0
-        self.free_gb = self._free_gb()
-        if self.ready:
-            self.offline, self.trouble, self.failure, self._tries = False, "", "", 0
-            if self._testing():
-                self._later(POLL, self.refresh)
-            return
-        if self._device().get("state") == "untested" and not self._tested:
-            self._tested = True
-            self.ctx.api.post("/setup/self-test", {}, lambda _status, _data: self.refresh())
-        self._read_downloads()
-
-    def _read_downloads(self) -> None:
-        self._read += 1
-        turn = self._read
-
-        def answer(status: int, data: Any) -> None:
-            if turn != self._read or self.busy:
-                return
-            if 200 <= status < 300:
-                self._got_tasks(data)
-            self._go_on()
-            self.changed()
-        self.ctx.api.get("/engine/downloads", None, answer)
-
-    def _got_tasks(self, data: Any) -> None:
-        rows = data.get("tasks") if isinstance(data, dict) else None
-        self.tasks = [row for row in rows or [] if isinstance(row, dict) and answers(row.get("model"))]
-        moving = next((t for t in self.tasks if t.get("state") in ("pending", "downloading")), None)
-        if moving:
-            self.model_id = moving["model"]
-        task = self._task()
-        arrived = task.get("downloaded_bytes") or 0
-        if task.get("state") == "failed" and task.get("reason") == "offline":
-            if not self.offline:
-                self.offline, self._offline_at = True, arrived
-        elif task and (task["state"] not in ("pending", "downloading") or arrived > self._offline_at):
-            self.offline = False                # it moves again, or ended another way
-
-    def _go_on(self) -> None:
-        """Whatever happens next by itself."""
-        phase = self.phase()
-        if self._task().get("state") in ("pending", "downloading"):
-            self._later(POLL, self._read_downloads)
-        elif phase == "offline":
-            self._later(OFFLINE_POLL, lambda: self._download(self._model()))
-        elif phase == "finishing":
-            self._finish()
-        elif self._testing():
-            self._later(POLL, self.refresh)
-
-    def _finish(self) -> None:
-        if self._tries >= MOST_TRIES:
-            self.trouble = "The download finished, but the model didn't start."
-        elif self._model() in self._installed() and self._applied != self._model():
-            self._apply()
+    def look(self) -> None:
+        if self._again():
+            self._download()
         else:
-            self._tries += 1
-            self._later(SLOW_POLL, self.refresh)
+            self._read()
 
-    def _apply(self) -> None:
-        body: dict[str, Any] = {"model": self._model()}
-        if token := self.status.get("configuration_token"):
-            # Refused if the person chose another model meanwhile.
-            body.update(automatic=True, expected_configuration=token)
-        self.busy = "apply"
+    def _read(self) -> None:
+        self.looks = max(0, self.looks - 1)
+        if not self._asked_remote:
+            self.read("/setup/status", self._got_remote, self._no_remote)
+        self.read("/engine/linux", self._known, self._unknown)
 
-        def answer(status: int, data: Any) -> None:
-            self.busy = ""
-            if 200 <= status < 300 and isinstance(data, dict):
-                self._applied = body["model"]
-                self._got_status(data)
-            else:
-                self._tries += 1
-                if status == 409 and self._tries > 1:
-                    self.trouble = plain_reason(spec.problem(status, data), "Harbor couldn't use that model.")
-                else:
-                    self._later(SLOW_POLL, self.refresh)
-            self.changed()
-        self.ctx.api.post("/setup/apply", body, answer)
+    def _got_remote(self, data: dict) -> None:
+        self.remote, self._asked_remote = data, True
+
+    def _no_remote(self, _why: str, _status: int) -> None:
+        self.remote = self.remote or {}
+
+    def _unknown(self, _why: str, _status: int) -> None:
+        self._silent += 1
+
+    def _known(self, data: dict) -> None:
+        was_moving = self._moving()
+        self.engine, self._silent = data, 0
+        job = self._job()
+        state, arrived = job.get("state"), job.get("done_bytes") or 0
+        if was_moving and state not in MOVING:
+            self.looks = LOOKS                  # the speed test starts a moment after the last byte
+        if state == "failed":
+            self.offline, self._held, self.looks = self._lost_connection(job), arrived, 0
+        elif job and (state not in MOVING or arrived > self._held):
+            self.offline = False                # it moves again, or ended another way
+        if state in MOVING:
+            self.model_id, self.failure = job["id"], ""
+        elif state == "done":
+            self.model_id = ""
+        if state != "downloading" or (self._pace and arrived < self._pace[-1][1]):
+            self._pace.clear()
+        if state == "downloading":
+            self._pace.append((clock(), arrived))
+
+    def schedule(self) -> None:
+        self.rest()                             # the newest answer decides when to look next
+        if self.busy:
+            return
+        if self.engine is None or self._silent or self.looks or self._moving() or self._testing():
+            self.later(POLL)
+        elif self._again() or not self._asked_remote:
+            self.later(AGAIN)
 
     # --- what is known ----------------------------------------------------------------------
 
-    def _models(self) -> dict:
-        return (self.status or {}).get("models") or {}
+    def _models(self) -> list[dict]:
+        return (self.engine or {}).get("models") or []
+
+    def _job(self) -> dict:
+        """The download under way, else the last one of the model this is about. The list also
+        holds downloads that aren't models."""
+        ids = {model["id"] for model in self._models()}
+        jobs = [job for job in (self.engine or {}).get("downloads") or [] if job["id"] in ids]
+        moving = next((job for job in jobs if job["state"] in MOVING), None)
+        return moving or next((job for job in jobs if job["id"] == self._model()), {})
+
+    def _moving(self) -> bool:
+        return self._job().get("state") in MOVING
+
+    @staticmethod
+    def _lost_connection(job: dict) -> bool:
+        return "connection" in job["error"] and not FINAL.search(job["error"])
+
+    def _again(self) -> bool:
+        """Whether a download that failed is worth asking for again without a press."""
+        job = self._job()
+        if self._moving() or self._remote_only():
+            return False
+        return self.offline or (job.get("state") == "failed" and not FINAL.search(job["error"]))
+
+    def _why(self) -> str:
+        error = self._job().get("error") or ""
+        if error.startswith("["):               # the system's own words, not a sentence
+            return NO_SPACE if "space" in error else "Something went wrong on the way."
+        return plain_reason(plain_error(error), "Something went wrong on the way.")
+
+    def _model(self) -> str:
+        return self.model_id or ((self.engine or {}).get("recommended") or {}).get("model") or ""
+
+    def _row_of(self, model: str) -> dict:
+        return next((row for row in self._models() if row["id"] == model), {})
+
+    def _in_use(self) -> dict:
+        return next((row for row in self._models() if row["installed"] and row["in_use"]), {})
+
+    def label(self) -> str:
+        return self._row_of(self._job().get("id") or self._model()).get("label") or "the model"
 
     def _device(self) -> dict:
-        device = (self.status or {}).get("device")
-        return device if isinstance(device, dict) else {}
+        return (self.engine or {}).get("device") or {}
 
     def _testing(self) -> bool:
         return self._device().get("state") == "testing"
 
-    def _installed(self) -> dict[str, str]:
-        return {row["id"]: row.get("label") or row["id"] for row in self._models().get("installed") or []
-                if isinstance(row, dict) and row.get("id")}
-
-    def _offer(self) -> dict:
-        return self._models().get("download") or {}
-
-    def _model(self) -> str:
-        """The one being fetched, else one already here, else the one to fetch."""
-        return self.model_id or self._models().get("use") or self._offer().get("model") or ""
-
-    def _task(self) -> dict:
-        return next((task for task in self.tasks if task["model"] == self._model()), {})
-
-    def _size_gb(self) -> float:
-        offer = self._offer()
-        size = offer.get("size_gb") if offer.get("model") == self._model() else None
-        return size if isinstance(size, (int, float)) else (self._task().get("total_bytes") or 0) / 1e9
-
-    def label(self) -> str:
-        offer, model = self._offer(), self._model()
-        if offer.get("model") == model:
-            return plain_label(offer.get("label"))
-        return plain_label(self._installed().get(model))
-
-    def _free_gb(self) -> float | None:
-        folder = str((self.status.get("omlx") or {}).get("model_dir") or os.path.expanduser("~"))
-        while folder and not os.path.isdir(folder) and folder != os.path.dirname(folder):
-            folder = os.path.dirname(folder)
-        try:
-            return shutil.disk_usage(folder).free / 1e9
-        except OSError:
-            return None
+    def _remote_only(self) -> bool:
+        return bool((self.remote or {}).get("remote_only"))
 
     @property
     def ready(self) -> bool:
-        return bool(self.status) and bool(self.status.get("ready") or self.status.get("remote_only"))
+        return self._remote_only() or bool(self._in_use())
 
     def phase(self) -> str:
-        if self.status is None:
-            return "starting"
         if self.ready:
             return "ready"
-        if self.trouble:
-            return "stuck"
+        if self.engine is None or self.remote is None:
+            return "starting"
         if self.offline:
             return "offline"
         if self.busy == "download":
             return "asking"
-        state = self._task().get("state")
-        if state in ("pending", "downloading"):
+        state = self._job().get("state")
+        if state in MOVING or (state == "done" and self.looks):
             return "downloading"
-        if self._model() in self._installed() or state == "completed":
-            return "finishing"
         if self.failure or state == "failed":
             return "failed"
         if state == "cancelled":
             return "stopped"
-        return "get" if self._model() else "none"
+        return "get" if self.engine["local"] and self._model() else "none"
 
     def choice(self) -> str:
-        """local | cloud, or "" while the test that decides it is running."""
+        """local | cloud"""
         if self.chosen:
             return self.chosen
         phase = self.phase()
-        if phase == "none":
-            return "cloud"
-        if phase != "get":
-            return "local"                      # already under way
-        if self._testing():
-            return ""
-        return "cloud" if self._device().get("recommend") == "cloud" else "local"
+        slow = phase == "get" and self._device().get("recommend") == "cloud"
+        return "cloud" if phase == "none" or slow or self._remote_only() else "local"
 
     # --- what it shows ----------------------------------------------------------------------
 
     def device_row(self) -> tuple:
+        """Its speed is known once a model is here and was tested; before that, only its name."""
         device = self._device()
-        state, name = device.get("state"), str(device.get("name") or "This computer")
-        if self._testing():
-            return (spec.Row("Testing this computer", "You can go on while it runs.",
-                             controls=(spec.Spinner("Testing"),), key="device"),)
-        speed = device.get("tokens_per_second")
-        if state in ("ok", "slow") and isinstance(speed, (int, float)) and speed > 0:
-            words = max(1, round(speed * WORDS_PER_TOKEN))
-            title = f"{name}, about {words} {'word' if words == 1 else 'words'} a second"
-            explain = device.get("recommend") == "cloud" or state == "slow"
-            why = plain_reason(device.get("why"), "") if explain else ""
-            return (spec.Row(title, why, key="device"),)
-        if state == "failed":
-            return (spec.Row("The speed test didn't finish", plain_reason(device.get("detail"), ""), key="device",
-                             controls=(spec.Button("Test again", ("brain_test",)),)),)
-        hardware = (self.status or {}).get("hardware") or {}
-        if not hardware.get("chip"):
+        name, speed = device.get("name"), device.get("tokens_per_second")
+        if not name or self._remote_only() or self.phase() == "none":
             return ()
-        memory = f", {hardware['ram_gb']} GB of memory" if hardware.get("ram_gb") else ""
-        return (spec.Row(f"{hardware['chip']}{memory}", key="device"),)
+        if self.busy == "test" or self._testing():
+            return (spec.Row(name, "Testing how fast it is…", controls=(spec.Spinner("Testing"),), key="device"),)
+        detail = plain_reason(plain_error(device.get("detail") or ""), "")
+        if device.get("state") == "failed":
+            return (spec.Row("The model didn't start", detail or "Test it again, or use a cloud provider.", "warn",
+                             (button("Test again", "brain_test"),), key="device"),)
+        if device.get("recommend") == "cloud":
+            detail = detail or plain_reason(device.get("why"), "")
+        return (spec.Row(f"{name}, {pace(speed)}" if speed else name, detail, key="device"),)
 
     def local_rows(self) -> tuple:
         return getattr(self, f"_show_{self.phase()}")()
 
     def _row(self, title: str, detail: str = "", *controls: Any, tone: str = "plain") -> spec.Row:
-        return spec.Row(title, detail, tone, tuple(c for c in controls if c), key="model")
+        return spec.Row(title, detail, tone, controls, key="model")
 
     def _show_starting(self) -> tuple:
         if self._silent < SLOW_START:
             return (self._row("Starting Harbor…", "This can take a minute the first time.",
                               spec.Spinner("Starting")),)
         return (self._row("Harbor is slow to start", self.failure or "Start it again, or keep waiting.",
-                          spec.Button("Start again", ("brain_restart",), "primary")),)
+                          button("Start again", "brain_restart", style="primary")),)
+
+    def _broken(self) -> bool:
+        """A model is here, but the engine couldn't run it."""
+        return not self._remote_only() and self._device().get("state") == "failed"
 
     def _show_ready(self) -> tuple:
-        remote = self.status.get("remote_model") or {}
-        if self.status.get("remote_only"):
-            where = remote.get("provider") or "your cloud provider"
+        if self._remote_only():
+            where = (self.remote.get("remote_model") or {}).get("provider") or "your cloud provider"
             return (self._row("Harbor is ready to answer", f"It answers through {where}."),)
-        used = next((r.get("model") for r in self.status.get("roles") or [] if r.get("endpoint") == "local"), "")
-        label = plain_label(self._installed().get(used))
-        return (self._row("Harbor is ready to answer", f"It uses {label}, on this computer."),)
+        if self._broken():
+            return ()                           # the device's row says so
+        says = f"It uses {self._in_use()['label']}, on this computer."
+        if self._moving() or self.offline:
+            says += " The rest of the download is still on its way."
+        elif self._job().get("state") == "failed":
+            says += f" The rest of the download stopped. {self._why()}"
+        return (self._row("Harbor is ready to answer", says),)
 
     def _get_button(self, label: str, style: str = "primary") -> spec.Button:
-        return spec.Button(label, ("brain_get",), style)
+        return button(label, "brain_get", style=style)
 
     def _offer_detail(self) -> str:
-        size = self._size_gb()
-        once = f"{size:.1f} GB, downloaded once. " if size else ""
+        size, search = self._row_of(self._model()).get("size_gb"), self.engine.get("search_model") or {}
+        if size and not search.get("installed"):
+            size += search.get("size_gb") or 0          # it comes along
+        once = f"{gigabytes(size)}, downloaded once. " if size else ""
         return once + "It runs here, so your mail and files stay here."
 
     def _show_get(self) -> tuple:
-        row = self._row(f"Download {self.label()}", self._offer_detail(), self._get_button("Download"))
-        return (row, *self._space())
-
-    def _space(self) -> tuple:
-        size = self._size_gb()
-        if not size or self.free_gb is None or self.free_gb >= space_needed(size):
-            return ()
-        return (spec.Note(f"This computer has {self.free_gb:.1f} GB free. The download needs about "
-                          f"{space_needed(size)} GB. Free some space first.", "warn"),)
+        return (self._row(f"Download {self.label()}", self._offer_detail(), self._get_button("Download")),)
 
     def _show_asking(self) -> tuple:
         return (self._row(f"Download {self.label()}", self._offer_detail(),
                           spec.Spinner("Starting the download")),)
 
     def _fraction(self) -> float | None:
-        task, total = self._task(), self._size_gb() * 1e9
-        total = task.get("total_bytes") or total
-        if total:
-            return min(1.0, (task.get("downloaded_bytes") or 0) / total)
-        return None
+        """None while it waits for its turn or is checked."""
+        job = self._job()
+        if job.get("state") != "downloading" or not job.get("total_bytes"):
+            return None
+        return min(1.0, job["done_bytes"] / job["total_bytes"])
 
     def _show_downloading(self) -> tuple:
-        task = self._task()
-        total, done = task.get("total_bytes") or self._size_gb() * 1e9, task.get("downloaded_bytes") or 0
-        detail = [f"{done / 1e9:.1f} of {total / 1e9:.1f} GB"] if total else []
-        speed = task.get("bytes_per_second") or 0
-        if speed > 0 and total > done:
-            detail.append(time_left((total - done) / speed))
-        return (self._row(f"Downloading {self.label()}", ", ".join(detail), spec.Progress(self._fraction()),
-                          spec.Button("Stop", ("brain_stop",), enabled=self.busy != "stop")),)
+        job, stopping = self._job(), self.busy == "stop"
+        stop = button("Stop", "brain_stop", enabled=not stopping)
+        return (self._row(f"Downloading {self.label()}", self._progress_words(job),
+                          spec.Progress(self._fraction()), *((stop,) if self._moving() else ())),)
+
+    def _progress_words(self, job: dict) -> str:
+        if job["state"] == "waiting":
+            return "Waiting for another download."
+        if job["state"] != "downloading":
+            return "Checking the files…"
+        done, total = job["done_bytes"], job["total_bytes"]
+        words = f"{size_words(done / 1e6)} of {size_words(total / 1e6)}"
+        if len(self._pace) > 1:
+            (began, first), (now, last) = self._pace[0], self._pace[-1]
+            if now - began >= PACE_SECONDS and last > first:
+                words += f", {time_left((total - done) * (now - began) / (last - first))}"
+        return words
 
     def _show_offline(self) -> tuple:
+        trying = self.busy or self._moving()
         return (self._row("Waiting for the internet",
                           "Harbor needs this download, or a cloud provider, to answer. "
                           "It goes on by itself when you're back online.",
-                          None if self.busy else self._get_button("Try now", "pill"), tone="warn"),)
-
-    def _show_finishing(self) -> tuple:
-        return (self._row(f"Getting {self.label()} ready", "This takes a moment.", spec.Spinner("Getting ready")),)
+                          *(() if trying else (self._get_button("Try now", "pill"),)), tone="warn"),)
 
     def _show_stopped(self) -> tuple:
         return (self._row("You stopped the download", "It goes on from where it was.",
                           self._get_button("Resume")),)
 
     def _show_failed(self) -> tuple:
-        why = self.failure or plain_reason(self._task().get("message"), "Something went wrong on the way.")
-        return (self._row("The download stopped", why, self._get_button("Try again"), tone="warn"), *self._space())
-
-    def _show_stuck(self) -> tuple:
-        return (self._row("The model isn't ready", self.trouble,
-                          spec.Button("Try again", ("brain_retry",), "primary"),
-                          self._get_button("Download again", "pill"), tone="warn"),)
+        return (self._row("The download stopped", self.failure or self._why(), self._get_button("Try again"),
+                          tone="warn"),)
 
     def _show_none(self) -> tuple:
-        return (self._row("No model fits this computer", "A cloud provider can answer instead."),)
+        return (self._row("This computer can't run a model", self.engine.get("no_local_reason")
+                          or "A cloud provider can answer instead."),)
 
     def line(self) -> Any:
         """How the model is doing, in one quiet line under the later steps."""
         phase, label = self.phase(), self.label()
         if phase == "downloading":
             fraction = self._fraction()
-            return spec.Progress(fraction, f"Downloading {label}"
+            doing = "Checking" if self._job()["state"] in ("checking", "done") else "Downloading"
+            return spec.Progress(fraction, f"{doing} {label}"
                                  + (f", {int(fraction * 100)}%" if fraction is not None else ""))
-        says = {"starting": "Starting Harbor…", "ready": "Harbor is ready to answer.",
-                "asking": f"Starting the {label} download…", "finishing": f"Getting {label} ready…",
+        says = {"starting": "Starting Harbor…", "ready": "" if self._broken() else "Harbor is ready to answer.",
+                "asking": f"Starting the {label} download…",
                 "offline": "The download is waiting for the internet."}.get(phase)
         if says:
             return spec.Text(says, "footnote", "muted")
         says = {"stopped": "The download is stopped.", "failed": "The download stopped.",
-                "stuck": "The model isn't ready."}.get(phase, "Harbor can't answer yet.")
+                "ready": "The model didn't start."}.get(phase, "Harbor can't answer yet.")
         return spec.Controls((spec.Text(says, "footnote", "warn"),
-                              spec.Button("Choose a model" if phase in ("get", "none") else "See why",
-                                          ("step_open", "model"), "link")))
+                              button("Choose a model" if phase in ("get", "none") else "See why",
+                                     "step_open", "model", style="link")))
 
     # --- presses ----------------------------------------------------------------------------
 
     def choose(self, where: str) -> None:
         self.chosen = where
-        self.changed()
-
-    def do_brain_test(self) -> None:
-        self.status = {**self.status, "device": {**self._device(), "state": "testing"}}
-        self.ctx.api.post("/setup/self-test", {}, lambda _status, _data: self.refresh())
         self.changed()
 
     def do_brain_restart(self) -> None:
@@ -491,39 +405,40 @@ class Brain(spec.Model):
         self.changed()
 
     def do_brain_get(self) -> None:
-        self._tries, self._applied, self.trouble, self.failure = 0, "", "", ""
-        self._download(self._model())
+        self.failure = ""
+        self._download()
 
-    def do_brain_retry(self) -> None:
-        self._tries, self._applied, self.trouble = 0, "", ""
-        self.refresh()
-        self.changed()
-
-    def _download(self, model: str) -> None:
-        if self.busy or not model:
-            return
-        self._send("download", "/engine/downloads", model)
+    def _download(self) -> None:
+        def failed(why: str) -> None:
+            if not self.offline:
+                self.failure = plain_reason(why, "That didn't work. Try again.")
+        if model := self._job().get("id") or self._model():
+            self._send("download", "download", {"model": model}, failed)
 
     def do_brain_stop(self) -> None:
-        if not self.busy:
-            self._send("stop", "/engine/downloads/cancel", self._model())
+        if job := self._job():
+            self._send("stop", "download/stop", {"id": job["id"]}, self._say)
 
-    def _send(self, what: str, path: str, model: str) -> None:
-        self._cancel()
-        self._read += 1                         # a look that set out before this press is out of date
-        self.busy, self.model_id = what, model
+    def do_brain_test(self) -> None:
+        self._send("test", "test", {}, self._say)
 
-        def answer(status: int, data: Any) -> None:
+    def _say(self, why: str) -> None:
+        self.ctx.notice(plain_reason(why, "That didn't work. Try again."), bad=True)
+
+    def _send(self, what: str, path: str, body: dict, failed: Callable[[str], None]) -> None:
+        if self.busy:
+            return
+        self.rest()
+        self.busy = what
+
+        def done(data: dict) -> None:
+            self.busy, self.looks = "", LOOKS
+            self._known(data)
+
+        def refused(why: str) -> None:
             self.busy = ""
-            if 200 <= status < 300:
-                self._got_tasks(data)
-            elif not self.offline:
-                self.failure = plain_reason(spec.problem(status, data), "That didn't work. Try again.")
-            if what == "stop":
-                self.failure = ""
-            self._go_on()
-            self.changed()
-        self.ctx.api.post(path, {"model": model}, answer)
+            failed(why)
+        self.change("post", f"/engine/linux/{path}", body, done, refused)
         self.changed()
 
 

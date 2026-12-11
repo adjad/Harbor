@@ -204,7 +204,7 @@ class SetupModel(spec.Model):
         """The model step's own parts load when they come on screen."""
         if not self._shown or self.step != "model":
             return
-        if self.brain.status is not None and self.brain.choice() == "cloud":
+        if self.brain.phase() != "starting" and self.brain.choice() == "cloud":
             self._load_part("cloud")
         elif OTHER_MODELS in self.open:
             self._load_part("local")
@@ -314,7 +314,7 @@ class SetupModel(spec.Model):
         return spec.Controls(tuple(items), "spread")
 
     def _waits(self) -> bool:
-        return self.brain.choice() == "local" and self.brain.phase() in ("get", "stopped", "failed", "stuck")
+        return self.brain.choice() == "local" and self.brain.phase() in ("get", "stopped", "failed")
 
     def _blocks(self) -> tuple:
         if self.step == "model":
@@ -336,13 +336,9 @@ class SetupModel(spec.Model):
             blocks += self._make("cloud").blocks()
             if phase not in ("ready", "none"):
                 blocks.append(self._other("local", "Use a model on this computer instead"))
-        elif choice == "local":
+        else:
             blocks += [spec.Card((*device, *brain.local_rows()), key="model"),
                        self._other("cloud", "Use a cloud provider instead"), self._other_models()]
-        else:
-            blocks += [spec.Card(device, key="model"), spec.Controls((
-                spec.Button("Use this computer", ("setup_choose", "local")),
-                spec.Button("Use a cloud provider", ("setup_choose", "cloud"))))]
         return (*blocks, self._small_print())
 
     @staticmethod

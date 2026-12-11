@@ -12,6 +12,7 @@ from service.setup import progress
 MODEL = "gemma-small"
 DEVICE = {"state": "ok", "name": "Radeon 780M", "kind": "gpu", "tokens_per_second": 24.1, "detail": "",
           "recommend": "local", "why": ""}
+NEW = {**DEVICE, "state": "untested", "tokens_per_second": None}
 PROFILE = {"profile": {"name": "", "goals": [], "tone": "gentle", "detail": "thorough"},
            "status": {"has_content": False, "local_only": True, "sent_to": "", "tailnet_nodes": []}, "preview": []}
 HOURS = {"working": {"start_minute": 540, "end_minute": 1020, "days": [0, 1, 2, 3, 4]},
@@ -21,23 +22,33 @@ COMPUTER = {"hardware": {}, "checks": [
     {"name": "Notifications", "state": "ok", "text": "Your desktop shows them."}]}
 
 
-def status(ready=False, installed=(), download=True, device=None, **more):
-    offer = {"model": MODEL, "label": "Gemma Small · 4-bit", "size_gb": 4.0} if download else None
-    return {"ready": ready, "remote_only": False, "remote_model": None, "configuration_token": "t1",
-            "hardware": {"chip": "Ryzen 7", "ram_gb": 32},
-            "omlx": {"running": True, "model_dir": "/nowhere/models"},
-            "models": {"installed": [{"id": i, "label": "Gemma Small · 4-bit"} for i in installed],
-                       "use": installed[0] if installed else None, "download": offer},
-            "roles": [{"role": "general", "model": MODEL, "endpoint": "local"}],
-            **({"device": device} if device else {}), **more}
+def remote(provider=None):
+    """GET /setup/status: only the provider is read from it."""
+    row = {"id": "m", "host": "x.test", "provider": provider} if provider else None
+    return {"ready": False, "remote_only": bool(provider), "remote_model": row}
 
 
-def task(state="downloading", gb=1.0, **more):
-    return {"tasks": [{"model": MODEL, "state": state, "downloaded_bytes": gb * 1e9, "total_bytes": 4e9,
-                       "bytes_per_second": 1e7, "reason": None, "message": None, **more}]}
+def job(state="downloading", gb=1.0, error="", name=MODEL):
+    return {"id": name, "label": "Gemma Small", "state": state, "done_bytes": int(gb * 1e9),
+            "total_bytes": int(4e9), "error": error}
 
 
-OFFLINE = task("failed", 0, reason="offline", message="Harbor couldn't reach huggingface.co.")
+def engine(*jobs, installed=False, device=NEW, **more):
+    """GET /engine/linux, and what every change answers with."""
+    row = {"id": MODEL, "label": "Gemma Small", "size_gb": 3.4, "installed": installed, "in_use": installed,
+           "fits": True, "recommended": True, "reads_pictures": True}
+    return {"local": True, "no_local_reason": "", "recommended": {"model": MODEL, "why": ""},
+            "choice": {"model": "auto", "device": "auto"}, "models": [row], "devices": [], "no_device_reason": "",
+            "device": device, "downloads": list(jobs), "loaded": False, "memory_gb": 16.0,
+            "search_model": {"installed": installed, "size_gb": 0.6}, **more}
+
+
+CARRIES_ON = ("The download didn't finish. Check your connection, then try again; "
+              "it carries on from where it stopped. ")
+OFFLINE = job("failed", 0, CARRIES_ON + "(gemma-small: <urlopen error [Errno -2] Name (or service) not known>)")
+NO_LOCAL = ("This computer doesn't have enough memory to run a model well. Connect a cloud provider and Harbor "
+            "will use that instead.")
+READY = {"GET /engine/linux": engine(installed=True, device=DEVICE)}
 
 
 class Stand(spec.Model):
@@ -64,7 +75,6 @@ STANDS = {name: stand(name) for name in ("accounts", "extras", "cloud", "local")
 
 @pytest.fixture(autouse=True)
 def this_computer(monkeypatch):
-    monkeypatch.setattr(steps.Brain, "_free_gb", lambda self: 200.0)
     monkeypatch.setattr(about_you, "account_name", lambda: "Sam Rivera")
     monkeypatch.setattr(about_you, "zone_name", lambda: "Europe/Paris")
     monkeypatch.setattr(about_you, "uses_24_hours", lambda: False)
@@ -72,8 +82,8 @@ def this_computer(monkeypatch):
 
 def routes(**more):
     return {"GET /setup/progress": {"finished": False, "step": "model", "done": []},
-            "PUT /setup/progress": {}, "GET /setup/status": status(device=DEVICE),
-            "GET /engine/downloads": {"tasks": []}, "GET /setup/computer": COMPUTER,
+            "PUT /setup/progress": {}, "GET /setup/status": remote(), "GET /engine/linux": engine(),
+            "GET /setup/computer": COMPUTER,
             "GET /setup/accounts": {"kinds": []}, "GET /profile": PROFILE, "GET /assistant/hours": HOURS,
             "PATCH /profile": PROFILE, "PATCH /assistant/hours": HOURS, "POST /profile/complete": PROFILE, **more}
 
@@ -209,12 +219,12 @@ def test_accounts_say_they_are_optional_and_skip_stands_beside_continue():
 
 # --- the model ------------------------------------------------------------------------------
 
-def test_the_speed_is_one_sentence_and_one_model_is_offered():
-    _, page = setup()
+def test_one_model_is_offered_and_the_device_is_only_named():
+    ctx, page = setup()
     text = said(page)
-    assert "Radeon 780M, about 18 words a second" in text
-    assert "Download Gemma Small" in text and "4.0 GB" in text
-    assert "The cloud part" not in text
+    assert "Radeon 780M" in text and "words a second" not in text and "ested" not in text
+    assert "Download Gemma Small" in text and "4 GB, downloaded once" in text
+    assert "The cloud part" not in text and ctx.timers == []
     check_words(page)
     press(page, "setup_choose", "cloud")
     assert "The cloud part" in said(page)
@@ -222,70 +232,84 @@ def test_the_speed_is_one_sentence_and_one_model_is_offered():
     assert "Download Gemma Small" in said(page)
 
 
-def test_a_slow_computer_is_offered_a_provider_and_told_why():
-    slow = {**DEVICE, "state": "slow", "tokens_per_second": 3, "recommend": "cloud",
-            "why": "Answers would take minutes here."}
-    _, page = setup(**{"GET /setup/status": status(device=slow)})
-    text = said(page)
-    assert "Answers would take minutes here." in text and "The cloud part" in text
+def test_a_computer_that_would_be_slow_is_offered_a_provider_first():
+    slow = {**NEW, "recommend": "cloud", "why": "It is slow here."}
+    _, page = setup(**{"GET /engine/linux": engine(device=slow)})
+    assert "It is slow here." in said(page) and "The cloud part" in said(page)
     assert page._made["cloud"].loads == 1 and page._made["cloud"].preferred == "everything"
     press(page, "setup_choose", "local")
     press(page, "brain_get")
 
 
-def test_without_a_speed_test_the_computer_is_named():
-    _, page = setup(**{"GET /setup/status": status()})
-    assert "Ryzen 7, 32 GB of memory" in said(page)
-
-
-def test_the_speed_test_runs_once_and_never_holds_anyone():
-    ctx, page = setup(**{"GET /setup/status": status(device={"state": "untested"})})
-    assert len(sends(ctx, "POST", "/setup/self-test")) == 1
-    assert "Download Gemma Small" in said(page)
-
-
-def test_while_testing_either_way_can_be_picked():
-    ctx, page = setup(**{"GET /setup/status": status(device={"state": "testing"})})
-    assert "Testing this computer" in said(page) and spec.find(page.view(), "brain_get") is None
-    check_words(page)
-    ctx.routes["GET /setup/status"] = status(device=DEVICE)
-    ctx.tick()
-    assert "Download Gemma Small" in said(page)
-
-
-def test_the_download_goes_on_under_the_later_steps_and_the_model_is_switched_to():
-    ctx, page = setup(**{"POST /engine/downloads": task(gb=0)})
+def test_the_download_goes_on_under_the_later_steps_until_harbor_can_answer():
+    ctx, page = setup(**{"POST /engine/linux/download": engine(job("waiting", 0))})
     press(page, "brain_get")
-    assert sends(ctx, "POST", "/engine/downloads") == [{"model": MODEL}]
+    assert sends(ctx, "POST", "/engine/linux/download") == [{"model": MODEL}]
+    assert "Waiting for another download." in said(page)
     go_on(page)
-    ctx.routes["GET /engine/downloads"] = task(gb=1)
+    ctx.routes["GET /engine/linux"] = engine(job(gb=1))
     ctx.tick()
     assert "Downloading Gemma Small, 25%" in said(page)
     check_words(page)
-    ctx.routes["GET /engine/downloads"] = task("completed", 4)
+    ctx.routes["GET /engine/linux"] = engine(job("checking", 3.4))
     ctx.tick()
-    assert "Getting Gemma Small ready" in said(page)
-    ctx.routes["GET /setup/status"] = status(installed=[MODEL])
-    ctx.routes["POST /setup/apply"] = status(ready=True, installed=[MODEL])
+    assert "Checking Gemma Small" in said(page)
+    page.open_at("model")
+    assert "Checking the files…" in said(page)
+    check_words(page)
+    ctx.routes["GET /engine/linux"] = engine(job(gb=3.5), installed=True)
     ctx.tick()
-    assert sends(ctx, "POST", "/setup/apply") == [
-        {"model": MODEL, "automatic": True, "expected_configuration": "t1"}]
-    assert "Harbor is ready to answer" in said(page)
+    assert "Harbor is ready to answer" in said(page) and "still on its way" in said(page)
+    ctx.routes["GET /engine/linux"] = engine(job("done", 4), installed=True)
+    ctx.tick()                                  # the speed test starts by itself a moment later
+    ctx.routes["GET /engine/linux"] = engine(job("done", 4), installed=True, device={**NEW, "state": "testing"})
+    ctx.tick()
+    assert "Testing how fast it is…" in said(page)
+    ctx.routes["GET /engine/linux"] = engine(job("done", 4), installed=True, device=DEVICE)
+    ctx.tick()
+    assert "Radeon 780M, about 18 words a second" in said(page)
+    assert "It uses Gemma Small, on this computer." in said(page)
+    for _ in range(steps.LOOKS):
+        ctx.tick()
     assert ctx.timers == []
+    assert [path for method, path, _ in ctx.sent if method == "POST"] == ["/engine/linux/download"]
+
+
+def test_a_finished_download_that_is_not_listed_yet_is_not_offered_again():
+    ctx, page = setup(**{"GET /engine/linux": engine(job(gb=3.9))})
+    ctx.routes["GET /engine/linux"] = engine(job("done", 4))
+    ctx.tick()
+    assert "Checking the files…" in said(page) and spec.find(page.view(), "brain_get") is None
+    ctx.routes.update(READY)
+    ctx.tick()
+    assert "Harbor is ready to answer" in said(page)
+
+
+def test_the_time_left_comes_from_how_fast_it_arrives(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(steps, "clock", lambda: now[0])
+    ctx, page = setup(**{"GET /engine/linux": engine(job(gb=0.9))})
+    assert "900 MB of 4 GB" in said(page) and "left" not in said(page)
+    now[0] += 10
+    ctx.routes["GET /engine/linux"] = engine(job(gb=1))
+    ctx.tick()
+    assert "1 GB of 4 GB, about 5 minutes left" in said(page)
 
 
 def test_stop_and_resume():
-    ctx, page = setup(**{"GET /engine/downloads": task(), "POST /engine/downloads/cancel": task("cancelled")})
-    assert "1.0 of 4.0 GB, about 5 minutes left" in said(page)
+    ctx, page = setup(**{"GET /engine/linux": engine(job()),
+                         "POST /engine/linux/download/stop": engine(job("cancelled"))})
     press(page, "brain_stop")
+    assert sends(ctx, "POST", "/engine/linux/download/stop") == [{"id": MODEL}]
     assert "You stopped the download" in said(page)
-    ctx.routes["POST /engine/downloads"] = task()
+    ctx.routes["POST /engine/linux/download"] = engine(job())
     press(page, "brain_get")
     assert "Downloading Gemma Small" in said(page)
 
 
 def test_a_late_look_never_undoes_stop():
-    ctx, page = setup(**{"GET /engine/downloads": task(), "POST /engine/downloads/cancel": task("cancelled")})
+    ctx, page = setup(**{"GET /engine/linux": engine(job()),
+                         "POST /engine/linux/download/stop": engine(job("cancelled"))})
     ctx.slow = True
     ctx.tick()
     press(page, "brain_stop")
@@ -295,81 +319,125 @@ def test_a_late_look_never_undoes_stop():
 
 
 def test_no_network_says_what_answering_needs_and_goes_on_by_itself():
-    ctx, page = setup(**{"POST /engine/downloads": OFFLINE})
-    press(page, "brain_get")
+    ctx, page = setup(**{"GET /engine/linux": engine(OFFLINE), "POST /engine/linux/download": engine(OFFLINE)})
     assert "Harbor needs this download, or a cloud provider, to answer" in said(page)
+    assert "urlopen" not in said(page)
     check_words(page)
     while page.step != NAMES[-1]:               # every later step still opens
         go_on(page)
     assert "waiting for the internet" in said(page)
+    assert [seconds for seconds, _ in ctx.timers] == [steps.AGAIN]
     ctx.tick()
-    assert "waiting for the internet" in said(page)
-    ctx.routes["POST /engine/downloads"] = task(gb=0.4)
+    assert sends(ctx, "POST", "/engine/linux/download") == [{"model": MODEL}]
+    assert [seconds for seconds, _ in ctx.timers] == [steps.AGAIN]
+    ctx.routes["POST /engine/linux/download"] = engine(job(gb=0))
+    ctx.tick()
+    assert "waiting for the internet" in said(page)         # asked for, but nothing has arrived
+    ctx.routes["GET /engine/linux"] = engine(job(gb=0.4))
     ctx.tick()
     assert "Downloading Gemma Small, 10%" in said(page)
 
 
-def test_a_failed_download_says_why_from_any_step():
-    failed = task("failed", 1, reason="no_space", message="Not enough free disk space for Gemma Small (4.0 GB).")
-    ctx, page = setup(at="tabs", **{"GET /engine/downloads": failed})
-    assert "The download stopped." in said(page)
+def test_a_quick_failure_after_a_press_still_waits_before_asking_again():
+    ctx, page = setup(**{"POST /engine/linux/download": engine(job("waiting", 0))})
+    press(page, "brain_get")
+    ctx.routes["GET /engine/linux"] = engine(OFFLINE)
+    ctx.tick()
+    assert [seconds for seconds, _ in ctx.timers] == [steps.AGAIN]
+
+
+def test_waiting_outlives_a_service_that_forgot_the_download():
+    ctx, page = setup(**{"GET /engine/linux": engine(OFFLINE), "POST /engine/linux/download": (0, None)})
+    ctx.tick()
+    ctx.routes["GET /engine/linux"] = engine()
+    page.brain.refresh()
+    assert "Waiting for the internet" in said(page)
+    ctx.tick()
+    assert len(sends(ctx, "POST", "/engine/linux/download")) == 2
+
+
+def test_a_full_disk_is_said_from_any_step_and_not_asked_about_again():
+    full = job("failed", 0, "This needs 6.1 GB of free space and the disk has 3.2 GB. "
+                            "Free some space, then try again.")
+    ctx, page = setup(at="tabs", **{"GET /engine/linux": engine(full)})
+    assert "The download stopped." in said(page) and ctx.timers == []
     press(page, "step_open", "model")
-    assert "Not enough free disk space" in said(page)
+    assert "the disk has 3.2 GB" in said(page)
     press(page, "brain_get")
 
 
-def test_a_full_disk_is_said_before_the_download(monkeypatch):
-    monkeypatch.setattr(steps.Brain, "_free_gb", lambda self: 3.2)
-    _, page = setup()
-    assert "3.2 GB free. The download needs about 6 GB." in said(page)
-
-
-def test_a_model_that_never_starts_ends_in_a_choice():
-    ctx, page = setup(**{"GET /setup/status": status(installed=[MODEL]),
-                         "POST /setup/apply": (503, {
-                             "detail": "oMLX isn't running, so Harbor can't confirm it."})})
-    for _ in range(steps.MOST_TRIES + 1):
-        ctx.tick()
-    assert "The model isn't ready" in said(page) and ctx.timers == []
+@pytest.mark.parametrize("error, says, again", [
+    (CARRIES_ON + "(gemma-small: SHA-256 mismatch (expected ab, got cd))", "The download didn't finish.", False),
+    ("[Errno 28] No space left on device: '/home/sam/x'", steps.NO_SPACE, False),
+    ("[Errno 5] Input/output error", "Something went wrong on the way.", True),
+    ("", "Something went wrong", True)])
+def test_a_failure_is_said_without_its_raw_part(error, says, again):
+    ctx, page = setup(**{"GET /engine/linux": engine(job("failed", 1, error))})
+    text = said(page)
+    assert "The download stopped" in text and says in text
+    assert "Errno" not in text and "SHA" not in text
+    assert bool(ctx.timers) == again
     check_words(page)
-    ctx.routes["POST /setup/apply"] = status(ready=True, installed=[MODEL])
-    press(page, "brain_retry")
-    assert "Harbor is ready to answer" in said(page)
 
 
-def test_a_model_that_is_slow_to_start_is_switched_to_once():
-    ctx, page = setup(**{"GET /setup/status": status(installed=[MODEL]),
-                         "POST /setup/apply": status(installed=[MODEL])})
-    ctx.tick()
-    ctx.tick()
-    assert len(sends(ctx, "POST", "/setup/apply")) == 1
+def test_a_press_that_is_refused_says_why():
+    _, page = setup(**{"POST /engine/linux/download": (422, {"detail": "Choose one of Harbor's models."})})
+    press(page, "brain_get")
+    assert "Choose one of Harbor's models." in said(page)
+    press(page, "brain_get")
 
 
-def test_the_search_model_is_never_taken_for_the_one_that_answers():
-    ctx, page = setup(**{"GET /engine/downloads": {"tasks": [
-        {"model": "some-embedding-4bit", "state": "downloading", "downloaded_bytes": 1, "total_bytes": 2}]}})
+def test_other_downloads_are_never_taken_for_the_model():
+    _, page = setup(**{"GET /engine/linux": engine(job(name="cuda"))})
     assert "Download Gemma Small" in said(page)
 
 
 def test_no_model_fits_so_only_a_provider_is_offered():
-    _, page = setup(**{"GET /setup/status": status(download=False)})
+    _, page = setup(**{"GET /engine/linux": engine(local=False, no_local_reason=NO_LOCAL, recommended=None,
+                                                   device={**NEW, "name": "Processor", "recommend": "cloud"})})
     text = said(page)
-    assert "No model fits this computer" in text and "The cloud part" in text
+    assert NO_LOCAL in text and "The cloud part" in text
     assert spec.find(page.view(), "setup_choose", "local") is None
+    check_words(page)
 
 
 def test_connecting_a_provider_makes_harbor_ready():
     ctx, page = setup()
     press(page, "setup_choose", "cloud")
-    ctx.routes["GET /setup/status"] = {**status(), "remote_only": True,
-                                       "remote_model": {"id": "m", "host": "x.test", "provider": "OpenRouter"}}
+    ctx.routes["GET /setup/status"] = remote("OpenRouter")
     page._made["cloud"].saved()
     assert "It answers through OpenRouter." in said(page)
 
 
+def test_the_status_routes_own_word_on_ready_is_not_used():
+    _, page = setup(**{"GET /setup/status": {**remote(), "ready": True}})
+    assert "Download Gemma Small" in said(page)
+
+
+def test_a_provider_that_could_not_be_read_is_asked_about_again():
+    ctx, page = setup(**{"GET /setup/status": (500, None)})
+    assert "Download Gemma Small" in said(page)
+    ctx.routes["GET /setup/status"] = remote("OpenRouter")
+    ctx.tick()
+    assert "It answers through OpenRouter." in said(page) and ctx.timers == []
+
+
+def test_a_model_that_does_not_start_can_be_tested_again():
+    broken = {**DEVICE, "state": "failed", "detail": "The engine stopped (exit code 1)."}
+    ctx, page = setup(**{"GET /engine/linux": engine(installed=True, device=broken),
+                         "POST /engine/linux/test": engine(installed=True, device={**NEW, "state": "testing"})})
+    text = said(page)
+    assert "The model didn't start" in text and "The engine stopped." in text
+    assert "exit code" not in text and "ready to answer" not in text
+    check_words(page)
+    press(page, "brain_test")
+    assert "Testing how fast it is…" in said(page)
+    assert sends(ctx, "POST", "/engine/linux/test") == [{}]
+
+
 def test_a_service_that_is_still_starting_never_blocks():
-    ctx, page = setup(**{"GET /setup/status": (0, None), "GET /setup/progress": (0, None),
-                         "PUT /setup/progress": (0, None)})
+    ctx, page = setup(**{"GET /setup/status": (0, None), "GET /engine/linux": (0, None),
+                         "GET /setup/progress": (0, None), "PUT /setup/progress": (0, None)})
     assert "Starting Harbor" in said(page)
     for _ in range(steps.SLOW_START):
         ctx.tick()
@@ -385,7 +453,7 @@ def test_other_models_load_when_opened():
     assert "local" not in page._made
     page.act(("more", "setup_models"), True)
     assert "The local part" in said(page) and page._made["local"].loads == 1
-    ctx.routes["GET /setup/status"] = status(ready=True, installed=[MODEL])
+    ctx.routes.update(READY)
     page._made["local"].changed()
     ctx.tick()
     assert "Harbor is ready to answer" in said(page)
@@ -589,9 +657,6 @@ def test_going_on_keeps_the_tabs_shown():
 
 # --- the first question -----------------------------------------------------------------------
 
-READY = {"GET /setup/status": status(ready=True, installed=[MODEL])}
-
-
 def test_the_first_answer_streams_in():
     ctx, page = setup(at="howto", **READY)
     check_words(page)
@@ -615,13 +680,11 @@ def test_the_first_answer_streams_in():
 
 
 def test_asking_waits_for_the_model_and_then_opens_by_itself():
-    ctx, page = setup(at="howto", **{"GET /engine/downloads": task()})
+    ctx, page = setup(at="howto", **{"GET /engine/linux": engine(job())})
     assert "Try one when the model is ready" in said(page) and "Downloading Gemma Small, 25%" in said(page)
     assert not spec.find(page.view(), "try_ask", 0).enabled
     check_words(page)
     ctx.routes.update(READY)
-    ctx.routes["GET /engine/downloads"] = task("completed", 4)
-    ctx.tick()
     ctx.tick()
     press(page, "try_ask", 0)
     assert len(ctx.streams) == 1

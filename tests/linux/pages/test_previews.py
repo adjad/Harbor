@@ -10,7 +10,8 @@ from harbor_shell.kit.fake import FakeContext
 from harbor_shell.pages import discover
 
 MODELS = {"meet": "MeetModel", "research": "ResearchModel", "ideate": "IdeateModel", "learned": "LearnedModel",
-          "settings": "SettingsModel", "study": "StudyModel"}
+          "settings": "SettingsModel", "study": "StudyModel",
+          "setup": "SetupModel"}
 SCENES = [(page, scene) for page in MODELS
           for scene in importlib.import_module(f"harbor_shell.pages.{page}.preview").SCENES]
 
