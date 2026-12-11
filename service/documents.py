@@ -64,7 +64,7 @@ import time
 from pathlib import Path, PurePath
 
 from service import document_extract as extract
-from service import idle, large_document
+from service import hostplatform, idle, large_document
 from service import vision
 from service.inference import throughput
 
@@ -90,7 +90,7 @@ _CLOUD_PROMPT_RESERVE_TOKENS = 2000         # system prompt, question and quotin
 TRUNCATED = "\n\n(This document is long, so I read only its first part.)"
 TOO_SLOW = "That document took too long to read. Try a shorter one."
 # The model's own work ran past its budget on this Mac (not a busy engine).
-TOO_SLOW_TO_ANSWER = ("That document was more than this Mac could read in time. "
+TOO_SLOW_TO_ANSWER = hostplatform.say("That document was more than this Mac could read in time. "
                       "Try a shorter document, or ask about one part of it (for example pages 1 to 10).")
 
 _ROOT = str(Path(__file__).resolve().parents[1])
@@ -552,7 +552,8 @@ def local_model():
     try:
         return vision._resolve()
     except vision.VisionUnavailable:
-        raise vision.VisionUnavailable("Harbor reads documents only with a model on this Mac.") from None
+        raise vision.VisionUnavailable(
+            hostplatform.say("Harbor reads documents only with a model on this Mac.")) from None
 
 
 _local = local_model
