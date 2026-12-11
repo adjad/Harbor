@@ -469,7 +469,14 @@ The code runs on Linux with three swaps and a service unit.
   the `X-Harbor-Gateway-Key` header. On Linux it never uses a port. [DESIGN.md](../DESIGN.md)
   section 3 keeps that port closed by default, so a program of another account could listen there
   and be handed the link key and the phone's questions. It will use a Unix socket of the service's
-  own, apart from the card's, in a folder only this person can enter. Until the service has one,
+  own, apart from the card's: `service.linux.phone_socket.path()`, which is
+  `$XDG_RUNTIME_DIR/harbor-phone/phone.sock`, or `$XDG_STATE_HOME/harbor/phone/phone.sock` when the
+  first folder isn't there or isn't private. The service opens it only while
+  `local_port.set_wanted("phone", True)` holds, makes the folder 0700 and the socket 0600, refuses
+  another account's program, and never treats a connection on it as the card's. The gateway checks
+  the folder and the socket before every request, and takes a missing socket for "Harbor isn't
+  running". The switch must be on before the unit starts, and off again if pairing fails. Until the
+  service has this socket and it has been reviewed,
   serving, pairing and installing the unit all refuse (`backend.linux_problem`), Settings doesn't
   offer the phone link, and `harbor doctor` says it isn't available yet. The
   service must also be running: the unit does not start it, and without it the gateway's hello

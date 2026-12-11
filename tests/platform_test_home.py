@@ -1,4 +1,5 @@
-"""The guard every connected-platform test module calls first (docs/platforms.md).
+"""The guard every connected-platform test module calls first (docs/platforms.md), and
+no_keychain(), which keeps a test from asking the real Keychain.
 
 Those modules create and delete `MOE_DIR / "platforms"`. The repository's
 conftest.py points HARBOR_HOME at a throwaway folder for a normal pytest run, but
@@ -22,9 +23,12 @@ from __future__ import annotations
 
 import os
 import pwd
+import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 
 class UnsafeHarborHome(RuntimeError):
@@ -65,3 +69,29 @@ def require_isolated_harbor_home() -> Path:
     if resolved != home:
         raise UnsafeHarborHome(f"service.paths resolved Harbor's data folder to {resolved}, not {home}.")
     return home
+
+
+@contextmanager
+def no_keychain():
+    """The chat apps' "is a token saved?" answered "no" without asking the Keychain of the Mac
+    the tests run on, and the test failed if it starts the Keychain tool any other way.
+    As Linux the question goes on to the keyring, for which those tests have their own."""
+    from service import hostplatform
+    from service.platforms import credentials
+    ask, start, started = credentials._security, subprocess.Popen.__init__, []
+
+    def answer(args):
+        return ask(args) if hostplatform.IS_LINUX else subprocess.CompletedProcess(args, 44, b"", b"")
+
+    def watched(self, args, *rest, **more):
+        words = [args] if isinstance(args, (str, bytes, os.PathLike)) else list(args)
+        if Path(os.fsdecode(words[0])).name == "security":
+            started.append(words[1:2])
+            raise AssertionError("a test started the Keychain tool")
+        return start(self, args, *rest, **more)
+    credentials.forget()
+    with patch.object(credentials, "_security", answer), patch.object(subprocess.Popen, "__init__", watched):
+        yield
+    credentials.forget()
+    # Looked at here as well: credentials.py takes an error for "no token saved".
+    assert started == [], "this test asked the real Keychain"
