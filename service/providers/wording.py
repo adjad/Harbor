@@ -27,6 +27,12 @@ _LINUX = (
     ("this Mac", "this computer"),
     ("Move it in Calendar", "Move it in your calendar app"),
     ("Cancel it in Calendar", "Cancel it in your calendar app"),
+    ("move it in Calendar", "move it in your calendar app"),
+    ("cancel it in Calendar", "cancel it in your calendar app"),
+    ("decline it in Calendar", "decline it in your calendar app"),
+    ("propose a new time in Calendar", "propose a new time in your calendar app"),
+    ("Calendar doesn't say who", "The calendar doesn't say who"),
+    ("your synced Calendar", "your synced calendar"),
 )
 
 

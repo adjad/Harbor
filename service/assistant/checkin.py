@@ -134,13 +134,14 @@ def cancel_block_reason(row: dict) -> str:
     if row.get("calendar_writable") is False:
         return _say(READ_ONLY_CALENDAR)
     if invitees is None:
-        return "Harbor hasn't synced this event's invitees yet; cancel it in Calendar."
+        return _say("Harbor hasn't synced this event's invitees yet; cancel it in Calendar.")
     # Someone else's event is never cancelled, whatever its invitee count: an invitation
     # can list only the user as attendee.
     if organizer is False:
-        return f"Only the organizer can cancel “{row.get('title', 'this event')}”; decline it in Calendar instead."
+        return (f"Only the organizer can cancel “{row.get('title', 'this event')}”; "
+                + _say("decline it in Calendar instead."))
     if invitees and organizer is None:
-        return "Calendar doesn't say who organizes this event; cancel it in Calendar."
+        return _say("Calendar doesn't say who organizes this event; cancel it in Calendar.")
     return ""
 
 
@@ -153,11 +154,12 @@ def move_block_reason(row: dict) -> str:
     if row.get("calendar_writable") is False:
         return _say(READ_ONLY_CALENDAR)
     if invitees is None:
-        return "Harbor hasn't synced this event's invitees yet; move it in Calendar."
+        return _say("Harbor hasn't synced this event's invitees yet; move it in Calendar.")
     if organizer is False:
-        return f"Only the organizer can move “{row.get('title', 'this event')}”; propose a new time in Calendar instead."
+        return (f"Only the organizer can move “{row.get('title', 'this event')}”; "
+                + _say("propose a new time in Calendar instead."))
     if invitees and organizer is None:
-        return "Calendar doesn't say who organizes this event; move it in Calendar."
+        return _say("Calendar doesn't say who organizes this event; move it in Calendar.")
     return ""
 
 
@@ -174,8 +176,8 @@ def occurrence_fields(store, source_id, when_ts) -> dict:
     return {"invitee_count": found["invitee_count"] if found else None,
             "organizer_is_user": found["organizer_is_user"] if found else None,
             "calendar_writable": found.get("calendar_writable") if found else None,
-            "cancel_blocked": cancel_block_reason(found) if found else "Not in your synced Calendar.",
-            "move_blocked": move_block_reason(found) if found else "Not in your synced Calendar."}
+            "cancel_blocked": cancel_block_reason(found) if found else _say("Not in your synced Calendar."),
+            "move_blocked": move_block_reason(found) if found else _say("Not in your synced Calendar.")}
 
 
 def annotate_calendar_blocks(store, blocks: list[dict], commitments: list[dict], cache: dict | None = None) -> list[dict]:
