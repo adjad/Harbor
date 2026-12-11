@@ -777,3 +777,18 @@ async def test_the_search_model_is_neither_health_nor_in_the_way(owned):
         assert await memory_saver.load_for_brief(client, asked=True) not in ("others", "pressure")
     finally:
         await client.aclose()
+
+
+def test_the_engines_area_loads_and_its_routes_mount(owned):
+    from fastapi import FastAPI
+    from service.linux import capabilities
+    from service.linux.features import engine as area
+    app = FastAPI()
+    capabilities.use_features({"engine": area})
+    try:
+        capabilities.mount(app)
+        assert len([path for path in app.openapi()["paths"] if path.startswith("/engine/linux")]) == 7
+        owned.runtime.devices()                 # none here, which is a row of its own
+        assert [row[:2] for row in capabilities.doctor()] == [("Local model", "ok"), ("Graphics", "limited")]
+    finally:
+        capabilities.use_features(None)
