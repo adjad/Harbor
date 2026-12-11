@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -38,8 +39,8 @@ def _user_dir(home: os.PathLike) -> Path:
     return Path(home) / ".local" / "share" / "gnome-shell" / "extensions" / UUID
 
 
-def _read_enabled() -> Optional[tuple]:
-    """(enabled-extensions, disabled-extensions, user extensions allowed), or None when unreadable."""
+def _gnome_settings() -> Any:
+    """GNOME's own settings, or None where it has none: asking for those ends the whole program."""
     try:
         import gi
 
@@ -49,14 +50,21 @@ def _read_enabled() -> Optional[tuple]:
         source = Gio.SettingsSchemaSource.get_default()
         if source is None or source.lookup("org.gnome.shell", True) is None:
             return None
-        s = Gio.Settings.new("org.gnome.shell")
-        return (
-            list(s.get_strv("enabled-extensions")),
-            list(s.get_strv("disabled-extensions")),
-            not s.get_boolean("disable-user-extensions"),
-        )
+        return Gio.Settings.new("org.gnome.shell")
     except Exception:
         return None
+
+
+def _read_enabled() -> Optional[tuple]:
+    """(enabled-extensions, disabled-extensions, user extensions allowed), or None when unreadable."""
+    s = _gnome_settings()
+    if s is None:
+        return None
+    return (
+        list(s.get_strv("enabled-extensions")),
+        list(s.get_strv("disabled-extensions")),
+        not s.get_boolean("disable-user-extensions"),
+    )
 
 
 def extension_state(
@@ -113,21 +121,17 @@ def refresh_seen(connection: Any, done: Callable[[bool], Any] = lambda _ok: None
     )
 
 
-def _remember_enabled(uuid: str) -> None:
-    """Add the extension to GNOME's list so it loads at the next log-in."""
-    try:
-        import gi
-
-        gi.require_version("Gio", "2.0")
-        from gi.repository import Gio
-
-        s = Gio.Settings.new("org.gnome.shell")
-        current = list(s.get_strv("enabled-extensions"))
-        if uuid not in current:
-            s.set_strv("enabled-extensions", current + [uuid])
-        s.set_strv("disabled-extensions", [u for u in s.get_strv("disabled-extensions") if u != uuid])
-    except Exception:
-        pass
+def _list_extension(uuid: str, on: bool) -> None:
+    """On: GNOME loads it at the next log-in. Off: GNOME's lists forget it, and a running GNOME stops it."""
+    s = _gnome_settings()
+    if s is None:
+        return
+    for key, wanted in (("enabled-extensions", on), ("disabled-extensions", False)):
+        now = list(s.get_strv(key))
+        new = [u for u in now if u != uuid] + [uuid] * wanted
+        if (uuid in now) != wanted:
+            s.set_strv(key, new)
+    type(s).sync()      # written before a short program ends
 
 
 def _copy_in(source_dir: Path, home: Path) -> str:
@@ -178,14 +182,14 @@ def install(
             done(problem)
             return False
         if connection is None:
-            _remember_enabled(UUID)
+            _list_extension(UUID, True)
             done("")
             return False
 
         def enabled(conn: Any, result: Any) -> None:
             def listed(ok: bool) -> None:
                 if not (ok and _seen is not None and UUID in _seen):
-                    _remember_enabled(UUID)
+                    _list_extension(UUID, True)
                 done("")
 
             try:
@@ -205,6 +209,20 @@ def install(
         GLib.idle_add(after_copy, problem)
 
     threading.Thread(target=work, name="harbor-gnome-install", daemon=True).start()
+
+
+def remove(home: Optional[os.PathLike] = None) -> str:
+    """Turn the extension off and delete the copy `install` made. "" when it is gone, else one sentence."""
+    _list_extension(UUID, False)
+    copy = _user_dir(home or os.environ.get("HOME") or Path.home())
+    try:
+        if copy.is_symlink():
+            copy.unlink()       # a link someone made themself: what it points at is theirs
+        elif copy.exists():
+            shutil.rmtree(copy)
+    except OSError:
+        return f"Harbor could not delete its GNOME extension. You can delete this folder yourself: {copy}"
+    return ""
 
 
 class GnomeExtension:
@@ -321,3 +339,9 @@ class GnomeExtension:
         self._conn.signal_unsubscribe(self._sub)
         Gio.bus_unwatch_name(self._watch)
         self.present = False
+
+
+if __name__ == "__main__":      # for the uninstaller, which has no card to ask
+    if sys.argv[1:] != ["--remove"]:
+        sys.exit("usage: python3 -m harbor_shell.surface.gnome --remove")
+    sys.exit(remove() or 0)

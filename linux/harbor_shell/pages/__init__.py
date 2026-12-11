@@ -150,6 +150,10 @@ class Shell(Protocol):
     def install_extension(self, done: Callable[[str], Any]) -> None:
         """`done("")` when it worked, else one sentence."""
 
+    def remove_extension(self) -> str:
+        """Turns it off and deletes the copy in the home folder, which uninstalling a package can't reach.
+        "" when it worked, else one sentence."""
+
     def autostart(self) -> bool: ...
     def set_autostart(self, on: bool) -> str:
         """"" when it worked, else one sentence, with the config line where the desktop needs one."""

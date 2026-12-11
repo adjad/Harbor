@@ -40,7 +40,8 @@ inner() {
       export WAYLAND_DISPLAY=wayland-0
       python3 "$here/drive_extension.py" || return 1
       GTK_A11Y=none XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland python3 "$here/../shell/drive_card.py" \
-        --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR"
+        --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR" || return 1
+      removal
       return $?
     fi
     kill -0 "$shell_pid" 2>/dev/null || { echo "gnome-shell exited early ($mode)"; tail -n 40 "$HARBOR_SHELL_LOG"; return 3; }
@@ -48,8 +49,22 @@ inner() {
   done
   echo "gnome-shell did not come up ($mode)"; tail -n 40 "$HARBOR_SHELL_LOG"; return 3
 }
-export -f inner
-export here uuid
+# The uninstaller's command: GNOME stops the extension at once, and nothing of it stays behind.
+removal() {
+  PYTHONPATH="$repo/linux" python3 -m harbor_shell.surface.gnome --remove || { echo "FAIL removing the extension"; return 1; }
+  for _ in $(seq 1 20); do
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.NameHasOwner com.harbor.assistant.Shell | grep -q false && break
+    sleep 0.25
+  done
+  gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.NameHasOwner com.harbor.assistant.Shell | grep -q false || { echo "FAIL it still runs"; return 1; }
+  [ ! -e "$dest" ] || { echo "FAIL its folder is still there"; return 1; }
+  if gsettings list-recursively org.gnome.shell | grep -F "$uuid"; then echo "FAIL GNOME still lists it"; return 1; fi
+  echo "PASS removing the extension leaves nothing"
+}
+export -f inner removal
+export here uuid repo dest
 
 run_mode() {
   if [ "$1" = nested ]; then

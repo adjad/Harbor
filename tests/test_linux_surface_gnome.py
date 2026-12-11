@@ -122,3 +122,59 @@ def test_copy_in_checks_and_copies(tmp_path):
     assert gnome._copy_in(EXT, home) == ""
     assert (home / ".local/share/gnome-shell/extensions" / gnome.UUID / "extension.js").is_file()
     assert gnome._copy_in(EXT, home) == ""  # again over the top
+
+
+class Lists:
+    """GNOME's two lists, as Gio.Settings gives them."""
+
+    written = 0
+
+    def __init__(self, **lists):
+        self.lists = lists
+
+    def get_strv(self, key):
+        return self.lists[key.split("-")[0]]
+
+    def set_strv(self, key, value):
+        self.lists[key.split("-")[0]] = value
+
+    @classmethod
+    def sync(cls):
+        cls.written += 1
+
+
+def test_removing_takes_the_copy_and_both_listings_and_nothing_else(tmp_path, monkeypatch):
+    lists = Lists(enabled=["a@x", gnome.UUID], disabled=[gnome.UUID, "b@x"])
+    monkeypatch.setattr(gnome, "_gnome_settings", lambda: lists)
+    assert gnome._copy_in(EXT, tmp_path) == ""
+    copy = tmp_path / ".local/share/gnome-shell/extensions" / gnome.UUID
+    other = copy.with_name("a@x")
+    other.mkdir()
+    assert gnome.remove(tmp_path) == "" and Lists.written
+    assert not copy.exists() and other.is_dir()
+    assert lists.lists == {"enabled": ["a@x"], "disabled": ["b@x"]}
+    assert gnome.remove(tmp_path) == ""     # nothing there is fine too
+    gnome._list_extension(gnome.UUID, True)
+    gnome._list_extension(gnome.UUID, True)
+    assert lists.lists == {"enabled": ["a@x", gnome.UUID], "disabled": ["b@x"]}
+
+
+def test_removing_a_link_leaves_what_it_points_at(tmp_path, monkeypatch):
+    monkeypatch.setattr(gnome, "_gnome_settings", lambda: None)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    link = gnome._user_dir(tmp_path)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(mine)
+    assert gnome.remove(tmp_path) == "" and mine.is_dir() and not link.is_symlink()
+
+
+def test_a_copy_that_cannot_be_deleted_is_said(tmp_path, monkeypatch):
+    monkeypatch.setattr(gnome, "_gnome_settings", lambda: None)
+    gnome._copy_in(EXT, tmp_path)
+
+    def refuse(_path):
+        raise PermissionError
+
+    monkeypatch.setattr(gnome.shutil, "rmtree", refuse)
+    assert str(gnome._user_dir(tmp_path)) in gnome.remove(tmp_path)
