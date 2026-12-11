@@ -276,6 +276,7 @@ def atomic_move_no_replace(source_fd: int, source: str, destination_fd: int, des
     if function(source_fd, os.fsencode(source), destination_fd, os.fsencode(destination), flags) != 0:
         number = ctypes.get_errno()
         if sys.platform.startswith("linux") and number in _NO_NOREPLACE:
+            # EINVAL is also the answer for a folder moved into itself: say that, not "this disk".
             return _link_move(source_fd, source, destination_fd, destination)
         raise OSError(number, os.strerror(number), destination)
 
@@ -285,11 +286,34 @@ def atomic_move_no_replace(source_fd: int, source: str, destination_fd: int, des
 _NO_NOREPLACE = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
+def _within(folder_fd: int, info: os.stat_result) -> bool:
+    """Whether the folder open as `folder_fd` is the folder `info` describes or inside it,
+    found by walking up through "..": names can change, the device and inode can't."""
+    current = os.dup(folder_fd)
+    try:
+        for _ in range(4096):
+            here = os.fstat(current)
+            if (here.st_dev, here.st_ino) == (info.st_dev, info.st_ino):
+                return True
+            parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=current)
+            above = os.fstat(parent)
+            os.close(current)
+            current = parent
+            if (above.st_dev, above.st_ino) == (here.st_dev, here.st_ino):
+                return False                                  # the top of the tree
+        return False
+    finally:
+        os.close(current)
+
+
 def _link_move(source_fd: int, source: str, destination_fd: int, destination: str) -> None:
     """Move a regular file by linking it at the new name and unlinking the old one. link()
     fails if the new name exists, so nothing is replaced; both names are the same file for a
     moment, and a failed unlink takes the new name away again."""
     info = os.stat(source, dir_fd=source_fd, follow_symlinks=False)
+    if stat.S_ISDIR(info.st_mode) and _within(destination_fd, info):
+        raise OSError(errno.EINVAL, "a folder can't be moved into itself; left where it is",
+                      destination)
     if not stat.S_ISREG(info.st_mode):
         raise OSError(errno.ENOTSUP, "this disk can only move plain files safely; left where it is",
                       destination)

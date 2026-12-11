@@ -251,3 +251,19 @@ def test_only_plain_files_use_the_fallback_and_other_errors_pass_through(monkeyp
         fo.atomic_move_no_replace(s, "f", d, "g")
     assert raised.value.errno == errno.EXDEV
     assert (tmp / "src" / "f").exists() and not Path(tmp / "dst" / "g").exists()
+
+
+def test_a_folder_moved_into_itself_is_said_so(tmp_path):
+    (tmp_path / "proj" / "sub").mkdir(parents=True)
+    top = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    inner = os.open(tmp_path / "proj" / "sub", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(OSError, match="can't be moved into itself"):
+            fo._link_move(top, "proj", inner, "proj")
+        with pytest.raises(OSError) as beside:              # elsewhere: the disk's own reason
+            fo._link_move(top, "proj", top, "proj-again")
+        assert "into itself" not in str(beside.value)
+    finally:
+        os.close(top)
+        os.close(inner)
+    assert (tmp_path / "proj" / "sub").is_dir() and not (tmp_path / "proj-again").exists()
