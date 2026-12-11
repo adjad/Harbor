@@ -653,7 +653,7 @@ def test_a_launcher_or_program_by_another_name_is_not_given_to_the_default_opene
 
 
 def test_a_plain_file_is_given_to_the_default_opener(linux):
-    (linux / "notes.txt").write_text("[Desktop Entry] is only mentioned here")
+    (linux / "notes.txt").write_text("Only a mention of [Desktop Entry], further in.")
     assert policy._linux_app_open_hit("", str(linux / "notes.txt")) is None
 
 
