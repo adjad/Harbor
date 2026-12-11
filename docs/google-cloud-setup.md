@@ -35,10 +35,10 @@ Mac app never asks for them:
 | --- | --- | --- |
 | `gmail.send` | Gmail API | Send an email, reply or forward you asked for and confirmed. It can't read, change or delete mail. |
 | `calendar.events` | Google Calendar API | Add, move and cancel events you asked for and confirmed, and write Day's blocks if you turn that on. |
-| `contacts` | People API | Add or change a contact you asked for and confirmed. |
+| `contacts` | People API | Add a contact, or add a phone number or email address to one, when you asked for it and confirmed. Harbor never deletes a contact or replaces a detail. |
 
-Whoever signs in chooses reading only, sending too, or all three, and can untick any of them on Google's
-screen. Without them Harbor reads as before and says which permission a change needs. No new API, client or
+Whoever signs in chooses one of four: reading only, sending mail too, changing the calendar too, or all
+three. They can untick any of them on Google's screen. Without them Harbor reads as before and says which permission a change needs. No new API, client or
 redirect address is needed. Add all three in one go (section 4), so people sign in again only once.
 
 On the Mac, apart from Google Tasks, nothing here can send, edit or delete anything in Google. The Google tools
