@@ -67,10 +67,10 @@ def _stamp(dest: Path) -> dict:
     return {"size": info.st_size, "mtime_ns": info.st_mtime_ns, "ino": info.st_ino}
 
 
-def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
+def verified(dest: Path, asset: Asset, *, full: bool = False, remember: bool = True) -> bool:
     """True when `dest` is the pinned file. Hashing 3 GB takes a while, so after one
     full check a stamp (size, mtime, inode and digest) stands in for it until the
-    file changes; `full` always hashes."""
+    file changes; `full` always hashes. With `remember` off nothing is written."""
     try:
         if dest.is_symlink() or not dest.is_file() or dest.stat().st_size != asset.size:
             return False
@@ -85,6 +85,8 @@ def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
                 pass
         if sha256_file(dest) != asset.sha256:
             return False
+        if not remember:
+            return True
         try:
             _stamp_path(dest).write_text(json.dumps(stamp))
         except OSError:

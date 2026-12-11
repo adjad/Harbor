@@ -198,6 +198,7 @@ def test_the_data_folder_is_private_when_the_engine_makes_it(tmp_path, monkeypat
     import stat
     from service.engine.linux import layout
     home = tmp_path / "home"
+    monkeypatch.setattr(layout, "only_looking", False)
     monkeypatch.setenv("HARBOR_HOME", str(home))
     before = os.umask(0o002)
     try:

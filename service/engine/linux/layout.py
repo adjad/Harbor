@@ -19,6 +19,10 @@ _BACKEND = Path(__file__).resolve().parents[3]
 SOCKET_PATH_LIMIT = 107
 
 
+# Set by `harbor doctor` in its own process: nothing is created, changed or stamped.
+only_looking = False
+
+
 class LayoutError(RuntimeError):
     """The engine's files or folders are missing or unsafe to use."""
 
@@ -67,7 +71,9 @@ def models_dir() -> Path:
 def data_dir() -> Path:
     """The engine's own folder in Harbor's data: choices, measurements, the NVIDIA engine."""
     paths = shell("paths")
-    paths.close_data_root()     # made here when `harbor doctor` is the first thing ever run
+    if only_looking:
+        return paths.data_root() / "engine"
+    paths.close_data_root()
     return paths.private_dir(paths.data_root() / "engine")
 
 
@@ -97,4 +103,4 @@ def model_file(asset) -> Path:
 def installed(asset) -> bool:
     """Whether a pinned file is here and verified. The full hash runs once per file;
     after that a stamp stands in for it (harbor_shell.fetch.verified)."""
-    return shell("fetch").verified(model_file(asset), asset)
+    return shell("fetch").verified(model_file(asset), asset, remember=not only_looking)

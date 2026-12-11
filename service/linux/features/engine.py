@@ -22,23 +22,29 @@ def _ours() -> bool:
     return os.environ.get(OWNER_ENV, "service") == "service"
 
 
+def _runtime():
+    """The service's own engine; in any other process, one that only looks."""
+    from service.engine.linux import layout, runtime
+    layout.only_looking = not managed()
+    engine = runtime.current()
+    engine.state.keep = managed()
+    return engine
+
+
 def probe() -> None:
     """List the graphics devices, for a process that has just started. It touches no engine
     and saves nothing: over SSH, say, it may see other devices than the service does."""
     if _ours():
-        from service.engine.linux import runtime
-        engine = runtime.current()
-        engine.state.keep = managed()
-        engine.devices()
+        _runtime().devices()
 
 
 def doctor() -> list[tuple[str, str, str]]:
     """From what is already known: nothing is started or measured for this."""
     if not _ours():
         return []
-    from service.engine.linux import choose, runtime
+    from service.engine.linux import choose
     from service.engine.linux.devices import CPU_KIND
-    engine = runtime.current()
+    engine = _runtime()
     if engine._devices is None:
         return [("Local model", "limited", "Harbor is still looking at this computer.")]
     rows = []

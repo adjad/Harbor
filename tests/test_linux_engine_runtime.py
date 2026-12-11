@@ -88,6 +88,7 @@ class Bench:
 
 @pytest.fixture
 def bench(monkeypatch):
+    monkeypatch.setattr(layout, "only_looking", False)      # put back after a doctor test
     folder = Path(tempfile.mkdtemp(prefix="hb"))       # short: a socket path has 107 bytes
     folder.chmod(0o700)
     found = Bench(folder, monkeypatch)
@@ -641,6 +642,41 @@ def test_closing_during_a_cards_first_test_is_quick(bench):
     asking.join(10)
     assert not asking.is_alive() and time.monotonic() - began < 5
     assert isinstance(errors[0], runtime.Stopping) and bench.runtime.state.results == {}
+
+
+def test_the_doctor_writes_nothing_at_all(tmp_path, monkeypatch):
+    """Not the data folder, its permissions, or a stamp beside a model someone copied in."""
+    from service.engine.linux import devices, layout
+    from service.linux.features import engine as area
+    home = tmp_path / "home"
+    monkeypatch.setattr(layout, "only_looking", False)
+    monkeypatch.setattr(runtime, "_runtime", None)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(devices, "list_devices", lambda server, **_: ([], devices.NO_CARD))
+    monkeypatch.setattr(runtime.Runtime.__init__, "__kwdefaults__",
+                        {**runtime.Runtime.__init__.__kwdefaults__, "list_devices": devices.list_devices})
+    monkeypatch.setenv("HARBOR_HOME", str(home))
+    for name in ("HARBOR_ENGINE_OWNER", "HARBOR_ENGINE_URL", "HARBOR_MODEL_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    area.probe()
+    assert area.doctor() and not home.exists()
+
+    models = home / "engine" / "models"
+    models.mkdir(parents=True)
+    home.chmod(0o755)
+    small = layout.lock().selftest.file
+    content = b"x" * small.size
+    (models / small.name).write_bytes(content)
+    monkeypatch.setattr(layout.shell("fetch"), "sha256_file", lambda path: small.sha256)
+    monkeypatch.setattr(runtime, "_runtime", None)
+    before = sorted(home.rglob("*"))
+    area.probe()
+    assert area.doctor() and layout.installed(small)
+    assert sorted(home.rglob("*")) == before and stat.S_IMODE(home.stat().st_mode) == 0o755
+    # The service itself still remembers what it checked.
+    monkeypatch.setenv("HARBOR_ENGINE_OWNER", "service")
+    area._runtime()
+    assert layout.installed(small) and len(sorted(home.rglob("*"))) > len(before)
 
 
 def test_the_doctor_only_looks(bench, monkeypatch):
