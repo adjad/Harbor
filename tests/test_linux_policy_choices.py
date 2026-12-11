@@ -66,6 +66,7 @@ def test_a_start_keeps_the_choice_while_the_sandbox_is_checked(linux, monkeypatc
     monkeypatch.setattr(sandbox, "_found", sandbox.Form("bwrap", "/usr/bin/bwrap", True, True))
     assert policy.full_access()
     command = sandbox.shell(["/bin/true"])                           # one command that it never started
+    monkeypatch.setattr(sandbox, "_check_later", lambda _: None)
     assert sandbox.settle(command) in (sandbox.FAILED, sandbox.UNSURE)
     assert not policy.full_access() and policy._FULL_ACCESS
     monkeypatch.setattr(sandbox, "_checked_at", 1.0)                 # checked again: nothing works
