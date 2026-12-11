@@ -943,6 +943,8 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_platforms.py",
     # The same on Linux: the platform switched by hand and an in-memory keyring.
     "tests/test_linux_platforms.py",
+    # Phone gateway on Linux: fake tailscale and systemctl, a temporary home; nothing is bound.
+    "tests/test_linux_phone_gateway.py",
     # Discord adapter: a faked Gateway and an httpx MockTransport; no network or Keychain.
     "tests/test_platform_discord.py",
     "tests/test_platform_slack.py",   # faked Slack Web API and Socket Mode; no network or Keychain

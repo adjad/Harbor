@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio
@@ -20,9 +19,11 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from service import hostplatform
 from service.gateway_link import GATEWAY_KEY_HEADER, SID_RE, is_gateway_route
 
 from . import DEFAULT_BACKEND, GATEWAY_VERSION
+from .backend import CheckedUnixTransport, check_unix_socket, parse_backend
 from .models import ModelCatalog
 from .store import DeviceStore, state_dir
 
@@ -38,7 +39,6 @@ _DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIMEZONE_RE = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
 _MAX_TIMEZONE_CHARS = 64
 _FILE_CHUNK = 1024 * 1024
-_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 _CONNECT_TIMEOUT = 3.0
 _QUICK_TIMEOUT = httpx.Timeout(30.0, connect=_CONNECT_TIMEOUT)
@@ -76,13 +76,6 @@ class FailureLimiter:
             if len(self._failures) >= self.max_peers:
                 self._failures.pop(next(iter(self._failures)))
         self._failures.setdefault(peer, deque()).append(self.clock())
-
-
-def _check_backend(backend: str) -> str:
-    parts = urlsplit(backend)
-    if parts.scheme != "http" or (parts.hostname or "") not in _LOOPBACK_HOSTS:
-        raise ValueError(f"backend must be an http loopback URL, got {backend!r}")
-    return backend.rstrip("/")
 
 
 def _bearer(request: Request) -> str | None:
@@ -202,15 +195,22 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
     model_dirs: Sequence[Path] = (),
     mac_name: str | None = None,
+    host_name: str | None = None,
     clock: Callable[[], float] = time.monotonic,
     link_key: str | None = None,
 ) -> FastAPI:
-    backend = _check_backend(backend)
+    target = parse_backend(backend)   # http loopback URL, or unix:/absolute/path
+    if target.socket_path is not None:
+        # The service may start after the gateway, so a missing socket waits; one that
+        # is there must be ours, and every request checks again (CheckedUnixTransport).
+        check_unix_socket(target.socket_path, allow_missing=True)
+        if transport is None:
+            transport = CheckedUnixTransport(target.socket_path)
     directory = state if state is not None else state_dir()
     devices = DeviceStore(directory)
     catalog = ModelCatalog(directory, model_dirs)
     limiter = FailureLimiter(clock=clock)
-    computer_name = mac_name or socket.gethostname()
+    computer_name = mac_name or host_name or socket.gethostname()
     holder: dict[str, httpx.AsyncClient] = {}
 
     @asynccontextmanager
@@ -219,7 +219,7 @@ def create_app(
         # link_key: the gateway's own credential for the backend (service/gateway_link.py),
         # sent on every forwarded request and never logged.
         link_headers = {GATEWAY_KEY_HEADER: link_key} if link_key else None
-        client = httpx.AsyncClient(base_url=backend, transport=transport, headers=link_headers,
+        client = httpx.AsyncClient(base_url=target.url, transport=transport, headers=link_headers,
                                    timeout=_QUICK_TIMEOUT, trust_env=False,
                                    follow_redirects=False)
         holder["client"] = client
@@ -299,12 +299,17 @@ def create_app(
                     mode = None
         except httpx.HTTPError:
             pass
-        return {
+        payload = {
             "gateway_version": GATEWAY_VERSION,
-            "mac_name": computer_name,
+            "mac_name": computer_name,          # the iPhone app decodes this name
             "device": {"id": device["id"], "name": device.get("name", "")},
             "backend": {"reachable": reachable, "mode": mode},
         }
+        if hostplatform.IS_LINUX:
+            # The same value under a name that fits any computer. A Mac's answer stays
+            # exactly as it was.
+            payload["host_name"] = computer_name
+        return payload
 
     @app.post("/phone/v1/agent")
     async def agent(request: Request) -> Response:
