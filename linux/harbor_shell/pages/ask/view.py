@@ -105,8 +105,8 @@ class AskView(Gtk.Box):
         if args.get("new"):
             self.model.new_chat()
         prompt = args.get("prompt")
-        if isinstance(prompt, str) and prompt.strip() and not self.model.box.strip():
-            self.model.box = prompt.lstrip()
+        if isinstance(prompt, str):
+            self.model.offer(prompt)
         saved = args.get("session")
         if isinstance(saved, str) and saved:
             self.model.open_chat(Chat(saved, str(args.get("title") or "")))

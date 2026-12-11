@@ -445,7 +445,7 @@ class App:
 
     def _send(self, notice: notices.Notice, done: Callable[[bool], Any]) -> None:
         self.notifier.send(notice.key, notice.title, notice.body, actions=notice.actions, sound=notice.sound,
-                           info={**notice.info, "page": notice.page}, urgent=notice.urgent, done=done)
+                           info={**notice.info, "page": notice.page, "args": notice.args}, urgent=notice.urgent, done=done)
 
     def _asked_to_notify(self, event: dict) -> None:
         """The service waits to hear whether the desktop took it. The same key replaces, every time."""

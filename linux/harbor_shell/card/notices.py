@@ -22,7 +22,8 @@ class Notice:
     actions: list[tuple[str, str]] = field(default_factory=list)
     info: dict = field(default_factory=dict)
     page: str = "day"
-    """Where pressing the notification itself leads."""
+    """Where pressing the notification itself leads, with `args` for that page."""
+    args: dict = field(default_factory=dict)
     urgent: bool = False
     sound: str = ""
     """A name from the desktop's sound theme."""
@@ -212,6 +213,21 @@ def _node(event, _now):
     return _said(event["title"], opening_lines(event["text"]), event, "ask")
 
 
+def _google(event, _now):
+    _need(event, "account")
+    when = event.get("expired_at")
+    return [Notice(f"google-signin-expired:{event['account']}:{when if type(when) is int else 0}",
+                   "Google sign-in expired", f"{event['account']}\nSign in again in Settings.",
+                   page="settings", args={"section": "accounts"})]
+
+
+def _codex(event, _now):
+    _need(event, "title")
+    title = {"completed": "Codex task finished", "failed": "Codex task needs attention"}.get(
+        _text(event, "kind"), "Codex task may be stalled")
+    return _said(title, _joined(event["title"], _text(event, "latest_update")), event)
+
+
 _MAKERS = {
     "reminder": _reminder, "nudge": _nudge, "attention_added": _attention, "harbor_did": _harbor_did,
     "urgent_notice": _urgent, "scheduled_send_result": _sent, "scheduled_send_missed": _missed,
@@ -220,8 +236,7 @@ _MAKERS = {
     "email_summary": _plain("Morning email summary", "summary", "brief"),
     "calendar_action_unknown": _plain("Not known whether your calendar changed", "error"),
     "reminder_action_unknown": _plain("Not known whether your reminder changed", "error"),
-    "google_signin_expired": lambda event, now: _said(
-        "Google sign-in has expired", "Sign in again in Settings so Harbor can read your mail.", event, "settings"),
+    "google_signin_expired": _google, "codex_task_update": _codex,
 }
 
 
@@ -257,7 +272,7 @@ def pressed(action: str, info: dict) -> Request:
             return Request(f"{base}/act", {"action_index": info["act_index"]}, "ask", {"prompt": info.get("prompt", "")})
     if info.get("notice") and action != "default":
         return Request("/linux/notify", {"notice": info["notice"], "action": action})
-    return Request(page=info.get("page") or "day") if action == "default" else Request()
+    return Request(page=info.get("page") or "day", args=info.get("args") or {}) if action == "default" else Request()
 
 
 def acknowledgement(event: dict) -> tuple[str, dict] | None:

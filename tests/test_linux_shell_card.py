@@ -2,6 +2,7 @@
 hub events say, the settings file, and the connection to the service."""
 from __future__ import annotations
 
+import ast
 import http.server
 import json
 import math
@@ -204,6 +205,31 @@ def test_a_brief_says_its_parts_or_its_opening_lines_and_a_rewrite_says_nothing(
     assert [(n.title, n.body) for n in said(brief)] == [("Morning brief", "Two things today\nDentist at 9")]
     assert [n.title for n in said({**brief, "today_summary": "a", "messages_summary": "b"})] == ["Today", "Messages"]
     assert said({**brief, "recomposed": True}) == []
+
+
+def test_an_expired_sign_in_names_its_account_and_opens_the_accounts():
+    event = {"type": "google_signin_expired", "event_id": "g", "account": "sam@example.com", "expired_at": 50}
+    [note] = said(event)
+    assert note.body.startswith("sam@example.com\n") and note.key == "google-signin-expired:sam@example.com:50"
+    request = notices.pressed("default", {**note.info, "page": note.page, "args": note.args})
+    assert (request.page, request.args) == ("settings", {"section": "accounts"})
+    with pytest.raises(notices.Malformed):
+        said({**event, "account": ""})
+
+
+def test_a_codex_task_is_said_so_it_is_not_offered_forever():
+    event = {"type": "codex_task_update", "event_id": "c", "title": "Tidy the parser", "latest_update": "Tests pass"}
+    assert [(n.title, n.body) for n in said({**event, "kind": "completed"})] == \
+        [("Codex task finished", "Tidy the parser\nTests pass")]
+    assert said({**event, "kind": "failed"})[0].title == "Codex task needs attention"
+    assert said({**event, "kind": "stalled", "latest_update": ""})[0].body == "Tidy the parser"
+
+
+def test_every_stored_event_the_service_holds_is_said():
+    """One with no words here would stay pending and come back with each connection."""
+    source = (Path(__file__).resolve().parents[1] / "service/assistant/store.py").read_text()
+    held = ast.literal_eval(source.split("HELD_EVENT_KINDS = ", 1)[1].split(")", 1)[0] + ")")
+    assert set(held) <= set(notices._MAKERS)
 
 
 def test_only_a_stored_event_is_acknowledged():

@@ -195,6 +195,15 @@ def test_without_a_model_a_question_waits_and_says_so():
     assert asked(model) == ["What is due?"]
 
 
+def test_another_pages_words_never_replace_the_persons_own(ask):
+    ask.offer("About “Dentist”: ")
+    assert ask.box == "About “Dentist”: " and not ask.ctx.api.streams and not ask.ctx.notices
+    ask.offer("About “Dentist”: ")
+    assert not ask.ctx.notices, "the same button twice"
+    ask.offer("About “Gym”: ")
+    assert ask.box == "About “Dentist”: " and "still here" in str(ask.ctx.notices[-1])
+
+
 def test_try_again_is_only_for_an_error_that_ran_nothing(ask):
     send(ask, "One").send({"type": "error", "message": "The model failed."})
     assert ask.can_retry(ask.turns[-1])

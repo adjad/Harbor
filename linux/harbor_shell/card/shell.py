@@ -86,7 +86,7 @@ class Shell:
             path = f"/desktop/look/{answer.get('image_id')}"
 
             def read(code: int, data: bytes) -> None:
-                api.delete(path)        # one read, then the service forgets it
+                api.delete(path, {})    # one read, then the service forgets it
                 if code != 200 or not data:
                     finish({"ok": False, "reason": "Harbor could not read the picture it took."})
                     return

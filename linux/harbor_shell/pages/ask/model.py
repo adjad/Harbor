@@ -313,6 +313,15 @@ class AskModel:
             self._start(*started)
         self.changed()
 
+    def offer(self, prompt: str) -> None:
+        """Another page's words for the box, never sent from here. The person's own words stay."""
+        if not prompt.strip() or prompt.strip() == self.box.strip():
+            return
+        if self.box.strip():
+            self.ctx.notice("Your message is still here. Send or clear it, then try again.")
+        else:
+            self.box = prompt.lstrip()
+
     def pick(self, question: str) -> None:
         """A suggestion was pressed. Whatever is in the box is the person's and stays."""
         if self.box.strip() or self.attachment or self.reading:
