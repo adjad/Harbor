@@ -31,7 +31,7 @@ def tools() -> dict[str, str]:
 
 
 def doctor() -> list[tuple[str, str, str]]:
-    state = secrets.status()
+    state = secrets.quick_status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")
     return [("Passwords", grade, state["detail"]), _sandbox_row()]
 

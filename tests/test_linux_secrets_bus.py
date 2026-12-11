@@ -6,6 +6,7 @@ socket in a temporary folder. Every value is invented.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import socket
@@ -18,8 +19,10 @@ import pytest
 
 from service.linux import secrets as S
 
-pytest.importorskip("jeepney")          # in the Linux lock only
-pytest.importorskip("secretstorage")
+# Test by test, not the whole file: Simulation QA counts a file with no tests as failed.
+pytestmark = pytest.mark.skipif(
+    any(importlib.util.find_spec(name) is None for name in ("jeepney", "secretstorage")),
+    reason="jeepney and secretstorage are in the Linux lock only")
 
 PASSPHRASE = "seven invented words for a test"
 SECRETS = "org.freedesktop.secrets"
