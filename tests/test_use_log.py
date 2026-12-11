@@ -1954,7 +1954,10 @@ def test_the_teardown_guard_accounts_for_every_thread_the_service_starts():
     assert set(named) == set(waited) | set(_THREADS_THE_GUARD_LEAVES), named
     assert not set(waited) & set(_THREADS_THE_GUARD_LEAVES)
     # The Linux keyring's timer only closes a connection that went quiet; it writes nothing.
-    assert timers == {"service/linux/secrets.py", "service/platforms/store.py"}
+    # The Linux sandbox's asks again whether it works, and the document reader's ends a child
+    # that takes too long: neither writes.
+    assert timers == {"service/documents.py", "service/linux/sandbox.py", "service/linux/secrets.py",
+                      "service/platforms/store.py"}
 
 
 # -- the latch blanks the lines written before it, at once --
