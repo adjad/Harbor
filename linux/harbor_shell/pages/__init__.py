@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 Done = Callable[[int, Any], Any]
+SETTLE_SECONDS = 0.3
+"""A press this soon after a question appears was meant for what was there before it."""
 
 
 @dataclass(frozen=True)
@@ -116,7 +118,7 @@ class Events(Protocol):
 
         "service" is Harbor's own: {"state": "starting" | "ready" | "down", "detail": one line},
         sent when it changes; `shell.service()` has the state now. "abilities" follows a change in
-        what `can()` says."""
+        what `can()` says, and "hotkeys" one in what `shell.hotkeys()` says."""
 
 
 class Shell(Protocol):

@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .. import SETTLE_SECONDS
 from . import rules
 from .rules import Attachment, Prompt
 
@@ -86,6 +87,8 @@ class Confirm:
     scope: str = ""
     preview: str = ""
     earlier_allow: bool = False
+    drawn: float = 0.0
+    """When it appeared: see `_settled`."""
 
 
 @dataclass
@@ -97,6 +100,7 @@ class Draft:
     state: str = "draft"
     """"draft", "sending", "sent", "failed" or "unknown" (may have gone out: never sent again)."""
     status: str = ""
+    drawn: float = 0.0
 
     @property
     def can_send(self) -> bool:
@@ -569,11 +573,19 @@ class AskModel:
     def resolve(self, allow: bool, always: bool = False, *, of: Confirm | None = None) -> None:
         """`of` is the card that was pressed: a late press on an old one never answers the next."""
         card = self.pending
-        if card is None or (of is not None and of is not card):
+        if card is None or (of is not None and of is not card) or (allow and not self._settled(card)):
             return
         self.pending, self.phase = None, WORKING
         self._answer(card, allow, always, retried=False)
         self.changed()
+
+    def drawn(self, card: "Confirm | Draft") -> None:
+        """The view has just put this card on the screen."""
+        card.drawn = self._now()
+
+    def _settled(self, card: "Confirm | Draft") -> bool:
+        """False while a press may still have been meant for what was there before the card."""
+        return not 0 <= self._now() - card.drawn < SETTLE_SECONDS      # below 0: the clock was set back
 
     def _answer(self, card: Confirm, allow: bool, always: bool, *, retried: bool) -> None:
         body = {"session_id": card.session, "action_id": card.action, "approved": allow,
@@ -629,7 +641,7 @@ class AskModel:
 
     def send_draft(self) -> None:
         draft = self.draft
-        if draft is None or not draft.can_send:
+        if draft is None or not draft.can_send or not self._settled(draft):
             return
         draft.editing, draft.state, draft.status = False, "sending", "Sending…"
         self.changed()

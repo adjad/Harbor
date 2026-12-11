@@ -40,6 +40,7 @@ class AskView(Gtk.Box):
         ctx.events.on("service", self._service)
         ctx.events.on("speaking", self.voice.spoke)
         ctx.events.on("abilities", self._abilities)
+        ctx.events.on("hotkeys", self._shortcut)
         ctx.on_show(self._show)
         ctx.on_hide(self._hide)
         self._service(ctx.shell.service())
@@ -88,6 +89,12 @@ class AskView(Gtk.Box):
         self.eye.set_visible(self.ctx.can("look"))
         self.mic.set_visible(self.ctx.can("voice"))
 
+    def _shortcut(self, _event: Any = None) -> None:
+        """The desktop confirms the keys a moment after Harbor starts, so also while the card is open."""
+        key = next((k for k in self.ctx.shell.hotkeys() if k.get("id") == "ask"), {})
+        self.keys.set_text(key.get("keys", "") if key.get("state") == "on" else "")
+        self.keys.set_visible(bool(self.keys.get_text()))
+
     def _chat_items(self) -> list:
         m = self.model
         items: list = [w.MenuItem(c.title, lambda c=c: m.open_chat(c), checked=c.id == m.session) for c in m.chats]
@@ -98,9 +105,7 @@ class AskView(Gtk.Box):
     def _show(self) -> None:
         args = self.ctx.args
         self.model.name = str(self.ctx.setting("userName", "") or "")
-        key = next((k for k in self.ctx.shell.hotkeys() if k.get("id") == "ask"), {})
-        self.keys.set_text(key.get("keys", "") if key.get("state") == "on" else "")
-        self.keys.set_visible(bool(self.keys.get_text()))
+        self._shortcut()
         self.model.refresh()
         if args.get("new"):
             self.model.new_chat()
@@ -227,7 +232,8 @@ class AskView(Gtk.Box):
         drawing it is slow, so that a huge answer never takes more than a fifth of the window's time."""
         if not self._due:
             wait = max(REDRAW_MS, min(4 * self._took, 2000)) if self.model.answer else 0
-            self._due = GLib.timeout_add(wait, self._redraw) if wait else GLib.idle_add(self._redraw)
+            self._due = GLib.timeout_add(wait, self._redraw) if wait else GLib.idle_add(
+                self._redraw, priority=GLib.PRIORITY_HIGH_IDLE)     # before GTK paints: a first frame can take long
 
     def _redraw(self) -> bool:
         self._due = 0
@@ -476,6 +482,7 @@ class AskView(Gtk.Box):
             if m.pending:
                 card = confirm_card(m, m.pending)
                 self.card_slot.append(card)
+                m.drawn(m.pending)
                 w.announce(self, announcement(m.pending), urgent=True)
                 self.talk.to_end()
         self.card_slot.set_visible(m.pending is not None)
@@ -484,6 +491,7 @@ class AskView(Gtk.Box):
             w.clear(self.draft_slot)
             if m.draft:
                 self.draft_slot.append(DraftCard(m, m.draft))
+                m.drawn(m.draft)
                 self.talk.to_end()
         else:
             drawn.update()

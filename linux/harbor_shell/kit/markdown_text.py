@@ -318,6 +318,18 @@ def _unseen(ch: str) -> bool:
             or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co"))
 
 
+# What an emoji or a Persian or Indian word needs, though it draws nothing itself.
+_JOINERS = frozenset((0x200C, 0x200D, *range(0xFE00, 0xFE10)))
+
+
+def exact(text: str) -> str:
+    """Text a person is about to say yes to, with nothing hidden: a character that draws nothing or
+    turns the writing direction round is shown by its number. "invoice\u202efdp.exe" would otherwise
+    read as "invoiceexe.pdf"."""
+    return "".join(ch if ch in "\n\t" or ord(ch) in _JOINERS or not _unseen(ch) else f"[U+{ord(ch):04X}]"
+                   for ch in text.replace("\r\n", "\n"))
+
+
 def _plain_host(host: str) -> str:
     """A host as a browser reads it: one form for each letter, "." for every dot."""
     return unicodedata.normalize("NFKC", host).translate(_DOTS).lower()

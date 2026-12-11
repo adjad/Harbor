@@ -103,9 +103,7 @@ jobs:
         if: always()
         run: |
           export GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=openbox GTK_A11Y=atspi
-          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash -c '
-            openbox & sleep 1
-            /usr/bin/python3 tests/linux/shell/drive_card.py --rung x11 --keys xdotool --point x11 --aloud --shot "import -window root {}" --out shots'
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash tests/linux/shell/in_openbox.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung x11 --keys xdotool --point x11 --aloud --shot 'import -window root {}' --out shots
       - name: The card as a window on Wayland
         if: always()
         run: bash tests/linux/shell/in_sway.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung window --keys wtype --shot 'grim {}' --out shots
@@ -144,7 +142,7 @@ jobs:
         run: |
           failed=0
           for renderer in "" cairo; do
-            for how in "--runs 24" "--runs 3 --collect"; do
+            for how in "--runs 24" "--runs 6 --collect"; do
               echo "::group::renderer ${renderer:-GTK chooses} $how"
               env ${renderer:+GSK_RENDERER=$renderer} xvfb-run -a python3 tests/linux/shell/stress_card.py $how || failed=1
               echo "::endgroup::"

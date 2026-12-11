@@ -261,6 +261,31 @@ def test_a_press_on_an_old_card_never_answers_the_next(ask):
     assert ask.pending is not None and [b["approved"] for b in ask.ctx.api.sent("POST", "/agent/approve")] == [False]
 
 
+def test_a_press_that_comes_with_the_card_allows_nothing(ask):
+    confirm(ask, grantable=True)
+    clock = [100.0]
+    ask._now = lambda: clock[0]
+    ask.drawn(ask.pending)
+    clock[0] += 0.2
+    ask.resolve(True)
+    ask.resolve(True, always=True)
+    assert ask.pending and ask.ctx.api.sent("POST", "/agent/approve") == []
+    ask.resolve(False)      # a no is always taken
+    assert [b["approved"] for b in ask.ctx.api.sent("POST", "/agent/approve")] == [False]
+
+
+def test_a_press_that_comes_with_a_draft_sends_nothing(ask):
+    send(ask, "Text Sam").send({"type": "message_draft", "to": "Sam", "text": "On my way"})
+    clock = [100.0]
+    ask._now = lambda: clock[0]
+    ask.drawn(ask.draft)
+    ask.send_draft()
+    assert ask.draft.state == "draft" and ask.ctx.api.sent("POST", "/assistant/send_message_draft") == []
+    clock[0] += 0.31
+    ask.send_draft()
+    assert ask.draft.state != "draft"
+
+
 def test_closing_harbor_with_a_card_waiting_allows_nothing(ask):
     confirm(ask)
     ask.ctx.hide()
