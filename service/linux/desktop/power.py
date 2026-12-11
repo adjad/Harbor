@@ -78,10 +78,12 @@ def screen_locked() -> bool:
     try:
         with bus.connect("system") as system:
             try:
-                return system.get(_LOGIND, _PATH + "/session/auto", _SESSION, "LockedHint",
-                                  timeout=1.0) is not False
+                _sid, path = _session(system)
+                return system.get(_LOGIND, path, _SESSION, "LockedHint", timeout=1.0) is not False
             except BusError as exc:
                 return exc.name not in _NO_WORD
+            except (ValueError, TypeError):             # an answer Harbor can't read
+                return True
     except BusError as exc:
         return exc.__context__ is not None and not isinstance(exc.__context__, _NO_BUS)
 

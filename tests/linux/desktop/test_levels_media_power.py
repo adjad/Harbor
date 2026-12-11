@@ -238,14 +238,12 @@ def allowed(monkeypatch):
     monkeypatch.setattr(power, "SLEEP_ASKS", True)
 
 
-AUTO = "/org/freedesktop/login1/session/auto"
-
-
 def asked(hint):
-    """logind answering LockedHint for the caller's own session, or failing with `hint`."""
-    bus = FakeBus(props={(LOGIND, AUTO, SESSION): {"LockedHint": hint}})
+    """logind answering LockedHint for this login session, or failing with `hint`."""
+    bus = login(hint)
     if isinstance(hint, Exception):
-        bus.get = lambda *a, **k: (_ for _ in ()).throw(hint)
+        bus.get = lambda dest, path, iface, prop, timeout=5.0: (
+            "c2" if prop == "Id" else (_ for _ in ()).throw(hint))
     return bus
 
 
@@ -265,6 +263,22 @@ def no_foundation_check(monkeypatch):
 def test_only_a_clear_no_counts_as_unlocked(monkeypatch, no_foundation_check, hint, locked):
     use_buses(monkeypatch, system=asked(hint))
     assert power.screen_locked() is locked
+
+
+@pytest.mark.parametrize("name", ["org.freedesktop.DBus.Error.NoReply",
+                                  "org.freedesktop.DBus.Error.AccessDenied", ""])
+def test_a_logind_that_wont_say_which_session_counts_as_locked(monkeypatch, no_foundation_check, name):
+    monkeypatch.delenv("XDG_SESSION_ID", raising=False)
+    system = login()
+    system.methods[(LOGIND, MANAGER, "GetSessionByPID")] = BusError(name, "invented")
+    system.methods[(LOGIND, MANAGER, "GetUser")] = BusError(name, "invented")
+    use_buses(monkeypatch, system=system)
+    assert power.screen_locked() is True
+
+
+def test_a_computer_that_cannot_say_is_not_called_locked(monkeypatch, no_foundation_check):
+    use_buses(monkeypatch, system=None)
+    assert power.screen_locked() is False
 
 
 @pytest.mark.parametrize("why,locked", [
