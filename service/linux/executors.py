@@ -37,6 +37,7 @@ ask_shell() is the other direction: the few things only a program with a window 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import inspect
 import logging
@@ -103,6 +104,21 @@ def begin() -> None:
     person has already been answered."""
     if not start().begin():
         raise NotAttempted(TOO_LATE)
+
+
+@contextlib.contextmanager
+def unwaited():
+    """For a write Harbor makes by itself, with nobody waiting for an answer (Day's own blocks,
+    a reminder sync), through code that calls begin(). Enter it in the task that writes, around
+    the writes. It replaces whatever action that task inherited: neither can stop or start the
+    other. NotAttempted when Harbor is quitting."""
+    if _closing:
+        raise NotAttempted(CLOSING)
+    token = _current.set(Start())
+    try:
+        yield
+    finally:
+        _current.reset(token)
 
 
 def give_up(action_id: str) -> bool:

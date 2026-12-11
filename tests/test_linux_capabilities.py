@@ -1125,6 +1125,44 @@ def test_a_change_refused_for_being_late_can_be_asked_for_again(hub):
     asyncio.run(scenario())
 
 
+def test_harbors_own_writes_and_the_action_that_started_them_never_touch_each_other(hub):
+    """A sync created during a change inherits its context. Nobody waits for the sync."""
+    async def scenario():
+        looking, carry_on, wrote = asyncio.Event(), asyncio.Event(), []
+
+        async def sync(after):
+            await after.wait()
+            with executors.unwaited():
+                executors.begin()
+                await asyncio.to_thread(executors.begin)
+                wrote.append("sync")
+        now, later, syncs = asyncio.Event(), asyncio.Event(), []
+        now.set()
+
+        async def write(event):
+            syncs.extend([asyncio.create_task(sync(now)), asyncio.create_task(sync(later))])
+            await syncs[0]
+            looking.set()
+            await carry_on.wait()
+            executors.begin()
+            wrote.append("change")
+            return dict(CREATED)
+        executors.register("create_calendar_event", write)
+        # The sync began, but the change itself had not: it is still refused for being late.
+        assert (await outbox.request("create_calendar_event", dict(EVENT), 0.2))["status"] == "failed"
+        assert looking.is_set()
+        later.set()
+        await syncs[1]                                      # not refused with the change
+        carry_on.set()
+        await asyncio.gather(*executors._running)
+        assert wrote == ["sync", "sync"]
+        executors._closing = True
+        with pytest.raises(executors.NotAttempted, match="closing"):
+            with executors.unwaited():
+                pytest.fail("started while Harbor was closing")
+    asyncio.run(scenario())
+
+
 def test_one_of_two_waiting_requests_giving_up_stops_nothing(hub):
     async def scenario():
         looking, carry_on = asyncio.Event(), asyncio.Event()
