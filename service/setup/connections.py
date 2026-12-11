@@ -21,7 +21,8 @@ log = logging.getLogger(__name__)
 
 CONNECT_STYLES = ("form", "browser", "folder", "pair")
 FIELD_KINDS = ("text", "email", "password", "host", "port", "url", "path", "choice")
-ACCOUNT_STATES = ("ok", "working", "reconnect", "error")
+# "locked": fine, but the keyring is locked. The page offers Unlock, not signing in again.
+ACCOUNT_STATES = ("ok", "working", "reconnect", "locked", "error")
 RESULT_STATES = ("ok", "open", "pair", "retry")
 MAX_VALUE = 4096
 
