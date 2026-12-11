@@ -91,6 +91,12 @@ def models(ctx):
     return lambda page: page.model.act(("more", "model_more"), True)
 
 
+def models_everything(ctx):
+    """The question before a cloud model does everything: all of it must be readable."""
+    models(ctx)
+    return lambda page: page.model.act(("cloud_kind", "everything"), True)
+
+
 def models_new(ctx):
     """The first download, and no cloud provider yet."""
     _models(ctx, NO_CLOUD, models=[_model("m1", "Example model", 5.5, recommended=True),
@@ -195,7 +201,7 @@ def keyring_leave(ctx):
     return lambda page: page.model.act(("cloud_leave_keyring",))
 
 
-SCENES = {**whole({"vault-key": vault_key, "vault-waiting": vault_waiting,
+SCENES = {**whole({"models-everything": models_everything, "vault-key": vault_key, "vault-waiting": vault_waiting,
                    "keyring-gone": keyring_gone, "keyring-leave": keyring_leave,
                    "general": general, "general-gnome": general_gnome, "brief": brief, "brief-act": brief_act,
                    "advanced": advanced, "models": models, "models-new": models_new, "models-none": models_none,
