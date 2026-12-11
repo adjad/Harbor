@@ -23,7 +23,7 @@ from service import hostplatform
 from service.gateway_link import GATEWAY_KEY_HEADER, SID_RE, is_gateway_route
 
 from . import DEFAULT_BACKEND, GATEWAY_VERSION
-from .backend import CheckedUnixTransport, check_unix_socket, parse_backend
+from .backend import CheckedUnixTransport, check_unix_socket, linux_problem, parse_backend
 from .models import ModelCatalog
 from .store import DeviceStore, state_dir
 
@@ -199,6 +199,8 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
     link_key: str | None = None,
 ) -> FastAPI:
+    if problem := linux_problem():
+        raise ValueError(problem)
     target = parse_backend(backend)   # http loopback URL, or unix:/absolute/path
     if target.socket_path is not None:
         # The service may start after the gateway, so a missing socket waits; one that

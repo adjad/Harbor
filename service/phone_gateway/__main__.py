@@ -14,6 +14,7 @@ from service import gateway_link, hostplatform
 from . import DEFAULT_BACKEND, DEFAULT_PORT
 from . import qr as qrmod
 from . import tailscale
+from .backend import linux_problem, parse_backend
 from .store import DeviceStore, StoreError, idle_expired, new_token, state_dir
 
 
@@ -60,7 +61,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     link_key = ""
     sock = None
+    if problem := linux_problem():
+        return _err(problem)
     try:
+        parse_backend(args.backend)     # before an address is opened or a link key is written
         host = tailscale.resolve_bind_host(args.host)
         # Take the port first: a run that cannot bind (another gateway holds it) must
         # not replace that gateway's link key.
@@ -87,6 +91,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_pair(args: argparse.Namespace) -> int:
+    if problem := linux_problem():
+        return _err(problem)
     ip = tailscale.tailscale_ipv4()
     if ip is None:
         if hostplatform.IS_LINUX:

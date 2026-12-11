@@ -87,6 +87,9 @@ def test_a_phone_that_does_not_share_texts_is_not_connected(monkeypatch):
 
 @pytest.fixture
 def gateway(monkeypatch):
+    """With the socket the service doesn't have on Linux yet."""
+    from service.phone_gateway import backend
+    monkeypatch.setattr(backend, "LINUX_HAS_SOCKET", True)
     done = []
     monkeypatch.setattr(linux_setup, "saved_devices", lambda: [
         {"id": "d1", "name": "Old phone", "last_seen": None, "waiting": True, "unused_90_days": False}])
@@ -135,7 +138,8 @@ def test_the_services_port_is_wanted_only_while_a_phone_is_paired(monkeypatch):
     import sys
     import types
     import service.linux
-    from service.phone_gateway import connection, linux_setup
+    from service.phone_gateway import backend, connection, linux_setup
+    monkeypatch.setattr(backend, "linux_problem", lambda: "")
     asked, phones = [], [{"id": "a"}]
 
     async def set_wanted(reason, on):
@@ -166,3 +170,32 @@ def test_the_services_port_is_wanted_only_while_a_phone_is_paired(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(connection.watch_port())
     assert asked == [("phone", True), ("phone", False)]
+
+
+def test_settings_offer_no_phone_link_and_no_port_is_asked_for_on_linux_yet(monkeypatch):
+    import asyncio
+    import importlib.machinery
+    import sys
+    import types
+    import service.linux
+    from service import hostplatform
+    from service.linux.features import messages
+    from service.phone_gateway import backend, connection, linux_setup
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    asked = []
+
+    async def set_wanted(reason, on):
+        asked.append((reason, on))
+    port = types.ModuleType("service.linux.local_port")
+    port.__spec__ = importlib.machinery.ModuleSpec("service.linux.local_port", None)
+    port.set_wanted = set_wanted
+    monkeypatch.setitem(sys.modules, "service.linux.local_port", port)
+    monkeypatch.setattr(service.linux, "local_port", port, raising=False)
+    monkeypatch.setattr(linux_setup, "saved_devices", lambda: [{"id": "a"}])
+    asyncio.run(connection.keep_port())
+    assert asked == [("phone", False)]                  # even with a phone saved
+    screens = types.ModuleType("service.setup.connections")
+    screens.register = lambda kind: pytest.fail("the phone link was offered")
+    monkeypatch.setitem(sys.modules, "service.setup.connections", screens)
+    connection.register()
+    assert ("phone app", "missing", backend.NOT_ON_LINUX) in messages.doctor()

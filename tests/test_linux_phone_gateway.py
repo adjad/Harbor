@@ -26,13 +26,17 @@ from service.phone_gateway import qr as qrmod
 from service.phone_gateway.app import create_app
 from service.phone_gateway.store import DeviceStore, hash_token, new_token
 
+SOCKET = "unix:/run/user/1000/harbor/phone.sock"
 READY = tailscale.TailscaleStatus(tailscale.READY, "Tailscale is ready.", ip="100.101.102.103",
                                   name="laptop.tail1234.ts.net")
 
 
 @pytest.fixture
 def linux(tmp_path, monkeypatch):
+    """Linux as it will be once the service has a socket for the gateway. Until then nothing
+    starts there: see "not on Linux yet" below."""
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(backend_mod, "LINUX_HAS_SOCKET", True)
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     return tmp_path
@@ -77,6 +81,8 @@ def setup(linux, systemctl, monkeypatch):
     monkeypatch.setattr(cli, "_computer_name", lambda: "Hollis's laptop")
     monkeypatch.setattr(linux_setup, "_arm_timer", lambda: None)
     linux_setup._cache.update(at=None, tailscale=None, unit=None)
+    (linux / "service").mkdir(mode=0o700)
+    monkeypatch.setattr(linux_setup, "DEFAULT_BACKEND", f"unix:{(linux / 'service').resolve()}/phone.sock")
     return linux
 
 
@@ -465,16 +471,16 @@ def test_render_unit_escapes_odd_paths(linux):
 
 
 def test_render_unit_policy(linux):
-    text = unit.render_unit("http://127.0.0.1:8765", python=sys.executable)
+    text = unit.render_unit(SOCKET, python=sys.executable)
     assert "Restart=on-failure" in text and "RestartSec=20" in text
     assert "StartLimitIntervalSec=0" in text and "StartLimitBurst" not in text
     assert "WantedBy=default.target" in text
     for forbidden in ("token", "key", "secret", "Authorization"):
         assert forbidden not in text.lower().replace("homekey", "")
     with pytest.raises(ValueError):
-        unit.render_unit("http://example.com:8765", python=sys.executable)
+        unit.render_unit("http://127.0.0.1:8765", python=sys.executable)
     with pytest.raises(ValueError):
-        unit.render_unit("http://127.0.0.1:8765", python="python")
+        unit.render_unit(SOCKET, python="python")
 
 
 def test_unit_dir_follows_xdg(tmp_path, monkeypatch):
@@ -487,7 +493,7 @@ def test_unit_dir_follows_xdg(tmp_path, monkeypatch):
 
 
 def test_install_writes_atomically_then_enables(linux, systemctl):
-    result = unit.install("http://127.0.0.1:8765")
+    result = unit.install(SOCKET)
     assert result.ok
     path = unit.unit_path()
     assert path.is_file() and (path.stat().st_mode & 0o777) == 0o600
@@ -496,13 +502,13 @@ def test_install_writes_atomically_then_enables(linux, systemctl):
     assert names == ["daemon-reload", "enable", "restart"]
     assert systemctl.calls[1] == ("enable", "--now", unit.UNIT_NAME)
     systemctl.calls.clear()
-    assert unit.install("http://127.0.0.1:8765").ok
+    assert unit.install(SOCKET).ok
     assert [c[0] for c in systemctl.calls] == ["enable"]                      # unchanged: no reload
 
 
 def test_install_without_systemd_writes_nothing(linux, monkeypatch):
     monkeypatch.setattr(unit, "systemd_available", lambda: False)
-    result = unit.install("http://127.0.0.1:8765")
+    result = unit.install(SOCKET)
     assert not result.ok and "systemd" in result.message
     assert not unit.unit_path().exists() and not unit.unit_dir().exists()
 
@@ -514,17 +520,17 @@ def test_install_refuses_a_bad_backend_before_writing(linux, systemctl):
 
 def test_install_reports_a_missing_user_session(linux, systemctl):
     systemctl.fail["enable"] = (1, "Failed to connect to bus: No medium found")
-    result = unit.install("http://127.0.0.1:8765")
+    result = unit.install(SOCKET)
     assert not result.ok and "user session" in result.message
 
 
 def test_install_timeout_is_a_sentence(linux, systemctl):
     systemctl.fail["enable"] = (124, "timed out")
-    assert "too long" in unit.install("http://127.0.0.1:8765").message
+    assert "too long" in unit.install(SOCKET).message
 
 
 def test_remove_stops_disables_and_deletes(linux, systemctl):
-    unit.install("http://127.0.0.1:8765")
+    unit.install(SOCKET)
     systemctl.calls.clear()
     assert unit.remove().ok
     assert systemctl.calls[0] == ("disable", "--now", unit.UNIT_NAME)
@@ -532,7 +538,7 @@ def test_remove_stops_disables_and_deletes(linux, systemctl):
 
 
 def test_remove_keeps_the_file_when_it_cannot_stop_the_service(linux, systemctl):
-    unit.install("http://127.0.0.1:8765")
+    unit.install(SOCKET)
     systemctl.fail["disable"] = (1, "Failed to connect to bus")
     assert not unit.remove().ok and unit.unit_path().exists()
     systemctl.fail["disable"] = (1, "Unit file harbor-phone-gateway.service does not exist.")
@@ -613,9 +619,9 @@ def test_start_pairing_returns_the_link_once(setup, systemctl, caplog):
 
 def test_pairing_sets_up_the_unit_only_after_the_device_exists(setup, systemctl):
     assert not unit.unit_path().exists()
-    result = linux_setup.start_pairing("Test phone", backend="http://127.0.0.1:8775")
+    result = linux_setup.start_pairing("Test phone")
     assert result["service_ok"] and "--backend" in unit.unit_path().read_text()
-    assert '"http://127.0.0.1:8775"' in unit.unit_path().read_text()
+    assert f'"{linux_setup.DEFAULT_BACKEND}"' in unit.unit_path().read_text()
 
 
 def test_nothing_is_written_when_tailscale_is_not_ready(setup, systemctl, monkeypatch):
@@ -735,6 +741,8 @@ def test_the_timer_is_armed_for_a_little_past_the_window(linux, systemctl, monke
             pass
 
     monkeypatch.setattr(linux_setup.threading, "Timer", FakeTimer)
+    (linux / "service").mkdir(mode=0o700)
+    monkeypatch.setattr(linux_setup, "DEFAULT_BACKEND", f"unix:{(linux / 'service').resolve()}/phone.sock")
     linux_setup.start_pairing("Test phone")
     assert started and started[0] > linux_setup.PAIR_WINDOW_S
 
@@ -750,3 +758,50 @@ def test_the_gateway_refuses_a_phone_that_came_too_late(setup):
     # One that did connect in time keeps working.
     store.touch(store.devices()[0]["id"])
     assert store.match(hash_token(token), late)
+
+
+# ------------------------------------------------------------- not on Linux yet
+
+def test_nothing_about_the_phone_link_starts_on_linux_yet(setup, systemctl, monkeypatch, capsys):
+    """Another account's program could be listening on Harbor's port while Harbor isn't, and
+    would be handed the link key and the phone's questions."""
+    from service import gateway_link
+    monkeypatch.setattr(backend_mod, "LINUX_HAS_SOCKET", False)
+    monkeypatch.setattr(socket, "create_server", _boom)
+    monkeypatch.setattr(gateway_link, "start_secret", _boom)
+    here = make_socket(setup.resolve() / "run")
+    for chosen in ([], ["--backend", "http://127.0.0.1:8775"], ["--backend", f"unix:{here}"]):
+        assert cli.main(["serve", "--host", "127.0.0.1", *chosen]) == 2
+    assert cli.main(["pair"]) == 2
+    with pytest.raises(linux_setup.SetupError, match="Linux"):
+        linux_setup.start_pairing("Test phone")
+    assert not unit.install(SOCKET).ok and not unit.is_installed() and systemctl.calls == []
+    for backend in ("http://127.0.0.1:8765", f"unix:{here}"):
+        with pytest.raises(ValueError, match="Linux"):
+            create_app(state=setup / "pg", backend=backend)
+    assert not (setup / "moe").exists()                     # no phone saved, no link key
+    assert "isn't available on Linux yet" in capsys.readouterr().err
+
+
+def test_a_phone_saved_earlier_can_still_be_removed(setup, systemctl, monkeypatch):
+    phone = linux_setup.start_pairing("Test phone")["device_id"]
+    monkeypatch.setattr(backend_mod, "LINUX_HAS_SOCKET", False)
+    assert [d["id"] for d in linux_setup.saved_devices()] == [phone]
+    assert linux_setup.revoke(phone)["revoked"] and linux_setup.saved_devices() == [] and not unit.is_installed()
+
+
+def test_a_port_is_never_the_backend_on_linux(linux, monkeypatch, capsys):
+    """Also once the service has its socket, and before a link key is made."""
+    from service import gateway_link
+    monkeypatch.setattr(socket, "create_server", _boom)
+    monkeypatch.setattr(gateway_link, "start_secret", _boom)
+    for port in ("http://127.0.0.1:8765", "http://localhost:8775", "http://[::1]:8765"):
+        with pytest.raises(ValueError, match="own socket"):
+            backend_mod.parse_backend(port)
+        assert cli.main(["serve", "--host", "127.0.0.1", "--backend", port]) == 2
+        assert not unit.install(port).ok
+    assert cli.main(["serve", "--host", "127.0.0.1"]) == 2      # the default is a port, too
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)        # a Mac is as it was
+    monkeypatch.setattr(backend_mod, "LINUX_HAS_SOCKET", False)
+    assert backend_mod.linux_problem() == ""
+    assert backend_mod.parse_backend("http://127.0.0.1:8765").url == "http://127.0.0.1:8765"

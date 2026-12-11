@@ -11,7 +11,7 @@ import logging
 import time
 from typing import Any
 
-from . import linux_setup, qr
+from . import backend, linux_setup, qr
 
 KIND = "harbor_phone"
 _PORT_LOOK_S = 60
@@ -41,7 +41,8 @@ async def keep_port() -> None:
     if importlib.util.find_spec("service.linux.local_port") is None:
         return
     from service.linux import local_port
-    await local_port.set_wanted("phone", bool(await asyncio.to_thread(linux_setup.saved_devices)))
+    paired = bool(await asyncio.to_thread(linux_setup.saved_devices))
+    await local_port.set_wanted("phone", paired and not backend.linux_problem())
 
 
 async def watch_port() -> None:
@@ -89,6 +90,8 @@ async def remove(account_id: str) -> None:
 
 
 def register() -> None:
+    if backend.linux_problem():         # Settings offers no phone link that can't run
+        return
     from service.setup import connections
     connections.register(connections.Kind(
         id=KIND, title="Harbor on your phone", order=75, connect="pair", action="Pair a phone", many=True,

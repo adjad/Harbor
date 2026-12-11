@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import DEFAULT_PORT
-from .backend import parse_backend
+from .backend import linux_problem, parse_backend
 
 UNIT_NAME = "harbor-phone-gateway.service"
 _TIMEOUT_S = 20.0
@@ -175,6 +175,8 @@ def state() -> str:
 
 def install(backend: str, *, python: str | None = None, root: str | None = None) -> UnitResult:
     """Write the unit if it changed, then enable and start it (restart if it changed)."""
+    if problem := linux_problem():
+        return UnitResult(False, problem)
     try:
         text = render_unit(backend, python=python, root=root)
     except ValueError as exc:
