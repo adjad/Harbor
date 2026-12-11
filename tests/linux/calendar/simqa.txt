@@ -1,0 +1,15 @@
+# Calendars, reminders, timers and notes.
+tests/linux/calendar/test_caldav_radicale.py
+tests/test_linux_caldav.py
+tests/test_linux_calendar.py
+tests/test_linux_calendar_rules.py
+tests/test_linux_day_calendar.py
+tests/test_linux_evolution.py
+tests/test_linux_google_calendar.py
+tests/test_linux_ical.py
+tests/test_linux_notes.py
+tests/test_linux_recurrence.py
+tests/test_linux_reminder_sync.py
+tests/test_linux_reminders.py
+tests/test_linux_timers.py
+tests/test_linux_trash.py
