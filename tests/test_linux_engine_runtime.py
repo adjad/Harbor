@@ -419,6 +419,22 @@ def test_nothing_changes_without_the_launchers_word(monkeypatch):
     assert not managed()
 
 
+def test_doctor_looks_for_itself_in_a_process_of_its_own(bench, monkeypatch):
+    from service import hostplatform
+    from service.engine.linux import runtime
+    from service.linux.features import engine as area
+    bench.plan(devices=[CARD])
+    monkeypatch.setattr(runtime, "_runtime", bench.runtime)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.delenv("HARBOR_ENGINE_OWNER", raising=False)
+    area.probe()
+    rows = area.doctor()
+    assert rows[0][0] == "Local model" and "AMD Radeon RX 1" in rows[0][2]
+    assert bench.starts() == []
+    monkeypatch.setenv("HARBOR_ENGINE_OWNER", "launcher")
+    assert area.doctor() == []
+
+
 def test_the_measuring_script_reports_every_device_and_nothing_private(bench, monkeypatch, capsys, tmp_path):
     from service.engine.linux import report
     bench.plan(devices=[CARD], speeds={"none": [100, 10], "Vulkan0": [900, 40]})

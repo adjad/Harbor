@@ -1,7 +1,10 @@
 """Harbor's local models on Linux: llama.cpp, owned by the service (service/engine/linux)."""
 from __future__ import annotations
 
-from service.engine.linux import managed
+import os
+
+from service import hostplatform
+from service.engine.linux import OWNER_ENV, managed
 
 AREA = "engine"
 
@@ -10,9 +13,21 @@ def tools() -> dict[str, str]:
     return {}
 
 
+def _ours() -> bool:
+    """`harbor doctor` asks from a process of its own, which the launcher didn't start."""
+    return hostplatform.IS_LINUX and os.environ.get(OWNER_ENV, "service") == "service"
+
+
+def probe() -> None:
+    """List the graphics devices, for a process that has just started. It touches no engine."""
+    if _ours():
+        from service.engine.linux import runtime
+        runtime.current().devices()
+
+
 def doctor() -> list[tuple]:
     """From what is already known: nothing is started or measured for this."""
-    if not managed():
+    if not _ours():
         return []
     from service.engine.linux import choose, runtime
     from service.engine.linux.devices import CPU_KIND
