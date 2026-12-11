@@ -1,6 +1,6 @@
 """Run in a distribution's container: does it have every package `harbor doctor` names?
 
-    python3 check_names.py <folder holding harbor_doctor>
+    python3 package_names.py <folder holding harbor_doctor>
 """
 import subprocess
 import sys

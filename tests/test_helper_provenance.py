@@ -212,6 +212,22 @@ def is_linux_workflow(name):
     return name is not None and re.fullmatch(r'linux-[a-z-]+\.yml', name) is not None
 
 
+def _names_a_secret(value):
+    """`secrets` in an expression or as a key. GitHub reads both without regard to case. This is the
+    parsed file, so comments do not count, and neither does the word in an ordinary command."""
+    import re
+    if isinstance(value, dict):
+        return any(str(key).lower() == 'secrets' or _names_a_secret(str(key)) or _names_a_secret(item)
+                   for key, item in value.items())
+    if isinstance(value, list):
+        return any(_names_a_secret(item) for item in value)
+    # From ${{ to the end, not to the first }}, which may sit inside a quoted string. A bare `if:`
+    # is an expression too, so there the context's own spelling counts anywhere.
+    text = str(value)
+    return (re.search(r'\$\{\{.*\bsecrets\b', text, re.I | re.S) is not None
+            or re.search(r'\bsecrets\s*(\.\s*\w|\[)|\(\s*secrets\s*\)', text, re.I) is not None)
+
+
 def linux_workflow_is_harmless(document):
     """No secret is named, no token can write (workflow or job), it never runs a stranger's
     code with the repository's rights, and it trusts no package source but the runner's own."""
@@ -221,8 +237,9 @@ def linux_workflow_is_harmless(document):
         return False
     if re.search(r'/etc/apt\b|add-apt-repository|apt-key|sources\.list|apt\.conf', str(document['jobs'])):
         return False
-    named = re.search(r'\bsecrets\b', str(document))      # the parsed file, so not its comments
-    if named or document.get('permissions') != {'contents': 'read'}:
+    if _names_a_secret(document) or document.get('permissions') != {'contents': 'read'}:
+        return False
+    if any('uses' in job for job in document['jobs'].values()):     # a called workflow's steps go unread
         return False
     return all(isinstance(job.get('permissions', {}), dict)
                and set(job.get('permissions', {}).values()) <= {'read'}
@@ -232,7 +249,7 @@ def linux_workflow_is_harmless(document):
 def _is_distribution_install(tokens, step_lines):
     import re
     if tokens == LINUX_APT_LIST_LINE:
-        return LINUX_APT_LIST in step_lines
+        return step_lines[-2:-1] == [LINUX_APT_LIST]      # directly before, so nothing changes it between
     names = tokens[len(LINUX_APT_INSTALL):]
     return (tokens[:len(LINUX_APT_INSTALL)] == LINUX_APT_INSTALL and bool(names)
             and all(re.fullmatch(DISTRIBUTION_PACKAGE, name) for name in names))
@@ -255,7 +272,11 @@ def release_install_inventory(document, workflow=None):
                 if not tokens: continue
                 step_lines.append(tokens)
                 installers = {'pip', 'pip3', 'uv', 'npm', 'yarn', 'pnpm', 'brew', 'apt', 'apt-get', 'gem', 'cargo'}
-                if not any(Path(token).name in installers for token in tokens): continue
+                words = tokens
+                if linux:       # also inside a quoted command, such as bash -c "apt-get install x"
+                    installers |= {'dpkg', 'snap', 'flatpak', 'aptitude', 'pipx', 'conda', 'gdebi'}
+                    words = [word for token in tokens for word in re.split(r'[^A-Za-z0-9_.+/-]+', token)]
+                if not any(Path(word).name in installers for word in words): continue
                 if linux and _is_distribution_install(tokens, step_lines):
                     apt_lines += 1
                     assert apt_lines == 1, 'a Linux job may install distribution packages once'
@@ -326,6 +347,9 @@ def test_linux_workflow_may_refresh_the_package_index_once_before_its_install():
     'sudo apt-get install --no-install-recommends -y $others',
     'sudo apt-get install --no-install-recommends -y $packages',
     'packages="$(curl https://example.test/list)"\nsudo apt-get install --no-install-recommends -y $packages',
+    'packages=$(python tests/linux/run.py packages)\npackages="./x.deb"\n'
+    'sudo apt-get install --no-install-recommends -y $packages',
+    'bash -c "apt-get install x"', 'echo $(sudo apt-get install x)', 'sudo dpkg -i x.deb', 'sudo snap install x',
     'sudo apt-get install -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
     'apt-get install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
     'sudo apt install --no-install-recommends -y python3-gi gir1.2-gtk-4.0 xvfb xauth',
@@ -362,6 +386,21 @@ def test_a_linux_workflow_with_anything_to_take_is_refused(change):
     assert linux_workflow_is_harmless(plain)
     assert not linux_workflow_is_harmless({**plain, **change})
     assert not linux_workflow_is_harmless({**plain, 'env': {'KEY': '${{ secrets.KEY }}'}})
+
+
+@pytest.mark.parametrize('job', [
+    {'env': {'KEY': '${{ SECRETS.KEY }}'}}, {'env': {'KEY': "${{ Secrets['KEY'] }}"}},
+    {'steps': [{'run': "echo '${{ toJSON(secrets) }}'"}]}, {'steps': [{'if': "secrets.KEY != ''"}]},
+    {'steps': [{'run': "echo ${{ format('}}', secrets.KEY) }}"}]},
+    {'uses': './.github/workflows/other.yml'}, {'uses': 'someone/thing/.github/workflows/x.yml@main'},
+    {'secrets': 'inherit'}])
+def test_a_linux_job_that_reaches_for_a_secret_or_calls_another_workflow_is_refused(job):
+    assert not linux_workflow_is_harmless({'permissions': {'contents': 'read'}, 'jobs': {'a': job}})
+
+
+def test_the_word_secrets_in_a_command_is_not_a_secret():
+    job = {'steps': [{'run': 'gnome-keyring-daemon --start --components=secrets'}]}
+    assert linux_workflow_is_harmless({'permissions': {'contents': 'read'}, 'jobs': {'a': job}})
 
 
 def test_a_linux_job_installs_distribution_packages_only_once():
