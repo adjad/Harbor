@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 _BOOT = """
 import json, sys
+from service import hostplatform
+hostplatform.IS_LINUX, hostplatform.IS_MACOS = False, True      # as in this process (tests/reference_platform.py)
 from service.safety import policy
 if len(sys.argv) > 1:
     policy.choose_mode(json.loads(sys.argv[1]))

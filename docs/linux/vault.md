@@ -20,6 +20,30 @@ page says what is different here. The code is `service/linux/vault.py`.
   folder on exactly `~/.moe`, gocryptfs answers, and the vault's marker is in it. A marker
   in a plain folder doesn't count, nor does a mount whose gocryptfs has died.
 
+## Starting and quitting
+
+The launcher runs `python -m service.linux.vault mount` before anything reads or writes
+`~/.moe`, its own log folder included, and `unmount` after the service and the engine have
+stopped. It takes its one-Harbor-at-a-time lock first, and only the holder of that lock unmounts.
+
+Turning the vault on or off can take minutes. The command should not be tied to the launcher's
+life, but if it is stopped at any moment, by a kill or a power-off, the next launch goes back or
+finishes. With `--progress` it prints a line every half second to read. If the launcher goes
+away it carries on, and the vault stays open until the next Harbor quits.
+
+`"needs": "passphrase"` in its answer means: ask for the passphrase of Harbor's password file,
+then run it again with `--passphrase`.
+
+A second launch waits five seconds for the first and then stops with the code "busy". A launcher
+that does all this sets `HARBOR_VAULT_STEP=1` for the service; without it `GET /linux/vault` says
+the vault isn't available and refuses to turn it on.
+
+`status` and every answer name the models' folder in `models`. `state` is "active" while the vault
+is on, locked or not, and only "off" means that `~/.moe` is an ordinary folder.
+
+While the vault is on, the models are where `service.vault.outside_engine_dir()` says, in
+`models`; when that is None they are in `~/.moe/engine/models`.
+
 ## The key and the recovery key
 
 Harbor makes 256 random bits and keeps them with the saved passwords
