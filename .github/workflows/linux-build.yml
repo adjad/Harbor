@@ -228,8 +228,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.arches) }}
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.experimental }}
-    timeout-minutes: 20
+    timeout-minutes: 20     # no continue-on-error: other bytes are a failure on either processor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
         with:

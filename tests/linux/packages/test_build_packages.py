@@ -176,3 +176,20 @@ def test_without_a_closed_copy_there_is_no_copy_and_no_profile(tmp_path, how):
     folder, log = _postinstall(tmp_path, **how)
     assert not list(folder.iterdir())
     assert not any(line.startswith("parser") for line in log)
+
+
+def test_the_compiled_parts_are_rebuilt_every_night_and_a_difference_fails():
+    """The pinned Ubuntu archive must go on giving the same bytes, on both processors. Every run
+    compiles them anew, the nightly one for both, and neither may fail quietly."""
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/linux-build.yml").read_text())
+    assert workflow.get("on", workflow.get(True))["schedule"]
+    job = workflow["jobs"]["linux-native"]
+    assert "continue-on-error" not in job
+    assert not any("continue-on-error" in step for step in job["steps"])
+    assert any("build_native.py --out" in step.get("run", "") for step in job["steps"])
+    plan = next(step["run"] for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan")
+    both, pushes = plan.index('arches="$both"'), plan.index('"$EVENT" = push ] && [ "$BRANCH" != main ]')
+    assert both < pushes and 'arches="$one"' not in plan[:pushes]      # only a push to a part's branch runs less
+    for arch in ("x86_64", "aarch64"):
+        assert (ROOT / f"linux/packaging/native/SHA256SUMS.{arch}").is_file()
