@@ -23,7 +23,7 @@ Harbor makes one sign-in per Google account and asks for these scopes in that on
 | `documents.readonly` | Google Docs API | Optional. |
 | `spreadsheets.readonly` | Google Sheets API | Optional. |
 | `presentations.readonly` | Google Slides API | Optional. |
-| `chat.messages.readonly`, `chat.spaces.readonly` | Google Chat API | Optional. |
+| `chat.messages.readonly`, `chat.spaces.readonly` | Google Chat API | Optional. Google calls `chat.messages.readonly` a **restricted** scope. |
 | `tasks.readonly` | Google Tasks API | Optional. |
 | `contacts.readonly` | People API | Optional. |
 | `tasks` | Google Tasks API | Optional. Lets Harbor add, complete, edit and delete Google Tasks, on the same confirm rules as reminders. |
@@ -107,9 +107,10 @@ documentation, not from Harbor's code.
      **restricted** scopes.
    - `.../auth/calendar.readonly` (Google Calendar API, "See and download any calendar you can access…"),
      listed under **sensitive** scopes.
-   - `.../auth/drive.readonly` (Google Drive API), listed under **restricted** scopes.
+   - `.../auth/drive.readonly` (Google Drive API) and `.../auth/chat.messages.readonly` (Google Chat API),
+     listed under **restricted** scopes.
    - `.../auth/documents.readonly`, `.../auth/spreadsheets.readonly`, `.../auth/presentations.readonly`,
-     `.../auth/chat.messages.readonly`, `.../auth/chat.spaces.readonly`, `.../auth/tasks.readonly` and
+     `.../auth/chat.spaces.readonly`, `.../auth/tasks.readonly` and
      `.../auth/contacts.readonly`, listed under **sensitive** scopes *(unverified: Google's console
      groups them and the grouping changes)*.
    - `.../auth/tasks` (Google Tasks API, "Create, edit, organize, and delete all your tasks"), listed
@@ -124,7 +125,8 @@ documentation, not from Harbor's code.
 4. Click **Update**, then **Save** on the Data Access page.
 
 Accounts that were connected before a scope was added keep working as they did. To use the new permission they
-sign in again: **Reconnect** in Harbor's Settings.
+sign in again: **Reconnect** in Harbor's Settings. On Linux, reconnecting never takes away a permission to
+change things. To allow less, remove the account and connect it again.
 
 You don't need to submit for verification for testing. Section 6 covers what that means.
 
