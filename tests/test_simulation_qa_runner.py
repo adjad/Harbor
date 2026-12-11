@@ -783,6 +783,8 @@ _SANDBOX_REFUSED_SKIP = re.compile(
 _RUN_FOR_REAL_ELSEWHERE = {
     # The Linux job runs the packaged scripts' shell tools on every pull request.
     "tests/test_linux_packaging.py",
+    # The same job, with a real socket between the Linux card and a service.
+    "tests/test_linux_shell_card.py",
     "tests/test_simulation_qa_runner.py",
 }
 
