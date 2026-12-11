@@ -279,18 +279,19 @@ class KeyringPart(Part):
         # No Enter here: only pressing the button that says it leaves the keyring.
         rows += [self._box(0, "Passphrase"), self._box(1, "The same passphrase again"),
                  spec.Note("Harbor can't recover it. If you forget it, you connect your accounts again."),
-                 *self._send_rows("Leave the keyring", "make_file")]
-        return rows if self.busy else [*rows, spec.Controls((button("Cancel", check),))]
+                 *self._send_rows("Leave the keyring", "make_file",
+                                  after=() if self.busy else (button("Cancel", check),))]
+        return rows
 
     def unlock_rows(self) -> list[Any]:
         field = (spec.Field(self.boxes[0], "Passphrase", "Passphrase", secret=True, submit=(f"{self.owner}_unlock",),
                             reset=self.resets, wide=True),) if self.in_file else ()
         return self._send_rows("Unlock", "unlock", *field)
 
-    def _send_rows(self, label: str, verb: str, *field: spec.Field) -> list[Any]:
+    def _send_rows(self, label: str, verb: str, *field: spec.Field, after: tuple = ()) -> list[Any]:
         control = spec.Spinner("Waiting for the password store…") if self.busy \
             else button(label, f"{self.owner}_{verb}", style="primary")
-        return [spec.Controls((*field, control)), *([spec.Note(self.problem, "bad")] if self.problem else [])]
+        return [spec.Controls((*field, control, *after)), *([spec.Note(self.problem, "bad")] if self.problem else [])]
 
     def _box(self, which: int, label: str, verb: str = "") -> spec.Field:
         return spec.Field(self.boxes[which], label, secret=True, submit=(f"{self.owner}_{verb}",) if verb else None,
