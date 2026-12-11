@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from service import documents, meetings, paths
+from service.linux import capabilities
 from service.linux.voice import audio, capture, engine, hearing, listening, meeting, models, ocr, sign, speaking, \
     spoken
 
@@ -82,6 +83,7 @@ def engines(monkeypatch):
     monkeypatch.setattr(engine, "ears", engine.Engine("hearing"))
     monkeypatch.setattr(engine, "mouth", engine.Engine("speaking"))
     monkeypatch.setattr(sign, "can_show", lambda: True)
+    monkeypatch.setattr(capabilities, "changed", lambda _area=None: None)      # no feature list here
 
 
 def run(work):

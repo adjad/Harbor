@@ -128,21 +128,22 @@ def problem(*, fresh: bool = False) -> CaptureError | None:
     return None
 
 
-_raw_option: dict[str, bool] = {}
+_raw_option: dict[str, list[str]] = {}
 
 
-def _takes_raw(program: str) -> bool:
-    """Whether this pw-record or pw-play handles bare samples; older ones want a sound file."""
+def _raw(program: str) -> list[str]:
+    """What makes this pw-record or pw-play handle bare samples on "-". PipeWire 1.4 and
+    later wants --raw; before it, bare samples were the only choice and there is no option."""
     if program not in _raw_option:
-        _raw_option[program] = "--raw" in (_run(program, "--help") or "")
+        _raw_option[program] = ["--raw"] if "--raw" in (_run(program, "--help") or "") else []
     return _raw_option[program]
 
 
 def command(*, system: bool) -> list[str]:
     """The recorder for the microphone, or for what the computer plays. Blocks briefly."""
     recorder = shutil.which("pw-record")
-    if recorder and _takes_raw(recorder):
-        argv = [recorder, "--raw", "--rate", str(audio.RATE), "--channels", "1", "--format", "s16",
+    if recorder:
+        argv = [recorder, *_raw(recorder), "--rate", str(audio.RATE), "--channels", "1", "--format", "s16",
                 "--latency", "20ms"]
         if system:
             argv += ["-P", "{ stream.capture.sink = true }"]
@@ -158,8 +159,8 @@ def command(*, system: bool) -> list[str]:
 def player(rate: int) -> list[str] | None:
     """The program that plays 16-bit mono samples from its input, or None. Blocks briefly."""
     program = shutil.which("pw-play")
-    if program and _takes_raw(program):
-        return [program, "--raw", "--rate", str(rate), "--channels", "1", "--format", "s16", "-"]
+    if program:
+        return [program, *_raw(program), "--rate", str(rate), "--channels", "1", "--format", "s16", "-"]
     program = shutil.which("pacat")
     if program:
         return [program, "--playback", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le",

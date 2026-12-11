@@ -170,13 +170,20 @@ def test_each_missing_piece_has_its_own_sentence(programs, tmp_path):
 
 
 def test_the_recorder_is_chosen_by_what_it_can_do(programs):
-    programs("pw-record", "print('no such option')")
     with pytest.raises(capture.CaptureError):
         capture.command(system=False)
+    assert capture.player(24_000) is None
     programs("parec", "")
+    programs("pacat", "")
     assert capture.command(system=True)[-1] == "--device=@DEFAULT_MONITOR@"
     assert not any("device" in part for part in capture.command(system=False))
+    assert "--raw" in capture.player(24_000)
+    # PipeWire before 1.4 (Ubuntu 24.04, Debian 12) has no --raw, and would refuse it.
+    programs("pw-record", "print('no such option')")
+    programs("pw-play", "print('no such option')")
+    for argv in (capture.command(system=False), capture.player(24_000)):
+        assert "/pw-" in argv[0] and "--raw" not in argv and argv[-1] == "-"
     capture._raw_option.clear()
     programs("pw-record", _PW)
-    assert "{ stream.capture.sink = true }" in capture.command(system=True)
+    assert "{ stream.capture.sink = true }" in capture.command(system=True) and "--raw" in capture.command(system=True)
     assert "-P" not in capture.command(system=False)
