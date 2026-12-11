@@ -7,6 +7,8 @@ about every time, because it also sends mail and chats while Harbor's window is 
 
 IMPORTANT rules:
 - The key and the passphrase are read with `take` as they are sent and are never kept here.
+- A yes counts only for exactly what was on screen: who, the address, the model and the work.
+  If any of it has changed since, the person is asked again.
 - A key is saved under a new name before it is tested. Its name goes on a list in the shell's
   settings first, so one that is never used is removed later, even after a crash. A key the
   saved connection uses is never removed.
@@ -39,6 +41,7 @@ KINDS = {
 ROLE_WINDOW, ALL_WINDOW = 262_144, 1_048_576        # the service's own limits
 FIRST_WINDOW, FIRST_ALL_WINDOW = 16_384, 131_072
 LEAST_WINDOW = 4096
+CHANGED = "Something changed after Harbor asked, so please read this again."
 
 FREE_GEMINI = ("On a free Gemini API key, outside the EEA, Switzerland and the UK, Google may use what Harbor sends "
                "to improve its products. That includes other people's mail and messages, and people at Google may "
@@ -122,6 +125,8 @@ class CloudPart(Part):
         self.preset = "openrouter"
         self.window = 0                             # 0: the usual size for what is chosen
         self.picked: set[str] = set()               # what the first connection will be used for
+        self.asked: dict | None = None              # exactly what the question on screen is about
+        self.asked_again = False
         self.staged: dict | None = None             # a key saved but not in use yet: name and address
         self.resets = 0
         self.looks = 0                              # reads left to find the service after a restart
@@ -216,9 +221,22 @@ class CloudPart(Part):
         return [kind for kind in KINDS if kind in kinds
                 and (kind == EVERYTHING or f"{self._consent_key()}#{kind}" not in given)]
 
-    def _agree(self, kinds: list[str]) -> None:
+    def _question(self, kinds: list[str]) -> dict:
+        """Everything a yes to these kinds of work would be a yes to, as it is now."""
+        if self.connected and not self.changing:
+            where = (self.settings["provider"], self.settings["base_url"], self.settings["api_prefix"])
+            model = self.settings["model_id"]
+        else:
+            where, model = self._where(), self.draft("cloud_model").strip()
+        return {"kinds": kinds, "key": self._consent_key(), "name": self._name(), "where": where, "model": model,
+                "uses": sorted(self._kinds_on())}
+
+    def _ask(self, asking: str, kinds: list[str], again: bool = False) -> None:
+        self.asking, self.asked, self.asked_again = asking, self._question(kinds), again
+
+    def _agree(self, asked: dict) -> None:
         given = list(self.ctx.setting(CONSENTS, []) or [])
-        new = [f"{self._consent_key()}#{kind}" for kind in kinds]
+        new = [f"{asked['key']}#{kind}" for kind in asked["kinds"]]
         self.ctx.save_setting(CONSENTS, given + [entry for entry in new if entry not in given])
 
     def _window(self, kinds: set[str]) -> int:
@@ -279,16 +297,26 @@ class CloudPart(Part):
             return
         self.problem = self._not_ready()
         if not self.problem:
-            if self._missing(self._kinds_on()):
-                self.asking = "cloud_connect"
+            if missing := self._missing(self._kinds_on()):
+                self._ask("cloud_connect", missing)
             else:
                 self._connect()
         self.changed()
 
     def do_cloud_connect_yes(self) -> None:
-        self.asking = ""
-        self._agree(self._missing(self._kinds_on()))
-        self._connect()
+        asked, self.asking, self.asked = self.asked, "", None
+        if self.busy or asked is None:
+            return self.changed()
+        self.problem = self._not_ready()            # the form can change while the question is up
+        if not self.problem:
+            missing = self._missing(self._kinds_on())
+            if asked == self._question(missing):
+                self._agree(asked)
+                self._connect()
+            elif missing:
+                self._ask("cloud_connect", missing, again=True)
+            else:
+                self._connect()                     # nothing here is new: each part had its own yes
         self.changed()
 
     def _connect(self) -> None:
@@ -374,15 +402,22 @@ class CloudPart(Part):
     def do_cloud_kind(self, kind: str, on: bool) -> None:
         self.problem = ""
         if on and self._missing({kind}) and self._consent_key():
-            self.asking = f"cloud_kind:{kind}"
+            self._ask(f"cloud_kind:{kind}", [kind])
         else:
             self._set_kind(kind, on)
         self.changed()
 
     def do_cloud_kind_yes(self, kind: str) -> None:
-        self.asking = ""
-        self._agree([kind])
-        self._set_kind(kind, True)
+        asked, self.asking, self.asked = self.asked, "", None
+        if asked is None or self.busy:
+            return self.changed()
+        if asked == self._question([kind]):
+            self._agree(asked)
+            self._set_kind(kind, True)
+        elif self._missing({kind}) and self._consent_key():
+            self._ask(f"cloud_kind:{kind}", [kind], again=True)
+        else:
+            self._set_kind(kind, True)              # no address yet: connecting asks
         self.changed()
 
     def _set_kind(self, kind: str, on: bool) -> None:
@@ -545,7 +580,7 @@ class CloudPart(Part):
         for kind in offered:
             title, detail = KINDS[kind]
             if self.asking == f"cloud_kind:{kind}":
-                rows.append(self._consent([kind], "cloud_kind_yes", kind))
+                rows += self._consent("cloud_kind_yes", kind)
                 continue
             free = not self.busy and not (self.connected and self.settings["restart_required"])
             rows.append(spec.Row(title, detail, controls=(
@@ -556,15 +591,18 @@ class CloudPart(Part):
                               if self.alone else "What you leave off stays with the model on this computer."))
         return rows
 
-    def _consent(self, kinds: list[str], *yes: Any) -> spec.Confirm:
-        name = self._name()
-        gemini = self._consent_key().startswith("gemini|") or "|generativelanguage." in self._consent_key()
+    def _consent(self, *yes: Any) -> list[Any]:
+        """Drawn from what was asked, so the words never change under the person's finger."""
+        asked = self.asked or self._question([yes[-1]] if len(yes) > 1 else self._missing(self._kinds_on()))
+        kinds, name, key = asked["kinds"], asked["name"], asked["key"]
+        gemini = key.startswith("gemini|") or "|generativelanguage." in key
         title = f"Send {KINDS[kinds[0]][0].lower()} to {name}?" if len(kinds) == 1 else f"Send this work to {name}?"
-        return confirm(title, consent_message(kinds, name, gemini), "Turn on", *yes, danger=False)
+        return [*((spec.Note(CHANGED, "warn"),) if self.asked_again else ()),
+                confirm(title, consent_message(kinds, name, gemini), "Turn on", *yes, danger=False)]
 
     def _send_rows(self) -> list[Any]:
         if self.asking == "cloud_connect":
-            return [self._consent(self._missing(self._kinds_on()), "cloud_connect_yes")]
+            return self._consent("cloud_connect_yes")
         rows: list[Any] = [spec.Text(f"What you ask goes to {self._name()} for the work you choose, with the "
                                      "conversation around it. Your provider may charge for it.", "footnote")]
         if self.busy:

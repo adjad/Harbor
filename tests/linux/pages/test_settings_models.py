@@ -70,6 +70,77 @@ def test_a_yes_for_one_provider_never_covers_another():
     check_words(part)
 
 
+def test_leaving_empties_the_key_box_itself():
+    """The widget keeps its text until the page is drawn again with a new `reset`."""
+    ctx = FakeContext({f"GET {CLOUD}": OFF, "GET /linux/secrets": READY})
+    model, draws = SettingsModel(ctx), []
+    ctx.show(section="models")
+    type_in(model, "cloud_key", SECRET)
+    before = spec.find(model.view(), "cloud_connect").reset
+    model.on_change(lambda: draws.append(spec.find(model.view(), "cloud_connect").reset))
+    ctx.hide()
+    assert SECRET not in str(model.drafts) and draws and draws[-1] > before
+
+
+OTHER = "https://other.example.test/v1"
+
+
+@pytest.mark.parametrize("kind", ["reasoning", "everything"])
+def test_a_yes_never_applies_to_an_address_that_was_typed_after_it_was_asked(kind):
+    ctx, part = cloud()
+    press(part, "cloud_provider", value="custom")
+    type_in(part, "cloud_address", "https://first.example.test/v1")
+    press(part, "cloud_kind", kind, value=True)
+    type_in(part, "cloud_address", OTHER)           # typing never redraws, so the question still names the first
+    (question,) = [node for node in nodes(part.view()) if isinstance(node, spec.Confirm)]
+    assert "first.example.test" in str(question) and "other.example.test" not in str(question)
+    press(part, "cloud_kind_yes", kind)
+    assert part.asking == f"cloud_kind:{kind}" and "other.example.test" in said(part) and "read this again" in said(part)
+    assert not ctx.settings.get("HarborCloudConsents") and not part.picked
+    check_words(part)
+    press(part, "cloud_kind_yes", kind)
+    assert ctx.settings["HarborCloudConsents"] == [f"openai-compatible|other.example.test#{kind}"]
+
+
+@pytest.mark.parametrize("change", [("cloud_address", OTHER), ("cloud_model", "example/model-2"),
+                                    ("cloud_address", "https://first.example.test:8443/v1")])
+def test_connecting_asks_again_when_the_form_changed_under_the_question(change):
+    ctx, part = cloud()
+    press(part, "cloud_provider", value="custom")
+    part.picked = {"reasoning"}
+    type_in(part, "cloud_address", "https://first.example.test/v1")
+    fill(part)
+    press(part, "cloud_connect")
+    part.drafts[change[0]] = change[1]
+    press(part, "cloud_connect_yes")
+    assert part.asking == "cloud_connect" and "read this again" in said(part)
+    assert not sent(ctx, "POST", KEY) and not sent(ctx, "POST", CLOUD) and not ctx.settings.get("HarborCloudConsents")
+    press(part, "cloud_connect_yes")
+    (body,) = sent(ctx, "POST", CLOUD)
+    assert change[1] in (body["base_url"] + body["api_prefix"], body["model_id"])
+
+
+def test_a_yes_never_reaches_a_connection_that_changed_meanwhile():
+    ctx, part = cloud(ON)
+    press(part, "cloud_kind", "coding", value=True)
+    part._known({**ON, "base_url": "https://other.example.test", "provider": "openai-compatible"})
+    press(part, "cloud_kind_yes", "coding")
+    assert part.asking == "cloud_kind:coding" and "other.example.test" in said(part)
+    assert not sent(ctx, "POST", CLOUD) and not ctx.settings.get("HarborCloudConsents")
+
+
+def test_an_emptied_form_is_said_and_nothing_is_sent():
+    ctx, part = cloud()
+    press(part, "cloud_provider", value="custom")
+    part.picked = {"reasoning"}
+    type_in(part, "cloud_address", OTHER)
+    fill(part)
+    press(part, "cloud_connect")
+    part.drafts["cloud_address"] = ""
+    press(part, "cloud_connect_yes")
+    assert "Type the provider's address" in said(part) and not sent(ctx, "POST", KEY)
+
+
 def test_a_key_the_provider_refuses_is_removed_and_kept_nowhere():
     ctx, part = cloud(**{f"POST {CLOUD}": (400, {"detail": "The provider didn't accept that key."})})
     fill(part)

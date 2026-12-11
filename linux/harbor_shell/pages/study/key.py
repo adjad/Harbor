@@ -15,7 +15,7 @@ GEMINI_FREE = ("On a free Gemini API key, outside the EEA, Switzerland and the U
                "may read it. Use a key from a project with billing turned on.")
 AGE = ("Harbor is for people 18 and over. Each cloud provider also sets its own minimum age; "
        "for the Gemini API it is 18.")
-BAD_KEY = "Harbor couldn't save that key. Check it has no spaces, then try again."
+BAD_KEY = "Harbor couldn't save that key. Check it has no spaces, then paste it again."
 STORE_SILENT = "Harbor can't reach this computer's saved passwords right now. Try again in a moment."
 SAVE = spec.Button("Save", ("key_save",), "primary")
 STATES = {
@@ -39,6 +39,11 @@ class Key(Part):
         self.replacing = self.saving = False
         self.stored = ""                # whose key was just kept, until Study says it is ready
         self.reset = 0
+
+    def forget(self) -> None:
+        """What was typed goes, and the box is emptied too."""
+        self.take(FIELD)
+        self.reset += 1
 
     def opened(self) -> None:
         current = self.home.state["connector"] if self.home.state else study.connector(None)
@@ -73,8 +78,7 @@ class Key(Part):
         self.provider, self.replacing, self.problem = provider, False, ""
         now = self.home.state["connector"]
         self.model = now["model_id"] if now["provider"] == provider else self._picked()["default_model"]
-        self.take(FIELD)
-        self.reset += 1
+        self.forget()
         self.changed()
 
     def do_key_model(self, model: str) -> None:
@@ -100,15 +104,14 @@ class Key(Part):
         if not key:
             self._choose(provider, model)
             return
+        self.forget()                   # sent once; a refusal means pasting it again
 
         def done(data: dict) -> None:
-            self.take(FIELD)
-            self.reset += 1
+            self.forget()               # typed while the first was being saved
             self.stored = provider
             self._choose(provider, model)
 
         def failed(status: int, data: Any) -> None:
-            # What was typed stays in the box, so a slip can be put right.
             self.saving = False
             said = study.cleaned(data.get("detail")) if isinstance(data, dict) else ""
             self.problem = (study.PROBLEMS["offline"] if status == 0 else

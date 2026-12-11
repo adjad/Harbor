@@ -714,11 +714,37 @@ def test_a_key_is_saved_once_and_never_shown():
     assert KEY not in repr(model.drafts) and KEY not in said(model)
 
 
-def test_a_key_that_is_refused_stays_to_be_put_right():
+def key_box(model):
+    """The box on screen empties only when its `reset` goes up and the page is drawn again."""
+    return next(node for node in nodes(model.view()) if isinstance(node, spec.Field) and node.id == "study_key").reset
+
+
+@pytest.mark.parametrize("answer", [(400, {"detail": "That doesn't look like a key."}), (0, None), (500, {}),
+                                    (423, {"detail": "Your keyring is locked."})])
+def test_a_typed_key_is_gone_after_a_send_that_fails(answer):
+    ctx, model = keying(**{"POST /linux/secrets/key": answer})
+    before = key_box(model)
+    type_in(model, "study_key", KEY)
+    press(model, "key_save")
+    assert KEY not in str(model.drafts) and KEY not in str(vars(model.screens["key"])) and KEY not in said(model)
+    assert key_box(model) > before
+
+
+@pytest.mark.parametrize("leave", ["hide", "home"])
+def test_a_typed_key_is_gone_when_the_page_is_left(leave):
+    ctx, model = keying()
+    before, draws = key_box(model), []
+    type_in(model, "study_key", KEY)
+    model.on_change(lambda: draws.append(1))
+    ctx.hide() if leave == "hide" else model.act(("back",))
+    assert KEY not in str(model.drafts) and model.screens["key"].reset > before and draws
+
+
+def test_a_key_that_is_refused_says_why():
     ctx, model = keying(**{"POST /linux/secrets/key": (400, {"detail": "That doesn't look like a key."})})
     type_in(model, "study_key", "two words")
     press(model, "key_save")
-    assert "couldn't save that key" in said(model) and model.draft("study_key") == "two words"
+    assert "couldn't save that key" in said(model) and "paste it again" in said(model)
     assert not bodies(ctx, "POST", "/study/connector")
     check_words(model)
     press(model, "back")

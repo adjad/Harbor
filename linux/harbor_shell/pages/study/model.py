@@ -22,7 +22,6 @@ from .blocks import Blocks
 from .deck import Deck
 from .drive import Drive
 from .find import Find
-from .key import FIELD as KEY_FIELD
 from .key import Key
 from .part import Part
 from .paste import Paste
@@ -103,7 +102,7 @@ class StudyModel(Part):
 
     def go_to(self, screen: str) -> None:
         """Every move counts, so an answer that comes after the person moved on never pulls them back."""
-        self.take(KEY_FIELD)
+        self.screens["key"].forget()
         self.screen, self.asking, self.notice = screen, "", ""
         self.visit += 1
 
@@ -162,6 +161,8 @@ class StudyModel(Part):
 
     def _hidden(self) -> None:
         self.looking, self.looks = False, 0
+        self.screens["key"].forget()
+        self.changed()                          # the box itself is emptied only by a redraw
 
     def load(self, after: Callable[[], None] | None = None, quiet: bool = False) -> None:
         self.ticket += 1

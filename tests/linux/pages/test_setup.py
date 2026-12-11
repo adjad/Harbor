@@ -822,6 +822,19 @@ def test_the_real_parts_fit_in():
     assert ctx.timers == []
 
 
+def test_leaving_empties_a_key_box_in_setup_too():
+    off = {"enabled": False, "provider": "openai-compatible", "base_url": "", "model_id": "", "roles": [],
+           "super_model_enabled": False, "everything": False, "super_model_router": "unavailable"}
+    ctx, page = setup(parts={}, **{"GET /inference/cloud": off, "GET /linux/secrets": {
+        "backend": "keyring", "state": "ready", "detail": ""}})
+    press(page, "setup_choose", "cloud")
+    type_in(page, "cloud_key", "sk-invented")
+    before, draws = spec.find(page.view(), "cloud_connect").reset, []
+    page.on_change(lambda: draws.append(spec.find(page.view(), "cloud_connect").reset))
+    ctx.hide()
+    assert "sk-invented" not in str(page.drafts) and draws and draws[-1] > before
+
+
 def test_the_shell_is_told_only_when_setup_was_finished():
     ctx, page = setup()
     press(page, "setup_not_now")

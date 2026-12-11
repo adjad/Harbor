@@ -181,6 +181,7 @@ class SettingsModel(spec.Model):
         self._shown = False
         self.asking = ""
         self._leave()
+        self.changed()                          # a key or password box is emptied only by a redraw
 
     def open_at(self, section: str) -> None:
         """Show one section; a name this page doesn't have changes nothing."""

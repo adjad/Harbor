@@ -144,6 +144,7 @@ class SetupModel(spec.Model):
         self._leave_step()
         self.brain.leave()
         self.ctx.release(HOLD)
+        self.changed()                          # a key or password box is emptied only by a redraw
 
     def _get_progress(self) -> None:
         def answer(status: int, data: Any) -> None:
