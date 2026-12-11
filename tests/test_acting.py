@@ -1031,7 +1031,7 @@ def test_a_reminder_write_checks_its_callers_own_action_right_before_dispatch(se
         sent.append((kind, before_dispatch() if before_dispatch else None))
         return {"ok": True, "source_id": "R-1", "title": payload["title"]}
     monkeypatch.setattr(outbox, "request", request)
-    monkeypatch.setattr(autoadd, "_app_connected_now", lambda: True)
+    monkeypatch.setattr(autoadd, "_app_connected_now", lambda kind: True)
     monkeypatch.setattr(executor, "_reminder_problem", lambda: None)
     plan = {"title": "Reply to Maya", "due_ts": NOW + 3600}
     _write(setting, enabled=True, enabled_at=NOW, asked=True, covers={"follow_up": NOW})
