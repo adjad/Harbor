@@ -606,6 +606,12 @@ def check(*, only: str = "") -> Form | None:
     else:
         log.warning("no sandbox works on this computer (%s); commands, skills and documents are refused", _why)
     _announce()
+    if found:
+        for each in list(on_ready):
+            try:
+                each()
+            except Exception:  # noqa: BLE001 - one listener never stops the others
+                log.exception("a listener for the sandbox failed")
     return found
 
 
@@ -618,6 +624,10 @@ def _check_later(seconds: float) -> None:
     _timer = threading.Timer(seconds, check)
     _timer.daemon = True
     _timer.start()
+
+
+# Called, on the thread that proved it, each time a sandbox is proven (features/security.py).
+on_ready: list = []
 
 
 def _announce() -> None:
@@ -656,8 +666,9 @@ def works() -> bool:
 
 
 def full_access_allowed() -> bool:
-    """Whether Full access may be offered: only over a proven sandbox."""
-    return works()
+    """Whether Full access may be offered: only over a sandbox already proven. Never waits:
+    it is asked on the service's event loop, and proving is the background check's job."""
+    return known()[0] == "ready"
 
 
 def full_access_pending() -> bool:

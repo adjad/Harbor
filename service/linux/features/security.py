@@ -60,8 +60,21 @@ def _sandbox_row() -> tuple[str, str, str]:
 
 
 def start(app) -> None:
-    """Prove the sandbox in the background; check() tells the tool list when it knows."""
+    """Prove the sandbox in the background; check() tells the tool list when it knows. Skills'
+    own tools left out while it was unproven are read again once it is."""
     from service.linux import capabilities
+    loop = asyncio.get_running_loop()
+
+    async def skills_again() -> None:
+        from service import skills
+        skills.publish(*await asyncio.to_thread(skills.scan))
+
+    def proven() -> None:
+        from service.skills import tools as skill_tools
+        if skill_tools.held_back:
+            loop.call_soon_threadsafe(lambda: capabilities.background(skills_again(), "skills after the sandbox"))
+    if proven not in sandbox.on_ready:
+        sandbox.on_ready[:] = [proven]
     capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 

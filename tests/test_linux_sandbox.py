@@ -729,9 +729,50 @@ def test_no_skill_tool_is_offered_once_no_sandbox_is_known(linux, monkeypatch):
     spec = {"name": "invented_tool", "description": "d", "command": "true"}
     skill = Skill(name="one", description="", body="", path=linux, tools=[spec, {**spec, "name": "asks_an_app",
                                                                              "apple_events": ["Music"]}])
+    assert tools.plan_skill_tools({"one": skill}) == [] and tools.held_back       # still checking
+    monkeypatch.setattr(S, "_found", BWRAP)
     assert [each[0] for each in tools.plan_skill_tools({"one": skill})] == ["invented_tool"]
+    assert not tools.held_back
+    monkeypatch.setattr(S, "_found", None)
     monkeypatch.setattr(S, "_checked_at", 1.0)
     assert tools.plan_skill_tools({"one": skill}) == []
+
+
+def test_skills_held_back_are_read_again_once_the_sandbox_is_proven(linux, monkeypatch):
+    from service.linux import capabilities
+    from service.linux.features import security
+    from service.skills import tools
+    started = []
+    monkeypatch.setattr(capabilities, "background", lambda work, name: (work.close(), started.append(name)))
+    monkeypatch.setattr(S, "on_ready", [])
+    monkeypatch.setattr(S, "_facts", lambda: (0, False, []))
+
+    async def scenario():
+        security.start(None)
+        monkeypatch.setattr(tools, "held_back", True)
+        monkeypatch.setattr(S, "_try", lambda form: "")
+        monkeypatch.setattr(S, "_facts", lambda: (6, True, []))
+        await asyncio.to_thread(S.check)                    # proven, on another thread
+        await asyncio.sleep(0)
+    asyncio.run(scenario())
+    assert started == ["sandbox check", "skills after the sandbox"]
+    monkeypatch.setattr(tools, "held_back", False)
+    monkeypatch.setattr(S, "_found", None)
+    S.check()
+    assert started == ["sandbox check", "skills after the sandbox"]       # nothing was held back
+
+
+def test_full_access_never_waits_for_the_sandbox_to_be_proven(linux, monkeypatch):
+    """It is asked on the event loop (GET /mode, a decision): the background check proves it."""
+    from service.safety import policy
+    asked = []
+    monkeypatch.setattr(S, "check", lambda **k: asked.append(k))
+    monkeypatch.setattr(S, "_try", lambda form: asked.append(form) or "")
+    assert policy.full_access_offer() == (False, policy._NOT_YET_FULL_ACCESS)
+    monkeypatch.setattr(S, "_checked_at", 1.0)
+    assert policy.full_access_offer() == (False, policy._NO_FULL_ACCESS)
+    monkeypatch.setattr(S, "_found", BWRAP)
+    assert policy.full_access_offer() == (True, "") and asked == []
 
 
 def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
