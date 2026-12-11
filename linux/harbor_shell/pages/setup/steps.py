@@ -15,14 +15,14 @@ from harbor_shell.pages.settings import spec
 from harbor_shell.pages.settings.accounts import Part, button
 from harbor_shell.pages.settings.extras import size_words
 from harbor_shell.pages.settings.general import EXTRA_TABS, MOST_TABS, TABS_KEY, chosen_tabs
-from harbor_shell.pages.settings.models import LOOKS, MOVING, gigabytes, pace, plain_error
+from harbor_shell.pages.settings.models import (LOOKS, MOVING, RETRYING, download_size, gigabytes, no_room, pace,
+                                                plain_error)
 
 PRIVACY = "https://github.com/adjad/Harbor/blob/main/PRIVACY.md"
 POLL, AGAIN = 2, 30                     # seconds: while something moves, and after a failed download
 SLOW_START = 30                         # unanswered polls before setup says Harbor is slow: a minute
 PACE_LOOKS, PACE_SECONDS = 15, 8        # how much of the download its time left is worked out from
 # Failures that asking again can't help: a full disk, and a file that isn't the right one.
-FINAL = re.compile(r"\bspace\b|mismatch|refusing")
 NO_SPACE = "There isn't enough free space on this computer. Free some space, then try again."
 
 
@@ -153,7 +153,7 @@ class Brain(Part):
         if was_moving and state not in MOVING:
             self.looks = LOOKS                  # the speed test starts a moment after the last byte
         if state == "failed":
-            self.offline, self._held, self.looks = self._lost_connection(job), arrived, 0
+            self.offline, self._held, self.looks = job.get("reason") == "offline", arrived, 0
         elif job and (state not in MOVING or arrived > self._held):
             self.offline = False                # it moves again, or ended another way
         if state in MOVING:
@@ -190,21 +190,14 @@ class Brain(Part):
     def _moving(self) -> bool:
         return self._job().get("state") in MOVING
 
-    @staticmethod
-    def _lost_connection(job: dict) -> bool:
-        return "connection" in job["error"] and not FINAL.search(job["error"])
-
     def _again(self) -> bool:
-        """Whether a download that failed is worth asking for again without a press."""
-        job = self._job()
-        if self._moving() or self._remote_only():
-            return False
-        return self.offline or (job.get("state") == "failed" and not FINAL.search(job["error"]))
+        """Whether to ask for the download again without a press: only the connection mends by itself."""
+        return self.offline and not self._moving() and not self._remote_only()
 
     def _why(self) -> str:
         error = self._job().get("error") or ""
         if error.startswith("["):               # the system's own words, not a sentence
-            return NO_SPACE if "space" in error else "Something went wrong on the way."
+            return NO_SPACE if self._job().get("reason") == "full" else "Something went wrong on the way."
         return plain_reason(plain_error(error), "Something went wrong on the way.")
 
     def _model(self) -> str:
@@ -310,14 +303,15 @@ class Brain(Part):
         return button(label, "brain_get", style=style)
 
     def _offer_detail(self) -> str:
-        size, search = self._row_of(self._model()).get("size_gb"), self.engine.get("search_model") or {}
-        if size and not search.get("installed"):
-            size += search.get("size_gb") or 0          # it comes along
-        once = f"{gigabytes(size)}, downloaded once. " if size else ""
+        row = self._row_of(self._model())
+        once = f"{gigabytes(download_size(self.engine, row))}, downloaded once. " if row else ""
         return once + "It runs here, so your mail and files stay here."
 
     def _show_get(self) -> tuple:
-        return (self._row(f"Download {self.label()}", self._offer_detail(), self._get_button("Download")),)
+        row = self._row_of(self._model())
+        short = no_room(self.engine, row) if row else ""
+        return (self._row(f"Download {self.label()}", f"{short} Free some space first." if short else
+                          self._offer_detail(), self._get_button("Download"), tone="warn" if short else "plain"),)
 
     def _show_asking(self) -> tuple:
         return (self._row(f"Download {self.label()}", self._offer_detail(),
@@ -341,6 +335,8 @@ class Brain(Part):
             return "Waiting for another download."
         if job["state"] != "downloading":
             return "Checking the files…"
+        if job.get("retrying"):
+            return RETRYING
         done, total = job["done_bytes"], job["total_bytes"]
         words = f"{size_words(done / 1e6)} of {size_words(total / 1e6)}"
         if len(self._pace) > 1:

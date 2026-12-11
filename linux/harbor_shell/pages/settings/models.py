@@ -17,6 +17,7 @@ from .extras import size_words
 AUTO = "auto"
 LOOKS = 4                                   # after a press, before its effect shows in the answers
 MOVING = ("waiting", "downloading", "checking")
+RETRYING = "The connection dropped. Trying again…"
 TESTED = {"ok": "Works", "failed": "Didn't pass its test", "untested": "Not tested yet"}
 
 
@@ -33,6 +34,20 @@ def pace(tokens: float) -> str:
 def plain_error(text: str) -> str:
     """Without the raw part in brackets at its end."""
     return re.sub(r"\s*\(.*\)\s*\.?\s*$", "", text, flags=re.S).rstrip(" .") + "." if text else ""
+
+
+def download_size(engine: dict, model: dict) -> float:
+    """In GB, with the search model that comes along the first time."""
+    search = engine["search_model"]
+    return model["size_gb"] + (0 if search["installed"] else search["size_gb"])
+
+
+def no_room(engine: dict, model: dict) -> str:
+    """Why a download would be refused for lack of space, "" when there is room or it isn't known."""
+    free, needed = engine.get("free_gb"), download_size(engine, model) + (engine.get("spare_gb") or 0)
+    if free is None or needed <= free:
+        return ""
+    return f"It needs {gigabytes(needed)} of free space, and there is {gigabytes(free)}."
 
 
 class LocalModelPart(Part):
@@ -165,8 +180,10 @@ class LocalModelPart(Part):
         about = ["Best for this computer"] if model["recommended"] else []
         if not model["fits"]:
             about.append("Too big for this computer")
-        detail = ". ".join([*about, gigabytes(model["size_gb"])])
-        rows: list[Any] = [spec.Row(model["label"], detail, controls=self._controls(model), key=key)]
+        short = "" if model["installed"] else no_room(self.engine, model)
+        detail = ". ".join([*about, gigabytes(model["size_gb"]), *([short] if short else [])])
+        rows: list[Any] = [spec.Row(model["label"], detail, "warn" if short else "muted", self._controls(model),
+                                    key=key)]
         if job and job["state"] == "failed" and not model["installed"]:
             rows.append(spec.Note(plain_error(job["error"]) or "The download didn't finish. Try again.", "bad"))
         return rows
@@ -190,6 +207,8 @@ class LocalModelPart(Part):
             detail = "Waiting for another download."
         elif job["state"] == "checking":
             detail = "Checking the files…"
+        elif job.get("retrying"):
+            detail = f"{RETRYING} {detail} so far."
         fraction = done / total if total and job["state"] == "downloading" else None
         label = f"{int(fraction * 100)}%" if fraction is not None else "Working"
         return spec.Row(model["label"], detail, key=key, controls=(

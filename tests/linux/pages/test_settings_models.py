@@ -232,6 +232,14 @@ def test_a_download_shows_progress_and_stops():
     assert spec.find(part.view(), "model_get", "m2")
 
 
+def test_a_retry_and_a_full_disk_are_said():
+    _, part = local(engine(TWO, free_gb=6.0, spare_gb=2.0))
+    assert "4.6 GB. It needs 7.2 GB of free space, and there is 6 GB." in said(part)
+    check_words(part)
+    _, part = local(engine(TWO, downloads=[{**JOB, "retrying": True}], free_gb=90.0, spare_gb=2.0))
+    assert "The connection dropped. Trying again… 2.3 GB of 4.6 GB so far." in said(part)
+
+
 def test_a_finished_download_is_read_again_until_it_settles():
     ctx, part = local(engine(TWO, downloads=[JOB]))
     ctx.routes[f"GET {ENGINE}"] = engine({**TWO, "installed": True, "in_use": True},

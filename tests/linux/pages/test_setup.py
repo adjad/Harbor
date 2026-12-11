@@ -28,9 +28,9 @@ def remote(provider=None):
     return {"ready": False, "remote_only": bool(provider), "remote_model": row}
 
 
-def job(state="downloading", gb=1.0, error="", name=MODEL):
+def job(state="downloading", gb=1.0, error="", name=MODEL, reason="", retrying=False):
     return {"id": name, "label": "Gemma Small", "state": state, "done_bytes": int(gb * 1e9),
-            "total_bytes": int(4e9), "error": error}
+            "total_bytes": int(4e9), "error": error, "reason": reason, "retrying": retrying}
 
 
 def engine(*jobs, installed=False, device=NEW, **more):
@@ -40,12 +40,13 @@ def engine(*jobs, installed=False, device=NEW, **more):
     return {"local": True, "no_local_reason": "", "recommended": {"model": MODEL, "why": ""},
             "choice": {"model": "auto", "device": "auto"}, "models": [row], "devices": [], "no_device_reason": "",
             "device": device, "downloads": list(jobs), "loaded": False, "memory_gb": 16.0,
-            "search_model": {"installed": installed, "size_gb": 0.6}, **more}
+            "search_model": {"installed": installed, "size_gb": 0.6}, "free_gb": 200.0, "spare_gb": 2.0, **more}
 
 
 CARRIES_ON = ("The download didn't finish. Check your connection, then try again; "
               "it carries on from where it stopped. ")
-OFFLINE = job("failed", 0, CARRIES_ON + "(gemma-small: <urlopen error [Errno -2] Name (or service) not known>)")
+OFFLINE = job("failed", 0, CARRIES_ON + "(gemma-small: <urlopen error [Errno -2] Name (or service) not known>)",
+              reason="offline")
 NO_LOCAL = ("This computer doesn't have enough memory to run a model well. Connect a cloud provider and Harbor "
             "will use that instead.")
 READY = {"GET /engine/linux": engine(installed=True, device=DEVICE)}
@@ -358,7 +359,7 @@ def test_waiting_outlives_a_service_that_forgot_the_download():
 
 def test_a_full_disk_is_said_from_any_step_and_not_asked_about_again():
     full = job("failed", 0, "This needs 6.1 GB of free space and the disk has 3.2 GB. "
-                            "Free some space, then try again.")
+                            "Free some space, then try again.", reason="full")
     ctx, page = setup(at="tabs", **{"GET /engine/linux": engine(full)})
     assert "The download stopped." in said(page) and ctx.timers == []
     press(page, "step_open", "model")
@@ -366,15 +367,27 @@ def test_a_full_disk_is_said_from_any_step_and_not_asked_about_again():
     press(page, "brain_get")
 
 
-@pytest.mark.parametrize("error, says, again", [
-    (CARRIES_ON + "(gemma-small: SHA-256 mismatch (expected ab, got cd))", "The download didn't finish.", False),
-    ("[Errno 28] No space left on device: '/home/sam/x'", steps.NO_SPACE, False),
-    ("[Errno 5] Input/output error", "Something went wrong on the way.", True),
-    ("", "Something went wrong", True)])
-def test_a_failure_is_said_without_its_raw_part(error, says, again):
-    ctx, page = setup(**{"GET /engine/linux": engine(job("failed", 1, error))})
+def test_too_little_space_is_said_before_the_press():
+    _, page = setup(**{"GET /engine/linux": engine(free_gb=5.5)})
+    assert "It needs 6 GB of free space, and there is 5.5 GB. Free some space first." in said(page)
+    check_words(page)
+
+
+def test_a_dropped_connection_is_said_while_it_tries_again():
+    _, page = setup(**{"GET /engine/linux": engine(job(retrying=True))})
+    assert "The connection dropped. Trying again…" in said(page)
+
+
+@pytest.mark.parametrize("reason, error, says, again", [
+    ("damaged", CARRIES_ON + "(gemma-small: SHA-256 mismatch (expected ab, got cd))", "The download didn't finish.", False),
+    ("full", "[Errno 28] No space left on device: '/home/sam/x'", steps.NO_SPACE, False),
+    ("other", "[Errno 5] Input/output error", "Something went wrong on the way.", False),
+    ("refused", "Update Harbor, then try again.", "Update Harbor", False),
+    ("offline", CARRIES_ON, "Waiting for the internet", True)])
+def test_a_failure_is_said_without_its_raw_part(reason, error, says, again):
+    ctx, page = setup(**{"GET /engine/linux": engine(job("failed", 1, error, reason=reason))})
     text = said(page)
-    assert "The download stopped" in text and says in text
+    assert ("The download stopped" in text) != again and says in text
     assert "Errno" not in text and "SHA" not in text
     assert bool(ctx.timers) == again
     check_words(page)

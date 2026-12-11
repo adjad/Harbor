@@ -36,9 +36,9 @@ EXTRAS = [_extra("speech", "Voice typing", "Talk to Harbor instead of typing.", 
           _extra("ocr", "Text in pictures", "Harbor reads words in a screenshot.", 35)]
 
 
-def _job(state, gigabytes, error=""):
+def _job(state, gigabytes, error="", reason=""):
     return {"id": "m1", "label": "Example model", "state": state, "done_bytes": int(gigabytes * 1e9),
-            "total_bytes": int(6.1e9), "error": error}
+            "total_bytes": int(6.1e9), "error": error, "reason": reason, "retrying": False}
 
 
 def _setup(ctx, step, *jobs, ready=False, checks=CHECKS, **engine):
@@ -76,7 +76,7 @@ def downloading(ctx):
 
 
 def offline(ctx):
-    _setup(ctx, "model", _job("failed", 2.1, OFFLINE))
+    _setup(ctx, "model", _job("failed", 2.1, OFFLINE, "offline"))
 
 
 def no_model(ctx):
