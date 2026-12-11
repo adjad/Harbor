@@ -12,8 +12,10 @@ import builtins
 import io
 import json
 import os
+import sys
 import threading
 import types
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -731,3 +733,28 @@ def test_a_mac_still_keeps_an_unconfirmed_token_in_its_file(world, monkeypatch):
     assert "unavailable" not in W.status()
     world.disk.found.clear()                                  # on a Mac that file is where it is kept
     world.disk.seeded = world.disk.files()
+
+
+def test_with_no_google_account_nothing_loads_the_token_store(tmp_path):
+    """The sealed planning test allows no import outside its list."""
+    import subprocess
+    probe = f"""
+import json, sys
+from pathlib import Path
+from service import hostplatform
+hostplatform.IS_LINUX = True
+from service import gmail_source as G
+home = Path({str(tmp_path)!r})
+G.CONFIG_PATH, G.MOE_DIR = home / "gmail.json", home
+assert G.load_config() == {{}} and G.connected_accounts() == {{}}
+G._save_config({{"client_id": "fixture-client", "client_secret": "", "accounts": {{}}}})
+G.keychain_sync()
+(home / "gmail.json").write_text(json.dumps({{"accounts": {{"a@example.test": {{"scopes": []}}}}}}))
+G.load_config()
+G.keychain_sync()
+print("service.config.google_tokens" in sys.modules)
+"""
+    env = {**os.environ, "HARBOR_HOME": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split()[-1] == "False"
