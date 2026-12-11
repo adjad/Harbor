@@ -47,3 +47,19 @@ the suite and the live tests.
 
 `timings.json` balances the suite's three shares. Refresh it now and then with
 `python tests/linux/run.py timings <folder of downloaded logs>`.
+
+## A workflow of your own
+
+Agree it with the `release` part first: twelve branches share 20 runners. A test
+(`tests/test_helper_provenance.py`) holds every `linux-*.yml` to these rules:
+
+- `permissions: {contents: read}`, no secret and no environment. No job calls another workflow
+  (`uses:` on the job itself), since nothing would check that one's steps.
+- Actions pinned by their full commit.
+- Python packages only with
+  `python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock`.
+- In each job at most one `sudo apt-get update`, then at most one
+  `sudo apt-get install --no-install-recommends -y` with plain package names on the same line.
+  `$packages` is allowed there too, if the line directly before is
+  `packages="$(python tests/linux/run.py packages)"`.
+- No other installer (`dpkg`, `snap`, `flatpak`, `pipx` and the like), also not inside `bash -c`.
