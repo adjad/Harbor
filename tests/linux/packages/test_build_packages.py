@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -206,3 +207,14 @@ def test_the_compiled_parts_are_rebuilt_every_night_and_a_difference_fails():
     assert both < pushes and 'arches="$one"' not in plan[:pushes]      # only a push to a part's branch runs less
     for arch in ("x86_64", "aarch64"):
         assert (ROOT / f"linux/packaging/native/SHA256SUMS.{arch}").is_file()
+
+
+def test_a_change_to_what_the_desktop_runs_use_starts_them():
+    workflow = (ROOT / ".github/workflows/linux-build.yml").read_text()
+    pattern, = re.findall(r"""if grep -qE '([^']*)' <<< "\$changed"; then\n +desktops=true""", workflow)
+    folder = "tests/linux/packages/"
+    used = ["try_all.sh", "try_desktop.sh", "try_package.sh", "stand_in_model.sh", "stand_in_engine.py", "bus_start.sh",
+            "pictures.sh", "window_opens.sh", "kwin_shot.py", "harbor_shown.py"]
+    for name in used:
+        assert (ROOT / folder / name).is_file() and re.match(pattern, folder + name), name
+    assert re.match(pattern, "linux/wl-helper/main.c") and not re.match(pattern, folder + "test_doctor.py")
