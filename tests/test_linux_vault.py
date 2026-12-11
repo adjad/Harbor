@@ -1024,6 +1024,69 @@ def test_the_command_runs_the_whole_life_of_a_vault(world, command):
     assert command("turn-off")[0] == 0 and command("mount")[1]["state"] == "off"
 
 
+def _locked_file(world, monkeypatch):
+    """Harbor's own password file, before its passphrase."""
+    state = {"backend": "file", "state": "locked"}
+    monkeypatch.setattr(world.store, "status", lambda fresh=False: dict(state))
+    world.store.broken = {"get", "set", "delete"}
+
+    def unlock(passphrase):
+        assert passphrase == "an invented passphrase"
+        state["state"], world.store.broken = "ready", set()
+    monkeypatch.setattr(world.store, "unlock", unlock, raising=False)
+    return state
+
+
+def test_the_command_says_when_it_needs_the_passphrase(world, command, monkeypatch):
+    world.turn_on()
+    command("unmount")
+    state = _locked_file(world, monkeypatch)
+    status, said, _ = command("mount")
+    assert status == shared.LOCKED_EXIT and said["needs"] == "passphrase" and said["recovery"] is True
+    state["backend"] = "keyring"
+    assert command("mount")[1]["needs"] == "keyring"
+    state["backend"] = "file"
+    status, said, _ = command("mount", "--passphrase", typed="an invented passphrase\n")
+    assert status == 0 and said["open"] and "needs" not in said
+
+
+def test_a_requested_turn_on_waits_for_the_passphrase(world, command, monkeypatch):
+    before = snapshot(world.home)
+    _locked_file(world, monkeypatch)
+    command("turn-on")
+    for _ in range(2):                                  # Harbor starts without it, however often
+        status, said, _ = command("mount")
+        assert (status, said["state"], said["needs"], said["problem"]) == (0, "off", "passphrase", None)
+        assert snapshot(world.home) == before
+    status, said, _ = command("mount", "--passphrase", typed="an invented passphrase\n")
+    assert status == 0 and said["state"] == "active" and said["open"] and "needs" not in said
+
+
+def test_progress_comes_before_the_answer_and_names_no_file(world, command, monkeypatch, capfd):
+    monkeypatch.setattr(V, "PROGRESS_S", 0)
+    command("turn-on")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert V.main(["mount", "--progress"]) == 0
+    *steps, last = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+    assert last["ok"] and last["state"] == "active"
+    assert {"copying", "saving", "checking"} <= {line["step"] for line in steps}
+    assert all(set(line) == {"step", "done", "total"} and 0 <= line["done"] <= line["total"] for line in steps)
+
+
+def test_a_launcher_that_is_gone_does_not_stop_the_work(world, command, monkeypatch):
+    command("turn-on")
+
+    class Gone(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError
+    monkeypatch.setattr(V, "PROGRESS_S", 0)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", Gone())
+        assert V.main(["mount", "--progress"]) == 0
+    assert world.record()["state"] == "active" and world.mounted
+
+
 def test_the_command_refuses_what_it_does_not_know(world, command):
     for arguments in ((), ("open",), ("mount", "--force"), ("recovery-key",), ("status", "--prompt")):
         assert command(*arguments)[0] == 64

@@ -414,6 +414,17 @@ class Keys:
         except self.store.SecretsError as error:
             raise VaultError(str(error), "key_unreadable") from None
 
+    def needs(self) -> str | None:
+        """What must be unlocked before the key can be read or saved: "passphrase" for Harbor's
+        own password file, "keyring" for the desktop's, None when neither is known to be locked."""
+        try:
+            state = self.store.status(fresh=True)
+            if state["state"] != "locked":
+                return None
+            return "passphrase" if state["backend"] == "file" else "keyring"
+        except Exception:  # noqa: BLE001 - a hint for the launcher, never a reason to stop
+            return None
+
     def remove(self) -> None:
         try:
             self.store.delete(SERVICE, ACCOUNT, **self._options)
@@ -543,6 +554,8 @@ class Vault:
     running: Callable[[Path], bool] = still_running
     available: "Callable[[], tuple[bool, str]] | None" = None
     applies: Callable[[], bool] = shared.applies
+    # (what is being done, files done, files in all); 0 of 0 when there is nothing to count.
+    progress: Callable[[str, int, int], None] = lambda step, done, total: None
 
     @classmethod
     def standard(cls, *, prompt: bool = False) -> "Vault":
@@ -804,7 +817,8 @@ class Vault:
             self._resume_turn_off()
         if self._state() == "off":
             self._clean_up_after_turn_off()
-        if present(self.layout.turn_on):
+        # Without the passphrase this launch can't save a key, so the request waits for one that can.
+        if present(self.layout.turn_on) and self.keys.needs() != "passphrase":
             self.files.unlink(self.layout.turn_on)
             if self.read() is None and not present(self.layout.cipher):
                 self._turn_on_noting()
@@ -835,6 +849,7 @@ class Vault:
         key = typed or self.keys.load()
         if key is None:
             raise VaultError(KEY_MISSING, "key_missing")
+        self.progress("opening", 0, 0)
         self._open(key)
         if typed:
             try:        # only a key that just opened the vault is ever saved
@@ -900,8 +915,9 @@ class Vault:
         """Into an existing folder: modes, times and links kept.
         A folder's details come last, since filling it changes its time and a read-only one
         couldn't be filled."""
-        folders = []
-        for path, info in list_tree(source, skip).items():
+        folders, tree = [], list_tree(source, skip)
+        for number, (path, info) in enumerate(tree.items()):
+            self.progress("copying", number, len(tree))
             here, there = source / path, target / path
             try:
                 if stat.S_ISDIR(info.st_mode):
@@ -930,7 +946,8 @@ class Vault:
 
         for path in sorted(first.keys() ^ second.keys()):
             need(False, path)
-        for path, info in first.items():
+        for number, (path, info) in enumerate(first.items()):
+            self.progress("checking", number, len(first))
             other, here, there = second[path], original / path, copy / path
             need(stat.S_IFMT(info.st_mode) == stat.S_IFMT(other.st_mode), path)
             if stat.S_ISLNK(info.st_mode):
@@ -943,6 +960,7 @@ class Vault:
     def _sync_tree(self, root: Path) -> None:
         """On the disk, every file and folder, and an error if one didn't get there. The one
         sync first makes the rest quick."""
+        self.progress("saving", 0, 0)
         self.files.sync()
         for path, info in list_tree(root).items():
             if not stat.S_ISLNK(info.st_mode):
@@ -1476,17 +1494,27 @@ _CHECKS = (("replacing a file", _check_replace), ("file permissions", _check_mod
 
 # --- the command ------------------------------------------------------------------------------------------------
 
-USAGE = ("usage: python -m service.linux.vault status | mount [--prompt] [--passphrase] | recover [--prompt] "
-         "[--passphrase] | unmount | turn-on | turn-off")
-_OPTIONS = {"mount": {"--prompt", "--passphrase"}, "recover": {"--prompt", "--passphrase"}, "unmount": set(),
+PROGRESS_S = 0.5
+USAGE = ("usage: python -m service.linux.vault status | mount [--prompt] [--passphrase] [--progress] | "
+         "recover [--prompt] [--passphrase] [--progress] | unmount | turn-on | turn-off")
+_OPTIONS = {"mount": {"--prompt", "--passphrase", "--progress"}, "recover": {"--prompt", "--passphrase", "--progress"},
+            "unmount": set(),
             "status": set(), "turn-on": set(), "turn-off": set()}
 
 
 def main(arguments: list[str]) -> int:
-    """For the launcher. One line of JSON on standard output, never with a secret in it:
+    """For the launcher. The last line on standard output is JSON, never with a secret in it:
     {"ok": true} and what settings shows, or {"ok": false, "code", "message", "recovery"}.
     Exit status 0, or 76 (shared.LOCKED_EXIT) when the service must not start; 64 for a
     wrong command.
+
+    Either can carry "needs": "passphrase" (ask for it and run the command again with
+    --passphrase) or "keyring" (--prompt lets the desktop ask). Beside {"ok": true} it means
+    a requested turn-on is waiting for it, and Harbor may start without.
+
+    With --progress, lines like {"step": "copying", "done": 12, "total": 90} come first:
+    "opening", "copying", "checking" or "saving", with 0 of 0 where nothing is counted. Nobody
+    has to read them: a launcher that is gone never stops the work.
 
     `recover` reads the recovery key from standard input, one line. With --passphrase the next
     line (for `mount`, the only one) unlocks Harbor's own password file: this is another
@@ -1497,10 +1525,22 @@ def main(arguments: list[str]) -> int:
         return 64
 
     def say(**fields) -> None:
-        print(json.dumps(fields), flush=True)
+        with contextlib.suppress(OSError, ValueError):
+            print(json.dumps(fields), flush=True)
 
+    last = [None, 0.0]
+
+    def progress(step: str, done: int, total: int) -> None:
+        now = time.monotonic()
+        if step != last[0] or now - last[1] >= PROGRESS_S:
+            last[:] = step, now
+            say(step=step, done=done, total=total)
+
+    vault = None
     try:
         vault = Vault.standard(prompt="--prompt" in options)
+        if "--progress" in options:
+            vault.progress = progress
         typed = sys.stdin.readline() if command == "recover" else None
         if "--passphrase" in options:
             store = vault.keys.store
@@ -1517,10 +1557,13 @@ def main(arguments: list[str]) -> int:
             if not vault.applies():
                 raise VaultError(availability()[1])
             vault.request(on=command == "turn-on")
-        say(ok=True, **vault.status())
+        waits = vault.applies() and present(vault.layout.turn_on) and vault.keys.needs() == "passphrase"
+        say(ok=True, **vault.status(), **({"needs": "passphrase"} if waits else {}))
         return 0
     except VaultError as error:
-        say(ok=False, code=error.code, message=plain_words(error), recovery=error.recovery_helps)
+        needs = vault.keys.needs() if vault is not None and error.code == "key_unreadable" else None
+        say(ok=False, code=error.code, message=plain_words(error), recovery=error.recovery_helps,
+            **({"needs": needs} if needs else {}))
     except Exception as error:  # noqa: BLE001 - a traceback could quote what was typed
         say(ok=False, code="unavailable", message=plain_words(error), recovery=False)
     return shared.LOCKED_EXIT
