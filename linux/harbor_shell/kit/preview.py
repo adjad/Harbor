@@ -101,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
             if page is not None and callable(result):
                 result(widget)
                 shot.settle()
+            if page is not None:
+                shot.fit(window)
             path = options.out / f"{name}-{scene}{options.suffix}.png"
             size = shot.save(window, str(path), options.scale)
             print(f"{path.name} {size[0]}x{size[1]}")
