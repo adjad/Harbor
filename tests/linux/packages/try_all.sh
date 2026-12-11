@@ -1,6 +1,6 @@
 #!/bin/bash
 # Try the packages in DIST in each distribution's container, side by side.
-#   try_all.sh DIST OUT [image ...]
+#   [TRY=try_desktop.sh] try_all.sh DIST OUT [image ...]
 set -u
 dist=$(readlink -f "$1") out=$2; shift 2
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -10,7 +10,7 @@ for image in "$@"; do
     name=${image//[:\/]/-}
     mkdir -p "$out/$name"
     docker run --rm -v "$repo:/repo:ro" -v "$dist:/dist:ro" -v "$(readlink -f "$out/$name"):/out" \
-        "$image" sh /repo/tests/linux/packages/try_package.sh > "$out/$name/log.txt" 2>&1 &
+        "$image" sh "/repo/tests/linux/packages/${TRY:-try_package.sh}" > "$out/$name/log.txt" 2>&1 &
     running[$image]=$!
 done
 failed=0
