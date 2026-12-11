@@ -359,3 +359,29 @@ def test_only_the_exact_actions_run(monkeypatch, allowed):
     use_buses(monkeypatch, system=login())
     for word in ("Lock", "lock the screen", "", "hibernate", None):
         assert power.lock_or_sleep(word).startswith("(error:")
+
+
+def test_players_that_hang_get_one_time_limit_together(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(media.time, "monotonic", lambda: clock[0])
+
+    class Hanging:
+        """30 players that each use up the whole time they are given, then fail."""
+        asked: list = []
+
+        def names(self):
+            return [f"{media.PREFIX}invented{i}" for i in range(30)]
+
+        def get_all(self, name, path, interface, timeout=5.0):
+            self.asked.append(name)
+            clock[0] += timeout
+            raise BusError("org.freedesktop.DBus.Error.NoReply", "no answer")
+
+        def get(self, *a, timeout=5.0, **k):
+            clock[0] += timeout
+            raise BusError("org.freedesktop.DBus.Error.NoReply", "no answer")
+
+    session = Hanging()
+    assert media._players(session) == []
+    assert clock[0] - 100.0 <= media.PLAYERS_SECONDS + 0.01
+    assert len(session.asked) <= media.MAX_PLAYERS

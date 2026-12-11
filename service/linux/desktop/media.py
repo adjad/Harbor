@@ -1,6 +1,7 @@
 """Play, pause and skip through MPRIS, the interface every Linux media player offers."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from service.linux import bus
@@ -45,15 +46,27 @@ def available() -> str:
         return "Harbor can't reach this session's D-Bus, so it can't control a music or video player."
 
 
+# All players together get this long, and at most this many are asked: a player that hangs, or
+# many of them, must not hold up the answer.
+PLAYERS_SECONDS = 4.0
+MAX_PLAYERS = 12
+
+
 def _players(session) -> list[_Player]:
     found = []
-    for name in sorted(n for n in session.names() if n.startswith(PREFIX)):
+    until = time.monotonic() + PLAYERS_SECONDS
+    names = sorted(n for n in session.names() if n.startswith(PREFIX))[:MAX_PLAYERS]
+    for name in names:
+        left = until - time.monotonic()
+        if left <= 0.05:
+            break
         try:
-            props = session.get_all(name, PATH, PLAYER)
+            props = session.get_all(name, PATH, PLAYER, timeout=min(2.0, left))
         except BusError:
-            continue                                   # went away since it was listed
+            continue                                   # went away since it was listed, or hangs
+        left = until - time.monotonic()
         try:
-            identity = session.get(name, PATH, ROOT, "Identity")
+            identity = session.get(name, PATH, ROOT, "Identity", timeout=min(1.0, left)) if left > 0.05 else ""
         except BusError:
             identity = ""
         meta = props.get("Metadata")
