@@ -361,6 +361,8 @@ async def disconnect(key: str) -> bool:
     from service import google_calendar_source as C
     from service.providers.calendar import hub
     hub.forget(key)
+    from service.providers.tasks import sync
+    await asyncio.to_thread(sync.forget_account, key)      # the reminders stay in Harbor
     prefix = f"{'ics' if account['kind'] == 'folder' else account['kind']}:{key}:"
     await asyncio.to_thread(C.erase_prefix, prefix)
     _changed()

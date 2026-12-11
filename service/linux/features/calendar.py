@@ -47,7 +47,22 @@ def _options(provider) -> tuple:
     hidden = accounts.hidden(provider.key)
     shown = tuple(Option(f"show:{c.id}", c.name, value=c.id not in hidden)
                   for c in hub.known_calendars(provider.key))
-    return ((default_option(),) if provider.writes else ()) + shown
+    return ((default_option(),) if provider.writes else ()) + _list_option(provider) + shown
+
+
+def _list_option(provider) -> tuple:
+    """"Sync reminders with", for an account that has to-do lists."""
+    from service.providers.tasks import sync
+    from service.setup.connections import Choice, Option
+    lists = [info for info in sync.known_lists(provider.key) if info.writable]
+    if not lists:
+        return ()
+    picked = sync.target()
+    return (Option("reminders-list", "Sync reminders with", kind="choice",
+                   value=picked[1] if picked and picked[0] == provider.key else "",
+                   choices=(Choice("", "Nothing. They stay in Harbor."),
+                            *(Choice(info.id, info.name) for info in lists)),
+                   detail=sync.status()["error"]),)
 
 
 def default_option():
@@ -75,6 +90,12 @@ async def set_option(key: str, option_id: str, value) -> None:
             await asyncio.to_thread(accounts.set_default, *str(value).split(" ", 1))
         else:
             await asyncio.to_thread(accounts.clear_default)
+    elif option_id == "reminders-list":
+        from service.providers.tasks import sync
+        if value:
+            await asyncio.to_thread(sync.choose, key, str(value))
+        elif (picked := sync.target()) and picked[0] == key:
+            await asyncio.to_thread(sync.stop)
     elif option_id.startswith("show:"):
         await asyncio.to_thread(accounts.set_hidden, key, option_id[5:], value is not True)
 
@@ -94,7 +115,8 @@ def _register_screens() -> None:
                 if provider.kind not in kinds or not any(a["key"] == provider.key for a in accounts.saved()):
                     continue
                 error, kind, read_at = hub.state(provider.key)
-                state = ("reconnect" if kind == "caldav_auth_failed" else "error" if error
+                state = ("reconnect" if kind == "caldav_auth_failed" else
+                         "locked" if kind == "keyring_locked" else "error" if error
                          else "ok" if read_at else "working")
                 found.append(c.Account(provider.key, provider.label, state, error, _options(provider)))
             return found
@@ -110,7 +132,7 @@ def _register_screens() -> None:
     c.register(c.Kind(
         "caldav", "Calendar server", "Nextcloud, Fastmail, iCloud and any other CalDAV calendar.", 40, "form",
         accounts=listed("caldav"), many=True, remove=_remove, set_option=set_option,
-        start=lambda v, _id: result(accounts.connect_caldav(v["server"], v["username"], v["password"])),
+        start=lambda v, _id: result(accounts.connect_caldav(v.get("server", ""), v["username"], v["password"])),
         fields=(c.Field("server", "Server address", "url", placeholder="https://cloud.example.org", optional=True,
                         help="Leave it empty if your user name is an email address."),
                 c.Field("username", "User name or email"),

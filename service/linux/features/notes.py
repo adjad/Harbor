@@ -133,11 +133,44 @@ async def _keep_current() -> None:
         await asyncio.sleep(POLL_SECONDS)
 
 
+def _register_screen() -> None:
+    """The row on the accounts page, when the build has one (service/setup/connections.py)."""
+    try:
+        from service.setup import connections as c
+    except ImportError:
+        return
+    from service.providers.notes import api, folder
+
+    def listed() -> list:
+        return [c.Account(root, os.path.basename(root) or root, "ok" if folder.readable(root) else "error",
+                          root if folder.readable(root) else folder.UNREADABLE_SENTENCE)
+                for root in folder.load_settings()["roots"]]
+
+    async def choose(values: dict, _account: str | None):
+        try:
+            await asyncio.to_thread(folder.add_root, values["path"])
+        except folder.NotesFolderError as exc:
+            return c.Result("retry", str(exc))
+        await api.changed()
+        return c.Result("ok")
+
+    async def forget(root: str) -> None:
+        """Harbor stops reading the folder. The notes in it stay where they are."""
+        await asyncio.to_thread(folder.remove_root, root)
+        await api.changed()
+
+    c.register(c.Kind(
+        "notes", "Notes", "A folder of Markdown files, such as an Obsidian vault.", 60, "folder",
+        accounts=listed, start=choose, remove=forget, many=True, action="Choose folder",
+        fields=(c.Field("path", "Folder", "path"),)))
+
+
 def start(app) -> None:
     """First report at startup (so Day never waits on a source that stays silent),
     then a light directory poll every minute and a full read at least daily."""
     from service.linux import capabilities
     apply_descriptions()
+    _register_screen()
     capabilities.background(_keep_current(), "notes")
 
 

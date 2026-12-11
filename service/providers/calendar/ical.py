@@ -739,6 +739,27 @@ def rename_todo(calendar: Component, summary: str, *, now: float) -> None:
     touch(todo, now)
 
 
+def set_repeat(calendar: Component, rrule: str, *, now: float) -> None:
+    """Make it repeat from its due date by this rule, or not at all when `rrule` is ""."""
+    from service.providers.calendar.recurrence import parse_rule
+    todo = _todo_part(calendar)
+    if todo is None:
+        raise ICalError("That file has no to-do")
+    if len(calendar.components("VTODO")) > 1:
+        raise ICalError("That to-do has times changed one by one")
+    if not rrule:
+        todo.remove("RRULE", "RDATE", "EXDATE")
+    else:
+        parse_rule(rrule)
+        due = todo.line("DUE")
+        if due is None:
+            raise ICalError("A repeating to-do needs a due date")
+        todo.remove("RDATE", "EXDATE")
+        todo.set("DTSTART", due.value, due.params)
+        todo.set("RRULE", rrule.strip().upper().removeprefix("RRULE:"))
+    touch(todo, now)
+
+
 def complete_todo(calendar: Component, *, now: float) -> bool:
     """Tick it off. A repeating one moves on to its next time instead, and then this
     returns False: the to-do is still open."""

@@ -507,13 +507,17 @@ def quick_state() -> tuple[str, str, str]:
     settings = load_settings()
     if not settings["roots"]:
         return "unavailable", NOT_SET, NOT_SET_SENTENCE
-    for root in settings["roots"]:
-        try:
-            os.close(_open_root(root))
-            return "ok", "", ""
-        except NotesFolderError:
-            continue
+    if any(readable(root) for root in settings["roots"]):
+        return "ok", "", ""
     return "unavailable", UNREADABLE, UNREADABLE_SENTENCE
+
+
+def readable(root: str) -> bool:
+    try:
+        os.close(_open_root(root))
+        return True
+    except NotesFolderError:
+        return False
 
 
 def signature() -> str:

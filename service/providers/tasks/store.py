@@ -217,6 +217,17 @@ class ReminderStore:
             return row
         return self._change(edit)
 
+    def finish(self, source_id: str, now: float | None = None) -> dict | None:
+        """Finish it for good, a repeating one too: its series was ended elsewhere."""
+        now = time.time() if now is None else now
+
+        def edit(items):
+            row = items.get(_bare(source_id))
+            if row is not None and row.get("completed_ts") is None:
+                row.update(done_due=due(row), done_ts=now, completed_ts=now, updated_ts=now)
+            return row
+        return self._change(edit)
+
     def delete(self, source_id: str) -> bool:
         def edit(items):
             return items.pop(_bare(source_id), None) is not None

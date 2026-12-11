@@ -27,7 +27,7 @@ def start(app) -> None:
     from service.assistant.hub import hub
     from service.assistant.store import assistant_store
     from service.linux import capabilities, executors
-    from service.providers.tasks import alerts, executor, feed
+    from service.providers.tasks import alerts, executor, feed, sync
     from service.providers.tasks import tools as reminder_tools
     reminder_tools.install()
     for kind in executor.KINDS:
@@ -35,6 +35,7 @@ def start(app) -> None:
     hub.listen("sync_assistant_sources_now", lambda event: feed.refresh_soon()
                if "reminders" in (event.get("sources") or ["reminders"]) else None)
     capabilities.background(feed.run(), "reminders")
+    capabilities.background(sync.run(), "reminder sync")
     capabilities.background(alerts.run(assistant_store, hub), "reminder alerts")
     try:
         from service.linux import signals
@@ -54,7 +55,7 @@ def _public(row: dict) -> dict:
 def routers() -> list:
     from fastapi import APIRouter, HTTPException
 
-    from service.providers.tasks import feed, repeats
+    from service.providers.tasks import feed, repeats, sync
     from service.providers.tasks.store import StoreError, reminders
     router = APIRouter(prefix="/providers/reminders")
 
@@ -74,6 +75,23 @@ def routers() -> list:
             return {"reminders": [_public(row) for row in await asyncio.to_thread(reminders.open)]}
         except StoreError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.get("/sync")
+    async def synced() -> dict:
+        return await asyncio.to_thread(sync.status)
+
+    @router.post("/sync")
+    async def choose_list(body: dict) -> dict:
+        """{"account", "list"} to sync with that list, or {} to stop."""
+        account, list_id = body.get("account"), body.get("list")
+        try:
+            if account or list_id:
+                await asyncio.to_thread(sync.choose, str(account or ""), str(list_id or ""))
+            else:
+                await asyncio.to_thread(sync.stop)
+        except sync.SyncError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return await asyncio.to_thread(sync.status)
 
     @router.post("/{reminder_id}/snooze")
     async def snooze(reminder_id: str, body: dict) -> dict:

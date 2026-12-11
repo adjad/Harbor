@@ -44,6 +44,12 @@ def _summary() -> dict:
             "suggestions": folder.suggestions()}
 
 
+async def changed() -> None:
+    """After a folder was chosen or forgotten: the tools follow it, and it is read again."""
+    _changed()
+    await _publish()
+
+
 async def _publish() -> None:
     try:
         await asyncio.to_thread(folder.read_and_publish)
@@ -62,8 +68,7 @@ async def choose_notes_folder(body: RootBody) -> dict:
         await asyncio.to_thread(folder.add_root, body.root, body.create)
     except folder.NotesFolderError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    _changed()
-    await _publish()
+    await changed()
     return await asyncio.to_thread(_summary)
 
 
@@ -72,6 +77,5 @@ async def forget_notes_folder(body: RootBody) -> dict:
     removed = await asyncio.to_thread(folder.remove_root, body.root)
     if not removed:
         raise HTTPException(status_code=404, detail="That folder isn't one of your notes folders.")
-    _changed()
-    await _publish()
+    await changed()
     return await asyncio.to_thread(_summary)

@@ -61,6 +61,13 @@ async def post(store=reminders) -> bool:
 
 
 def refresh_soon() -> None:
+    """After a change in Harbor: post it, and pass it on to a synced list."""
+    from service.providers.tasks import sync
+    post_soon()
+    sync.soon()
+
+
+def post_soon() -> None:
     """Post again now. Safe from any thread; does nothing before `run` has started."""
     wake, loop = _wake, _loop
     if wake is None or loop is None or loop.is_closed():
