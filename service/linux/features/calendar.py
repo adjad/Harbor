@@ -5,6 +5,7 @@ AREA = "calendar"
 TOOLS = {
     "get_upcoming": (), "get_past_events": (), "find_free_time": (), "plan_meeting": (),
     "add_calendar_event": ("create_calendar_event",), "commit_private_meeting": ("create_calendar_event",),
+    "route_to_arrive": (),
     "update_event": ("move_calendar_event",), "cancel_event": ("cancel_calendar_event",),
 }
 _READS = ("get_upcoming", "get_past_events", "find_free_time", "plan_meeting")
@@ -25,7 +26,7 @@ def tools() -> dict[str, str]:
     connected = accounts.providers()
     none = "" if connected else hub.NONE_CONNECTED
     closed = none or ("" if any(_writable(p) for p in connected) else READ_ONLY)
-    return {**dict.fromkeys(_READS, none), **dict.fromkeys(_WRITES, closed)}
+    return {"route_to_arrive": "", **dict.fromkeys(_READS, none), **dict.fromkeys(_WRITES, closed)}
 
 
 def doctor() -> list[tuple[str, str, str]]:

@@ -1143,6 +1143,7 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_recurrence.py",
     "tests/test_linux_reminder_sync.py",
     "tests/test_linux_evolution.py",
+    "tests/test_linux_leave_by.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",

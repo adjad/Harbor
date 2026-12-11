@@ -13,7 +13,7 @@ paste in before the built-in one. Allow about 15 minutes.
 
 Harbor makes one sign-in per Google account and asks for these scopes in that one consent
 (`service/gmail_source.py` `_consent_scopes`, `service/google_workspace.py` `WORKSPACE_SCOPES`,
-`service/google_tasks_source.py` `TASKS_SCOPE`). All are read-only except `tasks`:
+`service/google_tasks_source.py` `TASKS_SCOPE`). On the Mac, all are read-only except `tasks`:
 
 | Scope (after `https://www.googleapis.com/auth/`) | Google API to enable | Needed |
 | --- | --- | --- |
@@ -28,7 +28,20 @@ Harbor makes one sign-in per Google account and asks for these scopes in that on
 | `contacts.readonly` | People API | Optional. |
 | `tasks` | Google Tasks API | Optional. Lets Harbor add, complete, edit and delete Google Tasks, on the same confirm rules as reminders. |
 
-Apart from Google Tasks, nothing here can send, edit or delete anything in Google. The Google tools
+**Linux only (not released yet).** The Linux build can also ask for three scopes that change things. The
+Mac app never asks for them:
+
+| Scope | Google API to enable | What it allows |
+| --- | --- | --- |
+| `gmail.send` | Gmail API | Send an email, reply or forward you asked for and confirmed. It can't read, change or delete mail. |
+| `calendar.events` | Google Calendar API | Add, move and cancel events you asked for and confirmed, and write Day's blocks if you turn that on. |
+| `contacts` | People API | Add or change a contact you asked for and confirmed. |
+
+Whoever signs in chooses reading only, sending too, or all three, and can untick any of them on Google's
+screen. Without them Harbor reads as before and says which permission a change needs. No new API, client or
+redirect address is needed. Add all three in one go (section 4), so people sign in again only once.
+
+On the Mac, apart from Google Tasks, nothing here can send, edit or delete anything in Google. The Google tools
 helper (workspace-mcp) can ask for more on its own consent screen when a request needs it, for example
 to send a Gmail message or edit a Drive file; nothing is added unless the person approves it there, and
 Harbor's approval card still comes before the action. The person signing in can untick any scope
@@ -103,9 +116,15 @@ documentation, not from Harbor's code.
      under **sensitive** scopes. Accounts that signed in before Harbor asked for it read their tasks
      with `tasks.readonly` and show "Reconnect to add Google Tasks" under Settings ▸ Privacy (Google) until they
      sign in again.
+   - For the Linux build only: `.../auth/gmail.send`, which Google lists under **sensitive** scopes,
+     `.../auth/calendar.events` and `.../auth/contacts` *(unverified: check which group the console puts the
+     last two in)*.
    - If a scope doesn't appear, use **Manually add scopes** at the bottom of the panel. Paste the URLs
      from the table, one per line, then click **Add to table**.
 4. Click **Update**, then **Save** on the Data Access page.
+
+Accounts that were connected before a scope was added keep working as they did. To use the new permission they
+sign in again: **Reconnect** in Harbor's Settings.
 
 You don't need to submit for verification for testing. Section 6 covers what that means.
 

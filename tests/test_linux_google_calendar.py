@@ -292,6 +292,27 @@ def test_without_the_write_scope_nothing_is_writable(cloud, mine, accounts):
     assert snap.items[0]["calendar_writable"] is False and not snap.calendars[0].writable
 
 
+def test_refusing_calendar_changes_or_connecting_before_them_leaves_reading_as_it_was(
+        cloud, mine, accounts, monkeypatch):
+    """Both look the same here: a sign-in whose saved permissions lack calendar.events."""
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    from service.linux.features import calendar as feature
+    from service.providers.calendar import accounts as saved, hub
+    accounts[ME]["scopes"].remove(google.WRITE_SCOPE)
+    del accounts[OTHER]
+    monkeypatch.setattr(saved, "providers", google.providers)
+    monkeypatch.setattr(hub, "_accounts", {})
+    cloud.add(timed("solo", "Dentist", TEN))
+    snap = run(hub._read_one(mine, START, END))
+    assert [i["title"] for i in snap.items] == ["Dentist"] and snap.missing == []
+    assert hub.state(mine.key)[:2] == ("", "") and not C.account_status(ME)["calendar_error"]
+    offered = feature.tools()
+    assert offered["get_upcoming"] == offered["find_free_time"] == offered["plan_meeting"] == ""
+    assert offered["add_calendar_event"] == offered["cancel_event"] == feature.READ_ONLY
+    assert [row[1:] for row in feature.doctor()] == [("ok", "Connected. Harbor can only read it.")]
+    assert cloud.writes == []
+
+
 def test_a_failed_or_cut_calendar_is_named_and_the_rest_is_kept(cloud, mine, monkeypatch):
     monkeypatch.setattr(google, "MAX_EVENTS", 1)
     cloud.calendar(TEAM)

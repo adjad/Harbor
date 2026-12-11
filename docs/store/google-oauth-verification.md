@@ -67,6 +67,62 @@ the Data Access panel, which groups them itself.
 | `tasks.readonly` | Sensitive | Brief, Day and Ask list the person's Google Tasks; the Google tools helper's credential file carries only this Tasks scope. | Reading only. Kept separately from `tasks` so the helper can read tasks and never change them. |
 | `tasks` | Sensitive | When the person asks, Harbor adds, completes, edits and deletes their Google Tasks, with the same confirmations as Apple Reminders (`service/google_tasks_source.py`). | Changing a task needs write access, and Google Tasks has no narrower write scope. It is used only by Harbor's own code, never written into the helper's credentials, and the helper's task-writing tools are refused (`service/google_workspace.py` `TASK_READ_TOOLS`, `BLOCKED_TOOLS`). |
 
+### Linux only: three more scopes (not live yet)
+
+The Linux build has no Apple Calendar or Mail to write through, so it changes Google itself. The
+code asks for these three on Linux only, on top of the 11 above. The Mac app's sign-in stays at the
+11; tests compare the exact list in the sign-in address (`tests/test_gmail_source.py`
+`test_every_consent_asks_for_read_and_workspace_scopes_in_one_go`, `tests/test_google_tasks.py`
+`test_the_consent_adds_only_the_tasks_write_scope`).
+
+| Scope | Class | Feature that uses it | Why a narrower scope will not do |
+| --- | --- | --- | --- |
+| `gmail.send` | Sensitive ([Google's Gmail list](https://developers.google.com/workspace/gmail/api/auth/scopes), read 2026-12-11) | Harbor sends a new email, a reply in its thread, or a forward when the person asks and confirms. | It can only send. `gmail.compose` also manages drafts, and `gmail.modify` and full mail access can also read and change mail. |
+| `calendar.events` | **Check** in the console; Google's page gives no class | Harbor adds, moves and cancels an event when the person asks and confirms, and writes Day's planned blocks into a calendar the person picked, if they turned that on. | `calendar.events.owned` leaves out calendars shared with the person that they may edit. `calendar` also allows changing sharing and deleting calendars. `calendar.readonly` stays needed beside it to list the calendars. |
+| `contacts` | **Check** in the console; Google's page gives no class | Harbor adds or changes a contact when the person asks and confirms. | The People API has no narrower scope that can change a contact; `contacts.readonly` only reads. |
+
+On Linux the person picks one of three sign-ins (`ACCESS_SCOPES` in `service/gmail_source.py`):
+reading only (nothing added), sending mail too (`gmail.send`), or all three. They can still untick
+any of them on Google's screen. Harbor goes by what was granted: without a permission the tools
+that need it say so and point to Settings, and reading goes on as before. The same is true for a
+sign-in made before these scopes existed. Harbor does not ask again by itself.
+
+On Linux Harbor reads more of the calendar than the Mac row above says: the past 365 and next 30
+days, since there is no Apple Calendar to read the rest from.
+
+**Does this change the Mac app's own verification?** Nothing is verified yet, so today there is
+nothing to lose. From Google's help pages, read on 2026-12-11:
+
+- Each new sensitive scope needs Google's approval before the app uses it. If it is used earlier, the
+  sign-ins that ask for it show the "unverified app" screen and count towards the 100-user limit
+  ([adding scopes](https://support.google.com/cloud/answer/13464018)).
+- The limit does not apply to a sign-in that asks only for approved scopes
+  ([unverified apps](https://support.google.com/cloud/answer/15549945)). So once the Mac's 11 are
+  approved, a pending Linux request should not bring the warning back on the Mac. That is our
+  reading, not something Google says about two builds that share one client.
+- A scope that is used must be on the Data Access page, or the warning shows
+  ([Data Access](https://support.google.com/cloud/answer/15549135)).
+- Only restricted scopes need the security assessment
+  ([requirements](https://support.google.com/cloud/answer/13464321)). `gmail.send` is not one.
+
+**Not confirmed:** whether Google reviews a project whose Mac and Linux builds ask for different
+scopes as one request, whether handing both in together slows the Mac's approval, and what happens
+to people already signed in while new scopes are reviewed. Ask Google's verification team before
+submitting. Handing in the 11 first and the three later keeps the two apart.
+
+Justifications for the console, one per scope:
+
+> `gmail.send`: On Linux, Harbor sends an email, reply or forward that the user asked for, after
+> showing it and getting the user's confirmation. It goes from the user's computer straight to
+> Google. Harbor cannot read, change or delete mail with this scope.
+
+> `calendar.events`: On Linux, Harbor adds, moves or cancels an event that the user asked for, after
+> the user confirms. If the user turns it on, Harbor also writes the day's planned blocks into a
+> calendar they choose, and only ever changes or removes events it created there for that purpose.
+
+> `contacts`: On Linux, Harbor adds or changes a contact that the user asked for, after the user
+> confirms.
+
 Wording for the form's "How will the scopes be used?" box (adjust to the form's length limit):
 
 > Harbor is a personal assistant that runs on the user's Mac. With the user's sign-in it reads
@@ -89,7 +145,8 @@ can open its own Google consent screen with the same OAuth client to ask for wri
 request needs them, for example to send a Gmail message or edit a Drive file. Those scopes are not
 listed in Harbor's code. A verified app may only ask for the scopes it was verified for, so before
 submitting the owner must either add each scope the helper can ask for to this table (with its
-feature and justification, which for Gmail send would add another restricted scope), or have the
+feature and justification; `gmail.send` is a sensitive scope, and anything that can also change mail is a
+restricted one), or have the
 helper's write tools refused in builds that use the built-in client. See (g).
 
 ## (c) Limited Use and how data is handled
@@ -196,6 +253,11 @@ knows, the Google Chat API serves Google Workspace accounts only, not free Gmail
 14. **Removing access.** Settings › Privacy › Disconnect & erase on the account; show the account
     gone, then show Harbor no longer listed at <https://myaccount.google.com/permissions>.
 
+For the three Linux scopes (b), record the same way on a Linux computer with the Linux build: its
+own consent screen with the `client_id` visible, then one scene each. Send a test email and show it
+in Gmail; add, move and cancel a test event and show it in Google Calendar, then turn on Day's
+blocks; add a test contact and show it in Google Contacts. Show the confirmation each time.
+
 If the helper's write scopes are added to the request (b), add a scene for each: the helper's
 consent screen, Harbor's approval card, and the result in Google.
 
@@ -224,7 +286,8 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
 4. Google Auth Platform › Branding: fill in every field in (a), add the domain under Authorised
    domains, save.
 5. Google Auth Platform › Data Access: make the scope list exactly the table in (b) (no more, no
-   fewer); for each sensitive and restricted scope, paste the justification.
+   fewer); for each sensitive and restricted scope, paste the justification. Add the three Linux
+   scopes only when the Linux build is to be verified too.
 6. Google Cloud › APIs & Services: make sure every API behind the scopes is enabled (Gmail,
    Calendar, Drive, Docs, Sheets, Slides, Chat, Tasks, People), and no others are needed.
 7. Record and upload the demo video (d) as unlisted on YouTube.
@@ -249,7 +312,12 @@ Record the answer here and in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md) (section 
       (FLOW-07); Google's reviewers may ask about it.
 - [ ] **Check:** whether `calendar.events.readonly` with `calendar.calendarlist.readonly` should
       replace `calendar.readonly` (b).
-- [ ] **Check:** the class of each scope in the Data Access panel, especially the two Chat scopes.
+- [ ] **Check:** the class of each scope in the Data Access panel, especially the two Chat scopes,
+      `calendar.events` and `contacts`.
+- [ ] Linux: ask Google how it treats a Mac and a Linux build that ask for different scopes, and decide
+      whether to submit the three Linux scopes with the rest or later (b).
+- [ ] Linux: sending mail and changing events and contacts tried on a test account (none of it has
+      been run against Google yet).
 - [ ] **Check:** whether the Chat scenes (d, step 10) need a Google Workspace test account.
 - [ ] The demo video (d), on a test account with invented data.
 - [ ] The security-assessment answer (e).
