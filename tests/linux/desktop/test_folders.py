@@ -108,3 +108,37 @@ def test_localized_swaps_only_a_missing_english_folder(home):
     (home / "Pictures").mkdir()
     assert folders.localized("~/Pictures/x") == "~/Pictures/x"
     assert folders.localized("~/Dokumente/x") == "~/Dokumente/x"
+
+
+# -- the arguments Harbor moves to these folders before the safety check -------------------------
+# service/linux/dirs.py (the foundation part) does that. These two are skipped until its table of
+# path arguments is here, and then fail until it has "open_app": ("target",).
+
+@pytest.fixture
+def dirs():
+    from service.linux import dirs as found
+    if not hasattr(found, "_PATH_ARGS"):
+        pytest.skip("service/linux/dirs.py doesn't move path arguments yet")
+    return found
+
+
+def test_a_file_to_open_is_looked_for_in_the_localised_folder(home, dirs):
+    write(home, GERMAN)
+    (home / "Dokumente").mkdir()
+    (home / "Dokumente" / "a.pdf").write_text("x")
+
+    def moved(target):
+        return dirs.in_args("open_app", {"name": "Documents", "target": target})
+    assert moved("~/Documents/a.pdf") == {"name": "Documents", "target": str(home / "Dokumente" / "a.pdf")}
+    for target in ("https://example.org/~/Documents/a.pdf", "~/Projects/a.pdf", "Documents", "", None):
+        assert moved(target) == {"name": "Documents", "target": target}
+
+
+def test_every_path_argument_of_these_tools_is_moved(dirs):
+    import service.tools  # noqa: F401 - registers every built-in tool
+    from service.linux.features import files, screen, system
+    from service.tools.registry import REGISTRY
+    paths = {"path", "folder", "source", "destination", "target", "file"}
+    for tool in {**system.TOOLS, **files.TOOLS, **screen.TOOLS}.keys() & REGISTRY.keys():
+        takes = paths & REGISTRY[tool].parameters["properties"].keys()
+        assert takes <= set(dirs._PATH_ARGS.get(tool, ())), tool
