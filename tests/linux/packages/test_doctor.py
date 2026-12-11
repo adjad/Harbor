@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -115,3 +117,19 @@ def test_an_unknown_distribution_gets_names_a_person_can_search_for(monkeypatch,
     row = Row("Desktop", "Window", MISSING, "Needs GTK.", ("gi", "Gtk-4.0"))
     _, text = _run(monkeypatch, capsys, [row], system=distro.Distro("Other Linux", None))
     assert "Install these with your package manager: PyGObject, GTK 4" in text
+
+
+@pytest.mark.parametrize("before", [None, 0o775])
+def test_running_doctor_first_leaves_a_data_folder_harbor_accepts(tmp_path, before):
+    """Under Ubuntu's umask 002 the folder used to be open to its group, and Harbor then refused to start."""
+    home = tmp_path / "home"
+    if before:
+        home.mkdir()
+        home.chmod(before)
+    run = subprocess.run(
+        [sys.executable, "-c", "import os, runpy; os.umask(0o002); runpy.run_module('harbor_doctor', run_name='__main__')"],
+        env={"HARBOR_HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+             "PYTHONPATH": f"{ROOT / 'linux'}{os.pathsep}{ROOT / 'linux' / 'doctor'}"},
+        capture_output=True, text=True, timeout=120)
+    assert "Private folder" in run.stdout, run.stderr
+    assert home.stat().st_mode & 0o077 == 0

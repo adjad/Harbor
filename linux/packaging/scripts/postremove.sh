@@ -1,6 +1,7 @@
 #!/bin/sh
+# Only a real removal goes on from here. dpkg also calls this during and after an upgrade.
 case "${1:-}" in
-    upgrade | 1) exit 0 ;;
+    upgrade | failed-upgrade | abort-install | abort-upgrade | deconfigure | disappear | 1) exit 0 ;;
 esac
 # Everything under the prefix came from the package; what a run may have left there goes too.
 rm -rf /usr/lib/harbor

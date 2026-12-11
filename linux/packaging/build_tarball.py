@@ -433,7 +433,7 @@ def _copy(source: Path, target: Path, mode: int = 0o644) -> None:
     os.chmod(target, mode)
 
 
-def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] | None = (".py",)) -> None:
+def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] = (".py",)) -> None:
     """Every file of one of linux/'s folders, caches and tests left out."""
     for path in sorted(source.rglob("*")):
         inside = path.relative_to(source)
@@ -441,7 +441,7 @@ def copy_tree(source: Path, dest: Path, suffixes: tuple[str, ...] | None = (".py
             continue
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise BuildError(f"refusing {path}: not a regular file")
-        if path.is_file() and (suffixes is None or path.suffix in suffixes):
+        if path.is_file() and path.suffix in suffixes and not path.name.endswith("_check.py"):
             _copy(path, dest / inside, 0o755 if path.stat().st_mode & 0o111 else 0o644)
 
 
@@ -548,7 +548,7 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         copy_shell(lib / "shell" / "harbor_shell")
         copy_tree(LINUX / "doctor" / "harbor_doctor", lib / "shell" / "harbor_doctor")
         if (LINUX / "jail").is_dir():
-            copy_tree(LINUX / "jail", lib / "jail", suffixes=None)
+            copy_tree(LINUX / "jail", lib / "jail")
         copy_sources(repo, sources, lib / "backend")
         if not (lib / "backend" / "service" / "main.py").is_file():
             raise BuildError("service/main.py is not among the packaged sources")
