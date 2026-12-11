@@ -903,7 +903,10 @@ def test_window_control_acts_only_on_the_app_named(tree):
     ("setup.msi", b"\xd0\xcf\x11\xe0invented", 0o644), ("Tool.AppImage", b"\x7fELFinvented", 0o755),
     ("run.bat", b"echo invented", 0o644), ("app.jnlp", b"<jnlp/>", 0o644), ("pkg.deb", b"!<arch>", 0o644), ("notes.txt", b"# a comment\n\n[Desktop Entry]\nExec=sh\n", 0o644),
     ("photo.png", b"\xef\xbb\xbf[Desktop Entry]\nExec=sh\n", 0o644), ("readme", b"\x7fELF\x02\x01", 0o644),
-    ("letter.pdf", b"MZ\x90\x00", 0o644), ("todo.txt", b"#!/bin/sh\necho invented\n", 0o755)])
+    ("letter.pdf", b"MZ\x90\x00", 0o644), ("todo.txt", b"#!/bin/sh\necho invented\n", 0o755),
+    ("link.txt", b"[InternetShortcut]\r\nURL=file:///opt/invented/run\r\n", 0o644),
+    ("page.html", b"\xef\xbb\xbf; invented\n[internetshortcut]\nURL=https://invented.example\n", 0o644),
+    ("old", b"[kde desktop entry]\nExec=sh\n", 0o644)])
 def test_a_file_the_default_app_would_run_is_not_handed_to_it(tree, monkeypatch, name, data, mode):
     programs = Programs(monkeypatch, {("gio", "open"): "", ("xdg-open",): ""})
     file = tree.root / name

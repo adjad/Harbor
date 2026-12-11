@@ -168,9 +168,14 @@ _REFUSED_RUNNABLE = ("(I won't hand {name} to the default app: opening it would 
                      "program. Tell me which app should open it, or open it yourself.)")
 
 
+# A launcher's first heading, in any case: Desktop Entry files, KDE's older ones, and Windows
+# Internet shortcuts, which Wine's opener follows to whatever they point at.
+_RUNNABLE_HEADINGS = (b"[desktop entry]", b"[kde desktop entry]", b"[internetshortcut]")
+
+
 def _runnable(path: str) -> bool:
     """...or by what is inside: the opener goes by the contents when the name says nothing.
-    A launcher, a Linux or Windows program, or a script marked as runnable."""
+    A launcher or Internet shortcut, a Linux or Windows program, or a script marked as runnable."""
     if any(p.casefold().endswith(_RUNNABLE_SUFFIXES) for p in (path, os.path.realpath(path))):
         return True
     try:
@@ -186,8 +191,8 @@ def _runnable(path: str) -> bool:
         return True
     for line in head.lstrip(b"\xef\xbb\xbf").splitlines():
         line = line.strip()
-        if line and not line.startswith(b"#"):
-            return line in (b"[Desktop Entry]", b"[KDE Desktop Entry]")
+        if line and not line.startswith((b"#", b";")):
+            return line.lower() in _RUNNABLE_HEADINGS
     return False
 
 
