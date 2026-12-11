@@ -1250,6 +1250,9 @@ def test_every_send_and_change_must_say_that_it_calls_begin():
     for kind in outbox.OUTBOUND | outbox.NATIVE:
         with pytest.raises(ValueError, match="calls_begin=True"):
             executors.register(kind, lambda event: {})
+        for nearly in (1, "yes", object(), None):           # only the plain True is a promise
+            with pytest.raises(ValueError, match="calls_begin=True"):
+                executors.register(kind, lambda event: {}, calls_begin=nearly)
         assert not executors.available(kind)
         executors.register(kind, lambda event: {}, calls_begin=True)()
     executors.register("invented_draft", lambda event: {})()
@@ -1440,7 +1443,7 @@ def test_an_action_cut_off_before_it_began_is_reported_as_not_done(hub, kind, pa
 @pytest.mark.parametrize("where", ["handler", "thread"])
 def test_an_action_someone_asked_for_cannot_call_itself_unwaited(hub, where):
     async def scenario():
-        wrote = []
+        wrote, raised = [], []
 
         def write():
             with executors.unwaited():
@@ -1449,13 +1452,15 @@ def test_an_action_someone_asked_for_cannot_call_itself_unwaited(hub, where):
         async def work(event):
             try:
                 write() if where == "handler" else await asyncio.to_thread(write)
-            except executors.NotNow as refused:
-                assert not isinstance(refused, executors.NotAttempted)
+            except Exception as refused:
+                raised.append(refused)                      # looked at below: a failure here reads as "unknown"
                 raise
             return dict(CREATED)
         executors.register("create_calendar_event", work, calls_begin=True)
         result = await outbox.request("create_calendar_event", dict(EVENT))
         assert result["status"] == "unknown" and wrote == []
+        assert [type(refused) for refused in raised] == [executors.NotNow]
+        assert not issubclass(executors.NotNow, executors.NotAttempted)
     asyncio.run(scenario())
 
 
