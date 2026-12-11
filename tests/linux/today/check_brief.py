@@ -53,12 +53,14 @@ def test_later_takes_a_row_away_and_the_next_one_comes(brief):
     page = brief("ready")
     todos = page.page.lists
     # The Brief's big card has a Later of its own, so press the first one in the lists.
-    title = todos._shown.todos[0].todo.title
+    first, second = [row.id for row in todos._shown.todos[:2]]
     later = [b for b in page.buttons(LATER) if b.is_ancestor(todos)]
-    assert title in page.words(todos)
+    assert "TO-DOS · 6" in page.words(todos)
     later[0].emit("clicked")
     page.settle()
-    assert title not in page.words(todos)
+    # By id: the day has two to-dos with the same title, for different courses.
+    shown = [row.id for row in todos._shown.todos]
+    assert first not in shown and shown[0] == second and "TO-DOS · 5" in page.words(todos)
     assert len([b for b in page.buttons(LATER) if b.is_ancestor(todos)]) == len(later)
 
 
