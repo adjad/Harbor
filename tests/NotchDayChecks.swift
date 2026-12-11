@@ -2786,18 +2786,34 @@ func linuxStudyBlockVectors(_ check: (Bool, String) -> Void) {
     settleAll(&n, [mine], now + 60); settleAll(&n, [gone], now + 60)
 }
 
-func linuxClockVectors(_ check: (Bool, String) -> Void) {
-    let names = ["en_US", "en_GB", "en_AU", "en_CA", "en_IN", "en_IE", "en_NZ", "en_ZA", "en_SG", "en_PH", "en", "en_150",
-                 "de_DE", "de_AT", "de_CH", "de", "fr_FR", "fr_CA", "fr_BE", "fr_CH", "es_ES", "es_MX", "es_US", "es_AR", "es_CO", "es_CL",
-                 "es_PE", "es_419", "es", "it_IT", "pt_BR", "pt_PT", "nl_NL", "nl_BE", "sv_SE", "da_DK", "nb_NO", "fi_FI", "pl_PL",
-                 "cs_CZ", "sk_SK", "hu_HU", "ro_RO", "bg_BG", "uk_UA", "ru_RU", "tr_TR", "el_GR", "he_IL", "ar_SA", "ar_EG", "ar_AE",
-                 "ar", "hi_IN", "bn_BD", "ta_IN", "th_TH", "vi_VN", "id_ID", "ms_MY", "fil_PH", "ja_JP", "ko_KR", "zh_CN", "zh_TW",
-                 "zh_HK", "zh", "ca_ES", "hr_HR", "sl_SI", "lt_LT", "lv_LV", "et_EE", "sr_RS", "ur_PK", "fa_IR", "sw_KE",
-                 "en_US@hours=h23", "en_GB@hours=h12", "de_DE@hours=h12", "en_US@hours=h24", "fr_FR@hours=h11", "es_UY", "es_BO", "es_PY", "es_EC", "es_GT", "es_HN", "es_NI", "es_PA", "es_SV", "es_CR", "es_DO", "es_CU", "es_VE", "es_PR", "es_GQ", "sw_TZ", "en_JM", "en_NG", "en_KE", "en_GH", "en_ZW", "en_HK", "en_MY", "en_AE", "en_PK", "ar_MA", "ar_DZ", "ar_TN", "ar_LY", "ar_JO", "ar_KW", "ar_QA", "ar_IQ", "ar_SY", "ar_LB", "ar_OM", "ar_BH", "ar_YE", "ar_SD", "pt_AO", "pt_MZ", "mr_IN", "gu_IN", "kn_IN", "ml_IN", "te_IN", "pa_IN", "ne_NP", "bn_IN", "hy_AM", "ka_GE", "az_AZ", "kk_KZ", "uz_UZ", "mn_MN", "my_MM", "km_KH", "lo_LA", "si_LK", "am_ET", "so_SO", "sq_AL", "mk_MK", "bs_BA", "is_IS", "ga_IE", "cy_GB", "eu_ES", "gl_ES", "af_ZA", "zu_ZA", "yue_HK", "nn_NO", "no_NO", "tl_PH", "lb_LU", "mt_MT", "be_BY", "ky_KG", "tg_TJ", "ps_AF", "ku_TR", "ha_NG", "yo_NG", "ig_NG", "tk_TM", "ms_SG", "ms_BN", "id_ID", "en_BE", "en_001", "ru_UA", "zh_SG", "zh_MO", "ar_001"]
+/// Which regions read a 24-hour clock is the system's own data, and it can change with macOS, so these
+/// have a file of their own that another macOS may answer differently (LinuxVectors.finish).
+func linuxClockRegionVectors() {
+    let names = [
+        "en_US", "en_GB", "en_AU", "en_CA", "en_IN", "en_IE", "en_NZ", "en_ZA", "en_SG", "en_PH", "en", "en_150",
+        "de_DE", "de_AT", "de_CH", "de", "fr_FR", "fr_CA", "fr_BE", "fr_CH", "es_ES", "es_MX", "es_US", "es_AR",
+        "es_CO", "es_CL", "es_PE", "es_419", "es", "it_IT", "pt_BR", "pt_PT", "nl_NL", "nl_BE", "sv_SE", "da_DK",
+        "nb_NO", "fi_FI", "pl_PL", "cs_CZ", "sk_SK", "hu_HU", "ro_RO", "bg_BG", "uk_UA", "ru_RU", "tr_TR", "el_GR",
+        "he_IL", "ar_SA", "ar_EG", "ar_AE", "ar", "hi_IN", "bn_BD", "ta_IN", "th_TH", "vi_VN", "id_ID", "ms_MY",
+        "fil_PH", "ja_JP", "ko_KR", "zh_CN", "zh_TW", "zh_HK", "zh", "ca_ES", "hr_HR", "sl_SI", "lt_LT", "lv_LV",
+        "et_EE", "sr_RS", "ur_PK", "fa_IR", "sw_KE", "en_US@hours=h23", "en_GB@hours=h12", "de_DE@hours=h12",
+        "en_US@hours=h24", "fr_FR@hours=h11", "es_UY", "es_BO", "es_PY", "es_EC", "es_GT", "es_HN", "es_NI", "es_PA",
+        "es_SV", "es_CR", "es_DO", "es_CU", "es_VE", "es_PR", "es_GQ", "sw_TZ", "en_JM", "en_NG", "en_KE", "en_GH",
+        "en_ZW", "en_HK", "en_MY", "en_AE", "en_PK", "ar_MA", "ar_DZ", "ar_TN", "ar_LY", "ar_JO", "ar_KW", "ar_QA",
+        "ar_IQ", "ar_SY", "ar_LB", "ar_OM", "ar_BH", "ar_YE", "ar_SD", "pt_AO", "pt_MZ", "mr_IN", "gu_IN", "kn_IN",
+        "ml_IN", "te_IN", "pa_IN", "ne_NP", "bn_IN", "hy_AM", "ka_GE", "az_AZ", "kk_KZ", "uz_UZ", "mn_MN", "my_MM",
+        "km_KH", "lo_LA", "si_LK", "am_ET", "so_SO", "sq_AL", "mk_MK", "bs_BA", "is_IS", "ga_IE", "cy_GB", "eu_ES",
+        "gl_ES", "af_ZA", "zu_ZA", "yue_HK", "nn_NO", "no_NO", "tl_PH", "lb_LU", "mt_MT", "be_BY", "ky_KG", "tg_TJ",
+        "ps_AF", "ku_TR", "ha_NG", "yo_NG", "ig_NG", "tk_TM", "ms_SG", "ms_BN", "en_BE", "en_001", "ru_UA", "zh_SG",
+        "zh_MO", "ar_001"
+    ]
     for name in names {
         let locale = Locale(identifier: name)
         vector("HarborClock.uses24Hour", ["locale": locale], HarborClock.uses24Hour(locale))
     }
+}
+
+func linuxClockVectors(_ check: (Bool, String) -> Void) {
     let en = Locale(identifier: "en_US"), gb = Locale(identifier: "en_GB")
     for hour in [0, 1, 11, 12, 13, 23, 24, 25, -1, -13] {
         vector("HarborClock.hour", ["hour": hour, "locale": en], HarborClock.hour(hour, locale: en))

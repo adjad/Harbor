@@ -227,7 +227,7 @@ class SourceAccess:
 
 
 # Locale hour clocks. The Mac asks the locale's own pattern; here a small table stands in, checked against
-# what the Mac answers for about 170 locale names (tests/linux/vectors/notch_day.json). A name is "en_GB",
+# what the Mac answers for about 170 locale names (tests/linux/vectors/clock_regions.json). A name is "en_GB",
 # "en-GB" or "en_GB.UTF-8"; "@hours=h12/h23" and "-u-hc-h12/h23" force a clock. Limits: a language or region
 # outside the table is taken as 24-hour, and a rarely used region may differ from the Mac's data.
 _TWELVE_HOUR_LANGUAGES = {"hi", "bn", "ko", "ur", "ta", "te", "ml", "mr", "gu", "kn", "pa", "fil", "tl", "el", "km", "am",

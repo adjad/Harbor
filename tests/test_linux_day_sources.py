@@ -45,7 +45,6 @@ PORTS = {
     "UncheckedMail.detail": lambda self_: self_.detail,
     "UncheckedMail.sentence": lambda self_: self_.sentence,
     "UncheckedMail.list": UncheckedMail.list,
-    "HarborClock.uses24Hour": HarborClock.uses_24_hour,
     "HarborClock.hour": HarborClock.hour,
     "HarborClock.time": HarborClock.time,
 }
@@ -70,14 +69,15 @@ LINUX_WORDS = {
     "Open Notes, or give Harbor Full Disk Access to read it when Notes is closed.": "Connect or reconnect your notes account in Harbor's Settings.",
 }
 
-# Where the table in uses_24_hour disagrees with the Mac's own answer (ICU), by locale name.
-CLOCK_DIFFERS: dict[str, bool] = {}
-
 
 def test_vectors_match_the_app():
     ports = dict(PORTS)
     ran = run("notch_day", ports, types=("SourceAccess", "UncheckedMail", "HarborClock"), linux_words=LINUX_WORDS)
     assert ran > 300
+
+
+def test_the_24_hour_table_gives_the_macs_answer_for_every_recorded_region():
+    assert run("clock_regions", {"HarborClock.uses24Hour": HarborClock.uses_24_hour}) > 150
 
 
 def test_no_mac_words_in_anything_the_module_says():

@@ -166,6 +166,8 @@ struct NotchTabChecks {
 
         dayChecks(check)
         LinuxVectors.finish("notch_day")
+        linuxClockRegionVectors()
+        LinuxVectors.finish("clock_regions", systemData: true)
         quickSettingsChecks(check)
         staleReminderChecks(check)
         needsYouActionChecks(check)

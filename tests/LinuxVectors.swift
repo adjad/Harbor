@@ -34,8 +34,9 @@ enum LinuxVectors {
         if seen.insert(text).inserted { cases.append(text) }
     }
 
-    /// Writes the cases or compares them, and starts again for the next file.
-    static func finish(_ name: String, floor: Int = 1) {
+    /// Writes the cases or compares them, and starts again for the next file. `systemData` is for
+    /// answers that come from macOS and not from Harbor: another macOS may differ, so that is only said.
+    static func finish(_ name: String, floor: Int = 1, systemData: Bool = false) {
         let recorded = cases
         cases = []
         seen = []
@@ -62,6 +63,10 @@ enum LinuxVectors {
         }
         let old = Set(kept.split(separator: "\n").map { $0.hasSuffix(",") ? String($0.dropLast()) : String($0) })
         let changed = recorded.first { !old.contains($0) } ?? "a case was removed or moved"
+        if systemData && recorded.count == old.count - 2 {     // the file's brackets are two lines more
+            print("Linux vectors: this macOS answers \(name).json differently: \(changed.prefix(200))")
+            return
+        }
         fail("""
             \(name).json no longer matches the app. Port the change to linux/harbor_shell/logic, \
             then run scripts/export_linux_vectors.sh. First difference: \(changed.prefix(600))
