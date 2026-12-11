@@ -1,2 +1,4 @@
+tests/linux/desktop/test_bus_live.py
 tests/linux/desktop/test_core.py
 tests/linux/desktop/test_document.py
+tests/linux/desktop/test_document_route.py
