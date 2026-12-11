@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from page_driver import Opened, look  # noqa: E402
 
+from harbor_shell.kit import widgets as w  # noqa: E402
 from harbor_shell.pages.day import PAGE, preview  # noqa: E402
 
 
@@ -59,3 +60,26 @@ def test_coming_back_shows_the_day_again(day, capfd):
     page.ctx.show()
     page.settle()
     assert page.words() == before and "Traceback" not in capfd.readouterr().err
+
+
+def test_a_task_is_written_in_the_planner_and_keeps_its_words_while_the_day_is_read(day):
+    page = day("day")
+    page.press("Plan your day")
+    page.press("New task")
+    field = next(x for x in page.walk() if isinstance(x, w.Field) and x.get_mapped())
+    field.view.set_text("Review chapter 4")
+    page.page.p.today.refresh()
+    page.settle()
+    assert field.get_mapped() and field.text == "Review chapter 4"        # the same field, not a new one
+    page.press("Add to day")
+    sent = page.ctx.api.sent("POST", "/assistant/today/tasks")
+    assert sent and sent[-1].body["title"] == "Review chapter 4"
+
+
+def test_the_daily_email_is_turned_on_only_after_its_example(day):
+    page = day("planning_email")
+    words = page.words()
+    assert "from ada@mail.example" in words and "Your plan for Saturday" in words
+    assert not page.ctx.api.sent("POST", preview.EMAIL + "/enable")
+    page.press("Turn on daily email")
+    assert page.ctx.api.sent("POST", preview.EMAIL + "/enable")

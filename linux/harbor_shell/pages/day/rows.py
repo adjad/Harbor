@@ -366,11 +366,11 @@ class Drawing:
         return w.vbox(*parts, spacing=4), field
 
     def foot(self, f: s.Foot) -> Gtk.Widget:
-        make = self.button(f.make, "chip")
+        make, plan = self.button(f.make, "chip"), self.button(f.plan, "chip")
         replan = self.button(f.replan, "chip") if f.replan else None
         more = w.menu_button("", lambda: self.items(f.menu), style="", icon_name="more", tip="More")
         w.spoken(more, "More day actions")
-        return w.hbox(make, replan, w.spacer(), more, spacing=8)
+        return w.hbox(make, plan, replan, w.spacer(), more, spacing=8)
 
 
 class LoadBar(Gtk.DrawingArea):

@@ -25,6 +25,7 @@ from ...logic.day_week import DayWeek
 from . import shapes as s
 from .actions import Actions
 from .live import MAKE_CARDS
+from .planning import Planning
 
 AGENDA_ROWS = 8
 KEEP_LATER = ((30, "Keep 30 minutes later"), (60, "Keep 1 hour later"), (120, "Keep 2 hours later"))
@@ -63,7 +64,7 @@ def act(label: str, *do: Any, **options: Any) -> s.Act:
     return s.Act(label, tuple(do), **options)
 
 
-class DayPresenter(Actions):
+class DayPresenter(Actions, Planning):
     """One per Day page. Everything it shows comes from `live(ctx).store`; every button comes back to a
     `do_<word>` method here."""
 
@@ -93,6 +94,7 @@ class DayPresenter(Actions):
         self._seen_plan: tuple[Any, ...] = ()
         self._cancelling: set[str] = set()
         self._week_key = ""
+        self.start_planning()
         if self.store.checkin.announce is None:
             self.store.checkin.announce = lambda text: ctx.notice(text)
 
@@ -161,7 +163,7 @@ class DayPresenter(Actions):
         """The card stays open while a cancel can still be undone, a Remove can, or a form holds words."""
         checkin = self.store.checkin
         return bool(self.removed or checkin.pending_cancels or checkin.cancelling or self.moving
-                    or (self.adding and self.task_text.strip()))
+                    or (self.adding and self.task_text.strip()) or self.draft is not None)
 
     def undo_fraction(self, event_id: str) -> float:
         pending = self.store.checkin.pending_cancels.get(event_id)
@@ -537,7 +539,7 @@ class DayPresenter(Actions):
         return s.Page(notices=notices, week=week, checkin=self.checkin() if self.following else None,
                       goal=self.goal() if self.following else None, head=head, lead=lead, rest=rest,
                       loading=loading, faded=holding, add=self.add_row() if plan is not None and self.adding else None,
-                      foot=self.foot(foot_plan))
+                      planning=self.planning_part(plan, holding), foot=self.foot(foot_plan))
 
     def notices(self, holding: bool) -> tuple[s.Line, ...]:
         today, out = self.today, []
@@ -916,7 +918,10 @@ class DayPresenter(Actions):
         replan = act("Replan", "replan", prefs.start_minute, prefs.end_minute, None, None,
                      tip="Fit your day again within your working hours", enabled=not today.busy) if prefs else None
         return s.Foot(act("Make time for…", "toggle_add", tip="Add something to fit into your day",
-                          enabled=plan is not None), replan, tuple(menu))
+                          enabled=plan is not None),
+                      act("Close planning" if self.planning else "Plan your day", "toggle_planning",
+                          tip="Your tasks, working hours, another day, and the daily email", enabled=plan is not None),
+                      replan, tuple(menu))
 
     # -- the evening check-in
 

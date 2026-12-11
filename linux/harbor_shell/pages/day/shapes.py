@@ -289,8 +289,89 @@ class AddRow:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """A menu that shows what is chosen."""
+    label: str
+    options: tuple[Act, ...]
+    tip: str
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class PlanTask:
+    """One of the person's own tasks. `undo` alone once it was removed."""
+    id: str
+    title: str
+    detail: str
+    done: bool
+    check: Act | None
+    lengths: tuple[Act, ...]
+    menu: tuple[Act, ...]
+    failure: str = ""
+    undo: Act | None = None
+
+
+@dataclass(frozen=True)
+class TaskEditor:
+    key: str
+    heading: str
+    zone: str
+    kind: Choice
+    minutes: Choice
+    priority: Choice
+    due: tuple[Choice, Choice] | None
+    due_toggle: Act
+    pin: Choice | None
+    pin_toggle: Act
+    save: Act
+    cancel: Act
+    error: str
+
+
+@dataclass(frozen=True)
+class Example:
+    """The email as it would read today. `refused`: why it can't be turned on."""
+    route: str
+    subject: str
+    body: str
+    explanation: str
+    refused: str
+
+
+@dataclass(frozen=True)
+class Email:
+    about: str
+    state: str
+    lines: tuple[Line, ...]
+    to: Choice | None
+    time: Choice | None
+    zone: Choice | None
+    example: Example | None
+    go: Act | None
+    pause: Act | None
+    refresh: Act
+    error: str
+
+
+@dataclass(frozen=True)
+class Planning:
+    day: Choice
+    start: Choice
+    end: Choice
+    use: Act
+    hours_note: str
+    tasks: tuple[PlanTask, ...]
+    new: Act
+    editor: TaskEditor | None
+    error: str
+    email: Email | None
+    email_toggle: Act
+
+
+@dataclass(frozen=True)
 class Foot:
     make: Act
+    plan: Act
     replan: Act | None
     menu: tuple[Act | None, ...]
 
@@ -326,4 +407,5 @@ class Page:
     loading: str
     faded: bool
     add: AddRow | None
+    planning: Planning | None
     foot: Foot

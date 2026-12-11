@@ -6,6 +6,7 @@ field being typed in or a menu being open survives a read in the background.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Callable
 
 from gi.repository import GLib, Gtk
@@ -14,6 +15,7 @@ from ...kit import theme, tokens, widgets as w
 from . import shapes as s
 from .live import live
 from .present import DayPresenter
+from .plan_rows import PlanDrawing
 from .rows import Drawing
 
 HALF_GAP = 28
@@ -110,6 +112,7 @@ class DayPage(Gtk.Box):
         self.store = self.live.store
         self.p = DayPresenter(ctx, self.live)
         self.draw_with = Drawing(self.act)
+        self.plan_with = PlanDrawing(self.draw_with)
         self._drawing = 0
         self._ticks: list[Callable[[], None]] = []
         self._seconds: Callable[[], None] | None = None
@@ -118,6 +121,10 @@ class DayPage(Gtk.Box):
         self.head, self.loading, self.add, self.foot = Section(8), Section(), Section(), Section()
         self.warning, self.after, self.offer, self.mover = Section(), Section(), Section(), Section()
         self.next, self.stale, self.fit, self.school = Section(), Section(), Section(), Section(6)
+        self.plan_top, self.plan_new, self.plan_email = Section(8), Section(8), Section(8)
+        self.plan_tasks = Keyed(4)
+        self.planning = w.card(self.plan_top.box, self.plan_tasks.box, self.plan_new.box, self.plan_email.box, spacing=10)
+        self.planning.set_visible(False)
         self.agenda = Keyed()
         self.agenda_head = Section()
         self.agenda_box = w.vbox(self.agenda_head.box, self.agenda.box, spacing=2)
@@ -129,7 +136,7 @@ class DayPage(Gtk.Box):
         self.halves.append(self.rest)
         self.top = w.vbox(self.notices.box, self.week.box, self.checkin.box, self.goal.box, self.head.box,
                           spacing=10)
-        w.pack(self, self.top, self.loading.box, self.halves, self.add.box, self.foot.box)
+        w.pack(self, self.top, self.loading.box, self.halves, self.add.box, self.planning, self.foot.box)
 
         self.store.listen(self._changed)
         theme.on_change(self._changed)
@@ -203,6 +210,7 @@ class DayPage(Gtk.Box):
             self.loading.set(page.loading, lambda v: [w.label(v, "body", tone="secondary")]),
             self.add.set(page.add, self._add_row),
             self.foot.set(page.foot, lambda v: [d.foot(v)]),
+            self._planning(page.planning),
             self._lead(page),
             self.fit.set(page.rest.fit if page.rest else None, lambda v: [d.fit(v)]),
             self.school.set(page.rest.school if page.rest else None, lambda v: [d.school(v)]),
@@ -229,6 +237,23 @@ class DayPage(Gtk.Box):
         self.head.box.set_sensitive(not page.faded)
         self.halves.set_visible(page.lead is not None)
         self.rest.set_visible(page.rest is not None)
+
+    def _planning(self, p: s.Planning | None) -> bool:
+        """The task being written keeps its field while the rest of the planner is read again."""
+        d = self.plan_with
+        was = self.planning.get_visible()
+        self.planning.set_visible(p is not None)
+        editor = p.editor if p else None
+        return any([
+            was != (p is not None),
+            self.plan_top.set((replace(p, tasks=(), new=p.use, editor=None, email=None, email_toggle=p.use), bool(p.tasks))
+                              if p else None, lambda v: d.top(*v)),
+            self.plan_tasks.set([(t.id, t, lambda t=t: d.task(t)) for t in p.tasks] if p else []),
+            self.plan_new.set((editor, p.new) if p else None,
+                              lambda _v: d.editor(editor, self.p.draft.title, self.p.set_draft_title) if editor
+                              else [self.draw_with.button(p.new, "chip")]),
+            self.plan_email.set((p.email_toggle, p.email) if p else None, lambda _v: d.email(p.email_toggle, p.email)),
+        ])
 
     def _lead(self, page: s.Page) -> bool:
         lead, d = page.lead, self.draw_with

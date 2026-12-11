@@ -753,8 +753,289 @@ def test_the_week_row_reads_the_other_days():
     assert d.sent("GET", "/assistant/today/week")
 
 
+# ---- Plan your day ------------------------------------------------------------------------------------
+
+TASKS = "/assistant/today/tasks"
+
+
+def planner(scene=pv.planning):
+    d = Day(scene)
+    assert d.page.planning is not None              # drawn once, as before any press
+    return d
+
+
+def line_of(d, task_id):
+    return next(t for t in d.page.planning.tasks if t.id == task_id)
+
+
+def stored(d, task_id, **changes):
+    """The service kept a change: the next read of the day has it."""
+    made = pv.day_plan()
+    for task in made["tasks"]:
+        if task["id"] == task_id:
+            task.update(changes, revision=task["revision"] + 1)
+    d.answer("GET", "/assistant/today", 200, made)
+
+
+def test_planning_opens_and_closes_from_the_foot():
+    d = day()
+    assert d.page.planning is None
+    d.press("toggle_planning")
+    assert {t.title for t in d.page.planning.tasks} == {"Finish lab 5 write-up", "Essay outline"}
+    d.press("toggle_planning")
+    assert d.page.planning is None
+
+
+def test_a_task_says_its_length_and_its_pinned_time():
+    assert line_of(planner(), "t-lab").detail == "45 min · Task · Pinned at 7:15 PM"
+
+
+def test_every_change_to_a_task_is_sent_with_its_revision():
+    for word, more, want in (("flip_task", (), {"status": "done"}), ("task_minutes", (30,), {"duration_minutes": 30}),
+                             ("task_minutes", (60,), {"duration_minutes": 60}), ("unpin_task", (), {"pinned_start": None})):
+        d = planner()
+        d.answer("PATCH", TASKS + "/t-lab")
+        d.press(word, "t-lab", *more)
+        assert [c.body for c in d.sent("PATCH", TASKS)] == [{**want, "revision": 1}], word
+        d.quiet()
+
+
+def test_a_task_is_pinned_where_the_plan_has_it():
+    d = planner()
+    stored(d, "t-lab", pinned_start=None)
+    d.p.today.refresh()
+    d.answer("PATCH", TASKS + "/t-lab")
+    assert d.press("pin_task", "t-lab").label == "Pin at 7:15 PM"
+    assert d.sent("PATCH", TASKS)[0].body == {"pinned_start": pv.at(19.25), "day": pv.DAY, "timezone": "America/Los_Angeles",
+                                              "revision": 2}
+
+
+def test_a_refused_change_says_so_on_its_task():
+    for status in BROKEN:
+        for word in ("flip_task", "unpin_task", "put_away_task"):
+            d = planner()
+            d.answer("PATCH", TASKS + "/t-lab", status)
+            d.press(word, "t-lab")
+            assert line_of(d, "t-lab").failure and line_of(d, "t-lab").undo is None, (word, status)
+
+
+def test_a_removed_task_can_be_put_back():
+    d = planner()
+    d.answer("PATCH", TASKS + "/t-lab")
+    stored(d, "t-lab", status="dismissed")
+    d.press("put_away_task", "t-lab")
+    gone = line_of(d, "t-lab")
+    assert gone.title == "Removed “Finish lab 5 write-up”" and gone.check is None
+    d.answer("PATCH", TASKS + "/t-lab", 500)
+    d.press("restore_task", "t-lab")
+    assert line_of(d, "t-lab").failure and line_of(d, "t-lab").undo is not None
+    d.answer("PATCH", TASKS + "/t-lab")
+    stored(d, "t-lab")
+    d.press("restore_task", "t-lab")
+    assert d.sent("PATCH", TASKS)[-1].body["status"] == "active" and line_of(d, "t-lab").undo is None
+
+
+def test_a_task_that_left_the_day_is_not_changed():
+    d = planner()
+    d.p.do(("flip_task", "t-gone"))
+    assert d.page.planning.error == "That task is no longer on this day." and not d.sent("PATCH", TASKS)
+
+
+def test_the_day_is_planned_again_in_the_hours_picked():
+    d = planner()
+    d.press("hours_start", 600)
+    d.press("hours_end", 1020)
+    assert (d.page.planning.start.label, d.page.planning.end.label) == ("10:00 AM", "5:00 PM")
+    d.answer("POST", "/assistant/today/replan", 500)
+    d.press("use_hours")
+    assert d.page.planning.error and d.page.planning.start.label == "10:00 AM"    # still there to send again
+    d.answer("POST", "/assistant/today/replan")
+    d.press("use_hours")
+    body = d.sent("POST", "/assistant/today/replan")[-1].body
+    assert (body["start_minute"], body["end_minute"], body["day"]) == (600, 1020, pv.DAY)
+    assert not d.page.planning.error
+
+
+def test_hours_that_end_before_they_start_cannot_be_sent():
+    d = planner()
+    d.p.do(("hours_start", 1320))
+    d.p.do(("hours_end", 600))
+    assert not d.page.planning.use.enabled and d.page.planning.hours_note
+
+
+def test_another_day_can_be_planned():
+    d = planner()
+    d.press("plan_day", "2026-10-30")
+    assert d.p.today.day == "2026-10-30" and d.sent("GET", "/assistant/today")[-1].body["day"] == "2026-10-30"
+    d.p.do(("plan_day", pv.DAY))
+    assert d.p.today.follows_today
+
+
+def test_a_new_task_is_sent_with_everything_chosen():
+    d = planner()
+    d.press("new_task")
+    d.press("save_task")
+    assert d.page.planning.editor.error == "Give the task a name first." and not d.sent("POST", TASKS)
+    d.p.set_draft_title("  Review chapter 4 ")
+    d.press("draft", "kind", "project")
+    d.press("draft", "minutes", 90)
+    d.press("draft", "priority", 1)
+    d.press("toggle_due")
+    assert [c.label for c in d.page.planning.editor.due][1] == "End of day"
+    d.press("due_day", "2026-10-20")
+    d.press("toggle_pin")
+    d.press("pin_time", 16 * 60)
+    d.answer("POST", TASKS, 500)
+    d.press("save_task")
+    assert d.page.planning.editor.error and d.p.draft.title == "  Review chapter 4 " and d.p.holds
+    d.answer("POST", TASKS)
+    d.press("save_task")
+    # Due at the midnight that closes Tuesday.
+    assert d.sent("POST", TASKS)[-1].body == {
+        "title": "Review chapter 4", "day": pv.DAY, "timezone": "America/Los_Angeles", "kind": "project",
+        "duration_minutes": 90, "priority": 1, "due_ts": pv.at(24 * 4), "pinned_start": pv.at(16)}
+    assert d.page.planning.editor is None and not d.p.holds
+
+
+def test_an_edited_task_keeps_the_times_nobody_touched():
+    d = planner()
+    stored(d, "t-lab", due_ts=pv.at(24 * 2) + 0.5, pinned_start=pv.at(19.25) + 20)
+    d.p.today.refresh()
+    d.answer("PATCH", TASKS + "/t-lab")
+    d.press("edit_task", "t-lab")
+    d.p.set_draft_title("Lab 5")
+    d.press("save_task")
+    body = d.sent("PATCH", TASKS)[-1].body
+    assert (body["title"], body["due_ts"], body["pinned_start"]) == ("Lab 5", pv.at(48) + 0.5, pv.at(19.25) + 20)
+
+
+def test_an_edited_task_can_lose_its_deadline_and_time():
+    d = planner(pv.planning_edit)
+    d.answer("PATCH", TASKS + "/t-lab")
+    d.press("due_time", 18 * 60)
+    d.press("toggle_due")
+    d.press("toggle_pin")
+    d.press("save_task")
+    body = d.sent("PATCH", TASKS)[-1].body
+    assert body["due_ts"] is None and body["pinned_start"] is None
+
+
+def test_an_edit_can_be_dropped():
+    d = planner(pv.planning_edit)
+    assert d.p.holds
+    d.press("close_task")
+    assert d.page.planning.editor is None and not d.p.holds and not d.sent("PATCH", TASKS)
+
+
+def test_a_new_task_is_never_added_to_a_day_it_was_not_started_on():
+    d = planner()
+    d.press("new_task")
+    d.p.set_draft_title("Review")
+    d.p.do(("plan_day", "2026-10-30"))
+    d.p.do(("save_task",))
+    assert "Another day is open" in d.p.errors["editor"] and not d.sent("POST", TASKS)
+
+
+# ---- the daily email
+
+def test_the_email_is_turned_on_only_from_an_example_that_names_its_account():
+    d = planner(pv.planning_email)
+    email = d.page.planning.email
+    assert email.example.route == "To ada@mail.example, from ada@mail.example" and not d.sent("POST", pv.EMAIL + "/enable")
+    d.answer("POST", pv.EMAIL + "/enable")
+    d.answer("GET", pv.EMAIL, 200, pv.email_status(enabled=True, revision=1, recipient="ada@mail.example",
+                                                   account="ada@mail.example"))
+    d.press("email_on")
+    assert d.sent("POST", pv.EMAIL + "/enable")[0].body == {"token": pv.EXAMPLE["token"], "confirmed": True}
+    email = d.page.planning.email
+    assert email.state == "Daily email is on" and email.example is None
+    assert "Goes out from ada@mail.example." in [line.text for line in email.lines]
+
+
+def test_an_example_without_an_account_cannot_be_turned_on():
+    d = planner(pv.planning_email)
+    d.answer("POST", pv.EMAIL + "/preview", 200, {k: v for k, v in pv.EXAMPLE.items() if k != "account"})
+    d.p.do(("email_review",))
+    email = d.page.planning.email
+    assert email.example.refused and not email.go.enabled
+    d.p.do(("email_on",))
+    assert not d.sent("POST", pv.EMAIL + "/enable")
+
+
+def test_a_change_of_address_time_or_zone_needs_a_new_example():
+    for word, value in (("email_to", "ada@school.example"), ("email_time", 7 * 60), ("email_zone", "America/Los_Angeles")):
+        d = planner(pv.planning_email)
+        d.press(word, value)
+        email = d.page.planning.email
+        assert email.example is None and email.go.do == ("email_review",), word
+    d = planner(pv.planning_email)
+    d.press("email_to", "ada@school.example")
+    d.press("email_time", 7 * 60)
+    d.press("email_review")
+    assert d.sent("POST", pv.EMAIL + "/preview")[-1].body == {
+        "recipient": "ada@school.example", "timezone": "America/Los_Angeles", "minute": 420, "day": pv.DAY}
+
+
+def test_every_email_step_that_fails_says_so():
+    for status in BROKEN:
+        d = planner(pv.planning_email)
+        d.answer("POST", pv.EMAIL + "/enable", status)
+        d.press("email_on")
+        assert d.page.planning.email.error and d.page.planning.email.example is None
+        d.answer("POST", pv.EMAIL + "/preview", status)
+        d.press("email_review")
+        assert d.page.planning.email.error and d.page.planning.email.example is None
+        d.answer("GET", pv.EMAIL, status)
+        d.press("email_refresh")
+        email = d.page.planning.email
+        assert email.error and email.state == "" and email.go is None and email.refresh.enabled
+        d = planner(pv.planning_email_on)
+        d.answer("POST", pv.EMAIL + "/pause", status)
+        d.press("email_pause")
+        assert d.page.planning.email.error and d.page.planning.email.state == "Daily email is on"
+
+
+def test_an_email_that_is_on_but_not_sending_says_why():
+    d = planner(pv.planning_email_on)
+    words = [line.text for line in d.page.planning.email.lines]
+    d.p.email.status = dataclasses.replace(d.p.email.status, consent_current=False)
+    assert any("No account is set to send it" in text for text in words)
+    assert any(text.startswith("Last plan (2026-10-16): skipped.") for text in words)
+    assert any("won't send" in line.text for line in d.page.planning.email.lines)
+    d.answer("POST", pv.EMAIL + "/pause")
+    d.answer("GET", pv.EMAIL, 200, pv.email_status(revision=3))
+    d.press("email_pause")
+    assert d.sent("POST", pv.EMAIL + "/pause")[0].body == {"revision": 2}
+    assert d.page.planning.email.state == "Daily email is off" and d.find("email_pause") is None
+
+
+def test_no_address_or_access_means_the_email_cannot_be_reviewed_or_turned_on():
+    d = planner(pv.planning_email)
+    d.answer("GET", pv.EMAIL, 200, {**pv.email_status(), "delivery_allowed": False})
+    d.press("email_refresh")
+    assert not d.page.planning.email.go.enabled
+    d.answer("GET", pv.EMAIL, 200, {**pv.email_status(), "own_addresses": [], "identity_ready": False})
+    d.press("email_refresh")
+    email = d.page.planning.email
+    assert not email.go.enabled and email.to.label == "No address yet" and not email.to.enabled
+    assert any("Connect a mail account" in line.text for line in email.lines)
+
+
+def test_the_planner_never_names_the_mac_or_its_apps():
+    import re
+    from harbor_shell.logic import day_email
+    for scene in (pv.planning, pv.planning_edit, pv.planning_email, pv.planning_email_on):
+        words = " ".join(planner(scene).texts())
+        assert not re.search(r"\b(Mac|Apple|notch|iMessage|System Settings|Mail\.app)\b", words), scene.__name__
+    assert not re.search(r"\b(Mac|Apple|app)\b", " ".join(day_email.HEALTH.values()))
+
+
 # The words the tests above press, by the buttons the page offers.
-TESTED = {"resize", "add_task", "minutes", "toggle_add", "keep", "remove", "undo_remove", "replan", "not_today", "plan_time",
+TESTED = {"toggle_planning", "plan_day", "hours_start", "hours_end", "use_hours", "flip_task", "task_minutes", "pin_task",
+          "unpin_task", "put_away_task", "restore_task", "new_task", "edit_task", "close_task", "draft", "toggle_due",
+          "due_day", "due_time", "toggle_pin", "pin_time", "save_task", "toggle_email", "email_refresh", "email_to",
+          "email_time", "email_zone", "email_review", "email_on", "email_pause",
+          "resize", "add_task", "minutes", "toggle_add", "keep", "remove", "undo_remove", "replan", "not_today", "plan_time",
           "todo_done", "todo_add", "task_done", "need_done", "ask_item", "ask_member", "review", "cal_add", "cal_undo",
           "add_caught", "ignore", "undo_caught", "event_move", "retry_slots", "close_move", "move_here", "other_open",
           "other_day", "other_time", "other_go", "event_cancel", "event_undo", "ck_decide", "ck_complete", "ck_goal",

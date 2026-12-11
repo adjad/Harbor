@@ -208,7 +208,67 @@ def day_add(ctx: Any) -> Callable[[Any], None]:
     return lambda page: page.act(("toggle_add",))
 
 
+EMAIL = "/assistant/today/workspace/email"
+
+
+def email_status(**settings: Any) -> dict[str, Any]:
+    return {"settings": {"enabled": False, "revision": 0, "recipient": "", "timezone": "America/Los_Angeles", "minute": 480,
+                         "start_day": "", **settings},
+            "own_addresses": ["ada@mail.example", "ada@school.example"], "identity_ready": True, "identity_detail": "",
+            "consent_current": bool(settings.get("enabled")), "delivery_allowed": True, "last_result": None, "health": None}
+
+
+EXAMPLE = {"token": "example-token-for-pictures-only", "subject": "Your plan for Saturday, October 17",
+           "body": "9:00 AM  Study group\n10:00 AM  Office hours\n7:15 PM  Finish lab 5 write-up (45 min)\n\n"
+                   "Still to fit: Essay outline (45 min)\n\nRead from: Calendar, Reminders, Email",
+           "explanation": "A fresh plan will be composed each day. It goes out from ada@mail.example.",
+           "account": "ada@mail.example", "expires_at": 0}
+
+
+def planning(ctx: Any) -> Callable[[Any], None]:
+    _day(ctx)
+    return lambda page: page.act(("toggle_planning",))
+
+
+def planning_edit(ctx: Any) -> Callable[[Any], None]:
+    """A task being changed, with a deadline on Tuesday and a time of its own."""
+    _day(ctx)
+
+    def open_it(page: Any) -> None:
+        for what in (("toggle_planning",), ("edit_task", "t-lab"), ("toggle_due",), ("due_day", "2026-10-20"), ("due_time", 17 * 60)):
+            page.act(what)
+    return open_it
+
+
+def planning_email(ctx: Any) -> Callable[[Any], None]:
+    """The daily email before it is on: today's example, with the account it would go out from."""
+    _day(ctx)
+    ctx.api.replace("GET", EMAIL, email_status())
+    ctx.api.replace("POST", EMAIL + "/preview", EXAMPLE)
+
+    def open_it(page: Any) -> None:
+        for what in (("toggle_planning",), ("toggle_email",), ("email_review",)):
+            page.act(what)
+    return open_it
+
+
+def planning_email_on(ctx: Any) -> Callable[[Any], None]:
+    """On, but not sending: it was turned on before Harbor kept the sending account."""
+    _day(ctx)
+    status = email_status(enabled=True, revision=2, recipient="ada@school.example", minute=7 * 60 + 30)
+    ctx.api.replace("GET", EMAIL, {
+        **status, "health": {"state": "sending_account_missing_review_settings", "checked_at": at(8)},
+        "last_result": {"day": "2026-10-16", "status": "missed", "detail": "Harbor was not ready within the 30-minute delivery window."}})
+
+    def open_it(page: Any) -> None:
+        page.act(("toggle_planning",))
+        page.act(("toggle_email",))
+    return open_it
+
+
 SCENES = {
+    "planning": planning, "planning_edit": planning_edit, "planning_email": planning_email,
+    "planning_email_on": planning_email_on,
     "day": day, "day_study": day_study, "other_day": other_day, "evening": evening, "no_calendar": no_calendar,
     "check_in": check_in, "check_in_events": check_in_events, "check_in_move": check_in_move,
     "reminders": reminders, "caught_created": caught_created, "questions": questions, "empty": empty, "service_down": service_down, "day_add": day_add,

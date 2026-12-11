@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -167,3 +168,53 @@ def test_doctor_says_whether_learning_is_on(monkeypatch):
     monkeypatch.setenv("HARBOR_BEHAVIOR", "0")
     name, state, text = today.doctor()[1]
     assert (name, state) == (today.ROUTINES, "limited") and text.startswith("Off.")
+
+
+def test_the_pages_email_requests_are_the_ones_the_service_takes(monkeypatch, tmp_path):
+    """The Linux page's own requests, answered by the real routes: shown off, reviewed, on, paused."""
+    import sys
+    import time
+    from pathlib import Path
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from service.assistant import daily_workspace_api as api
+    from service.assistant import day_plan_email, today_api
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "linux"))
+    from harbor_shell.logic.day_email import DailyEmail
+    from harbor_shell.logic.day_plan import Job
+
+    store = day_plan_email.EmailStore(tmp_path / "state.sqlite3")
+    monkeypatch.setattr(api, "email_store", lambda: store)
+    monkeypatch.setattr(api, "email_contents", lambda *a: {"subject": "Your plan", "body": "9:00 AM Study", "ready": True})
+    own = day_plan_email.SelfIdentity(("ada@mail.example",), time.time(), True, "epoch-1")
+    monkeypatch.setattr(api, "self_identity", lambda: own)
+    monkeypatch.setattr(day_plan_email, "_policy_allows", lambda _to: True)
+    app = FastAPI()
+    app.include_router(today_api.router)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
+
+    class Today:
+        day, timezone = "2026-12-11", "America/Los_Angeles"
+
+        def request(self, path, method="GET", body=None):
+            answer, job = client.request(method, path, json=body), Job()
+            assert answer.status_code == 200, answer.text
+            job.finish((None, answer.json()))
+            return job
+
+    page = DailyEmail(Today(), lambda: None)
+    page.load()
+    assert page.status is not None and not page.status.enabled and page.recipient == "ada@mail.example"
+    page.review()
+    assert page.example.body == "9:00 AM Study"
+    # The account is the mail part's to name; until it does, the page must not turn this on.
+    if not page.example.account:
+        page.turn_on()
+        assert not store.settings()["enabled"]
+        page.example = replace(page.example, account="ada@mail.example")
+    page.turn_on()
+    assert page.status.enabled and store.settings()["enabled"] and not page.error
+    page.pause()
+    assert not page.status.enabled and not store.settings()["enabled"]
+    store.close()
