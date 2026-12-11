@@ -677,6 +677,13 @@ def test_a_notification_the_service_asks_for_keeps_its_words_and_buttons():
     assert notices.pressed("default", {**notice.info, "page": "day"}).page == "day"
 
 
+def test_a_button_that_did_nothing_says_why_only_when_the_service_does():
+    late = "That notification had run out, so nothing was done."
+    assert notices.refusal({"ok": False, "error": late}) == late
+    for answer in ({"ok": False}, {"ok": True}, {"ok": True, "error": "x"}, {"ok": False, "error": 3}, None, []):
+        assert notices.refusal(answer) == ""
+
+
 def test_a_late_or_broken_request_to_notify_is_not_shown():
     assert notices.asked({**ASKED, "expires": 50}, now=100) is None
     assert notices.asked({**ASKED, "expires": 150}, now=100)

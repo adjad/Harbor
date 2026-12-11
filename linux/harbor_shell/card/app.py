@@ -417,7 +417,9 @@ class App:
                 clear()
             except OSError:
                 left.append("Harbor's window settings could not be deleted.")
-        self.card.open("key", "setup" if self.card.can("setup") else "ask")
+        first = "setup" if self.card.can("setup") else "ask"
+        self.card.forget_pages(first)       # they still hold what was deleted, and could save it again
+        self.card.open("key", first)
         self.card.notice(" ".join(["Harbor was reset.", *left]), bad=bool(left))
 
     @staticmethod
@@ -533,8 +535,11 @@ class App:
         request = notices.pressed(action, info)
         token = info.get("activation_token") or ""
 
-        def go(status: int = 200, _answer: Any = None) -> None:
-            if status != 200:
+        def go(status: int = 200, answer: Any = None) -> None:
+            refused = notices.refusal(answer)
+            if status == 200 and refused:
+                self.notifier.send(f"refused:{info.get('notice')}", "Harbor", refused)
+            elif status != 200:
                 self.card.open("icon")
                 self.card.notice("Harbor could not do that. Try again from here.", bad=True)
             elif request.page:

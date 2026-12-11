@@ -292,10 +292,10 @@ class Service:
         if self._closing:
             return ""
         self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
-        self._tell("ready")
         left = getattr(self.launcher, "reset_problems", None)
-        if left is not None:
+        if left is not None:        # before "ready": what a page still holds must not be saved again
             self._post(self.events.emit, {"type": "was_reset", "left": list(left)})
+        self._tell("ready")
         self._listening = handle = Stream()
         threading.Thread(target=self._listen, args=(handle,), name="harbor-events", daemon=True).start()
         return ""

@@ -334,6 +334,32 @@ def icon_comes_back():
     check("and steps aside again", not app.tray._shown)
 
 
+def after_a_reset():
+    """Nothing a page held is shown, kept or saved again, and the new pages work."""
+    card = app.card
+    old = card.widget("ask")
+    card.open("key")
+    yield Until(lambda: card.window.get_mapped() and not card.reveal.moving, 5)
+    check("there is a chat to forget", bool(old.model.turns) or bool(old.model.chats))
+    old.model.box = "half a question"
+    old.model.ctx.hold("test")
+    app.service.events.emit({"type": "was_reset", "left": []})
+    new = card.widget("ask")
+    check("every page is made anew", new is not old and card.widget("tall") is None and card.widget("day") is None)
+    check("the old page is gone from the card", old.get_parent() is None and not card.state.holding("ask:test"))
+    check("the new one holds nothing", not new.model.turns and new.model.box == "", (new.model.turns, new.model.box))
+    asked = len(service.calls)
+    old.model.submit()
+    yield Until(seconds=0.5)
+    check("the old page can't ask any more", not [c for c in service.calls[asked:] if c[1] == "/agent"], service.calls[asked:])
+    new.model.box = "What's on today?"
+    new.model.submit()
+    yield Until(lambda: len(new.model.turns) == 2 and not new.model.busy)
+    check("the new page answers", len(new.model.turns) == 2 and "Harbor was reset" in card.line.get_text(), card.line.get_text())
+    card.close()
+    yield Until(lambda: not card.window.get_visible(), 5)
+
+
 def steps():
     card, state = app.card, app.card.state
     yield Until(lambda: app.service.state()["state"] == "ready")
@@ -453,6 +479,7 @@ def steps():
         yield from in_private()
     if options.rung == "gnome":
         yield from icon_comes_back()
+    yield from after_a_reset()
 
     if options.point:
         yield from push()

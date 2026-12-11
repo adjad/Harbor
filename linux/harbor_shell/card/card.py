@@ -165,6 +165,30 @@ class Card:
             except Exception:  # noqa: BLE001 - one broken page leaves the rest of Harbor working
                 traceback.print_exc(file=sys.stderr)
 
+    def forget_pages(self, then: str) -> None:
+        """Throws away every page with all it holds, and shows `then` newly made. For after a reset."""
+        self._questions.refuse_all()
+        self._next_question()
+        for page, host in self._hosts.items():
+            host.ctx.end()
+            if host.widget is not None and host.widget.get_parent() is not None:
+                self.stack.remove(host.widget)
+            for reason in self.state.holds(page):
+                self.release(reason)
+            self.badge(page, 0)
+        self._waiting.clear()
+        self._hosts = {page: _Host(self, host.page) for page, host in self._hosts.items()}
+        self.wide, self.state.pinned = self.settings.get("twoColumns") is True, bool(self.settings.get("pinned", False))
+        self.columns.set_active(self.wide)
+        self.pin.set_icon("pin-on" if self.state.pinned else "pin")
+        self.pin.set_active(self.state.pinned)
+        self.shell.apply_text_size()
+        self._set_strip()
+        if self.service.state()["state"] == "ready":
+            self.start_pages()
+        self.show_page(then)
+        self._watch()
+
     def badge(self, page: str, count: int) -> None:
         self.tabs.set_count(page, count)
         self._badge(page, count)
