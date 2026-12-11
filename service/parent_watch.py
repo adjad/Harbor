@@ -54,6 +54,15 @@ def _stop_engine() -> None:
         stop_if_running(final=True, grace=ENGINE_GRACE_SECONDS)
 
 
+def _linux_shell():
+    """(is this Linux, the card named in the launch frame or None)."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return False, None
+    from service.credential_pipe import shell_identity
+    return True, shell_identity()
+
+
 def decide(environ: Mapping[str, str], parent: int,
            executable: Callable[[int], str] = _parent_executable) -> str:
     """OFF: not the app's backend, or the parent is not Harbor; never watched.
@@ -61,6 +70,13 @@ def decide(environ: Mapping[str, str], parent: int,
     the service is still importing). WATCH: the parent is Harbor and alive."""
     if not environ.get(LAUNCH_NONCE_ENV):
         return OFF
+    linux, shell = _linux_shell()
+    if linux:
+        # The launch frame says which process started this one. An orphan on Linux can be
+        # handed to a process other than pid 1, so any other parent means the card is gone.
+        if shell is None:
+            return OFF
+        return WATCH if parent == shell.pid else GONE
     if parent <= 1:
         return GONE
     try:

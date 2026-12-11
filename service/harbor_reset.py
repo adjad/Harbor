@@ -764,6 +764,17 @@ def names_another_caller(request: Request) -> bool:
         return True
 
 
+def caller_is_shell(request: Request) -> bool:
+    """Linux: the request came over the Unix socket, on a connection Harbor's card opened
+    (service/linux/peers.py). Nothing sits between the two, so a request that names
+    another caller is not the card's."""
+    try:
+        from service.linux.peers import is_shell
+        return is_shell(request) and not names_another_caller(request)
+    except Exception:  # noqa: BLE001 — unproven is refused
+        return False
+
+
 def require_app_caller(request: Request) -> None:
     """The app's own JSON request, from the app that launched this service.
 
@@ -775,6 +786,11 @@ def require_app_caller(request: Request) -> None:
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        if not caller_is_shell(request):
+            raise HTTPException(403, "Only the Harbor app can reset Harbor.")
+        return
     client, server = request.scope.get("client"), request.scope.get("server")
     if (not client or not server or client[0] != "127.0.0.1" or server[0] != "127.0.0.1"
             or not caller_is_parent_app((client[0], int(client[1])), (server[0], int(server[1])))):
@@ -1033,6 +1049,11 @@ def _engine_running(home: Path) -> bool:
 def _service_live(port: int = 8765) -> bool:
     """Whether a Harbor service already answers on its port (an old backend still
     stopping): the restart pass waits for the next start instead of racing it."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        # The card's lock is held until its service has ended too (linux/harbor_shell/launcher.py),
+        # so a service the card started is the only one. Whatever has that port isn't Harbor's.
+        return False
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.2):
             return True
@@ -1423,7 +1444,15 @@ def _remove_legacy_keys_now(home: Path) -> bool:
 
 async def _remove_legacy_keys(home: Path, problems: list[dict]) -> None:
     """The app deletes Harbor's provider keys; their copies under the names from
-    before the rename go here, or the next use would copy a deleted key back."""
+    before the rename go here, or the next use would copy a deleted key back.
+
+    On Linux nothing predates the rename, and no app has a part of its own: what each
+    feature keeps outside Harbor's folder (the keyring) goes here instead."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.linux import capabilities
+        problems.extend({"part": "saved", "detail": line} for line in await capabilities.forget())
+        return
     try:
         ok = await asyncio.wait_for(asyncio.to_thread(_remove_legacy_keys_now, home), 30)
     except Exception:  # noqa: BLE001 — reported; the files below still go
