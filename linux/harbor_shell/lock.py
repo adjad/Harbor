@@ -40,16 +40,44 @@ class Asset:
 
 
 @dataclass(frozen=True)
+class Model:
+    """One pinned GGUF and, when it can read pictures, its vision projector."""
+    id: str
+    label: str
+    context: int
+    file: Asset
+    projector: Asset | None = None
+
+
+@dataclass(frozen=True)
 class Lock:
     doc: dict
 
+    # The first model is the default: what `harbor setup` downloads when nothing has
+    # been chosen for this computer.
     @property
     def model_id(self) -> str:
-        return self.doc["model"]["id"]
+        return self.doc["models"][0]["id"]
 
     @property
     def model_context(self) -> int:
-        return self.doc["model"]["context"]
+        return self.doc["models"][0]["context"]
+
+    @property
+    def models(self) -> tuple[Model, ...]:
+        return tuple(_model(entry) for entry in self.doc["models"])
+
+    @property
+    def embedding(self) -> Model:
+        return _model(self.doc["embedding"])
+
+    @property
+    def selftest(self) -> Model:
+        """A 19 MB model every device answers a fixed prompt with, before a large download."""
+        return _model(self.doc["selftest"])
+
+    def model(self, model_id: str) -> Model | None:
+        return next((entry for entry in self.models if entry.id == model_id), None)
 
     @property
     def engine_root(self) -> str:
@@ -59,23 +87,51 @@ class Lock:
     def engine_server(self) -> str:
         return self.doc["engine"]["server"]
 
+    @property
+    def engine_tag(self) -> str:
+        return self.doc["engine"]["tag"]
+
+    @property
+    def cuda_min_driver(self) -> str:
+        return self.doc["engine"]["cuda"]["min_driver"]
+
     def engine_asset(self, arch: str) -> Asset:
         return _asset(self.doc["engine"], arch)
+
+    def cuda_assets(self, arch: str) -> tuple[Asset, ...]:
+        """The optional NVIDIA engine: the engine itself, then NVIDIA's runtime. Empty
+        where there is none (aarch64)."""
+        engine = self.doc["engine"]
+        return tuple(Asset(entry["name"], entry["size"], entry["sha256"], engine["base_url"] + quote(entry["name"]))
+                     for entry in engine["cuda"]["assets"].get(arch, ()))
 
     def python_asset(self, arch: str) -> Asset:
         return _asset(self.doc["python"], arch)
 
     def model_asset(self) -> Asset:
-        model = self.doc["model"]
-        url = f"https://huggingface.co/{model['repo']}/resolve/{model['revision']}/{quote(model['file'])}"
-        return Asset(model["file"], model["size"], model["sha256"], url)
+        return self.models[0].file
 
     def allowed_urls(self) -> frozenset[str]:
-        urls = {self.model_asset().url}
+        urls = set()
+        for entry in (*self.models, self.embedding, self.selftest):
+            urls.add(entry.file.url)
+            if entry.projector:
+                urls.add(entry.projector.url)
         for arch in ARCHES:
             urls.add(self.engine_asset(arch).url)
             urls.add(self.python_asset(arch).url)
+            urls.update(asset.url for asset in self.cuda_assets(arch))
         return frozenset(urls)
+
+
+def _model(entry: dict) -> Model:
+    base = f"https://huggingface.co/{entry['repo']}/resolve/{entry['revision']}/"
+
+    def asset(part: dict) -> Asset:
+        return Asset(part["file"], part["size"], part["sha256"], base + quote(part["file"]))
+    projector = entry.get("projector")
+    return Model(entry["id"], entry["label"], entry["context"], asset(entry),
+                 asset(projector) if projector else None)
 
 
 def _asset(section: dict, arch: str) -> Asset:
@@ -102,24 +158,49 @@ def _size(value) -> bool:
     return type(value) is int and value > 0
 
 
+def _check_entry(entry, where: str) -> None:
+    _require(isinstance(entry, dict) and set(entry) == {"name", "size", "sha256"}, where)
+    _require(isinstance(entry["name"], str) and _NAME.fullmatch(entry["name"]) is not None, f"{where}.name")
+    _require(_size(entry["size"]), f"{where}.size")
+    _require(isinstance(entry["sha256"], str) and _SHA256.fullmatch(entry["sha256"]) is not None, f"{where}.sha256")
+
+
 def _check_assets(section: dict, where: str) -> None:
     assets = section.get("assets")
     _require(isinstance(assets, dict) and set(assets) == set(ARCHES), f"{where}.assets")
     for arch, entry in assets.items():
-        _require(isinstance(entry, dict) and set(entry) == {"name", "size", "sha256"}, f"{where}.assets.{arch}")
-        _require(isinstance(entry["name"], str) and _NAME.fullmatch(entry["name"]) is not None,
-                 f"{where}.assets.{arch}.name")
-        _require(_size(entry["size"]), f"{where}.assets.{arch}.size")
-        _require(isinstance(entry["sha256"], str) and _SHA256.fullmatch(entry["sha256"]) is not None,
-                 f"{where}.assets.{arch}.sha256")
+        _check_entry(entry, f"{where}.assets.{arch}")
+
+
+def _check_file(part: dict, where: str) -> None:
+    _require(isinstance(part["file"], str) and _NAME.fullmatch(part["file"]) is not None
+             and part["file"].endswith(".gguf"), f"{where}.file")
+    _require(_size(part["size"]), f"{where}.size")
+    _require(isinstance(part["sha256"], str) and _SHA256.fullmatch(part["sha256"]) is not None, f"{where}.sha256")
+
+
+def _check_model(model, where: str) -> None:
+    _require(isinstance(model, dict) and set(model) - {"projector"} == {
+        "id", "label", "license", "repo", "revision", "file", "size", "sha256", "context"}, where)
+    _require(isinstance(model["id"], str) and _MODEL_ID.fullmatch(model["id"]) is not None, f"{where}.id")
+    _require(isinstance(model["label"], str) and bool(model["label"].strip()), f"{where}.label")
+    _require(isinstance(model["repo"], str) and _REPO.fullmatch(model["repo"]) is not None, f"{where}.repo")
+    _require(isinstance(model["revision"], str) and _REVISION.fullmatch(model["revision"]) is not None,
+             f"{where}.revision")
+    _check_file(model, where)
+    _require(type(model["context"]) is int and 128 <= model["context"] <= 262144, f"{where}.context")
+    if "projector" in model:
+        part = model["projector"]
+        _require(isinstance(part, dict) and set(part) == {"file", "size", "sha256"}, f"{where}.projector")
+        _check_file(part, f"{where}.projector")
 
 
 def validate(doc) -> Lock:
-    _require(isinstance(doc, dict) and doc.get("schema") == 1
-             and set(doc) == {"schema", "engine", "model", "python"}, "document")
-    engine, model, python = doc["engine"], doc["model"], doc["python"]
+    _require(isinstance(doc, dict) and doc.get("schema") == 2
+             and set(doc) == {"schema", "engine", "models", "embedding", "selftest", "python"}, "document")
+    engine, models, python = doc["engine"], doc["models"], doc["python"]
     _require(isinstance(engine, dict)
-             and set(engine) == {"name", "license", "tag", "base_url", "root", "server", "assets"}, "engine")
+             and set(engine) == {"name", "license", "tag", "base_url", "root", "server", "assets", "cuda"}, "engine")
     _require(isinstance(engine["tag"], str) and re.fullmatch(r"b[0-9]+", engine["tag"]) is not None, "engine.tag")
     _require(isinstance(engine["base_url"], str) and _BASE_URLS["engine"].fullmatch(engine["base_url"]) is not None
              and engine["base_url"].endswith(f"/{engine['tag']}/"), "engine.base_url")
@@ -127,17 +208,27 @@ def validate(doc) -> Lock:
     _require(engine["server"] == "llama-server", "engine.server")
     _check_assets(engine, "engine")
 
-    _require(isinstance(model, dict) and set(model) == {
-        "id", "license", "repo", "revision", "file", "size", "sha256", "context"}, "model")
-    _require(isinstance(model["id"], str) and _MODEL_ID.fullmatch(model["id"]) is not None, "model.id")
-    _require(isinstance(model["repo"], str) and _REPO.fullmatch(model["repo"]) is not None, "model.repo")
-    _require(isinstance(model["revision"], str) and _REVISION.fullmatch(model["revision"]) is not None,
-             "model.revision")
-    _require(isinstance(model["file"], str) and _NAME.fullmatch(model["file"]) is not None
-             and model["file"].endswith(".gguf"), "model.file")
-    _require(_size(model["size"]), "model.size")
-    _require(isinstance(model["sha256"], str) and _SHA256.fullmatch(model["sha256"]) is not None, "model.sha256")
-    _require(type(model["context"]) is int and 2048 <= model["context"] <= 262144, "model.context")
+    cuda = engine["cuda"]
+    _require(isinstance(cuda, dict) and set(cuda) == {"license", "min_driver", "assets"}, "engine.cuda")
+    _require(isinstance(cuda["min_driver"], str)
+             and re.fullmatch(r"[0-9]+(\.[0-9]+){1,2}", cuda["min_driver"]) is not None, "engine.cuda.min_driver")
+    _require(isinstance(cuda["assets"], dict) and set(cuda["assets"]) <= set(ARCHES), "engine.cuda.assets")
+    for arch, entries in cuda["assets"].items():
+        _require(isinstance(entries, list) and len(entries) == 2, f"engine.cuda.assets.{arch}")
+        for index, entry in enumerate(entries):
+            _check_entry(entry, f"engine.cuda.assets.{arch}.{index}")
+
+    _require(isinstance(models, list) and bool(models), "models")
+    for index, model in enumerate(models):
+        _check_model(model, f"models.{index}")
+        # Harbor's tools need this much context.
+        _require(model["context"] >= 8192, f"models.{index}.context")
+    _check_model(doc["embedding"], "embedding")
+    _check_model(doc["selftest"], "selftest")
+    everything = [*models, doc["embedding"], doc["selftest"]]
+    _require(len({model["id"] for model in everything}) == len(everything), "model ids (repeated)")
+    files = [part["file"] for model in everything for part in (model, model.get("projector")) if part]
+    _require(len(set(files)) == len(files), "model files (repeated)")
 
     _require(isinstance(python, dict)
              and set(python) == {"name", "license", "version", "release", "base_url", "assets"}, "python")
@@ -148,7 +239,7 @@ def validate(doc) -> Lock:
     _check_assets(python, "python")
     for arch, entry in python["assets"].items():
         _require(entry["name"].startswith(f"cpython-{python['version']}+{python['release']}-")
-                 and entry["name"].endswith("-unknown-linux-gnu-install_only.tar.gz"), f"python.assets.{arch}.name")
+                 and entry["name"].endswith("-unknown-linux-gnu-install_only_stripped.tar.gz"), f"python.assets.{arch}.name")
     return Lock(doc)
 
 

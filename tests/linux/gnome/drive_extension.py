@@ -42,7 +42,7 @@ def check(name, ok, detail=""):
         failures.append(name)
 
 
-def call(path, iface, method, signature=None, *args, reply=None):
+def call(path, iface, method, signature=None, *args, reply=None, dest=gnome.SHELL_NAME):
     """Returns (value, error text), spinning the loop so the GTK window keeps answering the shell."""
     box: dict = {}
 
@@ -52,7 +52,7 @@ def call(path, iface, method, signature=None, *args, reply=None):
         except GLib.Error as e:
             box["e"] = e.message
 
-    bus.call(gnome.SHELL_NAME, path, iface, method, GLib.Variant(signature, args) if signature else None,
+    bus.call(dest, path, iface, method, GLib.Variant(signature, args) if signature else None,
              GLib.VariantType(reply) if reply else None, Gio.DBusCallFlags.NONE, 5000, None, done)
     spin(lambda: box, 8)
     return box.get("v"), box.get("e", "" if "v" in box else "no answer")
@@ -105,10 +105,11 @@ app.connect("activate", activate)
 app.register(None)
 app.activate()
 
-seen = {"edge": [], "key": [], "button": [], "changed": []}
+seen = {"edge": [], "key": [], "button": [], "chosen": [], "changed": []}
 ext = gnome.GnomeExtension(
     bus, edge=seen["edge"].append, key=seen["key"].append,
-    button=lambda b, m: seen["button"].append((b, m)), changed=seen["changed"].append,
+    button=lambda b, m: seen["button"].append((b, m)), chosen=seen["chosen"].append,
+    changed=seen["changed"].append,
 )
 
 check("the extension's bus name appears", spin(lambda: ext.present, 60), "extension not loaded")
@@ -120,7 +121,7 @@ check("changed(True) reported", seen["changed"][:1] == [True])
 check("the card window is listed", spin(lambda: my_card() is not None, 20))
 
 v, e = shell_call("Version", reply="(i)")
-check("Version is 1", v == (1,), e)
+check("Version is 2", v == (2,), e)
 v, e = call(gnome.WINDOWS_PATH, gnome.WINDOWS_IFACE, "List", reply="(s)")
 check("the owner may list windows", v is not None, e)
 
@@ -173,6 +174,89 @@ v, e = shell_call("GrabKeys", "(b)", True)
 check("GrabKeys is accepted", e == "", e)
 v, e = shell_call("GrabKeys", "(b)", False)
 check("GrabKeys off is accepted", e == "", e)
+
+
+def in_shell(code: str):
+    """Runs a line inside the shell, which run.sh starts with that allowed. Only a test may."""
+    v, e = call("/org/gnome/Shell", "org.gnome.Shell", "Eval", "(s)", code, reply="(bs)", dest="org.gnome.Shell")
+    if not v or not v[0]:
+        return f"could not run in the shell: {v} {e}"
+    return json.loads(v[1]) if v[1] else None
+
+
+made = in_shell("""(() => {
+    const {Clutter, GLib} = imports.gi;
+    const seat = Clutter.get_default_backend().get_default_seat();
+    const finger = seat.create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const mouse = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const where = () => {
+        const b = Main.panel.statusArea['harbor-assistant'];
+        const [x, y] = b.get_transformed_position(), [w, h] = b.get_transformed_size();
+        return [x + w / 2, y + h / 2];
+    };
+    globalThis.harborTest = {
+        down: () => finger.notify_touch_down(now(), 0, ...where()),
+        slide: () => finger.notify_touch_motion(now(), 0, 300, 600),
+        up: () => finger.notify_touch_up(now(), 0),
+        press: n => {
+            mouse.notify_absolute_motion(now(), ...where());
+            mouse.notify_button(now(), n, Clutter.ButtonState.PRESSED);
+            mouse.notify_button(now(), n, Clutter.ButtonState.RELEASED);
+        },
+    };
+    return true;
+})()""")
+check("a finger and a mouse can be pretended", made is True, made)
+
+
+def does(*steps, wait=0.15):
+    for step in steps:
+        got = in_shell(f"(() => {{ harborTest.{step}; return true; }})()")
+        if got is not True:
+            print(f"  {step}: {got}", flush=True)
+        spin(lambda: False, wait)
+
+
+def rows():
+    return in_shell("Main.panel.menuManager.activeMenu ? Main.panel.menuManager.activeMenu._getMenuItems()"
+                    ".map(i => i.label ? i.label.text : '') : []")
+
+
+seen["button"].clear()
+does("down()", "up()")
+check("a tap on the button is a click", spin(lambda: [b for b, _ in seen["button"]] == [1], 3), seen["button"])
+does("down()", "slide()", "up()")
+spin(lambda: False, 0.7)
+check("a finger that slides off it is not", len(seen["button"]) == 1, seen["button"])
+does("press(3)")
+check("without a menu, a right press is told to Harbor", spin(lambda: seen["button"][1:] and seen["button"][1][0] == 3, 3),
+      seen["button"])
+seen["button"].clear()
+
+ext.set_menu([("ask", "Ask Harbor"), ("", ""), ("quit", "Quit Harbor")])
+does("press(3)")
+check("a right press opens its menu", spin(lambda: rows() == ["Ask Harbor", "", "Quit Harbor"], 3), rows())
+picture = Path(os.environ.get("HARBOR_SHOT_DIR", ".")) / "button-menu.png"
+call("/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot", "(bbs)", False, False, str(picture), reply="(bs)")
+ext.set_menu([("quit", "Quit Harbor"), ("", ""), ("restart", "Start Harbor again")])
+spin(lambda: False, 1)
+check("new rows wait while the menu is open", rows() == ["Ask Harbor", "", "Quit Harbor"], rows())
+in_shell("Main.panel.menuManager.activeMenu._getMenuItems()[2].activate(null), true")
+check("choosing a row tells Harbor which", spin(lambda: seen["chosen"] == ["quit"], 3), seen["chosen"])
+check("and closes the menu", spin(lambda: rows() == [], 3), rows())
+check("a right press is no click then", seen["button"] == [], seen["button"])
+spin(lambda: False, 0.5)
+does("down()", wait=0.9)
+check("holding a finger on it opens the menu too, with the new rows",
+      spin(lambda: rows() == ["Quit Harbor", "", "Start Harbor again"], 3), rows())
+does("up()")
+check("and lifting it is no click", seen["button"] == [], seen["button"])
+ext.set_menu([])
+check("an empty menu closes", spin(lambda: rows() == [], 3), rows())
+does("press(1)", "press(2)")
+check("the left and middle buttons still click", spin(lambda: [b for b, _ in seen["button"]] == [1, 2], 3), seen["button"])
+
 v, e = shell_call("ClearCard")
 check("ClearCard is accepted", e == "", e)
 

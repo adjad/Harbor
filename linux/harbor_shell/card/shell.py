@@ -56,6 +56,9 @@ class Shell:
             return
         gnome.install(source, done, connection=self._app.bus)
 
+    def remove_extension(self) -> str:
+        return gnome.remove()
+
     def autostart(self) -> bool:
         return autostart.enabled()
 

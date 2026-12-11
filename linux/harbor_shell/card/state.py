@@ -73,6 +73,10 @@ class CardState:
             if not self._holds and not self.inside:
                 self._left_at = self._now()       # the wait starts when the last reason goes
 
+    def holds(self, page: str) -> list[str]:
+        """What one page gave as reasons to stay open."""
+        return [reason for reason in self._holds if reason.startswith(page + ":")]
+
     def holding(self, reason: str) -> bool:
         return reason in self._holds
 

@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 
-from harbor_shell.card import autostart, backend, notices  # noqa: E402
+from harbor_shell.card import aloud, autostart, backend, notices  # noqa: E402
 from harbor_shell.card.backend import Api, Service  # noqa: E402
 from harbor_shell.card.clipboard import READ, WRITE, Clipboard  # noqa: E402
 from harbor_shell.card.settings import Settings  # noqa: E402
@@ -472,6 +472,109 @@ def test_the_service_is_watched_and_can_be_started_again(server):
     assert made[2].stopped and not service.thread.is_alive()
 
 
+@pytest.mark.parametrize("before", [None, (1, "old key")])
+def test_what_was_asked_before_a_restart_never_reaches_the_service_after_it(monkeypatch, before):
+    """However late its thread gets to run."""
+    waiting, opened, got = [], [], []
+
+    class Late:
+        def __init__(self, target, **_more):
+            self.start = lambda: waiting.append(target)
+
+    def refuse(address, timeout):
+        opened.append(address)
+        raise ConnectionError
+
+    monkeypatch.setattr(backend.threading, "Thread", Late)
+    monkeypatch.setattr(backend, "connection", refuse)
+    api = Api(lambda fn, *args: fn(*args))
+    if before:
+        api.connect_to(*before)
+    api.put("/name", {"name": "old"}, lambda *answer: got.append(answer))
+    api.stream("/agent", {}, got.append, lambda *answer: got.append(answer))
+    api.connect_to(2, "new key")
+    for run in waiting:
+        run()
+    assert got == [(0, None), (0, None)] and 2 not in opened and len(opened) == (2 if before else 0)
+
+
+def test_after_a_reset_the_card_forgets_before_anything_can_reach_the_new_service(server):
+    loop, made, order, started = Loop(), [], [], []
+    left = [None, None, ["One file could not be deleted."]]
+
+    def start(_say, _agreed):
+        made.append(FakeLauncher(server.server_port))
+        if len(made) > 1:               # an older launcher has no word about resets
+            made[-1].reset_problems = left[len(made) - 1]
+        return made[-1]
+
+    service = Service(start, loop.post)
+    connect = service.api.connect_to
+    service.api.connect_to = lambda *where: (order.append("connected"), connect(*where))
+    service.events.on("was_reset", lambda e: order.append(e["left"]))
+    service.events.on("changed", lambda _e: started.append(1))
+    service.begin()
+    loop.until(lambda: started)
+    for again in (2, 3):
+        answers = []
+        service.restart(answers.append)
+        loop.until(lambda: answers)
+        assert answers == [""] and len(made) == again
+    assert order == ["connected", "connected", left[2], "connected"], "any other restart forgets nothing"
+    service.close()
+
+
+def test_the_card_forgets_before_the_launcher_can_end_a_reset(server):
+    """The launcher deletes the service's mark once the reset is over; quitting after that and before
+    the card has forgotten must not leave the card's files."""
+    loop, order, started = Loop(), [], []
+    launcher = FakeLauncher(server.server_port)
+    launcher.reset_problems = ["One file could not be deleted."]
+
+    def start(_say, _agreed):
+        order.append("launcher")
+        return launcher
+
+    service = Service(start, loop.post, reset_due=lambda: True)
+    service.events.on("was_reset", lambda e: order.append((e["left"], e["forgotten"])))
+    service.events.on("changed", lambda _e: started.append(1))
+    service.begin()
+    loop.until(lambda: started)
+    assert order == [(None, False), "launcher", (["One file could not be deleted."], True)]
+    service.close()
+
+
+def test_without_a_reset_marker_nothing_is_forgotten(server):
+    loop, heard, started = Loop(), [], []
+    service = Service(lambda _say, _agreed: FakeLauncher(server.server_port), loop.post, reset_due=lambda: False)
+    service.events.on("was_reset", heard.append)
+    service.events.on("changed", lambda _e: started.append(1))
+    service.begin()
+    loop.until(lambda: started)
+    assert heard == []
+    service.close()
+
+
+def test_the_mark_is_looked_for_where_the_service_keeps_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path))
+    assert backend._reset_marker() is False
+    (tmp_path / ".reset-pending").write_text("{}")
+    assert backend._reset_marker() is True
+
+
+def test_quitting_while_the_card_forgets_does_not_wait_for_it(server):
+    posted = []
+    launcher = FakeLauncher(server.server_port)
+    launcher.reset_problems = []
+    service = Service(lambda _say, _agreed: launcher, lambda fn, *args: posted.append(fn))
+    service.begin()
+    end = time.monotonic() + 5
+    while not any(fn.__name__ == "tell" for fn in posted) and time.monotonic() < end:
+        time.sleep(0.01)
+    service.close()
+    assert not service.thread.is_alive() and launcher.stopped and service.state()["state"] != "ready"
+
+
 def test_a_service_that_cannot_start_says_why_and_keeps_the_card(server):
     loop, tries = Loop(), []
 
@@ -653,6 +756,20 @@ def test_reading_the_clipboard_asks_each_time_and_a_no_sends_nothing():
     assert board.answers.pop() == {"action_id": "a1", "ok": True, "text": "a phone number"}
 
 
+def test_text_that_was_being_read_at_a_reset_is_not_handed_on():
+    board, reads = Board(), []
+    board.requests._paste = reads.append
+    board.send(READ)
+    board.questions[0](Answer(True))
+    board.requests.forget()
+    reads[0]("a phone number")
+    assert board.answers == []
+    board.send(READ)
+    board.questions[1](Answer(True))
+    reads[1]("new text")
+    assert board.answers == [{"action_id": "a1", "ok": True, "text": "new text"}]
+
+
 def test_a_picture_on_the_clipboard_is_not_text_and_a_request_without_a_name_is_ignored():
     board = Board(holds=None)
     board.send(READ)
@@ -675,6 +792,13 @@ def test_a_notification_the_service_asks_for_keeps_its_words_and_buttons():
     request = notices.pressed("snooze", {**notice.info, "page": notice.page})
     assert (request.path, request.body) == ("/linux/notify", {"notice": "n1", "action": "snooze"})
     assert notices.pressed("default", {**notice.info, "page": "day"}).page == "day"
+
+
+def test_a_button_that_did_nothing_says_why_only_when_the_service_does():
+    late = "That notification had run out, so nothing was done."
+    assert notices.refusal({"ok": False, "error": late}) == late
+    for answer in ({"ok": False}, {"ok": True}, {"ok": True, "error": "x"}, {"ok": False, "error": 3}, None, []):
+        assert notices.refusal(answer) == ""
 
 
 def test_a_late_or_broken_request_to_notify_is_not_shown():
@@ -842,3 +966,13 @@ def test_the_edge_arms_and_opens_exactly_as_on_the_mac():
             assert edge.should_open(zone, s["down"], s["collapsed"]) == s["opens"], history
             if n == 0 and not s["collapsed"]:
                 edge.did_collapse(s["zone"])
+
+
+# ---- what may be said aloud
+
+@pytest.mark.parametrize("asked, wanted", [
+    ("object:announcement", True), ("Object:Announcement:", True), ("object:announcement:polite", True),
+    ("object", True), ("object:", True), ("", True), ("object:state-changed:focused", False), ("window:activate", False)])
+def test_only_a_program_that_asked_for_announcements_counts_as_listening(asked, wanted):
+    assert aloud.wants_announcements([asked]) is wanted
+    assert aloud.wants_announcements([]) is False

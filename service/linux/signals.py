@@ -376,6 +376,9 @@ def _read_lock() -> tuple[bool | None, str]:
             locked = _ask_lock(which, probe)
         except Exception:  # noqa: BLE001 - what went wrong may be hiding a lock
             log.debug("lock probe failed", exc_info=True)
+        with _lock:                             # answered: no longer out, before anyone hears it
+            if _lock_probes.get(backend) is threading.current_thread():
+                del _lock_probes[backend]
         said.put((backend, locked))
 
     asks = (("logind", "system", _lock_logind), ("screensaver", "session", _lock_savers))

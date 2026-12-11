@@ -35,28 +35,40 @@ def test_repository_lock_is_valid_and_matches_the_contract():
     assert model.size == 3349516256
     engine = pinned.engine_asset("x86_64")
     assert engine.url == ("https://github.com/ggml-org/llama.cpp/releases/download/b12977/"
-                          "llama-b12977-bin-ubuntu-x64.tar.gz")
-    assert engine.size == 23770604
+                          "llama-b12977-bin-ubuntu-vulkan-x64.tar.gz")
+    assert engine.size == 36505403
     python = pinned.python_asset("aarch64")
     assert "%2B" in python.url and "+" not in python.url
-    assert len(pinned.allowed_urls()) == 5
+    # Two chat models with their picture readers, the search and test models, two engines, two
+    # Pythons and the NVIDIA engine's two files: nothing else can ever be downloaded.
+    assert len(pinned.allowed_urls()) == 12
+    assert [model.id for model in pinned.models] == ["gemma-4-E2B-it-qat-q4_0", "gemma-4-E4B-it-qat-q4_0"]
+    assert all(model.projector for model in pinned.models)
+    assert len(pinned.cuda_assets("x86_64")) == 2 and pinned.cuda_assets("aarch64") == ()
 
 
 @pytest.mark.parametrize("mutate", [
-    lambda d: d["model"].__setitem__("sha256", "TODO"),
+    lambda d: d["models"][0].__setitem__("sha256", "TODO"),
     lambda d: d["engine"]["assets"]["x86_64"].__setitem__("sha256", "TODO-compute-after-download"),
     lambda d: d["python"]["assets"]["aarch64"].__setitem__("size", 0),
-    lambda d: d["engine"]["assets"]["x86_64"].__setitem__("size", "23770604"),
+    lambda d: d["engine"]["assets"]["x86_64"].__setitem__("size", "36505403"),
     lambda d: d["engine"].__setitem__("base_url", "http://github.com/ggml-org/llama.cpp/releases/download/b12977/"),
     lambda d: d["engine"].__setitem__("base_url", "https://example.org/ggml-org/llama.cpp/releases/download/b12977/"),
     lambda d: d["python"].__setitem__("base_url",
                                       "https://github.com/someone/python-build-standalone/releases/download/20261201/"),
     lambda d: d["engine"]["assets"].pop("aarch64"),
     lambda d: d["engine"]["assets"]["x86_64"].__setitem__("name", "../llama-server"),
-    lambda d: d["model"].__setitem__("revision", "main"),
-    lambda d: d["model"].__setitem__("extra", 1),
+    lambda d: d["models"][1].__setitem__("revision", "main"),
+    lambda d: d["models"][0].__setitem__("extra", 1),
+    lambda d: d["models"][0]["projector"].__setitem__("sha256", "0"),
+    lambda d: d["models"].append(d["models"][0]),
+    lambda d: d.__setitem__("models", []),
+    lambda d: d.pop("embedding"),
+    lambda d: d["selftest"].__setitem__("repo", "../elsewhere"),
+    lambda d: d["engine"]["cuda"]["assets"]["x86_64"][0].__setitem__("name", "../x.tar.gz"),
+    lambda d: d["engine"]["cuda"].__setitem__("min_driver", "new"),
     lambda d: d["python"].__setitem__("version", "3.12.9"),
-    lambda d: d.__setitem__("schema", 2),
+    lambda d: d.__setitem__("schema", 1),
 ])
 def test_invalid_lock_is_refused(mutate):
     doc = copy.deepcopy(_doc())
@@ -187,6 +199,16 @@ def test_verified_rehashes_when_the_file_changes(tmp_path):
     dest.write_bytes(PAYLOAD[:-1] + b"?")      # same size, new content
     os.utime(dest, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
     assert not fetch.verified(dest, _asset())
+
+
+def test_a_model_in_a_folder_harbor_cannot_write_to_is_read_once(tmp_path, monkeypatch):
+    """No stamp can be left there, and this check runs before every start of the engine."""
+    dest, read, real = tmp_path / "m.gguf", [], fetch.sha256_file
+    dest.write_bytes(PAYLOAD)
+    monkeypatch.setattr(fetch, "_stamp_path", lambda path: tmp_path / "missing" / "stamp")
+    monkeypatch.setattr(fetch, "sha256_file", lambda path: read.append(path) or real(path))
+    assert fetch.verified(dest, _asset()) and fetch.verified(dest, _asset())
+    assert len(read) == 1 and not fetch.stamped(dest, _asset())
 
 
 def test_redirects_to_plain_http_are_refused():
