@@ -408,11 +408,11 @@ def test_a_web_page_can_use_none_of_it(client, path):
 
 def test_the_list_of_what_is_wrong_is_never_about_a_mac(monkeypatch):
     from service.linux.features import meeting as meeting_feature, voice as voice_feature
-    monkeypatch.setattr(capture, "problem", lambda **_: capture.CaptureError(capture.NO_MICROPHONE))
+    monkeypatch.setattr(capture, "known_problem", lambda: capture.CaptureError(capture.NO_MICROPHONE))
     for ready in (True, False):
         monkeypatch.setattr(models, "ears_ready", lambda: ready)
         monkeypatch.setattr(models, "voices_ready", lambda: ready)
         rows = voice_feature.doctor() + meeting_feature.doctor()
-        assert all(state in ("ok", "limited", "missing") and text.endswith(".") for _, state, text, *_ in rows)
-        assert not any(word in text for _, _, text, *_ in rows for word in ("Mac", "notch", "System Settings"))
+        assert all(state in ("ok", "limited", "missing") and text.endswith(".") for _, state, text in rows)
+        assert not any(word in text for _, _, text in rows for word in ("Mac", "notch", "System Settings"))
     assert voice_feature.tools() == {"text_to_speech": speaking.NO_VOICE}

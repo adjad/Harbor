@@ -5,7 +5,10 @@ from service.linux.voice import models, ocr, packs
 
 
 def register() -> None:
-    from service.setup.extras import Extra, Status, register as add
+    try:
+        from service.setup.extras import Extra, Status, register as add
+    except ModuleNotFoundError:         # the page that lists them comes with the pages part
+        return
 
     def entry(extra_id: str, title: str, detail: str, order: int, download: packs.Download) -> None:
         def status() -> Status:

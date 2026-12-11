@@ -116,16 +116,31 @@ def devices(*, fresh: bool = False) -> Devices:
     return found
 
 
-def problem(*, fresh: bool = False) -> CaptureError | None:
-    """Why the microphone can't be used now, or None."""
+def known() -> Devices | None:
+    """The last answer, however old, without asking; None before the first."""
+    return _seen[1] if _seen is not None else None
+
+
+def _trouble(found: Devices | None) -> CaptureError | None:
     if not (shutil.which("pw-record") or shutil.which("parec")):
         return CaptureError(NO_RECORDER, "install_recorder")
-    found = devices(fresh=fresh)
+    if found is None:
+        return None
     if not found.reachable:
         return CaptureError(NO_SOUND_SYSTEM)
     if not found.microphone:
         return CaptureError(NO_MICROPHONE, "sound_settings")
     return None
+
+
+def known_problem() -> CaptureError | None:
+    """problem() from the last answer, for callers that must not wait."""
+    return _trouble(known())
+
+
+def problem(*, fresh: bool = False) -> CaptureError | None:
+    """Why the microphone can't be used now, or None. Blocks briefly."""
+    return _trouble(None) or _trouble(devices(fresh=fresh))
 
 
 _raw_option: dict[str, list[str]] = {}

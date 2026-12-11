@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 
 AREA = "voice"
+TOOLS = {"text_to_speech": ()}
 
 
 def tools() -> dict[str, str]:
@@ -11,11 +12,12 @@ def tools() -> dict[str, str]:
     return {"text_to_speech": "" if models.voices_ready() or speaking.system_voice() else speaking.NO_VOICE}
 
 
-def doctor() -> list[tuple]:
+def doctor() -> list[tuple[str, str, str]]:
     from service.linux.voice import capture, hearing, models, speaking
-    trouble = capture.problem()
+    trouble, found = capture.known_problem(), capture.known()
     rows = [("microphone", "missing", str(trouble)) if trouble
-            else ("microphone", "ok", f"Harbor can use {capture.devices().microphone}."),
+            else ("microphone", "ok", f"Harbor can use {found.microphone}." if found
+                  else "Harbor checks for a microphone when you ask by voice."),
             ("ask by voice", "ok", "The speech model is downloaded. It runs on this computer.") if models.ears_ready()
             else ("ask by voice", "missing", hearing.NEEDS_MODEL)]
     if models.voices_ready():
@@ -27,7 +29,7 @@ def doctor() -> list[tuple]:
         rows.append(("read aloud", "missing", speaking.NO_VOICE))
     from service.linux.voice import ocr, readers
     if not ocr.installed():
-        rows.append(("text in pictures", "missing", readers.NO_TESSERACT, ("tesseract",)))
+        rows.append(("text in pictures", "missing", readers.NO_TESSERACT))
     elif not ocr.ready():
         rows.append(("text in pictures", "missing", ocr.NEEDS_DATA))
     else:
@@ -36,9 +38,11 @@ def doctor() -> list[tuple]:
 
 
 def start(app) -> None:
-    from service.linux.voice import downloads, tool
+    from service.linux import capabilities
+    from service.linux.voice import capture, downloads, tool
     tool.loop = asyncio.get_running_loop()
     downloads.register()
+    capabilities.background(asyncio.to_thread(capture.devices), "look for a microphone")
 
 
 def routers() -> list:
