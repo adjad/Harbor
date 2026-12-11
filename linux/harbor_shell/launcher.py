@@ -43,7 +43,7 @@ RESERVED_PORTS = frozenset({8000, 8765, 8791})
 PRODUCTION_SERVICE_PORT = 8765
 ENGINE_START_TIMEOUT = 600      # loading 3 GB on a slow disk and CPU
 SERVICE_START_TIMEOUT = 180
-STOP_TIMEOUT = 8
+STOP_TIMEOUT = 12     # the service may take 3 s to finish a send, after 2 s for open requests
 LOG_TAIL_LINES = 40
 MAX_THREADS = 8
 
