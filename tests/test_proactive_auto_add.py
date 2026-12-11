@@ -611,7 +611,7 @@ def test_a_clocked_deadline_is_reminded_the_morning_of_and_three_hours_before(st
 
     import service.assistant.outbox as outbox
     monkeypatch.setattr(outbox, "request", fake_request)
-    monkeypatch.setattr(autoadd, "_app_connected_now", lambda: True)
+    monkeypatch.setattr(autoadd, "_app_connected_now", lambda kind: True)
     monkeypatch.setattr(autoadd, "_reminder_problem", lambda: None, raising=False)
     from service.proactive import executor
     monkeypatch.setattr(executor, "_reminder_problem", lambda: None)
@@ -643,7 +643,7 @@ def test_a_deadline_whose_second_alert_misses_keeps_the_first_as_harbors_with_un
 
     import service.assistant.outbox as outbox
     monkeypatch.setattr(outbox, "request", fake_request)
-    monkeypatch.setattr(autoadd, "_app_connected_now", lambda: True)
+    monkeypatch.setattr(autoadd, "_app_connected_now", lambda kind: True)
     monkeypatch.setattr(autoadd, "_reminder_problem", lambda: None, raising=False)
     monkeypatch.setattr(executor, "_reminder_problem", lambda: None)
 
