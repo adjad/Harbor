@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle
+from service import hostplatform, idle
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -346,6 +346,14 @@ async def _poll_codex() -> None:
         await hub.publish(event)
 
 
+def _may_run_unasked() -> bool:
+    """Whether the check-in and the Daily Summary may run with nobody asking. On a Mac only
+    while the app is connected, because only the app reads the sources. On Linux the service
+    reads them itself, and what it publishes waits in the store for the next card: one from an
+    earlier day is dropped there (quiet_hold.stale)."""
+    return hostplatform.IS_LINUX or hub.has_subscribers
+
+
 async def _checkin_tick(now: float | None = None) -> None:
     from service.assistant import checkin
     from service.attention.detectors import local_timezone
@@ -353,7 +361,7 @@ async def _checkin_tick(now: float | None = None) -> None:
     zone = local_timezone() or "UTC"
     day = checkin.local_day(now, zone)
     checkin.carry_forward(assistant_store, day, zone, now=now)
-    if not checkin.is_due(now, zone) or not hub.has_subscribers or idle.foreground_busy():
+    if not checkin.is_due(now, zone) or not _may_run_unasked() or idle.foreground_busy():
         return
     record = checkin.day_record(day)
     if record.get("completed_at") is not None or record.get("notified_at") is not None:
@@ -765,13 +773,13 @@ def _start_daily_brief() -> asyncio.Task | None:
     """Start the due Daily Summary run in the background, at most one at a time.
 
     Never while the user is waiting on a turn or still chatting, and never before
-    the app is connected: only the app can read Calendar, Reminders, Mail and
-    Messages, so a run without it could only hold back, and would spend a retry
+    the app is connected (on a Mac): only the app can read Calendar, Reminders, Mail
+    and Messages, so a run without it could only hold back, and would spend a retry
     doing so."""
     global _brief_task
     if _brief_task is not None and not _brief_task.done():
         return None
-    if idle.foreground_busy() or not hub.has_subscribers:
+    if idle.foreground_busy() or not _may_run_unasked():
         return None
     slot = _pending_slot(datetime.now())
     if slot is None:
@@ -852,7 +860,7 @@ def _start_day_one_recompose() -> asyncio.Task | None:
     global _brief_task
     if _brief_task is not None and not _brief_task.done():
         return None
-    if idle.foreground_busy() or not hub.has_subscribers:
+    if idle.foreground_busy() or not _may_run_unasked():
         return None
     pending = _pending_recompose(datetime.now())
     if pending is None or _held_for_chat():
