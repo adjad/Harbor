@@ -3395,6 +3395,25 @@ def _linux_runs_what_it_is_given(name: str) -> bool:
         return False
 
 
+_LINUX_HEAD_BYTES = 4096
+_LINUX_LAUNCHER_HEADINGS = (b"[desktop entry]", b"[kde desktop entry]", b"[internetshortcut]")
+
+
+def _linux_launcher_heading(start: bytes) -> bool:
+    """Whether a file's first line that says anything is a launcher's heading, in any case:
+    blank lines and comments ("#" or ";") before it are skipped, as the desktop's readers skip
+    them. Comments that fill all that was read count as a launcher: nothing says it isn't."""
+    lines = start[:_LINUX_HEAD_BYTES].removeprefix(b"\xef\xbb\xbf").splitlines()
+    for number, line in enumerate(lines):
+        line = line.strip()
+        if not line or line.startswith((b"#", b";")):
+            continue
+        if number == len(lines) - 1 and len(start) > _LINUX_HEAD_BYTES:
+            return True                         # cut off: the heading may go on
+        return line.lower().startswith(_LINUX_LAUNCHER_HEADINGS)
+    return len(start) > _LINUX_HEAD_BYTES
+
+
 def _linux_active_path(raw: str) -> str | None:
     """Why opening this file could run something, or None. Judged where it really points, by
     name and by its execute permission. A file Harbor cannot look at counts as one that runs."""
@@ -3421,9 +3440,8 @@ def _linux_active_path(raw: str) -> str | None:
             if info.st_mode & 0o111:
                 return runs
             with open(real, "rb") as file:            # a launcher or a program by any name
-                start = file.read(64)
-            if start.startswith((b"\x7fELF", b"MZ", b"#!")) or start.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(
-                    (b"[Desktop Entry]", b"[KDE Desktop Entry]", b"[InternetShortcut]")):
+                start = file.read(_LINUX_HEAD_BYTES + 1)
+            if start.startswith((b"\x7fELF", b"MZ", b"#!")) or _linux_launcher_heading(start):
                 return runs
     except (OSError, RuntimeError, ValueError):
         return unknown
