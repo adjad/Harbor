@@ -455,6 +455,14 @@ def plasma(monkeypatch, report, **kw):
     return fake
 
 
+def test_kwin_takes_its_report_only_from_kwin(plasma_env, monkeypatch):
+    fake = plasma(monkeypatch, {"windows": [kde_window(UUID_A)]})
+    fake.bus.owners[KWIN] = ":1.77"                  # the report below comes from :1.9, not KWin
+    with pytest.raises(WindowError, match="did not report back"):
+        kwin.KWin().list()
+    assert fake.bus.listened == [":1.77"]
+
+
 def test_kwin_lists_windows_through_a_private_script(plasma_env, monkeypatch):
     fake = plasma(monkeypatch, {"windows": [
         kde_window(UUID_A, focused=True, title=HOSTILE), kde_window(UUID_B, minimized=True, visible=False)]})

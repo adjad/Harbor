@@ -1,7 +1,6 @@
 """service/linux/bus.py against a real dbus-daemon."""
 from __future__ import annotations
 
-import os
 import subprocess
 import threading
 import time
@@ -44,23 +43,38 @@ def _emit(mock, text):
 
 
 def test_a_signal_is_received_and_waiting_ends(mock):
-    with bus.connect() as b, b.incoming(path=PATH, member="Said", interface=IFACE) as wait:
-        _emit(mock, "hello")
-        sender, values = wait(5)
-        assert sender.startswith(":") and values == ("hello",)
-        started = time.monotonic()
-        assert wait(0.2) is None and time.monotonic() - started < 2
+    with bus.connect() as b:
+        owner = b.owner(NAME)
+        with b.incoming(path=PATH, member="Said", interface=IFACE, sender=owner) as wait:
+            _emit(mock, "hello")
+            sender, values = wait(5)
+            assert sender == owner and values == ("hello",)
+            started = time.monotonic()
+            assert wait(0.2) is None and time.monotonic() - started < 2
 
 
-def test_a_call_made_to_us_is_answered(mock):
+def test_a_signal_from_another_program_is_not_heard(mock):
+    with bus.connect() as b, bus.connect() as other:
+        with b.incoming(path=PATH, member="Said", interface=IFACE, sender=other.unique_name) as wait:
+            _emit(mock, "from the mock, not from other")
+            assert wait(0.5) is None
+
+
+def _call_from(conn, dest, text):
+    threading.Thread(target=lambda: conn.call(dest, "/harbor/abc", IFACE, "Done", "s", (text,), 10),
+                     daemon=True).start()
+
+
+def test_a_call_made_to_us_is_answered_only_from_the_one_we_wait_for(mock):
     # How a KWin script hands its result back: a method call to our own connection.
-    with bus.connect() as b, b.incoming(kind="method_call", path="/harbor/abc", member="Done",
-                                        interface=IFACE) as wait:
-        child = subprocess.Popen(["gdbus", "call", "--session", "--dest", b.unique_name,
-                                  "--object-path", "/harbor/abc", "--method", f"{IFACE}.Done",
-                                  "'result'"], env=dict(os.environ))
-        _, values = wait(10)
-        assert values == ("result",) and child.wait(10) == 0
+    with bus.connect() as b, bus.connect() as kwin, bus.connect() as stranger:
+        with b.incoming(kind="method_call", path="/harbor/abc", member="Done", interface=IFACE,
+                        sender=kwin.unique_name) as wait:
+            _call_from(stranger, b.unique_name, "forged")
+            time.sleep(0.3)
+            _call_from(kwin, b.unique_name, "result")
+            sender, values = wait(10)
+            assert (sender, values) == (kwin.unique_name, ("result",))
 
 
 def test_a_subscription_delivers_until_it_ends(mock):

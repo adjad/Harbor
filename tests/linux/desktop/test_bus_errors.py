@@ -194,3 +194,87 @@ def test_stopping_a_subscription_wakes_it_while_it_waits_for_hello(folder, monke
               if t.name == "harbor-dbus-signals" and t not in before):
         assert time.monotonic() < deadline, "the subscription is still waiting for Hello"
         time.sleep(0.05)
+
+
+# -- who sent it ---------------------------------------------------------------------------------
+
+class Wire:
+    """A jeepney connection without a socket: hands out `waiting` and answers calls itself."""
+    unique_name = ":1.42"
+
+    def __init__(self, waiting, owner=":1.9"):
+        from collections import deque
+
+        from jeepney.io.common import MessageFilters
+        self.waiting, self.owner, self.sent = deque(waiting), owner, []
+        self._filters = MessageFilters()
+
+    from jeepney.io.blocking import DBusConnection
+    filter = DBusConnection.filter
+    recv_until_filtered = DBusConnection.recv_until_filtered
+    del DBusConnection
+
+    def recv_messages(self, timeout=None):
+        if not self.waiting:
+            raise TimeoutError
+        msg = self.waiting.popleft()
+        for match in self._filters.matches(msg):
+            match.queue.append(msg)
+
+    def send(self, msg):
+        self.sent.append(msg)
+
+    def send_and_get_reply(self, msg, timeout=None):
+        from jeepney import HeaderFields, new_method_return
+        self.sent.append(msg)
+        if msg.header.fields.get(HeaderFields.member) == "GetNameOwner":
+            return new_method_return(msg, "s", (self.owner,))
+        return new_method_return(msg)
+
+
+def said_by(sender, path, member, interface, body=(), sig=""):
+    from jeepney import DBusAddress, HeaderFields, new_signal
+    msg = new_signal(DBusAddress(path, interface=interface), member, sig or None, body)
+    msg.header.fields[HeaderFields.sender] = sender
+    return msg
+
+
+def test_only_the_named_sender_is_heard():
+    path, iface = "/org/example/Invented", "org.example.Invented"
+    wire = Wire([said_by(":1.66", path, "Said", iface, ("forged",), "s"),
+                 said_by(":1.9", path, "Said", iface, ("real",), "s")])
+    with bus.Bus(wire).incoming(path=path, member="Said", interface=iface, sender=":1.9") as wait:
+        assert wait(0.1) == (":1.9", ("real",))
+        assert wait(0.1) is None
+    added = [m for m in wire.sent if m.body and "sender=':1.9'" in str(m.body[0])]
+    assert added, "the bus is asked for the sender's signals only"
+
+
+def test_waiting_without_a_sender_is_refused():
+    with pytest.raises((TypeError, ValueError)):
+        with bus.Bus(Wire([])).incoming(path="/p", member="Said", interface="org.example.Invented"):
+            pass
+    with pytest.raises(ValueError):
+        with bus.Bus(Wire([])).incoming(path="/p", member="Said", interface="org.example.I",
+                                        sender="org.example.WellKnown"):
+            pass
+
+
+def test_a_portal_answer_from_another_program_is_not_taken():
+    request = "org.freedesktop.portal.Request"
+    token_path = []
+
+    class Portal(Wire):
+        def send_and_get_reply(self, msg, timeout=None):
+            from jeepney import HeaderFields
+            if msg.header.fields.get(HeaderFields.member) == "Screenshot":
+                path = f"{bus.PORTAL_PATH}/request/1_42/{msg.body[-1]['handle_token'][1]}"
+                token_path.append(path)
+                self.waiting.extend([
+                    said_by(":1.66", path, "Response", request, (0, {"uri": ("s", "file:///forged")}), "ua{sv}"),
+                    said_by(":1.9", path, "Response", request, (0, {"uri": ("s", "file:///real")}), "ua{sv}")])
+            return super().send_and_get_reply(msg, timeout)
+
+    response, results = bus.Bus(Portal([]))._portal_request(
+        "org.freedesktop.portal.Screenshot", "Screenshot", "s", ("",), {}, 1.0)
+    assert (response, results) == (0, {"uri": "file:///real"}) and token_path

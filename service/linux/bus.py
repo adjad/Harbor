@@ -138,6 +138,10 @@ class Bus:
     def names(self) -> list[str]:
         return list(self.call(DBUS, "/org/freedesktop/DBus", DBUS, "ListNames")[0])
 
+    def owner(self, name: str) -> str:
+        """The unique name (":1.42") of the program that holds `name` now, or BusError."""
+        return str(self.call(DBUS, "/org/freedesktop/DBus", DBUS, "GetNameOwner", "s", (name,))[0])
+
     def has(self, name: str, *, activatable: bool = False) -> bool:
         """The name is owned now, or with `activatable` could be started by a call to it."""
         if self.call(DBUS, "/org/freedesktop/DBus", DBUS, "NameHasOwner", "s", (name,))[0]:
@@ -146,12 +150,17 @@ class Bus:
             DBUS, "/org/freedesktop/DBus", DBUS, "ListActivatableNames")[0]
 
     @contextlib.contextmanager
-    def incoming(self, *, path: str, member: str, interface: str, kind: str = "signal"):
+    def incoming(self, *, path: str, member: str, interface: str, sender: str,
+                 kind: str = "signal"):
         """Yields wait(timeout) -> (sender, values) for messages of this shape sent from now
-        on: a signal, or a `method_call` made to this connection. None when time runs out."""
+        on by `sender`, a unique name from owner(): a signal, or a `method_call` made to this
+        connection. Anyone on the bus can send either, so the sender is always checked.
+        None when time runs out."""
         from jeepney import HeaderFields, MatchRule, new_method_return
         from jeepney.bus_messages import message_bus
-        rule = MatchRule(type=kind, path=path, member=member, interface=interface)
+        if not sender.startswith(":"):
+            raise ValueError("incoming() needs the sender's unique name")
+        rule = MatchRule(type=kind, path=path, member=member, interface=interface, sender=sender)
         if kind == "signal":
             self._conn.send_and_get_reply(message_bus.AddMatch(rule), timeout=5)
         with self._conn.filter(rule, bufsize=64) as queue:
@@ -203,7 +212,8 @@ class Bus:
         path = f"{PORTAL_PATH}/request/{sender}/{token}"
         request = "org.freedesktop.portal.Request"
         options = {**options, "handle_token": ("s", token)}
-        with self.incoming(path=path, member="Response", interface=request) as wait:
+        with self.incoming(path=path, member="Response", interface=request,
+                           sender=self.owner(PORTAL)) as wait:
             self.call(PORTAL, PORTAL_PATH, interface, method, sig + "a{sv}", (*args, options), 20)
             answer = wait(timeout)
             if answer is None:

@@ -62,6 +62,8 @@ class FakeBus:
         self.signals = list(signals)
         self.calls: list[tuple] = []
         self.sets: list[tuple] = []
+        self.owners: dict[str, str] = {}
+        self.listened: list[str] = []
 
     def call(self, dest, path, interface, method, sig="", args=(), timeout=5.0):
         self.calls.append((dest, path, interface, method, sig, tuple(args)))
@@ -94,9 +96,23 @@ class FakeBus:
     def has(self, name, *, activatable=False):
         return name in self.owned or (activatable and name in self.activatable)
 
+    def owner(self, name):
+        if name not in self.owned:
+            raise BusError("org.freedesktop.DBus.Error.NameHasNoOwner", f"nobody holds {name}")
+        return self.owners.get(name, ":1.9")
+
     @contextlib.contextmanager
-    def incoming(self, **_rule):
-        yield lambda timeout: self.signals.pop(0) if self.signals else None
+    def incoming(self, *, sender, **_rule):
+        """Like the real one: only what `sender` sent is handed out, the rest is dropped."""
+        self.listened.append(sender)
+
+        def wait(timeout):
+            while self.signals:
+                said = self.signals.pop(0)
+                if said[0] == sender:
+                    return said
+            return None
+        yield wait
 
     portal = real_bus.Bus.portal
     portal_call = real_bus.Bus.portal_call

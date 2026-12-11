@@ -128,8 +128,8 @@ def _ask(action: str, window: str = "") -> dict:
             fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 out.write(_script(action, window, conn.unique_name, path))
-            with conn.incoming(kind="method_call", path=path, member="Report",
-                               interface=REPORT) as wait:
+            with conn.incoming(kind="method_call", path=path, member="Report", interface=REPORT,
+                               sender=conn.owner(KWIN)) as wait:     # only KWin's report counts
                 try:
                     script_id = conn.call(KWIN, "/Scripting", SCRIPTING, "loadScript", "ss",
                                           (str(file), name))[0]
