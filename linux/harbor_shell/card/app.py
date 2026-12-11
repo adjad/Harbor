@@ -333,6 +333,9 @@ class App:
         on("service", lambda event: self._service_changed(event["state"]))
         clipboard = Clipboard(self.card.window.is_active, markdown.copy_text, self._paste, self.card.ask,
                               lambda answer: self.service.api.post("/assistant/action_result", answer))
+        on("ui_notify", self._asked_to_notify)
+        on("ui_notify_close", lambda event: self.notifier and isinstance(event.get("key"), str)
+           and self.notifier.withdraw(f"asked:{event['key']}"))
         on(READ, clipboard.event)
         on(WRITE, clipboard.event)
         on("connected", lambda _event: self._learn_abilities())
@@ -417,8 +420,29 @@ class App:
         if self.notifier.seen(notice.key):
             done(True)
             return
-        self.notifier.send(notice.key, notice.title, notice.body, actions=notice.actions,
+        self._send(notice, done)
+
+    def _send(self, notice: notices.Notice, done: Callable[[bool], Any]) -> None:
+        self.notifier.send(notice.key, notice.title, notice.body, actions=notice.actions, sound=notice.sound,
                            info={**notice.info, "page": notice.page}, urgent=notice.urgent, done=done)
+
+    def _asked_to_notify(self, event: dict) -> None:
+        """The service waits to hear whether the desktop took it. The same key replaces, every time."""
+        action = event.get("action_id")
+
+        def done(ok: bool) -> None:
+            if isinstance(action, str) and action:
+                self.service.api.post("/assistant/action_result", {
+                    "action_id": action, "ok": ok, **({} if ok else {"error": "The desktop did not show it."})})
+
+        try:
+            notice = notices.asked(event)
+        except notices.Malformed:
+            notice = None
+        if notice is None or self.notifier is None:
+            done(False)
+        else:
+            self._send(notice, done)
 
     def _acknowledge(self, event: dict) -> None:
         call = notices.acknowledgement(event)

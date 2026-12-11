@@ -467,3 +467,64 @@ def test_a_picture_on_the_clipboard_is_not_text_and_a_request_without_a_name_is_
     assert board.answers.pop()["reason"] == "not_text"
     board.requests.event({"type": WRITE, "text": "x"})
     assert board.answers == [] and board.holds is None
+
+
+# ---- notifications the service words itself
+
+ASKED = {"type": "ui_notify", "action_id": "a1", "notice": "n1", "key": "reminder:4", "title": "Stand-up", "body": "In 10 minutes",
+         "urgency": "critical", "sound": "alarm", "actions": [["snooze", "Snooze"], ["default", "x"], ["bad"]], "expires": None}
+
+
+def test_a_notification_the_service_asks_for_keeps_its_words_and_buttons():
+    notice = notices.asked(ASKED)
+    assert (notice.title, notice.body, notice.urgent, notice.sound) == ("Stand-up", "In 10 minutes", True, "alarm-clock-elapsed")
+    assert notice.actions == [("snooze", "Snooze")]
+    request = notices.pressed("snooze", {**notice.info, "page": notice.page})
+    assert (request.path, request.body) == ("/linux/notify", {"notice": "n1", "action": "snooze"})
+    assert notices.pressed("default", {**notice.info, "page": "day"}).page == "day"
+
+
+def test_a_late_or_broken_request_to_notify_is_not_shown():
+    assert notices.asked({**ASKED, "expires": 50}, now=100) is None
+    assert notices.asked({**ASKED, "expires": 150}, now=100)
+    with pytest.raises(notices.Malformed):
+        notices.asked({**ASKED, "title": " "})
+
+
+def test_the_service_is_reached_over_its_socket(tmp_path):
+    import os
+    import socketserver
+    import tempfile
+
+    heard = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            heard.append((self.headers["Host"], self.headers["X-Harbor-App-Key"]))
+            data = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    folder = tempfile.mkdtemp(dir="/tmp")       # a socket's path must be short
+    path = Path(folder) / "s"
+    try:
+        server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+    except PermissionError:
+        pytest.skip("this sandbox does not allow a socket here")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        api = Api(lambda fn, *args: fn(*args))
+        api.connect_to(path, "key")
+        assert api.call("GET", "/health") == (200, {"ok": True})
+        assert heard == [("127.0.0.1:8765", "key")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        os.unlink(path)
+        os.rmdir(folder)
+    assert api.call("GET", "/health") == (0, None)

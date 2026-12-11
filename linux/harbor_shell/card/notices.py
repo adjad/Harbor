@@ -24,6 +24,8 @@ class Notice:
     page: str = "day"
     """Where pressing the notification itself leads."""
     urgent: bool = False
+    sound: str = ""
+    """A name from the desktop's sound theme."""
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,24 @@ _MAKERS = {
 }
 
 
+SOUNDS = {"alarm": "alarm-clock-elapsed", "reminder": "message-new-instant"}
+
+
+def asked(event: dict, now: float | None = None) -> Notice | None:
+    """One the service worded itself ("ui_notify"). None when its time has passed. Raises Malformed."""
+    _need(event, "notice", "key", "title")
+    expires = event.get("expires")
+    if isinstance(expires, (int, float)) and not isinstance(expires, bool) \
+            and expires < (time.time() if now is None else now):
+        return None
+    rows = event.get("actions")
+    actions = [(row[0], row[1]) for row in (rows if isinstance(rows, list) else [])
+               if isinstance(row, list) and len(row) == 2 and all(isinstance(x, str) and x for x in row)
+               and row[0] != "default"]
+    return Notice(f"asked:{event['key']}", event["title"], _text(event, "body"), actions, {"notice": event["notice"]},
+                  urgent=event.get("urgency") == "critical", sound=SOUNDS.get(_text(event, "sound"), ""))
+
+
 def pressed(action: str, info: dict) -> Request:
     """What to do for a button, or for the notification itself ("default")."""
     nudge = info.get("nudge_id")
@@ -235,6 +255,8 @@ def pressed(action: str, info: dict) -> Request:
         if action == "do" and isinstance(info.get("act_index"), int):
             # The words go into Ask's box. The person reads and sends them.
             return Request(f"{base}/act", {"action_index": info["act_index"]}, "ask", {"prompt": info.get("prompt", "")})
+    if info.get("notice") and action != "default":
+        return Request("/linux/notify", {"notice": info["notice"], "action": action})
     return Request(page=info.get("page") or "day") if action == "default" else Request()
 
 

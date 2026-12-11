@@ -10,6 +10,7 @@ import socket
 import sys
 import threading
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
@@ -19,6 +20,8 @@ REQUEST_TIMEOUT = 120
 RECONNECT_SECONDS = 3
 MAX_REPLY = 64 * 1024 * 1024
 EVENTS_PATH = "/assistant/events"
+SOCKET_HOST = "127.0.0.1:8765"
+"""The Host header over the service's socket, which has no port of its own."""
 
 
 def _report(what: str, error: BaseException) -> None:
@@ -70,13 +73,24 @@ class Stream:
                 pass
 
 
+def _by_socket(conn: http.client.HTTPConnection, path: Path) -> None:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(conn.timeout)
+        sock.connect(str(path))
+    except BaseException:
+        sock.close()
+        raise
+    conn.sock = sock
+
+
 class Api:
     def __init__(self, post: Callable[..., None]):
         self._post = post
-        self._address: tuple[int, str | None] | None = None
+        self._address: tuple[int | Path, str | None] | None = None
 
-    def connect_to(self, port: int, app_key: str | None) -> None:
-        self._address = (port, app_key)
+    def connect_to(self, address: "int | Path", app_key: str | None) -> None:
+        self._address = (address, app_key)
 
     def disconnect(self) -> None:
         self._address = None
@@ -85,11 +99,15 @@ class Api:
         """The one place that knows how the service is reached."""
         if self._address is None:
             raise ConnectionError("the service is not running")
-        port, key = self._address
-        headers = {"Host": f"127.0.0.1:{port}"}
+        address, key = self._address
+        port = address if isinstance(address, int) else None
+        headers = {"Host": f"127.0.0.1:{port}" if port else SOCKET_HOST}
         if key:
             headers[APP_KEY_HEADER] = key
-        return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout), headers
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        if port is None:
+            conn.connect = lambda: _by_socket(conn, address)
+        return conn, headers
 
     def _send(self, conn, headers: dict, method: str, path: str, body: Any) -> http.client.HTTPResponse:
         data = None

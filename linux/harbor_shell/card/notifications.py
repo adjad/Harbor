@@ -22,7 +22,7 @@ def escape_markup(text: str) -> str:
 
 
 def notify_args(title: str, body: str, actions: list[tuple[str, str]], caps, urgent: bool,
-                replaces: int) -> tuple:
+                replaces: int, sound: str = "") -> tuple:
     """Plain values for Notify: (app, replaces, icon, summary, body, actions, hints, timeout).
 
     `hints` maps a name to (type string, value). Actions go out only when the server has them;
@@ -35,6 +35,8 @@ def notify_args(title: str, body: str, actions: list[tuple[str, str]], caps, urg
             flat += [action_id, label]
     shown = escape_markup(body) if "body-markup" in caps else body
     hints = {"desktop-entry": ("s", APP_ID), "urgency": ("y", 2 if urgent else 1)}
+    if sound and "sound" in caps:
+        hints["sound-name"] = ("s", sound)
     return "Harbor", replaces, APP_ID, title, shown, flat, hints, -1
 
 
@@ -107,11 +109,11 @@ class Notifier:
         ]
 
     def send(self, key: str, title: str, body: str, *, actions: list[tuple[str, str]] = (),
-             info: dict | None = None, urgent: bool = False, done: Callable[[bool], None] | None = None) -> None:
+             info: dict | None = None, urgent: bool = False, sound: str = "", done: Callable[[bool], None] | None = None) -> None:
         """Show it, or replace the earlier one with this key. `done(True)` once the server took it."""
         finish = done or (lambda _ok: None)
         self._with_caps(lambda caps: self._notify(key, title, body, list(actions), dict(info or {}),
-                                                  urgent, finish, caps),
+                                                  urgent, sound, finish, caps),
                         lambda: finish(False))
 
     def withdraw(self, key: str) -> None:
@@ -159,10 +161,10 @@ class Notifier:
         self._conn.call(BUS_NAME, PATH, BUS_NAME, "GetCapabilities", None, GLib.VariantType.new("(as)"),
                         Gio.DBusCallFlags.NONE, -1, None, answered)
 
-    def _notify(self, key, title, body, actions, info, urgent, done, caps) -> None:
+    def _notify(self, key, title, body, actions, info, urgent, sound, done, caps) -> None:
         Gio, GLib = _gi()
         app, replaces, icon, summary, shown, flat, hints, timeout = notify_args(
-            title, body, actions, caps, urgent, self._ids.get(key, 0))
+            title, body, actions, caps, urgent, self._ids.get(key, 0), sound)
         params = GLib.Variant("(susssasa{sv}i)", (
             app, replaces, icon, summary, shown, flat,
             {name: GLib.Variant(sig, value) for name, (sig, value) in hints.items()}, timeout))
