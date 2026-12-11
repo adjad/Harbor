@@ -43,7 +43,7 @@ def doctor() -> list[tuple[str, str, str]]:
 def start(app) -> None:
     from service.linux import executors
     from service.providers.messages import send, setup, source
-    executors.register("send_message", send.send_message)
+    executors.register("send_message", send.send_message, calls_begin=True)
     source.SOURCE.start()
     if importlib.util.find_spec("service.setup.connections") is not None:     # the Settings screens' part
         from service.phone_gateway import connection
