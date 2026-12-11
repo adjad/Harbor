@@ -69,13 +69,16 @@ def test_areas_answer_for_themselves_and_one_fault_hides_nothing(tmp_path, monke
                   '("Volume", "ok", "Works."), ("Odd", "perhaps", "Not a state."), ("Short",)]\n',
         "mail": "raise RuntimeError('broken area')\n",
         "quiet": 'AREA = "quiet"\n',
+        "cold": 'known = "missing"\ndef probe():\n    global known\n    known = "ok"\n'
+                'def doctor():\n    return [("Looked", known, "Looked first.")]\n',
         "text": 'AREA = "text"\ndef doctor():\n    return [("One", "missing", "A bare name.", "grim")]\n'})
     rows = checks.features(layout, {"PATH": "/usr/bin"})
     assert Row("System", "Clipboard", LIMITED, "Copy works only inside Harbor.", ("wl-copy",)) in rows
     assert Row("System", "Volume", OK, "Works.") in rows
     assert Row("Text", "One", MISSING, "A bare name.", ("grim",)) in rows
     assert [row.group for row in rows if "stopped early" in row.text] == ["Mail"]
-    assert len(rows) == 4
+    assert Row("Cold", "Looked", OK, "Looked first.") in rows
+    assert len(rows) == 5
 
 
 def _run(monkeypatch, capsys, rows, *argv, system=distro.Distro("Test Linux", "debian")):

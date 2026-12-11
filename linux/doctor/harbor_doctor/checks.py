@@ -34,6 +34,9 @@ for module in pkgutil.iter_modules(features.__path__) if features else []:
         continue
     try:
         area = importlib.import_module("service.linux.features." + module.name)
+        # doctor() answers from what is already known. In a process that has just started
+        # nothing is, so an area may offer probe(): look now, and take a few seconds at most.
+        getattr(area, "probe", lambda: None)()
         rows = [list(row) for row in getattr(area, "doctor", list)()]
         found.append({"area": getattr(area, "AREA", module.name), "rows": rows})
     except Exception as error:
