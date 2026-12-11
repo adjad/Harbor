@@ -27,7 +27,7 @@ def background_allowed() -> bool:
 
 
 def can_write(kind: str) -> bool:
-    """Whether `kind` (an outbox event such as "create_reminder") can be carried out now."""
+    """Whether an action of this kind (its event name) can be carried out now."""
     if hostplatform.IS_LINUX:
         from service.linux import executors
         return executors.available(kind)
