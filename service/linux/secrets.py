@@ -94,6 +94,11 @@ WRONG_PASSPHRASE = "That passphrase didn't open Harbor's saved passwords."
 DAMAGED = ("The file that holds Harbor's saved passwords can't be read. It may be damaged, "
            "or other people may have access to it.")
 NOT_SAVED = "The password could not be saved."
+LEFT_IN_KEYRING = ("Passwords Harbor saved are still in your keyring, because it is locked or isn't "
+                   "answering. Open your keyring app and delete the entries that start with Harbor.")
+LEFT_IN_FILE = "The encrypted file with Harbor's saved passwords could not be removed."
+LEFT_FOR_VAULT = ("Harbor's saved passwords are locked, and the key to its encrypted folder may be among "
+                  "them, so they were kept. Enter your passphrase in Settings, then reset Harbor again.")
 BAD_VALUE = "That password is empty or too long to save."
 
 
@@ -341,6 +346,26 @@ class _Keyring:
             if collection is not None:
                 for item in list(collection.search_items(self._attributes(service, account))):
                     item.delete()
+
+    def erase(self, keep: str, *, limit: float) -> bool:
+        """Delete every item Harbor saved except `keep`'s, and look again. True when nothing
+        at all is left. Never shows a dialog."""
+        with self._bus(limit) as bus:
+            collection = self._collection(bus, prompt=False)
+            if collection is None:
+                return True
+            ours = {"xdg:schema": SCHEMA, "application": APP}
+
+            def found() -> tuple[list, list]:
+                items = list(collection.search_items(ours))
+                kept = [item for item in items if item.get_attributes().get("service") == keep]
+                return [item for item in items if item not in kept], kept
+            for item in found()[0]:
+                item.delete()
+            left, kept = found()
+            if left:
+                raise SecretsUnavailable(LEFT_IN_KEYRING)
+            return not kept
 
     def exists(self, service, account, *, limit):
         import secretstorage
@@ -596,6 +621,21 @@ class _File:
                     del items[service]
                 self._write(data, key, items)
 
+    def erase(self, keep: str | None, *, limit: float) -> None:
+        """Remove the file, locked or damaged too. With `keep`, that service's items stay in
+        it, which takes the passphrase: a locked file raises SecretsLocked and is untouched."""
+        with self._exclusive(limit):
+            if keep is not None:
+                data, key, items = self._unlocked()
+                if keep in items:
+                    self._write(data, key, {keep: items[keep]})
+                    return
+            try:
+                file_path().unlink(missing_ok=True)
+            except OSError:
+                raise SecretsUnavailable(LEFT_IN_FILE) from None
+            self._key = self._salt = None
+
     def exists(self, service, account, *, limit):
         with self._held(limit):
             return account in self._unlocked()[2].get(service, {})
@@ -652,7 +692,9 @@ def set(service: str, account: str, value: str, label: str = "", *, prompt: bool
     _check_name(service, account)
     raw = _encode(value)
     limit, prompt = _limit(prompt)
-    _store().set(service, account, raw, label or "Harbor", limit=limit, prompt=prompt)
+    if not label.startswith("Harbor"):        # how a person finds them in a keyring app
+        label = f"Harbor: {label}" if label else "Harbor"
+    _store().set(service, account, raw, label, limit=limit, prompt=prompt)
 
 
 def delete(service: str, account: str, *, prompt: bool = False) -> None:
@@ -770,6 +812,46 @@ def lock() -> None:
     """Forget the file's key for this run. The desktop locks its own keyring."""
     _FILE.forget()
     _changed()
+
+
+# The encrypted folder outlives a reset, emptied, as on a Mac. Without its key Harbor could
+# not open its own folder again (service/linux/vault.py, SERVICE and its fixed place).
+VAULT_SERVICE = "com.harbor.assistant.vault"
+ERASE_S = 8.0
+
+
+def _vault_here() -> bool:
+    """Yes when that can't be told."""
+    try:
+        os.lstat(Path.home() / ".local" / "share" / "harbor" / "vault")
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def erase_all() -> list[str]:
+    """Reset Harbor: delete everything Harbor saved, whichever part saved it, in the keyring
+    and in the file. Only the key of an encrypted folder that is still there stays. Returns a
+    sentence for each thing left behind; what could not be reached keeps its mark."""
+    left = []
+    vault = _vault_here()
+    try:
+        if _FILE.present():
+            _FILE.erase(VAULT_SERVICE if vault else None, limit=ERASE_S)
+    except SecretsLocked:
+        left.append(LEFT_FOR_VAULT)
+    except SecretsError:
+        left.append(LEFT_IN_FILE)
+    if _keyring_used():
+        try:
+            if _KEYRING.erase(VAULT_SERVICE if vault else "", limit=ERASE_S):
+                _used_mark().unlink(missing_ok=True)
+        except (SecretsError, OSError):
+            left.append(LEFT_IN_KEYRING)
+    _changed()
+    return left
 
 
 # --- the same answers /usr/bin/security gives ---------------------------------------------

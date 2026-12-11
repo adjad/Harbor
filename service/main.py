@@ -2275,12 +2275,14 @@ async def get_identity() -> dict[str, Any]:
 
 @app.get("/mode")
 async def get_mode() -> dict[str, Any]:
+    from service import hostplatform
     from service.safety import read_only, full_access
     from service.safety.policy import full_access_offer
     offered, why = full_access_offer()
     return {"read_only": read_only(), "full_access": full_access(),
-            # Linux without a working sandbox: say why instead of showing a switch that won't stay on.
-            **({} if offered else {"full_access_unavailable": why})}
+            # Linux: why there is no switch, since it wouldn't stay on without a working sandbox,
+            # or "". A service that leaves this out is too old to offer it.
+            **({"full_access_unavailable": "" if offered else why} if hostplatform.IS_LINUX else {})}
 
 
 # Shown in Harbor's own Settings when the app itself could not be confirmed, and returned to any

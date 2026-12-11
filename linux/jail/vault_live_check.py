@@ -19,6 +19,7 @@ import json
 import os
 import pwd
 import random
+import shutil
 import signal
 import sqlite3
 import stat
@@ -430,6 +431,13 @@ def the_command(root: Path) -> None:
     check("command: asks for the vault", run("turn-on")[0] == 0)
     status, answer = run("mount")
     check("command: turns it on and opens it", status == 0 and answer.get("open") is True, said[-1])
+    program = one.home / "engine" / "invented-program"
+    program.parent.mkdir(exist_ok=True)
+    shutil.copy("/usr/bin/env", program)
+    ran = subprocess.run([program, "echo", "ran"], capture_output=True, text=True, timeout=30)
+    check("command: a program starts from inside the vault", ran.stdout == "ran\n", ran.stderr)
+    program.unlink()
+    check("command: the models are where it says", Path(answer["models"]).is_dir() and answer["pending"] is None, said[-1])
     key = secrets.get(V.SERVICE, V.ACCOUNT)
     check("command: the key is in the password store", bool(key) and one.look() == one.before)
     check("command: closes it", run("unmount")[0] == 0 and os.listdir(one.home) == [])

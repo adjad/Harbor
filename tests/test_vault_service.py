@@ -693,7 +693,8 @@ def test_service_main_refuses_before_any_other_import(user_home):
     write_state(user_home)
     env = {k: v for k, v in os.environ.items() if k != "HARBOR_HOME"}
     env["HOME"] = str(user_home)
-    result = subprocess.run([sys.executable, "-c", "import service.main"], cwd=ROOT, env=env,
+    result = subprocess.run([sys.executable, "-c", "from tests.reference_platform import pin; pin(); import service.main"],
+                            cwd=ROOT, env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == vault.LOCKED_EXIT, result.stderr[-500:]
     assert "encrypted vault is locked" in result.stderr
