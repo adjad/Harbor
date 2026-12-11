@@ -36,8 +36,9 @@ WHY = {
     STOPPED: "The text was stopped before it reached your phone, so nothing was sent.",
     TOO_OLD: "This version of KDE Connect can't send texts for Harbor. Update it.",
 }
-# Errors that prove the call reached nothing that could act on it.
-_NEVER_RAN = ("ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface", "UnknownMethod")
+# The D-Bus standard's own errors that prove the call reached nothing that could act on it.
+_NEVER_RAN = frozenset("org.freedesktop.DBus.Error." + name for name in (
+    "ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface", "UnknownMethod"))
 
 
 class Unavailable(Exception):
@@ -46,6 +47,10 @@ class Unavailable(Exception):
     def __init__(self, kind: str):
         super().__init__(WHY[kind])
         self.kind = kind
+
+
+class NeverTaken(Unavailable):
+    """KDE Connect was given the text, and D-Bus proves that nothing there took it."""
 
 
 @dataclass(frozen=True)
@@ -147,8 +152,8 @@ class KdeConnect:
     def send(self, device: str, number: str, text: str, may_leave: Callable[[], bool]) -> None:
         """Hand one text to the phone, if `may_leave()` says so. It is asked once, right before
         the text goes; what it raises comes out, with nothing handed over.
-        Unavailable proves nothing was handed over. Any other
-        exception, and a plain return, leave open whether it goes out."""
+        Unavailable proves nothing was handed over; NeverTaken, that the hand-over was tried
+        and refused. Any other exception, and a plain return, leave open whether it goes out."""
         handed_over = False
         try:
             with self._connect() as link:
@@ -162,9 +167,11 @@ class KdeConnect:
                 link.call(SERVICE, path, SMS, "sendSms", "avsavx",
                           ([("(s)", (number,))], text, [], -1), timeout=10.0)
         except (bus.BusError, ElementTree.ParseError) as error:
-            if handed_over and getattr(error, "name", "").rsplit(".", 1)[-1] not in _NEVER_RAN:
+            if not handed_over:
+                raise Unavailable(OFFLINE) from None
+            if getattr(error, "name", "") not in _NEVER_RAN:
                 raise
-            raise Unavailable(OFFLINE) from None
+            raise NeverTaken(OFFLINE) from None
 
     def listen(self, device: str, callback):
         """Call `callback(sender, member, values)` for each conversation signal of this phone.
@@ -186,7 +193,7 @@ class KdeConnect:
         try:
             return list(link.call(SERVICE, ROOT, DAEMON, "devices", "bb", (reachable, True))[0])
         except bus.BusError as error:
-            if error.name.rsplit(".", 1)[-1] in _NEVER_RAN or "Spawn" in error.name:
+            if error.name in _NEVER_RAN or "Spawn" in error.name:
                 raise Unavailable(MISSING) from None
             raise
 

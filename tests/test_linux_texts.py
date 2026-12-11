@@ -283,7 +283,7 @@ def copy(kind=SENT, **change):
 
 async def carry_out(ev):
     """As the outbox runs it, inside an action. NotAttempted comes out."""
-    stop = executors.register("send_message", send.send_message)
+    stop = executors.register("send_message", send.send_message, calls_begin=True)
     try:
         return await executors.call("send_message", ev)
     finally:
@@ -388,7 +388,7 @@ def test_a_failure_after_the_handover_is_unknown_to_the_caller(phone):
         await ready(phone)
         phone.send = broken
         return await outbox.request("send_message", {"to": ANA, "text": "On my way"}, 5)
-    stop = executors.register("send_message", send.send_message)
+    stop = executors.register("send_message", send.send_message, calls_begin=True)
     try:
         result = asyncio.run(go())
     finally:
@@ -422,14 +422,14 @@ def test_a_text_never_leaves_after_the_person_was_answered(phone, stop):
         if stop == "cancel":
             asked.cancel()
         elif stop == "quit":
-            assert await executors.finish(0.01) == ["send_message"]
+            assert await executors.finish(0.01) == []           # it had not begun, so nothing is in doubt
         answer = (await asyncio.gather(asked, return_exceptions=True))[0]
         carry_on.set()
         await asyncio.gather(*running, return_exceptions=True)
         while not refused:
             await asyncio.sleep(0.01)
         return answer
-    unregister = executors.register("send_message", send.send_message)
+    unregister = executors.register("send_message", send.send_message, calls_begin=True)
     try:
         answer = asyncio.run(asyncio.wait_for(go(), 10))
     finally:
@@ -437,9 +437,48 @@ def test_a_text_never_leaves_after_the_person_was_answered(phone, stop):
         unregister()
         executors.bind(None)
     assert phone.sent == [] and refused == [executors.TOO_LATE]
-    if stop == "timeout":
+    if stop != "cancel":
         assert (answer["status"], answer["dispatch_started"]) == ("not_attempted", False)
+    if stop == "timeout":
         assert send._open == []
+
+
+def through_the_outbox(phone, link):
+    """The whole way, with KDE Connect's own send over a made-up D-Bus. What D-Bus was asked,
+    with "begin" where the action began."""
+    import service.providers.messages.send as module
+    real = executors.begin
+
+    async def go():
+        await ready(phone)
+        phone.send = kde(link).send
+        return await outbox.request("send_message", {"to": ANA, "text": "On my way"}, 5)
+    stop = executors.register("send_message", send.send_message, calls_begin=True)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(module.executors, "begin", lambda: (real(), link.calls.append((None, "begin")))[0])
+        try:
+            return asyncio.run(go()), [call[1] for call in link.calls]
+        finally:
+            stop()
+
+
+def test_only_questions_are_asked_before_the_action_begins_and_the_text_goes_right_after(phone):
+    result, calls = through_the_outbox(phone, Link())
+    assert result["ok"] is True
+    began = calls.index("begin")
+    assert set(calls[:began]) <= {"devices", "hasPlugin", "isPluginEnabled", "Introspect"}
+    assert calls[began:] == ["begin", "sendSms"]
+
+
+@pytest.mark.parametrize("name, status", [
+    ("org.freedesktop.DBus.Error.ServiceUnknown", "not_attempted"), ("org.freedesktop.DBus.Error.NoReply", "unknown"),
+    ("org.kde.kdeconnect.UnknownMethod", "unknown"), ("", "unknown")])
+def test_a_failed_hand_over_is_not_attempted_only_when_dbus_proves_it(phone, name, status):
+    result, calls = through_the_outbox(phone, Link(sendSms=bus.BusError(name, "x")))
+    assert (result["ok"], result["status"]) == (False, status) and calls.count("sendSms") == 1
+    assert len(send._open) == (0 if status == "not_attempted" else 1)       # an unknown one may still show up
+    if status == "not_attempted":
+        assert result["error"] == kdeconnect.WHY[OFFLINE]
 
 
 def test_a_text_that_went_is_a_success_through_the_outbox(phone):
@@ -448,7 +487,7 @@ def test_a_text_that_went_is_a_success_through_the_outbox(phone):
     async def go():
         await ready(phone)
         return await outbox.request("send_message", {"to": ANA, "text": "On my way"}, 5)
-    stop = executors.register("send_message", send.send_message)
+    stop = executors.register("send_message", send.send_message, calls_begin=True)
     try:
         result = asyncio.run(go())
     finally:
@@ -461,7 +500,7 @@ def test_a_refusal_reaches_the_caller_as_not_attempted(phone):
         await ready(phone)
         phone.problem = OFFLINE
         return await outbox.request("send_message", {"to": ANA, "text": "On my way"}, 5)
-    stop = executors.register("send_message", send.send_message)
+    stop = executors.register("send_message", send.send_message, calls_begin=True)
     try:
         result = asyncio.run(go())
     finally:
@@ -709,7 +748,8 @@ def test_a_send_no_longer_wanted_is_dropped_at_the_last_moment():
 
 @pytest.mark.parametrize("name,proves_nothing_left", [
     ("org.freedesktop.DBus.Error.UnknownMethod", True), ("org.freedesktop.DBus.Error.ServiceUnknown", True),
-    ("org.freedesktop.DBus.Error.NoReply", False), ("org.freedesktop.DBus.Error.Failed", False), ("", False)])
+    ("org.freedesktop.DBus.Error.NoReply", False), ("org.freedesktop.DBus.Error.Failed", False),
+    ("org.kde.kdeconnect.UnknownMethod", False), ("", False)])
 def test_only_an_error_that_proves_it_counts_as_not_sent(name, proves_nothing_left):
     with pytest.raises(Unavailable if proves_nothing_left else bus.BusError):
         kde(Link(sendSms=bus.BusError(name, "x"))).send(DEVICE, ANA, "hi", lambda: True)
@@ -782,7 +822,8 @@ def test_an_unreachable_phone_holds_texts_and_not_mail(phone, monkeypatch):
         await ready(phone)
         phone.problem = OFFLINE
         return await scheduler._can_send("message"), await scheduler._can_send("email")
-    stops = [executors.register("send_message", send.send_message), executors.register("send_email", lambda e: {})]
+    stops = [executors.register("send_message", send.send_message, calls_begin=True),
+             executors.register("send_email", lambda e: {}, calls_begin=True)]
     try:
         assert asyncio.run(go()) == (False, True)
     finally:

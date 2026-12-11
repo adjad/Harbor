@@ -56,7 +56,7 @@ def test_phones_and_every_text_are_read(daemon):
 @pytest.mark.parametrize("echo,delivery", [(True, "sent"), (False, "uncertain")])
 def test_a_text_arrives_with_its_number_and_only_the_phones_copy_proves_it(daemon, echo, delivery):
     daemon(echo=echo)
-    stop = executors.register("send_message", send.send_message)
+    stop = executors.register("send_message", send.send_message, calls_begin=True)
     try:
         result = asyncio.run(_send("On my way"))
     finally:
