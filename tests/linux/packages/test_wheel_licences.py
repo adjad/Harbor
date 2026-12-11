@@ -118,10 +118,24 @@ def test_every_rust_package_a_wheel_names_is_in_the_notices(tmp_path, monkeypatc
     assert _survey(tmp_path) == []
 
 
+def test_what_a_wheel_names_besides_rust_is_listed_with_its_version(tmp_path, monkeypatch):
+    _wheel(tmp_path / "site", libraries=[MODULE], text="MIT\n\nTiny 1.2 is built in.\n")
+    boxes = tmp_path / "site" / "Invented_Thing-1.0.dist-info" / "sboms"
+    boxes.mkdir()
+    box = {"components": [{"name": "tiny", "version": "1.2", "purl": "pkg:generic/tiny@1.2"},
+                          {"name": "own", "version": "1", "purl": "pkg:cargo/own@1?download_url=file://own"}]}
+    (boxes / "x.json").write_text(json.dumps(box))
+    monkeypatch.setitem(wheel_licences.COMPILED, "invented-thing", {"tiny": "Tiny 1.2 is built in."})
+    assert _survey(tmp_path) == []
+    box["components"][0]["version"] = "1.3"
+    (boxes / "x.json").write_text(json.dumps(box))
+    assert _survey(tmp_path) == ["invented-thing says tiny 1.3 is built into it, which COMPILED does not name"]
+
+
 def test_the_texts_in_the_repository_name_what_they_are_for():
     for package, inside in wheel_licences.COMPILED.items():
         folder = wheel_licences.EXTRA / package
         texts = "".join(path.read_text(encoding="utf-8") for path in folder.glob("*")) if folder.is_dir() else ""
-        if package in ("lxml", "pyyaml", "uvloop"):
+        if package in ("cffi", "cryptography", "lxml", "pyyaml", "uvloop"):
             assert any(heading in texts for heading in inside.values()), package
     assert "version 2.1" in (wheel_licences.EXTRA / "lxml" / "libiconv-COPYING.LIB").read_text().lower()

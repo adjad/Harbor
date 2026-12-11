@@ -33,6 +33,8 @@ NATIVE = {
 # wheel's licence files (or of wheel-licenses/<package>/) for each. A wheel with extension modules that
 # is not here stops the build; an empty list says that all of its code is the package's own.
 COMPILED = {
+    "cffi": {"libffi": "libffi 3.4.6 is built into cffi."},
+    "cryptography": {"openssl": "OpenSSL 4.1.1 is built into cryptography."},       # and Rust, as below
     "httptools": {"llhttp": "Copyright © 2018 Fedor Indutny", "http-parser": "Copyright Joyent, Inc. and other Node contributors."},
     "lxml": {"libxml2": "**libxml2**: MIT", "libxslt": "**libxslt**: MIT", "zlib": "zlib 1.3.2 is built into lxml.",
              "libiconv": "GNU libiconv is built into lxml."},
@@ -46,13 +48,23 @@ COMPILED = {
 
 
 def rust_packages(listed: dict) -> list[tuple[str, str, str]]:
-    """(name, version, licence) of each package in a wheel's CycloneDX list."""
+    """(name, version, licence) of each Rust package in a wheel's CycloneDX list, but for those that
+    are folders of the wheel's own source: they are under its own licence."""
     found = set()
     for item in listed.get("components", []):
+        where = item.get("purl", "pkg:cargo/")
+        if not where.startswith("pkg:cargo/") or "download_url=file:" in where:
+            continue
         said = [one.get("expression") or one.get("license", {}).get("id") or one.get("license", {}).get("name") or ""
                 for one in item.get("licenses", [])]
         found.add((item["name"], item.get("version", ""), " / ".join(filter(None, said))))
     return sorted(found)
+
+
+def other_packages(listed: dict) -> list[str]:
+    """"name version" of what such a list names that is not Rust, as OpenSSL."""
+    return [f"{item['name']} {item.get('version', '')}".strip() for item in listed.get("components", [])
+            if not item.get("purl", "pkg:cargo/").startswith("pkg:cargo/")]
 
 
 def rust_line(name: str, version: str, licence: str) -> str:
@@ -98,10 +110,12 @@ def survey(site: Path, extra: Path = EXTRA) -> tuple[list[dict], list[str]]:
             problems.append(f"{name} {meta['Version']} carries no licence file")
         if REFUSED.search(" ".join([says, *classifiers]).replace("LGPL", "").replace("Lesser General Public License", "")):
             problems.append(f"{name} {meta['Version']} says its licence is {says}, which Harbor cannot carry")
+        boxes = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((info / "sboms").glob("*.json"))
+                 if name not in NATIVE]
         record = {"name": name, "version": meta["Version"], "licence": says or "see its licence file",
                   "kept": kept, "added": added, "native": set(), "modules": False,
-                  "rust": [item for path in sorted((info / "sboms").glob("*.json")) if name not in NATIVE
-                           for item in rust_packages(json.loads(path.read_text(encoding="utf-8")))]}
+                  "rust": [item for box in boxes for item in rust_packages(box)],
+                  "other": [item for box in boxes for item in other_packages(box)]}
         records.append(record)
         listed = info / "RECORD"
         for line in listed.read_text(encoding="utf-8").splitlines() if listed.is_file() else []:
@@ -133,6 +147,9 @@ def survey(site: Path, extra: Path = EXTRA) -> tuple[list[dict], list[str]]:
             for library, heading in sorted((inside or {}).items()):
                 if not any(heading in line for line in lines):
                     problems.append(f"{record['name']}'s licence files have no line {heading!r} for {library}, which is built into it")
+        headings = " ".join(COMPILED.get(record["name"], {}).values()).lower()
+        problems += [f"{record['name']} says {item} is built into it, which COMPILED does not name"
+                     for item in record["other"] if item.lower() not in headings]
         absent = [f"{name} {version}" for name, version, licence in record["rust"] if rust_line(name, version, licence) not in lines]
         if absent:
             problems.append(f"{record['name']}'s RUST-PACKAGES.txt lacks {', '.join(absent)}; run rust_notices.py")
