@@ -1,4 +1,9 @@
 at-spi2-core
+foot
 gir1.2-atspi-2.0
 gir1.2-gtk-3.0
 plocate
+slurp
+wl-clipboard
+xclip
+xterm
