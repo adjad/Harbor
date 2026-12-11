@@ -382,9 +382,10 @@ class _Probe:
             locked = _ask_lock(self.which, self.ask)
         except Exception:  # noqa: BLE001 - what went wrong may be hiding a lock
             log.debug("lock probe failed", exc_info=True)
-        with _lock_said:
-            self.locked, self.answered = locked, True
-            _lock_said.notify_all()
+        finally:                                # also when the thread dies: "locked", and ask again
+            with _lock_said:
+                self.locked, self.answered = locked, True
+                _lock_said.notify_all()
 
 
 def _read_lock() -> tuple[bool | None, str]:
@@ -401,7 +402,7 @@ def _read_lock() -> tuple[bool | None, str]:
 
         def current(backend: str, which: str, ask: Callable) -> _Probe | None:
             probe = _lock_probes.get(backend)
-            if probe is None or probe.answered:
+            if probe is None or probe.answered or not probe.thread.is_alive():
                 probe = _Probe(which, ask)
                 try:
                     probe.thread.start()

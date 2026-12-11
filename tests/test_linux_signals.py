@@ -602,6 +602,33 @@ def test_an_answer_from_before_a_lock_is_asked_again(monkeypatch):
     assert signals.screen_locked() is True and fake.connects.count("system") == 2
 
 
+@pytest.mark.parametrize("dies", [SystemExit(3), GeneratorExit()])
+def test_a_question_that_dies_counts_as_locked_once_and_is_asked_again(monkeypatch, dies):
+    lock_bus(monkeypatch, False, {GNOME: False})
+    savers, failed = signals._lock_savers, []
+
+    def once(mod, bus):
+        if not failed:
+            failed.append(True)
+            raise dies
+        return savers(mod, bus)
+    monkeypatch.setattr(signals, "_lock_savers", once)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)     # the dying thread's report
+    began = time.monotonic()
+    assert signals.screen_locked() is True
+    assert time.monotonic() - began < signals.LOCK_PROBE_S / 2          # told at once, not waited out
+    signals.drop_caches()
+    assert signals.screen_locked() is False
+
+
+def test_a_dead_question_is_never_waited_for(monkeypatch):
+    """However it ended, a question whose thread is gone is asked again."""
+    fake = lock_bus(monkeypatch, False, {GNOME: False})
+    dead = signals._Probe("session", signals._lock_savers)
+    signals._lock_probes["screensaver"] = dead              # never started, never answered
+    assert signals.screen_locked() is False and fake.connects.count("session") == 1
+
+
 def test_no_thread_to_ask_with_counts_as_locked(monkeypatch):
     lock_bus(monkeypatch, False, {GNOME: False})
 
