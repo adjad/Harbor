@@ -25,10 +25,11 @@ class EdgeSensorX11:
         self.polling = False
         self._timer = 0
         self._poll = 0
+        self._unlisten: Callable[[], None] = lambda: None
 
     def start(self) -> None:
         from gi.repository import GLib
-        self.xd.listen(self._event)
+        self._unlisten = self.xd.listen(self._event)
         if not self.xd.select_raw_motion():
             self.polling = True
             self._poll = GLib.timeout_add(POLL_MS, self._tick)
@@ -39,6 +40,7 @@ class EdgeSensorX11:
             if source:
                 GLib.source_remove(source)
         self._timer = self._poll = 0
+        self._unlisten()
 
     def card_closed(self) -> None:
         """Call when the card has closed, so a pointer left at the edge does not reopen it."""

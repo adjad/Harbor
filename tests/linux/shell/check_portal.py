@@ -23,6 +23,8 @@ XML = """<node><interface name="org.freedesktop.portal.GlobalShortcuts">
 <property name="version" type="u" access="read"/>
 <signal name="Activated"><arg type="o"/><arg type="s"/><arg type="t"/><arg type="a{sv}"/></signal>
 <signal name="ShortcutsChanged"><arg type="o"/><arg type="a(sa{sv})"/></signal>
+</interface><interface name="org.freedesktop.host.portal.Registry">
+<method name="Register"><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/></method>
 </interface></node>"""
 SENDING = {"ask": "Ctrl+Alt+Space", "voice": "Ctrl+Alt+Shift+Space", "look": "Ctrl+Alt+L", "search": "Ctrl+Alt+F"}
 
@@ -56,18 +58,23 @@ class Bus:
 
 
 class FakePortal:
-    """Answers like xdg-desktop-portal: a handle at once, the real answer in a Response signal."""
+    """Answers like xdg-desktop-portal: a handle at once, the real answer in a Response signal. Like
+    GNOME's, a key only works in a session that was bound (`live`); like KDE's, a bind forgets every
+    key it leaves out. `answer` is what BindShortcuts comes to."""
 
-    def __init__(self, bus: Bus, version: int = 2, bound: dict | None = None, grant: dict | None = None) -> None:
+    def __init__(self, bus: Bus, version: int = 2, bound: dict | None = None, grant: dict | None = None,
+                 answer: int = 0) -> None:
         self.conn = bus.connect()
         self.version, self.bound, self.grant = version, dict(bound or {}), dict(grant if grant is not None else SENDING)
         self.calls: list[tuple[str, tuple]] = []
         self.session = ""
+        self.answer = answer
+        self.live: set[str] = set()
         self.owned = False
         Gio.bus_own_name_on_connection(self.conn, NAME, Gio.BusNameOwnerFlags.NONE,
                                        lambda *a: setattr(self, "owned", True), None)
-        info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
-        self.conn.register_object(PATH, info, self.on_call, lambda *a: GLib.Variant("u", self.version), None)
+        for info in Gio.DBusNodeInfo.new_for_xml(XML).interfaces:
+            self.conn.register_object(PATH, info, self.on_call, lambda *a: GLib.Variant("u", self.version), None)
         assert spin(lambda: self.owned)
 
     def listing(self, items: dict) -> GLib.Variant:
@@ -78,31 +85,35 @@ class FakePortal:
     def on_call(self, conn, sender, path, iface, method, params, invocation) -> None:
         args = params.unpack()
         self.calls.append((method, args))
-        if method == "ConfigureShortcuts":
+        if method in ("ConfigureShortcuts", "Register"):
             invocation.return_value(None)
             return
         token = args[-1]["handle_token"]
         request = f"{PATH}/request/{sender[1:].replace('.', '_')}/{token}"
         invocation.return_value(GLib.Variant("(o)", (request,)))
         results: dict = {}
+        answer = 0
         if method == "CreateSession":
+            self.live = set()
             self.session = f"{PATH}/session/{sender[1:].replace('.', '_')}/{args[0]['session_handle_token']}"
             results = {"session_handle": GLib.Variant("s", self.session)}
         elif method == "ListShortcuts":
             results = {"shortcuts": self.listing(self.bound)}
         elif method == "BindShortcuts":
-            for sid, _props in args[1]:
-                if sid in self.grant:
-                    self.bound[sid] = self.grant[sid]
-            results = {"shortcuts": self.listing({sid: self.bound[sid] for sid, _ in args[1] if sid in self.bound})}
-        GLib.idle_add(self.respond, request, results)
+            answer = self.answer
+            if not answer:
+                self.bound = {sid: self.grant[sid] for sid, _ in args[1] if sid in self.grant}
+                self.live = set(self.bound)
+                results = {"shortcuts": self.listing(self.bound)}
+        GLib.idle_add(self.respond, request, results, answer)
 
-    def respond(self, request: str, results: dict) -> bool:
+    def respond(self, request: str, results: dict, answer: int) -> bool:
         self.conn.emit_signal(None, request, "org.freedesktop.portal.Request", "Response",
-                              GLib.Variant("(ua{sv})", (0, results)))
+                              GLib.Variant("(ua{sv})", (answer, results)))
         return False
 
     def activate(self, action: str, token: str) -> None:
+        assert action in self.live, "this desktop gives no keys to a session that was not bound"
         options = {"activation_token": GLib.Variant("s", token)}
         self.conn.emit_signal(None, PATH, IFACE, "Activated", GLib.Variant("(osta{sv})", (self.session, action, 1, options)))
 
@@ -122,19 +133,21 @@ def chain(bus: Bus, **kwargs) -> hk.Hotkeys:
     return hk.Hotkeys(bus=bus.connect(), **kwargs)
 
 
-def test_it_lists_what_is_set_and_binds_nothing():
+def test_keys_agreed_to_before_work_again_at_the_next_start():
     bus = Bus()
     try:
         fake = FakePortal(bus, bound=SENDING)
-        keys = chain(bus)
+        told = []
+        keys = chain(bus, answered=told.append)
         changes = []
         keys.changed = lambda: changes.append(1)
-        keys.start()
-        assert spin(lambda: keys.backend == "portal")
-        assert fake.names() == ["CreateSession", "ListShortcuts"]
+        keys.start(ask=True)
+        assert spin(lambda: told) and told == [True]
+        assert fake.names() == ["Register", "CreateSession", "ListShortcuts", "BindShortcuts"]
+        assert fake.calls[0][1][0] == "com.harbor.assistant"
         assert keys.portal.version == 2
         assert [(r["id"], r["state"], r["keys"]) for r in keys.rows()] == [(a, "on", SENDING[a]) for a in hk.ACTIONS]
-        assert fake.calls[0][1][0]["session_handle_token"].startswith("session_")
+        assert fake.calls[1][1][0]["session_handle_token"].startswith("session_")
         got = []
         keys.fired = lambda action, token: got.append((action, token))
         fake.activate("look", "token-1")
@@ -178,23 +191,48 @@ def test_nothing_is_bound_until_asked_and_a_refusal_shows_the_line():
         keys.bind()
         assert spin(lambda: keys.portal.registered("voice"))
         assert fake.names().count("CreateSession") == creates + 1, "a second try needs a new session"
-        assert fake.calls[-1][1][1] == [("voice", {"description": "Ask by voice", "preferred_trigger": "CTRL+ALT+SHIFT+space"})]
+        assert [sid for sid, _ in fake.calls[-1][1][1]] == list(hk.ACTIONS), "KDE forgets a key that is left out"
         assert {r["state"] for r in keys.rows()} == {"on"}
         keys.stop()
     finally:
         bus.down()
 
 
-def test_start_can_ask_at_once():
+def test_a_no_is_remembered_and_the_first_choice_of_keys_asks_again():
+    """GNOME answers a closed dialog with 2, KDE with 1."""
+    for answer in (1, 2):
+        bus = Bus()
+        try:
+            fake = FakePortal(bus, answer=answer)
+            told = []
+            keys = chain(bus, answered=told.append)
+            keys.set_from_extension(False)
+            keys.start(ask=True)
+            assert spin(lambda: told) and told == [False]
+            assert keys.backend == "portal", "nothing else takes the keys after a no"
+            assert {r["state"] for r in keys.rows()} == {"failed"}
+            fake.answer = 0
+            rows = []
+            keys.change("ask", None, rows.append)
+            assert spin(lambda: rows) and rows[0]["state"] == "on" and told == [False, True]
+            assert "ConfigureShortcuts" not in fake.names()
+            keys.stop()
+        finally:
+            bus.down()
+
+
+def test_the_keys_come_back_when_the_portal_restarts():
     bus = Bus()
     try:
         fake = FakePortal(bus)
-        portal = hk.PortalHotkeys(bus.connect(), lambda: dict(hk.DEFAULTS), lambda a, t: None, lambda: None)
-        done = []
-        portal.start(True, done.append)
-        assert spin(lambda: done) and done == [True]
-        assert fake.names() == ["CreateSession", "ListShortcuts", "BindShortcuts"]
-        assert not portal.missing() and all(portal.registered(a) for a in hk.ACTIONS)
+        keys = chain(bus)
+        keys.start(ask=True)
+        assert spin(lambda: fake.live)
+        fake.conn.close_sync(None)
+        again = FakePortal(bus)
+        assert spin(lambda: again.live == set(hk.ACTIONS)), again.names()
+        assert again.names()[0] == "Register"
+        keys.stop()
     finally:
         bus.down()
 
@@ -204,8 +242,8 @@ def test_an_older_portal_cannot_open_a_shortcut_window():
     try:
         fake = FakePortal(bus, version=1, bound=SENDING)
         keys = chain(bus)
-        keys.start()
-        assert spin(lambda: keys.backend == "portal")
+        keys.start(ask=True)
+        assert spin(lambda: fake.live and keys.portal.registered("ask") and keys.portal.asked)
         rows = []
         keys.change("ask", None, rows.append)
         assert spin(lambda: rows)
@@ -219,7 +257,7 @@ def test_no_portal_gives_up_with_a_reason_and_the_manual_line_takes_over():
     try:
         portal = hk.PortalHotkeys(bus.connect(), lambda: dict(hk.DEFAULTS), lambda a, t: None, lambda: None)
         done = []
-        portal.start(False, done.append)
+        portal.start(done.append)
         assert spin(lambda: done) and done == [False]
         assert portal.gone and portal.reason == "This desktop has no shortcut service."
         keys = chain(bus)

@@ -19,6 +19,8 @@ LABELS = {"ask": "Ask Harbor", "voice": "Ask by voice", "look": "Look at the scr
 PORTAL_NAME = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 PORTAL_IFACE = "org.freedesktop.portal.GlobalShortcuts"
+REGISTRY = "org.freedesktop.host.portal.Registry"
+APP_ID = "com.harbor.assistant"
 
 _MODS = ("ctrl", "alt", "shift", "super")
 _MOD_NAMES = {"control": "ctrl", "ctrl": "ctrl", "primary": "ctrl", "alt": "alt", "mod1": "alt", "meta": "alt",
@@ -196,8 +198,26 @@ def parse_shortcuts(items: list) -> dict[str, str]:
     return {sid: str(props.get("trigger_description", "")) for sid, props in items}
 
 
+def own_connection(shared: Any) -> Any:
+    """A connection to the session bus for the shortcuts alone. The portal lets a program say which
+    app it is only before any other portal call on the same connection, and GTK makes such calls on
+    the shared one."""
+    from gi.repository import Gio, GLib
+    try:
+        address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+        return Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+    except GLib.Error:
+        return shared
+
+
 class PortalHotkeys:
-    """The GlobalShortcuts portal over a Gio.DBusConnection. All calls are asynchronous."""
+    """The GlobalShortcuts portal over a Gio.DBusConnection of its own. All calls are asynchronous.
+
+    A session starts with no working keys: GNOME and Hyprland only set them when it is bound, also
+    the ones agreed to long ago. KDE forgets every key a bind leaves out. So each session binds all
+    four. Desktops show their dialog only for keys the person has not answered for yet."""
 
     def __init__(self, bus: Any, wanted: Callable[[], dict[str, Keys]], fired: Callable[[str, str], None],
                  changed: Callable[[], None]) -> None:
@@ -209,8 +229,11 @@ class PortalHotkeys:
         self.failed: set[str] = set()
         self.reason = ""
         self.gone = False
+        self.lost: Callable[[], None] = lambda: None
+        """Called when the portal went away and came back: every session went with it."""
         self._subs: list[int] = []
         self._bound_once = False
+        self._vanished = False
 
     def registered(self, action: str) -> bool:
         return bool(self.bound.get(action))
@@ -218,11 +241,20 @@ class PortalHotkeys:
     def missing(self) -> list[str]:
         return [a for a in ACTIONS if a not in self.bound]
 
-    def start(self, ask: bool = False, ready: Callable[[bool], None] | None = None) -> None:
-        """Finds the portal, opens a session and lists what is bound; binds only when `ask` is set
-        and ids are missing. `ready(True)` when done, `ready(False)` after giving up (see `reason`)."""
+    def start(self, ready: Callable[[bool], None] | None = None) -> None:
+        """Says which app this is, finds the portal, opens a session and lists what is known.
+        `ready(True)` when done, `ready(False)` after giving up (see `reason`)."""
         from gi.repository import Gio, GLib
         done = ready or (lambda ok: None)
+
+        def registered(bus, result):
+            try:
+                bus.call_finish(result)
+            except GLib.Error:
+                pass        # a portal before 1.20 has no registry and goes by how Harbor was started
+            self.bus.call(PORTAL_NAME, PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
+                          GLib.Variant("(ss)", (PORTAL_IFACE, "version")), GLib.VariantType("(v)"),
+                          Gio.DBusCallFlags.NONE, -1, None, got_version)
 
         def got_version(bus, result):
             try:
@@ -231,18 +263,23 @@ class PortalHotkeys:
                 self._give_up("This desktop has no shortcut service.", done)
                 return
             self._subscribe()
-            self._create_session(lambda ok: self._listed(ok, ask, done))
+            self._create_session(lambda ok: self._listed(ok, done))
 
-        self.bus.call(PORTAL_NAME, PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
-                      GLib.Variant("(ss)", (PORTAL_IFACE, "version")), GLib.VariantType("(v)"),
-                      Gio.DBusCallFlags.NONE, -1, None, got_version)
+        self.bus.call(PORTAL_NAME, PORTAL_PATH, REGISTRY, "Register", GLib.Variant("(sa{sv})", (APP_ID, {})), None,
+                      Gio.DBusCallFlags.NONE, -1, None, registered)
 
-    def bind(self, ready: Callable[[bool], None] | None = None) -> None:
-        """Asks for the missing keys; the desktop may show a dialog. A second try needs a new session."""
-        done = ready or (lambda ok: None)
+    @property
+    def asked(self) -> bool:
+        """This session's keys have been asked for, so the desktop's own window can change them."""
+        return self._bound_once
+
+    def bind(self, ready: Callable[[int], None] | None = None) -> None:
+        """Asks for all four keys; the desktop may show a dialog. `ready` gets the portal's answer:
+        0 yes, 1 no, 2 an error (GNOME's no). A second try needs a new session."""
+        done = ready or (lambda answer: None)
         if self._bound_once:
             self._close_session()
-            self._create_session(lambda ok: self._bind_now(done) if ok else done(False))
+            self._create_session(lambda ok: self._bind_now(done) if ok else done(2))
         else:
             self._bind_now(done)
 
@@ -292,7 +329,18 @@ class PortalHotkeys:
                 self.bound.update(parse_shortcuts(items))
                 self.changed()
 
-        self._subs += [self.bus.signal_subscribe(PORTAL_NAME, PORTAL_IFACE, "Activated", PORTAL_PATH, None, none, activated),
+        def owner(_c, _s, _p, _i, _n, params):
+            _name, _old, new = params.unpack()
+            if not new:
+                self._vanished = True
+            elif self._vanished:
+                self._vanished = False
+                self.session = ""
+                self.lost()
+
+        self._subs += [self.bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                                 "/org/freedesktop/DBus", PORTAL_NAME, none, owner),
+                       self.bus.signal_subscribe(PORTAL_NAME, PORTAL_IFACE, "Activated", PORTAL_PATH, None, none, activated),
                        self.bus.signal_subscribe(PORTAL_NAME, PORTAL_IFACE, "ShortcutsChanged", PORTAL_PATH, None, none, changed)]
 
     def _request(self, method: str, make: Callable[[str], Any], done: Callable[[int, dict], None]) -> None:
@@ -338,7 +386,7 @@ class PortalHotkeys:
 
         self._request("CreateSession", make, answered)
 
-    def _listed(self, ok: bool, ask: bool, done: Callable[[bool], None]) -> None:
+    def _listed(self, ok: bool, done: Callable[[bool], None]) -> None:
         from gi.repository import GLib
         if not ok:
             done(False)
@@ -350,29 +398,25 @@ class PortalHotkeys:
         def answered(response, results):
             if response == 0:
                 self.bound = parse_shortcuts(results.get("shortcuts", []))
-            if ask and self.missing():
-                self._bind_now(done)
-            else:
-                done(True)
+            done(True)
 
         self._request("ListShortcuts", make, answered)
 
-    def _bind_now(self, done: Callable[[bool], None]) -> None:
+    def _bind_now(self, done: Callable[[int], None]) -> None:
         from gi.repository import GLib
-        ids = self.missing() or [a for a in ACTIONS if not self.registered(a)]
         self._bound_once = True
 
         def make(token):
             entries = [(sid, {k: GLib.Variant("s", v) for k, v in props.items()})
-                       for sid, props in shortcut_entries(self.wanted(), ids)]
+                       for sid, props in shortcut_entries(self.wanted(), list(ACTIONS))]
             return GLib.Variant("(oa(sa{sv})sa{sv})", (self.session, entries, "", {"handle_token": GLib.Variant("s", token)}))
 
         def answered(response, results):
-            got = parse_shortcuts(results.get("shortcuts", [])) if response == 0 else {}
-            self.bound.update(got)
-            self.failed = {a for a in ids if not got.get(a)}
+            if response == 0:
+                self.bound = parse_shortcuts(results.get("shortcuts", []))
+            self.failed = {a for a in ACTIONS if not self.registered(a)}
             self.changed()
-            done(response == 0)
+            done(response)
 
         self._request("BindShortcuts", make, answered)
 
@@ -484,15 +528,18 @@ def capture_keys(parent: Any, done: Callable[["Keys | None"], None]) -> None:
 # ---- the chain
 
 class Hotkeys:
-    """Whichever of the four ways works on this desktop, behind one set of rows.
+    """Whichever of the four ways works on this desktop, behind one set of rows. `bus` is the
+    portal's own connection (`own_connection`); `answered(yes)` hears what the person told the
+    desktop, so that a no is not asked again at the next start.
 
     `chosen` maps an action to the GTK accelerator the person picked; `save(action, accel)` stores a
     new one. `fired(action, activation_token)` and `changed()` are set by the shell."""
 
     def __init__(self, bus: Any = None, xdisplay: Any = None, chosen: dict[str, str] | None = None,
                  save: Callable[[str, str], None] | None = None, desktop: str | None = None,
-                 session_type: str | None = None) -> None:
+                 session_type: str | None = None, answered: Callable[[bool], None] | None = None) -> None:
         self.bus, self.xd, self.save = bus, xdisplay, save or (lambda action, accel: None)
+        self.answered = answered or (lambda yes: None)
         self.chosen = dict(chosen or {})
         self.desktop = os.environ.get("XDG_CURRENT_DESKTOP", "") if desktop is None else desktop
         self.session_type = os.environ.get("XDG_SESSION_TYPE", "") if session_type is None else session_type
@@ -502,7 +549,7 @@ class Hotkeys:
         """"portal", "x11", "extension", "manual", or "" before `start`."""
         self.portal: PortalHotkeys | None = None
         self.x11: X11Hotkeys | None = None
-        self._extension = False
+        self._extension = self._asking = False
         self._notes: dict[str, str] = {}
 
     def keys(self) -> dict[str, Keys]:
@@ -512,21 +559,33 @@ class Hotkeys:
         self.fired(action, token)
 
     def start(self, ask: bool = False) -> None:
-        """Picks the way. With `ask` False the portal is only asked what is already set."""
+        """Picks the way. With `ask` the portal sets the keys, and the desktop asks the person about
+        any it has not asked about before. Without it the keys wait for `bind`."""
         self.stop()
         if self.bus is not None:
             self.portal = PortalHotkeys(self.bus, self.keys, self._fire, self._tell)
-            self.portal.start(ask, self._portal_ready)
+            self.portal.lost = lambda: self.start(self._asking)
+            self._asking = ask
+            self.portal.start(self._portal_ready)
         else:
             self._after_portal()
 
-    def bind(self) -> None:
-        """Asks for the keys that are not set yet (the desktop may show a dialog), or tries a taken key again."""
+    def bind(self, done: Callable[[], None] = lambda: None) -> None:
+        """Asks for the keys (the desktop may show a dialog), or tries a taken key again."""
         if self.backend == "portal" and self.portal:
-            self.portal.bind(lambda ok: self._tell())
+            self._asking = True
+            self.portal.bind(lambda answer: self._bound(answer, done))
         elif self.backend == "x11" and self.x11:
             self.x11.grab_all()
             self._tell()
+            done()
+
+    def _bound(self, answer: int, done: Callable[[], None]) -> None:
+        """GNOME answers a closed dialog with an error, so anything but a yes is a no, and no other
+        way takes the keys after one. The rows show the line the person can add instead."""
+        self._asking = answer == 0
+        self.answered(answer == 0)
+        done()
 
     def stop(self) -> None:
         for part in (self.portal, self.x11):
@@ -546,13 +605,18 @@ class Hotkeys:
         self.changed()
 
     def _portal_ready(self, ok: bool) -> None:
-        if ok:
-            self.backend = "portal"
-            self._tell()
-        else:
-            self.portal.stop()
-            self.portal = None
-            self._after_portal()
+        if not ok:
+            self._without_portal()
+            return
+        self.backend = "portal"
+        self._tell()
+        if self._asking:
+            self.bind()
+
+    def _without_portal(self) -> None:
+        self.portal.stop()
+        self.portal = None
+        self._after_portal()
 
     def _after_portal(self) -> None:
         if self.xd is not None:
@@ -578,7 +642,7 @@ class Hotkeys:
             elif action in self.portal.failed:
                 row.update(state="failed", detail=f"Your desktop did not set these keys. {line}")
             else:
-                row["detail"] = "Not set yet."
+                row["detail"] = f"Your desktop has not answered yet. {line}" if self.portal.asked else "Not set yet."
         elif self.backend == "x11" and self.x11:
             on = self.x11.state.get(action) == "on"
             row.update(state="on" if on else "failed", detail=self.x11.reason.get(action, ""))
@@ -600,7 +664,9 @@ class Hotkeys:
             self._tell()
 
         if self.backend == "portal" and self.portal:
-            if self.portal.version >= 2:
+            if not self.portal.asked or not self.portal.registered(action):
+                self.bind(finish)
+            elif self.portal.version >= 2:
                 self.portal.configure(lambda ok: finish("" if ok else "Your desktop would not open its shortcut window."))
             else:
                 finish("Change these in your desktop's keyboard settings.")

@@ -17,7 +17,7 @@ from .. import pages  # noqa: E402
 from ..kit import markdown, theme  # noqa: E402
 from ..surface import layer, placement as places  # noqa: E402
 from ..surface.gnome import GnomeExtension  # noqa: E402
-from ..surface.hotkeys import Hotkeys  # noqa: E402
+from ..surface.hotkeys import Hotkeys, own_connection  # noqa: E402
 from . import notices  # noqa: E402
 from .backend import Service  # noqa: E402
 from .card import Card  # noqa: E402
@@ -232,10 +232,24 @@ class App:
 
     def _listen_for_keys(self) -> None:
         chosen = self.settings.get("hotkeys")
-        self.hotkeys = Hotkeys(self.bus, self._xd, chosen if isinstance(chosen, dict) else {}, self._save_key)
+        self.hotkeys = Hotkeys(own_connection(self.bus) if self.bus is not None else None, self._xd,
+                               chosen if isinstance(chosen, dict) else {}, self._save_key,
+                               answered=self._keys_answered)
         self.hotkeys.fired = self._key
         self.hotkeys.changed = self._share_keys
-        self.hotkeys.start()
+        self.hotkeys.start(self._may_ask_for_keys())
+
+    def _keys_answered(self, yes: bool) -> None:
+        if yes or not self.settings.get("hotkeysAgreed"):       # an error later on does not undo a yes
+            self.settings.set("hotkeysAgreed", yes)
+
+    def _may_ask_for_keys(self) -> bool:
+        """The desktop's own dialog comes up once: from setup when there is one, else at the first
+        start with the card. After a yes every start asks, which shows nothing; after a no, none does."""
+        agreed = self.settings.get("hotkeysAgreed")
+        if isinstance(agreed, bool):
+            return agreed
+        return not self._hidden and not (self.card.shell.first_run and self.card.can("setup"))
 
     def _save_key(self, action: str, keys: str) -> None:
         saved = self.settings.get("hotkeys")

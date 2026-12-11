@@ -92,9 +92,9 @@ class Dwell:
 
     def due(self, now: float, zone: Hashable | None, buttons_down: bool, collapsed: bool) -> Hashable | None:
         """The zone to open, once, when the dwell is up and the pointer is still there."""
-        if self._since is None or now < self._since + self.dwell or zone != self._zone:
+        if self._since is None or now < self._since + self.dwell:
             return None
-        if not self.should_open(zone, buttons_down, collapsed):
+        if zone != self._zone or not self.should_open(zone, buttons_down, collapsed):
             self._since = None
             return None
         self._since = None
