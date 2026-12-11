@@ -1,5 +1,7 @@
 """One file per area, found by name: service/linux/features/<area>.py. Adding the file
-is all it takes; there is no list to edit (service/linux/capabilities.py reads them).
+is all it takes (service/linux/capabilities.py reads them). capabilities.OWNERS gives each
+tool its one area, and a file that declares another area's tool is refused that tool. A new
+tool, or one that changes hands, is a line there.
 
     AREA = "calendar"                          # the file's name
     TOOLS = {                                  # every tool the area owns -> executor kinds it needs
@@ -20,7 +22,7 @@ executor ("send_email|send_message": either). capabilities.NEEDS adds the kinds 
 built-in tools, so leaving one out here changes nothing.
 
 Anything a file raises, SystemExit too, hides its tools and is shown by `harbor doctor`; the
-service goes on. routers() returns plain APIRouters. A route whose path the service or an
+service goes on. routers() returns plain APIRouters with HTTP routes, no WebSockets. A route whose path the service or an
 earlier area already has, under any method, is refused.
 
 tools() and doctor() answer from what is already known: no network, no D-Bus call, no
