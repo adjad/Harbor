@@ -58,15 +58,32 @@ def _session(system) -> tuple[str, str]:
     return str(sid), path
 
 
+# "I am not here", "I have no such thing", "you have no session": no word about a lock. The same
+# list as foundation's lock check (service/linux/signals.py), which this hands over to once it is in.
+_NO_WORD = frozenset({*("org.freedesktop.DBus.Error." + name for name in (
+    "ServiceUnknown", "NameHasNoOwner", "UnknownObject", "UnknownInterface", "UnknownMethod",
+    "UnknownProperty", "NotSupported")), "org.freedesktop.login1.NoSessionForPID"})
+# Connecting failed because there is no bus at all: no library, no socket, nobody listening.
+_NO_BUS = (ImportError, FileNotFoundError, ConnectionRefusedError)
+
+
 def screen_locked() -> bool:
-    """Whether this session says right now that its screen is locked. False when nobody can say:
-    swaylock and some other lock programs never tell logind."""
+    """Whether the screen may be locked now. Only "there is no bus" and "logind doesn't know"
+    count as unlocked: a bus that refuses, fails or doesn't answer in time counts as locked. Lock
+    programs that tell nobody (swaylock on its own) are still missed."""
+    from service.linux import signals
+    ask = getattr(signals, "screen_locked", None)
+    if callable(ask):                       # foundation's check, with the screen savers too
+        return ask() is True
     try:
         with bus.connect("system") as system:
-            _sid, path = _session(system)
-            return system.get(_LOGIND, path, _SESSION, "LockedHint") is True
-    except (BusError, ValueError, TypeError):
-        return False
+            try:
+                return system.get(_LOGIND, _PATH + "/session/auto", _SESSION, "LockedHint",
+                                  timeout=1.0) is not False
+            except BusError as exc:
+                return exc.name not in _NO_WORD
+    except BusError as exc:
+        return exc.__context__ is not None and not isinstance(exc.__context__, _NO_BUS)
 
 
 def _lock(system) -> str:
@@ -88,8 +105,8 @@ def _lock(system) -> str:
         if time.monotonic() >= end:
             break
         time.sleep(0.1)
-    return ("Asked the desktop to lock the screen, but it didn't confirm that it locked. "
-            "Check that it did.")
+    return ("(I asked the desktop to lock the screen, but it didn't say that it locked. "
+            "Check that it did.)")
 
 
 def _sleep(system) -> str:

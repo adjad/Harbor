@@ -1,6 +1,8 @@
 """Volume, brightness, media players, lock and sleep on made-up desktops."""
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from service.linux.bus import BusError
@@ -236,15 +238,64 @@ def allowed(monkeypatch):
     monkeypatch.setattr(power, "SLEEP_ASKS", True)
 
 
-@pytest.mark.parametrize("hint,locked", [(True, True), (False, False)])
-def test_the_lock_state_is_read_from_this_login_session(monkeypatch, hint, locked):
-    use_buses(monkeypatch, system=login(hint))
+AUTO = "/org/freedesktop/login1/session/auto"
+
+
+def asked(hint):
+    """logind answering LockedHint for the caller's own session, or failing with `hint`."""
+    bus = FakeBus(props={(LOGIND, AUTO, SESSION): {"LockedHint": hint}})
+    if isinstance(hint, Exception):
+        bus.get = lambda *a, **k: (_ for _ in ()).throw(hint)
+    return bus
+
+
+@pytest.fixture
+def no_foundation_check(monkeypatch):
+    from service.linux import signals
+    monkeypatch.delattr(signals, "screen_locked", raising=False)
+
+
+@pytest.mark.parametrize("hint,locked", [
+    (True, True), (False, False), ("yes?", True),
+    (BusError("org.freedesktop.DBus.Error.NoReply", "slow"), True),
+    (BusError("org.freedesktop.DBus.Error.AccessDenied", "no"), True),
+    (BusError("", "the connection broke"), True),
+    (BusError("org.freedesktop.DBus.Error.ServiceUnknown", "no logind"), False),
+    (BusError("org.freedesktop.login1.NoSessionForPID", "no session"), False)])
+def test_only_a_clear_no_counts_as_unlocked(monkeypatch, no_foundation_check, hint, locked):
+    use_buses(monkeypatch, system=asked(hint))
     assert power.screen_locked() is locked
 
 
-def test_a_computer_that_cannot_say_is_not_called_locked(monkeypatch):
-    use_buses(monkeypatch, system=None)
-    assert power.screen_locked() is False
+@pytest.mark.parametrize("why,locked", [
+    (None, False), (ImportError("no jeepney"), False), (FileNotFoundError("no socket"), False),
+    (ConnectionRefusedError("nobody listens"), False), (TimeoutError("no answer to Hello"), True),
+    (PermissionError("not allowed"), True), (ValueError("sign-in failed"), True)])
+def test_no_bus_is_unlocked_but_a_bus_that_turns_harbor_away_is_locked(monkeypatch, no_foundation_check,
+                                                                        why, locked):
+    from service.linux import bus as real_bus
+
+    @contextlib.contextmanager
+    def connect(which="session"):
+        try:
+            if why is not None:
+                raise why
+            raise BusError("", "no bus")
+        except BusError:
+            raise
+        except Exception:  # noqa: BLE001
+            raise BusError("", "unreachable") from None
+        yield
+    monkeypatch.setattr(real_bus, "connect", connect)
+    assert power.screen_locked() is locked
+
+
+@pytest.mark.parametrize("says,locked", [(True, True), (False, False), (None, False)])
+def test_foundations_lock_check_is_used_once_it_is_there(monkeypatch, says, locked):
+    from service.linux import signals
+    monkeypatch.setattr(signals, "screen_locked", lambda: says, raising=False)
+    use_buses(monkeypatch, system=asked(not says))           # never asked
+    assert power.screen_locked() is locked
 
 
 @pytest.mark.parametrize("lock,sleep", [(False, False), (True, False), (False, True), (True, True)])
@@ -272,11 +323,14 @@ def test_lock_is_confirmed_by_the_hint(monkeypatch, allowed):
     assert [c for c in system.calls if c[3] == "LockSession"][0][5] == ("c2",)
 
 
-def test_lock_without_a_locker_says_asked(monkeypatch, allowed):
+def test_a_lock_nobody_confirmed_is_not_reported_as_done(monkeypatch, allowed):
+    from service.router.model_led import EFFECT_RECEIPTS
     monkeypatch.delenv("XDG_SESSION_ID", raising=False)
     use_buses(monkeypatch, system=login(hint=False))
-    assert power.lock_or_sleep("lock") == ("Asked the desktop to lock the screen, but it didn't confirm "
-                                           "that it locked. Check that it did.")
+    said = power.lock_or_sleep("lock")
+    assert said == ("(I asked the desktop to lock the screen, but it didn't say that it locked. "
+                    "Check that it did.)")
+    assert not said.lower().startswith(EFFECT_RECEIPTS["lock_or_sleep"])
 
 
 def test_lock_finds_the_session_through_the_user_when_it_has_to(monkeypatch, allowed):
