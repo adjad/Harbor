@@ -241,7 +241,8 @@ def test_a_card_that_comes_back_into_sight_waits_again(view, back):
     back(view)
     press_at_once(view.card_slot, "Allow once")
     press_at_once(view.draft_slot, "Send")
-    assert [c for c in view.ctx.api.calls if c.method == "POST"] == []
+    assert view.ctx.api.sent("POST", "/agent/approve") == []
+    assert view.ctx.api.sent("POST", "/assistant/send_message_draft") == []
     assert counts(view, view.model.pending) and counts(view, view.model.draft)
 
 

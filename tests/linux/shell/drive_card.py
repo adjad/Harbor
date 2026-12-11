@@ -49,7 +49,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
 from harbor_shell.kit import widgets  # noqa: E402
-from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
+from harbor_shell.pages import Answer, ConfirmCard, PageSpec, discover  # noqa: E402
 
 failures: list[str] = []
 service = FakeService()
@@ -219,24 +219,32 @@ def places(*widgets_) -> list:
     return [(round(b.get_x()), round(b.get_y()), round(b.get_width())) for b in boxes]
 
 
+def day(_ctx):
+    """Another page, as tall as the card is told it may be, with buttons down to its last line."""
+    lines = widgets.vbox(*[widgets.button(f"Line {i}", style="chip") for i in range(80)], spacing=6)
+    return widgets.vbox(widgets.heading("Your day"), widgets.scroll(lines, 4000), widgets.button("Plan my day"), spacing=8)
+
+
 def elsewhere(view):
     """An approval that waits while another page is open, and one that comes back into sight."""
     card = app.card
     sentence = card._waiting.get("ask", "")
     check("the approval is announced to the card", sentence and not card.call.get_visible(), card._waiting)
     card.attention_over("ask")
-    card.show_page("search")
-    yield Until(lambda: not card.reveal.moving, 5)
-    yield Until(seconds=0.6)
-    still = [*card.tabs._buttons.values(), card.gear, card.pin, *[x for x in walk(card.widget("search"))
-                                                                if isinstance(x, (Gtk.Button, Gtk.Text))]]
-    before = places(*still)
-    card.attention("ask", sentence)
-    yield Until(lambda: card.call.get_mapped() and not card.reveal.moving, 5)
-    check("another page says that an approval waits", sentence in words(card.window) and "ask" in card.tabs._marks)
-    check("and nothing on that page moved", places(*still) == before, (before, places(*still)))
-    yield from picture("waiting")
-    check("the whole card is still on the screen", *on_screen())
+    for page in ("tall", "day"):
+        card.attention_over("ask")
+        card.show_page(page)
+        yield Until(lambda: not card.reveal.moving, 5)
+        yield Until(seconds=0.6)
+        still = [*card.tabs._buttons.values(), card.gear, card.pin,
+                 *[x for x in walk(card.widget(page)) if isinstance(x, Gtk.Button)]]
+        before = places(*still)
+        card.attention("ask", sentence)
+        yield Until(lambda: card.call.get_mapped() and not card.reveal.moving, 5)
+        check(f"{page}: another page says that an approval waits", sentence in words(card.window) and "ask" in card.tabs._marks)
+        yield from picture(f"waiting-{page}")
+        check(f"{page}: and nothing on it moved", places(*still) == before, (before[-3:], places(*still)[-3:]))
+        check(f"{page}: the whole card is still on the screen", *on_screen())
     button(card.window, "Open Ask").emit("clicked")
     button(view, "Allow once").emit("clicked") if button(view, "Allow once") else None
     yield Until(lambda: button(view, "Allow once"), 3)
@@ -431,7 +439,8 @@ pointer = None
 if options.point == "sway":
     pointer = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wayland_pointer.py")), "1440", "900"],
                                stdin=subprocess.PIPE, text=True)
-app = App(lambda say, agreed: service)
+app = App(lambda say, agreed: service, found=[*discover()[0], PageSpec("tall", "Brief", 20, day, scrolls=False), PageSpec(
+    "day", "Day", 30, lambda _ctx: widgets.vbox(widgets.label("Nothing else today."), widgets.button("Plan my day")))])
 app.settings.set("setupFinished", True)
 script, waiting = steps(), None
 

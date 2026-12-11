@@ -450,7 +450,8 @@ class Card:
         limit = min(room_h - CALL_ROOM, int((room_h + 48) * host.page.max_height))
         if host.scroller is not None:
             host.scroller.set_max_content_height(max(limit - 70, 120))
-        limit += CALL_ROOM if self.call.get_visible() else 0
+        if self.call.get_visible():
+            limit += self.call.measure(Gtk.Orientation.VERTICAL, -1)[1] + self.body.get_spacing()
         least, natural, _, _ = self.body.measure(Gtk.Orientation.VERTICAL, width)
         return width, max(min(natural, limit), least)
 
