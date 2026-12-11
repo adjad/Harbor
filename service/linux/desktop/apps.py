@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from service.linux import bus
 from service.linux.desktop import entries, proc, windows
+from service.linux.desktop import session as sessions
 from service.linux.desktop.entries import Entry, _program
 from service.linux.desktop.session import APP_ID
 from service.linux.desktop.windows import Window, WindowError
@@ -810,7 +811,8 @@ def available() -> dict[str, str]:
     """Why each of open_app, quit_app and list_running_apps cannot work here, or ""."""
     no_apps = ("Harbor found no installed apps on this computer: it reads the .desktop files in "
                "the usual application folders, and there are none.")
-    opening = "" if entries.shown() else no_apps
+    no_desktop = "Harbor is not running inside a desktop session, so an app it opens would have no screen."
+    opening = (no_desktop if not sessions.detect().graphical else "" if entries.shown() else no_apps)
     window_reason = windows.reason()
     scan = _scan()
     if not window_reason:

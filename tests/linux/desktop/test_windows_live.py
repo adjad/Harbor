@@ -74,6 +74,7 @@ def test_sway_windows_end_to_end(sway, monkeypatch, tmp_path, children):
     assert isinstance(backend, sway_backend.Sway), backend
     start(children, tmp_path, sway.env, "foot", "--app-id", "harbor-live-a", "--title",
           "live a", "sleep", "600")
+    until("the first window", lambda: find(backend, "harbor-live-a"))     # so the second is newer
     start(children, tmp_path, sway.env, "foot", "--app-id", "harbor-live-b", "--title",
           "live b", "sleep", "600")
     until("both windows", lambda: find(backend, "harbor-live-a") and find(backend, "harbor-live-b"))
