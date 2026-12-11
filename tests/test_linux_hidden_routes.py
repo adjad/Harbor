@@ -803,7 +803,7 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
         "POST /linux/secrets/key": "Saves a cloud provider's or Study key, and no other password.",
         "DELETE /linux/secrets/key": "Removes a cloud provider's or Study key, and no other password.",
         "DELETE /linux/secrets/keyring": "Only Harbor's own window, with the person's yes; it removes only old copies the file holds.",
-        "POST /linux/vault": "Only Harbor's own window may ask; the next launch turns the vault on or off.",
+        "POST /linux/vault": "Only Harbor's own window may ask; the person says yes again there at the next launch.",
         "POST /linux/vault/recovery_key": "Only Harbor's own window may ask; it shows the key and changes nothing.",
     },
     # voice and meetings

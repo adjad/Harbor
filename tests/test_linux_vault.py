@@ -250,14 +250,19 @@ class World:
         os.utime(self.home / "memory", (FIXED_TIME, FIXED_TIME))
         os.chmod(self.home, 0o700)
 
+    def launch(self, typed=None):
+        """A launch whose window showed the person the request waiting, if any, and they said yes."""
+        vault = self.vault()
+        vault.prepare(typed, agreed=vault.status()["pending"])
+
     def turn_on(self):
         self.vault().request(on=True)
-        self.vault().prepare()
+        self.vault().prepare(agreed="on")
         assert self.record()["state"] == "active", self.vault().last_problem()
 
     def turn_off(self):
         self.vault().request(on=False)
-        self.vault().prepare()
+        self.vault().prepare(agreed="off")
 
     def record(self):
         try:
@@ -303,7 +308,7 @@ def world(tmp_path, monkeypatch):
 # --- on, off, launch and quit ----------------------------------------------------------------
 
 def test_nothing_happens_until_it_is_asked_for(world):
-    world.vault().prepare()
+    world.launch()
     assert world.vault().close()
     assert not world.layout.support.parent.exists() and not world.programs.calls
     assert world.vault().status() == {"state": "off", "open": False, "problem": None, "can_turn_on": True,
@@ -331,7 +336,7 @@ def test_quit_closes_it_and_the_next_launch_opens_it(world):
     inside = snapshot(world.home)
     assert world.vault().close() and os.listdir(world.home) == []
     assert not world.vault().is_unlocked()
-    world.vault().prepare()
+    world.launch()
     assert snapshot(world.home) == inside
 
 
@@ -391,9 +396,9 @@ def test_the_recovery_key_opens_it_with_the_saved_key_and_the_config_both_gone(w
     world.store.items.clear()
     (world.layout.cipher / "gocryptfs.conf").unlink()
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "key_missing" and error.value.recovery_helps and not world.mounted
-    world.vault().prepare(written_down.lower().replace("-", " "))
+    world.launch(written_down.lower().replace("-", " "))
     assert snapshot(world.home) == inside and V.recovery_form(world.key()) == written_down
 
 
@@ -407,7 +412,7 @@ def test_a_wrong_key_opens_nothing_changes_nothing_and_is_not_saved(world, typed
         (world.layout.cipher / "gocryptfs.conf").unlink()
     before = snapshot(world.layout.cipher)
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare(typed)
+        world.launch(typed)
     assert error.value.code == "wrong_key" and error.value.recovery_helps
     assert not world.mounted and snapshot(world.layout.cipher) == before and world.key() == right
 
@@ -418,9 +423,9 @@ def test_a_typed_key_that_cannot_be_saved_still_opens_it(world):
     world.vault().close()
     world.store.broken = {"get", "set"}
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "key_unreadable"
-    world.vault().prepare(typed)
+    world.launch(typed)
     assert world.vault().is_unlocked() and world.vault().last_problem() == V.UNSAVED
 
 
@@ -428,7 +433,7 @@ def test_a_key_that_does_not_read_back_stops_turning_on(world):
     before = snapshot(world.home)
     world.store.forgets = True
     world.vault().request(on=True)
-    world.vault().prepare()
+    world.launch()
     assert "couldn't read back" in world.vault().last_problem()
     assert snapshot(world.home) == before and world.record() is None and not world.layout.cipher.exists()
 
@@ -448,13 +453,13 @@ def test_the_key_is_in_no_argument_output_error_or_file(world, capfd, caplog):
     world.turn_on()
     key = world.key()
     world.vault().close()
-    world.vault().prepare()
+    world.launch()
     for typed in ("0" * 64, key[:-1] + ("0" if key[-1] != "0" else "1")):
         world.vault().close()
         with pytest.raises(V.VaultError) as error:
-            world.vault().prepare(typed)
+            world.launch(typed)
         assert typed not in str(error.value) + repr(error.value)
-    world.vault().prepare()
+    world.launch()
     print(json.dumps(world.vault().status()), world.record())
     spellings = [key, key.upper(), V.recovery_form(key), key[:16], key.upper()[:16]]
     said = "".join(capfd.readouterr()) + caplog.text + json.dumps(world.programs.calls)
@@ -517,7 +522,7 @@ def test_a_store_that_cannot_tell_is_never_taken_for_no_key_when_turning_on(worl
     cannot_tell(world, monkeypatch, error, "get", "exists", "delete")
     monkeypatch.setattr(V, "new_key", lambda: made.append(1) or "cd" * 32)
     world.vault().request(on=True)
-    world.vault().prepare()
+    world.launch()
     assert str(error) in world.vault().last_problem()
     assert not made and world.key() == old and world.record() is None and not world.layout.cipher.exists()
     assert snapshot(world.home) == before and "key set" not in world.count.names
@@ -534,12 +539,12 @@ def test_a_store_that_cannot_tell_at_launch_changes_nothing(world, monkeypatch, 
     with monkeypatch.context() as patch:
         cannot_tell(world, patch, error, "get", "exists", "delete")
         with pytest.raises(V.VaultError) as refused:
-            world.vault().prepare()
+            world.launch()
     assert refused.value.code == "key_unreadable" and refused.value.recovery_helps
     assert world.key() == key and world.record() == record and world.layout.turn_off.exists()
     assert snapshot(world.layout.cipher) == encrypted and not world.mounted and os.listdir(world.home) == []
     world.layout.turn_off.unlink()
-    world.vault().prepare()
+    world.launch()
     assert snapshot(world.home) == inside
 
 
@@ -563,7 +568,7 @@ def test_a_planted_marker_in_a_plain_folder_is_not_an_open_vault(world):
     (world.home / V.MARKER).write_text("planted")
     assert not world.vault().is_unlocked()
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "stray" and (world.home / V.MARKER).read_text() == "planted"
 
 
@@ -576,7 +581,7 @@ def test_another_mount_on_the_folder_is_not_the_vault_and_is_left_alone(world, k
     calls = len(world.programs.calls)
     assert world.vault().mounted() == "other" and not world.vault().is_unlocked()
     with pytest.raises(V.VaultError, match="Something else is mounted"):
-        world.vault().prepare()
+        world.launch()
     assert len(world.programs.calls) == calls
 
 
@@ -601,7 +606,7 @@ def test_a_dead_mount_is_cleared_and_opened_again(world):
     inside = snapshot(world.home)
     world.dead = True
     assert world.vault().mounted() == "dead"
-    world.vault().prepare()
+    world.launch()
     assert snapshot(world.home) == inside
     assert [c for c in world.programs.calls if "-z" in c]
 
@@ -630,13 +635,13 @@ def test_a_busy_vault_is_tried_again_and_never_forced(world):
     world.turn_on()
     world.programs.busy = 3
     assert world.vault().close()
-    world.vault().prepare()
+    world.launch()
     world.programs.busy = 99
     assert not world.vault().close()
     assert world.mounted and world.vault().last_problem() == V.STAYED_OPEN
     assert not [c for c in world.programs.calls if "-z" in c]
     world.programs.busy = 0
-    world.vault().prepare()
+    world.launch()
     assert world.vault().close() and world.vault().last_problem() is None
 
 
@@ -645,7 +650,7 @@ def test_files_written_while_it_was_locked_are_never_hidden_or_erased(world):
     world.vault().close()
     (world.home / "stray.txt").write_text("mine")
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "stray" and (world.home / "stray.txt").read_text() == "mine"
 
 
@@ -656,7 +661,7 @@ def test_a_record_that_cannot_be_read_is_never_taken_for_off(world, damage):
     world.vault().close()
     world.layout.state.write_text(damage)
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "record" and os.listdir(world.home) == []
 
 
@@ -664,7 +669,7 @@ def test_only_one_harbor_at_a_time(world):
     world.turn_on()
     with world.vault()._alone():
         with pytest.raises(V.VaultError) as error:
-            world.vault().prepare()
+            world.launch()
     assert error.value.code == "busy"
 
 
@@ -676,7 +681,7 @@ def test_a_failed_self_test_closes_the_vault_and_stops_the_launch(world, monkeyp
         raise OSError("no")
     monkeypatch.setattr(V, "_CHECKS", (("file locks", broken),))
     with pytest.raises(V.VaultError, match="failed a check: file locks") as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "self_test" and not world.mounted
 
 
@@ -692,7 +697,7 @@ def refused(world, words):
     """Turning on is refused with everything as it was."""
     before = snapshot(world.home)
     world.vault().request(on=True)
-    world.vault().prepare()
+    world.vault().prepare(agreed="on")
     problem = world.vault().last_problem()
     assert problem and words in problem, problem
     assert world.record() is None and not world.layout.cipher.exists() and world.key() is None
@@ -705,7 +710,7 @@ def test_refuses_a_link_where_the_folder_should_be(world):
     os.symlink(elsewhere, world.home)
     before = snapshot(elsewhere)
     world.vault().request(on=True)
-    world.vault().prepare()
+    world.launch()
     assert "may be a link" in world.vault().last_problem()
     assert world.home.is_symlink() and snapshot(elsewhere) == before and world.record() is None
 
@@ -721,7 +726,7 @@ def test_refuses_planted_folders_and_links_in_its_way(world):
     world.layout.support.mkdir(parents=True, exist_ok=True)
     os.symlink(target, world.layout.cipher)
     world.vault().request(on=True)
-    world.vault().prepare()
+    world.launch()
     assert world.record() is None and not world.vault().status()["can_turn_on"]
     assert (target / "keep").read_text() == "keep" and os.listdir(target) == ["keep"]
 
@@ -733,7 +738,7 @@ def test_a_cipher_folder_swapped_for_a_link_is_not_opened(world):
     os.rename(world.layout.cipher, moved)
     os.symlink(moved, world.layout.cipher)
     with pytest.raises(V.VaultError, match="aren't at"):
-        world.vault().prepare()
+        world.launch()
 
 
 @pytest.mark.parametrize("name", ("engine", "logs"))
@@ -746,7 +751,7 @@ def test_refuses_a_link_harbor_would_write_through(world, name):
 def test_refuses_a_pipe_by_name(world):
     os.mkfifo(world.home / "pipe")
     world.vault().request(on=True)
-    world.vault().prepare()
+    world.launch()
     assert "~/.moe/pipe is a pipe, socket or device" in world.vault().last_problem() and world.record() is None
 
 
@@ -863,7 +868,7 @@ def test_turning_off_needs_the_vault_open(world):
     world.store.items.clear()
     world.vault().request(on=False)
     with pytest.raises(V.VaultError) as error:
-        world.vault().prepare()
+        world.launch()
     assert error.value.code == "key_missing" and world.layout.cipher.exists()
 
 
@@ -1011,9 +1016,11 @@ def command(world, monkeypatch, capfd):
 
 
 def test_the_command_runs_the_whole_life_of_a_vault(world, command):
-    assert command("turn-on")[:2] == (0, {"ok": True, **world.vault().status()})
+    world.vault().request(on=True)                      # the window's route
     status, said, _ = command("mount")
-    assert status == 0 and said["open"]
+    assert status == 0 and said["state"] == "off" and said["pending"] == "on"      # waits for the yes
+    status, said, _ = command("mount", "--agreed-on")
+    assert status == 0 and said["open"] and said["pending"] is None
     key, shown = world.key(), world.vault().recovery_key()
     assert command("unmount")[0] == 0 and not world.mounted
     world.store.items.clear()
@@ -1022,7 +1029,9 @@ def test_the_command_runs_the_whole_life_of_a_vault(world, command):
     status, said, err = command("recover", typed="f" * 64 + "\n")
     assert status == shared.LOCKED_EXIT and said["code"] == "wrong_key" and "f" * 16 not in json.dumps(said) + err
     assert command("recover", typed=shown + "\n")[0] == 0 and world.key() == key
-    assert command("turn-off")[0] == 0 and command("mount")[1]["state"] == "off"
+    world.vault().request(on=False)
+    assert command("mount")[1]["state"] == "active"
+    assert command("mount", "--agreed-off")[1]["state"] == "off"
 
 
 def _locked_file(world, monkeypatch):
@@ -1054,20 +1063,20 @@ def test_the_command_says_when_it_needs_the_passphrase(world, command, monkeypat
 def test_a_requested_turn_on_waits_for_the_passphrase(world, command, monkeypatch):
     before = snapshot(world.home)
     _locked_file(world, monkeypatch)
-    command("turn-on")
+    world.vault().request(on=True)
     for _ in range(2):                                  # Harbor starts without it, however often
-        status, said, _ = command("mount")
+        status, said, _ = command("mount", "--agreed-on")
         assert (status, said["state"], said["needs"], said["problem"]) == (0, "off", "passphrase", None)
         assert snapshot(world.home) == before
-    status, said, _ = command("mount", "--passphrase", typed="an invented passphrase\n")
+    status, said, _ = command("mount", "--agreed-on", "--passphrase", typed="an invented passphrase\n")
     assert status == 0 and said["state"] == "active" and said["open"] and "needs" not in said
 
 
 def test_progress_comes_before_the_answer_and_names_no_file(world, command, monkeypatch, capfd):
     monkeypatch.setattr(V, "PROGRESS_S", 0)
-    command("turn-on")
+    world.vault().request(on=True)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    assert V.main(["mount", "--progress"]) == 0
+    assert V.main(["mount", "--progress", "--agreed-on"]) == 0
     *steps, last = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
     assert last["ok"] and last["state"] == "active"
     assert {"copying", "saving", "checking"} <= {line["step"] for line in steps}
@@ -1075,7 +1084,7 @@ def test_progress_comes_before_the_answer_and_names_no_file(world, command, monk
 
 
 def test_a_launcher_that_is_gone_does_not_stop_the_work(world, command, monkeypatch):
-    command("turn-on")
+    world.vault().request(on=True)
 
     class Gone(io.StringIO):
         def write(self, text):
@@ -1084,7 +1093,7 @@ def test_a_launcher_that_is_gone_does_not_stop_the_work(world, command, monkeypa
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     with monkeypatch.context() as patch:
         patch.setattr(sys, "stdout", Gone())
-        assert V.main(["mount", "--progress"]) == 0
+        assert V.main(["mount", "--progress", "--agreed-on"]) == 0
     assert world.record()["state"] == "active" and world.mounted
 
 
@@ -1101,7 +1110,7 @@ def test_a_second_request_takes_the_first_one_back(world):
     assert vault.status()["pending"] == "off"
     vault.request(on=True)
     assert vault.status()["pending"] is None
-    world.vault().prepare()
+    world.launch()
     assert world.record()["state"] == "active"
 
 
@@ -1113,7 +1122,7 @@ def test_the_status_says_where_the_models_are_even_when_locked(world):
     world.vault().close()
     said = world.vault().status()
     assert (said["state"], said["open"], said["models"]) == ("active", False, str(outside))
-    world.vault().prepare()
+    world.launch()
     world.turn_off()
     assert world.vault().status()["models"] == str(inside) and (inside / "one" / "weights.bin").is_file()
 
@@ -1242,3 +1251,100 @@ def test_a_reset_keeps_the_key_this_vault_uses(monkeypatch, tmp_path):
     assert not secrets._vault_here()
     V.Layout.standard(tmp_path).cipher.mkdir(parents=True)
     assert secrets._vault_here()
+
+
+# --- a request waits for the person's yes in Harbor's window -------------------------------------------
+
+def test_a_request_is_carried_out_only_with_the_person_s_yes_for_it(world):
+    before = snapshot(world.home)
+    vault = world.vault()
+    vault.request(on=True)
+    for agreed in (None, "off", "yes", True):
+        vault.prepare(agreed=agreed)
+        assert world.record() is None and snapshot(world.home) == before and vault.status()["pending"] == "on"
+    vault.prepare(agreed="on")
+    assert world.record()["state"] == "active" and vault.status()["pending"] is None
+    inside = snapshot(world.home)
+    vault.request(on=False)
+    for agreed in (None, "on"):
+        vault.prepare(agreed=agreed)
+        assert world.record()["state"] == "active" and snapshot(world.home) == inside
+    vault.prepare(agreed="off")
+    assert world.record() is None
+
+
+def test_a_no_in_the_window_takes_the_request_back(world, command):
+    world.vault().request(on=True)
+    assert command("decline")[:2] == (0, {"ok": True, **world.vault().status()})
+    assert world.vault().status()["pending"] is None
+    assert command("mount", "--agreed-on")[1]["state"] == "off"
+
+
+@pytest.mark.parametrize("words", [["turn-on"], ["turn-off"], ["mount", "--agreed-on", "--agreed-off"],
+                                   ["unmount", "--agreed-off"]])
+def test_nothing_outside_the_window_can_turn_it_on_or_off(world, command, words):
+    status, said, err = command(*words)
+    assert status == 64 and said is None and "usage" in err
+    assert not world.layout.turn_on.exists() and not world.layout.turn_off.exists()
+
+
+
+def test_a_disk_the_turn_on_filled_is_freed_and_the_next_launch_goes_on(world, monkeypatch):
+    """No room to save anything while the half-made vault exists: it goes first, then the record."""
+    before = snapshot(world.home)
+
+    def full(name):
+        real = getattr(V.Files, name)
+
+        def act(files, *args, **options):
+            if world.layout.cipher.exists() and any(world.layout.cipher.iterdir()) and world.record() \
+                    and world.record().get("step") in ("mounted", "staged", "undoing", "copied"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(files, *args, **options)
+        return act
+    for name in ("write_new", "copy_file"):
+        monkeypatch.setattr(CountingFiles, name, full(name))
+    world.vault().request(on=True)
+    world.launch()
+    problem = world.vault().last_problem()
+    assert world.record() is None and not world.layout.cipher.exists() and not world.layout.doomed.exists()
+    assert snapshot(world.home) == before and not world.mounted
+    assert "filled up" in problem and str(world.layout.cipher) in problem, problem
+    world.launch()                                          # and nothing waits at the next one
+    assert world.record() is None
+
+
+def test_a_full_disk_that_stops_an_undoing_says_which_folder_holds_the_space(world, monkeypatch):
+    world.vault().request(on=True)
+    monkeypatch.setattr(V.Vault, "_roll_back", lambda self: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")))
+    world.programs.fail = {"mount": 19}                 # the turn-on stops with its vault made
+    with pytest.raises(V.VaultError) as raised:
+        world.launch()
+    assert str(world.layout.cipher) in str(raised.value) and "disk is full" in str(raised.value)
+
+
+
+def test_the_command_keeps_the_key_out_of_core_files_and_other_processes(world, command, monkeypatch):
+    import ctypes
+    import resource
+    asked = []
+    monkeypatch.setattr(resource, "setrlimit", lambda which, limits: asked.append(("core", which, limits)))
+
+    class Libc:
+        def __init__(self, *a, **k):
+            pass
+
+        def prctl(self, *words):
+            asked.append(("prctl", *words))
+            return 0
+    monkeypatch.setattr(ctypes, "CDLL", Libc)
+    assert command("status")[0] == 0
+    assert asked == [("core", resource.RLIMIT_CORE, (0, 0)), ("prctl", V.PR_SET_DUMPABLE, 0, 0, 0, 0)]
+    assert V.PR_SET_DUMPABLE == 4
+
+
+def test_what_cannot_be_kept_out_is_said_and_stops_nothing(world, command, monkeypatch):
+    import resource
+    monkeypatch.setattr(resource, "setrlimit", lambda *a: (_ for _ in ()).throw(ValueError("not allowed")))
+    status, said, err = command("status")
+    assert status == 0 and said["ok"] and "core files" in err

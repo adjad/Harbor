@@ -116,6 +116,8 @@ class Layout:
         self.support = support      # ~/.local/share/harbor/vault
         self.engine = support.parent / "engine"     # whose models/ holds the models while the vault is on
         self.cipher = support / "cipher"
+        # The encrypted copy of a turn-on being undone, renamed before it is deleted: never whole.
+        self.doomed = support / "cipher-being-deleted"
         self.state = support / "vault.json"
         self.turn_on = support / "enable-requested"
         self.turn_off = support / "disable-requested"
@@ -662,7 +664,7 @@ class Vault:
         """For settings and the launcher. Holds no key. `state` is the record's, so a vault that
         is on says "active" while it is locked too; anything but "off" means that ~/.moe may be
         a bare mount point, and nothing may be put there before `open`. `models` is where the
-        models are. `pending` is a request the next launch will act on."""
+        models are. `pending` is a request waiting for the person's yes at the next launch."""
         record = self.read() if self.applies() else None
         state = record["state"] if record else "off"
         is_on = state == "active"
@@ -684,8 +686,9 @@ class Vault:
                 "can_turn_off": bool(opened and not waiting and not copy and not present(self.layout.turn_off))}
 
     def request(self, *, on: bool) -> None:
-        """Settings asks; the next launch does it, before the service starts. Asking for what
-        is already so only takes back a request for the opposite."""
+        """Settings asks; the next launch shows it to the person and does it on their yes
+        (prepare), before the service starts. Asking for what is already so only takes back a
+        request for the opposite."""
         self._make_support()
         path, opposite = self.layout.turn_on, self.layout.turn_off
         if not on:
@@ -696,6 +699,12 @@ class Vault:
             return
         if not present(path):
             self.files.write_new(path, b"")
+
+    def decline(self) -> None:
+        """The person said no in the window: a request waiting goes, and nothing else changes."""
+        for path in (self.layout.turn_on, self.layout.turn_off):
+            if present(path):
+                self.files.unlink(path)
 
     def recovery_key(self) -> str:
         """To show the person. Never for a log or a command's output."""
@@ -798,11 +807,16 @@ class Vault:
 
     # -- launch and quit ---------------------------------------------------------------------------------
 
-    def prepare(self, recovery: str | None = None) -> None:
+    def prepare(self, recovery: str | None = None, *, agreed: str | None = None) -> None:
         """Launch, before anything reads ~/.moe: clear a dead mount, finish or undo what a
         crash cut short, turn on if asked, open, erase a plain copy left behind, turn off if
         asked, and test what is open. Does nothing with the vault off. `recovery` is a key the
         person typed, used instead of the saved one and then saved.
+
+        A request (status()["pending"]) is carried out only when `agreed` names it ("on" or
+        "off"): the launcher showed it to the person in Harbor's window and they said yes there.
+        Without that it waits, and the vault stays as it is. A file anything can write must not
+        be enough to move a person's data.
 
         Returns only when the service may start. VaultError.recovery_helps says whether to
         offer the recovery key beside Try Again. Safe to call again after any error."""
@@ -815,11 +829,11 @@ class Vault:
             return      # off, and never asked for: leave no folder behind
         try:
             with self._alone():
-                self._prepare(key)
+                self._prepare(key, agreed)
         except OSError as error:
             raise VaultError(plain_words(error)) from None
 
-    def _prepare(self, key: str | None) -> None:
+    def _prepare(self, key: str | None, agreed: str | None = None) -> None:
         if self.mounted() == "dead" and not self._unmount():
             raise VaultError("Harbor's vault stopped working and couldn't be closed. Log out and in again, and open "
                              "Harbor.", "busy")
@@ -833,19 +847,24 @@ class Vault:
             raise VaultError("Harbor's vault is still opening or closing. Try again in a moment.", "busy")
         state = self._state()
         if state == "migrating":
-            self._roll_back()
+            try:
+                self._roll_back()
+            except OSError as error:
+                if error.errno == errno.ENOSPC:
+                    raise VaultError(self._full_disk()) from None
+                raise
         elif state == "disabling":
             self._resume_turn_off()
         if self._state() == "off":
             self._clean_up_after_turn_off()
         # Without the passphrase this launch can't save a key, so the request waits for one that can.
-        if present(self.layout.turn_on) and self.keys.needs() != "passphrase":
+        if agreed == "on" and present(self.layout.turn_on) and self.keys.needs() != "passphrase":
             self.files.unlink(self.layout.turn_on)
             if self.read() is None and not present(self.layout.cipher):
                 self._turn_on_noting()
         self._unlock(key)
         self._erase_plain_copy()
-        if present(self.layout.turn_off) and self._state() == "active":
+        if agreed == "off" and present(self.layout.turn_off) and self._state() == "active":
             self.files.unlink(self.layout.turn_off)
             self._turn_off_noting(key)
         state = self._state()
@@ -1004,10 +1023,27 @@ class Vault:
             self._turn_on()
             self.note(None)
         except Exception as error:  # noqa: BLE001 - undone already, or tried once more here
+            full = isinstance(error, OSError) and error.errno == errno.ENOSPC
             if self._state() == "migrating":
-                self._roll_back()
+                try:
+                    self._roll_back()
+                except OSError as again:
+                    if again.errno == errno.ENOSPC:
+                        raise VaultError(self._full_disk()) from None
+                    raise
             if self._state() is None:
-                self.note(f"Harbor couldn't turn on its vault: {plain_words(error)} Your data is where it was.")
+                if full:
+                    self.note(f"Harbor couldn't turn on its vault: the disk filled up while it copied your data "
+                              f"into {self.layout.cipher}. That copy is deleted again and your data is where it "
+                              "was. Free some space, and try again.")
+                else:
+                    self.note(f"Harbor couldn't turn on its vault: {plain_words(error)} Your data is where it was.")
+
+    def _full_disk(self) -> str:
+        """The disk is full and an undone turn-on can't finish: which folder holds the space."""
+        holder = self.layout.cipher if present(self.layout.cipher) else self.layout.staging
+        return (f"The disk is full. Harbor was turning on its vault and is putting your data back as it was; "
+                f"{holder} takes up the space. Free some space elsewhere, and open Harbor again.")
 
     def _check_can_turn_on(self) -> None:
         layout, home = self.layout, self.layout.home
@@ -1203,14 +1239,23 @@ class Vault:
         if not record or record["state"] != "migrating":
             return
         self._unmount_or_raise()
-        if record.get("step") != "undoing":
+        # A folder being deleted was renamed only once the plain copy was home: as good as "undoing".
+        if record.get("step") != "undoing" and not present(layout.doomed):
             if record.get("plain_copy_inode") is not None and not self._bring_back(record):
                 return
-            # The plain copy is home. Recorded before anything else goes: from here a half-deleted
-            # vault must never be taken for a whole one.
+            # The plain copy is home, so the encrypted copy is never needed again. It goes before
+            # "undoing" is saved: on a disk it filled, saving anything first would fail, and every
+            # launch after would stop at the same place. First a rename, which takes no space, so
+            # that a deletion cut short is never taken for a whole vault (_bring_back).
+            if folder_inode(layout.cipher) is not None:
+                self.files.rename(layout.cipher, layout.doomed)
+                self.files.fsync(layout.support)
+            if folder_inode(layout.doomed) is not None:
+                self._remove_tree(layout.doomed)
             self._record(record, "undoing")
-        if folder_inode(layout.cipher) is not None:
-            self._remove_tree(layout.cipher)
+        for folder in (layout.cipher, layout.doomed):
+            if folder_inode(folder) is not None:
+                self._remove_tree(folder)
         if record.get("key_created"):
             with contextlib.suppress(VaultError):
                 self.keys.remove()
@@ -1228,7 +1273,7 @@ class Vault:
             return True
         if self._is_plain_copy(layout.home, record):
             return True
-        if record.get("step") != "copied":
+        if record.get("step") != "copied" or present(layout.doomed) or not present(layout.cipher):
             raise VaultError("Harbor was turning on its vault, and the plain copy of your data is missing. The encrypted "
                              f"copy at {layout.cipher} and its key are kept untouched. If you moved {layout.staging}, "
                              "put it back, and open Harbor again.")
@@ -1516,11 +1561,34 @@ _CHECKS = (("replacing a file", _check_replace), ("file permissions", _check_mod
 # --- the command ------------------------------------------------------------------------------------------------
 
 PROGRESS_S = 0.5
-USAGE = ("usage: python -m service.linux.vault status | mount [--prompt] [--passphrase] [--progress] | "
-         "recover [--prompt] [--passphrase] [--progress] | unmount | turn-on | turn-off")
-_OPTIONS = {"mount": {"--prompt", "--passphrase", "--progress"}, "recover": {"--prompt", "--passphrase", "--progress"},
-            "unmount": set(),
-            "status": set(), "turn-on": set(), "turn-off": set()}
+USAGE = ("usage: python -m service.linux.vault status | mount [--prompt] [--passphrase] [--progress] "
+         "[--agreed-on | --agreed-off] | recover [--prompt] [--passphrase] [--progress] | unmount | decline")
+_AGREED = {"--agreed-on": "on", "--agreed-off": "off"}
+_OPTIONS = {"mount": {"--prompt", "--passphrase", "--progress", *_AGREED},
+            "recover": {"--prompt", "--passphrase", "--progress"}, "unmount": set(), "status": set(), "decline": set()}
+
+
+PR_SET_DUMPABLE = 4
+
+
+def keep_out_of_dumps() -> list[str]:
+    """For a process that will hold the key: no core file, and nothing but root may read its
+    memory or attach to it (PR_SET_DUMPABLE 0). Swap is not covered: see docs/linux/vault.md.
+    Returns what couldn't be set, for the log; neither stops the work."""
+    import ctypes
+    import resource
+    missed = []
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (OSError, ValueError):
+        missed.append("core files")
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            missed.append("dumpable")
+    except (OSError, AttributeError):
+        missed.append("dumpable")
+    return missed
 
 
 def main(arguments: list[str]) -> int:
@@ -1541,7 +1609,9 @@ def main(arguments: list[str]) -> int:
     line (for `mount`, the only one) unlocks Harbor's own password file: this is another
     process than the one the person typed it in."""
     command, options = (arguments[0] if arguments else ""), arguments[1:]
-    if not hostplatform.IS_LINUX or command not in _OPTIONS or not set(options) <= _OPTIONS[command]:
+    agreed = [_AGREED[option] for option in options if option in _AGREED]
+    if (not hostplatform.IS_LINUX or command not in _OPTIONS or not set(options) <= _OPTIONS[command]
+            or len(agreed) > 1):
         print(USAGE, file=sys.stderr)
         return 64
 
@@ -1557,6 +1627,8 @@ def main(arguments: list[str]) -> int:
             last[:] = step, now
             say(step=step, done=done, total=total)
 
+    if (missed := keep_out_of_dumps()):
+        print("couldn't keep the vault key out of: " + ", ".join(missed), file=sys.stderr)
     vault = None
     try:
         vault = Vault.standard(prompt="--prompt" in options)
@@ -1570,14 +1642,12 @@ def main(arguments: list[str]) -> int:
             except store.SecretsError as error:
                 raise VaultError(str(error), "key_unreadable") from None
         if command in ("mount", "recover"):
-            vault.prepare(typed)
+            vault.prepare(typed, agreed=agreed[0] if agreed else None)
         elif command == "unmount":
             if not vault.close():
                 raise VaultError(STAYED_OPEN, "busy")
-        elif command in ("turn-on", "turn-off"):
-            if not vault.applies():
-                raise VaultError(availability()[1])
-            vault.request(on=command == "turn-on")
+        elif command == "decline":
+            vault.decline()
         waits = vault.applies() and present(vault.layout.turn_on) and vault.keys.needs() == "passphrase"
         say(ok=True, **vault.status(), **({"needs": "passphrase"} if waits else {}))
         return 0

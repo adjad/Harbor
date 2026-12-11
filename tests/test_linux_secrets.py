@@ -779,9 +779,11 @@ def _save_three():
     S.set(S.VAULT_SERVICE, "vault-key-v1", "invented-vault", "Harbor vault key")
 
 
-def _vault_folder() -> Path:
+def _vault_folder(*inside: str) -> Path:
     folder = Path.home() / ".local" / "share" / "harbor" / "vault"
     folder.mkdir(parents=True)
+    for name in inside or ("vault.json",):
+        (folder / name).mkdir() if name.startswith("cipher") else (folder / name).write_text("{}")
     return folder
 
 
@@ -796,8 +798,9 @@ def test_reset_deletes_what_every_part_saved_and_nobody_elses(ring):
     assert S.erase_all() == []                                  # nothing left to do
 
 
-def test_reset_keeps_the_key_of_an_encrypted_folder_that_stays(ring):
-    _vault_folder()
+@pytest.mark.parametrize("inside", ["vault.json", "cipher", "cipher-being-deleted"])
+def test_reset_keeps_the_key_of_an_encrypted_folder_that_stays(ring, inside):
+    _vault_folder(inside)
     _save_three()
     assert S.erase_all() == []
     assert [item.attributes["service"] for item in ring.items] == [S.VAULT_SERVICE]
@@ -816,6 +819,29 @@ def test_reset_says_what_it_could_not_delete(ring, state):
         setattr(ring, state, True)
     assert S.erase_all() == [S.LEFT_IN_KEYRING]
     assert len(ring.items) == 3 and S._keyring_used() and ring.prompts == 0
+
+
+@pytest.mark.parametrize("left", [(), ("new-key-required",), ("new-key-required", "last-problem.txt", "lock")])
+def test_reset_deletes_a_key_a_turned_off_vault_left(ring, left):
+    """A turn-off keeps the folder, with a note when it couldn't delete the key: nothing uses it."""
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True)
+    for name in left:
+        (folder / name).write_text("")
+    _save_three()
+    assert S.erase_all() == [] and ring.items == [] and not S._keyring_used()
+
+
+@pytest.mark.parametrize("left", [(), ("new-key-required",)])
+def test_with_the_vault_off_a_locked_file_goes_and_no_key_is_said_to_be_in_it(no_ring, crypto, left):
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True)
+    for name in left:
+        (folder / name).write_text("")
+    S.create_file("an invented passphrase")
+    _save_three()
+    S.lock()
+    assert S.erase_all() == [] and not S.file_path().exists()
 
 
 def test_reset_never_asks_a_keyring_harbor_did_not_use(ring):
