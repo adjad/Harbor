@@ -70,6 +70,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from service import hostplatform
 from service.proactive import guard
 
 DAY_S = 86400
@@ -765,6 +766,9 @@ _WAKETIME = re.compile(r"\bsec\s*=\s*(\d+)")
 
 def _kernel_waketime() -> float:
     """macOS's own record of the last wake (`sysctl kern.waketime`), or 0."""
+    if hostplatform.IS_LINUX:
+        from service.linux import signals
+        return signals.last_wake_epoch()
     try:
         import subprocess
         out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.waketime"], capture_output=True, text=True, timeout=2)
