@@ -26,6 +26,7 @@ parser.add_argument("--rung", required=True)
 parser.add_argument("--keys", default="", choices=["", "xdotool", "wtype"])
 parser.add_argument("--shot", default="", help="a command that saves the screen to {}")
 parser.add_argument("--out", type=Path, default=Path("shots"))
+parser.add_argument("--point", default="", choices=["", "x11", "sway"], help="what moves the pointer here")
 parser.add_argument("--library", default="", help="the folder with Harbor's own gtk4-layer-shell")
 options = parser.parse_args()
 options.out.mkdir(parents=True, exist_ok=True)
@@ -84,7 +85,14 @@ def type_in(text: str) -> None:
     if options.keys == "xdotool":
         subprocess.Popen(["xdotool", "type", "--delay", "15", text])
     elif options.keys == "wtype":
-        subprocess.Popen(["wtype", "-d", "15", text])
+        subprocess.Popen(["wtype", "-s", "250", "-d", "15", text])
+
+
+def point(x: int, y: int) -> None:
+    if options.point == "sway":
+        subprocess.run(["swaymsg", f"seat - cursor set {x} {y}"], stdout=subprocess.DEVNULL, check=True)
+    else:       # a warp makes no raw motion, so the last pixel is a real movement
+        subprocess.run(["xdotool", "mousemove", str(x), str(y + 1), "mousemove_relative", "--", "0", "-1"], check=True)
 
 
 class Until:
@@ -98,7 +106,7 @@ def picture(name: str):
     yield Until(lambda: not app.card.reveal.moving, 5)
     yield Until(seconds=0.4)
     if options.shot:
-        path = options.out / f"card-{options.rung}-{name}.png"
+        path = (options.out / f"card-{options.rung}-{name}.png").resolve()
         taken = subprocess.Popen([part.format(path) for part in shlex.split(options.shot)])
         yield Until(lambda: taken.poll() is not None, 10)
         check(f"a picture of {name}", path.is_file())
@@ -120,9 +128,11 @@ def send(text: str):
 def steps():
     card, state = app.card, app.card.state
     yield Until(lambda: app.service.state()["state"] == "ready")
+    yield Until(lambda: card.placement.rung == options.rung, 5)      # the GNOME extension answers later
     check(f"the card uses {options.rung}", card.placement.rung == options.rung, card.placement.rung)
     check("the card opens when Harbor is started", state.open)
     yield from picture("home")
+    yield Until(lambda: "What's due this week?" in words(card.window), 5)
     check("the chats and starters loaded", "What's due this week?" in words(card.window))
     width, height = card.window.get_width(), card.window.get_height()
     check("the card is 640 wide", width == 640, (width, height))
@@ -143,6 +153,7 @@ def steps():
     yield Until(lambda: not view.model.busy)
     approved = service.sent("/agent/approve")
     check("one yes was sent", len(approved) == 1 and approved[0]["approved"] is True, approved)
+    yield Until(lambda: "I moved it to" in words(view.talk), 3)
     check("it says what it did", "I moved it to" in words(view.talk))
     yield from picture("done")
 
@@ -181,6 +192,32 @@ def steps():
         card._watch()
         yield Until(lambda: not card.window.get_visible(), 8)
         check("it closes by itself when nobody is using it", not card.window.get_visible())
+
+    if options.point:
+        yield from push()
+
+
+def push():
+    """The pointer rests at the top edge: the card opens there, and goes when the pointer does."""
+    card = app.card
+    middle = Gtk.Widget.get_display(card.window).get_monitors().get_item(0).get_geometry().width // 2
+    point(middle, 500)
+    yield Until(seconds=0.3)
+    point(middle, 0)
+    yield Until(seconds=0.1)
+    point(middle, 700)
+    yield Until(seconds=0.6)
+    check("brushing the edge does not open it", not card.state.open)
+    point(middle, 0)
+    yield Until(lambda: card.state.open, 3)
+    check("resting at the top edge opens it", card.state.open)
+    yield from picture("pushed")
+    point(middle, 60)       # onto the card
+    yield Until(seconds=6)
+    check("it stays while the pointer is on it", card.state.open)
+    point(middle, 800)
+    yield Until(lambda: not card.window.get_visible(), 8)
+    check("it goes a moment after the pointer leaves", not card.window.get_visible())
 
 
 def _owned(name: str) -> bool:

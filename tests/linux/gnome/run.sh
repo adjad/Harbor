@@ -23,6 +23,8 @@ inner() {
   mode="$1"
   gsettings set org.gnome.shell disable-user-extensions false
   gsettings set org.gnome.shell enabled-extensions "['$uuid']"
+  # "Screen Lock disabled" would cover the card in the pictures.
+  gsettings set org.gnome.desktop.notifications show-banners false
   case "$mode" in
     headless) gnome-shell --headless --wayland --no-x11 --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
     nested) gnome-shell --nested --wayland --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
@@ -33,7 +35,9 @@ inner() {
     if [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && gdbus call --session --dest org.freedesktop.DBus \
         --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.gnome.Shell 2>/dev/null | grep -q true; then
       export WAYLAND_DISPLAY=wayland-0
-      python3 "$here/check_extension.py"
+      python3 "$here/check_extension.py" || return 1
+      GTK_A11Y=none XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland python3 "$here/../shell/drive_card.py" \
+        --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR"
       return $?
     fi
     kill -0 "$shell_pid" 2>/dev/null || { echo "gnome-shell exited early ($mode)"; tail -n 40 "$HARBOR_SHELL_LOG"; return 3; }

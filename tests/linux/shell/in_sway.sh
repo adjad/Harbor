@@ -13,6 +13,7 @@ mkdir -m 700 "$work/run"
 cat > "$work/config" <<CONF
 output HEADLESS-1 resolution 1440x900 bg #35506b solid_color
 default_border none
+default_floating_border none
 for_window [title=".*"] floating enable
 exec bash $work/inner.sh
 CONF

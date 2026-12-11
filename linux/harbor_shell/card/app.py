@@ -6,7 +6,6 @@ import signal
 import sys
 from collections import deque
 from dataclasses import replace
-from pathlib import Path
 from typing import Any, Callable
 
 import gi
@@ -171,7 +170,7 @@ class App:
             self._xd = XDisplay().open()
         except (XUnavailable, OSError):
             return None
-        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, self._xd.fd(), GLib.IOCondition.IN,
+        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, self._xd.fd, GLib.IOCondition.IN,
                               lambda *_: self._xd.dispatch() or True)
         return self._xd
 
@@ -254,7 +253,19 @@ class App:
         elif what == "look":
             card.open("key", "ask", {"look": True})
         elif what == "search":
-            card.open("key", "search" if card.can("search") else "ask")
+            self._search()
+
+    def _search(self) -> None:
+        card = self.card
+        if not card.can("search"):
+            card.open("key")
+        elif card.state.open and card.state.page == "search":
+            card.close()
+        else:
+            from ..desktop.document import active_window
+
+            target = active_window()        # before the card takes the keyboard from it
+            card.open("key", "search", {"target": target})
 
     def _icon(self) -> None:
         self.card.toggle("icon")
@@ -414,14 +425,6 @@ class App:
             self.service.api.post(request.path, request.body, go)
         else:
             go()
-
-
-def prepare(layout: Any = None) -> None:
-    """Before anything loads GTK."""
-    own = None
-    if layout is not None and layout.packaged:
-        own = Path(layout.backend_root).parent / "gtk4-layer-shell"
-    layer.preload(own)
 
 
 def run(start: Callable[[Callable[[str], None]], Any], *, hidden: bool = False) -> int:

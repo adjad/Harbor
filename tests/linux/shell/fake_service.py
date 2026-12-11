@@ -86,7 +86,7 @@ class FakeService:
         elif path == "/chats":
             self._json(request, {"chats": [{"id": "c1", "title": "Planning the boat trip"}]})
         elif path == "/assistant/ask/suggestions":
-            self._json(request, {"suggestions": ["What's due this week?", "What did Priya say about the boat?"]})
+            self._json(request, {"prompts": ["What's due this week?", "What did Priya say about the boat?"]})
         else:
             self._json(request, {"detail": "Not Found"}, 404)
 

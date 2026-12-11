@@ -98,7 +98,7 @@ def divider(vertical: bool = False, margin: int = 0) -> Gtk.Widget:
     if vertical:
         line.set_margin_start(margin)
         line.set_margin_end(margin)
-        line.set_vexpand(True)
+        line.set_size_request(1, 16)
     else:
         line.set_margin_top(margin)
         line.set_margin_bottom(margin)

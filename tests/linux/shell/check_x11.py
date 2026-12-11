@@ -108,7 +108,8 @@ def window(*flags: str) -> tuple[subprocess.Popen, int]:
 def test_the_server_describes_itself():
     xd = display()
     assert xd.window_manager() == "Openbox"
-    assert xd.work_area() == SCREEN and len(xd.work_areas()) >= 1
+    # Openbox says where windows may go a moment after it starts.
+    assert wait(lambda: xd.work_area() == SCREEN, 3) and len(xd.work_areas()) >= 1
     assert xd.current_desktop() == 0
     assert not xd.has_compositor()
     assert xd.atom("_NET_WM_STATE") == xd.atom("_NET_WM_STATE") and xd.atom_name(xd.atom("WM_NAME")) == "WM_NAME"
@@ -188,6 +189,7 @@ def test_brushing_past_and_a_pointer_left_at_the_edge_do_not_open():
     sensor.start()
     point(640, 400)
     point(640, 0)
+    wait(lambda: False, 0.05, xds=[xd])
     point(640, 300)
     assert not wait(lambda: pushed, 0.6, xds=[xd])
     point(640, 0)
@@ -197,6 +199,7 @@ def test_brushing_past_and_a_pointer_left_at_the_edge_do_not_open():
     point(700, 0)
     assert not wait(lambda: pushed, 0.6, xds=[xd])
     point(700, 300)
+    wait(lambda: False, 0.05, xds=[xd])
     point(700, 0)
     assert wait(lambda: pushed == [0], 3, xds=[xd])
     sensor.stop()

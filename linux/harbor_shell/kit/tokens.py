@@ -170,6 +170,7 @@ window.h-card-window, window.h-sensor {{ background: none; box-shadow: none; bor
 .h-card.danger {{ box-shadow: inset 0 0 0 1px {t.bad}; }}
 
 .h-row {{ all: unset; padding: 7px 8px; border-radius: 8px; {move} }}
+.h-row.selected {{ background-color: {t.card_fill}; }}
 .h-row.clickable:hover {{ background-color: {t.card_fill}; }}
 .h-divider {{ background-color: {t.hairline}; min-height: 1px; min-width: 1px; }}
 
