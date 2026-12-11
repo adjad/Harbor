@@ -95,7 +95,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from service import idle
+from service import hostplatform, idle
 from service.paths import MOE_DIR
 
 log = logging.getLogger(__name__)
@@ -199,6 +199,9 @@ _libc = None
 def pressure_level() -> str:
     """macOS's memory pressure (kern.memorystatus_vm_pressure_level): normal,
     warn, critical, or unknown when it can't be read (unknown never parks)."""
+    if hostplatform.IS_LINUX:
+        from service.linux import signals
+        return signals.pressure_level()
     global _libc
     try:
         if _libc is None:

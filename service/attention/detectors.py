@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from service import hostplatform
 from service.attention.contacts import Contacts
 from service.attention.corpus import AFFIRM as _AFFIRM, DECLINE as _DECLINE, Item, Snapshot
 from service.attention.prediction import Prediction
@@ -59,6 +60,9 @@ _WITHDRAW = re.compile(r"\b(?:nvm|never\s*mind|scratch\s+that|forget\s+(?:it|tha
                        r"off\s+the\s+table|skip\s+(?:it|that|lunch|dinner|the))\b", re.I)
 
 
+ETC_TIMEZONE = "/etc/timezone"
+
+
 def _zone_candidates() -> list[str]:
     """IANA names the system might be using, most specific first: $TZ, then where
     /etc/localtime points (its own link, then the fully resolved path)."""
@@ -74,6 +78,15 @@ def _zone_candidates() -> list[str]:
         if "zoneinfo/" in path:
             name = path.split("zoneinfo/", 1)[1]
             names.append(name.removeprefix("posix/"))
+    if hostplatform.IS_LINUX:
+        # /etc/localtime is a copy, not a link, on some systems; Debian-style ones also name the zone here.
+        try:
+            with open(ETC_TIMEZONE, encoding="utf-8") as handle:
+                named = handle.readline().strip()
+        except (OSError, ValueError):
+            named = ""
+        if named and named not in names and not named.startswith("/"):
+            names.append(named)
     return names
 
 
