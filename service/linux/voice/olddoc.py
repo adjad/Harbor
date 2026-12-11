@@ -26,7 +26,7 @@ def text(data: bytes) -> str:
     """Paragraphs on their own lines, table cells separated by tabs. ValueError with a sentence."""
     try:
         return _words(_Files(data))
-    except (struct.error, IndexError, KeyError, OverflowError):
+    except (struct.error, IndexError, KeyError, OverflowError, UnicodeDecodeError):
         raise ValueError(extract.DAMAGED) from None
 
 
@@ -35,7 +35,8 @@ def _u32s(data: bytes) -> tuple[int, ...]:
 
 
 class _Files:
-    """The named streams of a compound file. No chain is followed further than the file is long."""
+    """The named streams of a compound file. Whatever its tables claim, no table and no
+    stream is read as longer than the file itself: a sector can name itself as the next one."""
 
     def __init__(self, data: bytes) -> None:
         if data[:8] != MAGIC:
@@ -46,15 +47,18 @@ class _Files:
             raise ValueError(extract.DAMAGED)
         self._size, self._small = 1 << shift, 1 << small_shift
         directory, self._cutoff, small_fat, _count, more = struct.unpack_from("<I4xIIII", data, 0x30)
-        where = list(struct.unpack_from("<109I", data, 0x4C))
-        seen = 0
-        while more < _END and seen <= len(data) // self._size:
+        self._sectors = len(data) // self._size + 1
+        each = self._size // 4                      # sector numbers in one sector
+        needed = self._sectors // each + 2          # table sectors that a file this long can use
+        where = dict.fromkeys(n for n in struct.unpack_from("<109I", data, 0x4C) if n < _END)
+        seen: set[int] = set()
+        while more < _END and more not in seen and len(where) < needed:
+            seen.add(more)
             here = _u32s(self._sector(more))
-            where += here[:-1]
+            where.update(dict.fromkeys(n for n in here[:-1] if n < _END))
             more = here[-1]
-            seen += 1
-        self._fat = [n for sector in where if sector < _END for n in _u32s(self._sector(sector))]
-        self._small_fat = _u32s(self._chain(small_fat))
+        self._fat = [n for sector in list(where)[:needed] for n in _u32s(self._sector(sector))]
+        self._small_fat = _u32s(self._chain(small_fat)[:4 * (len(data) // self._small + each)])
         self._entries: dict[str, tuple[int, int]] = {}
         listing = self._chain(directory)
         for at in range(0, len(listing) - 127, 128):
@@ -72,7 +76,7 @@ class _Files:
     def _chain(self, number: int) -> bytes:
         parts = []
         while number < _END:
-            if len(parts) > len(self._fat):
+            if len(parts) > self._sectors:
                 raise ValueError(extract.DAMAGED)
             parts.append(self._sector(number))
             number = self._fat[number]
@@ -84,7 +88,7 @@ class _Files:
             return self._chain(start)[:size]
         parts = []
         while start < _END:
-            if len(parts) > len(self._small_fat):
+            if len(parts) > len(self._little) // self._small:
                 raise ValueError(extract.DAMAGED)
             parts.append(self._little[start * self._small:(start + 1) * self._small])
             start = self._small_fat[start]

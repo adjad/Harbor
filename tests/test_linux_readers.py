@@ -17,6 +17,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import tracemalloc
 import wave
 import zipfile
 import zlib
@@ -331,6 +332,53 @@ def test_locked_old_and_broken_doc_files_have_their_sentences():
             readers.office_text(bytes(changed), "doc")
         except ValueError as error:
             assert str(error) in (extract.DAMAGED, extract.LOCKED, olddoc.TOO_OLD)
+
+
+def _sectors(*changes, size=1 << 20):
+    """A compound file of `size` bytes: its header, then 512-byte sectors, zero but for (sector, numbers)."""
+    data = bytearray(512 + size)
+    data[:8] = olddoc.MAGIC
+    struct.pack_into("<HH", data, 0x1E, 9, 6)
+    struct.pack_into("<109I", data, 0x4C, *[0xFFFFFFFF] * 109)
+    for at, *numbers in changes:
+        struct.pack_into(f"<{len(numbers)}I", data, at, *numbers)
+    return bytes(data)
+
+
+def _peak(data):
+    """(what reading it says, the most memory it took, as a multiple of the file)."""
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError) as error:
+            olddoc.text(data)
+        return str(error.value), tracemalloc.get_traced_memory()[1] / len(data)
+    finally:
+        tracemalloc.stop()
+
+
+def test_tables_that_go_round_in_circles_cost_no_memory():
+    first = 512
+    # The list of table sectors continues in sector 0, which names itself as the next one.
+    itself = _sectors((0x30, 2, 0, 4096, 0xFFFFFFFE, 0, 0, 1), (0x44, 0), (first, *[1] * 127, 0))
+    # Every sector is a table, and the directory's chain goes round between sectors 0 and 1.
+    chain = _sectors((0x30, 0), (0x38, 4096, 0xFFFFFFFE, 0, 0xFFFFFFFE), (0x4C, *range(109)), (first, 1, 0))
+    for data in (itself, chain):
+        said, times = _peak(data)
+        assert said == extract.DAMAGED and times < 8
+
+
+def test_a_piece_cut_in_the_middle_of_a_letter_has_our_sentence():
+    table = b"\x02" + struct.pack("<I", 16) + struct.pack("<II", 0, 4) + struct.pack("<HIH", 0, 0, 0)
+    with pytest.raises(UnicodeDecodeError):
+        olddoc._pieces(b"a\0b", table)
+
+    class Cut:
+        def __init__(self, _data):
+            olddoc._pieces(b"a\0b", table)
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(ValueError) as error:
+        patch.setattr(olddoc, "_Files", Cut)
+        olddoc.text(b"")
+    assert str(error.value) == extract.DAMAGED
 
 
 def test_a_stopped_program_takes_its_children_with_it(tmp_path, work):
