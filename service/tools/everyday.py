@@ -97,6 +97,7 @@ async def _daily_activity(source: str, args: dict, now: float) -> str:
 async def _daily_reminders(*, now: float, start: float, end: float, account: str,
                            query: str, include_overdue: bool, include_undated: bool) -> str:
     """Read dated rows, undated view and native receipt in one store transaction."""
+    from service.proactive.wording import said
     from service.tools import assistant_tools as tools
     store = tools.assistant_store
     with store.transaction(write=False) as db:
@@ -134,9 +135,9 @@ async def _daily_reminders(*, now: float, start: float, end: float, account: str
     if query:
         out.append(f"Reminder title filter: {query!r}.")
     if not native_current:
-        out.append("Apple Reminders unknown: missing, stale, partial, failed or syncing source evidence; no native items are listed or verified.")
+        out.append(said("Apple Reminders unknown: missing, stale, partial, failed or syncing source evidence; no native items are listed or verified."))
     else:
-        out.append("Apple Reminders: current cached incomplete-item read; completed items excluded.")
+        out.append(said("Apple Reminders: current cached incomplete-item read; completed items excluded."))
         if not matching:
             out.append("No dated matches in the inspected cached rows; this does not establish absence outside the requested scope.")
     def lines(items):
@@ -151,10 +152,10 @@ async def _daily_reminders(*, now: float, start: float, end: float, account: str
         return result
     out.extend(lines(matching))
     if harbor:
-        out.append("Harbor-only records kept for review; Apple copy/status unverified:")
+        out.append(said("Harbor-only records kept for review; Apple copy/status unverified:"))
         out.extend(lines(harbor))
     if hidden:
-        out.append(f"{hidden} older Harbor-only records withheld; Apple status unverified.")
+        out.append(f"{hidden} " + said("older Harbor-only records withheld; Apple status unverified."))
     if include_undated:
         if account:
             out.append("Undated reminders unknown for the requested account: this cache lacks account identity on undated rows.")

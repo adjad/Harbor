@@ -14,6 +14,25 @@ from service import hostplatform
 
 # Mac text -> Linux text. Exact match only.
 _LINUX: dict[str, str] = {
+    # everyday.py (daily_brief), task_evidence.py
+    ("Apple Reminders unknown: missing, stale, partial, failed or syncing source evidence; no native items are "
+     "listed or verified."):
+        ("Your reminders unknown: missing, stale, partial, failed or syncing source evidence; no items from your "
+         "reminders list are listed or verified."),
+    "Apple Reminders: current cached incomplete-item read; completed items excluded.":
+        "Your reminders: current cached incomplete-item read; completed items excluded.",
+    "Harbor-only records kept for review; Apple copy/status unverified:":
+        "Harbor-only records kept for review; not found in your reminders list, status unverified:",
+    "older Harbor-only records withheld; Apple status unverified.":
+        "older Harbor-only records withheld; status unverified.",
+    "Harbor-only; Apple copy/status unverified": "Harbor-only; not found in your reminders list, status unverified",
+    # search_coverage.py: the readers are service/providers/messages/feed.py and calendar/hub.py
+    "Messages (iMessage/SMS): about 1 year back, up to roughly 20,000 messages.":
+        "Texts, through your phone: about 1 year back, up to roughly 20,000 messages.",
+    ("Calendar and reminders: up to about 1 year back, or however long Harbor has been syncing on this Mac if "
+     "that's less."):
+        ("Your calendar: up to about 1 year back. Your reminders: as long as Harbor has been keeping them on this "
+         "computer, up to about 1 year."),
     # acting.py: what a yes covers
     ("Adds an event or deadline you missed in a one-to-one iMessage from someone saved in your Contacts to "
      "Calendar or Reminders."):

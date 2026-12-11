@@ -12,6 +12,9 @@
   calls it "Review slides" and "Review (15 min)".
 - Harbor keeps your Brief current while its window is closed. A check-in or summary you missed is shown once when you
   open Harbor the same day; one from an earlier day is dropped.
+- Ask can sum up your day, read your day plan, say what is new across your accounts, and say how far back it can search
+  each one. A source you haven't connected is named with what it needs.
+- With "Learn my routines" on, Ask can say what Harbor has learned about your habits, and you can correct it.
 - The Brief names an email account it couldn't check and says when you need to sign in again.
 - Different from the Mac: an event or reminder can't be opened in another app from the Day, an event can't be declined
   there, and a day plan can't be reported as a problem yet. Moving an event opens Ask with the request filled in.
@@ -23,5 +26,6 @@
 - **Leaves this computer:** nothing new. The pages talk only to Harbor's own service on this computer. A reply goes to
   your mail provider when you press Send, and a change to your calendar or reminders goes to the account it lives in.
 - **Make flash cards:** the slides go to Study, which uses the AI provider and key you set up there.
+- **What Harbor learned about you** is never given to a cloud model, the same limit as on the Mac.
 - **In the background:** with the window closed, Harbor still reads the accounts you connected and prepares the Brief.
   The evening check-in and Daily Summary are put together without a model.
