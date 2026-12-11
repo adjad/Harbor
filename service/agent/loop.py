@@ -5954,6 +5954,9 @@ async def run_agent(
             name = _clean_tool_name(tc["function"]["name"])
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
+            if _host.IS_LINUX:
+                from service.linux import dirs as _dirs
+                args = _dirs.in_args(name, args)
             args = _schedule_title_clean(name, args, last_user_text)
             if (_draft_swap := _draft_instead_of_send(name, args, last_user_text)) is not None:
                 _draft_name, _draft_args = _draft_swap

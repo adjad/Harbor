@@ -162,3 +162,30 @@ def test_each_english_name_maps_to_its_own_setting(home):
     for name, (_, english) in dirs._DIRS.items():
         (home / f"L{english}").mkdir()
         assert dirs.resolve(f"~/{english}/f") == home / f"L{english}" / "f", name
+
+
+def test_a_tools_path_arguments_go_to_the_localised_folder(french):
+    from service.tools.registry import REGISTRY
+    import service.tools  # noqa: F401 - registers every built-in tool
+    (french / "Téléchargements").mkdir()
+    given = {"source": "~/Downloads/a.txt", "destination": "~/Desktop-notes/a.txt"}
+    assert dirs.in_args("move_path", given) == {
+        "source": str(dirs.user_dir("downloads") / "a.txt"), "destination": "~/Desktop-notes/a.txt"}
+    assert given["source"] == "~/Downloads/a.txt"                # the model's own call is not changed
+    for tool, names in dirs._PATH_ARGS.items():
+        assert set(names) <= set(REGISTRY[tool].parameters["properties"]), tool
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("create_note", {"folder": "~/Downloads"}), ("list_dir", {"path": "/etc"}), ("list_dir", {"path": 3}),
+    ("list_dir", {}), ("list_dir", "not arguments"), ("run_shell", {"cmd": "ls ~/Downloads"})])
+def test_other_arguments_are_left_alone(french, tool, args):
+    assert dirs.in_args(tool, args) is args
+
+
+def test_the_safety_check_gets_the_real_path():
+    # The rewrite sits between reading the call and everything that judges or runs it.
+    source = (Path(__file__).resolve().parents[1] / "service" / "agent" / "loop.py").read_text()
+    body = source[source.index("for call_index, tc in enumerate(tool_calls):"):]
+    assert body.index("_dirs.in_args(name, args)") < body.index("_validate_args(tool, args)")
+    assert body.index("_dirs.in_args(name, args)") < body.index("execute_tool(")

@@ -98,3 +98,28 @@ def resolve(path: str) -> Path:
         if configured != home / first and configured.is_dir():
             return configured / rest if rest else configured
     return home / path[2:]
+
+
+# tool -> its arguments that hold a path on this computer.
+_PATH_ARGS = {
+    "list_dir": ("path",), "read_file": ("path",), "write_file": ("path",), "write_document": ("path",),
+    "spreadsheet_ops": ("path",), "screen_capture": ("path",), "move_path": ("source", "destination"),
+    "find_files": ("folder",), "organize_files": ("folder", "destination"),
+    "save_email_attachment": ("folder",), "text_to_speech": ("save_to",),
+}
+
+
+def in_args(tool: str, args: object) -> object:
+    """`args` with "~/Downloads/..." pointing at this person's own Downloads folder, whatever it
+    is called. Done once, before the safety check, so the check, the card and the tool all see
+    the same real path. Anything else is returned as it came."""
+    if not isinstance(args, dict):
+        return args
+    moved = {}
+    for name in _PATH_ARGS.get(tool, ()):
+        value = args.get(name)
+        if isinstance(value, str) and value.startswith("~/"):
+            path = resolve(value)
+            if path != Path(os.path.expanduser(value)):
+                moved[name] = str(path)
+    return {**args, **moved} if moved else args
