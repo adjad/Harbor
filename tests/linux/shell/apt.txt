@@ -1,0 +1,8 @@
+# check_wl_helper.py builds the helper; check_portal_bus.py starts the real portal.
+gcc
+make
+libwayland-dev
+libwayland-bin
+wayland-protocols
+xdg-desktop-portal
+xdg-desktop-portal-gtk

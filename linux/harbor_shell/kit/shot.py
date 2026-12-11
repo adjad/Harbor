@@ -15,6 +15,14 @@ def settle(milliseconds: int = 400) -> None:
     loop.run()
 
 
+def fit(window: Gtk.Window) -> None:
+    """Gives a window the height its content has now; by itself it keeps the one it opened with."""
+    child = window.get_child()
+    width = child.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+    window.set_default_size(width, child.measure(Gtk.Orientation.VERTICAL, width)[1])
+    settle()
+
+
 def save(window: Gtk.Window, path: str, scale: float = 2.0) -> tuple[int, int]:
     """Draws `window` at `scale` into `path` and returns the size in pixels."""
     width, height = window.get_width(), window.get_height()

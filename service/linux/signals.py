@@ -577,8 +577,9 @@ def start() -> None:
         if _started:
             return
         _started = True
-    from service.linux import capabilities
+    from service.linux import capabilities, wl_helper
     capabilities.background(_run(), "linux-signals")
+    wl_helper.start()
 
 
 # -- for the route --------------------------------------------------------------------

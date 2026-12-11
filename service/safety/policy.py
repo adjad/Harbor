@@ -6100,6 +6100,9 @@ UNTRUSTED_CONTENT_CATEGORIES = frozenset({
 })
 # Window titles, and text other people wrote (installed skills, MCP servers).
 UNTRUSTED_CONTENT_TOOLS = frozenset({"clipboard_read", "list_running_apps", "harbor_skills", "harbor_mcp"})
+# On Linux, names that others choose too: the playing track's title, and the Wi-Fi network's and
+# nearby Bluetooth devices' names. The Mac's system_status stays out (test_outbound_shell_gate).
+_LINUX_UNTRUSTED_CONTENT_TOOLS = frozenset({"media_control", "system_status"})
 # Validated read-only programs whose output is not file text: names and counts.
 _NON_CONTENT_READS = frozenset({"pwd", "echo", "whoami", "uname", "ls", "wc"})
 
@@ -6118,6 +6121,8 @@ def turn_reads_untrusted(tool: str, category: str, args: dict) -> bool:
     if tool in OWN_DATA_READ_TOOLS:
         return False
     if category in UNTRUSTED_CONTENT_CATEGORIES or tool in UNTRUSTED_CONTENT_TOOLS:
+        return True
+    if tool in _LINUX_UNTRUSTED_CONTENT_TOOLS and _on_linux():
         return True
     if category != "shell":
         return False
