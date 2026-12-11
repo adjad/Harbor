@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+from ..settings.scenes import short, whole
+
 PLAN = {"title": "Do bike lanes make streets safer?", "objective": "Find what studies say about bike lanes and crashes.",
         "depth": "standard", "allowed_domains": [], "blocked_domains": [],
         "subquestions": [{"id": "Q1", "question": "Do protected lanes cut crashes?"},
@@ -76,4 +78,4 @@ def report(ctx):
                              report={"sources": cited, "contradictions": []}))
 
 
-SCENES = {"library": library, "empty": empty, "new": new, "plan": plan, "running": running, "report": report}
+SCENES = {**whole({"library": library, "empty": empty, "new": new, "plan": plan, "running": running, "report": report}), "plan-short": short(plan)}

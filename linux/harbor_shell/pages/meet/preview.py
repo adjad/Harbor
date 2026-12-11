@@ -1,6 +1,8 @@
 """Invented scenes for the Meet page (kit/preview.py)."""
 from __future__ import annotations
 
+from ..settings.scenes import short, whole
+
 NOTES = {
     "id": "aaa", "title": "Launch plan", "status": "done", "started_at": 1797240600, "heard_s": 1860, "missed_s": 12,
     "transcript": "Maya: Shall we start with the date?\nSam: The fourteenth works for me.",
@@ -44,4 +46,4 @@ def delete(ctx):
     return lambda page: page.model.act(("ask", "delete:bbb"))
 
 
-SCENES = {"start": start, "recording": recording, "no-microphone": no_microphone, "notes": notes, "delete": delete}
+SCENES = {**whole({"start": start, "recording": recording, "no-microphone": no_microphone, "notes": notes, "delete": delete}), "notes-short": short(notes)}

@@ -8,3 +8,4 @@ tests/linux/pages/test_meet.py
 tests/linux/pages/test_previews.py
 tests/linux/pages/test_research.py
 tests/linux/pages/test_saving.py
+tests/linux/pages/test_settings.py

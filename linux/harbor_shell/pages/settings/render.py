@@ -713,6 +713,14 @@ class Mounted(Gtk.Box):
             part.box.set_visible(bool(nodes))
         self.ctx.resize()
 
+    def fit(self, tallest: int) -> None:
+        """Previews: make the window as tall as the whole page, up to `tallest`."""
+        self.draw()
+        window, width = self.get_root(), self.get_width()
+        around = window.get_height() - self.get_height()
+        height = self.measure(Gtk.Orientation.VERTICAL, width)[1]
+        window.set_default_size(window.get_width(), min(tallest, height + around))
+
     # A chat keeps its end in sight unless the person scrolled up to read.
     def _scrolled(self, bar) -> None:
         self._at_end = bar.get_value() >= bar.get_upper() - bar.get_page_size() - 24

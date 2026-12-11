@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+from ..settings.scenes import short, whole
+
 PROFILE = {"name": "Sam", "about": "A student finishing a thesis.", "goals": ["Finish chapter two", "Run twice a week"],
            "struggles": ["Saying yes to too much"], "tone": "gentle", "detail": "short", "boundaries": "", "notes": "",
            "people": [{"name": "Maya", "relation": "sister", "note": "lives in Leeds"}]}
@@ -45,5 +47,5 @@ def offline(ctx):
     ctx.api.reply("GET", "/profile", None, 0)
 
 
-SCENES = {"about": about, "facts": _tab("facts"), "review": _tab("review"), "habits": _tab("habits"),
-          "offline": offline}
+SCENES = {**whole({"about": about, "facts": _tab("facts"), "review": _tab("review"), "habits": _tab("habits"),
+          "offline": offline}), "about-short": short(about)}
