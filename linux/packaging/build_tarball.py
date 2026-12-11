@@ -460,7 +460,8 @@ def ships_in_shell(relative: Path) -> bool:
         return False
     if relative.as_posix() in SHELL_DEVELOPMENT_FILES:
         return False
-    return not (relative.parts[0] == "pages" and relative.name == "preview.py")
+    # A page's scenes are pages/<id>/preview.py; a module of that name anywhere else is the page's own.
+    return not (len(relative.parts) == 3 and relative.parts[0] == "pages" and relative.name == "preview.py")
 
 
 def copy_shell(dest: Path, source: Path | None = None) -> None:

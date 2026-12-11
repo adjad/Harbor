@@ -7,10 +7,14 @@ Fake features and invented data only: no D-Bus, no model, no socket, no account.
 from __future__ import annotations
 
 import asyncio
+import dis
+import importlib
+import inspect
 import pkgutil
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -127,9 +131,35 @@ def test_a_tool_turned_on_keeps_its_own_switch(monkeypatch):
     assert REGISTRY[name].unavailable_reason == ""
 
 
-def test_two_files_naming_one_tool_must_both_say_it_works():
-    use(a=Feature({"get_upcoming": ""}), b=Feature({"get_upcoming": "Invented."}))
-    assert REGISTRY["get_upcoming"].unavailable_reason == "Invented."
+@pytest.mark.parametrize("claim", ["", "Invented."])
+def test_only_the_owner_can_turn_a_tool_on_or_off(claim):
+    """mail claiming a calendar tool: refused, whichever way it answers."""
+    mail, calendar = Feature({"view_emails": "", "get_upcoming": claim}), Feature({"get_upcoming": NO_ACCOUNT})
+    capabilities.use_features({"mail": mail, "calendar": calendar}, capabilities.OWNERS)
+    hostplatform.hide_mac_only_tools()
+    assert REGISTRY["get_upcoming"].unavailable_reason == NO_ACCOUNT
+    assert REGISTRY["view_emails"].unavailable_reason == ""         # its own still work
+    assert list(capabilities.declared()["mail"]) == ["view_emails"]
+    assert [row[:2] for row in capabilities.doctor()] == [("mail", "missing")]
+    calendar.state = {"get_upcoming": ""}
+    capabilities.changed("calendar")
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""
+
+
+def test_a_claim_with_no_owner_there_turns_nothing_on():
+    capabilities.use_features({"mail": Feature({"get_upcoming": "", "run_applescript": "", "web_search": "No."})},
+                              capabilities.OWNERS)
+    hostplatform.hide_mac_only_tools()
+    for tool in ("get_upcoming", "run_applescript"):
+        assert REGISTRY[tool].unavailable_reason == hostplatform.MAC_ONLY_TOOLS[tool]
+    assert REGISTRY["web_search"].unavailable_reason == ""          # nor off: it is nobody's
+
+
+def test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one():
+    owned = [tool for tools in capabilities.OWNERS.values() for tool in tools]
+    assert len(owned) == len(set(owned))
+    assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == {"run_applescript"}      # only a Mac can
+    assert hostplatform.LINUX_ONLY_TOOLS <= set(owned)
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("invented"), SystemExit(3), {"get_upcoming": None},
@@ -263,17 +293,18 @@ def test_a_mac_never_reads_a_feature_file(monkeypatch):
 GOOD = "AREA = 'invented_good'\nTOOLS = {'get_upcoming': ()}\ndef tools(): return {'get_upcoming': ''}\n"
 
 
-def files(tmp_path, monkeypatch, **sources):
+def files(tmp_path, monkeypatch, owners, **sources):
     from service.linux import features
     for name, source in sources.items():
         (tmp_path / f"{name}.py").write_text(source)
     monkeypatch.setattr(features, "__path__", [str(tmp_path)])
-    capabilities.use_features(None)
+    capabilities.use_features(None, owners)
     hostplatform.hide_mac_only_tools()
 
 
 def test_features_are_found_by_file_name_and_a_bad_one_stops_nothing(tmp_path, monkeypatch):
-    files(tmp_path, monkeypatch, invented_good=GOOD,
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming",)},
+          invented_good=GOOD,
           invented_bad="raise RuntimeError('invented')\n",
           invented_misnamed="AREA = 'other'\nTOOLS = {}\ndef tools(): return {}\n",
           invented_silent="AREA = 'invented_silent'\ndef tools(): return {'view_emails': ''}\n",
@@ -287,9 +318,32 @@ def test_features_are_found_by_file_name_and_a_bad_one_stops_nothing(tmp_path, m
         "invented_bad", "invented_misnamed", "invented_silent", "invented_shifty"}
 
 
+def test_tools_that_cannot_be_read_are_hidden_all_the_same(tmp_path, monkeypatch):
+    # web_search stands for a Linux-only tool: no fallback list hides it.
+    files(tmp_path, monkeypatch, {"invented_web": ("web_search", "view_emails")},
+          invented_web="AREA = 'invented_web'\nTOOLS = dict(web_search=(), view_emails=())\n"
+                       "def tools(): return dict.fromkeys(TOOLS, '')\n")
+    for tool in ("web_search", "view_emails"):
+        assert "couldn't check" in REGISTRY[tool].unavailable_reason and tool not in routable_tool_names()
+    assert [row[:2] for row in capabilities.doctor()] == [("invented_web", "missing")]
+
+
+def test_a_file_that_forgets_a_tool_of_its_own_does_not_leave_it_on_offer(tmp_path, monkeypatch):
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming", "web_search")}, invented_good=GOOD)
+    assert "couldn't check" in REGISTRY["web_search"].unavailable_reason
+    assert REGISTRY["get_upcoming"].unavailable_reason == ""
+
+
+def test_a_file_slow_to_load_is_named_in_the_log(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(capabilities, "_SLOW_LOAD_S", 0.0)
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming",)}, invented_good=GOOD)
+    assert any("invented_good" in line and "to load" in line for line in caplog.messages)
+
+
 @pytest.mark.parametrize("trouble", ["raise SystemExit(1)", "import no_such_module_invented", "def broken(:"])
 def test_a_file_that_cannot_load_still_has_its_tools_hidden(tmp_path, monkeypatch, trouble):
-    files(tmp_path, monkeypatch, invented_good=GOOD, invented_web=f"""AREA = "invented_web"
+    files(tmp_path, monkeypatch, {"invented_good": ("get_upcoming",), "invented_web": ("web_search", "view_emails")},
+          invented_good=GOOD, invented_web=f"""AREA = "invented_web"
 TOOLS: dict[str, tuple[str, ...]] = {{
     "web_search": (),       # stands for a Linux-only tool
 
@@ -363,13 +417,19 @@ def test_routers_are_mounted_after_the_services_own_routes():
     assert any(row["name"] == "invented" and "/taken" in row["text"] for row in report["checks"])
 
 
+def _live():
+    router = APIRouter()
+    router.websocket("/linux/live")(lambda socket: None)
+    return router
+
+
 def _leaves():
     raise SystemExit(1)
 
 
 @pytest.mark.parametrize("given", [
     lambda: [object()], lambda: [None, routed("/linux/later")], lambda: None, _leaves,
-    lambda: [APIRouter(on_startup=[lambda: None])]])
+    lambda: [APIRouter(on_startup=[lambda: None])], lambda: [_live()]])
 def test_a_router_that_cannot_be_mounted_stops_nothing(given):
     client = served(bad=Feature({}, routers=given), good=Feature({}, routers=lambda: [routed("/linux/good")]))
     with client:                                             # the service still starts
@@ -600,6 +660,99 @@ def test_only_a_raised_proof_counts_as_not_sent(hub):
         assert not executors.available("send_email")
 
 
+def test_an_async_executor_that_tries_to_stop_harbor_does_not(hub):
+    async def send(event):
+        raise SystemExit(3)
+
+    async def scenario():
+        executors.register("send_email", send)
+        result = await outbox.request("send_email", {"to": "pat@example.com"})
+        await asyncio.sleep(0)
+        return result
+    result = asyncio.run(scenario())
+    assert (result["ok"], result["status"]) == (False, "unknown")
+
+
+def _own_functions(function):
+    """The functions of Harbor's own that `function` names, imports inside it included."""
+    def blocks(code):
+        yield code
+        for part in code.co_consts:
+            if isinstance(part, types.CodeType):
+                yield from blocks(part)
+
+    def plain(value):
+        value = inspect.unwrap(value) if callable(value) else None
+        value = getattr(value, "__func__", value)
+        return value if isinstance(value, types.FunctionType) and value.__module__.startswith("service") else None
+    words, named = set(), []
+    for code in blocks(function.__code__):
+        module = ""
+        for step in dis.get_instructions(code):
+            if step.opname == "IMPORT_NAME":
+                module = step.argval
+            elif step.opname == "IMPORT_FROM" and module.startswith("service"):
+                named.append(getattr(importlib.import_module(module), step.argval, None))
+        named += [function.__globals__.get(name) for name in code.co_names]
+        for value in code.co_consts:
+            words.update([value] if isinstance(value, str) else
+                         [one for one in value if isinstance(one, str)] if isinstance(value, (tuple, frozenset)) else [])
+    return words, {found for value in named if (found := plain(value))}
+
+
+def _actions_of(tool):
+    """The sends and calendar or reminder changes a tool's code asks the outbox for."""
+    todo, seen, found = [inspect.unwrap(tool.func)], set(), set()
+    while todo:
+        function = todo.pop()
+        if function in seen or function is outbox.request:
+            continue
+        seen.add(function)
+        words, called = _own_functions(function)
+        if outbox.request in called:
+            found |= words & (outbox.OUTBOUND | outbox.NATIVE)
+        todo += called
+    return found
+
+
+def test_every_tool_that_acts_is_known_to_need_its_executor():
+    acting = {name: kinds for name, tool in REGISTRY.items()
+              if getattr(inspect.unwrap(tool.func), "__module__", "").startswith("service")
+              and (kinds := _actions_of(tool))}
+    assert {"send_email", "commit_private_meeting", "clear_reminders"} <= set(acting)      # the search works
+    assert set(acting) - set(capabilities.NEEDS) == set(), "add these to capabilities.NEEDS"
+    for name, kinds in acting.items():
+        assert {one for need in capabilities.NEEDS[name] for one in need.split("|")} <= kinds, name
+    # The scheduler sends it later, so its own code asks for nothing.
+    assert set(capabilities.NEEDS) - set(acting) == {"schedule_send"}
+
+
+def test_a_meeting_is_not_offered_without_a_calendar_to_put_it_in():
+    use(calendar=Feature({"commit_private_meeting": ""}))
+    assert "isn't running" in REGISTRY["commit_private_meeting"].unavailable_reason
+    executors.register("create_calendar_event", lambda event: dict(CREATED))
+    assert REGISTRY["commit_private_meeting"].unavailable_reason == ""
+
+
+def test_send_chat_is_not_offered_until_a_chat_app_is_connected():
+    # It reaches an executor only for WhatsApp, which needs the Mac app; Slack and Discord
+    # are sent by the service itself. So it needs no executor, but it does need a connected app.
+    use()
+    assert "send_chat" not in routable_tool_names() and REGISTRY["send_chat"].unavailable_reason
+    assert "send_whatsapp" not in {kind for kinds in capabilities.NEEDS.values() for kind in kinds}
+
+
+@pytest.mark.parametrize("kinds", [["send_email"], ["create_reminder", "send_message"], ["send_email", "send_email"]])
+def test_reset_names_the_unfinished_action_and_nothing_in_it(kinds):
+    said = executors.unfinished(kinds)
+    assert said.count("didn't finish in time.") == len(set(kinds)) and "_" not in said
+    assert ("email" in said) is ("send_email" in kinds) and ("reminder" in said) is ("create_reminder" in kinds)
+
+
+def test_every_action_has_a_name_for_the_person():
+    assert outbox.OUTBOUND | outbox.NATIVE <= set(executors._WHAT) | {"send_whatsapp"}
+
+
 def test_a_calendar_write_is_claimed_once_and_its_receipt_saved(hub):
     calls = []
     executors.register("create_calendar_event", lambda event: calls.append(event) or dict(CREATED))
@@ -676,7 +829,7 @@ def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, p
             undo = executors.register(kind, work)
             asked = asyncio.create_task(outbox.request(kind, dict(payload)))
             await started.wait()
-            assert await executors.finish(5 if enough else 0.05) == (0 if enough else 1)
+            assert await executors.finish(5 if enough else 0.05) == ([] if enough else [kind])
             result = await asyncio.wait_for(asked, 5)
             assert result["status"] == ("succeeded" if enough else "unknown") and ended == [True]
             # Nothing new starts while Harbor is closing, and that is said as it is.
@@ -689,7 +842,6 @@ def test_quitting_gives_a_running_action_time_and_then_says_unknown(hub, kind, p
 
 
 def test_shutdown_and_reset_both_let_actions_finish_first():
-    import inspect
     from service import harbor_reset, main
     shutdown = inspect.getsource(main.lifespan)
     assert shutdown.index("executors.finish(") < shutdown.index("for task in (cache_sweep_task")
@@ -699,7 +851,10 @@ def test_shutdown_and_reset_both_let_actions_finish_first():
 
 def test_a_reset_reports_an_action_it_had_to_cut_off(hub, monkeypatch):
     from service import harbor_reset
+    from service.assistant import behavior_runtime
     monkeypatch.setattr(harbor_reset, "ACTIONS_TIMEOUT", 0.05)
+    # For good in a real reset; here it would leave the next forget_all() waiting forever.
+    monkeypatch.setattr(behavior_runtime, "stop_for_reset", lambda: None)
 
     async def scenario():
         started = asyncio.Event()

@@ -99,7 +99,8 @@ def _build(inputs, out: Path, **overrides):
 def test_the_shell_package_tree_ships_with_its_data_files_and_without_development_ones(tmp_path):
     shell = tmp_path / "harbor_shell"
     ships = {"cli.py", "pages/__init__.py", "pages/day/__init__.py", "pages/day/view.py", "pages/day/look.css",
-             "kit/widgets.py", "kit/images/mark.svg", "card/preview.py"}
+             "kit/widgets.py", "kit/images/mark.svg", "card/preview.py",
+             "pages/day/parts/preview.py"}
     stays = {"pages/day/preview.py", "pages/day/fixtures/day.json", "pages/day/tests/test_day.py",
              "pages/day/__pycache__/view.cpython-312.pyc", "kit/fake.py", "kit/gallery.py", "kit/preview.py",
              "kit/shot.py", "kit/notes.txt"}
@@ -111,6 +112,35 @@ def test_the_shell_package_tree_ships_with_its_data_files_and_without_developmen
     build_tarball.copy_shell(out, shell)
     assert {str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()} == ships
     assert (out / "pages/day/look.css").read_text() == "pages/day/look.css"
+
+
+def test_every_shipped_shell_module_finds_the_harbor_modules_it_imports(tmp_path):
+    import ast
+
+    out = tmp_path / "harbor_shell"
+    build_tarball.copy_shell(out)
+    here = {(".".join(p.relative_to(tmp_path).with_suffix("").parts)).removesuffix(".__init__")
+            for p in out.rglob("*.py")}
+    names = {}
+    for path in out.rglob("*.py"):
+        inside = path.relative_to(tmp_path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                wanted = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join(inside.parts[:-node.level]) if node.level else ""
+                module = ".".join(part for part in (base, node.module) if part)
+                # "from .kit import tokens" names a module; "from .client import Client" does not.
+                folder = ROOT / "linux" / module.replace(".", "/")
+                wanted = [module] + [f"{module}.{a.name}" for a in node.names
+                                     if (folder / f"{a.name}.py").is_file() or (folder / a.name).is_dir()]
+            else:
+                continue
+            for name in wanted:
+                if name.split(".")[0] == "harbor_shell" and name not in here:
+                    names.setdefault(str(inside), set()).add(name)
+    assert names == {}
 
 
 def test_layout_and_metadata(inputs, tmp_path):
@@ -136,6 +166,10 @@ def test_layout_and_metadata(inputs, tmp_path):
                      "share/doc/harbor/LICENSE", "share/doc/harbor/THIRD-PARTY-NOTICES.md",
                      "share/doc/harbor/requirements-linux-runtime.lock", "share/doc/harbor/README.md"):
             assert f"{top}/{path}" in members, path
+        shell = f"{top}/lib/harbor/shell/harbor_shell"
+        for path in ("kit/__init__.py", "kit/widgets.py", "pages/__init__.py"):
+            assert f"{shell}/{path}" in members, path
+        assert not {f"{shell}/kit/{name}.py" for name in ("fake", "gallery", "preview", "shot")} & set(members)
         assert members[f"{top}/bin/harbor"].mode == 0o755
         assert members[f"{top}/lib/harbor/engine/llama-server"].mode == 0o755
         assert members[f"{top}/lib/harbor/backend/service/main.py"].mode == 0o644
@@ -507,6 +541,19 @@ class _Home:
         tools.mkdir()
         (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo ${FAKE_MACHINE:-x86_64}\n')
         (tools / "uname").chmod(0o755)
+        if shutil.which("flock") is None:       # a Mac has none; the same lock on the same open folder
+            (tools / "flock").write_text(f"""#!{sys.executable}
+import fcntl, sys, time
+end = time.time() + float(sys.argv[2])
+while True:
+    try:
+        sys.exit(fcntl.flock(int(sys.argv[3]), fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        if time.time() > end:
+            sys.exit(1)
+        time.sleep(0.02)
+""")
+            (tools / "flock").chmod(0o755)
         self.env = {"PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
                     "HOME": str(self.path)}
 
@@ -549,6 +596,44 @@ def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):
         assert home.run(package).returncode == 0
     assert home.versions() == ["2.0-bbbbbbbb", "3.0-cccccccc"]
     assert os.readlink(home.current) == "versions/3.0-cccccccc"
+
+
+def test_installs_and_removals_at_the_same_time_take_turns(home, tmp_path):
+    """Without the lock, two versions at once could each remove what the other had just put in use."""
+    packages = [_fake_package(tmp_path / str(n), f"harbor-linux-{n}.0-x86_64", "abc"[n] * 40) for n in range(3)]
+
+    def together(*runs) -> None:
+        started = [subprocess.Popen(["sh", str(package / "install.sh"), *args], env=home.env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) for package, *args in runs]
+        for one in started:
+            _, said = one.communicate(timeout=120)
+            assert one.returncode == 0, said
+
+    for _ in range(8):
+        together(*((package,) for package in packages))
+        assert subprocess.run([home.link, "x"], capture_output=True, text=True).stdout == "ran x\n"
+        assert len(home.versions()) == 2 and home.current.resolve().name in home.versions()
+    for _ in range(4):
+        together((packages[0],), (packages[1], "--uninstall"))
+        assert home.link.exists() == home.desktop.exists() == bool(home.versions()) == home.current.is_symlink()
+    assert home.run(packages[0], "--uninstall").returncode == 0
+    assert home.left() == []
+
+
+@pytest.mark.parametrize("args", [(), ("--uninstall",)])
+def test_an_install_that_cannot_have_its_turn_changes_nothing(home, tmp_path, args):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    before = home.left()
+    flock = Path(home.env["PATH"].split(os.pathsep)[0]) / "flock"
+    flock.write_text("#!/bin/sh\nexit 1\n")
+    flock.chmod(0o755)
+    result = home.run(package, *args)
+    assert result.returncode == 1 and "still running" in result.stderr
+    assert home.left() == before
+    flock.write_text("#!/bin/sh\nexit 71\n")       # a network folder that has no locks
+    result = home.run(package, *args)
+    assert result.returncode == 0 and "Could not lock" in result.stderr
 
 
 def test_installing_the_same_version_twice_keeps_the_one_before_it(home, tmp_path):
