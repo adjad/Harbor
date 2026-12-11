@@ -475,7 +475,7 @@ def test_a_mac_decides_without_the_linux_rules(monkeypatch, tmp_path):
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     monkeypatch.setattr(hostplatform, "IS_MACOS", True)
     reached = []
-    inert = {"_linux_always_asks", "linux_always_asks", "linux_harbor_dirs", "linux_user_folders"}
+    inert = {"_linux_password_folders", "_linux_always_asks", "linux_always_asks", "linux_harbor_dirs", "linux_user_folders"}
     for name, value in list(vars(policy).items()):
         if isinstance(value, types.FunctionType) and "linux" in name and name != "_on_linux" and name not in inert:
             monkeypatch.setattr(policy, name, lambda *a, _n=name, **k: reached.append(_n))

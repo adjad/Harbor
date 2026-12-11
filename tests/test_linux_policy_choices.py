@@ -46,6 +46,57 @@ def test_full_access_does_not_come_back_with_the_sandbox(linux, monkeypatch):
     assert policy.full_access()
 
 
+def test_a_start_keeps_the_choice_while_the_sandbox_is_checked(linux, monkeypatch):
+    """The real sandbox module: nothing is proven in the first moments after a launch."""
+    import sys
+
+    import service.linux as package
+    policy.choose_mode({"full_access": True})
+    sys.modules.pop("service.linux.sandbox")
+    monkeypatch.delattr(package, "sandbox", raising=False)
+    from service.linux import sandbox
+    monkeypatch.setattr(sandbox, "check", lambda **_: None)
+    assert sandbox.known()[0] == "checking"
+    offered, why = policy.full_access_offer()
+    assert not offered and "checking" in why
+    assert not policy.full_access()
+    assert policy.decide("fs_write", {"path": "~/work/a"}, tool="write_file").tier is Tier.CONFIRM
+    policy.choose_mode({"read_only": False})                         # another choice, meanwhile
+    assert json.loads(policy.MODE_PATH.read_text())["full_access"] is True
+    monkeypatch.setattr(sandbox, "_found", sandbox.Form("bwrap", "/usr/bin/bwrap", True, True))
+    assert policy.full_access()
+    sandbox.failed(sandbox.REFUSED)                                  # one command it would not run
+    assert not policy.full_access() and policy._FULL_ACCESS
+    monkeypatch.setattr(sandbox, "_checked_at", 1.0)                 # checked again: nothing works
+    assert not policy.full_access() and not policy._FULL_ACCESS
+    assert json.loads(policy.MODE_PATH.read_text())["full_access"] is False
+
+
+def test_the_mode_route_says_why_and_saves_nothing(linux, monkeypatch):
+    from fastapi import HTTPException
+
+    from service import main
+    monkeypatch.setattr(main, "_require_harbor_app", lambda *a: None)
+    assert "full_access_unavailable" not in asyncio.run(main.get_mode())
+    fake_sandbox(monkeypatch, False)
+    assert asyncio.run(main.get_mode())["full_access_unavailable"].endswith(".")
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(main.set_mode(None, {"full_access": True}))
+    assert caught.value.status_code == 409 and not policy.MODE_PATH.exists()
+    assert asyncio.run(main.set_mode(None, {"full_access": False}))["full_access"] is False
+
+
+def test_the_tidying_skill_is_told_the_folders_real_names(linux, monkeypatch):
+    from service import skills
+    skill, other = (SimpleNamespace(name=name, body="Use `~/Downloads`.") for name in ("file-tidy", "other"))
+    monkeypatch.setattr(policy, "linux_user_folders", lambda: [linux / "Bureau", linux / "Téléchargements"])
+    assert "`~/Bureau`, `~/Téléchargements`" in skills.body_for_model(skill)
+    assert skills.body_for_model(other) == other.body
+    for same in ([], [linux / "Desktop", linux / "Downloads", linux / "Videos"]):
+        monkeypatch.setattr(policy, "linux_user_folders", lambda: same)
+        assert skills.body_for_model(skill) == skill.body
+
+
 def test_full_access_lapses_even_when_the_file_cannot_be_written(linux, monkeypatch):
     policy.choose_mode({"full_access": True})
     fake_sandbox(monkeypatch, False)
