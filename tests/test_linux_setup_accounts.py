@@ -135,6 +135,29 @@ def test_a_hidden_or_broken_kind_never_empties_the_screen(web):
     assert web.post("/setup/accounts/nothing", json={"values": {}}).status_code == 404
 
 
+def test_a_check_that_failed_is_not_the_same_as_no_account(web, monkeypatch):
+    mail = Mail()
+    c.register(mail.kind())
+    connect(web)
+    working = mail.accounts
+
+    def no_bus():
+        raise OSError(f"no bus for {SECRET}")
+    c.register(mail.kind(accounts=no_bus))
+    (row,) = web.get("/setup/accounts").json()["kinds"]
+    assert row["accounts"] == [] and row["unchecked"] is True
+    url = "/setup/accounts/imap/sam@example.test"
+    for reply in (web.request("DELETE", url, headers={"content-type": "application/json"}),
+                  web.post(url + "/option", json={"id": "send", "value": False}),
+                  web.post("/setup/accounts/imap", json={"values": {}, "account": "sam@example.test"})):
+        assert reply.status_code == 503 and reply.json()["detail"] == c.UNCHECKED
+    assert mail.saved                                       # nothing was removed on a guess
+    c.register(mail.kind(accounts=working))
+    assert web.get("/setup/accounts").json()["kinds"][0]["unchecked"] is False
+    gone = web.request("DELETE", "/setup/accounts/imap/other@example.test", headers={"content-type": "application/json"})
+    assert gone.status_code == 404 and "isn't connected any more" in gone.json()["detail"]
+
+
 def test_only_a_secure_page_is_opened(web):
     mail = Mail()
     c.register(mail.kind(connect="browser", fields=()))

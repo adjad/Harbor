@@ -27,6 +27,7 @@ RESULT_STATES = ("ok", "open", "pair", "retry")
 MAX_VALUE = 4096
 
 FAILED = "That didn't work. Check the details and try again."
+UNCHECKED = "Harbor couldn't check this account. Try again in a moment."
 
 
 @dataclass(frozen=True)
@@ -147,11 +148,13 @@ def reason_hidden(kind: Kind) -> str:
 
 
 def _describe(kind: Kind) -> dict[str, Any]:
+    found = _quietly(kind, "accounts", kind.accounts, None)
     return {
         "id": kind.id, "title": kind.title, "detail": kind.detail, "connect": kind.connect,
         "many": kind.many, "action": kind.action, "help_url": kind.help_url,
         "fields": [asdict(item) for item in kind.fields],
-        "accounts": [asdict(item) for item in _quietly(kind, "accounts", kind.accounts, [])],
+        "accounts": [asdict(item) for item in found or ()],
+        "unchecked": found is None,         # not the same as having no account
     }
 
 
@@ -176,7 +179,10 @@ def _usable(kind_id: str) -> Kind:
 
 
 def _known(kind: Kind, account_id: str) -> Account:
-    for account in _quietly(kind, "accounts", kind.accounts, []):
+    found = _quietly(kind, "accounts", kind.accounts, None)
+    if found is None:
+        raise Refused(503, UNCHECKED)
+    for account in found:
         if account.id == account_id:
             return account
     raise Refused(404, "That account isn't connected any more.")

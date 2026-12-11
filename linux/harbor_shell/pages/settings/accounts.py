@@ -679,6 +679,9 @@ class AccountsPart(Part):
         controls: tuple = ()
         if busy:
             controls = (spec.Spinner("Connecting…"),)
+        elif not mine and kind.get("unchecked"):
+            return spec.Row(kind["title"], "Harbor couldn't check whether this is connected.", "warn",
+                            (button("Check again", "account_check"),))
         elif not mine and (kind["many"] or not kind["accounts"]):
             label = "Add another" if kind["accounts"] else kind["action"]
             controls = (button(label, "account_connect", kind["id"], enabled=not self.sending),)

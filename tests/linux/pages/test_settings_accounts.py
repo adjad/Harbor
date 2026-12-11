@@ -84,6 +84,16 @@ def test_loading_then_offline_then_back():
     assert "Email (IMAP)" in said(part)
 
 
+def test_a_check_that_failed_is_never_drawn_as_not_connected():
+    ctx, part = part_of({**IMAP, "accounts": [], "unchecked": True})
+    assert "couldn't check whether this is connected" in said(part)
+    assert spec.find(part.view(), "account_connect", "imap") is None
+    check_words(part)
+    ctx.routes[LIST] = {"kinds": [{**IMAP, "accounts": [], "unchecked": False}]}
+    press(part, "account_check")
+    assert spec.find(part.view(), "account_connect", "imap") is not None
+
+
 def test_a_password_is_sent_once_and_kept_nowhere():
     done = with_accounts(IMAP, account())
     ctx, part = part_of(IMAP, **{"POST /setup/accounts/imap": reply({"state": "ok"}, done)})
