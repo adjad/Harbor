@@ -802,6 +802,8 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
         "POST /linux/secrets/file": "Makes the encrypted file, and is refused while there is a keyring.",
         "POST /linux/secrets/key": "Saves a cloud provider's or Study key, and no other password.",
         "DELETE /linux/secrets/key": "Removes a cloud provider's or Study key, and no other password.",
+        "POST /linux/vault": "Only Harbor's own window may ask; the next launch turns the vault on or off.",
+        "POST /linux/vault/recovery_key": "Only Harbor's own window may ask; it shows the key and changes nothing.",
     },
     # voice and meetings
     "voice": set(),

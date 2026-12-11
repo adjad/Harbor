@@ -137,8 +137,11 @@ def _xdg(name: str, default: str) -> Path:
 
 
 def work_root() -> Path:
-    """Where a reader's private work folder goes: not /tmp, which every command can see."""
-    root = _xdg("XDG_CACHE_HOME", ".cache") / "harbor" / "work"
+    """Where a reader's private work folder goes: in Harbor's own folder, so a document's pages
+    and sound are inside the vault when it is on. Not /tmp, which every command can see; no
+    command sees this folder either (data_roots), and a reader is given only its own."""
+    from service.paths import MOE_DIR
+    root = Path(MOE_DIR) / "reader-work"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root
 

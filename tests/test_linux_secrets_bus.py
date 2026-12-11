@@ -94,8 +94,21 @@ class Bus:
             parser.add_data(got)
 
 
+def _refusal() -> str | None:
+    """Why this machine's sandbox won't let a test make a socket in /tmp, or None."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hb-", dir="/tmp") as folder, \
+                socket.socket(socket.AF_UNIX) as probe:
+            probe.bind(folder + "/s")
+    except OSError:
+        return "needs a Unix socket in /tmp (refused by this sandbox)"
+    return None
+
+
 @pytest.fixture
 def bus(monkeypatch, tmp_path):
+    if os.path.isdir("/tmp") and (why := _refusal()):
+        pytest.skip(why)
     folder = Path(tempfile.mkdtemp(prefix="hb", dir="/tmp" if os.path.isdir("/tmp") else None))
     path = folder / "bus"
     monkeypatch.setenv("HOME", str(tmp_path))

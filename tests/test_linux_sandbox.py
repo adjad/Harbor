@@ -700,6 +700,16 @@ def test_only_files_for_an_office_program_get_a_folder_to_write(ready, monkeypat
     assert not Path(seen[0]).exists() and not Path(seen[1]).exists()
 
 
+def test_a_reader_works_inside_harbor_s_own_folder(ready, monkeypatch, tmp_path):
+    """When the vault is on, that is the only folder encrypted: pictures and sound cut from a
+    private document must not wait for the reader in ~/.cache."""
+    from service import paths
+    monkeypatch.setattr(paths, "MOE_DIR", tmp_path / "moe")
+    root = S.work_root()
+    assert root == tmp_path / "moe" / "reader-work" and root.stat().st_mode & 0o777 == 0o700
+    assert any(root.is_relative_to(hidden) for hidden in S.data_roots())     # no command sees it
+
+
 def _skill_run(home):
     from service.skills import tools
     folder = home / "skill"
