@@ -69,7 +69,7 @@ _NO_STUDY = "The Study tab " + _NOT_YET
 MAC_ONLY_TOOLS = {
     "open_app": _NEEDS_MACOS,
     "quit_app": _NEEDS_MACOS,
-    "run_applescript": _NEEDS_MACOS,
+    "run_applescript": "AppleScript runs only on a Mac, so the Linux build of Harbor can't run it.",
     "find_files": _NEEDS_MACOS,
     "text_to_speech": _NEEDS_MACOS,
     "clipboard_read": _NEEDS_MACOS,
@@ -151,6 +151,8 @@ MAC_ONLY_TOOLS = {
     "study_make": _NO_STUDY,
     "study_slides": _NO_STUDY,
 }
+# Dropped on Linux for good. No feature file may name these.
+DROPPED_TOOLS = frozenset({"run_applescript"})
 # Registered only on Linux (the desktop part's tools), so the Mac's tool list stays as it is.
 LINUX_ONLY_TOOLS = frozenset({"set_level", "media_control", "lock_or_sleep"})
 
@@ -160,6 +162,43 @@ def mac_only_reason(tool_name: str) -> str:
         return ""
     from service.linux import capabilities
     return capabilities.reason(tool_name)
+
+
+# The shared sentences that name a Mac or its apps, as they read on Linux. First match wins,
+# so the longer ones come first. An area with words of its own keeps them in its own file.
+_LINUX_WORDS = tuple((re.compile(mac), linux) for mac, linux in (
+    (r"Accounts in Apple Mail that Harbor reads", "Mail accounts that Harbor reads"),
+    (r"Your addresses in Apple Mail", "Your addresses"),
+    (r", and Apple Mail's addresses\b", ""),
+    (r"suggest Apple Maps \(open_app 'Maps'\)", "suggest a maps website"),
+    (r"/Users/<name>/", "/home/<name>/"),
+    (r"\bin Keychain Access under\b", "in your keyring under"),
+    (r"\bfrom its notch\b", "from its card"),
+    # The agent's rules (service/agent/loop.py SYSTEM).
+    (r"calendar changes, AppleScript, and", "calendar changes, and"),
+    (r"it writes to macOS Calendar and syncs to their devices", "it goes into their calendar"),
+    (r", mirrored to Apple Reminders\b", ""),
+    (r"\bHarbor or Reminders\.app reminder\b", "Harbor reminder"),
+    (r"\bReminders\.app items\b", "reminders"),
+    (r"\bNEVER script Calendar\.app via run_shell/osascript\b", "NEVER read the calendar through run_shell"),
+    (r"\bdirectly in the Reminders app\b", "directly"),
+    (r"\brun_shell/osascript to check Reminders\.app", "run_shell to check reminders"),
+    (r"\ba real iMessage/SMS\b", "a real text message"),
+    (r"\bto get at Mail\.app\b", "to get at mail"),
+    (r"'iMessage', ", ""),
+    (r"'I'm on a Mac'", "'I'm on a laptop'"),
+    (r"\bFor a Mac how-to\b", "For a computer how-to"),
+    (r"\b(the user's|[Yy]our|[Tt]his) Mac\b", r"\1 computer"),
+))
+
+
+def say(text: str) -> str:
+    """`text`, a sentence or prompt written for a Mac, as this computer should hear it.
+    Unchanged on macOS."""
+    if IS_LINUX:
+        for mac, linux in _LINUX_WORDS:
+            text = mac.sub(linux, text)
+    return text
 
 
 def personal_source(scope: str = "") -> bool:

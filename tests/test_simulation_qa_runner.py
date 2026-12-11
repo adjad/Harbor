@@ -744,7 +744,7 @@ def test_pull_request_supplement_keeps_socket_branches_and_uncovered_modules(
 
 
 def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests() -> None:
-    from scripts import test_replay_failure_fixes as gate
+    from scripts import linux_part_lists, test_replay_failure_fixes as gate
     discovered = gate._tests()
     selected = {str(path.relative_to(gate.ROOT))
                 for path in gate._outside_simulation_qa(discovered)}
@@ -767,6 +767,7 @@ def test_real_manifest_runs_unrestricted_engine_socket_branches_on_pull_requests
                 "tests/test_runtime_proc_path.py",
                 "tests/test_cache_restore_recorded_install.py", "tests/test_rc3_cache_fixture_scripts.py",
                 "tests/test_runtime_attestation_t0.py"}
+    expected |= linux_part_lists.sockets()                  # tests/linux/<part>/sockets.txt
     assert gate.UNSANDBOXED_SOCKET_TESTS == expected
     # The Air node's tests sit outside tests/, so Simulation QA never lists them.
     assert selected == expected | {"air/tests/test_air.py"}

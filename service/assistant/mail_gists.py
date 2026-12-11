@@ -1032,7 +1032,8 @@ def schedule_tick() -> asyncio.Task | None:
     if _demo_hold():
         _stood_down("paused while Demo mode is on")
         return None
-    if not hub.has_subscribers:
+    from service.linux import executors
+    if not executors.ready(hub):
         _stood_down("the app isn't connected to the event stream")
         return None
     if not brief_pace.may_start("gists"):
