@@ -697,6 +697,40 @@ def test_a_web_page_can_use_none_of_it(client, path):
     assert client.post(path, content="{}", headers={"Content-Type": "text/plain"}).status_code == 415
 
 
+# Every route of this part that changes something.
+CHANGES = ["/meetings/record", "/meetings/record/stop", "/voice/listen", "/voice/listen/stop", "/voice/sample",
+           "/voice/settings", "/voice/speak", "/voice/speak/stop", "/voice/warm"]
+
+
+def test_another_program_or_account_can_use_none_of_it(monkeypatch):
+    """Each needs the key only Harbor's window has, with or without the phone gateway's."""
+    from service import credential_pipe
+    from service.gateway_link import GATEWAY_KEY_HEADER, is_gateway_route
+    from service.local_http import APP_KEY_HEADER, AppKeyGuard
+    monkeypatch.setattr(credential_pipe, "_app_key", "a1" * 32)
+    monkeypatch.setattr(credential_pipe, "_app_launch", True)
+    app = FastAPI()
+    for router in (api.router, meeting_api.router):
+        app.include_router(router)
+    app.add_middleware(AppKeyGuard)
+    served = {route.path for route in (*api.router.routes, *meeting_api.router.routes) if route.methods != {"GET"}}
+    assert served == set(CHANGES)
+    with TestClient(app) as outside:
+        for path in CHANGES:
+            for headers in ({}, {APP_KEY_HEADER: "b2" * 32}, {GATEWAY_KEY_HEADER: "b2" * 32}):
+                assert outside.post(path, json={}, headers=headers).status_code == 403
+        assert outside.post("/voice/listen/stop", json={}, headers={APP_KEY_HEADER: "a1" * 32}).status_code == 200
+    assert not any(is_gateway_route("POST", path) for path in CHANGES)      # nor with its right key
+
+
+def test_reading_aloud_refuses_exactly_when_its_tool_is_hidden(monkeypatch):
+    from service.linux.features import voice as feature
+    monkeypatch.setattr(models, "voices_ready", lambda: False)
+    hidden = feature.tools()["text_to_speech"]
+    assert hidden and run(speaking.start("Hello.", force=True)) == {"speaking": False, "detail": hidden}
+    assert run(speaking.sample("system")) == {"speaking": False, "detail": hidden}
+
+
 def test_the_list_of_what_is_wrong_is_never_about_a_mac(monkeypatch):
     from service.linux.features import meeting as meeting_feature, voice as voice_feature
     monkeypatch.setattr(capture, "known_problem", lambda: capture.CaptureError(capture.NO_MICROPHONE))
