@@ -48,6 +48,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
+from harbor_shell.kit import widgets  # noqa: E402
 from harbor_shell.pages import Answer, ConfirmCard  # noqa: E402
 
 failures: list[str] = []
@@ -144,6 +145,7 @@ def picture(name: str):
 def read_aloud(where: str, *expected: str):
     """Every control on screen has a name a screen reader can say."""
     if options.aloud:
+        check("a screen reader hears what the card announces", widgets.can_announce(app.card.window))
         app.card.hold("test")       # nobody touches it for longer than it would wait
         reader = subprocess.Popen([sys.executable, str(Path(__file__).with_name("read_aloud.py")), "com.harbor.assistant",
                                    "--expect", *expected])

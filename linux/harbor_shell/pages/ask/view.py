@@ -476,7 +476,7 @@ class AskView(Gtk.Box):
             if m.pending:
                 card = confirm_card(m, m.pending)
                 self.card_slot.append(card)
-                self.announce(announcement(m.pending), Gtk.AccessibleAnnouncementPriority.HIGH)
+                w.announce(self, announcement(m.pending), urgent=True)
                 self.talk.to_end()
         self.card_slot.set_visible(m.pending is not None)
         drawn = self.draft_slot.get_first_child()

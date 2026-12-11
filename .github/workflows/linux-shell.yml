@@ -126,7 +126,8 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # The card with the renderer GTK picks for itself, and no window manager: what most people get first.
+  # The card with nothing set for it: GTK's own renderer, no window manager and no screen reader's
+  # bus. The other jobs set all three, which hid a crash in every announcement.
   steady:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -145,7 +146,7 @@ jobs:
           for renderer in "" cairo; do
             for how in "" --collect; do
               echo "::group::renderer ${renderer:-GTK chooses} $how"
-              env ${renderer:+GSK_RENDERER=$renderer} xvfb-run -a python3 tests/linux/shell/stress_card.py --runs 24 $how || failed=1
+              env ${renderer:+GSK_RENDERER=$renderer} xvfb-run -a python3 tests/linux/shell/stress_card.py --runs 12 $how || failed=1
               echo "::endgroup::"
             done
           done

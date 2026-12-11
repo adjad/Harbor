@@ -424,8 +424,7 @@ class Card:
     # ---- what the card says and asks
 
     def say(self, sentence: str, *, urgent: bool = False) -> None:
-        priority = Gtk.AccessibleAnnouncementPriority
-        self.window.announce(sentence, priority.HIGH if urgent else priority.MEDIUM)
+        w.announce(self.window, sentence, urgent=urgent)
 
     def notice(self, text: str, *, bad: bool = False) -> None:
         self.line.set_text(text)

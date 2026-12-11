@@ -74,7 +74,9 @@ def run(start: Callable, question: str, timeout: float, out: Callable[[str], Non
         app.quit()
 
     test = SelfTest(ask, end)
-    app.service.events.on("service", lambda event: test.service(event, app.service.log_tail))
+    # A moment later, so the Ask page has heard of it first and sends the question at once.
+    app.service.events.on("service", lambda event: GLib.idle_add(
+        lambda: test.service(event, app.service.log_tail) and False))
     GLib.timeout_add(100, test.look)
     GLib.timeout_add(int(max(1, timeout) * 1000), test.late)
     app.run()
