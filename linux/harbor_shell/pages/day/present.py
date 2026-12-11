@@ -916,7 +916,7 @@ class DayPresenter(Actions, Planning):
         if self.today.report is not None:
             menu.append(act("Report a problem with this plan", "report"))
         replan = act("Replan", "replan", prefs.start_minute, prefs.end_minute, None, None,
-                     tip="Fit your day again within your working hours", enabled=not today.busy) if prefs else None
+                     tip="Fit your day again within your working hours", enabled=not today.busy) if prefs and not self.planning else None
         return s.Foot(act("Make time for…", "toggle_add", tip="Add something to fit into your day",
                           enabled=plan is not None),
                       act("Close planning" if self.planning else "Plan your day", "toggle_planning",

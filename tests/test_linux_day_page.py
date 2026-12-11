@@ -1000,8 +1000,10 @@ def test_an_email_that_is_on_but_not_sending_says_why():
     words = [line.text for line in d.page.planning.email.lines]
     d.p.email.status = dataclasses.replace(d.p.email.status, consent_current=False)
     assert any("No account is set to send it" in text for text in words)
-    assert any(text.startswith("Last plan (2026-10-16): skipped.") for text in words)
+    assert any(text.startswith("Last plan (Friday, Oct 16): skipped.") for text in words)
     assert any("won't send" in line.text for line in d.page.planning.email.lines)
+    d.p.email.status = dataclasses.replace(d.p.email.status, last=("someday", "missed", ""))
+    assert any(line.text == "Last plan (someday): skipped." for line in d.page.planning.email.lines)
     d.answer("POST", pv.EMAIL + "/pause")
     d.answer("GET", pv.EMAIL, 200, pv.email_status(revision=3))
     d.press("email_pause")

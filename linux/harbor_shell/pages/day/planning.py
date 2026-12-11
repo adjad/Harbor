@@ -215,6 +215,8 @@ class Planning:
             lines.append(s.Line(f"Goes out from {status.account}.", "muted"))
         if status.last is not None:
             day, result, detail = status.last
+            if picker_date(day, self.today.timezone):          # 0 for one that can't be read: shown as it came
+                day = self.draft_day_name(day, self.today.timezone)
             lines.append(s.Line(f"Last plan ({day}): {RESULTS.get(result, result.replace('_', ' '))}. {detail}".strip(), "muted"))
         lines.append(s.Line(EMAIL_RULES, "muted"))
         zones = [z for z in dict.fromkeys((e.timezone, self.today.timezone)) if is_place(z)]

@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from page_driver import Opened, look  # noqa: E402
+from page_driver import Gtk, Opened, look  # noqa: E402
 
 from harbor_shell.kit import widgets as w  # noqa: E402
 from harbor_shell.pages.day import PAGE, preview  # noqa: E402
@@ -73,7 +73,14 @@ def test_a_task_is_written_in_the_planner_and_keeps_its_words_while_the_day_is_r
     assert field.get_mapped() and field.text == "Review chapter 4"        # the same field, not a new one
     page.press("Add to day")
     sent = page.ctx.api.sent("POST", "/assistant/today/tasks")
-    assert sent and sent[-1].body["title"] == "Review chapter 4"
+    assert sent and sent[-1]["title"] == "Review chapter 4"
+
+
+def test_opening_a_task_does_not_select_its_title(day):
+    page = day("planning_edit")
+    field = next(x for x in page.walk() if isinstance(x, w.Field) and x.get_mapped())
+    start, end = (field.view.get_selection_bounds() or (0, 0))[-2:]
+    assert field.text == "Finish lab 5 write-up" and start == end
 
 
 def test_the_daily_email_is_turned_on_only_after_its_example(day):
@@ -81,5 +88,8 @@ def test_the_daily_email_is_turned_on_only_after_its_example(day):
     words = page.words()
     assert "from ada@mail.example" in words and "Your plan for Saturday" in words
     assert not page.ctx.api.sent("POST", preview.EMAIL + "/enable")
+    body = next(x for x in page.walk() if isinstance(x, Gtk.Label) and x.get_text() == preview.EXAMPLE["body"])
+    assert body.get_height() >= body.measure(Gtk.Orientation.VERTICAL, body.get_width())[0]      # every line of it
+    assert body.get_ancestor(Gtk.ScrolledWindow) is None
     page.press("Turn on daily email")
     assert page.ctx.api.sent("POST", preview.EMAIL + "/enable")

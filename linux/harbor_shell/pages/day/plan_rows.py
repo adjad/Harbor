@@ -9,8 +9,6 @@ from gi.repository import GLib, Gtk
 from ...kit import widgets as w
 from . import shapes as s
 
-EXAMPLE_HEIGHT = 220
-
 
 class PlanDrawing:
     def __init__(self, drawing: Any):
@@ -51,7 +49,8 @@ class PlanDrawing:
     def editor(self, e: s.TaskEditor, title: str, changed: Callable[[str], Any]) -> list[Gtk.Widget | None]:
         field = w.Field("What the task is", "Study for an exam, finish a project…", title, changed=changed,
                         submitted=lambda _t: self.d.do(e.save.do))
-        GLib.idle_add(lambda: field.get_root() is not None and field.focus() or False)
+        # Not `focus()`, which selects the title: the next key would replace it.
+        GLib.idle_add(lambda: field.get_root() is not None and field.view.grab_focus_without_selecting() and False)
         due = [self.choice(c) for c in e.due or ()]
         return [
             w.divider(), w.label(e.heading, "callout", weight="semibold"),
@@ -83,8 +82,9 @@ class PlanDrawing:
             x = e.example
             body = w.label(x.body, "small")
             body.set_selectable(True)
+            # All of it, with no scroll of its own: it is what the person agrees to.
             parts += [w.label(x.route, "small", tone="secondary"), w.label(x.subject, "body", weight="semibold"),
-                      w.scroll(body, EXAMPLE_HEIGHT), w.label(x.explanation, "footnote", tone="muted"),
+                      body, w.label(x.explanation, "footnote", tone="muted"),
                       w.label(x.refused, "footnote", tone="bad") if x.refused else None]
         parts.append(w.hbox(self.d.button(e.refresh, "chip"), self.d.button(e.pause, "chip") if e.pause else None,
                             w.spacer(), self.d.button(e.go, "chip") if e.go else None, spacing=8))
