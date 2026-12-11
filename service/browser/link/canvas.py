@@ -1,7 +1,7 @@
 """The person's open Canvas pages, read into Study when they press the button there."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from service.browser.link import tools
@@ -11,6 +11,14 @@ NO_PAGES = ("No open page is on a school site you have allowed. Open your Canvas
             "the browser, then Allow on this site.")
 
 router = APIRouter()
+
+
+def _from_harbors_window(request: Request) -> None:
+    """The rule a chat turn has (turn.py): this reads pages, and the app key alone doesn't
+    show that the person asked."""
+    from service.local_http import _from_the_app
+    if not _from_the_app(request.scope, request.headers):
+        raise HTTPException(403, "Open pages can only be read when you ask in Harbor's own window.")
 
 
 async def school_pages() -> list[dict[str, str]]:
@@ -41,9 +49,8 @@ async def school_pages() -> list[dict[str, str]]:
     return pages
 
 
-@router.post("/browser/link/study")
+@router.post("/browser/link/study", dependencies=[Depends(_from_harbors_window)])
 async def read_into_study(request: Request):
-    """Only Harbor's own window has the app key this service asks for."""
     from service.study.api import ImportBody, _answer, import_body
     try:
         pages = await school_pages()

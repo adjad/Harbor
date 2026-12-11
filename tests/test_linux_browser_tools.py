@@ -386,6 +386,31 @@ def test_only_school_pages_go_to_study(browser):
         asyncio.run(canvas.school_pages())
 
 
+@pytest.mark.parametrize("key, card_opened, status", [(True, True, 409), (True, False, 403), (False, True, 403),
+                                                      (False, False, 403)])
+def test_only_harbors_own_window_can_read_pages_into_study(browser, monkeypatch, key, card_opened, status):
+    """A terminal or another program is refused before any page is asked for, even with the app key."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from service import credential_pipe, local_http
+    asked = []
+
+    async def school_pages():
+        asked.append(1)
+        raise tools.Stop("No pages.")
+    monkeypatch.setattr(canvas, "school_pages", school_pages)
+    monkeypatch.setattr(credential_pipe, "app_key_state", lambda: (True, "k" * 64))
+    monkeypatch.setattr(turn, "callers_known", lambda: True)
+    peers = types.ModuleType("service.linux.peers")
+    peers.is_shell = lambda request: card_opened
+    monkeypatch.setitem(sys.modules, "service.linux.peers", peers)
+    app = FastAPI()
+    app.include_router(canvas.router)
+    headers = {local_http.APP_KEY_HEADER: "k" * 64} if key else {}
+    assert TestClient(app).post("/browser/link/study", headers=headers).status_code == status
+    assert len(asked) == (status == 409)
+
+
 # -- connecting a browser ----------------------------------------------------------------------------
 
 def test_the_tools_stay_hidden_until_a_browser_is_paired(monkeypatch, card):

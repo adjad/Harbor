@@ -220,6 +220,9 @@ HTTP route: the design's signed `POST /bridge/study/import` would be one more th
 service checks the school host again with `is_school_url`, applies Study's limits (12 pages,
 150,000 characters each) and calls the import function in process.
 
+Harbor's route for the button, `POST /browser/link/study`, has the same rule as a chat turn: the app
+key, over a connection Harbor's card opened. Anything else is refused before a page is asked for.
+
 ## Turning it off
 
 "Disconnect" deletes the key and the record, closes the connection at once, and closes the port
