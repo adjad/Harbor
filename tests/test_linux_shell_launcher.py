@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import socketserver
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,12 +102,13 @@ server.serve_forever()
 FAKE_SERVICE = r'''
 import http.client, json, os, signal, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-record, port, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+record, fd, lock_fd, mode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 if mode == "fail":
     print("boom: invented start-up failure", file=sys.stderr, flush=True)
     sys.exit(3)
 sys.path.insert(0, os.getcwd())
-from service import credential_pipe
+from service import credential_pipe, hostplatform
+hostplatform.IS_LINUX = True            # the version 2 frame is read on Linux only
 values, generation = credential_pipe.consume("primary")
 required, key = credential_pipe.app_key_state()
 engine = os.environ["HARBOR_ENGINE_URL"].rsplit(":", 1)[1]
@@ -117,22 +120,25 @@ os.umask(mask)
 with open(os.path.join(record, "service.json"), "w") as out:
     json.dump({"values": values, "generation": generation, "required": required, "key": key,
                "env": dict(os.environ), "cwd": os.getcwd(), "engine_status": engine_status,
-               "umask": mask}, out)
+               "umask": mask, "shell": vars(credential_pipe.shell_identity()), "parent": os.getppid(),
+               "lock_held": os.fstat(lock_fd).st_ino}, out)
 class Api(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = {"service": "harbor-backend", "pid": os.getpid()} if self.path == "/identity" else {"status": "ok"}
+        body = {"service": "harbor-backend", "pid": os.getpid(),
+                "launch_nonce": os.environ["HARBOR_LAUNCH_NONCE"] if mode != "stranger" else "invented"} if self.path == "/identity" else {"status": "ok"}
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
     def log_message(self, *a):
         pass
-import socketserver
-class QuickServer(ThreadingHTTPServer):
-    # No reverse lookup of the server's own address: slow on some hosted Macs.
-    def server_bind(self):
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
-server = QuickServer(("127.0.0.1", port), Api)
+import socket, socketserver
+class UnixServer(ThreadingHTTPServer):
+    def __init__(self, listener):
+        socketserver.BaseServer.__init__(self, ("", 0), Api)
+        self.socket = listener
+    def get_request(self):
+        return self.socket.accept()[0], ("card", 0)
+server = UnixServer(socket.socket(fileno=fd))
 def stop(*_):
     with open(os.path.join(record, "events"), "a") as out:
         out.write("service-stopped\n")
@@ -142,11 +148,24 @@ server.serve_forever()
 '''
 
 
+SHELL_START, SHELL_BOOT = 4242, "00000000-1111-2222-3333-444444444444"
+
+
 @pytest.fixture
-def setup(tmp_path):
+def runtime():
+    """A short path: a Unix socket's name must fit in about 100 bytes, and pytest's own
+    folders on a Mac do not."""
+    with tempfile.TemporaryDirectory(prefix="hb-", dir="/tmp" if os.access("/tmp", os.W_OK) else None) as folder:
+        yield paths.private_dir(Path(folder).resolve() / "run")
+
+
+@pytest.fixture
+def setup(tmp_path, runtime, monkeypatch):
     reason = _loopback_refusal()
     if reason:
         pytest.skip(reason)
+    if not sys.platform.startswith("linux"):        # no /proc to read it from
+        monkeypatch.setattr(launcher, "own_identity", lambda: (os.getpid(), SHELL_START, SHELL_BOOT))
     record = tmp_path / "record"
     record.mkdir()
     (tmp_path / "fake_engine.py").write_text(FAKE_ENGINE)
@@ -177,14 +196,15 @@ def setup(tmp_path):
             return [sys.executable, str(tmp_path / "fake_engine.py"), str(record),
                     *launcher.engine_command(server_path, model_path, **kw)]
 
-        def service_command(python, port):
-            return [str(python), str(tmp_path / "fake_service.py"), str(record), str(port), service_mode]
+        def service_command(python, socket_fd, lock_fd):
+            return [str(python), str(tmp_path / "fake_service.py"), str(record), str(socket_fd),
+                    str(lock_fd), service_mode]
 
         values = dict(
             engine_server=server, model=model, model_id="invented-model-id", context=16384,
             python=Path(sys.executable), backend_root=ROOT, site_packages=None,
-            runtime=paths.private_dir(tmp_path / "run"), logs=paths.private_dir(tmp_path / "logs"),
-            service_port=None, environ=environ, threads=2, engine_timeout=60, service_timeout=60,
+            runtime=runtime, logs=paths.private_dir(tmp_path / "logs"),
+            environ=environ, threads=2, engine_timeout=60, service_timeout=60,
             engine_command=engine_command, service_command=service_command)
         values.update(overrides)
         return Settings(**values)
@@ -199,7 +219,9 @@ def _json(path: Path) -> dict:
 def test_start_hands_over_keys_and_environment_then_stops_in_order(setup):
     make, record, tmp = setup
     with Launcher(make()) as running:
-        runtime = tmp / "run"
+        runtime = running.s.runtime
+        address = running.service_address
+        assert address == runtime / "backend.sock" and stat.S_IMODE(address.stat().st_mode) == 0o600
         assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
         key_file = runtime / "engine.key"
         assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
@@ -228,41 +250,20 @@ def test_start_hands_over_keys_and_environment_then_stops_in_order(setup):
     assert env["HARBOR_ENGINE_CONTEXT"] == "16384"
     assert env["HARBOR_CREDENTIAL_GENERATION"] == "absent"
     assert (env["PYTHONUNBUFFERED"], env["PYTHONNOUSERSITE"], env["PYTHONDONTWRITEBYTECODE"]) == ("1", "1", "1")
-    for gone in ("PYTHONPATH", "HARBOR_LAUNCH_NONCE", "HARBOR_LOCAL_OMLX_KEY", "HARBOR_CREDENTIAL_PIPE"):
+    assert re.fullmatch("[0-9a-f]{32}", env["HARBOR_LAUNCH_NONCE"])      # this launch's, not the inherited one
+    assert service["shell"]["pid"] == os.getpid() == service["parent"]
+    for gone in ("PYTHONPATH", "HARBOR_LOCAL_OMLX_KEY", "HARBOR_CREDENTIAL_PIPE"):
         assert gone not in env
     assert env["HARBOR_HOME"] == str(tmp / "data")
     assert service["cwd"] == str(ROOT)
     assert service["engine_status"] == 200
-    assert running.service_port not in launcher.RESERVED_PORTS
 
     # Stopped: service first, then the engine; no key left behind.
     assert (record / "events").read_text().splitlines() == ["service-stopped", "engine-stopped"]
-    assert not key_file.exists()
+    assert not key_file.exists() and not address.exists()
     for pid in (engine_pid, service_pid):
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
-
-
-def test_file_delivery_writes_a_private_app_key(setup, monkeypatch):
-    make, record, tmp = setup
-    seen = {}
-
-    def spawn(self, command, **kw):
-        env = kw["env"]
-        if "HARBOR_APP_KEY_FILE" in env:
-            path = Path(env["HARBOR_APP_KEY_FILE"])
-            seen.update(mode=stat.S_IMODE(path.stat().st_mode), key=path.read_text().strip(),
-                        pipe="HARBOR_CREDENTIAL_PIPE" in env)
-            raise LaunchError("stop here")
-        return original(self, command, **kw)
-
-    original = Launcher._spawn
-    monkeypatch.setattr(Launcher, "_spawn", spawn)
-    running = Launcher(make(app_key_delivery="file"))
-    with pytest.raises(LaunchError, match="stop here"):
-        running.start()
-    assert seen == {"mode": 0o600, "key": running.app_key, "pipe": False}
-    assert not (tmp / "run" / "app.key").exists()
 
 
 def test_service_that_fails_reports_its_log_and_stops_the_engine(setup):
@@ -363,12 +364,14 @@ def test_credential_generation(tmp_path):
 
 
 def test_credential_frame_shape():
-    frame = launcher.credential_frame(pid=1234, app_key="f" * 64, generation="absent")
+    frame = launcher.credential_frame(pid=1234, app_key="f" * 64, generation="absent",
+                                      shell=(99, SHELL_START, SHELL_BOOT))
     assert frame[:8] == b"HRBRCP1\n"
     body = frame[12:]
     assert int.from_bytes(frame[8:12], "big") == len(body)
     assert json.loads(body) == {"app_key": "f" * 64, "credentials": {}, "generation": "absent",
-                                "pid": 1234, "role": "primary", "uid": os.getuid(), "version": 1}
+                                "pid": 1234, "role": "primary", "shell_boot": SHELL_BOOT, "shell_pid": 99,
+                                "shell_start": SHELL_START, "uid": os.getuid(), "version": 2}
 
 
 def test_physical_cores():
@@ -406,11 +409,15 @@ def test_runtime_dir_prefers_a_private_xdg_dir(tmp_path):
     path = paths.runtime_dir(env)
     assert path == xdg / "harbor" and stat.S_IMODE(path.stat().st_mode) == 0o700
     xdg.chmod(0o755)
-    assert paths.runtime_dir(env) == tmp_path / "data" / "run"
-    assert stat.S_IMODE((tmp_path / "data" / "run").stat().st_mode) == 0o700
+    # Never inside the data folder: Reset Harbor empties that while the socket is in use.
+    fallback = tmp_path / ".local" / "state" / "harbor" / "run"
+    assert paths.runtime_dir(env) == fallback and stat.S_IMODE(fallback.stat().st_mode) == 0o700
+    state = tmp_path / "state"
+    assert paths.runtime_dir({**env, "XDG_STATE_HOME": str(state)}) == state / "harbor" / "run"
+    assert paths.runtime_dir({**env, "XDG_STATE_HOME": "relative"}) == fallback
 
 
-def test_data_root_and_service_port_choice(tmp_path):
+def test_data_root_choice(tmp_path):
     home = {"HOME": str(tmp_path)}
     assert paths.data_root(home) == tmp_path / ".moe"
     assert paths.is_real_data_root(home)
@@ -510,23 +517,21 @@ def test_without_a_service_umask_the_service_keeps_the_launchers_and_the_engine_
     assert engine["umask"] == 0o077
 
 
-def test_both_ways_of_starting_the_service_pass_its_umask(setup, monkeypatch):
+def test_the_service_is_started_with_the_users_umask(setup, monkeypatch):
     make, _, _ = setup
-    for delivery in ("pipe", "file"):
-        seen = []
+    seen = []
 
-        def spawn(self, command, **kw):
-            seen.append(kw.get("umask"))
-            if len(seen) == 2:                 # the engine came first; this is the service
-                raise LaunchError("stop here")
-            return original(self, command, **kw)
+    def spawn(self, command, **kw):
+        seen.append(kw.get("umask"))
+        if len(seen) == 2:                 # the engine came first; this is the service
+            raise LaunchError("stop here")
+        return original(self, command, **kw)
 
-        original = Launcher._spawn
-        monkeypatch.setattr(Launcher, "_spawn", spawn)
-        with pytest.raises(LaunchError, match="stop here"):
-            Launcher(make(service_umask=0o022, app_key_delivery=delivery)).start()
-        monkeypatch.setattr(Launcher, "_spawn", original)
-        assert seen == [0o077, 0o022], delivery
+    original = Launcher._spawn
+    monkeypatch.setattr(Launcher, "_spawn", spawn)
+    with pytest.raises(LaunchError, match="stop here"):
+        Launcher(make(service_umask=0o022)).start()
+    assert seen == [0o077, 0o022]
 
 
 def test_start_closes_a_data_folder_that_was_open_to_other_accounts(setup):
@@ -647,7 +652,7 @@ def test_child_hook_sets_the_childs_umask_and_leaves_the_launchers():
 def _service_env(environ):
     return launcher.service_environment(engine_port=5555, key_file=Path("/invented/engine.key"),
                                         model_id="m", context=4096, generation="absent",
-                                        site_packages=None, environ=environ)
+                                        site_packages=None, launch_nonce="0" * 32, environ=environ)
 
 
 def test_service_gets_the_same_absolute_data_root_as_the_launcher(tmp_path, monkeypatch):
@@ -680,19 +685,84 @@ def test_source_checkout_layout():
     assert layout.lock().model_id == "gemma-4-E2B-it-qat-q4_0"
 
 
-def test_service_on_the_port_must_be_our_childs_listener(tmp_path, monkeypatch):
+def test_whoever_answers_must_be_our_child_in_this_launch(tmp_path, monkeypatch):
     launcher_obj = Launcher.__new__(Launcher)
-    launcher_obj.service_port = 4321
+    launcher_obj.service_address, launcher_obj._launch_nonce = tmp_path / "backend.sock", "a" * 32
     monkeypatch.setattr(Launcher, "service_log", tmp_path / "service.log")
-    monkeypatch.setattr(launcher, "get_json",
-                        lambda *a, **kw: (200, {"service": "harbor-backend", "pid": 77}))
-    # A process that merely copies the child's pid into /identity is refused.
-    monkeypatch.setattr(launcher, "listener_pid_matches", lambda pid, port: False)
-    with pytest.raises(LaunchError, match="another program"):
-        launcher_obj._service_ready(77)
-    # Unknown (no /proc) is accepted, as for the engine.
-    monkeypatch.setattr(launcher, "listener_pid_matches", lambda pid, port: None)
-    assert launcher_obj._service_ready(77) is True
+    for pid, nonce, ok in ((77, "a" * 32, True), (78, "a" * 32, False), (77, "b" * 32, False), (77, None, False)):
+        body = {"service": "harbor-backend", "pid": pid, "launch_nonce": nonce}
+        monkeypatch.setattr(launcher, "get_json", lambda *a, body=body, **kw: (200, body))
+        if ok:
+            assert launcher_obj._service_ready(77) is True
+        else:
+            with pytest.raises(LaunchError, match="another process"):
+                launcher_obj._service_ready(77)
+
+
+def test_a_service_from_another_launch_is_refused(setup):
+    make, _, _ = setup
+    with pytest.raises(LaunchError, match="another process"):
+        Launcher(make(service_mode="stranger")).start()
+
+
+def test_own_identity_is_read_from_proc(tmp_path):
+    here = tmp_path / str(os.getpid())
+    here.mkdir()
+    fields = ["S"] + ["0"] * 18 + ["987654"] + ["0"] * 10
+    (here / "stat").write_text(f"{os.getpid()} (a ) b) " + " ".join(fields))
+    (tmp_path / "sys/kernel/random").mkdir(parents=True)
+    (tmp_path / "sys/kernel/random/boot_id").write_text(SHELL_BOOT + "\n")
+    assert launcher.own_identity(tmp_path) == (os.getpid(), 987654, SHELL_BOOT)
+    with pytest.raises(LaunchError, match="/proc"):
+        launcher.own_identity(tmp_path / "absent")
+
+
+def test_socket_replaces_a_stale_one_and_a_long_path_is_a_clear_refusal(runtime, tmp_path):
+    reason = _loopback_refusal()
+    if reason:
+        pytest.skip(reason)
+    (runtime / "backend.sock").write_text("left behind")
+    sock, path = launcher.listening_socket(runtime)
+    with sock:
+        assert stat.S_ISSOCK(path.stat().st_mode) and stat.S_IMODE(path.stat().st_mode) == 0o600
+    long = runtime / ("x" * 120)
+    long.mkdir()
+    with pytest.raises(LaunchError, match="cannot open Harbor's socket"):
+        launcher.listening_socket(long)
+
+
+def test_a_new_launcher_waits_for_the_service_an_earlier_one_left(setup, monkeypatch):
+    make, _, _ = setup
+    settings = make()
+    # The orphan holds the lock the way the service does: an inherited descriptor.
+    first = Launcher(settings)
+    first._take_runtime_lock()
+    orphan = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"], pass_fds=(first._lock_fd,))
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    os.pwrite(first._lock_fd, str(gone.pid).encode().ljust(12), 0)        # its launcher is gone
+    os.close(first._lock_fd)
+    first._lock_fd = None
+    second = Launcher(settings)
+    began = time.monotonic()
+    second._take_runtime_lock()
+    assert time.monotonic() - began > 0.5 and orphan.wait(10) == 0
+    second.stop()
+
+
+def test_finishing_a_reset_removes_the_marker_once_and_reports_leftovers(tmp_path):
+    marker = tmp_path / ".reset-pending"
+    assert launcher.finish_reset(tmp_path) is None
+    marker.write_text(json.dumps({"phase": "first-pass", "problems": []}))
+    assert launcher.finish_reset(tmp_path) is None and marker.exists()      # the service is not done
+    marker.write_text(json.dumps({"phase": "erased", "problems": ["One file stayed.", 7]}))
+    (tmp_path / ".reset-pending.app").write_text("x")
+    assert launcher.finish_reset(tmp_path) == ["One file stayed."]
+    assert not marker.exists() and not (tmp_path / ".reset-pending.app").exists()
+    other = tmp_path / "elsewhere"
+    other.write_text(json.dumps({"phase": "erased"}))
+    marker.symlink_to(other)
+    assert launcher.finish_reset(tmp_path) is None and other.exists()
 
 
 def test_exited_names_the_child_that_stopped_with_its_code_and_log(tmp_path, monkeypatch):

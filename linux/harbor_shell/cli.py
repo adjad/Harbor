@@ -119,7 +119,7 @@ def cmd_ask(layout: paths.Layout, question: str) -> int:
     except LaunchError as error:
         return _report_launch_failure(error)
     try:
-        state = Client(launcher.service_port, launcher.app_key).ask(question, on_event=_print_turn_status)
+        state = Client(launcher.service_address, launcher.app_key).ask(question, on_event=_print_turn_status)
         code = _finish_turn(state, already_printed=False)
         _child_stopped(launcher, state)     # before stop(): after it both have exited
     finally:
@@ -145,7 +145,7 @@ def cmd_chat(layout: paths.Layout) -> int:
         launcher = _start(layout)
     except LaunchError as error:
         return _report_launch_failure(error)
-    client = Client(launcher.service_port, launcher.app_key)
+    client = Client(launcher.service_address, launcher.app_key)
     session, code = None, 0
     stream = sys.stdout.isatty()
     _err("Harbor is ready. Ask a question; an empty line or Ctrl-D quits.")

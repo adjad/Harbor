@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import socket
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator
 
@@ -19,6 +21,40 @@ APP_KEY_HEADER = "X-Harbor-App-Key"
 READ_TIMEOUT = 1800
 
 EXIT_ANSWER, EXIT_EMPTY, EXIT_ERROR, EXIT_CUT_OFF, EXIT_START_FAILED = 0, 1, 2, 3, 4
+
+
+# The service wants a loopback Host on every request (service/local_http.py); a Unix socket
+# has no address of its own to name.
+SOCKET_HOST = "127.0.0.1:8765"
+
+# Below, an `address` is the path of the service's Unix socket, or the engine's port on 127.0.0.1.
+
+class UnixConnection(http.client.HTTPConnection):
+    """HTTP over a Unix socket."""
+
+    def __init__(self, path, *, timeout: float):
+        super().__init__("127.0.0.1", timeout=timeout)
+        self._path = os.fspath(path)
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self._path)
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def connection(address, *, timeout: float) -> http.client.HTTPConnection:
+    if isinstance(address, int):
+        return http.client.HTTPConnection("127.0.0.1", address, timeout=timeout)
+    return UnixConnection(address, timeout=timeout)
+
+
+def host_header(address) -> str:
+    return f"127.0.0.1:{address}" if isinstance(address, int) else SOCKET_HOST
 
 
 def parse_sse(lines: Iterable[bytes | str]) -> Iterator[dict]:
@@ -119,17 +155,34 @@ class TurnState:
 
 
 class Client:
-    def __init__(self, port: int, app_key: str | None, *, timeout: float = READ_TIMEOUT):
-        self.port = port
+    """`address`: the launcher's `service_address`."""
+
+    def __init__(self, address, app_key: str | None, *, timeout: float = READ_TIMEOUT):
+        self.address = address
         self.app_key = app_key
         self.timeout = timeout
 
     def _headers(self, extra: dict | None = None) -> dict:
-        headers = {"Host": f"127.0.0.1:{self.port}"}
+        headers = {"Host": host_header(self.address)}
         if self.app_key:
             headers[APP_KEY_HEADER] = self.app_key
         headers.update(extra or {})
         return headers
+
+    def request(self, method: str, path: str, body: object = None, *,
+                timeout: float = 30) -> tuple[int, object]:
+        """(status, decoded JSON or None) for one call to the service."""
+        conn = connection(self.address, timeout=timeout)
+        try:
+            if body is None:
+                conn.request(method, path, headers=self._headers({"Accept": "application/json"}))
+            else:
+                conn.request(method, path, json.dumps(body).encode("utf-8"),
+                             self._headers({"Accept": "application/json", "Content-Type": "application/json"}))
+            response = conn.getresponse()
+            return response.status, _json_or_none(response.read())
+        finally:
+            conn.close()
 
     def ask(self, prompt: str, *, session_id: str | None = None,
             on_event: Callable[[TurnState, str | None, dict], None] | None = None,
@@ -140,7 +193,7 @@ class Client:
         body = {"prompt": prompt, "debug": False}
         if session_id:
             body["session_id"] = session_id
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
+        conn = connection(self.address, timeout=self.timeout)
         try:
             conn.request("POST", "/agent", json.dumps(body).encode("utf-8"),
                          self._headers({"Content-Type": "application/json", "Accept": "text/event-stream"}))
@@ -167,16 +220,19 @@ class Client:
         return state
 
 
-def get_json(port: int, path: str, *, timeout: float = 2.0) -> tuple[int, object]:
-    """(status, decoded body or None) for a GET on the loopback service or engine."""
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+def _json_or_none(raw: bytes) -> object:
     try:
-        conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}"})
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def get_json(address, path: str, *, timeout: float = 2.0) -> tuple[int, object]:
+    """(status, decoded body or None) for a GET on the service or the engine."""
+    conn = connection(address, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"Host": host_header(address)})
         response = conn.getresponse()
-        raw = response.read(65536)
-        try:
-            return response.status, json.loads(raw)
-        except ValueError:
-            return response.status, None
+        return response.status, _json_or_none(response.read(65536))
     finally:
         conn.close()
