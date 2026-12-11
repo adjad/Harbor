@@ -44,6 +44,8 @@ class Theme:
                 display, self._provider, Gtk.STYLE_PROVIDER_PRIORITY_USER - 1)
             settings = Gtk.Settings.get_for_display(display)
             settings.set_property("gtk-application-prefer-dark-theme", True)
+            # Otherwise an answer that takes the keyboard focus shows as selected.
+            settings.set_property("gtk-label-select-on-focus", False)
             for name in ("gtk-xft-dpi", "gtk-enable-animations"):
                 settings.connect(f"notify::{name}", lambda *_: self.refresh())
             if portal:

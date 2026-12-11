@@ -8,7 +8,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import markdown_text, theme, widgets  # noqa: E402
+from . import markdown_text, theme, tokens, widgets  # noqa: E402
+
+_MONO = tokens.MONO.replace('"', "")
 
 
 def open_web_page(uri: str) -> None:
@@ -88,7 +90,8 @@ class Markdown(Gtk.Box):
         del self._blocks[len(blocks):]
 
     def _markup(self, text: str) -> str:
-        return markdown_text.inline_markup(text, link_color=theme.current().blue)
+        marked = markdown_text.inline_markup(text, link_color=theme.current().blue)
+        return marked.replace("<tt>", f"<span font_family='{_MONO}'>").replace("</tt>", "</span>")
 
     def _words(self, text: str, *classes: str, heading: bool = False) -> Gtk.Label:
         widget = Gtk.Label(xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True,

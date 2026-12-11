@@ -133,3 +133,33 @@ def test_every_icon_only_button_in_the_gallery_has_a_tip():
         for part in walk(build()):
             if isinstance(part, w.IconButton):
                 assert part.get_tooltip_text()
+
+
+def test_a_field_is_tall_enough_for_its_lines_at_once():
+    field = w.Field("Notes", "", "One", multiline=True, max_lines=3)
+    window = shown(field)
+    one = field.get_height()
+    field.buffer.set_text("One\ntwo, with a g")
+    shot.settle(60)
+    two = field.get_height()
+    field.buffer.set_text("\n".join("abcdefgh"))
+    shot.settle(60)
+    assert one + 12 < two < field.get_height() < one * 4
+    window.destroy()
+
+
+def test_a_switch_has_a_round_knob():
+    switch = w.Switch("On", True)
+    window = shown(w.hbox(switch))
+    knob = next(child for child in walk(switch) if child.get_css_name() == "slider")
+    assert knob.get_width() == knob.get_height()
+    window.destroy()
+
+
+def test_an_answer_that_takes_focus_is_not_selected():
+    answer = Markdown("Some **words** to read")
+    window = shown(answer)
+    label = next(child for child in walk(answer) if isinstance(child, Gtk.Label))
+    label.grab_focus()
+    assert not label.get_selection_bounds()
+    window.destroy()
