@@ -2,8 +2,14 @@
 service's test environment has no GTK; that workflow runs this folder by name."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+import pytest
+
+if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    pytest.skip("needs a display: run it under xvfb-run", allow_module_level=True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "linux"))
 
@@ -113,6 +119,9 @@ def test_a_growing_answer_keeps_the_blocks_it_has():
 def test_an_answers_link_goes_through_the_one_opener():
     opened = []
     view = Markdown("[a](https://example.com/x)", open_link=opened.append)
+    for other in ("file:///tmp/x", "https://evil.example\\@bank.example/", "", "mailto:a@example.com"):
+        view._blocks[0][1].emit("activate-link", other)
+    assert opened == []
     view._blocks[0][1].emit("activate-link", "https://example.com/x")
     assert opened == ["https://example.com/x"]
 

@@ -5,7 +5,10 @@ RollingMarkdown's timing) and MarkdownInline.swift (MarkdownLinks). Standard lib
 Deliberate differences from Swift: inline markdown is parsed here (CommonMark-style
 emphasis, GFM strike) instead of by Foundation, and the result is Pango markup; entities
 such as &amp; stay literal; a tilde run counts as strike only when it is exactly two.
-The streaming parse cache is not ported.
+A streamed answer keeps its finished blocks in a `StreamingParser`, with the cut rules of
+streamingBlocks().
+
+Every scan here is linear in the text: a model stuck repeating itself must not freeze the window.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from urllib.parse import urlsplit
 from .mathtext import (NEWLINES, SPACES, _clusters, _is_letter, _is_number, _is_ws,
                        prettify_math)
 
-__all__ = ["Block", "parse", "without_open_bold", "rolling_duration", "rolling_prefix",
+__all__ = ["Block", "parse", "StreamingParser", "drawable", "without_open_bold", "rolling_duration", "rolling_prefix",
            "may_open", "label_names_another_site", "link_allowed", "inline_markup",
            "plain_text", "heading_step"]
 
@@ -41,13 +44,30 @@ _DOT = r"[^\n\r\x0b\x0c\x85\u2028\u2029]"
 _END = r"(?=(?:\r\n|[\n\r\x0b\x0c\x85\u2028\u2029])?\Z)"
 
 _TABLE_ROW = re.compile(rf"{_S}*\|{_DOT}*\|{_S}*{_END}")
-_TABLE_SEP = re.compile(rf"{_S}*\|?{_S}*:?-{{2,}}:?{_S}*(\|{_S}*:?-{{2,}}:?{_S}*)*\|?{_S}*{_END}")
-_BULLET = re.compile(rf"{_S}*[-*•]{_S}+({_DOT}*){_END}")
-_NUMBERED = re.compile(rf"{_S}*(\d+)[.)]{_S}+({_DOT}*){_END}")
+_TABLE_RULE = re.compile(r":?-{2,}:?")
+_SEP_TRIM = "\t\n\x0b\x0c\r \x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000" + "".join(map(chr, range(0x2000, 0x200B)))
+# The (?!...) after a run of spaces stops the match giving them back one at a time.
+_BULLET = re.compile(rf"{_S}*[-*•]{_S}+(?!{_S})({_DOT}*){_END}")
+_NUMBERED = re.compile(rf"{_S}*(\d+)[.)]{_S}+(?!{_S})({_DOT}*){_END}")
 # An ATX heading: up to three spaces, one to six "#", a space, the title, closing "#"s.
-_HEADING = re.compile(rf"^ {{0,3}}(#{{1,6}})[ \t]+({_DOT}*?)[ \t]*#*[ \t]*{_END}")
+_HEADING = re.compile(rf"^ {{0,3}}(#{{1,6}})[ \t]+(?![ \t])({_DOT}*){_END}")
 _BR_SLASH = re.compile(r"<br/>", re.I)
 _BR = re.compile(r"<br>", re.I)
+
+
+def _is_table_rule(line: str) -> bool:
+    """The |---|:--:| line under a table's header."""
+    s = line.strip(_SEP_TRIM)
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") else s
+    return all(_TABLE_RULE.fullmatch(cell.strip(_SEP_TRIM)) for cell in s.split("|"))
+
+
+def _heading(line: str) -> tuple[int, str] | None:
+    """The level and title of a heading line, without its closing "#"s."""
+    m = _HEADING.match(line)
+    title = m.group(2).rstrip(" \t").rstrip("#").rstrip(" \t") if m else ""
+    return (len(m.group(1)), title) if title else None
 
 
 def heading_step(level: int) -> int:
@@ -93,7 +113,7 @@ def _parse_prose(seg: str) -> list[Block]:
         para.clear()
 
     def flush_table() -> None:
-        if len(table_lines) < 2 or not _TABLE_SEP.match(table_lines[1]):
+        if len(table_lines) < 2 or not _is_table_rule(table_lines[1]):
             para.extend(table_lines)
             table_lines.clear()
             flush_para()
@@ -124,11 +144,11 @@ def _parse_prose(seg: str) -> list[Block]:
             continue
         if table_lines:
             flush_table()
-        h = _HEADING.match(line)
-        if h and h.group(2):
+        h = _heading(line)
+        if h:
             flush_para()
             flush_list()
-            out.append(Block("heading", body=_de_html(h.group(2)), level=len(h.group(1))))
+            out.append(Block("heading", body=_de_html(h[1]), level=h[0]))
             continue
         m = _BULLET.match(line)
         if m:
@@ -150,6 +170,76 @@ def _parse_prose(seg: str) -> list[Block]:
 
 
 # --- streaming ----------------------------------------------------------------------
+
+class StreamingParser:
+    """`parse` for an answer that grows. Blocks no later text can change are kept, so each
+    new piece costs a parse of the unfinished end only. The result always equals `parse`."""
+
+    def __init__(self) -> None:
+        self._settled = ""      # the text the kept blocks came from
+        self._must_follow = ""  # what has to come next for them to hold (an opening fence)
+        self._blocks: list[Block] = []
+
+    @property
+    def settled(self) -> int:
+        """How many leading characters the next parse can skip."""
+        return len(self._settled)
+
+    def parse(self, text: str) -> list[Block]:
+        if not text.startswith(self._settled + self._must_follow):
+            self._settled, self._must_follow, self._blocks = "", "", []
+        tail = text[len(self._settled):]
+        cut, follow = _stable_cut(tail)
+        if cut:
+            self._blocks = self._blocks + parse(tail[:cut])
+            self._settled, self._must_follow = text[:len(self._settled) + cut], follow
+            tail = tail[cut:]
+        return self._blocks + parse(tail)
+
+
+def _stable_cut(text: str) -> tuple[int, str]:
+    """The last place in `text` that nothing added later can reach back over, and what must
+    still follow it. Just before an open code fence, just after a closed one, or after the
+    blank line that ends a list or a table. Never after a paragraph: those join across blank
+    lines. Inline code can close paragraphs later, so an open backtick rules a place out."""
+    segments = text.split("```")
+    last = segments[-1]
+    start = len(text) - len(last)
+    if len(segments) % 2 == 0:
+        return start - 3, "```" if start > 3 else ""
+    return start + _prose_cut(last), ""
+
+
+def _prose_cut(seg: str) -> int:
+    if "\r" in seg:
+        return 0
+    best = 0                    # the cut so far; parsing would start again there
+    ticked = math = False       # a backtick, and a "$" or "\\", since the cut
+    open_run = 0                # the length of the inline-code span still open
+    block_math = False          # math in the last lines with words, back to a blank line
+    grouped = False             # the last line with words is a list item or a table row
+    blank = escaped = False     # the line before is blank; the last one with words ends in "\\"
+    at = 0
+    for line in seg.split("\n")[:-1]:
+        at += len(line) + 1
+        if line.strip(" \t"):
+            if blank and not escaped:
+                block_math = False
+            # A backtick with an accent on it is not one (mathtext reads whole characters).
+            whole = line if line.isascii() else "".join(x if len(x) == 1 else "-" for x in _clusters(line))
+            for m in _TICKS.finditer(whole):
+                run = len(m.group())
+                open_run = run if not open_run else 0 if run == open_run else open_run
+                ticked = True
+            if "$" in line or "\\" in line:
+                math = block_math = True
+            grouped = bool(_TABLE_ROW.match(line) or _BULLET.match(line) or _NUMBERED.match(line))
+            blank, escaped = False, line.endswith("\\")
+        else:
+            blank = True
+            if not line and grouped and not block_math and not open_run and not (math and ticked):
+                best, ticked, math = at, False, False
+    return best
 
 def without_open_bold(text: str) -> str:
     """A streaming answer without a bold marker still waiting for its pair. Markers inside
@@ -210,16 +300,40 @@ def rolling_prefix(text: str, elapsed: float) -> str:
 
 # --- link rule ----------------------------------------------------------------------
 
+# Characters that draw nothing without being in Unicode's format or control categories.
+_BLANK = frozenset([0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810),
+                    *range(0xFE00, 0xFE10), *range(0xE0000, 0xE1000)])
+_HAIR_SPACES = frozenset((0x2006, 0x2008, 0x2009, 0x200A))      # too thin to see between letters
+# Dots browsers read as ".", and marks that look like one; Unicode's own folding does the rest.
+_DOTS = dict.fromkeys((0x3002, 0xFF61, 0x6D4, 0x701, 0x702, 0xA4F8, 0xA60E, 0x10A50, 0x1D16D), ".")
+_SLASHES = dict.fromkeys((0x5C, 0x2044, 0x2215, 0x29F8, 0x2571, 0xFF0F, 0xFF3C, 0xFE68, 0x29F5, 0x2216), "/")
+_DIGIT_DOT = re.compile("(?<=[a-z0-9])[٠۰](?=[a-z])")   # an Arabic zero is drawn as a dot
+
+
+def _unseen(ch: str) -> bool:
+    return ord(ch) in _BLANK or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn")
+
+
+def _plain_host(host: str) -> str:
+    """A host as a browser reads it: one form for each letter, "." for every dot."""
+    return unicodedata.normalize("NFKC", host).translate(_DOTS).lower()
+
+
 def _split_url(url: str):
+    """The parts of an address every browser reads the same way, or None. A "\\" is a "/" to a
+    browser and an ordinary character to urlsplit, so the two would disagree on the site."""
     if not isinstance(url, str) or not url:
         return None
-    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+    if any(ch == "\\" or ch.isspace() or _unseen(ch) for ch in url):
         return None
     try:
         parts = urlsplit(url)
         parts.port  # noqa: B018 - raises on a bad port
+        host = _plain_host(parts.hostname or "")
     except ValueError:
         return None
+    if not all(ch in "-._:" or unicodedata.category(ch)[0] in "LMN" for ch in host):
+        return None     # percent-encoding or punctuation in the host
     return parts
 
 
@@ -231,7 +345,7 @@ def may_open(url: str) -> bool:
 
 def _host(url: str) -> str:
     parts = _split_url(url)
-    return (parts.hostname or "") if parts else ""
+    return _plain_host(parts.hostname or "") if parts else ""
 
 
 _FILE_ENDINGS = frozenset((
@@ -239,7 +353,10 @@ _FILE_ENDINGS = frozenset((
     "plist log html htm css js ts py rb go rs sh swift java cpp png jpg jpeg gif heic svg "
     "mov mp4 mp3 wav zip dmg pkg exe app").split())
 _TRIM_WORD = "()[]{}<>\"'“”‘’.,;:!?…"
-_WS_SPLIT = re.compile(r"[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")
+_WS_SPLIT = re.compile(r"[\t\n\x0b\x0c\r \x85\xa0  -     　]+")
+_SCHEME = re.compile(r"https?:/+")
+# A run that could be a host: anything but spaces and the punctuation that ends one.
+_HOST_RUN = re.compile(r"[^\s!\"#$%&'()*+,/:;<=>?@\[\]^`{|}~“”‘’]+")
 
 
 def _site(host: str) -> str:
@@ -247,55 +364,51 @@ def _site(host: str) -> str:
     return out[4:] if out.startswith("www.") else out
 
 
-def _shown_site(word: str, bare_domain: bool) -> str | None:
-    """The site a word names when it reads as a web address; None when it does not;
-    "" when it reads as one but names no plain host."""
-    rest = word.lower().strip(_TRIM_WORD)
-    explicit = False
-    if rest.startswith("https://"):
-        rest, explicit = rest[8:], True
-    elif rest.startswith("http://"):
-        rest, explicit = rest[7:], True
-    m = re.match(r"[^/?#]*", rest)
-    host = m.group(0) if m else ""
-    if "@" in host:  # "name@host" without a scheme is an email address
-        return "" if explicit else None
-    colon = host.rfind(":")
-    if colon >= 0:
-        port = host[colon + 1:]
-        if port and port.isascii() and port.isdigit():
-            host = host[:colon]
-    host = host.rstrip(".")
-    if host.startswith("www."):
-        explicit = True
-    if not explicit:
-        if not bare_domain:
-            return None
-        parts = host.split(".")
-        if len(parts) < 2 or not all(
-                p and all(_is_letter(x) or _is_number(x) or x == "-" for x in _clusters(p))
-                for p in parts):
-            return None
-        last = parts[-1]
-        if not 2 <= len(_clusters(last)) <= 24 or not all(_is_letter(x) for x in _clusters(last)) \
-                or last in _FILE_ENDINGS:
-            return None
-    return _site(host)
+def _as_seen(label: str) -> str:
+    """A label as the eye reads it: nothing invisible, and one character for each look-alike
+    dot and slash."""
+    kept = "".join(ch for ch in label
+                   if ch in "\t\n\r" or not (_unseen(ch) or ord(ch) in _HAIR_SPACES))
+    kept = unicodedata.normalize("NFKC", kept.translate(_SLASHES)).translate(_DOTS).lower()
+    return _DIGIT_DOT.sub(".", kept)
+
+
+def _bare_domain(run: str) -> str | None:
+    """The domain name a run of characters reads as, or None."""
+    parts = run.strip(".").split(".")
+    ending = re.match(r"[^\W\d_]*", parts[-1]).group()
+    rest = parts[-1][len(ending):]
+    if rest and (rest[0].isalnum() or rest[0] in "-_" or unicodedata.category(rest[0])[0] == "M"):
+        return None
+    if len(parts) < 2 or not all(parts) or not 2 <= len(ending) <= 24 or ending in _FILE_ENDINGS:
+        return None
+    return ".".join([*parts[:-1], ending])
+
+
+def _shown_sites(word: str):
+    """Every site a word of a label names; "" for one that names no plain host."""
+    scheme = _SCHEME.search(word)
+    for m in _HOST_RUN.finditer(word, 0, scheme.start() if scheme else len(word)):
+        run, after = m.group(), word[m.end():m.end() + 1]
+        if after == "@" or (m.start() > 1 and word[m.start() - 1] == "@"):
+            continue        # an email address
+        shown = run if run.startswith("www.") else _bare_domain(run)
+        if shown is not None:
+            yield _site(shown)
+            if after in ("/", "?", "#"):
+                return      # the rest is that address's path
+    if scheme:
+        host = re.match(r"[^/?#]*", word[scheme.end():]).group()
+        yield "" if "@" in host else _site(re.sub(r":[0-9]+$", "", host.strip(_TRIM_WORD)))
 
 
 def label_names_another_site(label: str, destination: str) -> bool:
-    """True when the label reads as a web address on a different site than the link
-    opens: an address spelled out anywhere in it, or a label that is only a domain name.
-    A subdomain of the site shown is the same site."""
+    """True when any word of the label reads as a web address on a different site than the
+    link opens, with or without "https://". A subdomain of the site shown is the same site,
+    and a file name ("notes.md") is not an address."""
     actual = _site(_host(destination))
-    words = [w for w in _WS_SPLIT.split(label) if w]
-    for word in words:
-        shown = _shown_site(word, len(words) == 1)
-        if shown is None:
-            continue
-        if not shown or not (actual == shown or actual.endswith("." + shown)):
-            return True
-    return False
+    return any(not shown or not (actual == shown or actual.endswith("." + shown))
+               for word in _WS_SPLIT.split(_as_seen(label)) if word for shown in _shown_sites(word))
 
 
 def link_allowed(label: str, destination: str) -> bool:
@@ -304,7 +417,9 @@ def link_allowed(label: str, destination: str) -> bool:
 
 # --- inline markdown ----------------------------------------------------------------
 
-_ILLEGAL_XML = re.compile("[^\\t\\n\\x20-\\ud7ff\\ue000-\\ufffd\\U00010000-\\U0010ffff]")
+# What XML refuses, and Unicode's noncharacters: GLib may reject the whole string over one.
+_ILLEGAL_XML = re.compile("[^\\t\\n\\x20-\\ud7ff\\ue000-\\ufdcf\\ufdf0-\\ufffd"
+                          + "".join(f"{chr(p << 16)}-{chr((p << 16) + 0xFFFD)}" for p in range(1, 17)) + "]")
 _PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 _PLAIN_RUN = re.compile(r"[^\\`*_~\[\]<]+")
 _TICKS = re.compile(r"`+")
@@ -319,6 +434,11 @@ def _clean(text) -> str:
     if not isinstance(text, str):
         text = "" if text is None else str(text)
     return _ILLEGAL_XML.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def drawable(text) -> str:
+    """Text as a label can draw it, for what is shown without markup (code)."""
+    return _clean(text)
 
 
 def _esc(s: str) -> str:
@@ -381,6 +501,8 @@ def _link_tail(s: str, p: int):
                 break
             elif ch == "(":
                 depth += 1
+                if depth > 32:      # as CommonMark's own parser; "[a](" repeated never balances
+                    return None
                 q += 1
             elif ch == ")":
                 if depth == 0:
@@ -400,6 +522,8 @@ def _link_tail(s: str, p: int):
         close = ")" if s[p] == "(" else s[p]
         q = p + 1
         while q < n and s[q] != close:
+            if s[q] == "(" and close == ")":    # CommonMark: only an escaped one may be inside
+                return None
             q += 2 if s[q] == "\\" else 1
         if q >= n:
             return None
@@ -652,7 +776,9 @@ class _Parser:
         opener.kind, opener.children, opener.next = "link", children, None
         opener.url = dest if link_allowed(label, dest) else None
         self.tail = opener
-        for b in self.brackets:  # links never nest
+        for b in reversed(self.brackets):  # links never nest
+            if not b.active:
+                break       # and neither does anything before it
             b.active = False
         return end
 
