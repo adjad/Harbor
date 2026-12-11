@@ -145,6 +145,7 @@ def config(*, fmt: str, info: dict, release: int, listed: list[dict]) -> dict:
         "section": "utils", "priority": "optional", "maintainer": MAINTAINER, "vendor": "Harbor",
         "homepage": HOMEPAGE, "license": "Apache-2.0", "description": DESCRIPTION,
         "mtime": info["build_time"], "contents": listed, **wants,
+        "disable_globbing": True,       # python-docx has a file called [Content_Types].xml
         "scripts": {"postinstall": str(HERE / "scripts" / "postinstall.sh"),
                     "preremove": str(HERE / "scripts" / "preremove.sh"),
                     "postremove": str(HERE / "scripts" / "postremove.sh")},

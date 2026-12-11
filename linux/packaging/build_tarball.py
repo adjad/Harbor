@@ -30,7 +30,8 @@ from typing import Callable
 
 REPO = Path(__file__).resolve().parents[2]
 LINUX = REPO / "linux"
-sys.path.insert(0, str(LINUX))
+sys.path[:0] = [str(LINUX), str(LINUX / "packaging")]
+import wheel_licences  # noqa: E402
 from harbor_shell import fetch  # noqa: E402
 from harbor_shell.lock import ARCHES, Asset, Lock, host_arch, load  # noqa: E402
 
@@ -331,7 +332,7 @@ def python_source_notes(python: tuple[str, str], commit: str) -> list[str]:
 def third_party_notices(lock: Lock, engine_license: str, python_license: str,
                         llama_licences: dict[str, bytes | None] | None = None,
                         python_components: list[tuple[str, str, bytes]] | None = None,
-                        python_sources: list[str] | None = None) -> str:
+                        python_sources: list[str] | None = None, wheels: list[str] | None = None) -> str:
     doc = lock.doc
     llama_licences = llama_licences or {}
     python_components = python_components or []
@@ -406,7 +407,10 @@ def third_party_notices(lock: Lock, engine_license: str, python_license: str,
         "",
         "The service's dependencies are in lib/harbor/site-packages/, installed from",
         "requirements-linux-runtime.lock (beside this file). Each package's *.dist-info",
-        "directory is kept there, with the licence files its wheel carries.",
+        "directory is kept there, with the licence files its wheel carries. Texts a wheel leaves out",
+        "are in wheel-licenses/ beside this file.",
+        "",
+        *(wheels or []),
         "",
     ]
     return "\n".join(lines)
@@ -554,6 +558,10 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
         wheel_installer(python_dir=lib / "python", arch=arch, requirements=requirements,
                         target=site, wheel_dir=wheel_dir)
 
+        wheels, missing = wheel_licences.survey(site)
+        if missing:
+            raise BuildError("licence records are incomplete: " + "; ".join(missing))
+
         share = stage / "share"
         _copy(LINUX / "engine.lock.json", share / "harbor" / "engine.lock.json")
         copy_desktop_files(share, version, build_time)
@@ -581,7 +589,10 @@ def build(*, arch: str, version: str, commit: str, build_time: datetime, out: Pa
             _write_bytes(doc / "python-licenses" / name, data)
         _write(doc / "THIRD-PARTY-NOTICES.md", third_party_notices(
             lock, engine_license, python_license, llama_licences, python_components,
-            python_source_notes(python_pin, commit)))
+            python_source_notes(python_pin, commit), wheel_licences.notice_lines(wheels)))
+        for record in wheels:
+            for path in record["added"]:
+                _copy(path, doc / "wheel-licenses" / record["name"] / path.name)
         _copy(LINUX / "packaging" / "install.sh", stage / "install.sh", 0o755)
 
         if bytecode is not None:

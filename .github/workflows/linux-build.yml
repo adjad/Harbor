@@ -163,8 +163,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
       - name: Install the desktop and account programs
         run: |
-          packages="$(python tests/linux/run.py packages)"
           sudo apt-get update
+          packages="$(python tests/linux/run.py packages)"
           # shellcheck disable=SC2086 # a list of package names, checked by run.py
           sudo apt-get install --no-install-recommends -y $packages
       - name: Run the live tests

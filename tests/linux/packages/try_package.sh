@@ -57,7 +57,7 @@ raise SystemExit(f"a package install lacks: {bad}" if bad else 0)
 PY
 
 step "package names"
-python3 /repo/tests/linux/packages/check_names.py "$tree/shell"
+python3 /repo/tests/linux/packages/package_names.py "$tree/shell"
 
 step "first answer, from a stand-in engine"
 mv "$tree/engine/llama-server" "$tree/engine/llama-server.real"

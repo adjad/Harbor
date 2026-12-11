@@ -51,6 +51,9 @@ is_version_dir() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/lib/harbor/build-inf
 
 refresh_caches() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data_dir/applications" 2>/dev/null || true
+    # Only a cache that is already there: without one the folder itself is read, and a new one
+    # would stay behind after --uninstall.
+    [ -f "$icons/icon-theme.cache" ] || return 0
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$icons" 2>/dev/null || true
 }
 
