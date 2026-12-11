@@ -222,7 +222,7 @@ class Person:
                     if name == step:
                         os._exit(9)
                 vault._record = record
-                vault.prepare()
+                vault.prepare(agreed=vault.status()["pending"])     # the person said yes in the window
                 status = 0
             finally:
                 os._exit(status)
@@ -404,7 +404,7 @@ def crashes(root: Path) -> None:
                 one.kill_daemon()       # as a restart of the computer would
             if number % 3 == 0:
                 one.in_a_child(action=3 + number % 17)      # and again while it recovers
-            one.vault().prepare()
+            one.vault().prepare(agreed=one.vault().status()["pending"])
             good = one.settled()
             detail = (one.record(), one.vault().last_problem())
         except (AssertionError, V.VaultError, OSError) as error:
@@ -483,8 +483,10 @@ with documents._private_folder() as folder:
     got = asyncio.run(documents.run_child(work, [], b"", timeout=60))
     inside = Path(folder).resolve().is_relative_to(Path(MOE_DIR).resolve())
 (Path(MOE_DIR) / "act_for_me.json").unlink()
+root = sandbox.work_root()
+root.rmdir()                                # made for this check: the vault is compared after it
 print(json.dumps({"form": form.name, "got": got, "inside": inside, "gone": not Path(folder).exists(),
-                  "root": str(sandbox.work_root())}))
+                  "root": str(root)}))
 """
 
 
