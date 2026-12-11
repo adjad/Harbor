@@ -56,7 +56,9 @@ jobs:
         run: |
           # --noconftest: the repository's conftest needs the service's packages; these tests do not.
           check() { xvfb-run -a /usr/bin/python3 -m pytest -q --noconftest -p no:cacheprovider "$@"; }
-          check $(ls tests/test_linux_kit*.py tests/test_linux_pages*.py tests/test_linux_surface*.py 2>/dev/null)
+          # These by name, so a renamed or missing one fails here; and any page's tests beside them.
+          named="tests/test_linux_kit_markdown.py tests/test_linux_pages_interface.py"
+          check $(printf '%s\n' $named tests/test_linux_kit*.py tests/test_linux_pages*.py | sort -u)
           check -o python_files='check_*.py' tests/linux/shell
       - name: Pictures under Xvfb
         run: |

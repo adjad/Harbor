@@ -39,13 +39,13 @@ class CodeBlock(Gtk.Box):
         extra = actions(lang, code) if actions else []
         self.append(widgets.hbox(widgets.label(lang, "caption", tone="muted", weight="medium") if lang else None,
                                  widgets.spacer(), copy, *extra))
-        self.text = Gtk.Label(label=code, xalign=0, selectable=True, wrap=True,
+        self.text = Gtk.Label(label=markdown_text.drawable(code), xalign=0, selectable=True, wrap=True,
                               wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["code-text"])
         self.append(self.text)
 
     def set_code(self, code: str) -> None:
         self.code = code
-        self.text.set_text(code)
+        self.text.set_text(markdown_text.drawable(code))
 
     def _copy(self) -> None:
         copy_text(self.code)
@@ -62,6 +62,7 @@ class Markdown(Gtk.Box):
                  open_link: Callable[[str], None] = open_web_page):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._code_actions, self._open = code_actions, open_link
+        self._parser = markdown_text.StreamingParser()
         self._blocks: list[tuple[markdown_text.Block, Gtk.Widget]] = []
         self.text = ""
         self.set_text(text)
@@ -70,7 +71,7 @@ class Markdown(Gtk.Box):
         if text == self.text:
             return
         self.text = text
-        blocks = markdown_text.parse(text)
+        blocks = self._parser.parse(text)
         for i, block in enumerate(blocks):
             if i < len(self._blocks):
                 old, widget = self._blocks[i]
@@ -102,7 +103,8 @@ class Markdown(Gtk.Box):
         return widget
 
     def _link(self, _label, uri: str) -> bool:
-        self._open(uri)
+        if markdown_text.may_open(uri):     # whoever opens it, only a web page
+            self._open(uri)
         return True
 
     def _update(self, old: markdown_text.Block, widget: Gtk.Widget, new: markdown_text.Block) -> bool:

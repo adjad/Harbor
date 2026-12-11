@@ -73,6 +73,10 @@ class Answer:
     allowed: bool = False
     always: bool = False
 
+    def __post_init__(self) -> None:
+        if not self.allowed and self.always:    # a no is never remembered as a yes
+            object.__setattr__(self, "always", False)
+
     def __bool__(self) -> bool:
         return self.allowed
 
