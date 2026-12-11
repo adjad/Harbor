@@ -1914,6 +1914,7 @@ _THREADS_THE_GUARD_LEAVES = {
     "google-token-read": "reads the Keychain into memory; writes no file",
     "harbor-attest-refresh": "refreshes an in-memory store; writes no file",
     "keyring-status": "asks the Linux keyring for its state; writes no file",
+    "harbor-signal-probe": "Linux: reads idle time, power and the like; writes no file",
 }
 
 
