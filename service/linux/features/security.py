@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from service.linux import sandbox, secrets
 
@@ -22,7 +24,14 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
 _BAD_KEY = "That doesn't look like a key. Copy it again from the provider's page."
 
+_NOT_THE_CARD = "Only Harbor's own window can do that."
+# Set for the service by a launcher that opens the vault before it and closes it after. Without
+# one a request to turn the vault on would wait for ever, so none is offered.
+VAULT_STEP = "HARBOR_VAULT_STEP"
+_NO_VAULT_STEP = "This version of Harbor can't open an encrypted folder when it starts."
+
 router = APIRouter(prefix="/linux/secrets")
+vault_router = APIRouter(prefix="/linux/vault")
 
 
 def tools() -> dict[str, str]:
@@ -61,8 +70,13 @@ def start(app) -> None:
     capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 
+def forget() -> list[str]:
+    """Reset Harbor: what every area saved in the password store goes, not only this one's."""
+    return secrets.erase_all()
+
+
 def routers() -> list:
-    return [router]
+    return [router, vault_router]
 
 
 async def _body(request: Request) -> dict[str, Any]:
@@ -176,3 +190,78 @@ async def remove_key(request: Request) -> None:
     service, account, _ = _key_place(body)
     await _run(secrets.delete, service, account, prompt=True)
     _forget(body, account)
+
+
+# --- the encrypted folder ---------------------------------------------------------------
+
+def _from_the_card(request: Request) -> None:
+    """Proven by the kernel, on a connection the card itself opened. Not being able to tell
+    is a refusal: the recovery key opens everything."""
+    try:
+        from service.harbor_reset import caller_is_shell
+        proven = caller_is_shell(request) is True
+    except Exception:  # noqa: BLE001 - unproven is refused
+        proven = False
+    if not proven or "origin" in request.headers:
+        raise HTTPException(status_code=403, detail=_NOT_THE_CARD)
+
+
+def _vault_status() -> dict[str, Any]:
+    from service.linux import vault
+    offered, detail = vault.availability()
+    if offered and os.environ.get(VAULT_STEP) != "1":
+        offered, detail = False, _NO_VAULT_STEP
+    try:
+        now = vault.Vault.standard().status()
+    except (vault.VaultError, OSError) as error:
+        now = {"state": "unreadable", "open": False, "problem": vault.plain_words(error), "pending": None,
+               "can_turn_on": False, "can_turn_off": False}
+    shown = ("state", "open", "problem", "pending", "can_turn_on", "can_turn_off")
+    return {"available": offered, "detail": detail, **{name: now[name] for name in shown}}
+
+
+def _ask_vault(on: bool) -> dict[str, Any]:
+    from service.linux import vault
+    now = _vault_status()
+    if now["pending"] != ("off" if on else "on"):          # taking a request back is always fine
+        if on and not now["available"]:
+            raise HTTPException(status_code=409, detail=now["detail"])
+        if not now["can_turn_on" if on else "can_turn_off"] and now["pending"] is None:
+            raise HTTPException(status_code=409, detail=now["problem"] or "Harbor can't do that right now.")
+    try:
+        vault.Vault.standard().request(on=on)
+    except (vault.VaultError, OSError) as error:
+        raise HTTPException(status_code=409, detail=vault.plain_words(error)) from None
+    return _vault_status()
+
+
+def _recovery_key() -> str:
+    from service.linux import vault
+    try:
+        here = vault.Vault.standard()
+        if here.status()["state"] != "active":
+            raise HTTPException(status_code=409, detail="Harbor's vault is off, so it has no recovery key.")
+        return here.recovery_key()
+    except (vault.VaultError, OSError) as error:
+        raise HTTPException(status_code=409, detail=vault.plain_words(error)) from None
+
+
+@vault_router.get("")
+async def get_vault() -> dict[str, Any]:
+    return await asyncio.to_thread(_vault_status)
+
+
+@vault_router.post("")
+async def ask_vault(request: Request) -> dict[str, Any]:
+    _from_the_card(request)
+    on = (await _body(request)).get("on")
+    if type(on) is not bool:
+        raise HTTPException(status_code=400, detail=_BAD_REQUEST)
+    return await asyncio.to_thread(_ask_vault, on)
+
+
+@vault_router.post("/recovery_key")
+async def show_recovery_key(request: Request) -> JSONResponse:
+    _from_the_card(request)
+    key = await asyncio.to_thread(_recovery_key)
+    return JSONResponse({"recovery_key": key}, headers={"Cache-Control": "no-store"})

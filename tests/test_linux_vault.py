@@ -307,7 +307,8 @@ def test_nothing_happens_until_it_is_asked_for(world):
     assert world.vault().close()
     assert not world.layout.support.parent.exists() and not world.programs.calls
     assert world.vault().status() == {"state": "off", "open": False, "problem": None, "can_turn_on": True,
-                                      "can_turn_off": False}
+                                      "can_turn_off": False, "pending": None,
+                                      "models": str(world.home / V.MODELS)}
 
 
 def test_turning_on_moves_everything_in_and_leaves_no_plain_copy(world):
@@ -1024,9 +1025,204 @@ def test_the_command_runs_the_whole_life_of_a_vault(world, command):
     assert command("turn-off")[0] == 0 and command("mount")[1]["state"] == "off"
 
 
+def _locked_file(world, monkeypatch):
+    """Harbor's own password file, before its passphrase."""
+    state = {"backend": "file", "state": "locked"}
+    monkeypatch.setattr(world.store, "status", lambda fresh=False: dict(state))
+    world.store.broken = {"get", "set", "delete"}
+
+    def unlock(passphrase):
+        assert passphrase == "an invented passphrase"
+        state["state"], world.store.broken = "ready", set()
+    monkeypatch.setattr(world.store, "unlock", unlock, raising=False)
+    return state
+
+
+def test_the_command_says_when_it_needs_the_passphrase(world, command, monkeypatch):
+    world.turn_on()
+    command("unmount")
+    state = _locked_file(world, monkeypatch)
+    status, said, _ = command("mount")
+    assert status == shared.LOCKED_EXIT and said["needs"] == "passphrase" and said["recovery"] is True
+    state["backend"] = "keyring"
+    assert command("mount")[1]["needs"] == "keyring"
+    state["backend"] = "file"
+    status, said, _ = command("mount", "--passphrase", typed="an invented passphrase\n")
+    assert status == 0 and said["open"] and "needs" not in said
+
+
+def test_a_requested_turn_on_waits_for_the_passphrase(world, command, monkeypatch):
+    before = snapshot(world.home)
+    _locked_file(world, monkeypatch)
+    command("turn-on")
+    for _ in range(2):                                  # Harbor starts without it, however often
+        status, said, _ = command("mount")
+        assert (status, said["state"], said["needs"], said["problem"]) == (0, "off", "passphrase", None)
+        assert snapshot(world.home) == before
+    status, said, _ = command("mount", "--passphrase", typed="an invented passphrase\n")
+    assert status == 0 and said["state"] == "active" and said["open"] and "needs" not in said
+
+
+def test_progress_comes_before_the_answer_and_names_no_file(world, command, monkeypatch, capfd):
+    monkeypatch.setattr(V, "PROGRESS_S", 0)
+    command("turn-on")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert V.main(["mount", "--progress"]) == 0
+    *steps, last = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+    assert last["ok"] and last["state"] == "active"
+    assert {"copying", "saving", "checking"} <= {line["step"] for line in steps}
+    assert all(set(line) == {"step", "done", "total"} and 0 <= line["done"] <= line["total"] for line in steps)
+
+
+def test_a_launcher_that_is_gone_does_not_stop_the_work(world, command, monkeypatch):
+    command("turn-on")
+
+    class Gone(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError
+    monkeypatch.setattr(V, "PROGRESS_S", 0)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", Gone())
+        assert V.main(["mount", "--progress"]) == 0
+    assert world.record()["state"] == "active" and world.mounted
+
+
+def test_a_second_request_takes_the_first_one_back(world):
+    vault = world.vault()
+    vault.request(on=True)
+    assert vault.status()["pending"] == "on"
+    vault.request(on=False)
+    assert vault.status()["pending"] is None and not V.present(world.layout.turn_off)
+    world.turn_on()
+    vault.request(on=True)                              # already on: nothing to do
+    assert vault.status()["pending"] is None
+    vault.request(on=False)
+    assert vault.status()["pending"] == "off"
+    vault.request(on=True)
+    assert vault.status()["pending"] is None
+    world.vault().prepare()
+    assert world.record()["state"] == "active"
+
+
+def test_the_status_says_where_the_models_are_even_when_locked(world):
+    inside, outside = world.home / V.MODELS, world.layout.engine / "models"
+    assert world.vault().status()["models"] == str(inside)
+    world.turn_on()
+    assert world.vault().status()["models"] == str(outside) and (outside / "one" / "weights.bin").is_file()
+    world.vault().close()
+    said = world.vault().status()
+    assert (said["state"], said["open"], said["models"]) == ("active", False, str(outside))
+    world.vault().prepare()
+    world.turn_off()
+    assert world.vault().status()["models"] == str(inside) and (inside / "one" / "weights.bin").is_file()
+
+
+def test_a_second_launch_waits_a_little_for_the_first(world):
+    vault, waits = world.vault(), []
+    with world.vault()._alone():
+        vault.sleep = waits.append
+        with pytest.raises(V.VaultError, match="still opening or closing") as caught:
+            with vault._alone():
+                pass
+    assert caught.value.code == "busy" and not caught.value.recovery_helps
+    assert 3 <= sum(waits) <= 10
+    with vault._alone():
+        pass
+
+
+@pytest.fixture
+def card(world, monkeypatch):
+    """The routes, called by the card itself."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from service import harbor_reset
+    from service.linux.features import security
+    monkeypatch.setattr(V.Vault, "standard", classmethod(lambda cls, *, prompt=False: world.vault()))
+    monkeypatch.setattr(V, "availability", lambda: (True, "The vault can be turned on."))
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", lambda request: True, raising=False)
+    monkeypatch.setenv(security.VAULT_STEP, "1")
+    app = FastAPI()
+    for router in security.routers():
+        app.include_router(router)
+    return TestClient(app)
+
+
+def test_the_routes_ask_for_a_vault_and_take_it_back(world, card):
+    first = card.get("/linux/vault").json()
+    assert first == {"available": True, "detail": "The vault can be turned on.", "state": "off", "open": False,
+                     "problem": None, "pending": None, "can_turn_on": True, "can_turn_off": False}
+    assert card.post("/linux/vault", json={"on": False}).status_code == 409
+    assert card.post("/linux/vault", json={"on": "yes"}).status_code == 400
+    assert card.post("/linux/vault/recovery_key", json={}).status_code == 409
+    assert card.post("/linux/vault", json={"on": True}).json()["pending"] == "on"
+    assert card.post("/linux/vault", json={"on": False}).json() == first
+    world.turn_on()
+    shown = card.post("/linux/vault/recovery_key", json={})
+    assert V.parse_recovery(shown.json()["recovery_key"]) == world.key()
+    assert shown.headers["cache-control"] == "no-store"
+    assert card.post("/linux/vault", json={"on": False}).json()["pending"] == "off"
+    assert world.key() not in card.get("/linux/vault").text
+
+
+def test_without_a_launcher_that_opens_it_no_vault_is_offered(world, card, monkeypatch):
+    from service.linux.features import security
+    monkeypatch.delenv(security.VAULT_STEP)
+    said = card.get("/linux/vault").json()
+    assert said["available"] is False and said["detail"] == security._NO_VAULT_STEP
+    refused = card.post("/linux/vault", json={"on": True})
+    assert refused.status_code == 409 and refused.json()["detail"] == security._NO_VAULT_STEP
+    assert not V.present(world.layout.turn_on)
+
+
+@pytest.mark.parametrize("proof", [False, None, 1, RuntimeError("invented"), "missing"])
+def test_only_the_card_gets_the_recovery_key_or_changes_the_vault(world, card, monkeypatch, proof):
+    from service import harbor_reset
+    world.turn_on()
+
+    def answer(request):
+        if isinstance(proof, Exception):
+            raise proof
+        return proof
+    if proof == "missing":
+        monkeypatch.delattr(harbor_reset, "caller_is_shell")
+    else:
+        monkeypatch.setattr(harbor_reset, "caller_is_shell", answer)
+    for path, body in (("/linux/vault/recovery_key", {}), ("/linux/vault", {"on": False})):
+        refused = card.post(path, json=body)
+        assert refused.status_code == 403 and "recovery_key" not in refused.text
+    assert not V.present(world.layout.turn_off)
+
+
+def test_a_page_in_a_browser_is_never_the_card(world, card):
+    world.turn_on()
+    assert card.post("/linux/vault/recovery_key", json={}, headers={"Origin": "http://localhost"}).status_code == 403
+
+
 def test_the_command_refuses_what_it_does_not_know(world, command):
     for arguments in ((), ("open",), ("mount", "--force"), ("recovery-key",), ("status", "--prompt")):
         assert command(*arguments)[0] == 64
+
+
+@pytest.mark.parametrize("record, status", [
+    ({"state": "active"}, shared.LOCKED_EXIT), ({"state": "migrating"}, shared.LOCKED_EXIT),
+    ({"state": "disabling"}, shared.TURNING_OFF_EXIT), ("not a record", shared.LOCKED_EXIT)])
+def test_the_service_itself_refuses_to_start_without_its_vault(tmp_path, record, status):
+    """The real service.main in its own process, as Linux, whatever the launcher did or forgot."""
+    home = tmp_path / "user"
+    folder = home / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True, mode=0o700)
+    if isinstance(record, dict):
+        record = json.dumps({"schema_version": shared.SCHEMA_VERSION, "mountpoint": str(home / ".moe"), **record})
+    (folder / "vault.json").write_text(record)
+    code = ("from service import hostplatform as h; h.IS_LINUX, h.IS_MACOS = True, False\n"
+            "import service.main")
+    env = {**{k: v for k, v in os.environ.items() if k != "HARBOR_HOME"}, "HOME": str(home)}
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == status and "not starting" in done.stderr, done.stderr[-500:]
+    assert not (home / ".moe").exists()
 
 
 def test_importing_it_loads_nothing_heavy():
@@ -1034,3 +1230,15 @@ def test_importing_it_loads_nothing_heavy():
             "print([m for m in ('fastapi', 'httpx', 'sqlite3', 'service.linux.secrets', 'service.main') if m in sys.modules])")
     done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     assert done.stdout.strip() == "[]", done.stderr
+
+
+def test_a_reset_keeps_the_key_this_vault_uses(monkeypatch, tmp_path):
+    """secrets.erase_all must know the vault's own key and place, or a reset would lock
+    Harbor out of its folder."""
+    from service.linux import secrets
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert secrets.VAULT_SERVICE == V.SERVICE
+    assert not secrets._vault_here()
+    V.Layout.standard(tmp_path).cipher.mkdir(parents=True)
+    assert secrets._vault_here()
