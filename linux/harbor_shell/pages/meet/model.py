@@ -457,9 +457,8 @@ class MeetModel(spec.Model):
                 detail += " · No notes yet"
             else:
                 detail += " · " + span(float(meeting.get("heard_s") or 0))
-            rows.append(spec.Row(title_of(meeting), detail, key=mid, controls=(
-                spec.Button("Open", ("open", mid)),
-                spec.Button("Delete", ("ask", f"delete:{mid}"), style="danger"))))
+            rows.append(spec.Row(title_of(meeting), detail, key=mid, action=("open", mid), controls=(
+                spec.Button("Delete", ("ask", f"delete:{mid}"), style="icon", icon="trash"),)))
             if self.asking == f"delete:{mid}":
                 rows.append(spec.Confirm(
                     "Delete this meeting?",
@@ -510,7 +509,7 @@ class MeetModel(spec.Model):
         head: tuple = (spec.Button("Meetings", ("close",), style="link", icon="chevron-left"),)
         if meeting.get("notes"):
             head += (spec.Button("Copy notes", ("copy",)), spec.Button("Save notes", ("save",)))
-        head += (spec.Button("Delete", ("ask", f"delete:{mid}"), style="danger"),)
+        head += (spec.Button("Delete", ("ask", f"delete:{mid}"), style="icon", icon="trash"),)
         blocks: list[Any] = [*self.lines(), spec.Controls(head, align="spread")]
         if self.asking == f"delete:{mid}":
             blocks.append(spec.Confirm(

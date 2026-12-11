@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from tests.linux.pages.fakes import FakeContext, check_words, press, said, type_in  # sets the import path
 from harbor_shell.pages.meet.model import MeetModel, notes_markdown  # noqa: E402
+from harbor_shell.pages.settings import spec  # noqa: E402
 
 IDLE = {"state": "idle", "id": "", "seconds": 0, "level": 0.0, "mic": True, "system": False,
         "heard": "", "missed_s": 0.0, "detail": ""}
@@ -218,7 +219,7 @@ def test_past_meetings_open_and_delete_asks_first():
     ctx, m, _ = page({"GET /meetings/aaa": meeting(), "DELETE /meetings/aaa": {"deleted": True}},
                      past=[meeting(), meeting("rec", status="recording")])
     assert "Launch plan" in said(m)
-    assert said(m).count("Open") == 1          # the meeting still recording is not listed
+    assert spec.find(m.view(), "open", "aaa") and not spec.find(m.view(), "open", "rec")    # still recording
     press(m, "ask", "delete:aaa")
     assert "Delete this meeting?" in said(m)
     assert not any(s[0] == "DELETE" for s in ctx.sent)

@@ -109,6 +109,7 @@ class ResearchModel(spec.Model):
         self.shown = False
         self.nq = 0
         self._clear_job()
+        self._args: Any = None          # the `open` already followed
         ctx.on_show(self._on_show)
         ctx.on_hide(self._on_hide)
 
@@ -140,11 +141,30 @@ class ResearchModel(spec.Model):
 
     def _on_show(self) -> None:
         self.shown = True
-        if self.mode == "library":
+        if self._follow_args():
+            pass
+        elif self.mode == "library":
             self.refresh()
         elif self.mode == "job" and self.job_id and self.phase in ("running", "paused", "planning"):
             self._read_job(listen=True)
         self._start_ticking()
+
+    def _follow_args(self) -> bool:
+        """Ask opens this page with a question to look into, or with research to show. Followed
+        once, so closing and opening the card keeps the person's place."""
+        args, before = self.ctx.args, self._args
+        self._args = args
+        if args is before:
+            return False
+        if isinstance(job := args.get("job"), str) and job:
+            self.do_open(job)
+            return True
+        if isinstance(prompt := args.get("prompt"), str) and prompt.strip():
+            self.drafts["question"] = prompt.strip()
+            self.resets["question"] = self.resets.get("question", 0) + 1
+            self.do_new()
+            return True
+        return False
 
     def _on_hide(self) -> None:
         self.shown = False
@@ -772,9 +792,8 @@ class ResearchModel(spec.Model):
         if not rows:
             return (*out, self._empty_library())
         now = self.wall()
-        for job in rows:
-            out.append(self._confirm_row(job) if self.asking == f"delete:{job['id']}"
-                       else self._job_line(job, now))
+        out.append(spec.Card(tuple(self._confirm_row(job) if self.asking == f"delete:{job['id']}"
+                                   else self._job_line(job, now) for job in rows), key="jobs"))
         out.append(spec.Note("Opening saved research doesn't start a new search."))
         return tuple(out)
 
@@ -796,12 +815,11 @@ class ResearchModel(spec.Model):
                                   spec.Button("Delete", ("ask", f"delete:{job['id']}"), "icon", "trash")),
                         action=("open", job["id"]), key=job["id"])
 
-    def _confirm_row(self, job: dict) -> spec.Card:
-        return spec.Card((spec.Confirm(
+    def _confirm_row(self, job: dict) -> spec.Confirm:
+        return spec.Confirm(
             "Delete this research?", f"“{job['title']}” and everything gathered for it will be deleted "
             "from this computer. This can't be undone.",
-            spec.Button("Delete", ("delete", job["id"]), "danger"), spec.Button("Keep", ("never_mind",))),),
-            key=job["id"])
+            spec.Button("Delete", ("delete", job["id"]), "danger"), spec.Button("Keep", ("never_mind",)))
 
     def _new_view(self) -> spec.View:
         top = (spec.Controls((spec.Button("Back", ("back",), "link", "chevron-left"),)),)
@@ -823,7 +841,7 @@ class ResearchModel(spec.Model):
 
     def _job_top(self) -> tuple:
         chips = []
-        if self.since is not None or self.clock:
+        if self.seconds() >= 1:
             chips.append(elapsed_text(self.seconds()))
         if self.phase not in ("planning", "review"):
             chips.append(f"{self.evidence} piece{'s' * (self.evidence != 1)} of evidence")
@@ -868,10 +886,10 @@ class ResearchModel(spec.Model):
         count = self.nq
         questions = []
         for n in range(count):
-            questions.append(spec.Row(f"Question {n + 1}", controls=(
+            questions.append(spec.Controls((
                 spec.Field(f"q{n}", f"Question {n + 1}", "A question to look into", multiline=True, wide=True,
-                           reset=self.resets.get(f"q{n}", 0)),
-                spec.Button("Remove", ("remove_question", n), "icon", "close")), under=True))
+                           show_label=True, reset=self.resets.get(f"q{n}", 0)),
+                spec.Button(f"Remove question {n + 1}", ("remove_question", n), "icon", "close"))))
         field = lambda name, label, hint, **kw: spec.Field(  # noqa: E731
             name, label, hint, wide=True, show_label=True, reset=self.resets.get(name, 0), **kw)
         return (
@@ -897,7 +915,7 @@ class ResearchModel(spec.Model):
         return (
             spec.Controls((spec.Button("Resume" if paused else "Pause", ("pause",), "pill",
                                        "play" if paused else "pause", enabled=not self.busy),
-                           spec.Button("Cancel research", ("cancel",), "danger", enabled=not self.busy))),
+                           spec.Button("Cancel research", ("cancel",), "pill", enabled=not self.busy))),
             *self._warning(),
             spec.Group("What it's doing", activity or (spec.Note("Nothing yet."),)),
             *self._sources_block(False),
@@ -907,9 +925,9 @@ class ResearchModel(spec.Model):
                 spec.Field("blocked", "Never search these sites", "example.test", wide=True,
                            show_label=True, reset=self.resets.get("blocked", 0)),
                 spec.Button("Apply from the next round", ("domains",), "pill"))),
-            spec.Field("steering", "Steer the research", "Steer the research…", submit=("steer",), wide=True,
-                       reset=self.resets.get("steering", 0)),
-            spec.Button("Send", ("steer",), "pill"),
+            spec.Controls((spec.Field("steering", "Steer the research", "Steer the research…", submit=("steer",),
+                                      wide=True, reset=self.resets.get("steering", 0)),
+                           spec.Button("Send", ("steer",), "pill"))),
         )
 
     def _report_body(self) -> tuple:
@@ -921,10 +939,10 @@ class ResearchModel(spec.Model):
             out.append(spec.More(f"Disagreements ({len(self.contradictions)})", "disagree" in self.open,
                                  ("more", "disagree"), tuple(spec.Text(c) for c in self.contradictions)))
         if self.citations:
-            out.append(spec.Group("Evidence", tuple(
-                spec.Row(f"[{c['n']}] {c['title']}", f"{c['claim']}\n“{c['quote']}”".strip(),
+            out.append(spec.Group("Evidence", (spec.Card(tuple(
+                spec.Row(f"[{c['n']}] {c['title']}", c["claim"] + (f"\n“{c['quote']}”" if c["quote"] else ""),
                          action=("open_link", c["url"]) if c["url"] else None, key=f"c{c['n']}")
-                for c in self.citations)))
+                for c in self.citations)),)))
         out.extend(self._sources_block(True))
         return tuple(out)
 
@@ -934,6 +952,7 @@ class ResearchModel(spec.Model):
         rows = tuple(spec.Row(s["title"], self._source_detail(s), "bad" if s["status"] == "failed" else "muted",
                               action=("open_link", s["url"]) if s["url"] else None, key=s["id"])
                      for s in self.sources)
+        rows = (spec.Card(rows, key="sources"),)
         if always:
             return (spec.Group("Sources", rows),)
         return (spec.More(f"Sources ({len(self.sources)})", "sources" in self.open, ("more", "sources"), rows),)

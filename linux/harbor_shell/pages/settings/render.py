@@ -18,7 +18,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from ...kit import theme, widgets as kit  # noqa: E402
 from . import spec  # noqa: E402
-from .layout import Beside, Wrap  # noqa: E402
+from .layout import FILLS, Beside, Wrap  # noqa: E402
 
 TONE = {"plain": "secondary", "muted": "muted", "good": "primary", "warn": "warn", "bad": "bad"}
 BUTTON = {"pill": "quiet", "primary": "primary", "danger": "danger", "link": "link"}
@@ -238,9 +238,13 @@ class _Field(Piece):
         if not node.wide and not node.multiline:
             self.field.set_size_request(230, -1)
         if not node.show_label and not node.help:
-            return self.field
-        return kit.vbox(kit.label(node.label, "body", tone="secondary") if node.show_label else None, self.field,
-                        kit.label(node.help, "footnote", tone="muted") if node.help else None, spacing=4)
+            return self._filling(node, self.field)
+        return self._filling(node, kit.vbox(kit.label(node.label, "body", tone="secondary") if node.show_label else None, self.field,
+                        kit.label(node.help, "footnote", tone="muted") if node.help else None, spacing=4))
+
+    @staticmethod
+    def _filling(node, widget):
+        return kit.classes(widget, FILLS) if node.wide else widget
 
     def update(self, node):
         same = (node.label, node.secret, node.multiline, node.help, node.show_label, node.wide)

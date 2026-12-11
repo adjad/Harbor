@@ -223,7 +223,7 @@ def nodes(thing):
 
 def check_words(model) -> None:
     """The wording rule (no Mac terms, no unfinished-sounding labels), and that the page can be
-    drawn as written: icons the kit has, and no switch without words beside it."""
+    drawn as written: icons the kit has, no switch without words beside it, rows only in cards."""
     import re
     text = said(model).lower()
     for word in BANNED:
@@ -233,6 +233,9 @@ def check_words(model) -> None:
         if icon := getattr(node, "icon", ""):
             icons.resolve(icon)
     in_rows = {id(control) for node in nodes(view) if isinstance(node, spec.Row) for control in node.controls}
+    in_cards = {id(row) for node in nodes(view) if isinstance(node, spec.Card) for row in node.rows}
     for node in nodes(view):
+        if isinstance(node, spec.Row):
+            assert id(node) in in_cards, f"the row {node.title!r} is not in a card"
         if isinstance(node, spec.Switch):
             assert id(node) in in_rows, f"the switch {node.label!r} has no words beside it"

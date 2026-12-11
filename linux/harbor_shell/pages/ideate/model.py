@@ -462,7 +462,8 @@ class IdeateModel(spec.Model):
     def _not_ready(self) -> spec.View:
         again = spec.Button("Checking…" if self.checking else "Check again", ("check_again",),
                             icon="refresh", enabled=not self.checking)
-        return spec.View(body=(spec.Empty("Ideate isn't ready", self.reason or NOT_READY, (again,)),
+        return spec.View(body=(spec.Empty("Ideate isn't ready", self.reason or NOT_READY, (
+            spec.Button("Open Settings", ("models",), "primary"), again)),
                                *self._notice()))
 
     def _conversation(self) -> spec.View:
@@ -475,9 +476,12 @@ class IdeateModel(spec.Model):
         if self.thinking or (self.active and (not shown or shown[-1]["role"] != "harbor")):
             body.append(spec.Spinner("Thinking…"))
         body += self._notice()
-        return spec.View(body=tuple(body), top=(self._header(shown),), bottom=self._bottom(), follow=True)
+        return spec.View(body=tuple(body), top=self._header(shown), bottom=self._bottom(), follow=True)
 
-    def _header(self, shown: list[dict]) -> spec.Row:
+    def do_models(self) -> None:
+        self.ctx.open("settings", section="models")
+
+    def _header(self, shown: list[dict]) -> tuple:
         writing = bool(shown) and shown[-1]["seq"] == -1
         detail = ("Writing…" if writing else "Thinking…") if self.active else ""
         controls: list[Any] = []
@@ -485,7 +489,8 @@ class IdeateModel(spec.Model):
             if self.last_reply():
                 controls.append(spec.Button("Ask about this", ("to_ask",), icon="message"))
             controls.append(spec.Button("New idea", ("new_idea",), icon="plus"))
-        return spec.Row(self.current["name"], detail, controls=tuple(controls), key="header")
+        line = spec.Controls((spec.Text(self.current["name"], "heading"), *controls), "spread")
+        return (line, spec.Text(detail, "footnote", "muted")) if detail else (line,)
 
     def _message(self, item: dict) -> Any:
         seq = item["seq"]

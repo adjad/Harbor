@@ -316,3 +316,25 @@ def test_the_clock_counts_only_running_time():
 def test_when_words():
     assert when(4990, 5000) == "just now" and when(5000 - 7300, 5000) == "2 hours ago"
     assert when(5000 - 90000, 5000) == "yesterday"
+
+
+def test_ask_opens_it_with_a_question_or_a_saved_job_once():
+    ctx, model = page({"GET /research/jobs/j1": job("complete", report_md="Done.")})
+    ctx.show(prompt="Do bike lanes help?")
+    assert model.drafts["question"] == "Do bike lanes help?" and "Make a plan" in said(model)
+    assert not [s for s in ctx.sent if s[0] == "POST"]         # nothing starts by itself
+    type_in(model, "question", "Do wide bike lanes help?")
+    args = ctx.args
+    ctx.hide()
+    ctx.visible, ctx.args = True, args                         # the card opened again
+    for fn in ctx.shown:
+        fn()
+    assert model.drafts["question"] == "Do wide bike lanes help?"
+    ctx.show(job="j1")
+    assert "Done." in said(model)
+
+
+def test_a_citation_without_a_quote_shows_no_empty_quote_marks():
+    _, model = opened("complete", report_md="Done.")
+    model.citations = [{"n": 1, "title": "A study", "claim": "Crashes fell.", "quote": "", "url": ""}]
+    assert "“" not in said(model)

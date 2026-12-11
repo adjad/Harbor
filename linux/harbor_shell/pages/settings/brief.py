@@ -266,7 +266,7 @@ class BriefPart(Part):
             return spec.Stepper(f"{label} {side}", clock(minute, self.h24),
                                 None if less is None else ("brief_window", name, side, less),
                                 None if more is None else ("brief_window", name, side, more))
-        return (stepper("start", start, 1410, 0, end),
+        return (stepper("start", start, 1410, 0, end), spec.Text("to", tone="muted"),
                 stepper("end", end, last_end, 30 if name == "working" else 0, start))
 
     def _hour_rows(self) -> tuple:

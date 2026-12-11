@@ -18,8 +18,8 @@ CATEGORIES = {"fact": "Fact", "preference": "Preference", "person": "Person", "p
               "routine": "Routine"}
 ORIGINS = {"explicit": "You asked", "automatic": "Noticed in a chat", "historical": "From an old chat",
            "connection": "Linked", "mail": "From email", "legacy": "Saved earlier"}
-TONES = (("gentle", "Gentle"), ("warm", "Warm"), ("direct", "Direct"))
-DETAILS = (("short", "Short"), ("thorough", "Full answers"))
+TONES = (("gentle", "Gentle"), ("warm", "Upbeat"), ("direct", "Straight to the point"))
+DETAILS = (("thorough", "Full answers"), ("short", "Short"))
 TEXT_FIELDS = (("name", "p_name"), ("about", "p_about"), ("boundaries", "p_boundaries"), ("notes", "p_notes"))
 MAX_GOALS, MAX_STRUGGLES, MAX_PEOPLE = 5, 6, 8
 
@@ -595,9 +595,9 @@ class LearnedModel(spec.Model):
         limit = MAX_GOALS if key == "goals" else MAX_STRUGGLES
         add = ()
         if len(self.lists[key]) < limit:
-            add = (self._field(draft, title, placeholder, submit=("add", key), wide=True),
-                   spec.Button("Add", ("add", key)))
-        return spec.Group(title, (spec.Note(detail), *rows, *add))
+            add = (spec.Controls((self._field(draft, title, placeholder, submit=("add", key), wide=True),
+                                  spec.Button("Add", ("add", key)))),)
+        return spec.Group(title, (spec.Note(detail), *((spec.Card(rows, key=key),) if rows else ()), *add))
 
     def _people(self) -> spec.Group:
         rows = tuple(spec.Row(p["name"], " · ".join(x for x in (p.get("relation"), p.get("note")) if x),
@@ -606,19 +606,21 @@ class LearnedModel(spec.Model):
                      for i, p in enumerate(self.lists["people"]))
         add = ()
         if len(self.lists["people"]) < MAX_PEOPLE:
-            add = (self._field("p_pname", "Name", "Name", submit=("add", "people")),
-                   self._field("p_prel", "Who they are to you", "Who they are to you", submit=("add", "people")),
-                   self._field("p_pnote", "A note", "A note, if it helps", submit=("add", "people")),
-                   spec.Button("Add", ("add", "people")))
+            def box(name: str, label: str, hint: str) -> spec.Field:
+                return self._field(name, label, hint, submit=("add", "people"), wide=True)
+            add = (spec.Controls((box("p_pname", "Name", "Name"),
+                                  box("p_prel", "Who they are to you", "Who they are to you"))),
+                   spec.Controls((box("p_pnote", "A note", "A note, if it helps"),
+                                  spec.Button("Add", ("add", "people")))))
         return spec.Group("People who matter to you", (
             spec.Note("When they show up in your day, your morning brief points it out. This never changes what "
-                      "Harbor alerts you about."), *rows, *add))
+                      "Harbor alerts you about."), *((spec.Card(rows, key="people"),) if rows else ()), *add))
 
     def _about_actions(self) -> spec.Card:
         rows: list[Any] = [spec.Controls((
             spec.Button("Save changes", ("save",), style="primary",
                         enabled=not self.busy and bool(self._wanted())),
-            spec.Button("Erase everything", ("ask", "erase_profile"), style="danger",
+            spec.Button("Erase everything", ("ask", "erase_profile"),
                         enabled=not self.busy and bool(self.pstatus.get("has_content"))))),
             ]
         if self.asking == "erase_profile":
@@ -644,8 +646,8 @@ class LearnedModel(spec.Model):
                 "Remember new things I say", bool(self.memory.get("capture_enabled", False)), ("capture",),
                 enabled=bool(self.memory)),)),)),
             spec.Chips("Show", FACT_FILTERS[scope], self.filters[scope], ("filter",)),
-            self._field("f_search", "Search what Harbor remembers", "Search", submit=("search",), wide=True),
-            spec.Button("Search", ("search",)),
+            spec.Controls((self._field("f_search", "Search what Harbor remembers", "Search", submit=("search",),
+                                       wide=True), spec.Button("Search", ("search",)))),
         ]
         if count is not None:
             body.append(spec.Text(f"{count} saved · {waiting or 0} waiting for review", "footnote", "muted"))
@@ -688,7 +690,7 @@ class LearnedModel(spec.Model):
             buttons.append(spec.Button("Later", ("later", fid)))
         if status != "superseded" and self.editing != fid:
             buttons.append(spec.Button("Edit", ("edit", fid)))
-        buttons.append(spec.Button("Forget", ("ask", f"fact:{fid}"), style="danger"))
+        buttons.append(spec.Button("Forget", ("ask", f"fact:{fid}")))
         rows.append(spec.Controls(tuple(_off(b) if self.busy else b for b in buttons)))
         if self.asking == f"fact:{fid}":
             rows.append(spec.Confirm("Forget this memory?", "Harbor will stop using it, along with every earlier "
@@ -776,7 +778,7 @@ class LearnedModel(spec.Model):
 
     def _forget_block(self) -> list[Any]:
         rows: list[Any] = [spec.Controls((spec.Button(
-            "Forget everything Harbor learned", ("ask", "forget_habits"), style="danger",
+            "Forget everything Harbor learned", ("ask", "forget_habits"),
             enabled="forget" not in self.working),))]
         if self.asking == "forget_habits":
             rows.append(spec.Confirm(

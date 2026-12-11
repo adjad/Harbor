@@ -29,7 +29,7 @@ def _ready(ctx) -> None:
         {"id": "p2", "kind": "contact_rhythm", "statement": "You call Maya on Sundays.", "confidence": 0.4,
          "support": 3, "opportunities": 5, "status": "active"}]})
     ctx.api.reply("GET", "/behavior/predict?day=today", {"predictions": [
-        {"kind": "habit", "subject": "Evening run", "ts": time.time() + 3600, "because": "most Tuesdays"}]})
+        {"kind": "habit", "subject": "Evening run", "ts": time.mktime((2026, 12, 8, 18, 30, 0, 0, 0, -1)), "because": "most Tuesdays"}]})
 
 
 def about(ctx):

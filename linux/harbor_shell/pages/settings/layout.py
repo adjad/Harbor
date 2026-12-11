@@ -8,6 +8,9 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gsk, Graphene, Gtk  # noqa: E402
 
 
+ANY_WIDTH = 100_000
+
+
 def _at(child: Gtk.Widget, x: float, y: float, width: int, height: int) -> None:
     child.allocate(int(width), int(height), -1,
                    Gsk.Transform().translate(Graphene.Point().init(x, y)))
@@ -42,8 +45,11 @@ class _Container(Gtk.Widget):
             child.unparent()
 
 
+FILLS = "pg-fills"          # a child of Wrap with this class takes the room left on its line
+
+
 class Wrap(_Container):
-    """Chips and buttons in lines, each its own width."""
+    """Chips and buttons in lines, each its own width. A wide field fills its line."""
 
     __gtype_name__ = "HarborPagesWrap"
 
@@ -66,7 +72,16 @@ class Wrap(_Container):
             line.append((child, wide, high))
         if line:
             lines.append((line, used, tall))
-        return lines
+        return [self._filled(*line, width) for line in lines]
+
+    def _filled(self, line, used: int, tall: int, width: int):
+        fills = [child for child, _, _ in line if child.has_css_class(FILLS)]
+        extra = (width - used) // len(fills) if fills else 0
+        if extra <= 0 or width >= ANY_WIDTH:
+            return line, used, tall
+        wider = [(child, wide + extra, child.measure(Gtk.Orientation.VERTICAL, wide + extra)[1])
+                 if child in fills else (child, wide, high) for child, wide, high in line]
+        return wider, used + extra * len(fills), max(high for _, _, high in wider)
 
     def do_measure(self, orientation, for_size):
         if orientation == Gtk.Orientation.HORIZONTAL:
@@ -75,7 +90,7 @@ class Wrap(_Container):
                 return 0, 0, -1, -1
             return (max(s[0] for s in sizes),
                     sum(s[1] for s in sizes) + self.spacing * (len(sizes) - 1), -1, -1)
-        lines = self._lines(for_size if for_size >= 0 else 100_000)
+        lines = self._lines(for_size if for_size >= 0 else ANY_WIDTH)
         height = sum(line[2] for line in lines) + self.spacing * max(0, len(lines) - 1)
         return height, height, -1, -1
 
@@ -115,7 +130,7 @@ class Beside(_Container):
         if orientation == Gtk.Orientation.HORIZONTAL:
             words, controls = (w.measure(orientation, -1) for w in (self.words, self.controls))
             return max(words[0], controls[0]), max(words[1], self.least) + self.gap + controls[1], -1, -1
-        width = for_size if for_size >= 0 else 100_000
+        width = for_size if for_size >= 0 else ANY_WIDTH
         side = self._beside(width)
         if side is None:
             height = (self.words.measure(orientation, width)[1] + 8
