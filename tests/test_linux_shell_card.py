@@ -702,6 +702,8 @@ def test_a_delete_carries_its_body_as_json_and_a_slow_answer_is_waited_for(serve
     api = Api(lambda fn, *args: fn(*args))
     api.connect_to(server.server_port, "k")
     assert api.call("DELETE", "/data", {"confirm": True}) == (200, {"deleted": {"confirm": True}, "as": "application/json"})
+    # An empty body is still a body: some of the service's routes answer 415 without one.
+    assert api.call("DELETE", "/data", {}) == (200, {"deleted": {}, "as": "application/json"})
     assert api.call("DELETE", "/data") == (200, {"deleted": None, "as": None})
     assert backend.REQUEST_TIMEOUT >= 15 * 60
     api.disconnect()
