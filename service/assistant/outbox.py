@@ -137,16 +137,17 @@ def reminder_create_fallback_allowed(payload: dict) -> bool:
     return False
 
 
-async def app_connected(grace: float | None = None, *, via=None, kind: str | None = None) -> bool:
+async def app_connected(grace: float | None = None, *, via=None) -> bool:
     """True when the app is subscribed, allowing for its routine reconnect.
 
-    On Linux: when an executor can carry out `kind` (with no kind, any action). request()
-    still refuses a kind that has none."""
-    if executors.in_service():
-        return executors.available(kind)
+    On Linux also when this service carries out actions itself, and never after a wait: no
+    app is about to reconnect. request() still refuses an action that has no executor; ask
+    executors.available(kind) about one of them."""
     channel = hub if via is None else via
     if channel.has_subscribers:
         return True
+    if executors.in_service():
+        return executors.available()
     wait = getattr(channel, "wait_for_subscriber", None)
     if wait is None:
         return False
@@ -216,7 +217,7 @@ async def _request(event_type: str, payload: dict,
     if outbound:
         # Only the host can prove a send never reached publication. Native
         # error text (or an echoed status) cannot supply that proof afterward.
-        if not await app_connected(kind=event_type):
+        if in_service is None and not await app_connected():
             return {"ok": False, "status": "not_attempted", "dispatch_started": False,
                     "error": "Harbor app is not connected; nothing was sent"}
         try:
@@ -226,7 +227,7 @@ async def _request(event_type: str, payload: dict,
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "status": "not_attempted", "dispatch_started": False,
                     "error": "Invalid outbound action payload; nothing was sent"}
-    if native and not await app_connected(kind=event_type):
+    if native and in_service is None and not await app_connected():
         return {"ok": False, "error": ("Harbor app is not connected; Calendar was not changed"
                                         if calendar else "Harbor app is not connected; Reminders was not changed")}
     if reminder:
@@ -282,7 +283,8 @@ async def _request(event_type: str, payload: dict,
                     return previous["result"]
             elif previous["result"] and previous["result"]["status"] == "unknown":
                 return previous["result"]
-            if previous["claim_token"] and not previous["result"]:
+            running_here = in_service is not None and previous["payload"]["action_id"] in _pending
+            if previous["claim_token"] and not previous["result"] and not running_here:
                 return {"ok": False, "status": "unknown",
                         "action_id": previous["payload"]["action_id"],
                         "error": "Prior native outcome is unknown; reconcile the exact item before retrying"}
@@ -314,9 +316,10 @@ async def _request(event_type: str, payload: dict,
         if native and first_waiter and in_service is not None:
             row = hub.store.enqueue_event(
                 event, dedupe_key="action:" + action_id,
-                target={"type": "calendar" if calendar else "verified_reminder"},
+                # in_service: never replayed to a shell that connects (store.pending_events).
+                target={"type": "calendar" if calendar else "verified_reminder", "in_service": True},
                 expires_at=time.time() + timeout)
-            _start(_execute_native(row, action_id), event_type)
+            executors.run(_execute_native(row, action_id), event_type)
         elif native and first_waiter:
             await hub.publish(event, dedupe_key="action:" + action_id,
                               target={"type": "calendar" if calendar else "verified_reminder"},
@@ -327,7 +330,7 @@ async def _request(event_type: str, payload: dict,
             # and then raise while attempting another.
             dispatch_started = True
             if in_service is not None:
-                _start(_execute_transient(event), event_type)
+                executors.run(_execute_transient(event), event_type)
             else:
                 await hub.publish(event, durable=False)
         result = await asyncio.wait_for(asyncio.shield(fut), timeout)
@@ -390,13 +393,6 @@ def _executor_refusal(result) -> str | None:
     return result["error"] if type(result) is _NotAttempted else None
 
 
-def _start(work, event_type: str) -> None:
-    """Run an action apart from the request waiting for it, so a Stop or a timeout never
-    cuts a send in half."""
-    from service.linux import capabilities
-    capabilities.background(work, "action " + event_type)
-
-
 async def _execute_transient(event: dict) -> None:
     """An action with no saved identity: a send, a draft, opening something."""
     result: dict = {"ok": False, "error": "Harbor stopped before this finished"}
@@ -405,7 +401,7 @@ async def _execute_transient(event: dict) -> None:
     except executors.NotAttempted as refused:
         result = _NotAttempted(ok=False, error=str(refused).strip() or executors.NOTHING_SET_UP)
     except Exception as exc:  # noqa: BLE001 - it may have happened; the caller reports unknown
-        _log.exception("the %s executor failed", event["type"])
+        _log.error("the %s executor failed: %s", event["type"], executors.where(exc))
         result = {"ok": False, "error": f"It stopped with an error ({type(exc).__name__})"}
     finally:
         complete(event["action_id"], result)
@@ -413,7 +409,8 @@ async def _execute_transient(event: dict) -> None:
 
 async def _execute_native(row: dict, action_id: str) -> None:
     """A Calendar or Reminders change: claimed once, carried out, and its receipt saved
-    through the same store calls as the Mac app's (service/main.py)."""
+    through the same store calls as the Mac app's (service/main.py). Cut off before its
+    receipt, it stays claimed, which is what makes the next request for it say unknown."""
     kind = row["kind"]
     unknown = {"ok": False, "status": "unknown",
                "error": "The change was not confirmed; check the exact item before retrying"}
@@ -429,12 +426,17 @@ async def _execute_native(row: dict, action_id: str) -> None:
         except executors.NotAttempted as refused:
             result = {"ok": False, "status": "failed",
                       "error": str(refused).strip() or executors.NOTHING_SET_UP}
-        except Exception:  # noqa: BLE001 - it may have been written
-            _log.exception("the %s executor failed", kind)
+        except Exception as exc:  # noqa: BLE001 - it may have been written
+            _log.error("the %s executor failed: %s", kind, executors.where(exc))
         hub.store.complete_calendar_action(row["id"], kind, claim["claim_token"], result)
-    except Exception:  # noqa: BLE001 - no claim or no saved receipt: never reported as done
-        _log.exception("the %s action could not be recorded", kind)
+    except Exception as exc:  # noqa: BLE001 - no claim or no saved receipt: never reported as done
+        _log.error("the %s action could not be recorded: %s", kind, executors.where(exc))
         result = unknown
+    else:
+        try:
+            hub.store.acknowledge_event(row["id"], kind)
+        except Exception as exc:  # noqa: BLE001 - the receipt is saved, so the result stands
+            _log.error("a finished %s action stayed open: %s", kind, executors.where(exc))
     finally:
         complete(action_id, result)
 
