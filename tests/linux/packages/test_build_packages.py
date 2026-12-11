@@ -85,7 +85,10 @@ def test_the_menu_entry_runs_the_installed_command(tarball, tmp_path):
     assert os.readlink(top / "usr/bin/harbor") == "/usr/lib/harbor/bin/harbor"
 
 
-def test_only_the_deb_carries_the_apparmor_profile(tarball, tmp_path, monkeypatch):
+@pytest.mark.parametrize("ship", [False, True])
+def test_only_the_deb_may_carry_the_apparmor_profile_and_only_once_it_is_switched_on(tarball, tmp_path, monkeypatch, ship):
+    assert packages.SHIP_APPARMOR_PROFILE is False      # changes only with the sandbox part's proof
+    monkeypatch.setattr(packages, "SHIP_APPARMOR_PROFILE", ship)
     profile = tmp_path / "linux" / "jail" / "apparmor" / "harbor-bwrap"
     profile.parent.mkdir(parents=True)
     profile.write_text("abi <abi/4.0>,\n")
@@ -94,7 +97,7 @@ def test_only_the_deb_carries_the_apparmor_profile(tarball, tmp_path, monkeypatc
     monkeypatch.setattr(packages, "HERE", here)
     seen, _ = _configs(tarball, tmp_path, monkeypatch, ["deb", "rpm"])
     target = "/etc/apparmor.d/harbor-bwrap"
-    assert {item["dst"]: item.get("type") for item in seen["deb"]["contents"]}[target] == "config"
+    assert {item["dst"]: item.get("type") for item in seen["deb"]["contents"]}.get(target) == ("config" if ship else None)
     assert target not in {item["dst"] for item in seen["rpm"]["contents"]}
 
 

@@ -121,11 +121,18 @@ def stage(tree: Path, into: Path) -> Path:
     return top
 
 
+# Off until the sandbox's part has shown on Ubuntu that the profile gives an ordinary account nothing
+# new: a loaded profile may be usable by its name (aa-exec), whoever may start harbor-bwrap. Before
+# it goes on, postinstall.sh must also switch the profile off where there is no copy, through
+# /etc/apparmor.d/disable, and leave an administrator's own such link alone.
+SHIP_APPARMOR_PROFILE = False
+
+
 def apparmor(top: Path) -> bool:
     """Debian and Ubuntu: the profile that lets Harbor's sandbox make user namespaces.
     The sandbox's part keeps it in linux/jail/apparmor/."""
     source = HERE.parent / "jail" / "apparmor" / "harbor-bwrap"
-    if not source.is_file():
+    if not SHIP_APPARMOR_PROFILE or not source.is_file():
         return False
     target = top / "etc" / "apparmor.d" / "harbor-bwrap"
     target.parent.mkdir(parents=True, exist_ok=True)
