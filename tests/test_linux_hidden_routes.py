@@ -791,9 +791,8 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "mail": set(),
     # messages, browser and phone
     "connect": {
-        # Lets Harbor read the browsers' history files, so only Harbor's own app may ask: its key, as JSON
-        # and with no Origin (service/browser/history_api.py). search_browser_history is offered only after it.
-        "PUT /browser-history",
+        "PUT /browser-history": "Only Harbor's own app: its key, as JSON and with no Origin, so no web page can let "
+                                "Harbor read the browsers' history files. search_browser_history stays hidden until then.",
     },
     # system, files and screen
     "desktop": set(),
