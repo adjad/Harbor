@@ -1,0 +1,2 @@
+tests/linux/packages/test_doctor.py
+tests/linux/packages/test_build_packages.py
