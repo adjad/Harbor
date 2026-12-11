@@ -74,6 +74,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from service.proactive import guard, host
+from service.proactive.wording import said
 
 MAX_PER_CYCLE = 10
 DAY_S = 86400
@@ -406,14 +407,14 @@ def contacts_note() -> str:
     try:
         from service.tools import imessage_tools as im
         if getattr(im, "_contacts_not_allowed", False):
-            return ("Harbor can't read Contacts, so it can't tell who is a saved contact: a text with a date gets a "
-                    "card to tap. Allow Contacts for Harbor in System Settings › Privacy & Security.")
+            return said("Harbor can't read Contacts, so it can't tell who is a saved contact: a text with a date gets a "
+                        "card to tap. Allow Contacts for Harbor in System Settings › Privacy & Security.")
         if not getattr(im, "_contacts_privacy_current", False):
-            return ("Harbor hasn't read Contacts since it started, so for now a text with a date gets a card to "
-                    "tap. This clears by itself once Contacts has synced.")
+            return said("Harbor hasn't read Contacts since it started, so for now a text with a date gets a card to "
+                        "tap. This clears by itself once Contacts has synced.")
         if not (im._name_handles or {}):
-            return ("Harbor has no contacts to check senders against (Contacts is empty or turned off for Harbor), "
-                    "so a text with a date gets a card to tap.")
+            return said("Harbor has no contacts to check senders against (Contacts is empty or turned off for Harbor), "
+                        "so a text with a date gets a card to tap.")
     except Exception:  # noqa: BLE001 — a note is a courtesy
         return ""
     return ""
@@ -964,7 +965,7 @@ async def delete_event(record: dict) -> dict:
     reads back that it is gone."""
     from service.safety import read_only
     if read_only():
-        return {"ok": False, "status": "blocked", "error": "View-only mode: Calendar can't be changed."}
+        return {"ok": False, "status": "blocked", "error": said("View-only mode: Calendar can't be changed.")}
     from service.assistant.outbox import request
     return await request("cancel_calendar_event", {
         "source_id": record["source_id"], "expected_title": record["title"],
@@ -1194,11 +1195,12 @@ def group_done(cards: list[dict], store, now: float, tz: str) -> list[dict]:
     notes = {"today": [], "earlier": []}
     try:
         from service.proactive import acting
-        where = {"calendar": "Calendar", "reminder": "Reminders", "follow_up": "Reminders", "hold": "your Day plan"}
+        where = {"calendar": said("Calendar"), "reminder": said("Reminders"), "follow_up": said("Reminders"),
+                 "hold": "your Day plan"}
         for record in acting.records(store, statuses=("unknown",), since=now - DONE_SHOWN_S):
             title = guard.clean_title(str(record.get("title") or ""))
             if title:
-                line = f"May have added “{title}”: check {where.get(record.get('kind'), 'Calendar and Reminders')}"
+                line = f"May have added “{title}”: check {where.get(record.get('kind'), said('Calendar and Reminders'))}"
                 notes["today" if local_day(record.get("at")) == today else "earlier"].append(line)
     except Exception:  # noqa: BLE001 — the notes are a courtesy
         notes = {"today": [], "earlier": []}

@@ -72,6 +72,7 @@ from zoneinfo import ZoneInfo
 
 from service import hostplatform
 from service.proactive import guard, host
+from service.proactive.wording import said
 
 DAY_S = 86400
 FOLLOW_UP_AFTER_S = DAY_S           # unanswered for a day
@@ -698,8 +699,10 @@ def plan_for(item: dict, *, now: float, tz: str, history: dict | None = None, se
     return {
         "kind": "reminder", "action": "followup", "title": title, "due_ts": float(due),
         "quote": quote,
-        "why": f"{name} asked {_age_phrase(waited)} by {channel}, and there's no reply in "
-               + ("Mail. " if source == "mail" else "Messages or Mail. ") + "Harbor can't see calls.",
+        "why": said("{name} asked {age} by {channel}, and there's no reply in Mail. Harbor can't see calls."
+                    if source == "mail" else
+                    "{name} asked {age} by {channel}, and there's no reply in Messages or Mail. "
+                    "Harbor can't see calls.").format(name=name, age=_age_phrase(waited), channel=channel),
         "fingerprint": fp, "person_key": person_key(item), "item_id": item.get("id"), "source": source,
         "channel": channel, "who": name, "account": item.get("account", ""), "received_ts": float(ask_ts),
         "consent_ts": float(min(ask_ts, consent_ts)),
@@ -1236,11 +1239,12 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
                 timezone=tz, account=plan.get("account", ""), person=plan["person_key"], attempts=attempts,
                 due_ts=plan["due_ts"], item_fingerprint=plan["item_fingerprint"],
                 card={"meta": "REMINDER", "title": guard.clean_title(f"Reminder to reply to {plan['who']}"),
-                      "did": f"No reply yet in Mail, so I'll remind you {when}. If you answer before then, "
-                             "check it off. Harbor can't see calls: if you already called, Undo."
-                             if plan["source"] == "mail" else
-                             f"No reply yet in Messages or Mail, so I'll remind you {when}. If you answer before "
-                             "then, check it off. Harbor can't see calls: if you already called, Undo."},
+                      "did": said("No reply yet in Mail, so I'll remind you {when}. If you answer before then, "
+                                  "check it off. Harbor can't see calls: if you already called, Undo."
+                                  if plan["source"] == "mail" else
+                                  "No reply yet in Messages or Mail, so I'll remind you {when}. If you answer before "
+                                  "then, check it off. Harbor can't see calls: if you already called, Undo."
+                                  ).format(when=when)},
                 show_until=plan["due_ts"], undo=undo)
 
         # In flight BEFORE the write: a timeout or cancellation between the write and its outcome

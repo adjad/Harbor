@@ -326,12 +326,13 @@ async def complete_todo(todo_id: str, request: Request):
     result. Unlike ``{"done": true}``, which only checks the row off in Harbor."""
     body = await _body(request, Cleared)
     from service.proactive.cycle import snapshot, todo_id as make_id
+    from service.proactive.wording import said
     from service.proactive.store import store
     todo = next((t for t in snapshot()["todos"] if t["id"] == _item_id(todo_id)), None)
     if todo is None:
         raise HTTPException(404, "That to-do is gone. Refresh the Brief.")
     if todo.get("can_complete") is not True:
-        raise HTTPException(409, "Only a dated reminder can be marked done in Reminders.")
+        raise HTTPException(409, said("Only a dated reminder can be marked done in Reminders."))
     if todo.get("fingerprint") != body.fingerprint:
         raise HTTPException(409, "That reminder changed; nothing was marked done.")
     from service.assistant.needs_you_api import reminder_where

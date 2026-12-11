@@ -32,6 +32,9 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from service import hostplatform
+from service.proactive.wording import said
+
 _in_flight: set[str] = set()
 
 
@@ -82,7 +85,8 @@ def _own_open_url(url) -> str:
     """The card's open link, only in the two shapes Harbor itself builds
     (email_reply_api.open_url): Mail's message:// and Gmail's rfc822msgid search."""
     url = str(url or "")
-    if url.startswith("message://%3C") or url.startswith("https://mail.google.com/mail/u/"):
+    # On Linux a message:// link opens nothing: only Gmail's link is Harbor's own.
+    if (url.startswith("message://%3C") and not hostplatform.IS_LINUX) or url.startswith("https://mail.google.com/mail/u/"):
         return url
     return ""
 
@@ -98,7 +102,8 @@ async def _email_reply(card: dict, draft: str, store=None) -> dict:
         from service.assistant.email_reply_api import freeze_reply, send_reviewed_reply
     except ImportError:
         return {"ok": False, "status": "send_unavailable",
-                "error": "Email replies from Harbor aren't available in this build. Open the email in Mail to reply."}
+                "error": said("Email replies from Harbor aren't available in this build. "
+                                  "Open the email in Mail to reply.")}
     action = card["action"]
     held = _ENVELOPES.get(card["id"])
     if held is None or held[1] - time.time() < _FRESH_MARGIN_S:
@@ -191,9 +196,9 @@ async def _text_reply(card: dict, draft: str) -> dict:
     if type(result) is _NotDeliveredResult:
         # Messages took it and marked it failed: the next step is in Messages (its own
         # Send as Text Message), never the same send again from this card.
-        return {"ok": False, "status": "not_delivered", "result": str(result), "error": _TEXT_NOT_DELIVERED}
+        return {"ok": False, "status": "not_delivered", "result": str(result), "error": said(_TEXT_NOT_DELIVERED)}
     return {"ok": False, "status": "unknown" if unknown else "failed", "result": str(result),
-            "error": _TEXT_UNCONFIRMED if unknown else _text_problem(result)}
+            "error": said(_TEXT_UNCONFIRMED) if unknown else _text_problem(result)}
 
 
 def _reminder_problem() -> str | None:
@@ -337,10 +342,10 @@ async def fire(card_id: str, draft: str | None = None, recipient: str | None = N
             return {"ok": False, "status": "blocked", "error": "The message is too long."}
     if action.get("locked") == "not_delivered":
         return {"ok": False, "status": "locked",
-                "error": "Messages shows the last send as Not Delivered. Check Messages before sending again, "
-                         "or dismiss this card."}
+                "error": said("Messages shows the last send as Not Delivered. Check Messages before sending again, "
+                              "or dismiss this card.")}
     if action.get("locked") == "unknown" or store.locked(card, now):
-        where = "Mail" if method == "email_reply" else "Messages"
+        where = said("Mail" if method == "email_reply" else "Messages")
         return {"ok": False, "status": "locked",
                 "error": f"Check {where} before sending again: the last send wasn't confirmed. "
                          "Dismiss this card or mark it handled."}
