@@ -388,6 +388,10 @@ class PrivacyPart(Nest, Part):
 
     def _deletion(self, key: str, title: str, detail: str, label: str, question: str, message: str,
                   verb: str) -> tuple:
+        if self.asking == f"privacy_delete:{key}" and key == "reset":
+            google = self.accounts.google
+            google.check(self.asking)
+            return (google.ask(question, message, label, verb, note=google.for_reset()),)
         if self.asking == f"privacy_delete:{key}":
             return (confirm(question, message, label, verb),)
         control: Any = spec.Spinner("Deleting…") if self.working == key else \

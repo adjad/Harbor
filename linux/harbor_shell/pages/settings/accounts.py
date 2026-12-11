@@ -121,6 +121,75 @@ def confirm(title: str, message: str, yes: str, *action: Any, danger: bool = Tru
                         button("Cancel", "never_mind"))
 
 
+GOOGLE = "google"                   # the kind mail registers for Google accounts
+GOOGLE_STATUS = "/assistant/gmail/status"
+ELSEWHERE_CHECKING = "Harbor is checking whether this also signs it out on your other computers."
+ELSEWHERE_UNKNOWN = "Harbor couldn't check whether this also signs it out of Google on your other computers."
+
+
+class Elsewhere:
+    """Whether removing a Google account, or resetting, also signs Harbor out of Google on the
+    person's other computers. Google keeps one permission for all of them. The service's own
+    sentences are shown word for word, read afresh each time the question is asked."""
+
+    def __init__(self, ctx: Any, changed: Callable[[], None]):
+        self.ctx, self.changed = ctx, changed
+        self.asked = ""                     # the question this answer belongs to
+        self.answer: dict | None = None     # None: still checking; {}: couldn't check
+        self.turn = 0
+
+    def forget(self) -> None:
+        self.asked, self.answer = "", None
+        self.turn += 1
+
+    def still(self, asking: str) -> None:
+        """A question that was closed is read again when it is asked again."""
+        if self.asked and asking != self.asked:
+            self.forget()
+
+    def check(self, question: str) -> None:
+        """Reads it once for each time `question` is asked."""
+        if question == self.asked:
+            return
+        self.asked, self.answer = question, None
+        self.turn += 1
+        turn = self.turn
+
+        def answer(status: int, data: Any) -> None:
+            if turn != self.turn:
+                return
+            if 200 <= status < 300 and isinstance(data, dict):
+                self.answer = {"ok": True, **data}
+            else:                           # 404: this service has no Google accounts to sign out of
+                self.answer = {"ok": True} if status == 404 else {}
+            self.changed()
+        self.ctx.api.get(GOOGLE_STATUS, None, answer)
+
+    def _note(self, pick: Callable[[dict], Any]) -> tuple[str, bool]:
+        """(the sentence to add, whether the person may answer yet)."""
+        if self.answer is None:
+            return ELSEWHERE_CHECKING, False
+        if not self.answer.get("ok"):
+            return ELSEWHERE_UNKNOWN, True
+        note = pick(self.answer)
+        return (note.strip() if isinstance(note, str) else ""), True
+
+    def for_account(self, email: str) -> tuple[str, bool]:
+        def pick(data: dict) -> Any:
+            rows = [row for row in data.get("accounts") or () if isinstance(row, dict)]
+            return next((row.get("disconnect_note") for row in rows
+                         if str(row.get("email") or "").lower() == email.lower()), "")
+        return self._note(pick)
+
+    def for_reset(self) -> tuple[str, bool]:
+        return self._note(lambda data: data.get("reset_note"))
+
+    def ask(self, title: str, message: str, yes: str, *action: Any, note: tuple[str, bool]) -> spec.Confirm:
+        line, ready = note
+        return spec.Confirm(title, f"{message} {line}".strip() if line else message,
+                            button(yes, *action, style="danger", enabled=ready), button("Cancel", "never_mind"))
+
+
 def waiting(words: str) -> spec.Card:
     return spec.Card((spec.Controls((spec.Spinner(words),)),))
 
@@ -400,6 +469,7 @@ class AccountsPart(Part):
         self.keyring.opened = self._unlocked
         self.target = self.adopt(EventTargetPart(ctx))
         self.apps = self.adopt(ChatAppsPart(ctx)) if apps else None
+        self.google = Elsewhere(ctx, self.changed)
 
     # --- loading
 
@@ -651,6 +721,7 @@ class AccountsPart(Part):
     # --- drawing
 
     def blocks(self) -> tuple:
+        self.google.still(self.asking)
         if self.kinds is None:
             if self.offline:
                 return (unreachable("Accounts", self.offline, "account_check"),)
@@ -690,6 +761,10 @@ class AccountsPart(Part):
     def _account(self, kind: dict, account: dict) -> list[Any]:
         ids = (kind["id"], account["id"])
         question = "account_remove:" + ":".join(ids)
+        if self.asking == question and kind["id"] == GOOGLE:
+            self.google.check(question)
+            return [self.google.ask(f"Remove {account['label']}?", REMOVED_ACCOUNT, "Remove", "account_remove",
+                                    *ids, note=self.google.for_account(account["id"]))]
         if self.asking == question:
             return [confirm(f"Remove {account['label']}?", REMOVED.get(kind["connect"], REMOVED_ACCOUNT),
                             "Remove", "account_remove", *ids)]

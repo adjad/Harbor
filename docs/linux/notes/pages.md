@@ -11,6 +11,7 @@ The coordinator merges these into CHANGELOG.md and PRIVACY.md at each milestone.
 - **Study on Linux.** Add courses, files and pages, and make study material with your own Study key.
 - **Meet's notes on Linux.** Read a meeting's notes and follow-ups, and save them as a file.
 - **Passwords and keys** that can't be saved now say why, in one sentence, in Settings and in Study.
+- **Removing a Google account or resetting Harbor** says first when it also signs Harbor out of Google on your other computers.
 - **Reset Harbor** says it is done only after Harbor has started again and confirmed it. Anything it couldn't delete is named.
 - **Before Harbor uses a cloud model**, it asks again if the address, the model or the work changed while you were reading the question.
 

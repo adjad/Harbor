@@ -630,6 +630,21 @@ def resetting(answer, problem=""):
     return ctx, part, starts
 
 
+RESET_NOTE = "Resetting also signs Harbor out of your Google accounts on your other computers."
+
+
+@pytest.mark.parametrize("status, line", [
+    ({"accounts": [], "reset_note": RESET_NOTE}, RESET_NOTE), ({"accounts": []}, ""),
+    ((404, {}), ""), ((503, {}), "couldn't check whether this also signs it out of Google")])
+def test_the_reset_question_says_what_google_says(status, line):
+    ctx, part = privacy({"GET /assistant/gmail/status": status})
+    press(part, "ask", "privacy_delete:reset")
+    (asked,) = [node for node in nodes(part.blocks()) if isinstance(node, spec.Confirm)]
+    assert asked.yes.enabled and (line in asked.message if line else
+                                  "other computers" not in asked.message and "Google" not in asked.message)
+    check_words(part)
+
+
 def test_a_reset_is_done_only_when_the_next_start_says_so():
     ctx, part, (start,) = resetting({"ok": True, "erased": True, "problems": []})
     assert "Harbor is being reset" in said(part) and "Harbor was reset" not in said(part)

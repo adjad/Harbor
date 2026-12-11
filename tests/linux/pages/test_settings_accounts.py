@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tests.linux.pages.fakes import FakeContext, check_words, press, said, type_in
+from tests.linux.pages.fakes import FakeContext, check_words, nodes, press, said, type_in
 from harbor_shell.pages.settings import accounts, spec
 from harbor_shell.pages.settings.accounts import AccountsPart, KeyringPart, countdown
 from harbor_shell.pages.settings.extras import ExtrasPart, size_words
@@ -550,3 +550,56 @@ def test_extras_offline_and_none():
 
 def test_sizes():
     assert [size_words(n) for n in (480, 1200, 5000)] == ["480 MB", "1.2 GB", "5 GB"]
+
+
+# --- signing out of Google on other computers ------------------------------------------------
+
+STATUS = "GET /assistant/gmail/status"
+ELSEWHERE = ("Disconnecting also signs Harbor out of sam@example.test on your other computers, such as your Mac. "
+             "You can connect it again there.")
+
+
+def google_status(**notes):
+    return {"connected": True, "accounts": [
+        {"email": email, **({"disconnect_note": note} if note else {})} for email, note in notes.items()]}
+
+
+def question(part):
+    (asked,) = [node for node in nodes(part.view() if hasattr(part, "view") else part.blocks())
+                if isinstance(node, spec.Confirm)]
+    return asked
+
+
+def test_removing_a_google_account_says_it_signs_out_elsewhere_word_for_word():
+    other = "maya@example.test"
+    ctx, part = part_of(kind("google", "Google", "browser", accounts=[account(), account(other)], many=True),
+                        **{STATUS: google_status(**{"sam@example.test": ELSEWHERE, other: ""})})
+    press(part, "ask", "account_remove:google:sam@example.test")
+    asked = question(part)
+    assert ELSEWHERE in asked.message and asked.yes.enabled
+    press(part, "never_mind")
+    press(part, "ask", f"account_remove:google:{other}")
+    asked = question(part)
+    assert asked.message == accounts.REMOVED_ACCOUNT and asked.yes.enabled
+    check_words(part)
+
+
+def test_the_note_is_read_afresh_and_the_answer_waits_for_it():
+    ctx, part = part_of(kind("google", "Google", "browser", accounts=[account()]), **{STATUS: (503, {})})
+    ctx.slow = True
+    press(part, "ask", "account_remove:google:sam@example.test")
+    assert accounts.ELSEWHERE_CHECKING in question(part).message and not question(part).yes.enabled
+    ctx.slow = False
+    ctx.answer()
+    assert accounts.ELSEWHERE_UNKNOWN in question(part).message and question(part).yes.enabled
+    press(part, "never_mind")
+    ctx.routes[STATUS] = google_status(**{"sam@example.test": ELSEWHERE})
+    press(part, "ask", "account_remove:google:sam@example.test")
+    assert ELSEWHERE in question(part).message and accounts.ELSEWHERE_UNKNOWN not in question(part).message
+
+
+def test_other_accounts_ask_nothing_of_google():
+    ctx, part = part_of(kind("imap", "Email (IMAP)", "form", accounts=[account()]),
+                        **{STATUS: google_status(**{"sam@example.test": ELSEWHERE})})
+    press(part, "ask", "account_remove:imap:sam@example.test")
+    assert ELSEWHERE not in question(part).message and not [s for s in ctx.sent if "gmail" in s[1]]
