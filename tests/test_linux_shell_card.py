@@ -528,3 +528,16 @@ def test_the_service_is_reached_over_its_socket(tmp_path):
         os.unlink(path)
         os.rmdir(folder)
     assert api.call("GET", "/health") == (0, None)
+
+
+def test_a_reset_clears_the_shells_own_files(tmp_path):
+    from harbor_shell.card.notifications import KeyStore
+
+    settings, seen = Settings(tmp_path / "shell.json"), KeyStore(tmp_path / "notified.json")
+    settings.set("setupFinished", True)
+    seen.add("reminder:1")
+    settings.clear()
+    seen.clear()
+    assert settings.get("setupFinished") is None and "reminder:1" not in seen
+    assert list(tmp_path.iterdir()) == []
+    settings.clear()

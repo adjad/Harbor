@@ -57,6 +57,10 @@ class KeyStore:
     def __contains__(self, key: object) -> bool:
         return key in self._keys
 
+    def clear(self) -> None:
+        self._keys = []
+        self._path.unlink(missing_ok=True)
+
     def add(self, key: str) -> None:
         if key in self._keys:
             self._keys.remove(key)
@@ -128,6 +132,9 @@ class Notifier:
 
     def seen(self, key: str) -> bool:
         return key in self._remember
+
+    def forget(self) -> None:
+        self._remember.clear()
 
     def close(self) -> None:
         for sub in self._subs:

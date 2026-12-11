@@ -33,6 +33,10 @@ class Settings:
     def get(self, key: str, default: Any = None) -> Any:
         return self._values.get(key, default)
 
+    def clear(self) -> None:
+        self._values = {}
+        self._file.unlink(missing_ok=True)
+
     def set(self, key: str, value: Any) -> bool:
         """False when it could not be written; it still holds until Harbor quits."""
         if value is None:

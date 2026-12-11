@@ -338,8 +338,20 @@ class App:
            and self.notifier.withdraw(f"asked:{event['key']}"))
         on(READ, clipboard.event)
         on(WRITE, clipboard.event)
+        on("was_reset", self._was_reset)
         on("connected", lambda _event: self._learn_abilities())
         on("recording", lambda event: self._recording(isinstance(event.get("recording"), dict)))
+
+    def _was_reset(self, event: dict) -> None:
+        """The service has deleted what it kept. The shell's own files go too, and setup starts over."""
+        left = list(event["left"])
+        for clear in (self.settings.clear, *([self.notifier.forget] if self.notifier else [])):
+            try:
+                clear()
+            except OSError:
+                left.append("Harbor's window settings could not be deleted.")
+        self.card.open("key", "setup" if self.card.can("setup") else "ask")
+        self.card.notice(" ".join(["Harbor was reset.", *left]), bad=bool(left))
 
     @staticmethod
     def _paste(done: Callable[[Any], Any]) -> None:
