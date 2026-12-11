@@ -11,6 +11,8 @@ The coordinator merges these into CHANGELOG.md and PRIVACY.md at each milestone.
 - **Study on Linux.** Add courses, files and pages, and make study material with your own Study key.
 - **Meet's notes on Linux.** Read a meeting's notes and follow-ups, and save them as a file.
 - **Passwords and keys** that can't be saved now say why, in one sentence, in Settings and in Study.
+- **Reset Harbor** says it is done only after Harbor has started again and confirmed it. Anything it couldn't delete is named.
+- **Before Harbor uses a cloud model**, it asks again if the address, the model or the work changed while you were reading the question.
 
 ## Privacy
 
@@ -22,7 +24,7 @@ On Linux:
 - **Study** works as the Study part of this policy says. The Study model is OpenRouter or the Gemini API, with your own key, or the cloud connection you already use if it is one of those two.
 - **A cloud model for everything** works also while Harbor's window is closed. Usually about four times a day, and in your quiet hours whenever something new arrives, the provider gets your recent emails and chats, the names in them, the titles and times of your events and reminders, and your to-dos, to prepare your Brief. In between, it gets your emails one at a time, going back up to 200 days, so Harbor can find reminders and facts about you in them. With Learn my routines on, it also gets event titles and facts about your routines. This background work uses the provider only with Everything on. Harbor says this and asks each time, before it is turned on. To stop it, turn off Everything in Settings › Models.
 - **What Harbor learned about you** is kept on this computer. Facts found only in your mail, and how you write, are never given to a cloud model with your questions. A short list of your routines can go with your question when a cloud model answers it.
-- **Meet** keeps no audio. If a cloud model handles everything, the sound and the words are sent to that provider, and the Meet page says so before you start.
+- **Meet** keeps no audio. If a cloud model handles everything, the sound and the words are sent to that provider, and the Meet page says so before you start and during the meeting. Until Harbor knows where the sound goes, a meeting can't be started.
 - **Files you save** (meeting notes, a research report, a report from Advanced) go where you choose, readable only by your user account. Harbor sends them nowhere.
 
 The section "Harbor for Linux (not yet released)" says the Linux build doesn't read mail, messages or calendars. That sentence has to go when the `mail`, `connect` and `calendar` parts are merged.
