@@ -63,7 +63,11 @@ def _forget_expired() -> None:
 
 
 def _look(region: str) -> dict:
+    from service.linux import capabilities
     from service.linux.desktop import screen
+    # The same picture as screen_capture: never while that tool is hidden, whatever hid it.
+    if hidden := capabilities.reason("screen_capture"):
+        return {"ok": False, "reason": hidden}
     _forget_expired()
     found = screen.look(region)
     if found.blocked or not found.image:

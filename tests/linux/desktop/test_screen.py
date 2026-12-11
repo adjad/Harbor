@@ -545,7 +545,24 @@ def test_old_looks_are_removed_and_discard_touches_only_ours(home, monkeypatch, 
 
 # -- the routes --------------------------------------------------------------------------------------
 
+def capture_is(monkeypatch, reason=""):
+    from service.linux import capabilities
+    monkeypatch.setattr(capabilities, "reason", lambda tool: reason if tool == "screen_capture" else "?")
+
+
+def test_look_takes_no_picture_while_screen_capture_is_hidden(home, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    capture_is(monkeypatch, "Screenshots are off here.")
+    monkeypatch.setattr(screen, "look", lambda *_: pytest.fail("it took a picture"))
+    app = FastAPI()
+    app.include_router(feature.routers()[0])
+    assert TestClient(app).post("/desktop/look", json={"region": "screen"}).json() == {
+        "ok": False, "reason": "Screenshots are off here."}
+
+
 def test_the_routes_hand_out_a_picture_by_a_random_id_that_expires(home, monkeypatch):
+    capture_is(monkeypatch)
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     on_desktop(monkeypatch, session("sway"), windows_=[w("org.gnome.Nautilus")])
@@ -571,6 +588,7 @@ def test_the_routes_hand_out_a_picture_by_a_random_id_that_expires(home, monkeyp
 
 
 def test_a_blocked_look_is_a_reason_not_an_id(home, monkeypatch):
+    capture_is(monkeypatch)
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     on_desktop(monkeypatch, session("sway"), windows_=[w("keepassxc")])
