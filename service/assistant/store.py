@@ -1839,8 +1839,10 @@ class AssistantStore:
                     or tick - self._refresh_pruned_at >= _REFRESH_PRUNE_EVERY_S):
                 self._refresh_pruned_at = tick
                 self._prune_refresh_events()
-            return [self._event(r) for r in self._db.execute(
-                "SELECT * FROM assistant_events WHERE state='pending' ORDER BY created_at,id")]
+            # A change this service carries out itself (Linux, outbox.py) is never the app's to see.
+            return [event for event in (self._event(r) for r in self._db.execute(
+                "SELECT * FROM assistant_events WHERE state='pending' ORDER BY created_at,id"))
+                    if not event["target"].get("in_service")]
 
     def event_attempt(self, event_id: str) -> bool:
         with self._write_transaction():

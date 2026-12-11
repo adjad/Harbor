@@ -744,6 +744,11 @@ async def lifespan(app: FastAPI):
         # Ends the trainer; its mail text goes with it. A cut stop is finished by
         # personal_style.recover at the next start.
         await step("style trainer", stop_trainer(), _SHUTDOWN_TRAINER_SECONDS)
+        if hostplatform.IS_LINUX:
+            # A send or calendar change under way finishes, or is reported unknown, before
+            # the tasks waiting for it are cancelled below.
+            from service.linux import executors
+            await step("actions", executors.finish(_SHUTDOWN_ACTIONS_SECONDS), _SHUTDOWN_ACTIONS_SECONDS + 1)
         if bridge_link is not None:
             bridge_link.stop()
         recovery_task.cancel()
@@ -1213,6 +1218,7 @@ _quitting = False
 _SHUTDOWN_TRAINER_SECONDS = 1.0
 _SHUTDOWN_TASKS_SECONDS = 1.0
 _SHUTDOWN_STEP_SECONDS = 0.5
+_SHUTDOWN_ACTIONS_SECONDS = 3.0     # Linux only; the launcher waits longer than the Mac app does
 _quit_streams: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
 
 
@@ -6253,8 +6259,8 @@ def _mount_linux_routers(target: FastAPI) -> None:
     none of them can take over a route above."""
     from service.linux import capabilities
     from service.linux.api import router as linux_router
-    for linux_route in (linux_router, *capabilities.routers()):
-        target.include_router(linux_route)
+    target.include_router(linux_router)
+    capabilities.mount(target)
 
 
 if _linux_host():

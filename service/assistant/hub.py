@@ -82,7 +82,7 @@ class Hub:
         def tell(callback) -> None:
             try:
                 callback(dict(event))
-            except Exception:  # noqa: BLE001 - a listener never breaks the publisher or the next one
+            except (Exception, SystemExit):  # noqa: BLE001 - never breaks the publisher or the next one
                 logging.getLogger(__name__).exception("a listener for %s failed", event.get("type"))
         for loop, callback in list(self._listeners.get(event.get("type"), ())):
             try:
