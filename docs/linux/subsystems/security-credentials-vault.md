@@ -573,7 +573,7 @@ This section adds the rules for the two forms and for the policy tables.
     startup file or to Harbor's data, which is pointed back.
   - Data and keyring folders are never moved. Harbor makes its own before a command, so they are
     hidden. A keyring folder that appears while a command runs can be seen by that one command.
-  - Landlock has no rule for modes, owners and times. Where this form is used, a command can
+  - Landlock has no rule for modes and times. Where this form is used, a command can
     `chmod` files in Harbor's folder while it runs. Harbor puts the modes back when it ends. In an
     archive install the same holds for Harbor's program files, and there they are not put back:
     the person installs Harbor again.

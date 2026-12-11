@@ -30,7 +30,7 @@ docker exec "$name" test -S /run/user/1234/bus || { docker exec "$name" journalc
 failed=0
 for form in "$@"; do
     echo "== $image, $form"
-    docker exec -u tester -w /home/tester -e HOME=/home/tester -e LANG=C.UTF-8 -e PYTHONDONTWRITEBYTECODE=1 \
+    docker exec -u tester -w /home/tester -e HOME=/home/tester -e RUNNER_TEMP=/home/tester -e LANG=C.UTF-8 -e PYTHONDONTWRITEBYTECODE=1 \
         -e XDG_RUNTIME_DIR=/run/user/1234 -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1234/bus \
         -e HARBOR_NEEDS_SYSTEMD=258 \
         "$name" "$python/bin/python" "$repo/linux/jail/jail_live_check.py" "$form" || failed=1
