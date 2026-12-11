@@ -40,7 +40,8 @@ inner() {
       export WAYLAND_DISPLAY=wayland-0
       python3 "$here/drive_extension.py" || return 1
       GTK_A11Y=none XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland python3 "$here/../shell/drive_card.py" \
-        --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR" || return 1
+        --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR" \
+        || { echo "--- GNOME Shell's log"; tail -n 60 "$HARBOR_SHELL_LOG"; return 1; }
       removal
       return $?
     fi
