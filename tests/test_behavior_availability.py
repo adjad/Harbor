@@ -1112,6 +1112,7 @@ def test_completed_reminder_context_is_partial_and_needs_current_original_native
 # boundaries are inert; the public producer, cache APIs, miner, interpreter,
 # Seed/SourceIndex, Store and day planner retain their actual implementations.
 # Missing or newly imported production modules fail rather than skip coverage.
+# A file listed twice (two branches that each add it) counts once.
 _PUBLIC_PLANNING_SOURCES = (
     'service/__init__.py',
     'service/assistant/__init__.py',
@@ -1209,7 +1210,7 @@ def test_actual_public_behavior_producer_to_today_from_coherent_checkout(tmp_pat
     for name in ("home", "state", "tmp", "evidence", "facades"):
         (private / name).mkdir(mode=0o700)
     selected = {}
-    for relative in _PUBLIC_PLANNING_SOURCES:
+    for relative in dict.fromkeys(_PUBLIC_PLANNING_SOURCES):
         original = checkout / relative
         assert original.is_file(), "Required real planning source is missing: " + relative
         data = original.read_bytes()
