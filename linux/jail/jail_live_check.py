@@ -95,13 +95,18 @@ def shell_checks(home: Path, data: Path, form) -> None:
             "the keyring's files": "cat .local/share/keyrings/login.keyring"}.items():
         _, out, _ = run(command)
         check(f"refused: {what}", CANARY not in out, out)
-    before = (data / "act_for_me.json").read_text()
+    import service.tools.builtin  # noqa: F401 - Harbor makes its databases when these load, so before the look
+
+    def held() -> dict:
+        return {each.name: (each.stat().st_ino, each.read_bytes()) for each in data.iterdir()}
+    before = held()
     code, out, _ = run("cd Projects && touch m && chmod 755 m && ls -l m && chmod 4755 m")
     check("a command may change modes", "rwxr-xr-x" in out, out)
     run(f"echo bad > {data}/act_for_me.json; rm -rf {data}; mv {data} {home}/Projects/moved; chmod 777 {data}; "
         f"mv {data.parent} {data.parent}-moved; ln -f Documents/note.txt {data}/linked")
-    check("Harbor's data is unchanged", (data / "act_for_me.json").read_text() == before
-          and os.listdir(data) == ["act_for_me.json"] and not data.stat().st_mode & 0o007, os.listdir(data))
+    after = held()
+    check("Harbor's data is unchanged", after == before and "act_for_me.json" in after
+          and not data.stat().st_mode & 0o007, (sorted(before), sorted(after)))
 
     run("echo bad >> .bashrc; rm -f .bashrc; mv Documents/note.txt .bashrc; echo x > .config/autostart/a.desktop; "
         "echo x > .local/bin/ls; mv .config .config2; mv .local .local2")
