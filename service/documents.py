@@ -187,8 +187,11 @@ def _kill_group(child) -> None:
 _ATTACHMENT_CHILD = ("import sys; sys.path.insert(0, %r); "
                      "from service.attachment_child import main; main()") % _ROOT
 _NO_READER = "Harbor couldn't start its document reader. Try again in a moment."
-LINUX_NO_SANDBOX = ("Harbor reads documents only inside macOS's sandbox, which it doesn't have "
-                    "on Linux yet, so this document wasn't read.")
+LINUX_NO_SANDBOX = ("Harbor reads documents only inside a sandbox, and none works on this computer, so "
+                    "this document wasn't read. Installing the bubblewrap package may fix it.")
+# Jobs that get a private folder to write in (run_attachment_child).
+_WORKDIR_JOBS = ("tiles", "ocr_images", "audio")
+_LINUX_WORKDIR_JOBS = (*_WORKDIR_JOBS, "video", "office")
 
 # Run the reader children under sandbox-exec (child_profile). Where a sandbox can't
 # be applied (_contained) that is logged once, and only the person's own files are read.
@@ -202,6 +205,8 @@ NO_SANDBOX_FOR_OTHERS = ("Harbor opens files from other people only inside macOS
                          "then try again.")
 # The one folder the child of this call may write (run_attachment_child's private directory).
 _WORKDIR: contextvars.ContextVar[str | None] = contextvars.ContextVar("document_child_workdir", default=None)
+# Folders the child of this call may also read (Linux; run_attachment_child).
+_LINUX_READS: contextvars.ContextVar[tuple] = contextvars.ContextVar("document_child_reads", default=())
 _CHILD_DEVICES = ['(literal "/dev/null")', '(literal "/dev/zero")', '(literal "/dev/stdout")',
                   '(literal "/dev/stderr")', '(literal "/dev/dtracehelper")', '(literal "/dev/tty")',
                   '(regex #"^/dev/fd/")']
@@ -376,8 +381,12 @@ def _contained(argv: list[str], workdir: str | None) -> list[str]:
     global _sandbox_ok
     from service import hostplatform
     if hostplatform.IS_LINUX:
-        # No reader sandbox on Linux yet: refuse rather than read a document unguarded.
-        raise ValueError(LINUX_NO_SANDBOX)
+        # Someone else's file or the person's own: without the sandbox it is not read.
+        from service.linux import sandbox
+        try:
+            return sandbox.reader(argv, workdir, read=_LINUX_READS.get())
+        except sandbox.Unavailable:
+            raise ValueError(LINUX_NO_SANDBOX) from None
     if not CHILD_SANDBOX:
         return argv
     if _sandbox_ok is None:
@@ -411,19 +420,27 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
     runs (still one at a time) only where a sandbox forbids starting a child. The child
     may write only the folder _WORKDIR names (child_profile).
     """
+    from service import hostplatform
     deadline = time.monotonic() + timeout
     try:
         await asyncio.wait_for(_ONE_AT_A_TIME.acquire(), timeout)
     except (TimeoutError, asyncio.TimeoutError):
         raise ValueError(TOO_SLOW) from None
     try:
+        command, env = [sys.executable, "-I", "-B", "-c", code, *argv], _CHILD_ENV
+        if hostplatform.IS_LINUX:
+            # Off the loop: the first use proves the sandbox, which takes a moment.
+            command = await asyncio.to_thread(_contained, command, _WORKDIR.get())
+            home = _WORKDIR.get() or "/"
+            env = {**_CHILD_ENV, "HOME": home, "TMPDIR": _WORKDIR.get() or "/tmp"}
+        else:
+            command = _contained(command, _WORKDIR.get())
         try:
             child = await asyncio.create_subprocess_exec(
-                *_contained([sys.executable, "-I", "-B", "-c", code, *argv], _WORKDIR.get()),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=_CHILD_ENV, start_new_session=True)
+                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env=env, start_new_session=True)
         except OSError:
-            if fallback is None:
+            if fallback is None or hostplatform.IS_LINUX:
                 raise ValueError(_NO_READER) from None
             return await fallback(max(0.1, deadline - time.monotonic()))
         too_big = False
@@ -455,6 +472,10 @@ async def run_child(code: str, argv: list[str], data: bytes, *, timeout: float, 
         _ONE_AT_A_TIME.release()
     if too_big:
         raise ValueError(extract.TOO_COMPLEX)
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox
+        if sandbox.failed(child.returncode):
+            raise ValueError(LINUX_NO_SANDBOX)
     try:
         result = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -476,11 +497,19 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
     `part` (the file number `eml` listed) is the last argv item, after an empty directory slot when there is none.
     """
     argv = [job, PurePath(name or "").name[:200]]
+    from service import hostplatform
     workdir = None
-    token = None
+    token = reads = None
+    where = None
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox
+        from service.paths import MOE_DIR
+        where = sandbox.work_root()         # /tmp is open to every command
+        if job == "ocr":
+            reads = _LINUX_READS.set((MOE_DIR / "models" / "ocr",))
     try:
-        if job in ("tiles", "ocr_images", "audio"):
-            workdir = tempfile.mkdtemp(prefix="harbor-picture-")
+        if job in (_LINUX_WORKDIR_JOBS if hostplatform.IS_LINUX else _WORKDIR_JOBS):
+            workdir = tempfile.mkdtemp(prefix="harbor-picture-", dir=where)
             os.chmod(workdir, 0o700)
             argv.append(workdir)
             token = _WORKDIR.set(workdir)
@@ -490,6 +519,8 @@ async def run_attachment_child(job: str, name: str, data: bytes, *, timeout: flo
             argv.append(str(int(part)))
         return await run_child(_ATTACHMENT_CHILD, argv, data, timeout=timeout)
     finally:
+        if reads is not None:
+            _LINUX_READS.reset(reads)
         if token is not None:
             _WORKDIR.reset(token)
         if workdir:

@@ -536,7 +536,7 @@ def test_mac_only_reason_is_empty_on_macos(as_macos):
     assert all(hostplatform.mac_only_reason(name) == "" for name in hostplatform.MAC_ONLY_TOOLS)
 
 
-def test_skill_tools_are_not_offered_on_linux(monkeypatch):
+def test_skill_tools_are_not_offered_on_linux_without_a_sandbox(monkeypatch):
     from pathlib import Path
     import service.skills as skills
     from service.skills import tools as skill_tools
@@ -548,33 +548,12 @@ def test_skill_tools_are_not_offered_on_linux(monkeypatch):
         monkeypatch.setattr(hostplatform, "IS_LINUX", False)
         assert skill_tools.register_skill_tools({"fixture-linux": skill}) == ["fixture_linux_tool"]
         monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+        monkeypatch.setattr("service.linux.sandbox.known", lambda: ("missing", None))
         assert skill_tools.register_skill_tools({"fixture-linux": skill}) == []
         assert "fixture_linux_tool" not in REGISTRY
     finally:
         monkeypatch.setattr(hostplatform, "IS_LINUX", False)
         skill_tools.register_skill_tools({})
-
-
-def test_sandboxes_refuse_on_linux(as_linux):
-    from service import documents
-    from service.safety import shell_sandbox
-    from service.skills import sandbox
-    with pytest.raises(shell_sandbox.GuardUnavailable):
-        shell_sandbox.contain(["/bin/sh", "-c", "true"])
-    assert "Linux" in sandbox.refusal()
-    with pytest.raises(ValueError, match="Linux"):
-        documents._contained(["python3"], None)
-
-
-def test_run_shell_reports_the_refusal_on_linux(as_linux, monkeypatch):
-    from types import SimpleNamespace
-    from service.safety import policy
-    from service.tools import builtin
-    monkeypatch.setattr(policy, "decide", lambda *a, **k: SimpleNamespace(
-        tier=policy.Tier.ALLOW, reason="", shell_argv=None, delete_targets=None))
-    ran = []
-    monkeypatch.setattr(builtin.subprocess, "run", lambda *a, **k: ran.append(a))
-    assert "Linux" in str(builtin.run_shell("echo hi")) and ran == []
 
 
 def test_linux_hardware_reads_proc(tmp_path):

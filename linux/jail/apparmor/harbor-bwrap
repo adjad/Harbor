@@ -1,0 +1,14 @@
+# Ubuntu 23.10 and later give a program that makes a user namespace no rights inside it
+# unless a profile allows that program by path. Bubblewrap can't build a sandbox without
+# them. This allows Harbor's own copy of bubblewrap and no other program.
+#
+# The package installs this as /etc/apparmor.d/harbor-bwrap, and the copy as
+# /usr/lib/harbor/harbor-bwrap (a link would not do: the kernel matches the real path).
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile harbor-bwrap /usr/lib/harbor/harbor-bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/harbor-bwrap>
+}

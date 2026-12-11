@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from service.linux import secrets
+from service.linux import sandbox, secrets
 
 AREA = "security"
 _BODY_LIMIT = 16 * 1024
@@ -25,13 +25,40 @@ router = APIRouter(prefix="/linux/secrets")
 
 
 def tools() -> dict[str, str]:
-    return {}
+    """Everything that runs a program the model or somebody else chose."""
+    why = sandbox.reason()
+    return dict.fromkeys(("run_shell", "use_skill", "create_tool", "harbor_skills"), why)
 
 
 def doctor() -> list[tuple[str, str, str]]:
     state = secrets.status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")
-    return [("Passwords", grade, state["detail"])]
+    return [("Passwords", grade, state["detail"]), _sandbox_row()]
+
+
+def _sandbox_row() -> tuple[str, str, str]:
+    state, form = sandbox.known()
+    if form is None:
+        said = sandbox.NOT_YET if state == "checking" else sandbox.NOT_HERE
+        return ("Command sandbox", "limited" if state == "checking" else "missing", said)
+    limits = []
+    if not form.ports:
+        limits.append("this system is too old to let commands and skills use the internet safely, so they can't")
+    if form.name == "landlock":
+        limits.append("commands can't make new files directly in your home folder, only in the folders inside it; "
+                      "installing bubblewrap lifts that where the system allows it")
+    if not form.scope:
+        limits.append("a command's total memory isn't limited")
+    if not limits:
+        return ("Command sandbox", "ok", "Commands, skills and document readers run in a sandbox.")
+    return ("Command sandbox", "limited", "Commands, skills and document readers run in a sandbox, but "
+            + "; ".join(limits) + ".")
+
+
+def start(app) -> None:
+    """Prove the sandbox in the background; check() tells the tool list when it knows."""
+    from service.linux import capabilities
+    capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 
 def routers() -> list:
