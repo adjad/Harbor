@@ -824,6 +824,8 @@ def status() -> dict:
                "calendar": has_calendar(email, item), **C.account_status(email),
                **_tasks_status(email, item)}
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
+        if _linux() and row["client_source"] == "builtin":
+            rows[-1]["disconnect_note"] = DISCONNECT_ELSEWHERE.format(email=email)
     for email, why in unread_accounts().items():
         rows.append({"email": email, "workspace": False, "workspace_full": False, "workspace_requested": False,
                      "workspace_declined": [], "last_headers_sync": None, "fresh": False, "last_error": why,
@@ -832,7 +834,9 @@ def status() -> dict:
                      "state": "attention", "message": why, "detail": why, "note": ""})
     first = rows[0] if rows else {}
     _, _, source = resolve_client(cfg)
+    elsewhere = any("disconnect_note" in row for row in rows)
     return {"connected": bool(accounts), "email": first.get("email", ""), "accounts": rows,
+            **({"reset_note": RESET_ELSEWHERE} if elsewhere else {}),
             # client_id is only ever the user's own client; the built-in one is
             # reported by its source alone, and no secret is ever returned.
             "client_id": cfg.get("client_id", ""), "has_secret": bool(cfg.get("client_secret")),
@@ -2101,6 +2105,9 @@ async def run() -> None:
 
 CLIENT_SECRET_REF = "client_secret_ref"
 LEFT_KEY = "left_in_store"
+# Names of sign-ins stored and never used: deleted without asking Google, because ending one would
+# end every sign-in of that person with this Google project, on their other computers too.
+UNUSED_KEY = "unused_in_store"
 LEFT_NAME = re.compile(r"google(?:-client)?:[0-9a-f]{64}")      # anything else in that list is dropped
 LINUX_HOLD_S = 30.0           # between tries that nobody asked for
 REVOKE_HOLD_S = 600.0         # the same, for asking a Google that couldn't be reached
@@ -2110,12 +2117,19 @@ SIGNIN_NOT_SAVED = "Your Google sign-in could not be saved. Try again."
 NEEDS_UNLOCK = "Your saved passwords are locked. Unlock them in Settings, then try again."
 NOT_READ_YET = "Harbor hasn't opened this account's saved sign-in yet. Try again in a moment."
 TOKEN_GONE = "This account's saved sign-in is no longer in your saved passwords. Connect Google again."
+# For the confirmations before Disconnect and Reset on Linux, with Harbor's built-in Google app:
+# Google ends a person's sign-ins to that app everywhere at once, so the Mac's go too.
+DISCONNECT_ELSEWHERE = ("Disconnecting also signs Harbor out of {email} on your other computers, such as your Mac. "
+                        "You can connect it again there.")
+RESET_ELSEWHERE = "Resetting also signs Harbor out of your Google accounts on your other computers."
+TOKEN_UNUSABLE = "This account's saved sign-in couldn't be used. Connect Google again."
 GRANT_LEFT = ("Google may still list Harbor as connected. You can remove it at "
               "myaccount.google.com/permissions, which also disconnects Harbor on your other computers.")
 
 _client_secrets: dict[str, str] = {}      # name -> client secret, as the store read it back
 _ended: dict[str, str] = {}               # token's name -> what Google last said about ending it
 _tokens_gone: set[str] = set()            # addresses whose token the store says it doesn't have
+_tokens_unusable: set[str] = set()        # addresses whose item in the store holds another token
 _secrets_gone: set[str] = set()           # names of client secrets the store says it doesn't have
 _elsewhere: set[str] = set()              # left names this store doesn't have and the one before it may
 _signin_note = ""                         # a sign-in that came to nothing and may still be listed at Google
@@ -2215,9 +2229,9 @@ def _names(raw: dict) -> set[str]:
     return _secret_refs(raw) | {_token_name(email) for email in _keychain_emails(raw)}
 
 
-def _left(raw: dict) -> set[str]:
-    """What gmail.json says is still to be deleted from the store."""
-    names = raw.get(LEFT_KEY)
+def _left(raw: dict, key: str = LEFT_KEY) -> set[str]:
+    """What gmail.json says is still to be deleted from the store, after ending it at Google."""
+    names = raw.get(key)
     return {name for name in names if isinstance(name, str) and LEFT_NAME.fullmatch(name)} if isinstance(
         names, list) else set()
 
@@ -2233,13 +2247,36 @@ def _write_names(out: dict, old: dict, add: set[str] | frozenset[str] = frozense
     """Write gmail.json in place of `old`. Every name it stops using is left to delete.
     Nothing left to say: no file. Both locks held."""
     left = (_left(old) | add | _names(old)) - _names(out)
+    unused = (_unused(old) | _unused(out)) - left - _names(out)
     out.pop(LEFT_KEY, None)
+    out.pop(UNUSED_KEY, None)
     if left:
         out[LEFT_KEY] = sorted(left)
+    if unused:
+        out[UNUSED_KEY] = sorted(unused)
     if out:
         _write_file(out)
     else:
         CONFIG_PATH.unlink(missing_ok=True)
+
+
+def _unused(raw: dict) -> set[str]:
+    """What gmail.json says is still to be deleted from the store, without asking Google."""
+    return _left(raw, UNUSED_KEY)
+
+
+def _odd_lists(raw: dict) -> bool:
+    """Whether either list holds something that can't be a name, or a name twice."""
+    return any(raw.get(key, []) != sorted(_left(raw, key)) for key in (LEFT_KEY, UNUSED_KEY))
+
+
+def note_unused(names: set[str]) -> None:
+    """Names of a sign-in that is being stored and isn't used yet. Listed before it is stored."""
+    with _history_config_lock, _file_lock():
+        old = _read_file()
+        names -= _left(old) | _names(old)      # a disconnect's own list wins: it ends it at Google
+        if names - _unused(old):
+            _write_names({**json.loads(json.dumps(old)), UNUSED_KEY: sorted(_unused(old) | names)}, old)
 
 
 def note_left(names: set[str]) -> None:
@@ -2253,7 +2290,7 @@ def note_left(names: set[str]) -> None:
 def _holds_secrets(raw: dict) -> bool:
     """Whether gmail.json has, or names, a secret. Looks at the data alone: a file without
     accounts loads neither the store nor hostplatform."""
-    return bool(_left(raw) or _plain_secrets(raw) or _secret_refs(raw) or _keychain_emails(raw))
+    return bool(_left(raw) or _unused(raw) or _plain_secrets(raw) or _secret_refs(raw) or _keychain_emails(raw))
 
 
 def make_private(path: Path) -> None:
@@ -2268,8 +2305,8 @@ def make_private(path: Path) -> None:
 
 def _linux_waiting(raw: dict) -> bool:
     """Whether a worker has something to move, delete or read (asks the store nothing)."""
-    left = _left(raw) - _elsewhere             # asked once each time the store opens
-    if raw.get(LEFT_KEY, []) != sorted(_left(raw)):
+    left = (_left(raw) | _unused(raw)) - _elsewhere          # asked once each time the store opens
+    if _odd_lists(raw):
         return True                            # something in the list isn't a name
     if left:
         from service import google_workspace
@@ -2396,8 +2433,8 @@ def _delete_unused(last_try: set[str] | frozenset[str] = frozenset()) -> None:
     `last_try`. One name the store refuses doesn't stop the others. Worker only, _sync_lock held."""
     with _history_config_lock:
         raw = _read_file()
-    left = _left(raw)
-    if raw.get(LEFT_KEY, []) != sorted(left):
+    ending, left = _left(raw), _left(raw) | _unused(raw)
+    if _odd_lists(raw):
         with _history_config_lock, _file_lock():
             old = _read_file()
             _write_names(dict(old), old)
@@ -2413,7 +2450,7 @@ def _delete_unused(last_try: set[str] | frozenset[str] = frozenset()) -> None:
                 if _keyring_hidden() and not store.exists(SERVICE, name):
                     _elsewhere.add(name)       # stays listed, so Reset can say so
                     continue
-            if name.startswith(TOKEN_PREFIX) and not _end_signin(name, name in last_try):
+            if name in ending and name.startswith(TOKEN_PREFIX) and not _end_signin(name, name in last_try):
                 continue
             with _store_errors() as store:
                 store.delete(SERVICE, name)
@@ -2426,8 +2463,8 @@ def _delete_unused(last_try: set[str] | frozenset[str] = frozenset()) -> None:
     if done:
         with _history_config_lock, _file_lock():
             old = _read_file()
-            out = {**old, LEFT_KEY: []}
-            _write_names(out, {**old, LEFT_KEY: sorted(_left(old) - done)})
+            out = {**old, LEFT_KEY: [], UNUSED_KEY: sorted(_unused(old) - done)}
+            _write_names(out, {**old, LEFT_KEY: sorted(_left(old) - done), UNUSED_KEY: sorted(_unused(old) - done)})
     if refused:
         raise refused
 
@@ -2486,14 +2523,15 @@ def empty_store() -> tuple[int, int, int, bool]:
             raw = _read_file()
         kept = missing = unended = 0
         secret_kept = False
-        for name in sorted((_left(raw) | _names(raw) | {google_workspace.client_secret_ref()}) - {""}):
+        unused = _unused(raw) - _left(raw) - _names(raw)
+        for name in sorted((_left(raw) | unused | _names(raw) | {google_workspace.client_secret_ref()}) - {""}):
             signin = name.startswith(TOKEN_PREFIX)
             try:
                 with _store_errors() as store:
                     found = store.exists(SERVICE, name)
                     if found:
                         _ended[name] = "unreadable"
-                        if signin:
+                        if signin and name not in unused:
                             with contextlib.suppress(StoreRefused):
                                 _end_signin(name, True)
                         store.delete(SERVICE, name)
@@ -2503,7 +2541,7 @@ def empty_store() -> tuple[int, int, int, bool]:
                 continue
             missing += signin and not found
             secret_kept = secret_kept or (not signin and not found and _keyring_hidden())
-            unended += signin and found and _ended.get(name) not in ENDED
+            unended += signin and found and name not in unused and _ended.get(name) not in ENDED
             forget_item(name)
             _client_secrets.pop(name, None)
         # Never moved into the store, because it was locked or isn't there.
@@ -2567,6 +2605,11 @@ def _read_token(email: str, entry: dict) -> str | None:
             store.get(google_tokens.SERVICE, google_tokens.account_name(email))
         raise StoreRefused(NEEDS_UNLOCK)       # it answers again: google_tokens asks it soon
     (_tokens_gone.discard if token else _tokens_gone.add)(email)
+    _tokens_unusable.discard(email)
+    if not token:
+        with _store_errors() as store:         # there, but not the one gmail.json names
+            if store.exists(google_tokens.SERVICE, google_tokens.account_name(email)):
+                _tokens_unusable.add(email)
     return token
 
 
@@ -2580,7 +2623,8 @@ def unread_accounts() -> dict[str, str]:
         raw = _read_file()
     gone = _tokens_gone | {email for item, email in _token_slots(raw)
                            if (item.get(CLIENT_SECRET_REF) or raw.get(CLIENT_SECRET_REF)) in _secrets_gone}
-    return {email: TOKEN_GONE if email in gone else _linux_problem or NOT_READ_YET
+    return {email: TOKEN_UNUSABLE if email in _tokens_unusable else TOKEN_GONE if email in gone
+            else _linux_problem or NOT_READ_YET
             for email in sorted(named_accounts() - set(usable))}
 
 
@@ -2595,6 +2639,7 @@ def _load_linux(raw: dict) -> dict:
     still in the file is never used."""
     data = json.loads(json.dumps(raw))
     data.pop(LEFT_KEY, None)
+    data.pop(UNUSED_KEY, None)
     incomplete = set()
     for item in _entries(data):
         ref, plain = item.pop(CLIENT_SECRET_REF, None), item.get("client_secret")
@@ -2680,7 +2725,7 @@ def _store_signin(email: str, client_secret: str, token: str) -> None:
         entry = next((item for item, name in _token_slots(_read_file()) if name == email), {})
         previous = _read_token(email, entry) if entry.get(TOKEN_STORE_KEY) == KEYCHAIN else None
         _unsaved_signin = (email, token, previous, _secret_ref(client_secret) if client_secret else "")
-        note_left(_saving_names())             # so a crash from here on leaves nothing unnamed
+        note_unused(_saving_names())           # so a crash from here on leaves nothing unnamed
         if client_secret:
             store_client_secret(client_secret)
         _store_token(email, token)
@@ -2703,7 +2748,7 @@ def _undo_unsaved_signin() -> None:
                 _store_token(email, previous)
         elif not google_tokens.delete(email) and not entry:
             with contextlib.suppress(OSError):
-                note_left({_token_name(email)})
+                note_unused({_token_name(email)})
     _linux_sync()
 
 
@@ -3003,6 +3048,7 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
                       "accounts": accounts})
         _answered["saved"] = True
         _tokens_gone.discard(email)
+        _tokens_unusable.discard(email)
         try:
             from service import google_workspace
             google_workspace.sync_credentials(accounts, refresh=(email,))

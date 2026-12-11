@@ -186,7 +186,7 @@ def restart():
     wait()
     T.forget_cache()
     G._pending_deletes.clear()
-    for name in ("_client_secrets", "_ended", "_tokens_gone", "_secrets_gone", "_elsewhere", "_answered"):
+    for name in ("_client_secrets", "_ended", "_tokens_gone", "_tokens_unusable", "_secrets_gone", "_elsewhere", "_answered"):
         getattr(G, name).clear()
     G._linux_problem, G._linux_hold_until, G._unsaved_signin = "", 0.0, None
     G._revoke_hold_until, G._signin_note = 0.0, ""
@@ -273,9 +273,9 @@ def saved():
     return json.loads(G.CONFIG_PATH.read_text())
 
 
-def only_left(email, secret):
+def only_left(email, secret, key=G.UNUSED_KEY):
     """gmail.json holds nothing but the names of what may still be in the store."""
-    return saved() == {G.LEFT_KEY: sorted([T.account_name(email), G._secret_ref(secret)])}
+    return saved() == {key: sorted([T.account_name(email), G._secret_ref(secret)])}
 
 
 def tokens():
@@ -473,6 +473,71 @@ def test_a_store_that_fails_while_saving_fails_the_sign_in_in_its_own_words(worl
     assert not G.CONFIG_PATH.exists() and world.store.token() is None and world.store.secret() is None
 
 
+def full_once_named(real):
+    """A disk that fills up just as gmail.json would name the account."""
+    def write(data):
+        if data.get("accounts"):
+            raise OSError("no space")
+        real(data)
+    return write
+
+
+def test_a_sign_in_that_could_not_be_undone_is_deleted_without_asking_google(world, monkeypatch):
+    """Ending it at Google would also end this person's sign-in on their Mac."""
+    real = S.delete
+
+    def refused(service, account, **kwargs):
+        if account == T.account_name(ME):
+            raise S.SecretsUnavailable("The keyring can't say.")
+        return real(service, account, **kwargs)
+    with monkeypatch.context() as broken:
+        broken.setattr(G, "_write_file", full_once_named(G._write_file))
+        broken.setattr(S, "delete", refused)
+        assert sign_in(world) != ""
+    assert world.store.token() == NEW and saved() == {G.UNUSED_KEY: [T.account_name(ME)]}
+    restart()
+    G.load_config()
+    assert world.store.token() is None and not G.CONFIG_PATH.exists() and world.google.asked_to_end == []
+
+
+def test_a_disconnect_left_to_finish_still_ends_the_sign_in_at_google(world):
+    """It was the person's own choice, so a failed sign-in after it doesn't change that."""
+    sign_in(world)
+    world.store.lock()
+    restart()
+    asyncio.run(G.disconnect(ME))
+    G.note_unused({T.account_name(ME)})
+    assert G.UNUSED_KEY not in saved()
+    world.store.unlock()
+    G.load_config()
+    assert world.google.asked_to_end == [NEW] and world.store.token() is None
+
+
+def test_reset_deletes_a_never_used_sign_in_without_asking_google(world):
+    G.note_unused({T.account_name(ME)})
+    S.set(T.SERVICE, T.account_name(ME), NEW)
+    count, said = reset_google()
+    assert world.store.token() is None and world.google.asked_to_end == [] and said == ""
+
+
+def test_a_reconnect_whose_old_sign_in_could_not_be_put_back(world, monkeypatch):
+    sign_in(world, ME, OLD)
+    real = S.set
+
+    def refused(service, account, value, *args, **kwargs):
+        if value == OLD:
+            raise S.SecretsUnavailable("The keyring can't say.")
+        return real(service, account, value, *args, **kwargs)
+    with monkeypatch.context() as broken:
+        broken.setattr(G, "_write_file", lambda data: (_ for _ in ()).throw(OSError("no space")))
+        broken.setattr(S, "set", refused)
+        assert sign_in(world, ME, NEW) != ""
+    restart()
+    G.load_config()
+    assert G.unread_accounts() == {ME: G.TOKEN_UNUSABLE} and G.status()["accounts"][0]["message"] == G.TOKEN_UNUSABLE
+    assert sign_in(world, ME, NEW) == "" and G.unread_accounts() == {}
+
+
 def test_a_failed_reconnect_keeps_the_sign_in_that_was_there(world):
     sign_in(world, ME, OLD)
     before = G.CONFIG_PATH.read_bytes()
@@ -545,8 +610,8 @@ def test_a_crash_between_storing_and_writing(world, monkeypatch):
     monkeypatch.setattr(G, "_write_file", real)
     restart()
     assert only_left(ME, SECRET) and world.store.token() == NEW and not world.google.asked_to_end
-    assert G.connected_accounts() == {}        # the next start ends it, there and here
-    assert world.google.asked_to_end == [NEW] and world.store.token() is None and world.store.secret() is None
+    assert G.connected_accounts() == {}        # the next start deletes it, and Google isn't asked
+    assert world.google.asked_to_end == [] and world.store.token() is None and world.store.secret() is None
     assert not G.CONFIG_PATH.exists()
     assert sign_in(world) == "" and tokens() == {ME: (NEW, SECRET)}
     world.disk.clean()
@@ -700,6 +765,20 @@ def test_a_client_secret_the_store_no_longer_has_is_said_to_be_gone(world):
     world.store.lock()
     T.forget_cache()                           # locked is not the same as gone
     assert G.unread_accounts()[OTHER] != G.TOKEN_GONE
+
+
+def test_the_confirmations_say_the_other_computers_are_signed_out_too(world, monkeypatch):
+    """Only with Harbor's own Google app: a person's own app is theirs alone."""
+    sign_in(world, client_source="builtin")
+    sign_in(world, OTHER, OLDER, SECRET_2)
+    status = G.status()
+    notes = {row["email"]: row.get("disconnect_note") for row in status["accounts"]}
+    assert notes == {ME: G.DISCONNECT_ELSEWHERE.format(email=ME), OTHER: None}
+    assert ME in notes[ME] and "other computers" in notes[ME] and status["reset_note"] == G.RESET_ELSEWHERE
+    asyncio.run(G.disconnect(ME))
+    assert "reset_note" not in G.status()
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert all("disconnect_note" not in row for row in G.status()["accounts"])
 
 
 def test_linux_names_only_what_it_asks_for(world, monkeypatch):
