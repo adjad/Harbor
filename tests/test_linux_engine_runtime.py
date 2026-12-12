@@ -1237,6 +1237,18 @@ def test_search_does_not_start_without_the_memory_for_it(quiet_bench):
     assert bench.starts() == []
 
 
+def test_search_leaves_the_live_reserve_free_too(quiet_bench):
+    """Enough free for the search model alone, but not with the live reserve left beside it."""
+    bench = quiet_bench
+    bench.here.add(SEARCH)
+    reserve = choose.live_reserve_mb(Memory(7700, 0))
+    bench.memory = Memory(7700, runtime.EMBED_WORKING_MB + reserve // 2)
+    assert bench.memory.usable_mb >= runtime.EMBED_WORKING_MB
+    with pytest.raises(runtime.NotEnoughMemory, match="search by meaning"):
+        bench.runtime.lease(runtime.EMBED)
+    assert bench.starts() == []
+
+
 # -- one chat model, and nothing left behind ---------------------------------------------------------
 
 LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux's /proc and prctl")

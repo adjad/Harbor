@@ -14,6 +14,8 @@ import json
 import logging
 import math
 import os
+import re
+import stat
 import threading
 from pathlib import Path
 from typing import Mapping
@@ -35,12 +37,18 @@ def config_path(environ: Mapping[str, str] = os.environ) -> Path:
     return folder / "harbor" / "engine.json"
 
 
+_DIGITS = re.compile(r"[0-9]{1,3}")         # ASCII only: str.isdigit() also takes "²" and "①"
+CONFIG_MOST_BYTES = 64 * 1024
+
+
 def layers_value(value) -> str | None:
     """ "auto", "all" or a number of layers, as --gpu-layers takes it; None: not one of these."""
     if type(value) is int and 0 <= value <= 999:
         return str(value)
-    if isinstance(value, str) and (value in (AUTO, "all") or (value.isdigit() and int(value) <= 999)):
-        return str(int(value)) if value.isdigit() else value
+    if isinstance(value, str) and value in (AUTO, "all"):
+        return value
+    if isinstance(value, str) and _DIGITS.fullmatch(value):
+        return str(int(value))
     return None
 
 
@@ -51,12 +59,45 @@ def context_value(value) -> int | None:
     return None
 
 
+def _field(name: str, value):
+    if name in ("model", "device"):
+        return value if isinstance(value, str) and value.strip() and len(value) <= 300 else None
+    return layers_value(value) if name == "layers" else context_value(value)
+
+
+_read_cache: dict[Path, tuple[tuple, tuple[dict, list[str]]]] = {}
+_read_lock = threading.Lock()
+
+
 def read_config(path: Path) -> tuple[dict, list[str]]:
-    """The choices set in the config file, and the names of any it sets wrongly."""
+    """The choices set in the config file, and the names of any it sets wrongly. Read again only
+    when the file changes; only a small regular file is read at all (not a pipe or a device, which
+    could block, or a huge file)."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        seen = os.stat(path)
     except FileNotFoundError:
         return {}, []
+    except OSError:
+        return {}, ["the file"]
+    if seen.st_size > CONFIG_MOST_BYTES and stat.S_ISREG(seen.st_mode):
+        return {}, ["the file"]
+    stamp = (seen.st_ino, seen.st_mtime_ns, seen.st_size)
+    with _read_lock:
+        cached = _read_cache.get(path)
+    if cached is not None and cached[0] == stamp:
+        found, wrong = cached[1]
+        return dict(found), list(wrong)
+    answer = _parse_config(path)
+    with _read_lock:
+        _read_cache[path] = (stamp, answer)
+    return dict(answer[0]), list(answer[1])
+
+
+def _parse_config(path: Path) -> tuple[dict, list[str]]:
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(CONFIG_MOST_BYTES + 1)
+        doc = json.loads(raw.decode("utf-8")) if len(raw) <= CONFIG_MOST_BYTES else None
     except (OSError, ValueError, RecursionError):
         return {}, ["the file"]
     if not isinstance(doc, dict):
@@ -65,14 +106,15 @@ def read_config(path: Path) -> tuple[dict, list[str]]:
     for name in FIELDS:
         if name not in doc:
             continue
-        value = doc[name]
-        value = (value if isinstance(value, str) and value.strip() else None) if name in ("model", "device") \
-            else layers_value(value) if name == "layers" else context_value(value)
+        try:
+            value = _field(name, doc[name])
+        except (ValueError, TypeError, OverflowError):
+            value = None                # one bad field is named and left out; the others still count
         if value is None:
             wrong.append(name)
         else:
             found[name] = value
-    wrong += sorted(set(doc) - set(FIELDS))
+    wrong += sorted(str(name)[:40] for name in set(doc) - set(FIELDS))
     return found, wrong
 
 

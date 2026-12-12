@@ -393,9 +393,11 @@ The rules, in order:
    while the extra attention memory takes at most half of what is left once the model is loaded,
    and the device reads a whole context in 60 s at its measured speed (an unmeasured card is
    trusted; an unmeasured processor or built-in graphics stays at 16k).
-6. **Picture reader.** Kept loaded on a card where it fits beside the model. Anywhere else only
-   where what Harbor then holds in system memory stays within the 30% share; otherwise it loads
-   when a picture comes.
+6. **Picture reader.** On a card it comes after the context: it goes on the card where it still
+   fits beside the model and that context, so a larger card never gets less context for the same
+   model (a larger model may start at less: that is the model growing, not the room shrinking).
+   Otherwise, and on shared memory, it stays loaded only where what Harbor then holds in system
+   memory is within the 30% share; otherwise it loads when a picture comes.
 7. **Floor.** The least memory at which the smallest model fits on the processor beside the
    reserves (about 7 GB today, `floor_mb`). Below it nothing local is offered, and `harbor doctor`
    and Settings say how much the computer has and how much is needed.
@@ -409,15 +411,19 @@ What that comes to with today's two models (every cell is a case in the test gri
 | 24 GB and up, shared memory, measured fast | the faster, measured | E4B if a turn takes 15 s or less, else E2B | 16k to 32k | kept loaded |
 | 2 GB card | the card and the processor, 14 of 35 layers on the card | E2B | 16k | loaded when needed |
 | 4 GB card | the card, all layers | E2B | 64k | in system memory where there is room |
-| 6 GB card | the card, all layers | E4B | 16k | on the card |
+| 6 GB card | the card, all layers | E4B | 32k | in system memory where there is room |
 | 8 GB card | the card, all layers | E4B | 64k | on the card |
 | 12 GB card and up (RX 7900 XT: 20 GB) | the card, all layers | E4B | 128k | on the card |
 
 Overrides. Settings, and a file the person can edit, `~/.config/harbor/engine.json`
 (`$XDG_CONFIG_HOME/harbor/engine.json`), choose the model, the device, the layers on the graphics
 device (`"all"` or a number) and the context; the file wins. A value Harbor can't use is ignored
-and `harbor doctor` names it. The memory guard below still checks every start, so a choice can
-fail to load but never takes the desktop's memory.
+and `harbor doctor` names it; the others still count. The file is read only when it is a regular
+file of 64 KB or less, and again only when it changes. On a separate card, a chosen split or
+context is held to the card's free memory (less context first, then fewer layers, and the
+processor if not even one layer fits), because what overflows a card can spill into system memory
+that nothing budgets. The memory guard below checks every start, so a choice can fail to load but
+never takes the desktop's memory.
 
 The memory guard, at every start:
 

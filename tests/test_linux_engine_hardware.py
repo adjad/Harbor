@@ -91,6 +91,14 @@ def check_plan(plan: Plan, memory: Memory, strict: bool = True) -> None:
     # It leaves the desktop, a browser and the live reserve their memory.
     assert choose.system_need_mb(entry, plan) <= choose.system_room_mb(memory)
     assert plan.context in CONTEXT_STEPS and plan.context <= entry.shape.context_max
+    if plan.context > CONTEXT and plan.layers in ("all", "0"):
+        # More context only with the extra attention memory within half of what the model leaves.
+        if plan.device.kind == DISCRETE:
+            left = choose.room_mb(plan.device, memory) - choose.working_mb(entry, CONTEXT)
+        else:
+            left = choose.system_room_mb(memory) - choose.working_mb(entry, CONTEXT) - choose.CACHE_FLOOR_MB \
+                - (choose.projector_mb(entry) if plan.projector else 0)
+        assert choose.kv_mb(entry, plan.context) - choose.kv_mb(entry, CONTEXT) <= left / 2
     if plan.device.kind == CPU_KIND:
         assert plan.layers == "0" and not plan.projector_on_device
     elif plan.device.kind == DISCRETE and plan.layers == "all":
@@ -131,8 +139,19 @@ def test_every_card_on_every_memory_size(gb, vram):
 
 @pytest.mark.parametrize("gb", RAM_GB)
 def test_a_larger_card_never_gets_less(gb):
-    rank = lambda plan: (model(plan.model).file.size, plan.layers == "all")  # noqa: E731
-    found = [rank(choose.recommend(MODELS, [card("amd-radv", vram)], ram(gb))) for vram in VRAM_GB]
+    """In 16 MB steps from 1.5 to 25 GB: never a smaller model, never fewer layers on the card, and
+    for the same model never less context (the picture reader yields its place on the card first).
+    A larger model may start at less context: that is the model growing, not the room shrinking."""
+    rank = lambda plan: (model(plan.model).file.size, plan.layers == "all",  # noqa: E731
+                         int(plan.layers) if plan.layers.isdigit() else 0, plan.context)
+    found = []
+    for mib in range(1536, 25 * 1024, 16):
+        plan = choose.recommend(MODELS, [_card_mib(mib)], ram(gb))
+        if plan is None:                # too small a card, and too little memory for the processor
+            found.append((0, False, 0, 0))
+            continue
+        check_plan(plan, ram(gb))
+        found.append(rank(plan))
     assert found == sorted(found)
 
 
@@ -288,8 +307,8 @@ def test_a_layer_split_and_a_context_can_be_set_by_hand():
                for plan, full in zip(on_card, whole))
     assert all(plan.layers == "0" for plan in chosen if plan.device.kind == CPU_KIND)
     # More layers than the model has means all of them; a context past what it was trained for, the most.
-    big = choose.ladder(MODELS, every, found, ram(32), choice=Choice(layers="999", context=1048576))[0]
-    assert big.layers == str(model(big.model).shape.layers) and big.context == model(big.model).shape.context_max
+    big = choose.ladder(MODELS, every, [card("amd-radv", 24)], ram(32), choice=Choice(layers="999", context=1048576))[0]
+    assert big.layers == "all" and big.context == model(big.model).shape.context_max
     assert choose.ladder(MODELS, every, found, ram(32), choice=Choice(device=CPU.key))[0].device is CPU
 
 
@@ -330,6 +349,63 @@ def test_the_lock_refuses_a_chat_model_without_a_sound_shape(change):
     change(doc["models"][-1])
     with pytest.raises(lock.LockError):
         lock.validate(doc)
+
+
+@pytest.mark.parametrize("value", ["²", "①", "٣", "1²", "Ⅻ", " 12", "12 ", "+12", "-1", "1000", 1000, -1, True, 12.0])
+def test_only_plain_numbers_are_layers(value):
+    assert state.layers_value(value) is None
+
+
+def test_a_bad_value_in_the_config_file_is_named_and_the_rest_still_counts(tmp_path):
+    config = tmp_path / "engine.json"
+    kept = state.State(tmp_path / "linux.json", config)
+    config.write_text(json.dumps({"layers": "²", "context": 65536}), encoding="utf-8")
+    assert kept.choice() == Choice(context=65536)
+    assert kept.set_by_file() == (["context"], ["layers"])
+    # Everything that reads the choice still works: a model is still planned.
+    assert choose.ladder(MODELS, {SMALLEST.id}, [], ram(16), choice=kept.choice())
+
+
+def test_the_config_file_is_read_only_when_it_is_a_small_regular_file(tmp_path, monkeypatch):
+    import os
+    config = tmp_path / "engine.json"
+    config.write_text(json.dumps({"layers": 12}) + " " * (state.CONFIG_MOST_BYTES + 1))
+    assert state.read_config(config) == ({}, ["the file"])
+    config.unlink()
+    os.mkfifo(config)                   # read, it would wait for a writer forever
+    assert state.read_config(config) == ({}, ["the file"])
+    config.unlink()
+    config.write_text(json.dumps({"layers": 12}))
+    parsed = []
+    real = state._parse_config
+    monkeypatch.setattr(state, "_parse_config", lambda path: parsed.append(path) or real(path))
+    assert state.read_config(config)[0] == {"layers": "12"} and state.read_config(config)[0] == {"layers": "12"}
+    assert len(parsed) == 1             # unchanged: not read again
+    config.write_text(json.dumps({"layers": 20}))
+    os.utime(config, ns=(1, 1))
+    assert state.read_config(config)[0] == {"layers": "20"} and len(parsed) == 2
+
+
+@pytest.mark.parametrize("vram", [2, 4, 6, 8])
+@pytest.mark.parametrize("gb", [8, 16, 32])
+@pytest.mark.parametrize("choice", [Choice(layers="all"), Choice(model=LARGEST.id, layers="all"),
+                                    Choice(context=131072), Choice(layers="30", context=131072),
+                                    Choice(model=LARGEST.id, context=65536)],
+                         ids=["all", "larger-all", "long", "split-long", "larger-long"])
+def test_a_chosen_split_or_context_is_held_to_the_cards_free_memory(vram, gb, choice):
+    found = [card("amd-radv", vram)]
+    plans = choose.ladder(MODELS, {entry.id for entry in MODELS}, found, ram(gb), choice=choice)
+    assert plans and plans[-1].device is CPU            # the processor is still there to fall back on
+    for plan in plans:
+        if plan.device.kind == DISCRETE:
+            assert choose.card_part_mb(model(plan.model), plan) <= choose.room_mb(plan.device, ram(gb), now=True)
+            assert plan.reason.startswith("Set in Settings")
+
+
+def test_a_chosen_long_context_on_a_split_is_made_smaller_not_kept():
+    found = [card("amd-radv", 2)]
+    plan = choose.ladder(MODELS, {SMALLEST.id}, found, ram(16), choice=Choice(context=131072))[0]
+    assert plan.device.kind == DISCRETE and plan.context < 131072 and "made smaller" in plan.reason
 
 
 def test_the_config_file_is_under_the_persons_config_folder(tmp_path):

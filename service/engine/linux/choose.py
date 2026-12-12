@@ -270,17 +270,20 @@ def _context(model, models, device: Device, memory: Memory, speed: Speed | None,
 
 
 def _plan(model, models, device: Device, memory: Memory, speed: Speed | None, reason: str) -> Plan:
-    on_card = not _shared(device) and (room_mb(device, memory) - working_mb(model, CONTEXT)
-                                       >= projector_mb(model))
-    # On a card the picture reader costs system memory nothing. Anywhere else it shares memory with
-    # the desktop, so it stays loaded only where what Harbor then has there is within the share.
-    there = footprint_mb(model, CONTEXT) if _shared(device) else _HOST_MB
-    keep = bool(model.projector) and (on_card or there + projector_mb(model) <= SHARED_SHARE * memory.total_mb)
-    # The reader counts against the context's room only where both are: on the card, or in shared memory.
-    taken = projector_mb(model) if keep and (on_card or _shared(device)) else 0
-    context = _context(model, models, device, memory, speed, taken)
-    return Plan(model.id, device, context, "0" if device.kind == CPU_KIND else "all", keep,
-                keep and on_card, reason)
+    if not _shared(device):
+        # A card: the context first, so that a larger card never gets less of it. The picture reader
+        # goes on the card where it still fits beside that, costing system memory nothing; else into
+        # system memory within the share; else it loads when a picture comes.
+        context = _context(model, models, device, memory, speed, 0)
+        on_card = room_mb(device, memory) - working_mb(model, context) >= projector_mb(model)
+        keep = bool(model.projector) and (on_card or _HOST_MB + projector_mb(model) <= SHARED_SHARE * memory.total_mb)
+        return Plan(model.id, device, context, "all", keep, keep and on_card, reason)
+    # Shared memory: the reader stays loaded only where what Harbor then holds is within the share,
+    # and then it counts against the context's room.
+    keep = bool(model.projector) and \
+        footprint_mb(model, CONTEXT) + projector_mb(model) <= SHARED_SHARE * memory.total_mb
+    context = _context(model, models, device, memory, speed, projector_mb(model) if keep else 0)
+    return Plan(model.id, device, context, "0" if device.kind == CPU_KIND else "all", keep, False, reason)
 
 
 def _split(model, device: Device, memory: Memory, *, chosen: bool = False) -> Plan | None:
@@ -372,7 +375,7 @@ def ladder(models, installed: set[str], devices: list[Device], memory: Memory, s
     chosen = choice.model != "auto"
     plans = _steps(models, order, head, best, devices, memory, speeds, refused, choice, strict=True) or \
         _steps(models, order, head, best, devices, memory, speeds, refused, choice, strict=False)
-    return [_chosen(plan, choice, models) for plan in plans]
+    return [chosen for plan in plans if (chosen := _chosen(plan, choice, models, memory)) is not None]
 
 
 def _steps(models, order, head, best, devices, memory, speeds, refused, choice, *, strict: bool) -> list[Plan]:
@@ -403,14 +406,47 @@ def _steps(models, order, head, best, devices, memory, speeds, refused, choice, 
     return plans
 
 
-def _chosen(plan: Plan, choice: Choice, models) -> Plan:
-    """The person's layer split and context, where they set one. The memory guard still checks
-    every start, so a choice can fail to load; it can never take the desktop's memory."""
+def card_part_mb(model, plan: Plan) -> int:
+    """What `plan` puts on a separate card: its layers there with their attention memory for the
+    plan's context, the scratch buffers, and the picture reader if it goes there too."""
+    if plan.layers == "all":
+        return working_mb(model, plan.context) + (projector_mb(model) if plan.projector_on_device else 0)
+    on_card = card_layers(plan)
+    return round((on_card or 0) * layer_mb(model, plan.context)) + _SCRATCH_MB
+
+
+def _chosen(plan: Plan, choice: Choice, models, memory: Memory) -> Plan | None:
+    """The person's layer split and context, where they set one. On a separate card what they set
+    is held to the card's free memory: less context first, then fewer layers, and None where not
+    even one layer fits, so the steps after it (the processor) are tried. Overflowing a card would
+    spill into system memory that no budget counts. In system memory the guard checks every start."""
     model = next(model for model in models if model.id == plan.model)
+    set_here = False
     if choice.context:
         plan = replace(plan, context=max(CONTEXT // 2, min(choice.context, _shape(model).context_max)))
+        set_here = True
     if choice.layers != "auto" and plan.device.kind != CPU_KIND:
         layers = choice.layers if choice.layers == "all" else str(min(int(choice.layers), _shape(model).layers))
-        plan = replace(plan, layers=layers, projector_on_device=plan.projector_on_device and layers == "all",
-                       reason="Set in Settings." if layers != plan.layers else plan.reason)
-    return plan
+        if layers == str(_shape(model).layers):
+            layers = "all"
+        plan = replace(plan, layers=layers, projector_on_device=plan.projector_on_device and layers == "all")
+        set_here = True
+    if not set_here:
+        return plan
+    plan = replace(plan, reason="Set in Settings.")
+    if plan.device.kind != DISCRETE or plan.layers == "auto":
+        return plan
+    free = room_mb(plan.device, memory, now=True)
+    if card_part_mb(model, plan) <= free:
+        return plan
+    smaller = "Set in Settings, made smaller to fit the graphics card's free memory."
+    for context in sorted({step for step in CONTEXT_STEPS if step < plan.context} | {min(plan.context, CONTEXT)},
+                          reverse=True):
+        fewer = replace(plan, context=context, reason=smaller)
+        if card_part_mb(model, fewer) <= free:
+            return fewer
+    context = min(plan.context, CONTEXT)
+    layers = min(_shape(model).layers - 1, int((free - _SCRATCH_MB) // layer_mb(model, context)))
+    if layers < 1:
+        return None
+    return replace(plan, context=context, layers=str(layers), projector_on_device=False, reason=smaller)

@@ -221,8 +221,10 @@ def test_choices_are_saved_and_checked(page):
     assert body["choice"]["set_in_file"] == []
     body = page.client.post("/engine/linux/choice", json={"layers": 20, "context": 32768}).json()
     assert (body["choice"]["layers"], body["choice"]["context"]) == ("20", 32768)
-    for wrong in ({"layers": "most"}, {"layers": -1}, {"context": 4096}, {"context": "32768"}):
-        assert page.client.post("/engine/linux/choice", json=wrong).status_code == 422
+    for wrong in ({"layers": "most"}, {"layers": -1}, {"layers": "²"}, {"layers": "①"}, {"context": 4096},
+                  {"context": "32768"}):
+        answer = page.client.post("/engine/linux/choice", json=wrong)
+        assert answer.status_code == 422 and "invalid literal" not in answer.text
     assert page.client.post("/engine/linux/choice", json={"model": "../x"}).status_code == 422
     assert page.client.post("/engine/linux/choice", json={}).status_code == 422
     assert page.client.post("/engine/linux/choice", json={"model": ["x"]}).status_code == 422
