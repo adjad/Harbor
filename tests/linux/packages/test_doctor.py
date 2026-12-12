@@ -191,7 +191,9 @@ def _as_a_program(tmp_path, home) -> subprocess.CompletedProcess:
 @pytest.mark.parametrize("before, state, words", [
     (None, "ok", "Harbor will keep your data in ~/.moe."),
     (0o700, "ok", "Your data is in ~/.moe, closed to other accounts."),
-    (0o775, "limited", "Other accounts on this computer may be able to open ~/.moe."),
+    (0o755, "limited", "Other accounts on this computer may be able to open ~/.moe."),
+    (0o775, "missing", "Harbor will not start: ~/.moe must be a directory of this user that only this user can "
+                       "write. Other accounts can change it now; close it with: chmod 700 ~/.moe"),
 ])
 def test_doctor_looks_at_the_data_folder_and_changes_nothing(tmp_path, before, state, words):
     home = tmp_path / ".moe"
@@ -246,6 +248,42 @@ def test_doctor_says_when_it_reads_the_whole_model(tmp_path, monkeypatch, capsys
     assert said() == ""
     model.write_bytes(b"part")                      # an unfinished download is told by its size
     assert said() == ""
+
+
+@pytest.mark.parametrize("data", ["home", "elsewhere"])
+@pytest.mark.parametrize("state", ["absent", 0o700, 0o750, 0o755, 0o705, 0o770, 0o775, 0o707, 0o757, 0o777,
+                                   "file", "link"])
+def test_doctor_and_the_launcher_agree_on_the_home_folder(tmp_path, state, data):
+    """Whatever ~/.moe is, `harbor doctor` calls it a problem exactly when the launcher
+    refuses to start, in the launcher's own words, and one others can write gets the fix."""
+    from harbor_shell.launcher import LaunchError, credential_generation
+    moe = tmp_path / ".moe"
+    if state == "file":
+        moe.write_text("a file")
+    elif state == "link":
+        (tmp_path / "real").mkdir(mode=0o700)
+        moe.symlink_to(tmp_path / "real")
+    elif state != "absent":
+        moe.mkdir()
+        moe.chmod(state)
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(moe if data == "home" else tmp_path / "data")}
+    row = checks.data_folder(environ)
+    try:
+        credential_generation(tmp_path)
+        refused = None
+    except LaunchError as error:
+        refused = str(error)
+    writable = isinstance(state, int) and bool(state & 0o022)
+    assert (refused is not None) == (writable or state in ("file", "link"))
+    if refused is None:
+        assert row.state != MISSING, row.text
+    else:
+        assert row.state == MISSING and row.needed and row.text == f"Harbor will not start: {refused}"
+    if writable:
+        assert refused.endswith(f"close it with: chmod 700 {moe}")
+        assert checks.without_home(row.text, environ).endswith("close it with: chmod 700 ~/.moe")
+    if isinstance(state, int):
+        assert moe.stat().st_mode & 0o777 == state        # both only look
 
 
 def test_a_data_folder_harbor_cannot_use_is_missing_not_fine(tmp_path, monkeypatch):

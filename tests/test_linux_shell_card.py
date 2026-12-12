@@ -524,6 +524,27 @@ def test_after_a_reset_the_card_forgets_before_anything_can_reach_the_new_servic
     service.close()
 
 
+def test_a_restart_asked_as_a_start_ends_is_a_new_start(server):
+    """Asked after the card heard "ready" and before the service thread had answered the start before it,
+    a restart used to be told that older start's answer, and nothing started again."""
+    loop, made, answers = Loop(), [], []
+    service = Service(lambda _say, _agreed: made.append(FakeLauncher(server.server_port)) or made[-1], loop.post)
+    once = service._once
+
+    def then_asked() -> str:
+        problem = once()
+        if len(made) == 1:
+            service._state = {"state": "ready"}     # as the card has it once "ready" arrived
+            service.restart(answers.append)
+        return problem
+
+    service._once = then_asked
+    service.begin()
+    loop.until(lambda: answers)
+    assert answers == [""] and len(made) == 2
+    service.close()
+
+
 def test_the_card_forgets_before_the_launcher_can_end_a_reset(server):
     """The launcher deletes the service's mark once the reset is over; quitting after that and before
     the card has forgotten must not leave the card's files."""
