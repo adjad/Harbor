@@ -203,6 +203,7 @@ made = in_shell("""(() => {
         // A person's press comes after the pointer has been over the button for a while; a press sent
         // with the move can arrive before the shell has the pointer there, and go to whatever was under it.
         move: () => mouse.notify_absolute_motion(now(), ...where()),
+        rest: () => mouse.notify_absolute_motion(now(), 300, 600),
         over: () => {
             const [x, y] = global.get_pointer();
             let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
@@ -219,6 +220,9 @@ made = in_shell("""(() => {
     return true;
 })()""")
 check("a finger and a mouse can be pretended", made is True, made)
+# A new pretend mouse can lose its first move on GNOME 50, so it makes one, away from the button,
+# before any check depends on where it is.
+in_shell("(() => { harborTest.rest(); return true; })()")
 
 
 def press(*buttons):
