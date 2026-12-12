@@ -361,6 +361,90 @@ The GB figures for KV cache, projector and CPU speed are estimates. Published fi
 Q4_K_M range from 2.5 to 10 GB total depending on context. A measured table from real machines
 replaces them before users see tiers (see Not yet proven).
 
+#### Tiers as built
+
+The table above was the plan. What `service/engine/linux/choose.py` does is below. It is driven by
+measurements only: total and free system memory, each device's memory, kind (separate card,
+built-in, processor) and backend, its measured speed from the first-start test, and each model's
+size and shape from `linux/engine.lock.json` (layers, longest context, attention memory per
+1,024 tokens and the per-layer embedding table, all read from the GGUF headers). No rule names a
+model, a card or a vendor; `tests/test_linux_engine_hardware.py` checks that the same memory
+gives the same answer on AMD, Intel Arc, NVIDIA (own driver, NVK, CUDA) alike.
+
+The rules, in order:
+
+1. **Device.** The fastest device that passed its test. Unmeasured, a separate card is trusted and
+   a built-in graphics processor is not (many are slower than the processor). With both NVIDIA
+   engines, CUDA. A device the person chose wins unless it failed.
+2. **Room.** A separate card: its memory less 500 MB for the desktop. Anything else shares system
+   memory and is budgeted from that alone: total less 3.5 GB (a desktop with a browser open) less
+   the live reserve. A built-in graphics processor's reported memory is never used: the engine
+   reports every heap the driver lists, or only the BIOS carve-out.
+3. **Model.** The largest model that fits whole on the device, and
+   - on shared memory, unless it is the smallest: measured, and its whole file, attention memory
+     and scratch within 30% of system memory (`SHARED_SHARE`);
+   - where measured: a typical turn within 15 s at its speed (the smallest model's measured speed
+     scaled by the ratio of their weights).
+   The smallest model only has to fit: it is what keeps a small computer local.
+4. **Split.** If no model fits whole on a separate card, the smallest goes partly on it: as many
+   layers as its memory holds (`--gpu-layers N`), if that is at least a quarter of them, and the
+   rest on the processor, counted in what the processor's side needs. Otherwise the processor.
+5. **Context.** At least 16,384 tokens. It doubles (32k, 64k, 128k, up to the model's longest)
+   while the extra attention memory takes at most half of what is left once the model is loaded,
+   and the device reads a whole context in 60 s at its measured speed (an unmeasured card is
+   trusted; an unmeasured processor or built-in graphics stays at 16k).
+6. **Picture reader.** On a card it comes after the context: it goes on the card where it still
+   fits beside the model and that context, so a larger card never gets less context for the same
+   model (a larger model may start at less: that is the model growing, not the room shrinking).
+   Otherwise, and on shared memory, it stays loaded only where what Harbor then holds in system
+   memory is within the 30% share; otherwise it loads when a picture comes.
+7. **Floor.** The least memory at which the smallest model fits on the processor beside the
+   reserves (about 7 GB today, `floor_mb`). Below it nothing local is offered, and `harbor doctor`
+   and Settings say how much the computer has and how much is needed.
+
+What that comes to with today's two models (every cell is a case in the test grid):
+
+| Computer | Device | Model | Context | Picture reader |
+|---|---|---|---|---|
+| Under about 7 GB, no card | none | cloud provider offered | | |
+| 8 to 16 GB, processor or built-in graphics | processor, or the built-in graphics once measured faster | E2B | 16k (64k on fast built-in graphics) | loaded when needed |
+| 24 GB and up, shared memory, measured fast | the faster, measured | E4B if a turn takes 15 s or less, else E2B | 16k to 32k | kept loaded |
+| 2 GB card | the card and the processor, 14 of 35 layers on the card | E2B | 16k | loaded when needed |
+| 4 GB card | the card, all layers | E2B | 64k | in system memory where there is room |
+| 6 GB card | the card, all layers | E4B | 32k | in system memory where there is room |
+| 8 GB card | the card, all layers | E4B | 64k | on the card |
+| 12 GB card and up (RX 7900 XT: 20 GB) | the card, all layers | E4B | 128k | on the card |
+
+Overrides. Settings, and a file the person can edit, `~/.config/harbor/engine.json`
+(`$XDG_CONFIG_HOME/harbor/engine.json`), choose the model, the device, the layers on the graphics
+device (`"all"` or a number) and the context; the file wins. A value Harbor can't use is ignored
+and `harbor doctor` names it; the others still count. The file is read only when it is a regular
+file of 64 KB or less, and again only when it changes. On a separate card, a chosen split or
+context is held to the card's free memory (less context first, then fewer layers, and the
+processor if not even one layer fits), because what overflows a card can spill into system memory
+that nothing budgets. The memory guard below checks every start, so a choice can fail to load but
+never takes the desktop's memory.
+
+The memory guard, at every start:
+
+- The live reserve stays free beside every load: a sixteenth of the memory, 512 MB to 2 GB
+  (about 1 GB on 16 GB). Counted when a model is offered and again right before each chat or
+  search start.
+- A load is refused while the kernel's memory pressure (PSI) is critical, however much is free.
+- With less free than planned, a start first takes less context, then leaves the picture reader
+  out, then moves to the next way down the ladder; if none fits it says how much must be free.
+- One chat engine at a time. The search model is stopped before the chat model when memory is
+  short. An engine about to start promises its memory first, so two starting at once never count
+  the same free memory.
+
+Processors: the package ships every x86-64 variant of the ggml CPU library that the pinned build
+makes, from plain x86-64 (`x64`) through `sse42`, AVX (`sandybridge`, `ivybridge`, `piledriver`),
+AVX2 (`haswell`, `alderlake`) to AVX-512 (`skylakex` to `sapphirerapids`). The engine loads the one
+with the most instructions this processor has (`linux/packaging/engine_files.py`, `X86_NEEDS`), and
+the NVIDIA engine keeps the same set (`cuda.py`). The test checks every feature set a real x86-64
+processor can have. An engine that still stops with SIGILL says that the processor lacks an
+instruction it used.
+
 ### Device self-test
 
 Defined in DESIGN section 7. Implementation points: `llama-server --list-devices` enumerates;
@@ -721,6 +805,17 @@ Layers are the ones in DESIGN section 12.
 | 5. Distro matrix | Install each package in each distro container; `harbor doctor` must print the engine devices; a cloud-mode Ask answers. The engine starts on the CPU plugin where no GPU exists, and falls back from a missing `libvulkan.so.1` without aborting. A glibc proof build covers RHEL 9 family and Debian 12. |
 | 6. Engine | CPU run in CI with a tiny model: chat, streamed tool call, thinking off, embeddings with normalisation, `/props` modalities, unload frees the process. Vulkan on the software rasteriser only proves the plugin loads. Identity-check negative tests: squatter socket, wrong uid, replaced binary, wrong start time, wrong mode on the directory. Long SSE stream through `httpx` over the socket. Flag check: the launch command parses against the pinned `--help`. Port of `scripts/engine_smoke.py`. |
 | 7. Real hardware | Qualification run (How, last section) on one NVIDIA, one AMD and one Intel iGPU machine, one CPU-only x86-64 machine and one aarch64 machine, per quant; measured tier table; hybrid-graphics laptop selection; CUDA pack next to Vulkan pack; 24-hour soak. Result files are kept next to the lock. |
+
+## Known limits
+
+- An automatic all-layers plan on a separate card is sized from the card's total memory less a
+  500 MB reserve, not from what is free when it starts, as before the scaling work. If another
+  program has filled the card, that start can fail (the engine's own fitting is off for a planned
+  start); Harbor then tries the next step, the split planned beside it, and then the processor.
+  Only a plan set in Settings or engine.json is held to the card's free memory.
+- The card's free memory is read when its devices are listed. Listed while Harbor's own model is
+  on the card, that model's memory counts as taken, so a split or context chosen then can come out
+  smaller than the card could hold once that model is unloaded.
 
 ## Not yet proven
 

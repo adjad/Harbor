@@ -106,11 +106,11 @@ def resolve(path: str) -> Path:
 
 
 # tool -> its arguments that hold a path on this computer, or a pattern that may start with one.
-# Whoever turns on another tool that takes a path adds it: open_app's target, create_tool's read_scopes.
+# Whoever turns on another tool that takes a path adds it: create_tool's read_scopes.
 _PATH_ARGS = {
     "list_dir": ("path",), "read_file": ("path",), "write_file": ("path",), "write_document": ("path",),
     "spreadsheet_ops": ("path",), "screen_capture": ("path",), "move_path": ("source", "destination"),
-    "find_files": ("folder",), "organize_files": ("pattern", "folder", "destination"),
+    "open_app": ("target",), "find_files": ("folder",), "organize_files": ("pattern", "folder", "destination"),
     "save_email_attachment": ("folder",), "text_to_speech": ("save_to",),
 }
 
