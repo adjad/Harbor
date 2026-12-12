@@ -100,7 +100,60 @@ def test_no_try_once_the_window_has_closed(store):
     enable(store)
     sweep(store, at(hour=8), NOT_SENT)
     assert sweep(store, at(hour=8, minute=31), SENT) == ("missed", [])
-    assert store.occurrence(DAY)["status"] == "not_attempted" and len(store.history(DAY)) == 1
+    row = store.occurrence(DAY)
+    assert (row["status"], row["detail"]) == ("missed", D._WINDOW_CLOSED), "what is saved matches the sweep"
+    assert [t["status"] for t in store.history(DAY)] == ["not_attempted"], "the try stays as it ended"
+    assert sweep(store, at(hour=8, minute=40), SENT) == ("missed", [])
+
+
+def test_a_daylight_saving_gap_closes_the_tries_too(store, monkeypatch):
+    enable(store)
+    sweep(store, at(hour=8), NOT_SENT)
+
+    def gap(*_args):
+        raise ValueError("this minute doesn't exist today")
+    monkeypatch.setattr(D, "wall_time", gap)
+    assert sweep(store, at(hour=8, minute=1), SENT) == ("missed", [])
+    assert (store.occurrence(DAY)["status"], store.occurrence(DAY)["detail"]) == ("missed", D._WINDOW_CLOSED)
+
+
+@pytest.mark.parametrize("stop", [RuntimeError("the outbox broke"), asyncio.CancelledError()], ids=["raises", "cancelled"])
+def test_a_second_try_that_stops_midway_is_unknown_and_never_tried_a_third_time(store, stop):
+    enable(store)
+    sweep(store, at(hour=8), NOT_SENT)
+    calls = []
+
+    async def sender(_operation, payload):
+        calls.append(payload)
+        raise stop
+    with pytest.raises(type(stop)):
+        asyncio.run(deliver_due(store, identity=lambda: identity(at(hour=8, minute=1)),
+            compose=lambda *a: dict(ready=True, subject="My day plan", body="Fresh plan"),
+            sender=sender, policy_allows=lambda _r: True, now=at(hour=8, minute=1)))
+    assert len(calls) == 1
+    assert store.occurrence(DAY)["status"] == "unknown"
+    assert [(t["try"], t["status"]) for t in store.history(DAY)] == [(1, "not_attempted"), (2, "unknown")]
+    assert sweep(store, at(hour=8, minute=3), SENT) == ("unknown", [])
+    assert len(store.history(DAY)) == 2
+
+
+def test_purged_days_take_their_tries_and_a_reused_day_can_send(store):
+    """A row older than 90 days is purged with its tries. A clock set back can reach a day key
+    whose tries outlived it (a store from before this rule): try 1 still goes."""
+    enable(store)
+    sweep(store, at(hour=8), NOT_SENT)
+    sweep(store, at(hour=8, minute=1), SENT)
+    assert len(store.history(DAY)) == 2
+    later = at(day=14, hour=8) + 100 * 86400
+    with store._lock, store._db:            # what a store purged before this rule could hold
+        store._db.execute("DELETE FROM occurrences WHERE day=?", (DAY,))
+    assert store.claim(store.settings(), "2027-01-22", later, "Plan", "Body", now=later)
+    assert store.history(DAY) == [], "tries without their row are purged"
+    with store._lock, store._db:
+        store._db.execute("INSERT INTO occurrence_tries VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (DAY, 1, "submitted", 0.0, 0.0, "old", 0, "me@example.test", "Old", "x", ""))
+    assert store.claim(store.settings(), DAY, at(hour=8), "Plan", "Body", now=later + 30 * 3600)
+    assert [(t["try"], t["subject"]) for t in store.history(DAY)] == [(1, "Plan")]
 
 
 def test_a_stale_count_or_status_never_claims(store):

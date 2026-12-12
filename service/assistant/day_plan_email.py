@@ -34,6 +34,7 @@ _LATE_WINDOW = 30 * 60
 _MAX_TRIES = 3
 _TRY_AGAIN = "Nothing was sent. Harbor tries again while today's delivery window is open."
 _TRIES_USED = "Nothing was sent, and Harbor won't try again today."
+_WINDOW_CLOSED = "Nothing was sent, and today's delivery window closed before Harbor could try again."
 _EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}")
 _CONSENT = dict(feature="daily_self_plan", generator_version=1,
                 source_scope=["calendar", "reminders", "email", "messages", "notes", "harbor", "behavior"])
@@ -275,11 +276,16 @@ class EmailStore:
                     (day, current["revision"], status, scheduled_at, now, self.process, current["recipient"],
                      subject, hashlib.sha256(body.encode()).hexdigest(), detail)).rowcount
                 if changed and status == "submitting" and self._linux_history():
+                    # No row held this day, so any tries kept for it are from a day purged long
+                    # ago (a clock set back can reuse its key): they would block try 1.
+                    self._db.execute("DELETE FROM occurrence_tries WHERE day=?", (day,))
                     self._db.execute("INSERT INTO occurrence_tries VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (day, 1, status, now, None, self.process, current["revision"], current["recipient"],
                          subject, hashlib.sha256(body.encode()).hexdigest(), detail))
                 self._db.execute("DELETE FROM previews WHERE created<?", (now - _PREVIEW_TTL,))
                 self._db.execute("DELETE FROM occurrences WHERE claimed_at<?", (now - 90 * 86400,))
+                if self._linux_history():     # a day's tries go with its row
+                    self._db.execute("DELETE FROM occurrence_tries WHERE day NOT IN (SELECT day FROM occurrences)")
                 self._db.commit()
                 return bool(changed)
             except BaseException:
@@ -319,6 +325,13 @@ class EmailStore:
             except BaseException:
                 self._db.rollback()
                 raise
+
+    def close_tries(self, day, detail):
+        """Linux: the window closed with this day's newest try proven not sent. The row becomes
+        missed, as the sweep reports it; its tries stay in the history as they ended."""
+        with self._lock, self._db:
+            self._db.execute("UPDATE occurrences SET status='missed', detail=? WHERE day=? AND status='not_attempted'",
+                             (detail, day))
 
     def finish(self, day, status, detail):
         if status not in {"submitted", "not_attempted", "unknown"}:
@@ -366,12 +379,16 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
     try:
         due = wall_time(day, config["timezone"], config["minute"])
     except ValueError:
+        if again:
+            store.close_tries(day, _WINDOW_CLOSED)
         store.claim(config, day, None, "", "", now=now, status="missed",
                     detail="Daily time falls in a daylight-saving gap or repeated hour; skipped today.")
         return store.note("missed", now)
     if now < due:
         return store.note("not_due", now)
     if now - due > _LATE_WINDOW:
+        if again:
+            store.close_tries(day, _WINDOW_CLOSED)
         store.claim(config, day, due, "", "", now=now, status="missed", detail="Harbor was not ready within the 30-minute delivery window.")
         return store.note("missed", now)
     current_identity = identity()
