@@ -810,7 +810,14 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # messages, browser and phone
     "connect": set(),
     # system, files and screen
-    "desktop": set(),
+    "desktop": {
+        "POST /desktop/look": "The card asks for it, with this launch's app key, and it is refused with "
+                              "screen_capture's reason while that tool is hidden.",
+        "DELETE /desktop/look/{image_id}": "The card asks for it, with this launch's app key, and it only "
+                                           "deletes a picture Harbor took, named by its random id.",
+        "POST /desktop/document": "The card asks for it, with this launch's app key, and it only reads the one "
+                                  "file it names, never a private or credential file.",
+    },
     # secrets, vault and sandbox. Each needs this launch's app key, and no answer holds a password.
     "security": {
         "POST /linux/secrets/unlock": "Opens the person's own password store, with their passphrase or dialog.",
