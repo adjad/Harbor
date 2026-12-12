@@ -234,6 +234,8 @@ jobs:
 
   # The card on KDE's compositor, KWin 5.27 from Ubuntu 24.04, at the top of the screen with layer-shell.
   # Not required until it has passed twice on linux/full.
+  # The test drives the card from inside: KWin 5.27 gives no keyboard to a program like wtype, so keys
+  # typed into the card are tested under sway and X11 only.
   kwin:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -256,16 +258,12 @@ jobs:
       - name: Install KWin and GTK
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y kwin-wayland kwin-wayland-backend-x11 python3-gi python3-gi-cairo gir1.2-gtk-4.0 xvfb xauth dbus imagemagick wtype gcc make libwayland-dev libwayland-bin wayland-protocols git meson ninja-build pkg-config libgtk-4-dev gobject-introspection libgirepository1.0-dev fonts-inter fonts-jetbrains-mono
+          sudo apt-get install --no-install-recommends -y kwin-wayland kwin-wayland-backend-x11 python3-gi python3-gi-cairo gir1.2-gtk-4.0 xvfb xauth dbus imagemagick gcc make libwayland-dev libwayland-bin wayland-protocols git meson ninja-build pkg-config libgtk-4-dev gobject-introspection libgirepository1.0-dev fonts-inter fonts-jetbrains-mono
           kwin_wayland --version
       - name: The card at the top of KWin's screen with layer-shell
         run: |
           bash linux/wl-helper/build-layer-shell.sh "$RUNNER_TEMP/layer-shell"
           bash tests/linux/shell/in_kwin.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung layer-shell --library "$RUNNER_TEMP/layer-shell" --suffix=-kwin --shot 'import -display :9 -window root {}' --out shots
-      - name: Trial, keys typed with wtype on KWin
-        if: always()
-        continue-on-error: true
-        run: bash tests/linux/shell/in_kwin.sh /usr/bin/python3 tests/linux/shell/drive_card.py --rung layer-shell --library "$RUNNER_TEMP/layer-shell" --keys wtype --suffix=-kwin-keys --out shots
       - name: Upload the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
