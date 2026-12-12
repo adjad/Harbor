@@ -767,7 +767,8 @@ harbor/
    own copy in `lib/` is used. Two package sources disagree about Ubuntu 25.04 and 25.10, so the
    `.deb` does not declare it there; the run-time rule in section 4 picks the system copy if one
    is present. The `.deb` also installs the AppArmor profile that form A needs (**as built:** not
-   yet; `SHIP_APPARMOR_PROFILE = False`).
+   yet; `SHIP_APPARMOR_PROFILE = False`). **As built:** the three packages are made and tried in CI,
+   but no repository, signing key or AUR recipe exists yet; those wait for the owner (RELEASE.md).
 3. **A Flatpak, after v1, as a reduced sandboxed edition.** It brings its own GTK, so it is the
    answer for old LTS releases. Bubblewrap cannot run inside it; tool sandboxing there, the GNOME
    extension, FUSE and the GPU are confirmed only on a real build (section 14).
