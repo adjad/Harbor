@@ -146,6 +146,7 @@ class AskModel:
         self.name = ""
         self.service = "starting"
         self.download_gb: float | None = None       # the model is missing, and this is its size
+        self.vault_question: dict | None = None     # a vault change waits for the person's yes
         self.service_detail = ""
         self.pending: Confirm | None = None
         self.draft: Draft | None = None
@@ -260,8 +261,9 @@ class AskModel:
             self.personal = found[0]
             self.changed()
 
-    def service_changed(self, state: str, detail: str = "", download_gb: float | None = None) -> None:
-        self.download_gb = download_gb
+    def service_changed(self, state: str, detail: str = "", download_gb: float | None = None,
+                        vault_question: dict | None = None) -> None:
+        self.download_gb, self.vault_question = download_gb, vault_question
         was, self.service, self.service_detail = self.service, state, detail
         if state == "ready" and was != "ready":
             self.refresh()
@@ -308,6 +310,8 @@ class AskModel:
             self._held.append(prompt)
             self.ctx.notice("Harbor is still starting. I'll send this as soon as it's ready."
                             if self.service == "starting" else
+                            "Harbor is waiting for your answer about the vault. I'll send this after."
+                            if self.vault_question else
                             "Harbor has no model yet. I'll send this once you've downloaded it."
                             if self.download_gb else
                             "Harbor's service isn't running. I'll send this when it's back.")

@@ -82,11 +82,14 @@ class AskView(Gtk.Box):
         self.dot = w.icon("dot", 16, "ok")
         self.state = w.label("", "footnote", tone="secondary", wrap=False)
         self.retry = w.button("Retry", self._restart, "small")
+        # The vault question: only these two buttons answer it (docs/linux/vault.md).
+        self.decline = w.button("Not now", lambda: self._restart("no"), "small")
+        self.vault_text = w.label("", "footnote", tone="secondary")
         self.keys = w.label("", "footnote", tone="muted", wrap=False)
         w.classes(self.keys, "h-keys")
         w.pack(self, w.hbox(self.switcher, w.spacer(), self.hint), self.banner, self.composer, self.hearing,
                self.commands, w.divider(), self.home, self.talk,
-               w.hbox(self.dot, self.state, self.retry, w.spacer(), self.keys, spacing=6))
+               self.vault_text, w.hbox(self.dot, self.state, self.retry, self.decline, w.spacer(), self.keys, spacing=6))
 
     def _abilities(self, _event: Any = None) -> None:
         """The service says what this computer can do once it has started."""
@@ -158,17 +161,23 @@ class AskView(Gtk.Box):
     def _service(self, event: dict) -> None:
         if event.get("state") != "ready":
             self.voice.speaking = False
-        self.model.service_changed(event.get("state", "starting"), event.get("detail", ""), event.get("download_gb"))
+        self.model.service_changed(event.get("state", "starting"), event.get("detail", ""), event.get("download_gb"),
+                                   event.get("vault_question"))
 
-    def _restart(self) -> None:
+    def _restart(self, vault: str = "yes") -> None:
+        """The Retry button, which says Download or the vault's yes when that is what it does; and Not now."""
         self.retry.set_sensitive(False)
+        self.decline.set_sensitive(False)
 
         def done(problem: str) -> None:
             self.retry.set_sensitive(True)
+            self.decline.set_sensitive(True)
             if problem:
                 self.ctx.notice(problem, bad=True)
 
-        if self.model.download_gb:
+        if self.model.vault_question:
+            self.ctx.shell.restart_service(done, vault=vault)
+        elif self.model.download_gb:
             self.ctx.shell.restart_service(done, download=True)
         else:
             self.ctx.shell.restart_service(done)
@@ -334,13 +343,22 @@ class AskView(Gtk.Box):
         words = {"ready": "Ready", "starting": m.service_detail or "Starting Harbor…",
                  "down": m.service_detail or "Harbor's service isn't running"}[m.service]
         tone = {"ready": "ok", "starting": "warn", "down": "warn" if m.download_gb else "bad"}[m.service]
+        question = m.vault_question if m.service == "down" else None
+        if question:
+            words, tone = question["title"], "warn"
+        self.vault_text.set_text(question["text"] if question else "")
+        self.vault_text.set_visible(bool(question))
+        self.decline.set_visible(bool(question))
+        if question:
+            w.set_title(self.decline, question["no"])
         if m.service == "ready" and m.busy:
             words, tone = "Working", "primary"
         self.state.set_text(words)
         for each in ("ok", "warn", "bad", "primary"):
             w.toggle_class(self.dot, f"h-{each}", each == tone)
         self.retry.set_visible(m.service == "down")
-        w.set_title(self.retry, f"Download {m.download_gb:.1f} GB" if m.download_gb else "Retry")
+        w.set_title(self.retry, question["yes"] if question else
+                    f"Download {m.download_gb:.1f} GB" if m.download_gb else "Retry")
 
     def _suggestions(self, box: Gtk.Box, questions: list[str]) -> None:
         for i in range(0, len(questions), 2):

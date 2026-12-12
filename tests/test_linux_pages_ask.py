@@ -196,6 +196,21 @@ def test_without_a_model_a_question_waits_and_says_so():
     assert asked(model) == ["What is due?"]
 
 
+def test_while_a_vault_change_waits_a_question_waits_too_and_says_so():
+    ctx = FakeContext()
+    ctx.show()
+    model = AskModel(ctx, now=Clock())
+    model.service_changed("down", "Turn on the vault?", None, {"pending": "on", "title": "Turn on the vault?",
+                                                                "text": "Invented words.", "yes": "Turn on", "no": "Not now"})
+    model.box = "What is due?"
+    model.submit()
+    assert not ctx.api.streams and str(ctx.notices[-1]).startswith("Harbor is waiting for your answer about the vault")
+    model.service_changed("starting", "Moving your data into the vault, 10%")
+    assert model.vault_question is None
+    model.service_changed("ready")
+    assert asked(model) == ["What is due?"]
+
+
 def test_another_pages_words_never_replace_the_persons_own(ask):
     ask.offer("About “Dentist”: ")
     assert ask.box == "About “Dentist”: " and not ask.ctx.api.streams and not ask.ctx.notices

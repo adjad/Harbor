@@ -377,6 +377,23 @@ def test_retry_is_offered_only_when_the_service_is_down(view):
     assert view.ctx.shell.restarts == 1
 
 
+def test_the_vault_question_has_its_own_words_and_only_its_two_buttons_answer_it(view):
+    question = {"pending": "off", "title": "Turn off the vault?", "yes": "Turn off", "no": "Not now",
+                "text": "This moves your data out of the encrypted vault and can take minutes. Harbor starts when it's done."}
+    view.ctx.events.emit("service", state="down", detail="Turn off the vault?", vault_question=question)
+    shot.settle(150)
+    assert view.state.get_text() == "Turn off the vault?" and view.vault_text.get_text() == question["text"]
+    assert view.vault_text.get_mapped() and view.decline.get_visible()
+    press(view, "Not now")
+    press(view, "Turn off")
+    assert view.ctx.shell.vault_answers == ["no", "yes"] and view.ctx.shell.downloads == 0
+    view.ctx.events.emit("service", state="down", detail="")
+    shot.settle(150)
+    assert not view.decline.get_visible() and not view.vault_text.get_visible()
+    press(view, "Retry")
+    assert view.ctx.shell.vault_answers == ["no", "yes"], "Retry is no answer"
+
+
 def test_every_button_has_a_name_for_a_screen_reader(view):
     ask(view, "hi", preview.ROUTED, {"type": "delta", "text": "ok"}, {"type": "done"})
     for button in (b for b in walk(view) if isinstance(b, Gtk.Button)):
