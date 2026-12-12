@@ -190,8 +190,9 @@ made = in_shell("""(() => {
     const finger = seat.create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
     const mouse = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const now = () => GLib.get_monotonic_time();
+    const button = () => Main.panel.statusArea['harbor-assistant'];
     const where = () => {
-        const b = Main.panel.statusArea['harbor-assistant'];
+        const b = button();
         const [x, y] = b.get_transformed_position(), [w, h] = b.get_transformed_size();
         return [x + w / 2, y + h / 2];
     };
@@ -199,8 +200,19 @@ made = in_shell("""(() => {
         down: () => finger.notify_touch_down(now(), 0, ...where()),
         slide: () => finger.notify_touch_motion(now(), 0, 300, 600),
         up: () => finger.notify_touch_up(now(), 0),
-        press: n => {
-            mouse.notify_absolute_motion(now(), ...where());
+        // A person's press comes after the pointer has been over the button for a while; a press sent
+        // with the move can arrive before the shell has the pointer there, and go to whatever was under it.
+        move: () => mouse.notify_absolute_motion(now(), ...where()),
+        rest: () => mouse.notify_absolute_motion(now(), 300, 600),
+        over: () => {
+            const [x, y] = global.get_pointer();
+            let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            const found = actor;
+            while (actor && actor !== button())
+                actor = actor.get_parent();
+            return actor ? true : `the pointer is at ${x}, ${y} over ${found}`;
+        },
+        click: n => {
             mouse.notify_button(now(), n, Clutter.ButtonState.PRESSED);
             mouse.notify_button(now(), n, Clutter.ButtonState.RELEASED);
         },
@@ -208,6 +220,27 @@ made = in_shell("""(() => {
     return true;
 })()""")
 check("a finger and a mouse can be pretended", made is True, made)
+# A new pretend mouse can lose its first move on GNOME 50, so it makes one, away from the button,
+# before any check depends on where it is.
+in_shell("(() => { harborTest.rest(); return true; })()")
+
+
+def press(*buttons):
+    """Moves the pointer onto Harbor's button until the shell has it there, then presses each.
+
+    On GNOME 50 a new pretend mouse's first move can be lost outright: the shell kept the pointer
+    over Activities for 3 s after it. So the move is sent again until the shell's own pick finds
+    the button, and how many moves it took is printed."""
+    where, moves = [], 0
+    for _ in range(12):
+        in_shell("(() => { harborTest.move(); return true; })()")
+        moves += 1
+        if spin(lambda: where.append(in_shell("harborTest.over()")) or where[-1] is True, 0.25):
+            break
+    print(f"     the pointer took {moves} move(s) to reach the button", flush=True)
+    if where[-1] is not True:
+        check("the pointer reaches the button", False, where[-1:])
+    does(*(f"click({n})" for n in buttons))
 
 
 def does(*steps, wait=0.15):
@@ -229,13 +262,13 @@ check("a tap on the button is a click", spin(lambda: [b for b, _ in seen["button
 does("down()", "slide()", "up()")
 spin(lambda: False, 0.7)
 check("a finger that slides off it is not", len(seen["button"]) == 1, seen["button"])
-does("press(3)")
+press(3)
 check("without a menu, a right press is told to Harbor", spin(lambda: seen["button"][1:] and seen["button"][1][0] == 3, 3),
       seen["button"])
 seen["button"].clear()
 
 ext.set_menu([("ask", "Ask Harbor"), ("", ""), ("quit", "Quit Harbor")])
-does("press(3)")
+press(3)
 check("a right press opens its menu", spin(lambda: rows() == ["Ask Harbor", "", "Quit Harbor"], 3), rows())
 picture = Path(os.environ.get("HARBOR_SHOT_DIR", ".")) / "button-menu.png"
 call("/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot", "(bbs)", False, False, str(picture), reply="(bs)")
@@ -254,7 +287,7 @@ does("up()")
 check("and lifting it is no click", seen["button"] == [], seen["button"])
 ext.set_menu([])
 check("an empty menu closes", spin(lambda: rows() == [], 3), rows())
-does("press(1)", "press(2)")
+press(1, 2)
 check("the left and middle buttons still click", spin(lambda: [b for b, _ in seen["button"]] == [1, 2], 3), seen["button"])
 
 v, e = shell_call("ClearCard")
