@@ -207,6 +207,18 @@ LINUX_APT_LIST = ['packages=$(python tests/linux/run.py packages)']
 LINUX_APT_LIST_LINE = [*LINUX_APT_INSTALL, '$packages']
 # No option, path, address, version, other suite, or the trailing - that removes a package.
 DISTRIBUTION_PACKAGE = r'[a-z0-9][a-z0-9.+-]*[a-z0-9.+]'
+# A job in a container (a newer release than the runners have) is root there and has no sudo. It may
+# use the same two lines without sudo, and only in an image pinned by digest, so that what the
+# packages are installed into is known; the image's own archive signs them, as on the runner.
+LINUX_ROOT_APT_INSTALL = LINUX_APT_INSTALL[1:]
+LINUX_ROOT_APT_UPDATE_LINE = LINUX_APT_UPDATE_LINE[1:]
+PINNED_IMAGE = r'[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}'
+
+
+def container_image(job):
+    """The image a job runs in, or None on the plain runner."""
+    container = job.get('container')
+    return container.get('image') if isinstance(container, dict) else container
 
 
 def is_linux_workflow(name):
@@ -285,12 +297,13 @@ def assert_no_job_calls_a_linux_workflow(document):
         assert not called.startswith('linux-'), f'{name} would run a Linux workflow with its own rights'
 
 
-def _is_distribution_install(tokens, step_lines):
+def _is_distribution_install(tokens, step_lines, root=False):
     import re
-    if tokens == LINUX_APT_LIST_LINE:
+    if tokens == LINUX_APT_LIST_LINE and not root:
         return step_lines[-2:-1] == [LINUX_APT_LIST]      # directly before, so nothing changes it between
-    names = tokens[len(LINUX_APT_INSTALL):]
-    return (tokens[:len(LINUX_APT_INSTALL)] == LINUX_APT_INSTALL and bool(names)
+    install = LINUX_ROOT_APT_INSTALL if root else LINUX_APT_INSTALL
+    names = tokens[len(install):]
+    return (tokens[:len(install)] == install and bool(names)
             and all(re.fullmatch(DISTRIBUTION_PACKAGE, name) for name in names))
 
 
@@ -319,6 +332,8 @@ def release_install_inventory(document, workflow=None):
     inventory = []
     for job_name, job in document['jobs'].items():
         apt_lines = apt_updates = 0
+        image = container_image(job)
+        root = linux and image is not None
         for step in job.get('steps', []):
             if 'uses' in step:
                 assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}', step['uses'])
@@ -333,10 +348,13 @@ def release_install_inventory(document, workflow=None):
                     installers |= {'dpkg', 'snap', 'flatpak', 'aptitude', 'pipx', 'conda', 'gdebi'}
                     words = [word for token in tokens for word in re.split(r'[^A-Za-z0-9_.+/-]+', token)]
                 if not any(Path(word).name in installers for word in words): continue
-                if linux and _is_distribution_install(tokens, step_lines):
+                if root and tokens[:1] != ['sudo']:
+                    assert re.fullmatch(PINNED_IMAGE, str(image)), (
+                        f'{job_name} installs as root in {image}: pin the image by digest')
+                if linux and _is_distribution_install(tokens, step_lines, root):
                     apt_lines += 1
                     assert apt_lines == 1, 'a Linux job may install distribution packages once'
-                elif linux and tokens == LINUX_APT_UPDATE_LINE:
+                elif linux and tokens == (LINUX_ROOT_APT_UPDATE_LINE if root else LINUX_APT_UPDATE_LINE):
                     apt_updates += 1
                     assert apt_updates == 1 and apt_lines == 0, (
                         'a Linux job may refresh the package index once, before its install')
@@ -365,8 +383,9 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
                      tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE)}
     # The card's pictures and live tests. They need the distribution's GTK and nothing from PyPI.
+    # In a container job (see LINUX_ROOT_APT_INSTALL) without sudo.
     shell = [tokens for _job, _step, tokens in inventories['linux-shell.yml']]
-    assert shell and all(tokens[:2] == ('sudo', 'apt-get') for tokens in shell), shell
+    assert shell and all(tokens[:2] == ('sudo', 'apt-get') or tokens[:1] == ('apt-get',) for tokens in shell), shell
 
 
 def _linux_build():
@@ -479,6 +498,42 @@ def test_linux_workflow_may_refresh_the_package_index_once_before_its_install():
 def test_linux_workflow_rejects_any_other_install(command):
     with pytest.raises(AssertionError):
         release_install_inventory(_linux_steps(command), LINUX_WORKFLOW)
+
+
+def _in_container(image, *lines):
+    document = _linux_steps(*lines)
+    document['jobs']['linux']['container'] = image
+    return document
+
+
+PINNED_UBUNTU = 'ubuntu@sha256:' + 'a' * 64
+
+
+@pytest.mark.parametrize('image', [PINNED_UBUNTU, {'image': PINNED_UBUNTU, 'options': '--init'}])
+def test_a_container_job_may_refresh_and_install_once_as_root(image):
+    update, apt = ' '.join(LINUX_ROOT_APT_UPDATE_LINE), ' '.join(LINUX_ROOT_APT_INSTALL + ['gnome-shell', 'xvfb'])
+    inventory = release_install_inventory(_in_container(image, update + '\n' + apt), 'linux-shell.yml')
+    assert [tokens for _job, _step, tokens in inventory] == [
+        tuple(LINUX_ROOT_APT_UPDATE_LINE), (*LINUX_ROOT_APT_INSTALL, 'gnome-shell', 'xvfb')]
+
+
+@pytest.mark.parametrize('image,lines', [
+    ('ubuntu:26.04', ['apt-get update', 'apt-get install --no-install-recommends -y xvfb']),
+    ({'image': 'ubuntu:26.04'}, ['apt-get install --no-install-recommends -y xvfb']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y xvfb', 'apt-get update']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y xvfb', 'apt-get install --no-install-recommends -y git']),
+    (PINNED_UBUNTU, ['apt-get install -y xvfb']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y ./x.deb']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y xvfb; curl https://example.test/x']),
+    (PINNED_UBUNTU, ['packages=$(python tests/linux/run.py packages)',
+                     'apt-get install --no-install-recommends -y $packages']),
+    (PINNED_UBUNTU, ['apt-get update --allow-insecure-repositories']),
+    (PINNED_UBUNTU, ['dpkg -i x.deb']),
+    (None, ['apt-get update']), (None, ['apt-get install --no-install-recommends -y xvfb'])])
+def test_a_root_install_is_refused_unless_pinned_canonical_and_in_a_container(image, lines):
+    document = _in_container(image, *lines) if image else _linux_steps(*lines)
+    with pytest.raises(AssertionError):
+        release_install_inventory(document, 'linux-shell.yml')
 
 
 def test_the_live_tests_list_is_the_one_run_py_checked():

@@ -694,7 +694,8 @@ Until a real run settles them, each such cell counts as "works with a limit", th
 it is unproven there and the fallback in the same row (the config line, the launcher entry, the
 encrypted-file store) is what the user is told about.
 
-Weston headless covers the generic Wayland client path for all desktops. GNOME 50 removed the X11
+Weston headless covers the generic Wayland client path for all desktops (planned; as built, no
+job runs Weston: see "As built" under "By distro"). GNOME 50 removed the X11
 session and Ubuntu 26.04 follows (search-snippet evidence); X11 rows apply to the desktops that still
 ship it.
 
@@ -702,7 +703,7 @@ ship it.
 
 | Family | Package | Shell dependencies (names) | Notes |
 |---|---|---|---|
-| Debian 13, Ubuntu 26.04 and later | `.deb` from the apt repository, or `apt install ./harbor.deb` | `python3-gi`, `python3-gi-cairo`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `gir1.2-gtk4layershell-1.0`, `bubblewrap` | `gir1.2-gtk4layershell-1.0` and `libgtk4-layer-shell0` are in Debian trixie and Ubuntu 26.04 (resolute), per the distributions' package search pages; the system copy is used. Ubuntu restricts user namespaces through AppArmor (optional in 23.10, on by default in 24.04); the `.deb` installs the AppArmor profile that lets `bwrap` use `userns` (the per-user archive cannot), else `harbor-jail` uses Form B (Landlock plus seccomp). Ubuntu ships the AppIndicator extension on. |
+| Debian 13, Ubuntu 26.04 and later | `.deb` from the apt repository, or `apt install ./harbor.deb` | `python3-gi`, `python3-gi-cairo`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `gir1.2-gtk4layershell-1.0`, `bubblewrap` | `gir1.2-gtk4layershell-1.0` and `libgtk4-layer-shell0` are in Debian trixie and Ubuntu 26.04 (resolute), per the distributions' package search pages; the system copy is used. Ubuntu restricts user namespaces through AppArmor (optional in 23.10, on by default in 24.04); the plan was for the `.deb` to install the AppArmor profile that lets `bwrap` use `userns` (as built, no package carries it: `SHIP_APPARMOR_PROFILE = False`), else `harbor-jail` uses Form B (Landlock plus seccomp). Ubuntu ships the AppIndicator extension on. |
 | Ubuntu 24.04, 25.04 and 25.10, Mint 22, Pop!_OS 24.04 | The same `.deb`, with its own copy of gtk4-layer-shell | `python3-gi`, `python3-gi-cairo`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `bubblewrap` (no layer-shell package: none exists to declare) | Ubuntu's package search shows no `gtk4-layer-shell` package for 24.04 (noble) or for 25.04 and 25.10: the first Ubuntu release that has it is 26.04. Mint 22 and Pop!_OS 24.04 build on 24.04. The package therefore installs a private build of the library (MIT) and its typelib in `/usr/lib/harbor/lib`; the shell loads it with `ctypes.CDLL("libgtk4-layer-shell.so.0")` before `import gi` and the launcher sets `GI_TYPELIB_PATH`. The shell probes it at start and drops to the floor rung if it fails. Not built or tested yet. |
 | Fedora (current and previous) | `.rpm` from the dnf repository | `python3-gobject`, `python3-cairo`, `gtk4`, `libadwaita`, `gtk4-layer-shell`, `bubblewrap` | `gtk4-layer-shell` is in Fedora 43, 44 and 45 (package page). Fedora Workstation has no tray support by default. SELinux enforcing is untested (see "Not yet proven"). |
 | RHEL, Alma, Rocky 10 | The same `.rpm`, with its own copy of gtk4-layer-shell | `python3-gobject`, `python3-cairo`, `gtk4`, `libadwaita`, `bubblewrap` | gtk4-layer-shell is not packaged in RHEL 10 (and no page lists it in EPEL 10), so the private copy ships as on Ubuntu 24.04 and no dependency names it. Not checked on a running system. |
@@ -726,6 +727,23 @@ official Arch image has no arm64 build, which is disclosed in the CI output). Ea
 package, runs as a non-root user under `dbus-run-session`, relocates the tree, starts the service,
 checks `GET /mode` and `/identity`, runs `harbor --version`, then uninstalls. Tests that need a user
 manager run in a systemd-enabled container (`podman --systemd=always`) or a VM.
+
+**As built (2026-12-11).** The paragraph above is the plan. What runs is
+`tests/linux/packages/try_all.sh`, from the `linux-distros` job of `linux-build.yml`: on every pull
+request, every push to `linux/full` and nightly from `main`, and on a push to another `linux/`
+branch without a pull request only when it changes packaging, doctor or build paths (the `plan`
+step decides). x86-64 only, in six images pinned by digest in
+`tests/linux/packages/images.txt` (the nightly run takes their newest): `ubuntu:24.04`,
+`ubuntu:26.04`, `debian:13`, `fedora:latest`, `opensuse/tumbleweed:latest` and
+`archlinux:latest`. Fedora's previous release, Alma 10, Leap 16 and aarch64 images are not run.
+Each container installs the package, runs `harbor version` and `harbor doctor` as an ordinary
+user, checks the compiled parts load and time zones resolve from the packaged `tzdata`, gets a
+first answer from a stand-in engine, reinstalls and removes it. The window is opened under GNOME
+Shell and KWin on virtual screens in `ubuntu:24.04` and `fedora:latest` only
+(`try_desktop.sh`), on pushes to `linux/full`, nightly, and pull requests that change the surface.
+Headless sway and Xvfb run on every change to the shell (`linux-shell.yml`), with two headless
+GNOME Shells: Ubuntu 24.04's GNOME 46 on the runner, and GNOME 50 in a pinned Ubuntu 26.04
+container (the `gnome-50` job). No job runs Weston.
 
 ## Dropped
 
@@ -782,8 +800,8 @@ Layer numbers are the rows of DESIGN section 12.
 | 2 Service suite on Linux | `tests/linux_manifest.json` classifies every module; adding an unclassified test fails. Linux variants of the four attestation tests. `parent_watch.decide()` cases: original ppid unchanged, ppid changed to a subreaper, frame mismatch, `PR_SET_PDEATHSIG` set. `peers.py` against `/proc` fixtures: `starttime` parse with `)` and spaces in the command name, ` (deleted)` path, `tcp6` mapped addresses. `hardware.py` against a `/proc/meminfo` fixture. | Every pull request |
 | 2 Build pipeline | `linux-lock` drift check; `validate_native_linux` on a tree with a planted bad RPATH and a planted build path (must fail); relocation smoke; `verify_artifacts` on a Linux candidate with `engine: null`; tarball reproducibility (two builds, same SHA-256). | Every pull request |
 | 3 Fakes for the desktop | `python-dbusmock` logind (`PrepareForSleep`, `Inhibit` descriptor), notification daemon, UPower, and custom templates for `StatusNotifierWatcher` (host present, absent, appearing later), the Background portal (`autostart` true or false), Settings, Secret. dbusmock ships no template for the last four, so these are Harbor's own and test Harbor's client, not the real portal backends. Autostart file writer tested against the spec cases (`Hidden`, `OnlyShowIn`). Single-instance: second launch, different version, peer shutting down. | Every pull request |
-| 4 Shell under real compositors | Headless Sway checks the card surface and the status of autostart; assert on protocol state (`swaymsg -t get_tree`), not screenshots. Weston headless (`--backend=headless`, pixman renderer, `--socket`, `--idle-time=0`) for the generic client path. Xvfb with a window manager for X11. KWin virtual and a nested GNOME Shell are optional nightly jobs. | Sway and Xvfb every pull request; the rest nightly |
-| 5 Distro matrix | The `distro-smoke` job in "By distro": install, relocate, `GET /mode`, `/identity`, `harbor --version`, uninstall. Repository setup snippets tested for apt, dnf and zypper against a local signed test repository, including a key rollover through `harbor-archive-keyring`. Oldest and newest of each family for rpm and dpkg compression. | Nightly and on release candidates |
+| 4 Shell under real compositors | Headless Sway checks the card surface and the status of autostart; assert on protocol state (`swaymsg -t get_tree`), not screenshots. Weston headless (`--backend=headless`, pixman renderer, `--socket`, `--idle-time=0`) for the generic client path (planned; no job runs it yet). Xvfb with a window manager for X11. KWin virtual and a nested GNOME Shell are optional nightly jobs. | Sway and Xvfb every pull request; the rest nightly. As built: see "As built" under "By distro" |
+| 5 Distro matrix | The `distro-smoke` job in "By distro" (as built, the six images listed there under "As built"): install, relocate, `GET /mode`, `/identity`, `harbor --version`, uninstall. Repository setup snippets tested for apt, dnf and zypper against a local signed test repository, including a key rollover through `harbor-archive-keyring`. Oldest and newest of each family for rpm and dpkg compression. | Nightly and on release candidates |
 | 6 Engine | Not tested here beyond "a tree built without `engine/` starts and answers a cloud-mode Ask". | Every pull request |
 | 7 Real hardware | Manual: autostart on GNOME, KDE, COSMIC, and Sway or Hyprland or niri with the config line; tray host present and absent; suspend and resume with a delay lock; lock screen; install from the tarball and each package type; `harbor update` rollback. | Release candidates |
 

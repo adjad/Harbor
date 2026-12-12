@@ -47,7 +47,7 @@ as_person harbor version
 as_person "$tree/engine/llama-server --version"
 as_person "/usr/bin/python3 -c \"
 import gi, cairo
-gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
+gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_foreign('cairo')
 from gi.repository import Adw, Gtk
 print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), 'libadwaita', Adw.MINOR_VERSION)\""
 
@@ -58,6 +58,15 @@ case "$ID" in
     debian | ubuntu) as_person "/usr/bin/python3 -c \"import ctypes; ctypes.CDLL('$tree/layer-shell/libgtk4-layer-shell.so.0')\"" ;;
     *) test ! -e "$tree/layer-shell" ;;
 esac
+
+step "time zones from the packaged tzdata, not the distribution's files"
+# With the system's zone folders taken away, the old names Ubuntu 26.04 moved to tzdata-legacy still resolve.
+as_person "$tree/python/bin/python3 -I -c \"
+import sys; sys.path.insert(0, '$tree/site-packages')
+import tzdata, zoneinfo
+zoneinfo.reset_tzpath([])
+assert tzdata.__file__.startswith('$tree/site-packages/'), tzdata.__file__
+print([str(zoneinfo.ZoneInfo(name)) for name in ('Asia/Tokyo', 'US/Pacific', 'EST', 'Japan')])\""
 
 step "harbor doctor, which only looks"
 as_person harbor doctor || [ $? = 1 ]

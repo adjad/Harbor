@@ -1,6 +1,8 @@
 """Saves a window's own drawing to a PNG, with no screenshot tool and on any display server."""
 from __future__ import annotations
 
+import time
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -15,12 +17,34 @@ def settle(milliseconds: int = 400) -> None:
     loop.run()
 
 
+QUIET_MS = 50
+"""How long the main loop must have had nothing to do before `quiet` calls the drawing done."""
+
+
+def quiet(most_ms: int = 400, ready=lambda: True) -> None:
+    """Runs the main loop until it has had nothing to do for QUIET_MS, or for `most_ms` at most. Unlike
+    `settle` it does not wait out the time when layout and drawing finish sooner: a picture whose page
+    is ready takes a few frames, not the whole wait. `ready()` must also hold, for a window to be on
+    the screen, say."""
+    context = GLib.MainContext.default()
+    now = time.monotonic()
+    end, calm = now + most_ms / 1000, now
+    while now < end:
+        if context.iteration(False):
+            calm = time.monotonic()
+        elif now - calm >= QUIET_MS / 1000 and ready():
+            return
+        else:
+            time.sleep(0.002)
+        now = time.monotonic()
+
+
 def fit(window: Gtk.Window) -> None:
     """Gives a window the height its content has now; by itself it keeps the one it opened with."""
     child = window.get_child()
     width = child.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
     window.set_default_size(width, child.measure(Gtk.Orientation.VERTICAL, width)[1])
-    settle()
+    quiet()
 
 
 def save(window: Gtk.Window, path: str, scale: float = 2.0) -> tuple[int, int]:

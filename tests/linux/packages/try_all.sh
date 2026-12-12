@@ -5,7 +5,7 @@
 set -u
 dist=$(readlink -f "$1") out=$2; shift 2
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
-[ $# -gt 0 ] || set -- ubuntu:24.04 debian:13 fedora:latest opensuse/tumbleweed:latest archlinux:latest
+[ $# -gt 0 ] || set -- ubuntu:24.04 ubuntu:26.04 debian:13 fedora:latest opensuse/tumbleweed:latest archlinux:latest
 declare -A running
 devices=(); [ ! -e /dev/dri ] || devices=(--device /dev/dri)      # a compositor may need one to draw
 pinned() {

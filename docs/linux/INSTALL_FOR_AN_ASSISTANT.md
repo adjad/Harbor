@@ -362,6 +362,7 @@ Each row `harbor doctor` can show, when it is not ✓:
 | Private folder | "… belongs to another account." / "You may not write to …" / "… is not a folder." / "… is a link to a folder that is not there." / "Harbor cannot make its folder …" | `~/.moe` (or `$HARBOR_HOME`) is not a usable folder of the person's own. Often it was made by running Harbor as root. **Don't delete or change it yourself.** Show the person `ls -ld ~/.moe` and ask. |
 | Private folder | "Other accounts on this computer may be able to open …" | Harbor closes the folder itself when it starts. Start Harbor once; if it stays, the disk may not keep permissions (a network or FAT disk). Tell the person. |
 | Window | "Harbor's window needs GTK 4 and libadwaita." | Run doctor's printed command (sudo, after the person's yes). Meanwhile `harbor chat` works in a terminal. |
+| Window | "Harbor's window needs PyGObject's cairo support to draw." | GTK is there, but not PyGObject's cairo part (`python3-gi-cairo` on Debian and Ubuntu, which Ubuntu 26.04 no longer installs with `python3-gi`; `python3-gobject-cairo` on openSUSE). Common after installing from the archive. Run doctor's printed command (sudo, after the person's yes). |
 | Window | "No screen in this session" | Your shell has no display (SSH). Not a fault: the person opens Harbor from their desktop. |
 | Local model | "Harbor is still looking at this computer." | Run `harbor doctor` again in a few seconds. |
 | Local model | "No model is downloaded yet." | See section 4. |

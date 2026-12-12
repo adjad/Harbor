@@ -420,6 +420,21 @@ jobs:
           test -x "$root/bin/harbor"
           echo "HARBOR_PKG=$root" >> "$GITHUB_ENV"
           mkdir -p "$HARBOR_HOME" "$HARBOR_MODEL_DIR"
+      # Only the package tests' scripts, beside the workspace, so nothing of the repository is
+      # where the package runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1; same as the macOS workflows
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          sparse-checkout: tests/linux/packages
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+      # Issue 165: the packaged Python must seal the sandbox's hand-offs, and a sandbox form must work.
+      - name: The sandbox seals its hand-offs on the packaged Python
+        run: bash candidate/tests/linux/packages/seal_smoke.sh "$HARBOR_PKG"
       - name: Check the model pin against the packaged lock
         run: |
           lock="$HARBOR_PKG/share/harbor/engine.lock.json"
