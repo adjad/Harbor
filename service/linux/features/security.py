@@ -26,6 +26,7 @@ _BODY_LIMIT = 16 * 1024
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
 _BAD_KEY = "That doesn't look like a key. Copy it again from the provider's page."
+
 _NOT_THE_CARD = "Only Harbor's own window can do that."
 # Set for the service by a launcher that opens the vault before it and closes it after. Without
 # one a request to turn the vault on would wait for ever, so none is offered.
@@ -40,6 +41,19 @@ def tools() -> dict[str, str]:
     """Everything that runs a program the model or somebody else chose."""
     why = sandbox.reason()
     return {**dict.fromkeys(TOOLS, why), "create_tool": why or NO_NEW_TOOLS}
+
+
+PROBE_S = 15.0                          # `harbor doctor` gives every area together a minute
+
+
+def probe(limit: float = PROBE_S) -> None:
+    """For `harbor doctor`'s own process, where nothing is known yet: try the sandbox now, as
+    the service does at its start, for `limit` seconds at most. Nothing is planned for later
+    and nobody is told; a trial still running then is killed and cleaned up, and the row
+    says it is still checking."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX and sandbox.known()[0] == "checking":
+        sandbox.check(within=limit)
 
 
 def doctor() -> list[tuple[str, str, str]]:
@@ -87,7 +101,6 @@ def start(app) -> None:
         sandbox.on_ready[:] = [proven]
     capabilities.background(asyncio.to_thread(sandbox.forget_old_work), "old reader folders")
     capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
-
 
 
 def forget() -> list[str]:

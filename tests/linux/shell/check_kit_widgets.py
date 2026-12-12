@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "linux"))
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from harbor_shell.kit import gallery, markdown, shot, theme, widgets as w  # noqa: E402
 from harbor_shell.kit.markdown import Markdown, RollingMarkdown  # noqa: E402
@@ -260,4 +260,51 @@ def test_an_answer_that_takes_focus_is_not_selected():
     label.grab_focus()
     bounds = label.get_selection_bounds()
     assert not (bounds and bounds[0])
+    window.destroy()
+
+
+def test_without_the_cairo_bridge_every_icon_and_the_orb_still_draw(monkeypatch):
+    """What PyGObject 3.5x without its cairo module does (issue 169): GTK's own paths instead."""
+    from harbor_shell.kit import icons, paint
+
+    def refuse(_rect):
+        raise TypeError("Couldn't find foreign struct converter for 'cairo.Context'")
+
+    monkeypatch.setattr(paint, "_bridge", True)
+    monkeypatch.setattr(Gtk.Snapshot, "append_cairo", lambda _self, rect: refuse(rect), raising=False)
+    for name in icons.ICONS:
+        snapshot = Gtk.Snapshot()
+        paint.draw_icon(snapshot, 24, 24, lambda cr, n=name: icons.draw(cr, n, 24, (1, 1, 1, 1)))
+        node = snapshot.to_node()
+        assert node is not None, name
+        bounds = node.get_bounds()
+        assert bounds.get_width() > 0 and bounds.get_x() >= -2 and bounds.get_x() + bounds.get_width() <= 26, name
+    assert paint._bridge is False
+    orb = w.Orb(28)
+    window = shown(w.hbox(w.icon("done", 24), orb))
+    shot.settle(100)
+    snapshot = Gtk.Snapshot()
+    Gtk.WidgetPaintable.new(orb).snapshot(snapshot, 28, 28)
+    node = snapshot.to_node()
+    assert node is not None and node.get_bounds().get_width() > 20, "the orb's glow is drawn"
+    window.destroy()
+
+
+def test_quiet_returns_once_nothing_is_left_to_do_and_not_before():
+    import time
+
+    window = Gtk.Window(child=w.Pinned(w.vbox(w.Text("Ready"), css="harbor h-surface"), 400), decorated=False)
+    began = time.monotonic()
+    window.present()
+    shot.quiet(ready=window.get_mapped)
+    took = time.monotonic() - began
+    assert window.get_mapped() and window.get_width() > 0
+    assert took < 0.35, f"a page with nothing more to do waited {took:.2f} s"
+    fired = []
+    GLib.timeout_add(30, lambda: fired.append(1) or False)      # shorter than the quiet time: still waited for
+    shot.quiet()
+    assert fired == [1]
+    began = time.monotonic()
+    shot.quiet(250, ready=lambda: False)
+    assert 0.2 < time.monotonic() - began < 0.6, "never more than the most it may wait"
     window.destroy()

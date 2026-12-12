@@ -134,6 +134,7 @@ def _accounts_report() -> str:
     eval). Read from Harbor's saved settings and Mail's cached identity only:
     nothing is fetched."""
     from service import gmail_source, hostplatform
+    place = "Settings" if hostplatform.IS_LINUX else "Settings ▸ Privacy"
     lines: list[str] = []
     try:
         accounts = gmail_source.connected_accounts()
@@ -155,7 +156,7 @@ def _accounts_report() -> str:
                 uses.append("Drive, Docs and Sheets")
         kind = ("work or school (Google Workspace) account" if _is_work_address(email)
                 else "personal Google account")
-        note = " (sign-in expired: reconnect it in Settings ▸ Privacy)" if item.get("auth_expired") else ""
+        note = f" (sign-in expired: reconnect it in {place})" if item.get("auth_expired") else ""
         lines.append(f"- {email}: {kind}; {', '.join(uses)}{note}")
     try:
         lines += [f"- {email}: linked, but Harbor can't use it right now. {why}"
@@ -163,7 +164,7 @@ def _accounts_report() -> str:
     except Exception:  # noqa: BLE001
         pass
     out = (["Google accounts linked to Harbor:"] + lines) if lines else [
-        "No Google account is linked to Harbor (Settings ▸ Privacy links one)."]
+        f"No Google account is linked to Harbor ({place} links one)."]
     try:
         from service.tools.email_tools import get_identity_emails, native_email_accounts
         mail = sorted({row["name"] for row in native_email_accounts() if row.get("name")})
@@ -172,7 +173,13 @@ def _accounts_report() -> str:
         mail, own = [], []
     if mail:
         out.append(say("Accounts in Apple Mail that Harbor reads: ") + ", ".join(mail) + ".")
-    if own:
+    if hostplatform.IS_LINUX:           # the mailboxes Harbor reads over IMAP
+        others = sorted(set(gmail_source.mail_accounts()) - set(accounts))
+        if others:
+            out.append("Other email accounts connected to Harbor: " + ", ".join(
+                f"{e} ({'work or school' if _is_work_address(e) else 'personal'})" for e in others) + ".")
+        own = sorted({*own, *others})
+    elif own:
         out.append(say("Your addresses in Apple Mail: ") + ", ".join(
             f"{e} ({'work or school' if _is_work_address(e) else 'personal'})" for e in sorted(own)) + ".")
     addresses = sorted({*accounts, *own}, key=str.lower)

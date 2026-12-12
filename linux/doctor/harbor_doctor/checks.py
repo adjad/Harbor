@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from harbor_shell import fetch, paths
+from harbor_shell.launcher import moe_refusal
 from harbor_shell.lock import LockError
 
 from . import LIMITED, MISSING, OK, Row
@@ -94,12 +95,18 @@ def harbor(layout, environ) -> list[Row]:
 
 
 def data_folder(environ) -> Row:
-    """The data folder as it is. Only looks: Harbor itself makes it and closes it when it starts."""
+    """The data folder as it is. Only looks: Harbor itself makes it and closes it when it
+    starts, except a ~/.moe that other accounts can write, which stops the start."""
     root = paths.data_root(environ)
 
     def row(state: str, text: str) -> Row:
         return Row("Harbor", "Private folder", state, text, needed=state == MISSING)
 
+    # The launcher's own test, so the two never disagree; it reads ~/.moe even when
+    # HARBOR_HOME names another data folder.
+    refusal = moe_refusal(Path(environ.get("HOME") or Path.home()))
+    if refusal is not None:
+        return row(MISSING, f"Harbor will not start: {refusal}")
     try:
         info = root.stat()
     except FileNotFoundError:
@@ -153,7 +160,15 @@ def window(environ) -> list[Row]:
                 importlib.import_module(f"gi.repository.{name}")
             except (ImportError, ValueError):
                 wants.append(f"{name}-{version}")
-    if wants:
+        try:
+            gi.require_foreign("cairo")
+        except (ImportError, AttributeError):
+            wants.append("gi-cairo")
+    if wants and set(wants) <= {"cairo", "gi-cairo"}:
+        rows.append(Row("Desktop", "Window", MISSING,
+                        "Harbor's window needs PyGObject's cairo support to draw. Until then, harbor chat works in a terminal.",
+                        tuple(wants)))
+    elif wants:
         rows.append(Row("Desktop", "Window", MISSING,
                         "Harbor's window needs GTK 4 and libadwaita. Until then, harbor chat works in a terminal.",
                         tuple(wants)))

@@ -810,7 +810,14 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # messages, browser and phone
     "connect": set(),
     # system, files and screen
-    "desktop": set(),
+    "desktop": {
+        "POST /desktop/look": "The card asks for it, with this launch's app key, and it is refused with "
+                              "screen_capture's reason while that tool is hidden.",
+        "DELETE /desktop/look/{image_id}": "The card asks for it, with this launch's app key, and it only "
+                                           "deletes a picture Harbor took, named by its random id.",
+        "POST /desktop/document": "The card asks for it, with this launch's app key, and it only reads the one "
+                                  "file it names, never a private or credential file.",
+    },
     # secrets, vault and sandbox. Each needs this launch's app key, and no answer holds a password.
     "security": {
         "POST /linux/secrets/unlock": "Opens the person's own password store, with their passphrase or dialog.",
@@ -824,7 +831,23 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # voice and meetings
     "voice": set(),
     # setup, study, accounts and usage
-    "pages": set(),
+    "pages": {
+        "POST /setup/accounts/{kind}":
+            "Only the card, with this launch's app key and its own JSON, may connect an account with what the person "
+            "typed; it sends nothing as them, and reading or sending later is each tool's own gate.",
+        "DELETE /setup/accounts/{kind}/{account}":
+            "Only the card, with this launch's app key and its own JSON, may disconnect an account; it only takes "
+            "access away, and works for a kind that is hidden now.",
+        "POST /setup/accounts/{kind}/{account}/option":
+            "Only the card, with this launch's app key and its own JSON, may change one setting of a connected "
+            "account, to one of the choices the service offered; a hidden kind is refused.",
+        "POST /setup/extras/{extra}":
+            "Only the card, with this launch's app key and its own JSON, may get, stop or remove a download the "
+            "service lists itself; the request can't name a file or an address.",
+        "PUT /setup/progress":
+            "Only the card, with this launch's app key and its own JSON, may save which setup step the person is on; "
+            "it writes one small file and does no tool's work.",
+    },
     # Brief, Day and Emails
     "today": set(),
     # service/engine/linux. None does a tool's work: no hidden tool loads, downloads or removes a

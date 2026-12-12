@@ -17,6 +17,7 @@ import datetime
 import re
 import subprocess
 
+from service import hostplatform
 from service.tools.imessage_tools import birthdays_raw
 from service.tools.registry import not_done, register
 
@@ -50,6 +51,50 @@ def created_receipt(who: str, value: str = "") -> str:
             f"Call manage_contacts again with action='{action}' to add it.")
 
 
+def _run(coro):
+    """Run a coroutine from a tool, which runs in a worker thread (or, in a test, on a loop)."""
+    import asyncio
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+def _manage_contacts_linux(a: str, who: str, value: str):
+    """manage_contacts on Linux: Harbor's own cards, and the writable places it is connected to
+    (service/providers/contacts/write.py). Same refusals and receipts as the Mac."""
+    from service.providers.contacts import write
+    from service.providers.contacts.base import ContactsError
+    from service.router.model_led import BuiltinCompletion
+    if a == "create":
+        try:
+            _run(write.create(who, value))
+        except ContactsError as exc:
+            return f"(could not create contact: {exc})"
+        return BuiltinCompletion(f"{created_receipt(who, value)} {write.HARBOR_ONLY}",
+                                 tool_name="manage_contacts", completion_code=0)
+    if a in ("add_phone", "add_email"):
+        label = "phone" if a == "add_phone" else "email"
+        if not value.strip():
+            return not_done(f"(error: {a} needs `value`.)",
+                            question=("What number should I add?" if a == "add_phone"
+                                      else "What email address should I add?"))
+        try:
+            result = _run((write.add_phone if a == "add_phone" else write.add_email)(who, value))
+        except ContactsError as exc:
+            return f"(could not update {who}: {exc})"
+        if not result.done:
+            return not_done(result.message, question=result.question)
+        text = f"Added {label} to {result.who}." + (f" {write.HARBOR_ONLY}" if result.harbor_only else "")
+        return BuiltinCompletion(text, tool_name="manage_contacts", completion_code=0)
+    return not_done(f"(error: unknown action {a!r}. Use create, add_phone, or add_email.)",
+                    question="I can create a contact, or add a phone number or an email address to one. "
+                             "Which would you like?")
+
+
 def _birthday_in(year: int, month: int, day: int) -> datetime.date | None:
     """That birthday in `year`; Feb 29 is kept on Feb 28 in a year without one. None
     only for a day that never exists (13-01, 04-31)."""
@@ -80,6 +125,9 @@ def contact_dates(days: int = 30) -> str:
     except (TypeError, ValueError):
         window = 30
     table = birthdays_raw()
+    if not table and hostplatform.IS_LINUX:
+        return ("No birthdays found: either none are saved in your contacts, or Harbor "
+                "hasn't read your contacts yet.")
     if not table:
         return ("No birthdays found — either none are saved in Contacts, or "
                 "Contacts hasn't synced yet on this Mac.")
@@ -139,6 +187,9 @@ def manage_contacts(action: str, name: str, value: str = "") -> str:
     if not who:
         return not_done("(error: manage_contacts needs a `name`.)",
                         question="What's the contact's name?")
+
+    if hostplatform.IS_LINUX:
+        return _manage_contacts_linux(a, who, value)
 
     if a == "create":
         parts = who.split(None, 1)

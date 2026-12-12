@@ -28,3 +28,7 @@ certifi>=2026.10.18
 SecretStorage==3.5.0
 jeepney==0.9.0
 cryptography==51.0.1
+# Linux only: the IANA time zones for zoneinfo, so names such as US/Pacific, EST or Japan
+# resolve on distributions that moved them to a separate package (Ubuntu 26.04's
+# tzdata-legacy). A Mac reads its own zone files.
+tzdata==2026.6

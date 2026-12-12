@@ -335,7 +335,7 @@ def test_a_new_sign_in_a_second_account_and_a_reconnect(world):
 # Written out, so a scope added or dropped anywhere is seen here: Google's review is of this list.
 AUTH = "https://www.googleapis.com/auth/"
 LINUX_ASKS = [AUTH + name for name in (
-    "gmail.readonly", "calendar.readonly", "drive.readonly", "tasks.readonly", "tasks")]
+    "gmail.readonly", "calendar.readonly", "drive.readonly", "contacts.readonly", "tasks.readonly", "tasks")]
 MAC_ASKS = [AUTH + name for name in (
     "gmail.readonly", "calendar.readonly", "drive.readonly", "documents.readonly", "spreadsheets.readonly",
     "presentations.readonly", "chat.messages.readonly", "chat.spaces.readonly", "tasks.readonly",
@@ -742,7 +742,7 @@ def test_a_locked_account_is_still_shown_as_connected_everywhere(world, monkeypa
     G.load_config()
     status = G.status()
     [row] = status["accounts"]
-    assert (row["email"], row["state"], row["message"]) == (ME, "attention", why) and not status["connected"]
+    assert (row["email"], row["state"], row["message"]) == (ME, "locked", why) and not status["connected"]
     assert asyncio.run(main.gmail_connect({"reconnect": ME})) == {"ok": False, "error": why}
     assert G.set_workspace(ME, True) == {"ok": False, "error": why}
     assert drive.status()["message"] == why
@@ -1021,7 +1021,8 @@ def test_a_second_disconnect_once_the_store_is_open_finishes_the_first(world, mo
     if not online:
         world.google.revoke = unreachable
     answer = disconnect_route(monkeypatch, ME)
-    assert answer["ok"] is online and answer["revoked"] == {ME: "revoked" if online else "offline"}
+    # The whole answer when it fails (no token or secret is in it): what was left, and why.
+    assert answer["ok"] is online and answer["revoked"] == {ME: "revoked" if online else "offline"}, answer
     assert (answer["detail"] == "") is online and ("once Google can be reached" in answer["detail"]) is not online
     assert (world.store.token() is None) is online
     world.google.revoke = lambda: httpx.Response(200)

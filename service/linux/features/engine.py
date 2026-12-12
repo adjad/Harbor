@@ -60,8 +60,15 @@ def doctor() -> list[tuple[str, str, str]]:
     elif engine.recommended() is not None:
         rows.append(("Local model", "missing", "No model is downloaded yet. Harbor's setup downloads one."))
     else:
-        rows.append(("Local model", "missing", "This computer doesn't have enough memory for a local model. "
-                                               "Connect a cloud provider in Settings."))
+        from service.engine.linux.runtime import no_room_text
+        rows.append(("Local model", "missing", no_room_text(engine._read_memory())))
+    in_file, wrong = engine.state.set_by_file()
+    if wrong:
+        rows.append(("Engine settings", "limited", f"{engine.state.config} has values Harbor can't use, so it "
+                                                   f"ignores them: {', '.join(wrong)}."))
+    elif in_file:
+        rows.append(("Engine settings", "ok", f"{engine.state.config} sets {', '.join(in_file)}, "
+                                              "which wins over Settings."))
     failed = [key.partition(":")[2] for key in engine.state.refused() if not key.startswith("cpu:")]
     if failed:
         rows.append(("Graphics", "limited", f"{failed[0]} didn't pass Harbor's test, so the processor is used. "

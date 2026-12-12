@@ -19,6 +19,10 @@ bus_service="$data_dir/dbus-1/services/$app.service"
 extension=harbor@adjad.github.io
 old_desktop="$data_dir/applications/harbor.desktop"
 icons="$data_dir/icons/hicolor"
+mime_cache="$data_dir/applications/mimeinfo.cache"
+# Says that update-desktop-database made $mime_cache during an install, so that --uninstall may
+# take it away again. A cache that was there before belongs to the desktop and stays.
+mime_mark="$store/made-mimeinfo-cache"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -102,12 +106,22 @@ clear_leftovers() {
     done
 }
 
-refresh_caches() {
+refresh_menu() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data_dir/applications" 2>/dev/null || true
+}
+
+refresh_icons() {
     # Only a cache that is already there: without one the folder itself is read, and a new one
     # would stay behind after --uninstall.
     [ -f "$icons/icon-theme.cache" ] || return 0
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$icons" 2>/dev/null || true
+}
+
+# Whether any menu entry besides those removed is left in the folder, or in a folder in it (Wine
+# puts its entries in applications/wine/): the cache covers those too.
+other_menu_entries() {
+    [ -d "$data_dir/applications" ] || return 1
+    [ -n "$(find "$data_dir/applications" -name '*.desktop' -print 2>/dev/null | head -n 1)" ]
 }
 
 uninstall() {
@@ -143,8 +157,17 @@ uninstall() {
         fi
     done
     if [ -L "$current" ]; then rm -f -- "$current"; fi
+    made_cache=no
+    if [ -f "$mime_mark" ]; then made_cache=yes; rm -f -- "$mime_mark"; fi
     rmdir -- "$versions" "$store" 2>/dev/null || true
-    refresh_caches
+    # The cache an install made goes when nothing else in the folder needs it; otherwise it is
+    # made again without Harbor's entry. Where there is none, none is made.
+    if [ "$made_cache" = yes ] && ! other_menu_entries; then
+        rm -f -- "$mime_cache"
+    elif [ -f "$mime_cache" ]; then
+        refresh_menu
+    fi
+    refresh_icons
     say "Harbor is uninstalled. Your data was not touched. To remove it too, delete what is there of:"
     say "  $HOME/.moe"
     for folder in "${XDG_CONFIG_HOME:-$HOME/.config}/harbor" "${XDG_STATE_HOME:-$HOME/.local/state}/harbor" "$store"; do
@@ -201,6 +224,14 @@ case "$name" in
     *[!A-Za-z0-9._+-]* | .* | -*) fail "the version in build-info.json is not usable: $name" ;;
 esac
 mkdir -p -- "$bin_dir" "$data_dir/applications" "$data_dir/dbus-1/services" "$versions"
+# Harbor's folder also holds the encrypted password file (secrets.v1). A desktop login's umask
+# (0002 on Ubuntu) would leave it open to the person's group, so it is closed to everyone else
+# here, on every install. ~/.local/bin and the shared folders beside it keep their mode.
+if [ -L "$store" ]; then
+    say "$store is a link, so its access is left as it is; make sure only you can open it" >&2
+else
+    chmod -- 700 "$store"
+fi
 place="$versions/$name"
 clear_leftovers
 if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then
@@ -241,7 +272,10 @@ if [ -d "$root/share/icons/hicolor" ]; then
     mkdir -p -- "$icons"
     cp -R -- "$root/share/icons/hicolor/." "$icons/"
 fi
-refresh_caches
+if [ -e "$mime_cache" ] || [ -L "$mime_cache" ]; then had_cache=yes; else had_cache=no; fi
+refresh_menu
+if [ "$had_cache" = no ] && [ -f "$mime_cache" ]; then : > "$mime_mark"; fi
+refresh_icons
 say "Added Harbor to the applications menu"
 
 # The version used before this one stays, to go back to; older ones go. Installing the version in

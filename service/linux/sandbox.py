@@ -19,6 +19,7 @@ import logging
 import os
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -57,11 +58,26 @@ class Form:
 
 # -- handing a command to the helper --------------------------------------------------------
 
+# Linux's own numbers (include/uapi/linux/fcntl.h and memfd.h), for interpreters built
+# without them: the packaged one's fcntl has no F_ADD_SEALS, though every kernel it runs on
+# can seal. Elsewhere there is nothing to seal, so no numbers.
+_LINUX = sys.platform.startswith("linux")
+F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1024 + 9) if _LINUX else None
+F_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1024 + 10) if _LINUX else None
+F_SEAL_SEAL = getattr(fcntl, "F_SEAL_SEAL", 0x1)
+F_SEAL_SHRINK = getattr(fcntl, "F_SEAL_SHRINK", 0x2)
+F_SEAL_GROW = getattr(fcntl, "F_SEAL_GROW", 0x4)
+F_SEAL_WRITE = getattr(fcntl, "F_SEAL_WRITE", 0x8)
+MFD_CLOEXEC = getattr(os, "MFD_CLOEXEC", 0x1)
+MFD_ALLOW_SEALING = getattr(os, "MFD_ALLOW_SEALING", 0x2)
+
+
 def private_file(name: str, data: bytes = b""):
     """An open file in memory, never on disk, with no name that anybody else could open. With
-    `data` it holds that, can't be changed any more and is read from its start."""
+    `data` it holds that, can't be changed any more and is read from its start. On Linux, if
+    it can't be sealed, nothing is handed over: Unavailable."""
     if hasattr(os, "memfd_create"):
-        made = os.fdopen(os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b", buffering=0)
+        made = os.fdopen(os.memfd_create(name, MFD_CLOEXEC | MFD_ALLOW_SEALING), "w+b", buffering=0)
     else:                               # a Mac, where only tests come here
         made = tempfile.TemporaryFile(buffering=0)
     if data:
@@ -69,7 +85,9 @@ def private_file(name: str, data: bytes = b""):
         while left:
             left = left[made.write(left):]
         made.seek(0)
-        _seal(made.fileno())
+        if not _seal(made.fileno()) and F_ADD_SEALS is not None:
+            made.close()
+            raise Unavailable(FAILED)
     return made
 
 
@@ -100,13 +118,12 @@ class Command(list):
 
 def _seal(number: int) -> bool:
     """Whether nothing can be written to this open file from now on."""
-    if not hasattr(fcntl, "F_ADD_SEALS"):
+    if F_ADD_SEALS is None:
         return False
     with contextlib.suppress(OSError):  # it is sealed already
-        fcntl.fcntl(number, fcntl.F_ADD_SEALS,
-                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        fcntl.fcntl(number, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
     with contextlib.suppress(OSError):
-        return bool(fcntl.fcntl(number, fcntl.F_GET_SEALS) & fcntl.F_SEAL_WRITE)
+        return bool(fcntl.fcntl(number, F_GET_SEALS) & F_SEAL_WRITE)
     return False
 
 
@@ -303,11 +320,13 @@ def _command(form: Form, argv: list[str], **rules) -> Command:
     return Command(policy, [str(each) for each in argv])
 
 
-def _shell_rules() -> dict:
+def _shell_rules(*, make: bool = True) -> dict:
+    """With `make` False (`harbor doctor`, which only looks), Harbor's folders are not made:
+    those that aren't there are left out, as the helper leaves out any it can't find."""
     from service.paths import MOE_DIR
     # bubblewrap can only cover a folder that is there. One that Harbor makes while a command
     # runs would be open to it. Where this person can't make one, nothing of theirs can either.
-    for folder in _own_folders():
+    for folder in _own_folders() if make else ():
         try:
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
@@ -499,6 +518,42 @@ _checked_at: float | None = None
 _why = ""
 _failures = 0                           # checks in a row that found nothing
 _timer: threading.Timer | None = None
+_until: float | None = None             # a check with a time limit (doctor's) ends by then
+
+
+def _time_left() -> float:
+    return _CHECK_S if _until is None else max(0.1, min(_CHECK_S, _until - time.monotonic()))
+
+
+_REAP_S = 2.0                           # how long a killed trial's output is waited for
+
+
+def _out_of_time() -> bool:
+    return _until is not None and time.monotonic() >= _until
+
+
+def _run_child(argv, **given) -> subprocess.CompletedProcess:
+    """A trial command in a process group of its own. When it takes too long, the whole group
+    is killed and waited for, so no helper, bubblewrap or systemd-run outlives the check. That
+    wait is bounded too: something outside the group may still hold the output open, and then
+    the pipes are closed rather than read, and the trial still counts as failed."""
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True, **given)
+    try:
+        out, err = child.communicate(timeout=_time_left())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.killpg(child.pid, signal.SIGKILL)
+        try:
+            child.communicate(timeout=_REAP_S)
+        except subprocess.TimeoutExpired:
+            for pipe in (child.stdout, child.stderr):
+                with contextlib.suppress(OSError):
+                    pipe.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=_REAP_S)
+        raise
+    return subprocess.CompletedProcess(argv, child.returncode, out, err)
 
 # Run inside the jail. Each line is something it must not manage, then what it must.
 _CANARY = r"""
@@ -552,16 +607,15 @@ def _try(form: Form) -> str:
         tcp.listen(1)
         port = tcp.getsockname()[1]
         net = {"net": "except", "ports": [port]} if form.ports else {}
-        rules = _shell_rules()          # the real ones, so what is proven is what will be used
+        rules = _shell_rules(make=_until is None)   # the real ones, so what is proven is what will be used
         argv = _command(form, [sys.executable, "-I", "-S", "-c", _CANARY, hidden, frozen, listener, port,
                                os.getpid(), work],
                         view="host", hide=[*rules["hide"], hidden], freeze=[*rules["freeze"], frozen],
                         give=rules["give"], cwd=str(work), **net,
                         memory=_memory(0.5, 16384), tasks=64)
         try:
-            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_CHECK_S,
-                                  env=child_environment(), **argv.given)
-        except (OSError, subprocess.SubprocessError) as error:
+            done = _run_child(argv, env=child_environment(), **argv.given)
+        except (OSError, subprocess.SubprocessError, Unavailable) as error:
             return type(error).__name__
         try:
             got = json.loads(done.stdout)
@@ -584,26 +638,30 @@ def _facts() -> tuple[int, bool, list[str]]:
     code = ("import json, os, runpy, sys; j = runpy.run_path(sys.argv[1]); "
             "print(json.dumps([j['landlock_abi'](), [p for p in j['BWRAPS'] if os.access(p, os.X_OK)], "
             "j['SYSTEMD_RUN']]))")
-    done = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code, str(_jail_file())],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_CHECK_S)
+    done = _run_child([sys.executable, "-I", "-S", "-B", "-c", code, str(_jail_file())])
     abi, bwraps, systemd_run = json.loads(done.stdout)
     scope = False
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         scope = subprocess.run([systemd_run, "--user", "--scope", "--quiet", "--collect",
                                 "--description=Harbor: can this system limit a program",
                                 "-p", "TasksMax=16", "--", "/bin/true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=_CHECK_S).returncode == 0
+                               stderr=subprocess.DEVNULL, timeout=_time_left()).returncode == 0
     return abi, scope, bwraps
 
 
-def check(*, only: str = "") -> Form | None:
+def check(*, only: str = "", within: float | None = None) -> Form | None:
     """Try each form for real, best first. The first that holds is kept for this run; with
-    none, the next call after a while tries again. `only` names one form (CI)."""
-    global _found, _checked_at, _why, _failures
+    none, the next call after a while tries again. `only` names one form (CI).
+
+    `within` (seconds) is for a process that only looks, such as `harbor doctor`'s: no later
+    check is planned, nobody is told, and when time runs out first nothing is recorded, so
+    the answer stays "checking". Every trial has ended and is cleaned up when this returns."""
+    global _found, _checked_at, _why, _failures, _until
+    looking = within is not None
     with _lock:
         if not only and (_found or _checked_at is not None and time.monotonic() - _checked_at < _RETRY_S):
             return _found
-        problems, found = [], None
+        problems, found, _until = [], None, (time.monotonic() + within if looking else None)
         try:
             abi, scope, bwraps = _facts()
             candidates = [Form("bwrap", path, abi >= 4, scope) for path in bwraps]
@@ -612,8 +670,10 @@ def check(*, only: str = "") -> Form | None:
             for form in candidates:
                 if only and form.name != only:
                     continue
+                if _out_of_time():
+                    break
                 why = _try(form)
-                if why and form.scope and not _try(replace(form, scope=False)):
+                if why and form.scope and not _out_of_time() and not _try(replace(form, scope=False)):
                     form, why = replace(form, scope=False), ""      # only systemd's part doesn't work here
                 if not why:
                     found = form
@@ -623,16 +683,21 @@ def check(*, only: str = "") -> Form | None:
                 problems.append("no bubblewrap, and Landlock is missing or too old")
         except Exception as error:  # noqa: BLE001 - whatever went wrong, there is no proven sandbox
             problems.append(type(error).__name__)
+        ran_out = _out_of_time()
+        _until = None
+        if looking and ran_out and not found:
+            return None                 # not an answer: still "checking"
         _found, _why, _checked_at = found, "; ".join(problems), time.monotonic()
         _failures = 0 if found else _failures + 1
-        if not found and not only:
+        if not found and not only and not looking:
             _check_later(min(_RETRY_S * 2 ** min(_failures, 10), _RETRY_AT_MOST_S))
     if found:
         log.info("commands run in a sandbox: %s", found)
     else:
         log.warning("no sandbox works on this computer (%s); commands, skills and documents are refused", _why)
-    _announce()
-    if found:
+    if not looking:                     # doctor's process tells nobody
+        _announce()
+    if found and not looking:
         for each in list(on_ready):
             try:
                 each()

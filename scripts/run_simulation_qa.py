@@ -624,6 +624,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_ask_multiturn_022.py",
     "tests/test_ask_emoji_strip.py",
     "tests/test_intent_guard.py",
+    # forget only when asked: the shared rule, the real loop and forget tool with a throwaway
+    # memory store, and /agent turns with a disposable SQLite and a stubbed agent; invented values.
+    "tests/test_forget_only_when_asked.py",
     # Ask eval fixes: spoken periods, tool-call markup, tool wording and head start;
     # fake model client, stubbed tools, private HARBOR_HOME.
     "tests/test_ask_eval_tool_wording.py",
@@ -1125,6 +1128,13 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux mail: building, sending and answering for approved mail. Invented messages; the one
+    # server is a fake on 127.0.0.1 that delivers nothing; server lookups use mock transports.
+    "tests/test_linux_mail_compose.py",
+    "tests/test_linux_mail_smtp.py",
+    "tests/test_linux_mail_executor.py",
+    "tests/test_linux_mail_autoconfig.py",
+    "tests/test_linux_mail_accounts.py",
     # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
     "tests/test_linux_secrets.py",
     # Google sign-ins on Linux: invented values, a stand-in keyring, a MockTransport Google.

@@ -111,7 +111,9 @@ clarifying intent one question at a time, and `@idea-refine` for exploring and
 converging on a focused concept. They can also activate from their natural
 trigger phrases and remain active until completed or stopped.
 MCP covers the other half: any server configured in `~/.moe/mcp.json` (Notion,
-Linear, GitHub, Postgres…) contributes its tools to the same loop.
+Linear, GitHub, Postgres…) contributes its tools to the same loop. The file must be
+yours and writable by no other account (`chmod 600 ~/.moe/mcp.json`); `harbor doctor`
+says why one isn't used.
 
 **Safety.** Every tool declares a category; `service/config/policy.yaml` decides
 allow / confirm / deny. `read_only` makes Harbor inspect-only — including through

@@ -50,6 +50,58 @@ def test_every_entry_names_a_package_for_each_family():
         assert len(names) == len(distro.FAMILIES), want
 
 
+def _fake_gtk(monkeypatch, *, bridge: bool, pycairo: bool = True, gtk: bool = True):
+    """A PyGObject with or without its cairo bridge, GTK and pycairo, and nothing real loaded."""
+    import types
+    gi = types.ModuleType("gi")
+    gi.require_version = lambda name, version: None if gtk else (_ for _ in ()).throw(ValueError(name))
+
+    def require_foreign(name):
+        if not (bridge and pycairo):
+            raise ImportError(f"could not find foreign type {name}")
+    gi.require_foreign = require_foreign
+    modules = {"gi": gi, "gi.repository": types.ModuleType("gi.repository")}
+    if gtk:
+        modules |= {"gi.repository.Gtk": types.ModuleType("Gtk"), "gi.repository.Adw": types.ModuleType("Adw")}
+    for name in ("gi.repository.Gtk", "gi.repository.Adw", "cairo"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    if pycairo:
+        modules["cairo"] = types.ModuleType("cairo")
+    else:
+        monkeypatch.setitem(sys.modules, "cairo", None)       # import cairo raises ImportError
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+SCREEN = {"WAYLAND_DISPLAY": "wayland-9", "XDG_CURRENT_DESKTOP": "GNOME"}
+
+
+def test_the_window_needs_pygobjects_cairo_bridge(monkeypatch):
+    _fake_gtk(monkeypatch, bridge=True)
+    assert [row.state for row in checks.window(SCREEN)] == [OK]
+    _fake_gtk(monkeypatch, bridge=False)
+    (row,) = checks.window(SCREEN)
+    assert (row.state, row.wants) == (MISSING, ("gi-cairo",))
+    assert row.text.startswith("Harbor's window needs PyGObject's cairo support to draw.")
+    assert [distro.Distro(family, family).command(row.wants) for family in distro.FAMILIES] == ["sudo apt install python3-gi-cairo", "sudo dnf install python3-gobject",
+                                       "sudo zypper install python3-gobject-cairo", "sudo pacman -S --needed python-gobject"]
+
+
+def test_without_pycairo_both_parts_are_named_once(monkeypatch):
+    _fake_gtk(monkeypatch, bridge=True, pycairo=False)
+    (row,) = checks.window(SCREEN)
+    assert row.wants == ("cairo", "gi-cairo")
+    assert distro.Distro("Ubuntu", "debian").command(row.wants) == "sudo apt install python3-gi-cairo"
+    assert distro.Distro("Fedora", "fedora").command(row.wants) == "sudo dnf install python3-cairo python3-gobject"
+
+
+def test_missing_gtk_keeps_its_own_sentence(monkeypatch):
+    _fake_gtk(monkeypatch, bridge=False, gtk=False)
+    (row,) = checks.window(SCREEN)
+    assert row.text.startswith("Harbor's window needs GTK 4 and libadwaita.")
+    assert row.wants == ("Gtk-4.0", "Adw-1", "gi-cairo")
+
+
 def _layout(tmp_path, monkeypatch, areas: dict[str, str]):
     """A backend holding only feature files, run by this Python."""
     folder = tmp_path / "backend" / "service" / "linux" / "features"
@@ -139,7 +191,9 @@ def _as_a_program(tmp_path, home) -> subprocess.CompletedProcess:
 @pytest.mark.parametrize("before, state, words", [
     (None, "ok", "Harbor will keep your data in ~/.moe."),
     (0o700, "ok", "Your data is in ~/.moe, closed to other accounts."),
-    (0o775, "limited", "Other accounts on this computer may be able to open ~/.moe."),
+    (0o755, "limited", "Other accounts on this computer may be able to open ~/.moe."),
+    (0o775, "missing", "Harbor will not start: ~/.moe must be a directory of this user that only this user can "
+                       "write. Other accounts can change it now; close it with: chmod 700 ~/.moe"),
 ])
 def test_doctor_looks_at_the_data_folder_and_changes_nothing(tmp_path, before, state, words):
     home = tmp_path / ".moe"
@@ -194,6 +248,42 @@ def test_doctor_says_when_it_reads_the_whole_model(tmp_path, monkeypatch, capsys
     assert said() == ""
     model.write_bytes(b"part")                      # an unfinished download is told by its size
     assert said() == ""
+
+
+@pytest.mark.parametrize("data", ["home", "elsewhere"])
+@pytest.mark.parametrize("state", ["absent", 0o700, 0o750, 0o755, 0o705, 0o770, 0o775, 0o707, 0o757, 0o777,
+                                   "file", "link"])
+def test_doctor_and_the_launcher_agree_on_the_home_folder(tmp_path, state, data):
+    """Whatever ~/.moe is, `harbor doctor` calls it a problem exactly when the launcher
+    refuses to start, in the launcher's own words, and one others can write gets the fix."""
+    from harbor_shell.launcher import LaunchError, credential_generation
+    moe = tmp_path / ".moe"
+    if state == "file":
+        moe.write_text("a file")
+    elif state == "link":
+        (tmp_path / "real").mkdir(mode=0o700)
+        moe.symlink_to(tmp_path / "real")
+    elif state != "absent":
+        moe.mkdir()
+        moe.chmod(state)
+    environ = {"HOME": str(tmp_path), "HARBOR_HOME": str(moe if data == "home" else tmp_path / "data")}
+    row = checks.data_folder(environ)
+    try:
+        credential_generation(tmp_path)
+        refused = None
+    except LaunchError as error:
+        refused = str(error)
+    writable = isinstance(state, int) and bool(state & 0o022)
+    assert (refused is not None) == (writable or state in ("file", "link"))
+    if refused is None:
+        assert row.state != MISSING, row.text
+    else:
+        assert row.state == MISSING and row.needed and row.text == f"Harbor will not start: {refused}"
+    if writable:
+        assert refused.endswith(f"close it with: chmod 700 {moe}")
+        assert checks.without_home(row.text, environ).endswith("close it with: chmod 700 ~/.moe")
+    if isinstance(state, int):
+        assert moe.stat().st_mode & 0o777 == state        # both only look
 
 
 def test_a_data_folder_harbor_cannot_use_is_missing_not_fine(tmp_path, monkeypatch):

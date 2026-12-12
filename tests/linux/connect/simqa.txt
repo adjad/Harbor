@@ -1,0 +1,2 @@
+# MCP servers: the mcp.json rules and the doctor row.
+tests/test_linux_mcp_config.py

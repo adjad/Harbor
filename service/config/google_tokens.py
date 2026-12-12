@@ -89,6 +89,9 @@ _adopt: set[str] = set()              # found only under the other app's name; c
 # an existing item.
 _verified: set[str] = set()
 _read_failed: dict[str, float] = {}   # address -> monotonic time of its last failed read
+# Counts forget_failures(): a read that began before the latest one (while the store was still
+# locked, say) doesn't hold back the reads that come after it.
+_asked_again = 0
 _move_failed_at: float | None = None
 
 
@@ -219,6 +222,7 @@ def read(email: str, want: str | None = None) -> str | None:
             failed = _read_failed.get(email)
             if failed is not None and time.monotonic() - failed < READ_HOLD_S:
                 return None
+            began = _asked_again
         found, adopt = None, False
         try:
             mine = _read(email)
@@ -232,7 +236,8 @@ def read(email: str, want: str | None = None) -> str | None:
                         break
         except Unavailable:
             with _lock:
-                _read_failed[email] = time.monotonic()
+                if began == _asked_again:
+                    _read_failed[email] = time.monotonic()
             return None
         with _lock:
             _read_failed.pop(email, None)
@@ -377,9 +382,12 @@ def read_failed(email: str) -> bool:
 
 
 def forget_failures() -> None:
-    """The store was just unlocked, or the person is waiting: the next read asks it."""
+    """The store was just unlocked, or the person is waiting: the next read asks it,
+    also when a read that began before this one fails after it."""
+    global _asked_again
     with _lock:
         _read_failed.clear()
+        _asked_again += 1
 
 
 def forget_item(name: str) -> None:

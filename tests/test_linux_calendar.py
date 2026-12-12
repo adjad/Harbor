@@ -124,6 +124,8 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(accounts, "_made", {})
     monkeypatch.setattr(executor, "_one_at_a_time", None)
     monkeypatch.setattr(google, "providers", lambda: [])
+    monkeypatch.setattr(feature, "_found", None)
+    monkeypatch.setattr(feature, "_announced", None)
     with assistant_store.transaction() as db:
         db.execute("DELETE FROM commitments WHERE source='calendar'")
     for kind in executor.KINDS:
@@ -641,6 +643,97 @@ def test_tools_follow_what_the_account_allows(connect):
     assert feature.doctor()[0][1] == "limited"
 
 
+def test_a_change_can_run_only_with_an_account_harbor_can_change(connect, monkeypatch):
+    reader = Account("reader")
+    reader.writes = False
+    assert feature.can_change() is False                # nothing asked yet: not now
+    feature.tools()
+    assert feature.can_change() is False                # no account
+    connect(reader)
+    feature.tools()
+    assert feature.can_change() is False                # one Harbor can only read
+    connect(reader, Account())
+    feature.tools()
+    assert feature.can_change() is True
+
+    def broken():
+        raise OSError("the accounts file can't be read")
+    monkeypatch.setattr(accounts, "providers", broken)
+    with pytest.raises(OSError):
+        feature.tools()
+    assert feature.can_change() is False                # an answer that never came is not "yes"
+
+
+def test_an_older_answer_never_replaces_a_newer_one(monkeypatch):
+    reader = Account("reader")
+    reader.writes = False
+    calls = []
+
+    def providers():
+        calls.append(1)
+        if len(calls) == 1:                 # while this slow answer is read, a newer one comes
+            monkeypatch.setattr(accounts, "providers", lambda: [Account()])
+            feature.tools()
+            return [reader]
+        return [Account()]
+    monkeypatch.setattr(accounts, "providers", providers)
+    feature.tools()
+    assert feature.can_change() is True
+
+
+def test_can_change_asks_nothing_slow(connect, monkeypatch):
+    connect(Account())
+    feature.tools()
+    for name in ("providers", "_load", "saved"):
+        monkeypatch.setattr(accounts, name, lambda *_: pytest.fail("can_change read the accounts"))
+    monkeypatch.setattr(google, "can_write", lambda *_: pytest.fail("can_change asked Google"))
+    assert feature.can_change() is True
+
+
+async def test_start_registers_the_check_executors_ready_asks(connect, monkeypatch):
+    monkeypatch.setattr(events, "listen", lambda *_: lambda: None)
+    monkeypatch.setattr(executors, "_handlers", {})
+    monkeypatch.setattr(executors, "_checks", {})
+    monkeypatch.setattr(capabilities, "background", lambda work, name: work.close())
+    feature.start(SimpleNamespace())
+    feature.tools()
+    assert not any(executors.ready(None, kind) for kind in executor.KINDS)
+    connect(Account())
+    feature.tools()
+    assert all(executors.ready(None, kind) for kind in executor.KINDS)
+
+
+async def test_a_read_that_finds_other_accounts_asks_the_tools_again(connect, monkeypatch):
+    asked = []
+    monkeypatch.setattr(capabilities, "changed", lambda area=None: (asked.append(area), feature.tools()))
+    feature.tools()
+    await hub.read_and_post()
+    assert asked == []                                  # nothing new
+    connect(Account())                                  # as a Google sign-in elsewhere does
+    await hub.read_and_post()
+    assert asked == ["calendar"] and feature.can_change() is True
+    await hub.read_and_post()
+    assert asked == ["calendar"]                        # told once
+
+
+async def test_tools_that_keep_failing_are_asked_once_for_each_state(connect, monkeypatch):
+    asked = []
+    monkeypatch.setattr(capabilities, "changed", lambda area=None: asked.append(area))   # no answer ever comes
+    reader = Account("reader")
+    reader.writes = False
+    connect(Account())
+    for _ in range(3):
+        await hub.read_and_post()
+    assert asked == ["calendar"] and feature.can_change() is False
+    connect(reader)                                     # changes taken away: a new state
+    for _ in range(3):
+        await hub.read_and_post()
+    assert asked == ["calendar"] * 2
+    connect(Account())                                  # and given back
+    await hub.read_and_post()
+    assert asked == ["calendar"] * 3
+
+
 async def test_start_registers_every_write_and_one_loop(monkeypatch):
     monkeypatch.setattr(events, "listen", lambda *_: lambda: None)
     monkeypatch.setattr(executors, "_handlers", {})
@@ -775,6 +868,28 @@ async def test_a_change_whose_turn_comes_too_late_is_never_sent(mine, monkeypatc
         receipt = db.execute("SELECT result FROM assistant_events WHERE dedupe_key=?",
                              ("action:" + said["action_id"],)).fetchone()[0]
     assert json.loads(receipt)["error"] == executors.TOO_LATE    # kept as what was said, not as unknown
+
+
+async def test_a_change_claimed_after_its_time_ran_out_says_the_sentence(mine, monkeypatch):
+    """The action's own clock ran out before its turn (a busy machine): the store records it,
+    and the person and the saved receipt get the plain sentence, never the store's own words."""
+    enqueue = outbox.hub.store.enqueue_event
+
+    def ran_out(*args, **kwargs):
+        return enqueue(*args, **{**kwargs, "expires_at": time.time() - 1})
+    monkeypatch.setattr(outbox.hub.store, "enqueue_event", ran_out)
+    payload = {"title": "Lunch", "when_ts": at(26), "duration_min": 60, "location": ""}
+    said = await outbox.request("create_calendar_event", payload, 30)
+    assert (said["ok"], said["status"], said["error"]) == (False, "failed", executors.TOO_LATE)
+    await idle()
+    assert mine.sent == []
+    with assistant_store.transaction() as db:
+        receipt = db.execute("SELECT result FROM assistant_events WHERE kind='create_calendar_event'"
+                             " ORDER BY rowid DESC LIMIT 1").fetchone()[0]       # this one's
+    assert json.loads(receipt) == {"ok": False, "status": "failed", "error": executors.TOO_LATE}
+    monkeypatch.setattr(outbox.hub.store, "enqueue_event", enqueue)
+    again = await outbox.request("create_calendar_event", payload, 30)   # nothing was done: it may be asked again
+    assert again["ok"] is True and mine.sent == ["create"]
 
 
 async def test_a_change_already_sent_when_the_wait_ends_is_unknown_and_not_sent_again(mine, monkeypatch):

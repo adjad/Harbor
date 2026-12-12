@@ -283,6 +283,10 @@ class Child:
             return f"exit code {code}"
         if code == -signal.SIGKILL:
             return "the computer probably ran out of memory"
+        if code == -signal.SIGILL:
+            # Each processor gets the engine's code for what it supports (libggml-cpu-*.so, from
+            # plain x86-64 up); this means a part of it used an instruction this one lacks.
+            return "this processor lacks an instruction the engine used"
         try:
             return f"signal {signal.Signals(-code).name}"
         except ValueError:

@@ -17,8 +17,10 @@ install the same files:
 | `harbor-linux-<v>-x86_64.tar.xz` | Any of them without root, and image-based systems | `tar -xf …`, then `./install.sh` | `./install.sh --uninstall` |
 
 Packages put the tree in `/usr/lib/harbor`, the command at `/usr/bin/harbor`, and the menu entry,
-icons and metainfo in `/usr/share`. The `.deb` also carries the AppArmor profile Harbor's sandbox
-needs on Ubuntu. The archive goes to `~/.local/share/harbor/versions/<version>`, with `current`
+icons and metainfo in `/usr/share`. No package carries an AppArmor profile yet
+(`SHIP_APPARMOR_PROFILE = False` in `linux/packaging/build_packages.py`) until the profile has had
+its own review; on the first real Ubuntu 26.04 machine the system's own bubblewrap profile was
+enough. The archive goes to `~/.local/share/harbor/versions/<version>`, with `current`
 naming the one in use and the version before it kept.
 
 No install or removal touches `~/.moe`, where a person's data lives. Removing Harbor says so.
