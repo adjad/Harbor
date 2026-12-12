@@ -303,6 +303,16 @@ def test_field_codes_are_filled_or_dropped():
 
 # -- opening -------------------------------------------------------------------------------------
 
+def test_a_long_target_loses_its_middle_and_keeps_its_file_name():
+    short = "/home/pat/notes.txt"
+    assert apps._shown_target(short) == short
+    long = "/home/pat/" + "deep/" * 60 + "report-invented.pdf"
+    said = apps._shown_target(long)
+    assert len(said) == 200 and "..." in said
+    assert said.startswith("/home/pat/deep/") and said.endswith("/deep/report-invented.pdf")
+    assert apps._shown_target("/tmp/a\nb\x00c.txt") == "/tmp/a b c.txt"
+
+
 def test_gio_launches_the_entry_file_and_a_target_is_one_argument(tree, monkeypatch, desk):
     programs = Programs(monkeypatch, {("gio", "launch"): ""})
     path = tree.entry("org.gnome.Nautilus", "Files", exec="nautilus %U")
@@ -312,8 +322,16 @@ def test_gio_launches_the_entry_file_and_a_target_is_one_argument(tree, monkeypa
     messy.write_text("x")
     assert apps.open_app("Files") == "opened Files"
     assert programs.calls[-1] == ["/usr/bin/gio", "launch", "--", str(path)]
-    assert apps.open_app("files", str(messy)) == f"opened Files with {messy}"
+    said = apps.open_app("files", str(messy))
+    assert said == f"opened Files with {messy}" if len(str(messy)) <= 200 else said.startswith("opened Files with ")
+    assert said.endswith("/a; rm -rf $HOME `id`.txt") and len(said) <= len("opened Files with ") + 200
     assert programs.calls[-1] == ["/usr/bin/gio", "launch", "--", str(path), str(messy)]
+    deep = notes / ("d" * 120) / ("e" * 120)
+    deep.mkdir(parents=True)
+    (deep / "last-invented.txt").write_text("x")
+    said = apps.open_app("files", str(deep / "last-invented.txt"))
+    assert said.startswith("opened Files with ") and said.endswith("e/last-invented.txt") and "..." in said
+    assert programs.calls[-1][-1] == str(deep / "last-invented.txt")
     assert apps.open_app("files", "mailto:pat@example.com?subject=a b") .startswith("opened Files with mailto:")
     assert programs.calls[-1][-1] == "mailto:pat@example.com?subject=a b"
     assert apps.open_app("files", "file://localhost" + str(messy).replace(" ", "%20")).startswith("opened")
