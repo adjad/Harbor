@@ -589,7 +589,17 @@ def test_without_the_helpers_word_harbor_says_what_it_knows(ready, monkeypatch, 
     sandbox is proven again before the next command."""
     from service.tools import builtin
     _helper(monkeypatch, ready, does)
-    monkeypatch.setattr(S, "_seal", lambda _: sealed)
+    # Only the report's seal at the end: an order that can't be sealed is never handed over.
+    real_seal, real_private, handing = S._seal, S.private_file, []
+
+    def private(name, data=b""):
+        handing.append(1)
+        try:
+            return real_private(name, data)
+        finally:
+            handing.pop()
+    monkeypatch.setattr(S, "private_file", private)
+    monkeypatch.setattr(S, "_seal", lambda number: real_seal(number) if handing else sealed)
     _allow(monkeypatch)
     for run in (lambda: str(builtin.run_shell("x")), lambda: str(builtin._run_private_shell_read("pwd"))):
         monkeypatch.setattr(S, "_found", BWRAP)
