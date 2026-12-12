@@ -202,7 +202,11 @@ def register(kind: str, handler: Handler, *, calls_begin: bool = False,
     handler per kind: a second one would leave it unclear which account acted.
 
     calls_begin=True declares that it calls begin() before anything can be sent or changed.
-    When the person is told that nothing was done, this is what that rests on.
+    When the person is told that nothing was done, this is what that rests on, for every error:
+    a handler that raises anything before begin() is reported as "nothing was done", not only
+    one that raises NotAttempted (call()). So one that writes before begin() and then fails
+    tells the person something false. tests/linux/foundation/test_begin_before_write.py checks
+    the real ones; add a new one there.
     can_run() says whether it could work right now; see ready()."""
     if not isinstance(kind, str) or not kind or not callable(handler):
         raise TypeError("register() needs an action name and a function")

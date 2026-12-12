@@ -824,7 +824,7 @@ def test_a_calendar_write_is_claimed_once_and_its_receipt_saved(hub):
 @pytest.mark.parametrize("raised, begins, status, tries", [
     (executors.NotAttempted("The calendar is read only, so nothing was added."), 0, "failed", 2),
     (OSError("invented"), 1, "unknown", 1), (OSError("invented"), 0, "failed", 2)])
-def test_an_uncertain_calendar_write_is_never_repeated(hub, raised, begins, status, tries):
+def test_a_calendar_write_that_began_is_never_repeated(hub, raised, begins, status, tries):
     calls = []
 
     def write(event):
