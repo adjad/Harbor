@@ -2287,6 +2287,22 @@ def _access_notes_scoped(function):
 _NARRATED_EVIDENCE_READS = frozenset({"daily_brief"})
 
 
+def _lock_request_scoped(function):
+    """A request to lock or sleep the computer counts for its own turn only: forgotten when
+    the turn starts and when it ends, however it ends (policy.note_lock_asked)."""
+    @wraps(function)
+    async def wrapped(*args, **kwargs):
+        from service.safety import policy
+        policy.forget_lock_asked()
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            policy.forget_lock_asked()
+    wrapped.forgets_lock_request = True
+    return wrapped
+
+
+@_lock_request_scoped
 @_meeting_redacted_return
 @_access_notes_scoped
 async def run_agent(
@@ -2352,6 +2368,7 @@ async def run_agent(
     direct_calls: list[tuple[str, dict]] | None = None,
     required_tool_groups: tuple[frozenset[str], ...] = (),
     forbidden_tools: frozenset[str] = frozenset(),
+    forget_choices: list[dict] | None = None,
     # Why this turn holds every effect tool, in words true to tell the model.
     forbidden_reason: str = "",
     conditional_tools: tuple[tuple[str, str, str, object], ...] = (),
@@ -3259,6 +3276,19 @@ async def run_agent(
     guard_previous_user = _message_text(messages[_said[-2]]) if len(_said) > 1 else ""
     guard_last_assistant = next((_message_text(m) for m in reversed(messages[:_said[-1]] if _said else [])
                                  if m.get("role") == "assistant"), "")
+    # `forget` runs without a card (the owner's decision), which is safe only because it is
+    # within reach just when the person asked to forget something in this very message.
+    # Every turn that reaches the loop, whatever routed it, holds that same rule.
+    # A yes answers only the reply right before it, and only if that reply is Harbor's.
+    _before = messages[_said[-1] - 1] if _said and _said[-1] > 0 else None
+    guard_reply_before = _message_text(_before) if _before and _before.get("role") == "assistant" else ""
+    from service.router.menu import FORGET_NOT_ASKED, asks_to_forget
+    from service.router.menu import forget_pick
+    forget_picked = forget_pick(guard_prompt, forget_choices)
+    forget_pick_used = [False]      # the pick runs on the turn's first forget call only
+    forget_held = forget_picked is None and not asks_to_forget(guard_prompt, guard_reply_before)
+    if forget_held:
+        forbidden_tools = frozenset(forbidden_tools) | {"forget"}
     # "Delete that reminder" after one was made in this chat, and "Reply to
     # Dana's last email": what the person's own words point at is bound here,
     # not left to the model's arguments.
@@ -3417,6 +3447,10 @@ async def run_agent(
         return admitted
 
     if force_first_tool and _skill_boundary(force_first_tool):
+        force_first_tool = None
+    if force_first_tool in forbidden_tools:
+        # The legacy router forces `forget` for any "forget …" wording; a forbidden tool is never
+        # the only one offered, or the first step would have no tool at all.
         force_first_tool = None
 
     # Instructions from installed skills whose triggers match this turn (see
@@ -6011,6 +6045,27 @@ async def run_agent(
             if fixed := (tool_argument_bindings or {}).get(name):
                 args = {**args, **{key: value for key, value in fixed.items()
                                   if key != "_recipient_lookup"}}
+            if name == "forget" and isinstance(args, dict):
+                # A pick from forget's own list is bound to its id here; a model's "pick" never counts.
+                args = {key: value for key, value in args.items() if key != "pick"}
+                if forget_picked is not None and forget_pick_used[0]:
+                    # Any later forget in this turn says truthfully what the first one did; it runs
+                    # nothing, whatever its query.
+                    from service.tools import memory_tools as _memory   # the store forget itself used
+                    row = _memory.store.get(forget_picked["id"])
+                    gone = bool(row) and row.get("status") == "forgotten"   # corrected is not forgotten
+                    result = (f"Already forgotten earlier in this turn: {json.dumps(forget_picked['text'])}. "
+                              "This call forgot nothing more." if gone else
+                              "Nothing was forgotten by this call: the memory picked from last turn's list "
+                              "was handled by this turn's first forget call, and a pick runs once.")
+                    await emit({"type": "tool_result", "id": cid, "result": result})
+                    msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
+                    continue
+                if forget_picked is not None:
+                    forget_pick_used[0] = True
+                    from service.tools.registry import host_bound_arg
+                    args["pick"] = host_bound_arg(json.dumps(
+                        {"id": forget_picked["id"], "listed": [item["id"] for item in forget_choices]}))
             if name != "commit_private_meeting" and _meeting_safe(args) != args:
                 result = "(error: Private meeting capabilities cannot be carried into another tool; no action ran.)"
                 await emit({"type": "tool_result", "id": cid, "result": result})
@@ -6094,6 +6149,8 @@ async def run_agent(
                 _ft = get_tool(name)
                 _held = (forbidden_reason if forbidden_reason and _ft is not None
                          and needs_effect_owner(_ft.category) else "it is not allowed for this request")
+                if name == "forget" and forget_held:
+                    _held = FORGET_NOT_ASKED
                 result = (f"({name} was NOT run: {_held}. Do not call it and do not claim it "
                           "ran. Do not say the user or a security rule forbade it.)")
                 audit("reject_forbidden", tool=name, args=args)
@@ -6278,7 +6335,9 @@ async def run_agent(
                 from service.safety.intent_guard import problem as intent_problem
                 if result := intent_problem(tool, args, guard_prompt,
                                             previous_user=guard_previous_user,
-                                            last_assistant=guard_last_assistant):
+                                            last_assistant=guard_last_assistant,
+                                            reply_before=guard_reply_before,
+                                            forget_picked=forget_picked):
                     audit("reject_intent_guard", tool=name, args=args)
                     hard_failed.add(name)
                     prev_step_refusals += 1
@@ -6367,7 +6426,7 @@ async def run_agent(
 
             fingerprint = _action_fingerprint(name, args)
             from service.tools.registry import _validate_args
-            if problem := _validate_args(tool, args):
+            if problem := _validate_args(tool, args, host_bound=True):
                 await emit({"type": "tool_result", "id": cid, "result": problem})
                 msgs.append({"role": "tool", "tool_call_id": cid, "content": problem})
                 failed_tools.add(name)

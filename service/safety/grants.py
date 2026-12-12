@@ -29,6 +29,7 @@ import threading
 import time
 from pathlib import Path
 
+from service import hostplatform
 from service.paths import MOE_DIR, private_write_bytes, tighten_private_file
 from service.publication_authority import Authority, Witness, assert_mutation_allowed, revocation
 
@@ -107,6 +108,17 @@ _RETIRED_INTO = {
     "stopwatch": ("manage_timers", frozenset({
         "stopwatch_start", "stopwatch_lap", "stopwatch_read", "stopwatch_stop"})),
 }
+
+
+def _retired_into() -> dict:
+    """_RETIRED_INTO, and on Linux the screen reader's own name for the same switch: a block
+    stored on the old accessibility tool still covers it. An old tool-wide ALLOW is not
+    widened to it (_MERGED_SCOPES is left as it was)."""
+    if not hostplatform.IS_LINUX:
+        return _RETIRED_INTO
+    merged, behaviours = _RETIRED_INTO["accessibility_toggle"]
+    return {**_RETIRED_INTO, "accessibility_toggle": (merged, behaviours | {"screen_reader"})}
+
 
 _lock = threading.Lock()
 
@@ -219,6 +231,12 @@ def scope_for(tool: str, args: dict) -> str:
                 from service.tools.system_extras import setting_key
                 return setting_key(value)
             return value.strip().lower()
+        if hostplatform.IS_LINUX and tool == "lock_or_sleep":
+            from service.safety.policy import linux_lock_action
+            return linux_lock_action(args)
+        if hostplatform.IS_LINUX and tool == "set_level":
+            # "Always allow" for the volume says nothing about the screen's brightness.
+            return "volume" if args.get("setting") == "volume" else "brightness"
         if tool == "web_fetch":
             from urllib.parse import urlparse
             return (urlparse(str(args.get("url", ""))).hostname or "").lower()
@@ -276,7 +294,7 @@ def _entry(tool: str) -> dict:
 
 def _retired_deny(tool: str, scope: str) -> bool:
     """Whether a deny stored under a retired name covers this merged call."""
-    for old, (merged, behaviours) in _RETIRED_INTO.items():
+    for old, (merged, behaviours) in _retired_into().items():
         if merged == tool and scope in behaviours and _CACHE.get(old, {}).get("deny"):
             return True
     return False
@@ -289,7 +307,7 @@ def _split_retired_denies(tool: str, scope: str) -> None:
     the old name covered stay denied explicitly. A tool-wide allow ("") lifts
     none of them, the same as an explicit per-behaviour deny on the merged tool.
     """
-    for old, (merged, behaviours) in _RETIRED_INTO.items():
+    for old, (merged, behaviours) in _retired_into().items():
         if merged != tool or not _CACHE.get(old, {}).get("deny"):
             continue
         if scope and scope not in behaviours:
@@ -355,7 +373,10 @@ def is_grantable(tool: str, args: dict | None = None) -> bool:
     """
     if not _may_hold_allow(tool):
         return False
-    from service.safety.policy import is_destructive_shell, shell_grant_problem, toggle_off_hit
+    from service.safety.policy import (
+        is_destructive_shell, linux_always_asks, shell_grant_problem, toggle_off_hit)
+    if linux_always_asks(tool, args):
+        return False
     if tool == "run_shell":
         return shell_grant_problem(args or {}) is None
     if args and toggle_off_hit(tool, args):
@@ -481,4 +502,4 @@ def all_grants() -> dict:
 
 
 def never_grantable() -> list[str]:
-    return sorted(_NEVER_GRANTABLE)
+    return sorted(_NEVER_GRANTABLE | ({"clipboard_read"} if hostplatform.IS_LINUX else set()))

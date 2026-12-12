@@ -624,6 +624,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_ask_multiturn_022.py",
     "tests/test_ask_emoji_strip.py",
     "tests/test_intent_guard.py",
+    # forget only when asked: the shared rule, the real loop and forget tool with a throwaway
+    # memory store, and /agent turns with a disposable SQLite and a stubbed agent; invented values.
+    "tests/test_forget_only_when_asked.py",
     # Ask eval fixes: spoken periods, tool-call markup, tool wording and head start;
     # fake model client, stubbed tools, private HARBOR_HOME.
     "tests/test_ask_eval_tool_wording.py",
@@ -1140,6 +1143,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_secrets_bus.py",
     # The Linux sandbox: its plans and system-call filter, worked out but never applied.
     "tests/test_linux_sandbox.py",
+    # The Linux safety policy: what asks, what is refused, and when Full access is offered.
+    "tests/test_linux_policy.py",
+    "tests/test_linux_policy_choices.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
     "tests/test_linux_dirs.py",
