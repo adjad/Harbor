@@ -358,6 +358,24 @@ def test_the_package_holds_the_engines_server_and_none_of_its_other_programs(inp
     assert {"llama-connect", "ggml-rpc-server", "libggml-rpc.so"} <= engine_files.LEFT_OUT
 
 
+def test_the_engine_names_come_from_the_nvidia_engines_list(tmp_path):
+    source = engine_files.CUDA.read_text(encoding="utf-8")
+    assert "_NEEDED = {" in source and "libggml-cuda.so" in source
+    assert engine_files.NEEDED | engine_files.PROCESSORS["x86_64"] == engine_files._cuda_needed() - {"libggml-cuda.so"}
+    invented = tmp_path / "cuda.py"
+    invented.write_text('_OTHER = 1\n_NEEDED = {"a", *(f"b-{n}" for n in ("x", "y"))}\n')
+    assert engine_files._cuda_needed(invented) == {"a", "b-x", "b-y"}
+    invented.write_text('_NEEDED = set(open("/invented").read().split())\n')
+    with pytest.raises(ValueError, match="no longer a plain set of names"):
+        engine_files._cuda_needed(invented)
+    invented.write_text('_NEEDED = {"a", 1}\n')
+    with pytest.raises(ValueError, match="not a set of names"):
+        engine_files._cuda_needed(invented)
+    invented.write_text('NEEDED = {"a"}\n')
+    with pytest.raises(ValueError, match="has no _NEEDED"):
+        engine_files._cuda_needed(invented)
+
+
 def test_an_engine_file_nobody_looked_at_or_a_missing_one_stops_the_build(inputs, tmp_path):
     with pytest.raises(build_tarball.BuildError, match="has llama-invented, which engine_files.py does not know"):
         _build_with_engine(inputs, tmp_path, _engine_entries(extra=(("llama-b12977/llama-invented", b"new", 0o755),)))
