@@ -120,39 +120,45 @@ def _shown(path: Path) -> str:
 
 
 def _own_group(gid: int) -> bool:
-    """True only on Linux, for the person's own private group: their primary group, named
-    after them, that no other account belongs to. Anything that can't be looked up is
-    treated as shared. Never on the Mac, where new files get the folder's group (staff)."""
+    """True only on Linux, for the person's own private group: their primary group, with
+    the same number as their account and their name, and no other member listed. The number
+    has to match because a directory service (sssd, LDAP) may not list every account in a
+    group; a group made for one account by useradd has that account's number. Anything that
+    can't be looked up is treated as shared. Never on the Mac, where new files get the
+    folder's group (staff)."""
     from service.hostplatform import IS_LINUX
     if not IS_LINUX:
         return False
     try:
         import grp
         import pwd
-        me = pwd.getpwuid(os.getuid())
+        uid = os.getuid()
+        me = pwd.getpwuid(uid)
         group = grp.getgrgid(gid)
-        if gid != me.pw_gid or group.gr_name != me.pw_name:
-            return False
-        if any(member != me.pw_name for member in group.gr_mem):
-            return False
-        return not any(other.pw_gid == gid and other.pw_uid != me.pw_uid
-                       for other in pwd.getpwall())
     except (ImportError, KeyError, OSError):
         return False
+    return (gid == uid and gid == me.pw_gid and group.gr_name == me.pw_name
+            and all(member == me.pw_name for member in group.gr_mem))
 
 
 def config_problem() -> str:
-    """Why the servers in mcp.json can't be started, in one sentence, or "" when nothing
-    stops them (the file is absent, or it is the person's own and reads as a server list)."""
+    """Why the servers in mcp.json, or some of them, can't be started, in one sentence, or
+    "" when nothing stops them (the file is absent, or it is the person's own and every
+    entry in its server list reads as a server)."""
     text, problem = _owned_config(CONFIG_PATH)
     if text is None:
         return problem
+    shown = _shown(CONFIG_PATH)
     try:
         data = json.loads(text)
     except ValueError:
-        return f"{_shown(CONFIG_PATH)} isn't valid JSON, so Harbor doesn't start the servers in it."
+        return f"{shown} isn't valid JSON, so Harbor doesn't start the servers in it."
     if not isinstance(data, dict) or not isinstance(data.get("servers", {}), dict):
-        return f'{_shown(CONFIG_PATH)} has no "servers" list Harbor can read.'
+        return f'{shown} has no "servers" list Harbor can read.'
+    unread = [str(name) for name, entry in data.get("servers", {}).items() if not isinstance(entry, dict)]
+    if unread:
+        names = ", ".join(f"“{name}”" for name in unread[:3]) + (" and others" if len(unread) > 3 else "")
+        return f"Harbor can't read {names} in {shown}, so it doesn't start {'it' if len(unread) == 1 else 'them'}."
     return ""
 
 
