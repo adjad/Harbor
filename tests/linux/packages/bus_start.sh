@@ -16,7 +16,7 @@ gdbus call --session --timeout 60 --dest "$name" --object-path /com/harbor/assis
 owned
 shown /tmp/empty.png /tmp/bus.png shot
 sleep 15        # until the service is up
-# Without the desktop part there is no Search page, and the command opens Ask. Look at the picture.
+# With the desktop part this opens the short Search page, else Ask. Look at the picture.
 harbor ctl search
 shown /tmp/empty.png /tmp/search.png shot
 harbor ctl quit

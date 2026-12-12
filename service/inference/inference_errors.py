@@ -1,4 +1,8 @@
 """Dependency-free inference failures shared by primary and mini transports."""
+import sys
+
+# What messages call the machine Harbor runs on.
+THIS_COMPUTER = "computer" if sys.platform.startswith("linux") else "Mac"
 
 
 class ModelLoadError(RuntimeError):

@@ -16,6 +16,7 @@ same question, and the two would drift the moment a sync lagged.
 """
 from __future__ import annotations
 
+from service import hostplatform
 from service.assistant.verified_reminders import expected_date_fields
 
 import asyncio
@@ -298,7 +299,12 @@ async def _meeting_proposal(title, duration_min, when_iso="", after_event_title=
             return result, None, timezone
         # Bind every relevant row and receipt without retaining a full month
         # of Calendar data for each of the bounded pending capabilities.
-        evidence = hashlib.sha256(_meeting_json({"receipt": json.loads(calendar_receipt), "timezone": timezone,
+        receipt = json.loads(calendar_receipt)
+        if hostplatform.IS_LINUX:
+            # Read anew for the approval below, so when it was read always differs. What was
+            # read is still compared, and how fresh it is was checked above.
+            receipt = {}
+        evidence = hashlib.sha256(_meeting_json({"receipt": receipt, "timezone": timezone,
             "rows": sorted(unique_calendar_rows(rows), key=lambda row: str(row["id"]))}).encode()).hexdigest()
         return result, evidence, timezone
     except (ValueError, TypeError, OverflowError, OSError):
@@ -324,6 +330,11 @@ async def commit_private_meeting(capability_token: str, title: str, when_iso: st
         frozen, record = _meeting_record(args, claim=True)
         # Claim before any await: concurrent/reentrant attempts cannot both
         # pass. Any failure now needs a new preview and a new approval.
+        if hostplatform.IS_LINUX:
+            # The Mac's calendar reports a change at once; a server is asked now and then.
+            from service.providers.calendar import hub
+            if not await hub.read_now():
+                raise ValueError("The calendar is changing right now; request a new preview and approval.")
         result, evidence, timezone = await _meeting_proposal(**record["inputs"])
         if (result["status"] != "ready" or evidence != record["evidence"]
                 or timezone != record["timezone"] or result != record["result"]

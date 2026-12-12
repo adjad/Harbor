@@ -7,20 +7,39 @@ lets an engine use such a server. Harbor starts none of them, so none is in a pa
 Every name in the archive is on one of the two lists. A name that is on neither, or a needed one that
 is absent, stops the build, so a new engine tag is looked at before it ships. What llama-server loads
 is in each file's NEEDED entries (`readelf -d`); it picks one libggml-cpu-*.so for the processor, and
-the graphics library, from its own folder as it starts."""
+the graphics library, from its own folder as it starts.
+
+The server's own files and the x86_64 processor libraries are the ones the NVIDIA engine keeps, so
+they are read from that one list, `_NEEDED` in service/engine/linux/cuda.py, less libggml-cuda.so.
+It is read, not imported: importing it brings in the service's packages, which the build host lacks.
+cuda.py has no list for aarch64 (there is no NVIDIA engine for it), so that one is here."""
 from __future__ import annotations
 
+import ast
 import os
 from pathlib import Path
 
-NEEDED = {"LICENSE", "llama-server", "libllama-server-impl.so",
-          "libllama-common.so.1", "libllama-common.so.1.1.1", "libllama.so.1", "libllama.so.1.1.1",
-          "libmtmd.so.1", "libmtmd.so.1.1.1", "libggml.so.1", "libggml.so.1.2.0",
-          "libggml-base.so.1", "libggml-base.so.1.2.0"}
+CUDA = Path(__file__).resolve().parents[2] / "service" / "engine" / "linux" / "cuda.py"
+CUDA_ONLY = {"libggml-cuda.so"}
+
+
+def _cuda_needed(path: Path = CUDA) -> set[str]:
+    """The value of `_NEEDED` in cuda.py: string literals, an f-string and a loop over names, no calls."""
+    for node in ast.parse(path.read_text(encoding="utf-8"), str(path)).body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["_NEEDED"]:
+            if any(isinstance(part, (ast.Call, ast.Attribute, ast.Subscript, ast.Lambda)) for part in ast.walk(node.value)):
+                raise ValueError(f"{path}: _NEEDED is no longer a plain set of names")
+            names = eval(compile(ast.Expression(node.value), str(path), "eval"), {"__builtins__": {}})  # noqa: S307
+            if not (isinstance(names, set) and all(isinstance(name, str) for name in names)):
+                raise ValueError(f"{path}: _NEEDED is not a set of names")
+            return names
+    raise ValueError(f"{path} has no _NEEDED")
+
+
+_FROM_CUDA = _cuda_needed() - CUDA_ONLY
+NEEDED = {name for name in _FROM_CUDA if not name.startswith("libggml-cpu-")}
 PROCESSORS = {
-    "x86_64": {f"libggml-cpu-{name}.so" for name in (
-        "x64", "sse42", "sandybridge", "ivybridge", "piledriver", "haswell", "alderlake", "skylakex", "cannonlake",
-        "cascadelake", "icelake", "cooperlake", "zen4", "sapphirerapids")},
+    "x86_64": _FROM_CUDA - NEEDED,
     "aarch64": {f"libggml-cpu-{name}.so" for name in (
         "armv8.0_1", "armv8.2_1", "armv8.2_2", "armv8.2_3", "armv8.6_1", "armv8.6_2", "armv9.2_1", "armv9.2_2")},
 }

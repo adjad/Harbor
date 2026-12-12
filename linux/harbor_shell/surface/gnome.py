@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -38,8 +39,8 @@ def _user_dir(home: os.PathLike) -> Path:
     return Path(home) / ".local" / "share" / "gnome-shell" / "extensions" / UUID
 
 
-def _read_enabled() -> Optional[tuple]:
-    """(enabled-extensions, disabled-extensions, user extensions allowed), or None when unreadable."""
+def _gnome_settings() -> Any:
+    """GNOME's own settings, or None where it has none: asking for those ends the whole program."""
     try:
         import gi
 
@@ -49,14 +50,21 @@ def _read_enabled() -> Optional[tuple]:
         source = Gio.SettingsSchemaSource.get_default()
         if source is None or source.lookup("org.gnome.shell", True) is None:
             return None
-        s = Gio.Settings.new("org.gnome.shell")
-        return (
-            list(s.get_strv("enabled-extensions")),
-            list(s.get_strv("disabled-extensions")),
-            not s.get_boolean("disable-user-extensions"),
-        )
+        return Gio.Settings.new("org.gnome.shell")
     except Exception:
         return None
+
+
+def _read_enabled() -> Optional[tuple]:
+    """(enabled-extensions, disabled-extensions, user extensions allowed), or None when unreadable."""
+    s = _gnome_settings()
+    if s is None:
+        return None
+    return (
+        list(s.get_strv("enabled-extensions")),
+        list(s.get_strv("disabled-extensions")),
+        not s.get_boolean("disable-user-extensions"),
+    )
 
 
 def extension_state(
@@ -113,21 +121,17 @@ def refresh_seen(connection: Any, done: Callable[[bool], Any] = lambda _ok: None
     )
 
 
-def _remember_enabled(uuid: str) -> None:
-    """Add the extension to GNOME's list so it loads at the next log-in."""
-    try:
-        import gi
-
-        gi.require_version("Gio", "2.0")
-        from gi.repository import Gio
-
-        s = Gio.Settings.new("org.gnome.shell")
-        current = list(s.get_strv("enabled-extensions"))
-        if uuid not in current:
-            s.set_strv("enabled-extensions", current + [uuid])
-        s.set_strv("disabled-extensions", [u for u in s.get_strv("disabled-extensions") if u != uuid])
-    except Exception:
-        pass
+def _list_extension(uuid: str, on: bool) -> None:
+    """On: GNOME loads it at the next log-in. Off: GNOME's lists forget it, and a running GNOME stops it."""
+    s = _gnome_settings()
+    if s is None:
+        return
+    for key, wanted in (("enabled-extensions", on), ("disabled-extensions", False)):
+        now = list(s.get_strv(key))
+        new = [u for u in now if u != uuid] + [uuid] * wanted
+        if (uuid in now) != wanted:
+            s.set_strv(key, new)
+    type(s).sync()      # written before a short program ends
 
 
 def _copy_in(source_dir: Path, home: Path) -> str:
@@ -178,14 +182,14 @@ def install(
             done(problem)
             return False
         if connection is None:
-            _remember_enabled(UUID)
+            _list_extension(UUID, True)
             done("")
             return False
 
         def enabled(conn: Any, result: Any) -> None:
             def listed(ok: bool) -> None:
                 if not (ok and _seen is not None and UUID in _seen):
-                    _remember_enabled(UUID)
+                    _list_extension(UUID, True)
                 done("")
 
             try:
@@ -207,6 +211,20 @@ def install(
     threading.Thread(target=work, name="harbor-gnome-install", daemon=True).start()
 
 
+def remove(home: Optional[os.PathLike] = None) -> str:
+    """Turn the extension off and delete the copy `install` made. "" when it is gone, else one sentence."""
+    _list_extension(UUID, False)
+    copy = _user_dir(home or os.environ.get("HOME") or Path.home())
+    try:
+        if copy.is_symlink():
+            copy.unlink()       # a link someone made themself: what it points at is theirs
+        elif copy.exists():
+            shutil.rmtree(copy)
+    except OSError:
+        return f"Harbor could not delete its GNOME extension. You can delete this folder yourself: {copy}"
+    return ""
+
+
 class GnomeExtension:
     """The extension's bus object, from Harbor's side. Every call is asynchronous and quiet when the
     extension is not there."""
@@ -218,13 +236,15 @@ class GnomeExtension:
         edge: Callable[[int], Any],
         key: Callable[[str], Any],
         button: Callable[[int, int], Any],
+        chosen: Callable[[str], Any],
         changed: Callable[[bool], Any],
     ) -> None:
         from gi.repository import Gio
 
         self._conn = connection
-        self._edge, self._key, self._button, self._changed = edge, key, button, changed
+        self._edge, self._key, self._button, self._chosen, self._changed = edge, key, button, chosen, changed
         self.present = False
+        self._owner = ""
         self._keys_wanted = False
         self._sub = connection.signal_subscribe(
             SHELL_NAME, SHELL_IFACE, None, SHELL_PATH, None, Gio.DBusSignalFlags.NONE, self._signal
@@ -233,18 +253,38 @@ class GnomeExtension:
             connection, SHELL_NAME, Gio.BusNameWatcherFlags.NONE, self._appeared, self._vanished
         )
 
-    def _appeared(self, *_args: Any) -> None:
-        self.present = True
-        if self._keys_wanted:
-            self.grab_keys(True)
-        self._changed(True)
+    def _appeared(self, _conn: Any, _name: str, owner: str) -> None:
+        """Any program can take the extension's name, and the status icon makes way for it. So it only
+        counts when GNOME Shell itself has it."""
+        from gi.repository import Gio, GLib
+
+        self._owner = owner
+
+        def answered(conn: Any, result: Any) -> None:
+            try:
+                shell = conn.call_finish(result).unpack()[0]
+            except Exception:
+                shell = ""
+            if self._owner != owner or shell != owner:
+                return
+            self.present = True
+            if self._keys_wanted:
+                self.grab_keys(True)
+            self._changed(True)
+
+        self._conn.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                        GLib.Variant("(s)", ("org.gnome.Shell",)), GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE,
+                        TIMEOUT_MS, None, answered)
 
     def _vanished(self, *_args: Any) -> None:
+        self._owner = ""
         was, self.present = self.present, False
         if was:
             self._changed(False)
 
-    def _signal(self, _conn: Any, _sender: Any, _path: Any, _iface: Any, name: str, params: Any) -> None:
+    def _signal(self, _conn: Any, sender: Any, _path: Any, _iface: Any, name: str, params: Any) -> None:
+        if not self.present or sender != self._owner:
+            return
         args = params.unpack()
         try:
             if name == "EdgeTriggered":
@@ -253,6 +293,8 @@ class GnomeExtension:
                 self._key(str(args[0]))
             elif name == "ButtonClicked":
                 self._button(int(args[0]), int(args[1]))
+            elif name == "MenuChosen":
+                self._chosen(str(args[0]))
         except Exception:
             pass  # a handler's mistake must not stop the next signal
 
@@ -274,7 +316,7 @@ class GnomeExtension:
                 done(value)
 
         self._conn.call(
-            SHELL_NAME, path, iface, method, GLib.Variant(signature, args) if signature else None,
+            self._owner, path, iface, method, GLib.Variant(signature, args) if signature else None,
             GLib.VariantType(reply) if reply else None, Gio.DBusCallFlags.NONE, TIMEOUT_MS, None, finished,
         )
 
@@ -286,6 +328,11 @@ class GnomeExtension:
 
     def set_status(self, kind: str, count: int, progress: float, label: str) -> None:
         self._call("SetStatus", "(sids)", kind, int(count), float(progress), label)
+
+    def set_menu(self, rows: list[tuple[str, str]], done: Callable[[bool], Any] = lambda _ok: None) -> None:
+        """(id, title) for each row of the button's menu; ("", "") is a line between two. `done(True)`
+        when the button is there and has them; an older extension has no menu."""
+        self._call("SetMenu", "(a(ss))", rows, done=lambda answer: done(answer is not None))
 
     def grab_keys(self, on: bool) -> None:
         self._keys_wanted = bool(on)
@@ -314,3 +361,9 @@ class GnomeExtension:
         self._conn.signal_unsubscribe(self._sub)
         Gio.bus_unwatch_name(self._watch)
         self.present = False
+
+
+if __name__ == "__main__":      # for the uninstaller, which has no card to ask
+    if sys.argv[1:] != ["--remove"]:
+        sys.exit("usage: python3 -m harbor_shell.surface.gnome --remove")
+    sys.exit(remove() or 0)

@@ -76,18 +76,18 @@ class Stream:
 class Api:
     def __init__(self, post: Callable[..., None]):
         self._post = post
-        self._address: tuple[int | Path, str | None] | None = None
+        self.where: tuple[int | Path, str | None] | None = None
 
     def connect_to(self, address: "int | Path", app_key: str | None) -> None:
-        self._address = (address, app_key)
+        self.where = (address, app_key)
 
     def disconnect(self) -> None:
-        self._address = None
+        self.where = None
 
-    def _open(self, timeout: float) -> tuple[http.client.HTTPConnection, dict]:
-        if self._address is None:
+    def _open(self, timeout: float, where: tuple | None) -> tuple[http.client.HTTPConnection, dict]:
+        if where is None:
             raise ConnectionError("the service is not running")
-        address, key = self._address
+        address, key = where
         headers = {"Host": host_header(address)}
         if key:
             headers[APP_KEY_HEADER] = key
@@ -107,9 +107,13 @@ class Api:
     def call(self, method: str, path: str, body: Any = None, *, raw: bool = False,
              timeout: float = REQUEST_TIMEOUT) -> tuple[int, Any]:
         """Waits for the answer: never on the main thread. (0, None) when none came."""
+        return self._call(self.where, method, path, body, raw, timeout)
+
+    def _call(self, where: tuple | None, method: str, path: str, body: Any, raw: bool,
+              timeout: float = REQUEST_TIMEOUT) -> tuple[int, Any]:
         conn = None
         try:
-            conn, headers = self._open(timeout)
+            conn, headers = self._open(timeout, where)
             response = self._send(conn, headers, method, path, body)
             data = response.read(MAX_REPLY)
             return response.status, (data if raw else _decoded(data))
@@ -120,8 +124,10 @@ class Api:
                 conn.close()
 
     def _later(self, method: str, path: str, body: Any, done: Callable | None, raw: bool = False) -> None:
+        where = self.where       # as it is now: what was asked before a reset never reaches the service after it
+
         def work() -> None:
-            status, answer = self.call(method, path, body, raw=raw)
+            status, answer = self._call(where, method, path, body, raw)
             if done:
                 self._post(done, status, answer)
         threading.Thread(target=work, name="harbor-request", daemon=True).start()
@@ -145,26 +151,26 @@ class Api:
         self._later("GET", path, None, done, raw=True)
 
     def stream(self, path, body, event, done=None) -> Stream:
-        handle = Stream()
+        handle, where = Stream(), self.where
 
         def tell(fn: Callable, *args: Any) -> None:
             # Checked on the main loop too: nothing arrives after cancel() has returned.
             self._post(lambda: None if handle.cancelled else fn(*args))
 
         def work() -> None:
-            status, answer = self.follow("POST", path, body, lambda e: tell(event, e), handle)
+            status, answer = self.follow("POST", path, body, lambda e: tell(event, e), handle, where=where)
             if done:
                 tell(done, status, answer)
         threading.Thread(target=work, name="harbor-stream", daemon=True).start()
         return handle
 
     def follow(self, method: str, path: str, body: Any, event: Callable[[dict], Any], handle: Stream,
-               opened: Callable[[], Any] = lambda: None) -> tuple[int, Any]:
+               opened: Callable[[], Any] = lambda: None, *, where: tuple | None) -> tuple[int, Any]:
         """Reads server-sent events until they end. Its status is that of the opened stream even
         when it broke off; 0 when nothing was received."""
         status, conn = 0, None
         try:
-            conn, headers = self._open(READ_TIMEOUT)
+            conn, headers = self._open(READ_TIMEOUT, where)
             if not handle.opened(conn):
                 return 0, None
             headers["Accept"] = "text/event-stream"
@@ -198,6 +204,17 @@ class Closing(Exception):
     """Harbor is quitting, so nothing more is started."""
 
 
+def _reset_marker() -> bool:
+    """The service's mark that a reset has begun and is not over (launcher.finish_reset reads it)."""
+    from .. import paths
+    from ..launcher import RESET_MARKER
+
+    try:
+        return (paths.data_root() / RESET_MARKER).exists()
+    except OSError:
+        return False
+
+
 class Service:
     """Starts Harbor's service, watches it, and starts it again when asked.
 
@@ -207,8 +224,10 @@ class Service:
     that it raises an error with `download_gb` when the model is missing, and the state is then
     "down" with that size in `download_gb`."""
 
-    def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None]):
+    def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None],
+                 reset_due: Callable[[], bool] | None = None):
         self.api, self.events = Api(post), Events()
+        self._reset_due = reset_due or _reset_marker
         self._start, self._post = start, post
         self._state = {"state": "starting", "detail": ""}
         self._wake = threading.Event()
@@ -279,6 +298,14 @@ class Service:
                 last[0] = (line, part)
                 self._tell("starting", line, **({} if part is None else {"download": part}))
 
+        begun = False
+        if self._reset_due():
+            # Before the launcher, which deletes the marker once the reset is over: if Harbor ends between the
+            # two, the card would keep its own files for good.
+            self._forget(None)
+            if self._closing:
+                return "Harbor is closing."
+            begun = True
         try:
             self.launcher = self._start(say, agreed)
         except Closing:
@@ -291,14 +318,32 @@ class Service:
             return problem
         if self._closing:
             return ""
-        self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
-        self._tell("ready")
         left = getattr(self.launcher, "reset_problems", None)
         if left is not None:
-            self._post(self.events.emit, {"type": "was_reset", "left": list(left)})
+            self._forget(list(left), forgotten=begun)
+            if self._closing:
+                return ""
+        self.api.connect_to(self.launcher.service_address, self.launcher.app_key)
+        self._tell("ready")
         self._listening = handle = Stream()
         threading.Thread(target=self._listen, args=(handle,), name="harbor-events", daemon=True).start()
         return ""
+
+    def _forget(self, left: list[str] | None, forgotten: bool = False) -> None:
+        """Waits until the card has heard about the reset: `left` None when it has begun, else what it
+        could not delete once it is over; `forgotten` when the card was told at the beginning of this start.
+        Until then nothing can reach the new service, so nothing old can be saved there again."""
+        heard = threading.Event()
+
+        def tell() -> None:
+            try:
+                self.events.emit({"type": "was_reset", "left": left, "forgotten": forgotten})
+            finally:
+                heard.set()
+
+        self._post(tell)
+        while not heard.wait(0.05) and not self._closing:
+            pass
 
     def _watch(self) -> None:
         while not self._closing and self._again is None:
@@ -327,7 +372,8 @@ class Service:
             self._post(lambda: None if handle.cancelled else self.events.emit(event))
 
         while not handle.cancelled:
-            self.api.follow("GET", EVENTS_PATH, None, emit, handle, lambda: emit({"type": "connected"}))
+            self.api.follow("GET", EVENTS_PATH, None, emit, handle, lambda: emit({"type": "connected"}),
+                            where=self.api.where)
             for _ in range(RECONNECT_SECONDS * 10):
                 if handle.cancelled:
                     return
