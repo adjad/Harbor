@@ -22,6 +22,7 @@ import time
 import asyncio
 from zoneinfo import ZoneInfo
 
+from service import hostplatform
 from service.assistant.today import RevisionConflict, day_bounds, wall_time
 
 _PROCESS = secrets.token_hex(16)
@@ -138,7 +139,7 @@ class EmailStore:
             cutoff = (date.fromisoformat(day) - timedelta(days=30)).isoformat()
             self._db.execute("DELETE FROM ignored_windows WHERE day<?", (cutoff,))
 
-    def preview(self, requested, subject, body, identity, *, now):
+    def preview(self, requested, subject, body, identity, *, now, account=""):
         candidate = options(**requested)
         if not identity.verified(candidate["recipient"], now):
             raise ValueError("Refresh your connected Mail accounts before enabling self-email")
@@ -150,11 +151,13 @@ class EmailStore:
             payload = dict(options=candidate, revision=current["revision"], subject=subject,
                            body_hash=hashlib.sha256(body.encode()).hexdigest(),
                            identity_epoch=identity.epoch, identity_signature=identity.signature(),
-                           consent={**_CONSENT, "source_scope": list(_CONSENT["source_scope"])})
+                           consent={**_CONSENT, "source_scope": list(_CONSENT["source_scope"])},
+                           **({"account": account} if account else {}))
             self._db.execute("DELETE FROM previews WHERE created<?", (now - _PREVIEW_TTL,))
             self._db.execute("INSERT INTO previews VALUES(?,?,?)", (token, json.dumps(payload), now))
         return dict(token=token, expires_at=now + _PREVIEW_TTL, body=body, **payload,
-                    explanation="A fresh plan will be composed each day. Harbor must be running and Mail connected. Pausing stops future submissions; a submission already in progress may finish.")
+                    explanation="A fresh plan will be composed each day. Harbor must be running and Mail connected. Pausing stops future submissions; a submission already in progress may finish."
+                    + (f" It goes out from {account}." if account else ""))
 
     def enable(self, token, identity, *, confirmed, now, policy_allows=None):
         if confirmed is not True:
@@ -187,7 +190,8 @@ class EmailStore:
                     first += timedelta(days=1)
                 updated = dict(**candidate, enabled=True, revision=current["revision"] + 1,
                                start_day=first.isoformat(), identity_epoch=identity.epoch,
-                               identity_signature=identity.signature(), consent=preview["consent"])
+                               identity_signature=identity.signature(), consent=preview["consent"],
+                               **({"account": preview["account"]} if preview.get("account") else {}))
                 self._db.execute("UPDATE settings SET payload=? WHERE id=1", (json.dumps(updated),))
                 self._db.execute("DELETE FROM previews")
                 self._db.commit()
@@ -263,6 +267,8 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
         return store.note("off", now)
     if config.get("consent") != _CONSENT:
         return store.note("day_plan_scope_changed_review_settings", now)
+    if hostplatform.IS_LINUX and not config.get("account"):
+        return store.note("sending_account_missing_review_settings", now)
     day = datetime.fromtimestamp(now, ZoneInfo(config["timezone"])).date().isoformat()
     if day < config["start_day"]:
         return store.note("not_due", now)
@@ -308,7 +314,9 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
     if not store.claim(config, day, due, subject, body, now=dispatch_now):
         return store.note("already_claimed_or_settings_changed", dispatch_now)
     try:
-        result = await sender("send_email", dict(to=[config["recipient"]], cc=[], subject=subject, body=body))
+        result = await sender("send_email", dict(
+            to=[config["recipient"]], cc=[], subject=subject, body=body,
+            **({"account": config["account"]} if config.get("account") else {})))
     except BaseException:
         store.finish(day, "unknown", "Submission outcome was not recorded; check Mail before sending again.")
         raise
@@ -353,7 +361,9 @@ async def _approved_native_submission(operation, payload):
         due = wall_time(day, config["timezone"], config["minute"])
     except ValueError:
         due = now + 1
-    allowed = (operation == "send_email" and set(payload) == {"to", "cc", "subject", "body"}
+    allowed = (operation == "send_email" and set(payload) == {"to", "cc", "subject", "body"} | ({"account"} if config.get("account") else set())
+        and payload.get("account") == config.get("account")
+        and (bool(config.get("account")) or not hostplatform.IS_LINUX)
         and payload["to"] == [config["recipient"]] and payload["cc"] == []
         and config["enabled"] is True and config.get("consent") == _CONSENT
         and own.verified(config["recipient"], now) and config.get("identity_epoch") == own.epoch

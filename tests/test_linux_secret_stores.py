@@ -109,6 +109,8 @@ def password_folder(request, invented_home, monkeypatch, tmp_path):
     folder.mkdir(parents=True)
     (folder / "secrets.v1").write_text("invented")
     _mode(monkeypatch, full_access=True)
+    monkeypatch.setattr(policy, "full_access_offer", lambda: (True, ""))
+    monkeypatch.setattr(hostplatform, "mac_only_reason", lambda tool: "")
     return folder
 
 

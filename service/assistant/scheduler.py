@@ -21,7 +21,7 @@ import time
 from datetime import date, datetime
 
 from service.publication_authority import Authority, LIVE_CLOCK, Witness, mutating, revocation
-from service import idle
+from service import hostplatform, idle
 from service.assistant.store import assistant_store
 from service.assistant.reminders import due_reminders
 from service.assistant.hub import hub
@@ -428,7 +428,7 @@ async def _fire_scheduled_sends() -> None:
     not outlive a switch to View-only: a send due in that mode fails, and the
     user is told.
     """
-    from service.assistant.outbound_queue import outbound_queue
+    from service.assistant.outbound_queue import outbound_queue, sender_of
     from service.assistant.outbox import app_connected, request as app_request
     from service.safety import read_only
 
@@ -483,10 +483,21 @@ async def _fire_scheduled_sends() -> None:
                 "error": error,
             })
             continue
+        if row["channel"] == "email" and hostplatform.IS_LINUX and not sender_of(row):
+            # Never the default account of the moment: its card named none.
+            error = "Harbor didn't know which account to send this from, so nothing was sent"
+            outbound_queue.mark(row["id"], "failed", error)
+            await hub.publish({
+                "type": "scheduled_send_result",
+                "ok": False, "channel": row["channel"], "display": row["display"],
+                "error": error,
+            })
+            continue
         if row["channel"] == "email":
             res = await app_request("send_email", {
                 "to": [row["recipient"]], "cc": [],
                 "subject": row["subject"] or "", "body": row["body"],
+                **({"account": account} if (account := sender_of(row)) else {}),
             })
         else:
             res = await app_request("send_message",

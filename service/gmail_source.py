@@ -65,7 +65,8 @@ server runs, and anything it changed in them comes back here before they go.)
 On Linux neither a refresh token nor a client secret is ever in a file. Both go to the
 password store (service/linux/secrets.py) and are read back before gmail.json names them;
 when the store refuses, the sign-in fails with its sentence ("Linux: no token or client
-secret in any file", below). The Workspace server isn't offered there.
+secret in any file", below). The Workspace server isn't offered there. The sign-in there
+can also be allowed to send mail, or to change events and contacts (ACCESS_SCOPES).
 """
 from __future__ import annotations
 
@@ -105,11 +106,13 @@ CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 # (google_workspace.WORKSPACE_SCOPES, see _consent_scopes): one sign-in per
 # account serves Brief's sync and the Workspace tools. Only SCOPE is required.
 CONSENT_SCOPES = (SCOPE, CALENDAR_SCOPE)
-# What every sign-in on Linux asks for. Its own list, not the Mac's with some left out: nothing
-# there uses Docs, Sheets, Slides, Chat or Contacts, and a scope added for the Mac must not arrive here by itself.
+# What every sign-in on Linux asks for, before any write scope the person chose
+# (ACCESS_SCOPES). Its own list, not the Mac's with some left out: nothing there uses Docs,
+# Sheets, Slides or Chat, and a scope added for the Mac must not arrive here by itself.
 LINUX_CONSENT_SCOPES = (
     SCOPE, CALENDAR_SCOPE,
     "https://www.googleapis.com/auth/drive.readonly",       # Study's imports
+    "https://www.googleapis.com/auth/contacts.readonly",
     "https://www.googleapis.com/auth/tasks.readonly",
     "https://www.googleapis.com/auth/tasks",                # the reminder tools change Google Tasks
 )
@@ -740,6 +743,56 @@ def connected_accounts(cfg: dict | None = None) -> dict[str, dict]:
             item.get("refresh_token") and (item.get("client_id") or cfg.get("client_id"))}
 
 
+def mail_accounts(cfg: dict | None = None) -> dict[str, dict]:
+    """Every mailbox Harbor reads itself: Google's, and on Linux the others too
+    (service/providers/mail), each with `auth_expired` and theirs with `provider`.
+
+    For anything that means mail. connected_accounts() is Google's alone: Calendar, Tasks,
+    Drive and the sign-in itself ask that one. On a Mac the two are the same."""
+    google = connected_accounts() if cfg is None else connected_accounts(cfg)
+    if not _linux():
+        return google
+    from service.providers.mail import reader
+    return {**reader.connected(), **google}
+
+
+def mail_last() -> dict[str, dict[str, float]]:
+    """account -> part ("headers", "history", "raw", "sent") -> when it was last read, for
+    every account in mail_accounts()."""
+    if not _linux():
+        return _last
+    from service.providers.mail import publish, reader
+    others = reader.connected()
+    return {**{account: parts for account, parts in publish.last.items() if account in others}, **_last}
+
+
+def mail_errors() -> dict[str, str]:
+    """account -> why its newest Inbox read failed, for every account in mail_accounts().
+    An account that was read has no entry."""
+    if not _linux():
+        return _errors
+    from service.providers.mail import reader
+    others = reader.connected()
+    return {**{account: why for account, why in reader.errors.items() if why and account in others}, **_errors}
+
+
+def mail_locked() -> dict[str, str]:
+    """account -> what to tell the person, for each mailbox whose saved sign-in or password
+    can't be opened now (Linux; a Mac has none). Google's aren't in mail_accounts() meanwhile."""
+    if not _linux():
+        return {}
+    from service.providers.mail import reader
+    return reader.locked()
+
+
+def _read_elsewhere(account: str) -> bool:
+    """Whether service/providers/mail reads this account, not Google (Linux only)."""
+    if not _linux():
+        return False
+    from service.providers.mail import reader
+    return reader.owns(account)
+
+
 def named_accounts() -> set[str]:
     """Every account gmail.json names, connected or not readable right now (no
     Keychain call)."""
@@ -803,7 +856,7 @@ def status() -> dict:
     rows = []
     for email, item in accounts.items():
         expired = bool(item.get("auth_expired"))
-        error = (SIGNIN_EXPIRED if expired else
+        error = (_say(SIGNIN_EXPIRED) if expired else
                  _errors.get(email) or sources.get(email, {}).get("error", ""))
         granted = granted_scopes(email, item)
         row = {"email": email, "workspace": bool(item.get("workspace")),
@@ -823,23 +876,21 @@ def status() -> dict:
                                          or item.get("inferred_native_id", "") or ""),
                "calendar": has_calendar(email, item), **C.account_status(email),
                **_tasks_status(email, item)}
+        if _linux():
+            row.update(access=granted_access(granted), **_may(granted, expired))
         rows.append({**row, **account_state(row, workspace), "note": account_note(row)})
         if _linux() and row["client_source"] == "builtin":
             rows[-1]["disconnect_note"] = DISCONNECT_ELSEWHERE.format(email=email)
-    for email, why in unread_accounts().items():
-        rows.append({"email": email, "workspace": False, "workspace_full": False, "workspace_requested": False,
-                     "workspace_declined": [], "last_headers_sync": None, "fresh": False, "last_error": why,
-                     "expired": False, "expired_at": None, "client_source": "user", "mail_account_id": "",
-                     "inferred_native_id": "", "calendar": False, **C.account_status(email), **_tasks_status(email, {}),
-                     "state": "attention", "message": why, "detail": why, "note": ""})
     first = rows[0] if rows else {}
+    locked = [_locked_row(email, reason) for email, reason in sorted(locked_accounts().items())]
     _, _, source = resolve_client(cfg)
     elsewhere = any("disconnect_note" in row for row in rows)
-    return {"connected": bool(accounts), "email": first.get("email", ""), "accounts": rows,
+    return {"connected": bool(rows), "email": first.get("email", ""), "accounts": rows + locked,
             **({"reset_note": RESET_ELSEWHERE} if elsewhere else {}),
             # client_id is only ever the user's own client; the built-in one is
             # reported by its source alone, and no secret is ever returned.
-            "client_id": cfg.get("client_id", ""), "has_secret": bool(cfg.get("client_secret")),
+            "client_id": cfg.get("client_id", ""),
+            "has_secret": bool(cfg.get("client_secret") or _linux() and _saved_client_marked()),
             "client_source": source, "builtin_client": bool(builtin_client()[0]),
             # Workspace server trouble, once for the section (only with accounts).
             "workspace_note": workspace_note(workspace) if rows else {"message": "", "detail": ""},
@@ -853,6 +904,27 @@ def status() -> dict:
             "mail_accounts": E.native_email_accounts(), "workspace": workspace,
             # "keychain", or "file" while Keychain was unavailable (never the token itself).
             "token_storage": token_storage()}
+
+
+def _saved_client_marked() -> bool:
+    """gmail.json says the password store has the person's own client secret."""
+    with _history_config_lock:
+        return bool(_read_file().get(CLIENT_SECRET_REF))
+
+
+def _locked_row(email: str, reason: str) -> dict:
+    """A status row for an account whose sign-in can't be used now (unread_accounts)."""
+    from service import google_calendar_source as C
+    entry = _saved_entries().get(email, {})
+    return {"email": email, "workspace": False, "workspace_full": False, "workspace_requested": False,
+            "workspace_declined": [], "last_headers_sync": None, "fresh": False, "last_error": reason,
+            "expired": False, "expired_at": None,
+            "client_source": "builtin" if entry.get("client_source") == "builtin" else "user",
+            "mail_account_id": "", "inferred_native_id": "", "calendar": False,
+            **C.account_status(email), **_tasks_status(email, {}),
+            "access": granted_access(granted_scopes(email, entry)), **_may(set(), False),
+            "state": "needs_reconnect" if reason in NEEDS_RECONNECT else "locked",
+            "message": reason, "detail": reason, "note": ""}
 
 
 # The one status line per account. Brief's sync (mail, calendar) and the
@@ -929,7 +1001,7 @@ def account_note(row: dict) -> str:
     (the user can dismiss it); it never changes the account's state."""
     if row.get("workspace") and row.get("workspace_requested") and row.get("workspace_declined"):
         if _linux():
-            return "Some of what Harbor asked for (Drive or Google Tasks) wasn't shared. Reconnect to add it."
+            return "Some of what Harbor asked for (Drive, contacts or Google Tasks) wasn't shared. Reconnect to add it."
         return "Some Google tools (Drive, Docs, Chat…) weren't shared. Reconnect to add them."
     return ""
 
@@ -949,7 +1021,7 @@ def account_state(row: dict, workspace: dict | None = None) -> dict:
         return {"state": "attention", "message": detail if developer and detail else plain, "detail": detail}
     if row.get("expired"):
         return {"state": "expired", "message": "Sign-in expired. Reconnect to keep this account up to date.",
-                "detail": SIGNIN_EXPIRED}
+                "detail": _say(SIGNIN_EXPIRED)}
     mail = str(row.get("last_error") or "")
     if mail and mail != _SETTING_UP:
         return attention(_plain_mail_error(mail), mail)
@@ -1009,7 +1081,7 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
     if cached.get("token") and time.time() < cached.get("expires", 0) - 60:
         return cached["token"]  # Another part refreshed it while this one waited.
     if (connected_accounts().get(email) or {}).get("auth_expired"):
-        raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
+        raise GmailError(_say("Google sign-in expired; reconnect this account in Settings ▸ Privacy"))
     response = await http.post(TOKEN_URL, data={
         "client_id": cfg.get("client_id", ""), "client_secret": cfg.get("client_secret", ""),
         "refresh_token": cfg.get("refresh_token", ""), "grant_type": "refresh_token"})
@@ -1022,10 +1094,10 @@ async def _refresh_access_token(http: httpx.AsyncClient, email: str, cfg: dict) 
         if body.get("error") == "invalid_grant":
             # Testing-mode tokens for restricted scopes end after 7 days.
             _mark_expired(email, cfg)
-            raise GmailError("Google sign-in expired; reconnect this account in Settings ▸ Privacy")
+            raise GmailError(_say("Google sign-in expired; reconnect this account in Settings ▸ Privacy"))
         raise GmailError("Google token refresh failed")
     if body.get("scope") and SCOPE not in str(body["scope"]).split():
-        raise GmailError("Gmail read access is missing; reconnect this account in Settings ▸ Privacy")
+        raise GmailError(_say("Gmail read access is missing; reconnect this account in Settings ▸ Privacy"))
     if not _still_connected():
         raise GmailError("Gmail connection changed during refresh")
     _access[email] = {"token": body["access_token"], "expires": time.time() + float(body.get("expires_in", 3600))}
@@ -1073,7 +1145,7 @@ def _announce_expired(email: str, stamp: int) -> None:
         from service.assistant.store import signin_expired_key
         hub.publish_sync({"type": "google_signin_expired", "account": email,
                           "expired_at": stamp, "title": "Google sign-in expired",
-                          "body": "Reconnect in Settings ▸ Privacy."},
+                          "body": _say("Reconnect in Settings ▸ Privacy.")},
                          dedupe_key=signin_expired_key(email, stamp))
     except Exception as exc:  # noqa: BLE001 — Settings still shows Reconnect
         print(f"[gmail] expired sign-in notice failed: {type(exc).__name__}", flush=True)
@@ -1248,6 +1320,9 @@ def auth_results_for(account: str, message_id: str) -> list[str] | None:
     """The Authentication-Results values Gmail returned for this account's message with
     this RFC Message-ID, in API order; None when unknown (not fetched by this process,
     disconnected, or the Message-ID is shared by two messages). None is no proof."""
+    if _read_elsewhere(account):
+        from service.providers.mail import reader
+        return reader.auth_results_for(account, message_id)
     entry = _auth.get((str(account or "").casefold(), _mid_key(message_id)))
     return list(entry["auth_results"]) if entry else None
 
@@ -1258,6 +1333,9 @@ def authenticated_for(account: str, message_id: str, from_address: str) -> tuple
     `from_address` is the row's real sender (mail_sender.real_address). It must equal the
     address this process read from the fetched message's own From, so a row cannot borrow
     another message's evidence by repeating its Message-ID."""
+    if _read_elsewhere(account):           # never by Gmail's rule: those servers aren't Google's
+        from service.providers.mail import reader
+        return reader.authenticated_for(account, message_id, from_address)
     entry = _auth.get((str(account or "").casefold(), _mid_key(message_id)))
     if not entry:
         return None
@@ -1468,6 +1546,9 @@ async def search_attachments(account: str, terms: list[str], start: float | None
     """Messages with attachments matching every term, newest first, in all mail except
     spam and trash: [{account, message_id, rfc_message_id, ts, sender, subject,
     attachments: [{name, mime, size, attachment_id, inline, data}]}]."""
+    if _read_elsewhere(account):
+        from service.providers.mail import reader
+        return await reader.search_attachments(account, terms, start, end, max(1, min(int(limit), 50)))
     query = ["has:attachment", *(w for w in (_search_word(t) for t in terms or []) if w)]
     if start and math.isfinite(start) and start > 0:
         query.append(f"after:{int(start)}")
@@ -1502,12 +1583,80 @@ SEARCH_LIMIT = 10
 SEARCH_TIMEOUT_S = 8.0
 
 
+async def _search_account(account: str, query: str, limit: int) -> list[dict | None] | None:
+    """One Google account's matches in full. None when it was disconnected meanwhile."""
+    with bound_account(account):
+        async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as http:
+            listing = await _get(http, "messages", [("q", query), ("maxResults", str(limit)),
+                                                    ("includeSpamTrash", "false")])
+            ids = [str(item["id"]) for item in listing.get("messages", []) if item.get("id")][:limit]
+            gate = asyncio.Semaphore(FETCH_CONCURRENCY)
+
+            async def one(message_id: str) -> dict | None:
+                async with gate:
+                    try:
+                        return await _get(http, f"messages/{message_id}", [("format", "full")])
+                    except GmailMessageGone:
+                        return None
+
+            messages = await asyncio.gather(*(one(i) for i in ids))
+            return messages if _still_connected() else None
+
+
+def _search_rows(account: str, messages: list[dict | None]) -> list[dict]:
+    rows = []
+    for message in messages:
+        if message is None:
+            continue
+        labels = set(message.get("labelIds") or [])
+        if labels & _HIDDEN_LABELS or ("SENT" in labels and "INBOX" not in labels):
+            continue
+        rows.append({"account": account.lower(), "record": raw_record(message, account.lower()),
+                     "in_inbox": "INBOX" in labels})
+    return rows
+
+
+async def _search_every_account(terms: list[str], query: str, *, start: float | None, end: float | None, limit: int,
+                                wanted: set[str] | None, missing: dict[str, str]) -> list[dict]:
+    """search_all_mail on Linux. Accounts are asked at once, each with its own time limit, so a
+    slow or broken one costs only its own results and is named in `missing`."""
+    from service.providers.mail import reader
+
+    async def google(account: str, cfg: dict) -> list[dict]:
+        if cfg.get("auth_expired"):
+            missing[account] = _say(SIGNIN_EXPIRED)
+            return []
+        try:
+            found = await asyncio.wait_for(_search_account(account, query, limit), SEARCH_TIMEOUT_S)
+            return _noted(_search_rows(account, found or []))
+        except (TimeoutError, httpx.TimeoutException):
+            missing[account] = "Google took too long to answer."
+        except GmailError as exc:
+            missing[account] = str(exc)
+        except Exception:  # noqa: BLE001 — one unreadable account never fails the search
+            missing[account] = "Google could not be reached."
+        return []
+
+    connected = connected_accounts()
+    for account, why in locked_accounts().items():
+        if wanted is None or account.casefold() in wanted:
+            missing[account] = why
+    found = await asyncio.gather(
+        *(google(account, cfg) for account, cfg in connected.items() if wanted is None or account.casefold() in wanted),
+        reader.search_all_mail(terms, start=start, end=end, limit=limit, wanted=wanted, missing=missing))
+    return [row for rows in found for row in rows]
+
+
 async def search_all_mail(terms: list[str], *, start: float | None = None, end: float | None = None,
-                          limit: int = SEARCH_LIMIT, accounts: set[str] | None = None) -> list[dict]:
+                          limit: int = SEARCH_LIMIT, accounts: set[str] | None = None,
+                          missing: dict[str, str] | None = None) -> list[dict]:
     """Mail matching every term in each connected account's All Mail, newest first:
     [{account, record, in_inbox}], `record` in raw_record's format (body and Cc
     included). An account that can't be read (offline, sign-in expired) is skipped:
-    this widens a search, it never stands in for the synced Inbox."""
+    this widens a search, it never stands in for the synced Inbox.
+
+    On Linux every mailbox Harbor reads is searched, and `missing`, when given, gets
+    {account: why} for each one that couldn't be."""
     words = [w for w in (_search_word(t) for t in terms or []) if w][:8]
     if not words:
         return []
@@ -1518,45 +1667,29 @@ async def search_all_mail(terms: list[str], *, start: float | None = None, end: 
         query.append(f"before:{int(end)}")
     limit = max(1, min(int(limit), 25))
     wanted = {a.casefold() for a in accounts} if accounts else None
+    if _linux():
+        return await _search_every_account([str(t) for t in terms if _search_word(t)][:8], " ".join(query), start=start,
+                                           end=end, limit=limit, wanted=wanted,
+                                           missing={} if missing is None else missing)
     found: list[dict] = []
     for account, cfg in connected_accounts().items():
         if cfg.get("auth_expired") or (wanted is not None and account.casefold() not in wanted):
             continue
         try:
-            with bound_account(account):
-                async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as http:
-                    listing = await _get(http, "messages", [("q", " ".join(query)), ("maxResults", str(limit)),
-                                                            ("includeSpamTrash", "false")])
-                    ids = [str(item["id"]) for item in listing.get("messages", []) if item.get("id")][:limit]
-                    gate = asyncio.Semaphore(FETCH_CONCURRENCY)
-
-                    async def one(message_id: str) -> dict | None:
-                        async with gate:
-                            try:
-                                return await _get(http, f"messages/{message_id}", [("format", "full")])
-                            except GmailMessageGone:
-                                return None
-
-                    messages = await asyncio.gather(*(one(i) for i in ids))
-                    if not _still_connected():
-                        continue
+            messages = await _search_account(account, " ".join(query), limit)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — one unreadable account never fails the search
             continue
-        for message in messages:
-            if message is None:
-                continue
-            labels = set(message.get("labelIds") or [])
-            if labels & _HIDDEN_LABELS or ("SENT" in labels and "INBOX" not in labels):
-                continue
-            found.append({"account": account.lower(), "record": raw_record(message, account.lower()),
-                          "in_inbox": "INBOX" in labels})
+        found += _search_rows(account, messages or [])
     return _noted(found)
 
 
 async def find_by_rfc_id(account: str, rfc_id: str) -> dict | None:
     """The message with this RFC Message-ID (same shape as search_attachments), or None."""
+    if _read_elsewhere(account):
+        from service.providers.mail import reader
+        return await reader.find_by_rfc_id(account, rfc_id)
     bare = re.sub(r"[^\w@.\-+=!#$%&'*/?^`{|}~]", "", str(rfc_id or "").strip().strip("<>"))
     if not bare:
         return None
@@ -1573,6 +1706,9 @@ async def find_by_rfc_id(account: str, rfc_id: str) -> dict | None:
 
 async def attachment_bytes(account: str, message_id: str, attachment_id: str) -> bytes:
     """One attachment's bytes. GmailError when it is missing, too large or unreadable."""
+    if _read_elsewhere(account):           # its ids have their own shape, which its provider checks
+        from service.providers.mail import reader
+        return await reader.attachment_bytes(account, message_id, attachment_id)
     if not _SAFE_ID.match(str(message_id or "")) or not _SAFE_ID.match(str(attachment_id or "")):
         raise GmailError("That attachment reference is not valid")
     with bound_account(account):
@@ -1801,8 +1937,12 @@ async def _sync_sent(http, account: str) -> None:
 def sent_rows() -> list[dict]:
     """Every connected account's recent sent mail, each row naming its account."""
     accounts = connected_accounts()
-    return _noted([{**row, "account": account} for account, rows in list(_sent.items()) if account in accounts
-                   for row in rows])
+    found = _noted([{**row, "account": account} for account, rows in list(_sent.items()) if account in accounts
+                    for row in rows])
+    if not _linux():
+        return found
+    from service.providers.mail import reader
+    return found + reader.sent_rows()
 
 
 def _with_read_state(record: str, unread: bool) -> str:
@@ -2016,10 +2156,12 @@ async def sync(parts: tuple[str, ...] = ("headers",)) -> bool:
 
 async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
                            parts: tuple[str, ...] = ("headers",)) -> None:
-    """Bounded on-demand refresh. Checking headers never fetches bodies."""
+    """Bounded on-demand refresh. Checking headers never fetches bodies. On Linux it
+    covers every mailbox in mail_accounts()."""
     from service.tools import email_tools as E
     accounts = connected_accounts()
-    if not accounts:
+    elsewhere = mail_accounts().keys() - accounts.keys()      # none on a Mac
+    if not accounts and not elsewhere:
         return
     async with E.persistence_off_loop():
         E.configure_external_accounts(accounts)
@@ -2042,7 +2184,11 @@ async def refresh_if_stale(max_age: float = 60.0, timeout: float = 12.0,
             if not 0 <= time.time() - _last.get(account, {}).get(part, 0) <= max_age:
                 E.external_email_error(account, part, "Google refresh timed out; showing the last available cache")
 
-    await asyncio.gather(*(refresh(account) for account in accounts))
+    others = []
+    if elsewhere:
+        from service.providers.mail import reader
+        others.append(reader.refresh(parts, max_age, timeout))
+    await asyncio.gather(*(refresh(account) for account in accounts), *others)
 
 
 async def run() -> None:
@@ -2115,6 +2261,7 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 ENDED = ("revoked", "ended")  # Google confirmed it, or said the sign-in had ended already
 SIGNIN_NOT_SAVED = "Your Google sign-in could not be saved. Try again."
 NEEDS_UNLOCK = "Your saved passwords are locked. Unlock them in Settings, then try again."
+SIGNIN_MISSING = "The saved sign-in for this account is missing. Reconnect in Settings."
 NOT_READ_YET = "Harbor hasn't opened this account's saved sign-in yet. Try again in a moment."
 TOKEN_GONE = "This account's saved sign-in is no longer in your saved passwords. Connect Google again."
 # For the confirmations before Disconnect and Reset on Linux, with Harbor's built-in Google app:
@@ -2123,6 +2270,8 @@ DISCONNECT_ELSEWHERE = ("Disconnecting also signs Harbor out of {email} on your 
                         "You can connect it again there.")
 RESET_ELSEWHERE = "Resetting also signs Harbor out of your Google accounts on your other computers."
 TOKEN_UNUSABLE = "This account's saved sign-in couldn't be used. Connect Google again."
+# unread_accounts' reasons that only connecting again mends
+NEEDS_RECONNECT = (SIGNIN_MISSING, TOKEN_GONE, TOKEN_UNUSABLE)
 GRANT_LEFT = ("Google may still list Harbor as connected. You can remove it at "
               "myaccount.google.com/permissions, which also disconnects Harbor on your other computers.")
 
@@ -2148,6 +2297,13 @@ class StoreRefused(GmailError):
 def _linux() -> bool:
     from service import hostplatform
     return hostplatform.IS_LINUX
+
+
+def _say(text: str) -> str:
+    """Harbor's own wording for this system: Linux has no Privacy page and is no Mac."""
+    if not _linux():
+        return text
+    return text.replace("Settings ▸ Privacy", "Settings").replace("this Mac", "this computer")
 
 
 @contextlib.contextmanager
@@ -2614,18 +2770,30 @@ def _read_token(email: str, entry: dict) -> str | None:
 
 
 def unread_accounts() -> dict[str, str]:
-    """Linux: accounts gmail.json names that can't be used now, and why. They are connected:
-    a caller with no other account says this, never that there is none."""
+    """Linux: address -> why, for each account gmail.json names whose sign-in can't be used now.
+    They are connected: a caller with no other account says this, never that there is none.
+    Only what is already known, with no store call: safe on the event loop."""
     if not _linux():
         return {}
-    usable = connected_accounts()
+    usable = connected_accounts(_load_cached()[0])
     with _history_config_lock:
         raw = _read_file()
     gone = _tokens_gone | {email for item, email in _token_slots(raw)
                            if (item.get(CLIENT_SECRET_REF) or raw.get(CLIENT_SECRET_REF)) in _secrets_gone}
-    return {email: TOKEN_UNUSABLE if email in _tokens_unusable else TOKEN_GONE if email in gone
-            else _linux_problem or NOT_READ_YET
-            for email in sorted(named_accounts() - set(usable))}
+    out = {}
+    for email, item in _saved_entries().items():
+        if email in usable:
+            continue
+        if email in _tokens_unusable:
+            out[email] = TOKEN_UNUSABLE
+        elif email in gone:
+            out[email] = TOKEN_GONE
+        elif _linux_problem or item.get("refresh_token") or item.get("client_secret"):
+            out[email] = _linux_problem or NEEDS_UNLOCK
+        else:       # a try that met no problem and still left something unread found nothing there
+            looked = _linux_hold_until or item.get(TOKEN_STORE_KEY) != KEYCHAIN
+            out[email] = SIGNIN_MISSING if looked else NOT_READ_YET
+    return dict(sorted(out.items()))
 
 
 def not_connected(account: str) -> str:
@@ -2704,6 +2872,20 @@ def _save_linux(cfg: dict, forget: set[str]) -> bool:
         return bool(_left(out))
 
 
+def _saved_entries() -> dict[str, dict]:
+    """gmail.json's account entries as they are, each with the client it signs in with, for
+    what isn't secret (no store call)."""
+    with _history_config_lock:
+        raw = _read_file()
+    shared = {k: raw[k] for k in ("client_id", CLIENT_SECRET_REF) if k in raw}
+    return {email: item if item.get("client_id") else {**shared, **item} for item, email in _token_slots(raw)}
+
+
+def locked_accounts() -> dict[str, str]:
+    """The mail providers' name for unread_accounts()."""
+    return unread_accounts()
+
+
 def _prepare_signin(client_id: str, client_secret: str) -> str:
     """Before the person is sent to Google: the store must be ready to keep what comes back,
     and an older file's secrets moved. The client secret to sign in with. Worker only."""
@@ -2714,7 +2896,9 @@ def _prepare_signin(client_id: str, client_secret: str) -> str:
     _ask_again()
     _plain_moved()
     _linux_sync()                              # the event loop may not have had the secret yet
-    return client_secret or resolve_client(client_id=client_id)[1]
+    return client_secret or resolve_client(client_id=client_id)[1] or next(
+        (secret for item in _saved_entries().values() if item.get("client_id") == client_id
+         and (secret := client_secret_named(str(item.get(CLIENT_SECRET_REF) or "")))), "")
 
 
 def _store_signin(email: str, client_secret: str, token: str) -> None:
@@ -2830,19 +3014,96 @@ def rescue_token(email: str, token: str, written: str) -> bool:
     return True
 
 
+# --- Linux: what a sign-in may do ------------------------------------------------
+
+SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts"
+# Asked for on top of today's read-only consent. "send" and "calendar" stand apart: neither
+# holds the other, and "full" holds both. calendar.events changes events on any calendar the
+# person can edit; the narrower calendar.events.owned would leave out shared ones. The People
+# API takes nothing narrower than contacts to add or change a person.
+WRITE_SCOPES = (SEND_SCOPE, EVENTS_SCOPE, CONTACTS_SCOPE)
+ACCESS_SCOPES = {"read": (), "send": (SEND_SCOPE,), "calendar": (EVENTS_SCOPE,), "full": WRITE_SCOPES}
+_NEEDS = {
+    "read": (SCOPE, "Harbor isn't allowed to read mail in {account}. Reconnect in Settings and allow it."),
+    "send": (SEND_SCOPE, "Harbor isn't allowed to send from {account}. "
+                         "Reconnect in Settings and allow it."),
+    "calendar": (EVENTS_SCOPE, "Harbor isn't allowed to change the calendar in {account}. "
+                               "Reconnect in Settings and allow it."),
+    "contacts": (CONTACTS_SCOPE, "Harbor isn't allowed to change contacts in {account}. "
+                                 "Reconnect in Settings and allow it."),
+}
+
+
+def granted_access(scopes: set[str]) -> str:
+    """The largest set these scopes cover in full: a box left unticked drops it to a smaller.
+    Sending and calendar changes without contacts is no set of its own: that is "send", so
+    ask missing_access, or a status row's can_* fields, what an account may do."""
+    return next(name for name in ("full", "send", "calendar", "read") if set(ACCESS_SCOPES[name]) <= scopes)
+
+
+def _may(scopes: set[str], expired: bool) -> dict[str, bool]:
+    """A status row's can_* fields."""
+    return {name: scope in scopes and not expired for name, scope in
+            (("can_send", SEND_SCOPE), ("can_change_calendar", EVENTS_SCOPE), ("can_change_contacts", CONTACTS_SCOPE))}
+
+
+def missing_access(account: str, need: str) -> str:
+    """"" when this account may do `need` (read, send, calendar or contacts), else the sentence
+    to show. Says nothing about an expired sign-in, which is a different repair."""
+    scope, sentence = _NEEDS[need]
+    account = str(account or "").strip().lower()
+    item = connected_accounts().get(account)
+    if item is None:
+        return locked_accounts().get(account) or "That Google account isn't connected. Connect it in Settings."
+    return "" if scope in granted_scopes(account, item) else sentence.format(account=account)
+
+
+def _access_to_ask(access: str, login_hint: str) -> tuple[str, tuple[str, ...]]:
+    """(the set's name, the write scopes) the next sign-in asks for: the set named, else the
+    account's own, else read. Google gives a new sign-in only what it asks for, so a reconnect
+    also asks for every write scope the account has. Only naming "read" gives them up."""
+    if access and access not in ACCESS_SCOPES:
+        raise GmailError("Harbor doesn't know that kind of Google access.")
+    entry = _saved_entries().get(login_hint.strip().lower(), {})
+    granted = granted_scopes(login_hint, entry)
+    if access == "read":
+        granted = set()
+    elif not access:
+        saved = entry.get("access")
+        access = saved if saved in ACCESS_SCOPES else granted_access(granted)
+    return access, tuple(s for s in WRITE_SCOPES if s in ACCESS_SCOPES[access] or s in granted)
+
+
+def _keep_write_scopes(email: str, asked: tuple[str, ...], login_hint: str) -> None:
+    """Refuse a sign-in started as a new account that turned out to be a connected one and
+    didn't ask for a write scope it has: saving it would take that scope away unseen."""
+    if email == login_hint.strip().lower():
+        return                                   # _access_to_ask knew what it has
+    entry = _saved_entries().get(email, {})
+    if (granted_scopes(email, entry) & set(WRITE_SCOPES)) - set(asked):
+        raise GmailError("This account is already connected and can do more than you chose, so nothing changed. "
+                         "Connect again and enter its address, and Harbor keeps what it can do.")
+
+
 # --- OAuth (installed-app loopback + PKCE) -----------------------------------
 
 async def begin_authorization(client_id: str, client_secret: str = "",
                               timeout: float = 300.0, mail_account_id: str = "", *,
                               include_receipt: bool = False, client_source: str = "user",
-                              login_hint: str = "") -> str | dict:
+                              login_hint: str = "", access: str = "") -> str | dict:
     """Start the loopback listener and return the Google consent URL.
 
     `client_source` "builtin" signs in with the shipped client (it is not
     saved as the user's own); `login_hint` names the account a Reconnect is
-    for."""
+    for. `access` (Linux only) is the set to ask for: "read", "send", "calendar" or
+    "full" (ACCESS_SCOPES, _access_to_ask); without it a reconnect asks for what the
+    account had."""
     global _pending_flow, _flow_generation, _signin_note
-    if _linux():
+    linux, writes = _linux(), ()
+    if linux:
+        access, writes = _access_to_ask(access, login_hint)
         before = _flow_generation
         client_secret = await asyncio.to_thread(_prepare_signin, client_id, client_secret)
         if before != _flow_generation:
@@ -2882,7 +3143,12 @@ async def begin_authorization(client_id: str, client_secret: str = "",
             query = parse_qs(urlparse(line.split(" ")[1]).query) if " " in line else {}
             if query.get("state", [""])[0] != state or generation != _flow_generation:
                 return writer.close()  # Unrelated/stale callbacks cannot consume the active flow.
-            if query.get("code"):
+            if linux:
+                answer = await _settle(flow, query)
+                if answer is None:
+                    return writer.close()
+                message = answer[1]
+            elif query.get("code"):
                 email = await _finish(client_id, client_secret, query["code"][0], verifier, redirect,
                                       generation=generation, mail_account_id=mail_account_id,
                                       client_source=client_source)
@@ -2927,7 +3193,13 @@ async def begin_authorization(client_id: str, client_secret: str = "",
         raise GmailError("This sign-in attempt was replaced by another attempt. Try again.")
     port = server.sockets[0].getsockname()[1]
     redirect = f"http://127.0.0.1:{port}"
-    _pending_flow = {"server": server}
+    _pending_flow = flow = {"server": server}
+    if linux:
+        # What complete_from_pasted_url needs; in memory only, and gone with the flow.
+        flow.update(state=state, verifier=verifier, redirect=redirect, port=port, generation=generation,
+                    used=False, deadline=time.monotonic() + timeout, done=done, client_id=client_id,
+                    client_secret=client_secret, client_source=client_source, access=access,
+                    writes=writes, login_hint=login_hint, mail_account_id=mail_account_id)
 
     async def expire() -> None:
         global _pending_flow, _flow_generation
@@ -2948,13 +3220,111 @@ async def begin_authorization(client_id: str, client_secret: str = "",
     asyncio.create_task(expire())
     query = {
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-        "scope": " ".join(_consent_scopes()),
+        "scope": " ".join(_consent_scopes() + writes),
         "code_challenge": challenge, "code_challenge_method": "S256",
         "state": state, "access_type": "offline", "prompt": "consent"}
     if login_hint:
         query["login_hint"] = login_hint      # Reconnect: the account this sign-in is for
     url = AUTH_URL + "?" + urlencode(query)
     return {"auth_url": url, "generation": generation} if include_receipt else url
+
+
+SIGNIN_OVER = "That Google sign-in has ended. Start it again."
+WRONG_PAGE = ("That isn't the address Harbor is waiting for. Copy the whole address of the page "
+              "Google sent you to, then paste it again.")
+GOOGLE_UNREACHABLE = "Harbor couldn't reach Google to finish the sign-in. Check your connection, then try again."
+
+
+async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
+    """Finish a Linux sign-in from the parameters Google returned, once, whichever way they
+    came (the listener or a pasted address). (connected, what to say, address), or None when
+    this sign-in is over or already being finished. `query`'s state is checked by the caller."""
+    global _flow_generation
+    generation = flow["generation"]
+    if flow["used"] or generation != _flow_generation or time.monotonic() >= flow["deadline"]:
+        return None
+    codes = query.get("code") or []
+    if not codes and not query.get("error"):
+        return None
+    flow["used"] = True
+    email, message = "", ""
+    try:
+        if codes:
+            email = await _finish(flow["client_id"], flow["client_secret"], codes[0], flow["verifier"],
+                                  flow["redirect"], generation=generation, client_source=flow["client_source"],
+                                  mail_account_id=flow["mail_account_id"],
+                                  access=flow["access"], writes=flow["writes"],
+                                  login_hint=flow["login_hint"]) or ""
+        elif query["error"][0] == "access_denied":
+            message = CANCELLED_OR_NOT_TESTER if flow["client_source"] == "builtin" else CANCELLED
+        else:
+            message = "Google sign-in was declined or cancelled. Your existing accounts were kept."
+    except GmailError as exc:
+        message = str(exc)
+    except httpx.HTTPError:
+        message = GOOGLE_UNREACHABLE
+    except Exception as exc:  # noqa: BLE001 - its text could quote Google's answer
+        print(f"[gmail] sign-in failed: {type(exc).__name__}", flush=True)
+        message = SIGNIN_NOT_SAVED
+    if generation != _flow_generation:
+        return None
+    if email:
+        _authorization.update(state="connected", email=email, error="")
+        message = "Google connected. You can close this tab and return to Harbor."
+    else:
+        if _signin_note:                     # Google may still list this sign-in (_note_unused_signin)
+            message += f" {_signin_note}"
+        _authorization.update(state="failed", error=message)
+    _flow_generation += 1
+    if email:                                # mail, calendar, contacts and tasks may work now
+        with contextlib.suppress(Exception):
+            from service.providers.mail import connect
+            await asyncio.to_thread(connect.google_changed)
+    return bool(email), message, email
+
+
+async def complete_from_pasted_url(url: str) -> str:
+    """Finish the sign-in now waiting from the address of the page Google sent the browser to,
+    for a browser that can't reach this computer. Returns the connected address; GmailError
+    with the reason otherwise. A wrong address leaves the sign-in waiting; the right one
+    works once, and only until the sign-in expires."""
+    flow = _pending_flow
+    if (not flow or "state" not in flow or flow["used"] or flow["generation"] != _flow_generation
+            or time.monotonic() >= flow["deadline"]):
+        raise GmailError(SIGNIN_OVER)
+    text = url.strip() if isinstance(url, str) else ""
+    try:
+        if not text or len(text) > 8192 or any(ord(c) < 33 or ord(c) == 127 for c in text):
+            raise ValueError
+        parts = urlparse(text)
+        if (parts.scheme != "http" or parts.hostname != "127.0.0.1" or parts.port != flow["port"]
+                or parts.username is not None or parts.password is not None
+                or parts.path not in ("", "/") or parts.params):
+            raise ValueError
+        query = parse_qs(parts.query, max_num_fields=20)
+        states = query.get("state") or []
+        if len(states) != 1 or len(query.get("code") or []) > 1:
+            raise ValueError
+        if not secrets.compare_digest(states[0].encode("utf-8"), flow["state"].encode("utf-8")):
+            raise ValueError
+        if not query.get("code") and not query.get("error"):
+            raise ValueError
+    except ValueError:                       # unreadable, or not this sign-in's address
+        raise GmailError(WRONG_PAGE) from None
+    answer = await _settle(flow, query)
+    flow["done"].set()                       # close the listener
+    if answer is None:
+        raise GmailError(SIGNIN_OVER)
+    connected, message, email = answer
+    if not connected:
+        raise GmailError(message)
+    return email
+
+
+def _google_account_taken(email: str) -> bool:
+    """The address is already connected here as another kind of mail account."""
+    from service.providers.mail import accounts
+    return email in accounts.own()
 
 
 def _note_answer(response: httpx.Response) -> None:
@@ -2966,7 +3336,9 @@ def _note_answer(response: httpx.Response) -> None:
 
 @_signin_or_nothing
 async def _finish(client_id, client_secret, code, verifier, redirect, *,
-                  generation: int, mail_account_id: str = "", client_source: str = "user") -> str | None:
+                  generation: int, mail_account_id: str = "", client_source: str = "user",
+                  access: str = "", writes: tuple[str, ...] = (), login_hint: str = "") -> str | None:
+    linux = _linux()
     if generation != _flow_generation:
         return None
     async with httpx.AsyncClient(timeout=30) as http:
@@ -2979,6 +3351,12 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         if generation != _flow_generation:
             return None
         body = response.json()
+        if linux and not (response.status_code == 200 and isinstance(body, dict)
+                          and all(isinstance(body.get(k), str) and body[k] for k in ("refresh_token", "access_token"))):
+            refused = str(body.get("error") or "") if isinstance(body, dict) else ""
+            raise GmailError("Google didn't accept this app's client secret. Check it in Settings, then try again."
+                             if refused == "invalid_client" else
+                             "Google didn't finish the sign-in. Try again.")
         if response.status_code != 200 or not body.get("refresh_token"):
             why = body.get("error_description") or body.get("error") or response.status_code
             hint = (" — paste your OAuth client secret in Settings ▸ Privacy and try again"
@@ -2994,6 +3372,10 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
         data = profile.json() if profile.content else {}
         email = data.get("emailAddress", "")
         _answered["email"] = str(email or "").strip().lower()
+    if linux and profile.status_code == 200 and (not isinstance(email, str)
+                  or not re.fullmatch(r"[^\s/\\@\x00-\x1f\x7f]{1,64}@[^\s/\\@\x00-\x1f\x7f]{1,255}", email.strip())):
+        raise GmailError("Google wouldn't let Harbor open that mailbox. Check that the account has Gmail, "
+                         "then try again.")
     if profile.status_code != 200 or not email:
         detail = (data.get("error") or {}) if isinstance(data.get("error"), dict) else {}
         reason = detail.get("message") or f"HTTP {profile.status_code}"
@@ -3004,7 +3386,10 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
     # "Learn from my use" keeps no content from now on (its Google latch,
     # service/inference/use_log.py): set before the account is saved and fetched.
     _set_use_log_latch()
-    if _linux():
+    if linux:
+        if await asyncio.to_thread(_google_account_taken, email):
+            raise GmailError("This address is already connected another way. Remove it in Settings first.")
+        _keep_write_scopes(email, writes, login_hint)
         await asyncio.to_thread(_store_signin, email, client_secret, body["refresh_token"])
         if generation != _flow_generation:
             return
@@ -3040,7 +3425,8 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
                            # This consent asked for the Workspace scopes; any
                            # missing from `granted` were declined, not unasked.
                            "workspace_requested": True,
-                           **({"client_source": "builtin"} if builtin else {})}
+                           **({"client_source": "builtin"} if builtin else {}),
+                           **({"access": access or "read"} if linux else {})}
         # The built-in client is never saved as the user's own: the top-level
         # client stays whatever the user configured (possibly none).
         _save_config({"client_id": cfg.get("client_id", "") if builtin else client_id,
@@ -3096,6 +3482,11 @@ def reconnect_client(account: str) -> tuple[str, str, str] | None:
     again with, or None when it isn't connected. A built-in sign-in uses the
     client this build ships."""
     item = connected_accounts().get(account.strip().lower())
+    if item is None and _linux():
+        # Named, but its secrets can't be read: reconnecting is the way to repair it.
+        item = _saved_entries().get(account.strip().lower())
+        if item is not None:
+            item = {**item, "client_secret": client_secret_named(str(item.get(CLIENT_SECRET_REF) or ""))}
     if item is None:
         return None
     if item.get("client_source") == "builtin":
@@ -3430,6 +3821,7 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
     - proactive: `service.proactive.store.erase_account(account)` (W1's
       engine), lazily imported; "unavailable" when the engine is absent.
     - attachment_text: text read from its attachments (skipped when `attachment_text=False`).
+    - mail_memory (Linux): what mail memory kept and learned from its mail.
     - waiting_notices: what is held for quiet hours to end and may come from it
       (AssistantStore.erase_held_for_account).
     """
@@ -3481,6 +3873,12 @@ def erase_account_data(account: str, *, attachment_text: bool = True) -> dict:
             result["proactive"] = "erased"
         except Exception as exc:  # noqa: BLE001
             result["proactive"] = f"failed: {type(exc).__name__}"
+    if _linux():            # there mail memory reads Google accounts too; a Mac's reads only Mail's
+        try:
+            from service.providers.mail import memory
+            result["mail_memory"] = memory.erase(account)
+        except Exception as exc:  # noqa: BLE001
+            result["mail_memory"] = f"failed: {type(exc).__name__}"
     if attachment_text:     # `disconnect` passes False and erases it off the event loop
         result["attachment_text"] = _erase_attachment_text(account)
     try:

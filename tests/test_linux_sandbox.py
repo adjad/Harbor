@@ -739,29 +739,53 @@ def test_skill_tools_run_in_the_jail(ready, monkeypatch):
 
 def test_no_skill_tool_is_offered_once_no_sandbox_is_known(linux, monkeypatch):
     from service.skills import Skill, tools
-    monkeypatch.setattr(S, "COMMANDS_OFF", "")
     spec = {"name": "invented_tool", "description": "d", "command": "true"}
     skill = Skill(name="one", description="", body="", path=linux, tools=[spec, {**spec, "name": "asks_an_app",
                                                                              "apple_events": ["Music"]}])
+    assert tools.plan_skill_tools({"one": skill}) == [] and tools.held_back       # still checking
+    monkeypatch.setattr(S, "_found", BWRAP)
     assert [each[0] for each in tools.plan_skill_tools({"one": skill})] == ["invented_tool"]
-    monkeypatch.setattr(S, "COMMANDS_OFF", "x")
-    assert tools.plan_skill_tools({"one": skill}) == []
-    monkeypatch.setattr(S, "COMMANDS_OFF", "")
+    assert not tools.held_back
+    monkeypatch.setattr(S, "_found", None)
     monkeypatch.setattr(S, "_checked_at", 1.0)
     assert tools.plan_skill_tools({"one": skill}) == []
 
 
-def test_commands_and_skills_stay_off_until_their_rules_are_in(ready, monkeypatch):
-    """Whatever the sandbox can do: PR #135 brings the Linux policy, and turns them on."""
+def test_skills_held_back_are_read_again_once_the_sandbox_is_proven(linux, monkeypatch):
+    from service.linux import capabilities
     from service.linux.features import security
-    tools = security.tools()
-    assert set(tools) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
-    assert S.COMMANDS_OFF and set(tools.values()) == {S.COMMANDS_OFF}
-    monkeypatch.setattr(security.secrets, "quick_status", lambda: {"state": "ready", "detail": "ok"})
-    for form in (BWRAP, LANDLOCK):
-        monkeypatch.setattr(S, "_found", form)
-        assert security.doctor()[1] == ("Command sandbox", "limited",
-                                        "Document readers run in a sandbox. " + S.COMMANDS_OFF)
+    from service.skills import tools
+    started = []
+    monkeypatch.setattr(capabilities, "background", lambda work, name: (work.close(), started.append(name)))
+    monkeypatch.setattr(S, "on_ready", [])
+    monkeypatch.setattr(S, "_facts", lambda: (0, False, []))
+
+    async def scenario():
+        security.start(None)
+        monkeypatch.setattr(tools, "held_back", True)
+        monkeypatch.setattr(S, "_try", lambda form: "")
+        monkeypatch.setattr(S, "_facts", lambda: (6, True, []))
+        await asyncio.to_thread(S.check)                    # proven, on another thread
+        await asyncio.sleep(0)
+    asyncio.run(scenario())
+    assert started == ["sandbox check", "skills after the sandbox"]
+    monkeypatch.setattr(tools, "held_back", False)
+    monkeypatch.setattr(S, "_found", None)
+    S.check()
+    assert started == ["sandbox check", "skills after the sandbox"]       # nothing was held back
+
+
+def test_full_access_never_waits_for_the_sandbox_to_be_proven(linux, monkeypatch):
+    """It is asked on the event loop (GET /mode, a decision): the background check proves it."""
+    from service.safety import policy
+    asked = []
+    monkeypatch.setattr(S, "check", lambda **k: asked.append(k))
+    monkeypatch.setattr(S, "_try", lambda form: asked.append(form) or "")
+    assert policy.full_access_offer() == (False, policy._NOT_YET_FULL_ACCESS)
+    monkeypatch.setattr(S, "_checked_at", 1.0)
+    assert policy.full_access_offer() == (False, policy._NO_FULL_ACCESS)
+    monkeypatch.setattr(S, "_found", BWRAP)
+    assert policy.full_access_offer() == (True, "") and asked == []
 
 
 def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
@@ -811,12 +835,13 @@ def test_scopes_too_broad_on_linux(linux, path):
 
 def test_the_feature_says_what_works(linux, monkeypatch):
     from service.linux.features import security
-    monkeypatch.setattr(S, "COMMANDS_OFF", "")
     monkeypatch.setattr(security.secrets, "status", lambda: {"state": "ready", "detail": "ok"})
     assert set(security.tools()) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
     assert set(security.tools().values()) == {S.NOT_YET}
     monkeypatch.setattr(S, "_found", BWRAP)
-    assert set(security.tools().values()) == {""} and security.doctor()[1][1] == "ok"
+    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "",
+                                "create_tool": security.NO_NEW_TOOLS}         # its folder lists come later
+    assert security.doctor()[1][1] == "ok"
     monkeypatch.setattr(S, "_found", LANDLOCK)
     assert security.doctor()[1][1] == "limited" and "home folder" in security.doctor()[1][2]
 
@@ -1096,9 +1121,11 @@ def test_doctor_s_process_looks_at_the_sandbox_and_the_row_resolves(linux, told,
     monkeypatch.setattr(S, "_try", lambda form: "")
     monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
     assert security.doctor()[1][2] == S.NOT_YET
+    listened = []
+    monkeypatch.setattr(S, "on_ready", [lambda: listened.append(1)])
     security.probe()
     assert S.known()[0] == "ready" and security.doctor()[1][2] != S.NOT_YET
-    assert told == [] and LATER == []           # nobody told, nothing planned in doctor's process
+    assert told == [] and LATER == [] and listened == []    # nobody told, nothing planned
 
 
 def test_doctor_s_look_plans_nothing_when_no_sandbox_works(linux, told, monkeypatch):
