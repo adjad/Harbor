@@ -523,11 +523,17 @@ def _refuse(error) -> None:
     print(f"harbor-jail: {error}", file=sys.stderr, flush=True)
 
 
+# Linux's own numbers (include/uapi/linux/fcntl.h), for interpreters built without them,
+# such as the packaged one. Kept apart from the service's: this file imports nothing of Harbor's.
+F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1024 + 9)
+SEALED = (getattr(fcntl, "F_SEAL_WRITE", 0x8) | getattr(fcntl, "F_SEAL_GROW", 0x4)
+          | getattr(fcntl, "F_SEAL_SHRINK", 0x2) | getattr(fcntl, "F_SEAL_SEAL", 0x1))
+
+
 def _say_started() -> None:
     """Raises when the caller has sealed the report: it gave up, so nothing may start now."""
     os.write(REPORT, b"started\n")
-    fcntl.fcntl(REPORT, fcntl.F_ADD_SEALS,
-                fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+    fcntl.fcntl(REPORT, F_ADD_SEALS, SEALED)
     os.close(REPORT)
 
 

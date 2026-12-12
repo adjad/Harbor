@@ -42,6 +42,22 @@ def tools() -> dict[str, str]:
     return {**dict.fromkeys(TOOLS, why), "create_tool": why or NO_NEW_TOOLS}
 
 
+PROBE_S = 15.0                          # `harbor doctor` gives every area together a minute
+
+
+def probe(limit: float = PROBE_S) -> None:
+    """For `harbor doctor`'s own process, where nothing is known yet: try the sandbox now, as
+    the service does at its start, and wait `limit` seconds at most. A check still running
+    then is left to finish on its own, and the row says it is still checking."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX or sandbox.known()[0] != "checking":
+        return
+    import threading
+    looking = threading.Thread(target=sandbox.check, name="harbor-doctor-sandbox", daemon=True)
+    looking.start()
+    looking.join(limit)
+
+
 def doctor() -> list[tuple[str, str, str]]:
     state = secrets.quick_status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")

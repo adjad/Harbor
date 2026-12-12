@@ -57,11 +57,25 @@ class Form:
 
 # -- handing a command to the helper --------------------------------------------------------
 
+# Linux's own numbers (include/uapi/linux/fcntl.h and memfd.h), for interpreters built
+# without them: the packaged one's fcntl has no F_ADD_SEALS, though every kernel it runs on
+# can seal. Elsewhere there is nothing to seal, so no numbers.
+_LINUX = sys.platform.startswith("linux")
+F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1024 + 9) if _LINUX else None
+F_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1024 + 10) if _LINUX else None
+F_SEAL_SEAL = getattr(fcntl, "F_SEAL_SEAL", 0x1)
+F_SEAL_SHRINK = getattr(fcntl, "F_SEAL_SHRINK", 0x2)
+F_SEAL_GROW = getattr(fcntl, "F_SEAL_GROW", 0x4)
+F_SEAL_WRITE = getattr(fcntl, "F_SEAL_WRITE", 0x8)
+MFD_CLOEXEC = getattr(os, "MFD_CLOEXEC", 0x1)
+MFD_ALLOW_SEALING = getattr(os, "MFD_ALLOW_SEALING", 0x2)
+
+
 def private_file(name: str, data: bytes = b""):
     """An open file in memory, never on disk, with no name that anybody else could open. With
     `data` it holds that, can't be changed any more and is read from its start."""
     if hasattr(os, "memfd_create"):
-        made = os.fdopen(os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b", buffering=0)
+        made = os.fdopen(os.memfd_create(name, MFD_CLOEXEC | MFD_ALLOW_SEALING), "w+b", buffering=0)
     else:                               # a Mac, where only tests come here
         made = tempfile.TemporaryFile(buffering=0)
     if data:
@@ -100,13 +114,12 @@ class Command(list):
 
 def _seal(number: int) -> bool:
     """Whether nothing can be written to this open file from now on."""
-    if not hasattr(fcntl, "F_ADD_SEALS"):
+    if F_ADD_SEALS is None:
         return False
     with contextlib.suppress(OSError):  # it is sealed already
-        fcntl.fcntl(number, fcntl.F_ADD_SEALS,
-                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        fcntl.fcntl(number, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
     with contextlib.suppress(OSError):
-        return bool(fcntl.fcntl(number, fcntl.F_GET_SEALS) & fcntl.F_SEAL_WRITE)
+        return bool(fcntl.fcntl(number, F_GET_SEALS) & F_SEAL_WRITE)
     return False
 
 
