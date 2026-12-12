@@ -51,6 +51,8 @@ enum HarborReset {
         "The model and Harbor's engine, so nothing downloads again",
         "Everything outside Harbor: your own oMLX app and its cache, and the iPhone app's cache",
     ]
+    /// Google ends a person's sign-ins to Harbor everywhere at once, Linux included.
+    static let googleElsewhereNote = "Resetting also signs Harbor out of your Google accounts on your other computers."
     static let internetAccountsNote =
         "Your accounts in System Settings ▸ Internet Accounts, Mail, Calendar, Notes and Messages are not touched. Harbor only loses its access to them."
 
@@ -555,6 +557,8 @@ struct ResetHarborCard: View {
             list("Deletes", HarborReset.deletes)
             list("Keeps", HarborReset.keeps)
             Text(HarborReset.internetAccountsNote).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(HarborReset.googleElsewhereNote).font(.harbor(size: 11)).foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Spacer()

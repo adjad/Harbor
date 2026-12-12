@@ -301,6 +301,10 @@ enum HarborResetChecks {
               == "Everything outside Harbor: your own oMLX app and its cache, and the iPhone app's cache",
               "Keeps names no device Harbor no longer uses")
         check(!card.contains(".defaultAction") && !card.contains(".return"), "Return never confirms the card")
+        check(HarborReset.googleElsewhereNote
+              == "Resetting also signs Harbor out of your Google accounts on your other computers."
+              && card.contains("Text(HarborReset.googleElsewhereNote)"),
+              "the card says Google sign-ins on other computers end too")
         check(card.contains("HarborReset.clearDefaultsForResetLaunch(UserDefaults.standard, domain: bundleID)")
               && card.contains("        clearDefaults(defaults, domain: domain)\n"
                                + "        defaults.set(FreshStart.id, forKey: FreshStart.doneDefaultsKey)\n"),
