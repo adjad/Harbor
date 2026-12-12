@@ -370,10 +370,26 @@ def test_the_config_file_is_read_only_when_it_is_a_small_regular_file(tmp_path, 
     import os
     config = tmp_path / "engine.json"
     config.write_text(json.dumps({"layers": 12}) + " " * (state.CONFIG_MOST_BYTES + 1))
-    assert state.read_config(config) == ({}, ["the file"])
+    # Too big: refused before it is opened, and the read is capped too, in case it grew since.
+    opened = []
+    real_parse = state._parse_config
+    monkeypatch.setattr(state, "_parse_config", lambda path: opened.append(path) or real_parse(path))
+    assert state.read_config(config) == ({}, ["the file"]) and opened == []
+    assert real_parse(config) == ({}, ["the file"])
+    monkeypatch.undo()
     config.unlink()
     os.mkfifo(config)                   # read, it would wait for a writer forever
-    assert state.read_config(config) == ({}, ["the file"])
+    import threading
+    answer = []
+    reader = threading.Thread(target=lambda: answer.append(state.read_config(config)), daemon=True)
+    reader.start()
+    reader.join(5)
+    if reader.is_alive():               # it opened the pipe: free it, so the failure doesn't hang the run
+        with open(config, "w"):
+            pass
+        reader.join(5)
+        pytest.fail("read_config opened a named pipe")
+    assert answer == [({}, ["the file"])]
     config.unlink()
     config.write_text(json.dumps({"layers": 12}))
     parsed = []

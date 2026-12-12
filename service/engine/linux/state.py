@@ -79,7 +79,7 @@ def read_config(path: Path) -> tuple[dict, list[str]]:
         return {}, []
     except OSError:
         return {}, ["the file"]
-    if seen.st_size > CONFIG_MOST_BYTES and stat.S_ISREG(seen.st_mode):
+    if not stat.S_ISREG(seen.st_mode) or seen.st_size > CONFIG_MOST_BYTES:
         return {}, ["the file"]
     stamp = (seen.st_ino, seen.st_mtime_ns, seen.st_size)
     with _read_lock:
