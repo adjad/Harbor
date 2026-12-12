@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import time
 
 from service.providers.mail import accounts, compose, parse
@@ -30,7 +31,9 @@ START_WITHIN_S = 40.0
 FORWARD_PREPARE_S = 40.0
 
 SENDS = ("send_email", "reply_to_email", "forward_email")
+_log = logging.getLogger(__name__)
 
+_STOPPED = "Harbor couldn't send this email, so nothing was sent."
 _NO_SENDER = "No connected email account can send. Connect one, or allow sending, in Settings."
 _WHICH_SENDER = "Several of your email accounts can send. Choose which one sends new mail in Settings."
 _NOT_FOUND = "Harbor couldn't find that email (it may have been moved or deleted), so nothing was sent."
@@ -467,9 +470,20 @@ def for_outbox(handler):
     """`handler` as service/linux/executors.py runs it. There a returned dict can't prove
     that nothing was sent; only raising NotAttempted can, so each refusal is raised."""
     async def run(event: dict) -> dict:
-        result = await handler(event)
+        from service.linux import executors
+        try:
+            result = await handler(event)
+        except executors.NotAttempted:
+            raise
+        except Exception as exc:  # noqa: BLE001 - before begin() it is proof; after it, unknown
+            # A send that never began is never unknown. give_up() also stops anything this
+            # left behind from beginning later; when it says False, the email may have gone.
+            if executors.start().give_up():
+                _log.warning("%s stopped before it began, so nothing was sent: %s", event.get("type"),
+                             executors.where(exc))
+                raise executors.NotAttempted(_STOPPED) from exc
+            raise
         if result.get("status") == "not_attempted":
-            from service.linux import executors
             # After begin() a plain NotAttempted counts as unknown (executors.py).
             raise (executors.HandOverFailed if result.get("never_left") else executors.NotAttempted)(result["error"])
         return result

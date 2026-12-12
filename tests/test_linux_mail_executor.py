@@ -592,6 +592,22 @@ def test_after_the_line_only_a_connection_never_made_is_proof(box, monkeypatch, 
     assert answer["status"] == status and ("nothing was sent" in answer["error"]) is never_left
 
 
+@pytest.mark.parametrize("begun", [False, True])
+def test_a_send_that_breaks_is_unknown_only_after_it_began(box, monkeypatch, begun):
+    """An error that escapes a send before begin() is proof that nothing left; after, it isn't."""
+    box.add("robin@example.test")
+
+    async def breaks(event):
+        if begun:
+            executors.begin()
+        raise ValueError("invented fault")
+    monkeypatch.setitem(executor.HANDLERS, "send_email", breaks)
+    answer = ask_outbox(monkeypatch, "send_email", NEW, 5)
+    assert answer["status"] == ("unknown" if begun else "not_attempted"), answer
+    if not begun:
+        assert "nothing was sent" in answer["error"]
+
+
 def test_every_send_declares_that_it_begins_and_nothing_else_does(monkeypatch):
     said = {}
     monkeypatch.setattr(executors, "register", lambda kind, _handler, calls_begin=False: said.update({kind: calls_begin}))
