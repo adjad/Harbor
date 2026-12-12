@@ -422,6 +422,31 @@ class FactStore:
                 self._db.execute("UPDATE facts SET text='',explanation='',subject='',predicate='',object='',status='forgotten',pinned=0 WHERE id=?", (current,))
             return True
 
+    def delete_only_match(self, query):
+        """`forget`'s rule: delete when exactly ONE memory has every word of the query (with its
+        correction history); when none or several do, delete nothing. Returns the matches."""
+        if not terms(query):
+            return []
+        with self._write():
+            targets = [r for r in self.search(query, 1000) if names_all_terms(query, r['text'])]
+            if len(targets) == 1:
+                self.delete(targets[0]['id'])
+            return targets
+
+    def delete_picked(self, fid, listed):
+        """Delete memory `fid`, the one the person picked from `listed` (the ids forget listed last
+        turn), only if every listed memory is still active. Returns "forgot"; "already" when `fid` was
+        forgotten and the others are untouched (a retried turn that had forgotten it); otherwise
+        "changed" (a correction, anything else), deleting nothing."""
+        with self._write():
+            if fid not in listed:
+                return "changed"
+            status = {i: (r := self.get(i)) and r['status'] for i in listed}
+            others = all(status[i] == 'active' for i in listed if i != fid)
+            if others and status[fid] == 'active':
+                return "forgot" if self.delete(fid) else "changed"
+            return "already" if others and status[fid] == 'forgotten' else "changed"
+
     def delete_matching(self, query):
         tokens = terms(query)
         if not tokens:

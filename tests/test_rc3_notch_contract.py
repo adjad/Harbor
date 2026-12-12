@@ -294,11 +294,18 @@ def test_the_forget_rule_reads_the_tools_own_result():
             in rule)
     # The strings it reads are the forget tool's own; a no-match starts differently.
     tool = (ROOT / "service" / "tools" / "memory_tools.py").read_text()
-    forget = tool[tool.index("async def forget(query: str) -> str:"):tool.index("def _withdraw_held(")]
-    assert "return f'Forgot {count} matching memory record(s), including correction history.' + waiting" in forget
+    forget = tool[tool.index("async def forget(query: str, pick: str = '') -> str:"):tool.index("def _withdraw_held(")]
+    removed = "Forgot 1 matching memory record, including correction history."
+    assert f"return {removed!r} + waiting" in forget
     assert "f' Also withdrew {held} notice(s) waiting for quiet hours to end.'" in forget
-    for nothing in re.findall(r"return '([^']*)'", forget):
-        assert not nothing.startswith("Forgot ") and "Also withdrew " not in nothing, nothing
+    # Every other answer (nothing matched, several matched, a pick that changed or already ran) says
+    # nothing was removed, so the notch keeps its copies. "Forgot" is only the two real deletions (one
+    # match, a pick); "Also withdrew" only where held notices really were withdrawn ({held} of them).
+    answers = re.findall(r"return \(?f?'([^']*)'", forget)
+    assert answers.count(removed) == 2 and any(a.startswith("Nothing was forgotten") for a in answers)
+    for nothing in answers:
+        if nothing != removed and "Also withdrew {held} notice(s)" not in nothing:
+            assert not nothing.startswith("Forgot ") and "Also withdrew " not in nothing, nothing
 
 
 def test_a_forget_in_the_notch_clears_every_chats_debug_copy():
