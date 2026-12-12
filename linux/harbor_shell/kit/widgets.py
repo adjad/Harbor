@@ -1146,6 +1146,9 @@ def working(text: str) -> Gtk.Box:
     return box
 
 
+ORB_STOPS = ((0.0, (1, 1, 1, 1)), (0.5, (0.85, 0.85, 0.85, 0.55)), (1.0, (0.7, 0.7, 0.7, 0)))
+
+
 class Orb(Gtk.Widget):
     """Harbor's mark: a soft white glow."""
 
@@ -1160,12 +1163,17 @@ class Orb(Gtk.Widget):
 
     def do_snapshot(self, snapshot):
         side = min(self.get_width(), self.get_height())
-        # GTK's own gradient: no cairo context to hand over (see kit/paint.py)
-        stops = []
-        for offset, (r, g, b, a) in ((0, (1, 1, 1, 1)), (0.5, (0.85, 0.85, 0.85, 0.55)), (1, (0.7, 0.7, 0.7, 0))):
-            stop = Gsk.ColorStop()
-            stop.offset = offset
-            stop.color = Gdk.RGBA(red=r, green=g, blue=b, alpha=a)
-            stops.append(stop)
-        middle = Graphene.Point().init(side / 2, side / 2)
-        snapshot.append_radial_gradient(Graphene.Rect().init(0, 0, side, side), middle, side / 2, side / 2, 0, 1, stops)
+
+        def draw(cr) -> None:
+            if isinstance(cr, paint.Pen):       # no cairo: the glow as narrow rings (kit/paint.py)
+                paint.glow_rings(cr, side, ORB_STOPS)
+                return
+            import cairo
+
+            glow = cairo.RadialGradient(side / 2, side / 2, 0, side / 2, side / 2, side / 2)
+            for offset, colour in ORB_STOPS:
+                glow.add_color_stop_rgba(offset, *colour)
+            cr.set_source(glow)
+            cr.paint()
+
+        paint.draw_icon(snapshot, side, side, draw)

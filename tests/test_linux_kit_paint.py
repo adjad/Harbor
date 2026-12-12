@@ -156,3 +156,20 @@ def test_with_the_bridge_the_region_is_cairos(monkeypatch):
     set_ = []
     assert paint.input_rect(types.SimpleNamespace(set_input_region=set_.append), 1, 2, 3, 4)
     assert set_ == [("region", ("rect", (1, 2, 3, 4)))]
+
+
+def test_the_pictures_job_can_draw_without_the_bridge(monkeypatch):
+    monkeypatch.setenv("HARBOR_DRAW_WITHOUT_CAIRO", "1")
+    fake_gi(monkeypatch, lambda _name: None)
+    assert paint.bridge() is False
+
+
+def test_the_orb_glow_is_rings_from_white_to_clear():
+    stops = ((0.0, (1, 1, 1, 1)), (0.5, (0.85, 0.85, 0.85, 0.55)), (1.0, (0.7, 0.7, 0.7, 0)))
+    pen = paint.Pen()
+    paint.glow_rings(pen, 28, stops, rings=14)
+    assert len(pen.ops) == 14 and all(op[0] == "stroke" for op in pen.ops)
+    alphas = [op[2][3] for op in pen.ops]
+    assert alphas == sorted(alphas, reverse=True) and alphas[0] > 0.9 and alphas[-1] < 0.05
+    outer = max(math.hypot(x - 14, y - 14) for verb, v in pen.ops[-1][1] if verb != "close" for x, y in [v[-2:]])
+    assert outer + pen.ops[-1][3] / 2 <= 14.1, "the glow stays inside its square"

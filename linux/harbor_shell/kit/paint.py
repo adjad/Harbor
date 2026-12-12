@@ -13,6 +13,7 @@ per frame.
 from __future__ import annotations
 
 import math
+import os
 import sys
 from typing import Any, Callable
 
@@ -22,6 +23,8 @@ _bridge: bool | None = None
 def bridge() -> bool:
     """True while cairo objects can pass between GTK and pycairo."""
     global _bridge
+    if _bridge is None and os.environ.get("HARBOR_DRAW_WITHOUT_CAIRO") == "1":
+        _bridge = False         # the pictures job draws the gallery this way too
     if _bridge is None:
         try:
             import gi
@@ -225,6 +228,23 @@ class Pen:
                 put(op)
         if cuts:
             snapshot.pop()
+
+
+def glow_rings(pen: Pen, side: float, stops, rings: int = 16) -> None:
+    """A radial gradient from the middle out, as rings each in the gradient's colour at its middle."""
+    radius = side / 2
+    width = radius / rings
+    for k in range(rings):
+        t = (k + 0.5) / rings
+        for (a, ca), (b, cb) in zip(stops, stops[1:]):
+            if a <= t <= b:
+                f = (t - a) / (b - a) if b > a else 0.0
+                pen.set_source_rgba(*(x + (y - x) * f for x, y in zip(ca, cb)))
+                break
+        pen.set_line_width(width * 1.05)        # a hair over, so no seam shows between rings
+        pen.arc(radius, radius, t * radius, 0, 2 * math.pi)
+        pen.close_path()
+        pen.stroke()
 
 
 def draw_icon(snapshot: Any, width: float, height: float, draw: Callable[[Any], None]) -> None:
