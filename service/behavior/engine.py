@@ -336,7 +336,7 @@ class BehaviorEngine:
                         idle_seconds=sum(b.attrs.get("idle", 0) for b in bins),
                         foreground_seconds={app:sum(b.attrs.get("apps", {}).get(app, 0) for b in bins)
                                             for app in set().union(*(b.attrs.get("apps", {}) for b in bins))},
-                        meaning="This Mac only; awake time and idle time do not measure human attention or availability.")
+                        meaning=f"T{usage_mod.HERE[1:]} only; awake time and idle time do not measure human attention or availability.")
 
     def configure_signals(self, changes, now=None):
         from service.publication_authority import revocation

@@ -106,7 +106,7 @@ def test_a_thread_that_outlives_its_test_is_refused(tmp_path):
     assert ran.returncode == 0, ran.stdout + ran.stderr
     switch, hook = "RealKeychainRefused", "KeychainProgramRefused"          # both halves of conftest.py
     assert json.loads(Path(f"{file}.json").read_text()) == {
-        "google": switch, "legacy": switch, "platforms": hook, "study": hook, "shell": hook}
+        "google": switch, "legacy": switch, "platforms": hook, "study": switch, "shell": hook}
 
 
 @pytest.mark.parametrize("command", [

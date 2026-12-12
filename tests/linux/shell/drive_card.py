@@ -422,6 +422,9 @@ def after_a_reset():
     app._event(reminder)
     app.notify = notify
     check("after a reset it is shown again, for the notification went too", len(shown) == 2, shown)
+    first = "setup" if card.can("setup") else "ask"
+    check("the card opens on its first page after a reset", card.state.page == first, card.state.page)
+    card.show_page("ask")
     new = card.widget("ask")
     check("every page is made anew", new is not old and card.widget("tall") is None and card.widget("day") is None)
     check("the old page is gone from the card", old.get_parent() is None and not card.state.holding("ask:test"))
