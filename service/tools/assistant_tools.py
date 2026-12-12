@@ -16,7 +16,9 @@ import contextvars
 import time
 from datetime import date, datetime, timedelta, timezone
 
+from service import hostplatform
 from service.assistant.store import assistant_store
+from service.providers.wording import say as _say
 from service.tools.registry import EVENT_UPDATE_UNAVAILABLE, not_done, register
 
 _KIND_LABEL = {"exam": "EXAM", "assignment": "due", "meeting": "meeting",
@@ -57,8 +59,8 @@ def calendar_time_problem(when_iso: str) -> str | None:
     try:
         _calendar_local_start(when_iso)
     except (TypeError, ValueError, OverflowError, OSError):
-        return ("(error: Calendar start time is invalid, ambiguous, has hidden seconds, "
-                "or has an offset that does not match this Mac's local time; nothing changed.)")
+        return _say("(error: Calendar start time is invalid, ambiguous, has hidden seconds, "
+                    "or has an offset that does not match this Mac's local time; nothing changed.)")
     return None
 
 
@@ -383,7 +385,7 @@ def _agenda_item(item: dict, *, now: float | None = None,
         from service.assistant import day_agenda
         suffix += f" · {day_agenda.note(item)}"
     if _is_harbor_only(item):
-        suffix += " [Harbor-only; Apple status unverified]"
+        suffix += _say(" [Harbor-only; Apple status unverified]")
     if item.get("source") == "google_tasks":
         suffix += " · Google Tasks"
     continued = ""
@@ -448,13 +450,13 @@ def _format_forward_agenda(items: list[dict], *, now: float, window_label: str,
         counts.append(_agenda_count(reminder_count, "reminder"))
     notes = []
     if any(_is_harbor_only(item) for item in items):
-        notes.append(
+        notes.append(_say(
             "Harbor-only items have no matching current Apple Reminders item; "
             "some may be older Apple mirrors and others live Harbor reminders. "
             "Keep them unless the user picks one exactly to delete."
             if apple_reminders_checked else
             "Apple Reminders could not be checked, so Harbor reminders are "
-            "listed without a confirmed Apple copy; they may still be active.")
+            "listed without a confirmed Apple copy; they may still be active."))
     window = re.sub(r"\bnext 1 day\(s\)", "next day", window_label)
     window = window.replace("day(s)", "days")
     header = f"{window[:1].upper()}{window[1:]}: {', '.join(counts)}"
@@ -659,8 +661,8 @@ async def get_upcoming(days: int = 7, account: str | None = None,
     # that can make the whole schedule incomplete.
     reminder_note = ""
     if reminders_pending and "reminders" not in unavailable_ids:
-        reminder_note = ("\nHarbor has not received a current Reminders read yet, so Apple "
-                         "Reminders items are not shown here. Try again in a moment.")
+        reminder_note = _say("\nHarbor has not received a current Reminders read yet, so Apple "
+                             "Reminders items are not shown here. Try again in a moment.")
     # The Day tab and the calendar are one schedule: Day's planned blocks (study time, kept
     # tasks, suggested time) and what is due that day join the calendar's events, in time
     # order and each once. Read whether or not the calendar sync is on. Not for another
@@ -887,7 +889,7 @@ async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_da
         # Harbor still notifies at the due time.
         from service.assistant.outbox import reminder_create_fallback_allowed
         if not reminder_create_fallback_allowed(payload):
-            return ("(error: the Harbor app is not connected and an earlier Apple Reminders "
+            return _say("(error: the Harbor app is not connected and an earlier Apple Reminders "
                     "write for this reminder is unconfirmed or already exists; nothing was "
                     "added. Reopen Harbor to reconcile it.)")
         return await _add_local_reminder(
@@ -901,7 +903,7 @@ async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_da
             # native item may exist, and a local twin would alert twice.
             return await _add_local_reminder(
                 clean_title, ts, kind, when_str,
-                str(result.get("error") or "Apple Reminders declined the write"),
+                str(result.get("error") or _say("Apple Reminders declined the write")),
                 **({'all_day': True, 'due_date': when_iso} if all_day else {}))
         return f"(error: {result.get('error') or 'Reminders creation was not verified'}; nothing was confirmed.)"
     if all_day:
@@ -911,7 +913,7 @@ async def add_reminder(title: str, when_iso: str, kind: str = "reminder", all_da
         except (KeyError, TypeError, ValueError):
             return '(error: the all-day reminder date was not verified; check Reminders before retrying.)'
     await hub.publish({"type": "changed"})
-    return f"Reminder set: “{clean_title}” — {when_str} in Apple Reminders and Harbor."
+    return f"Reminder set: “{clean_title}” — {when_str} {_say('in Apple Reminders and Harbor')}."
 
 
 async def _add_google_task(title: str, when_iso: str, task_list: str, notes: str) -> str:
@@ -950,6 +952,8 @@ async def _add_local_reminder(title: str, ts: float, kind: str, when_str: str,
         await hub.publish({"type": "changed"})
     except Exception:  # noqa: BLE001
         pass
+    if hostplatform.IS_LINUX:
+        return f"Reminder set: “{c['title']}” — {when_str}."
     return (f"Reminder set: “{c['title']}” — {when_str} in Harbor only; "
             f"Apple Reminders was not changed ({reason.rstrip('.')}).")
 
@@ -1088,7 +1092,7 @@ async def update_reminder(title: str = "", when_iso: str = "", day: str = "",
         # move changes nothing outside Harbor and needs no native receipt.
         manual_ids = [row["id"] for row in group if row.get("source") == "manual"]
         if not manual_ids:
-            return not_done("(error: this item is not a Harbor or Apple reminder; nothing was changed.)")
+            return not_done(_say("(error: this item is not a Harbor or Apple reminder; nothing was changed.)"))
         if assistant_store.update_schedule(manual_ids, new_when, final_title, **date_flags) < 1:
             return "(error: the reminder changed before it could be updated; try again.)"
         from service.assistant.hub import hub
@@ -1341,8 +1345,8 @@ def event_move_plan(title: str, when_iso: str, duration_min: int | None = None,
     # A subscribed or otherwise read-only calendar: the app would refuse the write, so the
     # confirmation card is never shown. 0/1 from the store, or None when the app didn't say.
     if row.get("calendar_writable") is not None and not row["calendar_writable"]:
-        return {"error": f"“{row['title']}” is on a read-only calendar; Harbor can't change it from "
-                         "this Mac. Nothing was moved. Move it in Calendar if it is yours to move."}
+        return {"error": f"“{row['title']}” is on a read-only calendar; Harbor can't change it "
+                         + _say("from this Mac. Nothing was moved. Move it in Calendar if it is yours to move.")}
     # Invitees: only the organizer may move such an event, and Calendar then sends them
     # the new time; the card says so. Unknown either way is refused, never guessed.
     invitees, organizer = row.get("invitee_count"), row.get("organizer_is_user")
@@ -1598,8 +1602,8 @@ def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None) -> 
     c = matches[0]
     read_only = _read_only_calendar_row(c)
     if read_only:
-        return {"error": f"“{read_only['title']}” is on a read-only calendar; Harbor can't change it from "
-                         "this Mac. Nothing was cancelled. Cancel it in Calendar if it is yours to cancel.",
+        return {"error": f"“{read_only['title']}” is on a read-only calendar; Harbor can't change it "
+                         + _say("from this Mac. Nothing was cancelled. Cancel it in Calendar if it is yours to cancel."),
                 "needs_input": False}
     group = _cancel_group(c)
     natives = [row for row in group if row.get("source") in {"calendar", "reminders"}]
@@ -1630,7 +1634,7 @@ def cancel_plan(title: str, when_iso: str = "", *, now: float | None = None) -> 
         else:
             native = "reminders"
             lst = str(row.get("context") or "").strip()
-            where = f"from Apple Reminders{f' (list “{lst}”)' if lst else ''}"
+            where = f"from {_say('Apple Reminders')}{f' (list “{lst}”)' if lst else ''}"
     once = " — this occurrence only; the rest of the series stays" if recurring else ""
     verb = "Cancel" if native == "calendar" else "Delete"
     return {"row": c, "group": group, "calendar": calendar, "recurring": recurring, "native": native,
@@ -1708,9 +1712,15 @@ async def cancel_event(title: str, when_iso: str = "") -> str:
         sent = (" Calendar sent its invitees the cancellation." if int(cal.get("invitee_count") or 0) else "")
         return f"Cancelled “{c['title']}” ({when}). It was removed from Calendar.{once}{sent}"
     if plan["native"] == "reminders":
-        return f"Cancelled “{c['title']}” ({when}). It was deleted from Apple Reminders."
-    return (f"Cancelled “{c['title']}” ({when}) in Harbor. It had no Calendar or Apple Reminders copy, "
+        return f"Cancelled “{c['title']}” ({when}). It was deleted from {_say('Apple Reminders')}."
+    return (f"Cancelled “{c['title']}” ({when}) in Harbor. It had {_say('no Calendar or Apple Reminders copy')}, "
             "so nothing else changed.")
+
+
+def _google_read_only(row: dict) -> bool:
+    """A Google Calendar event read over the web, which a Mac can only read. On Linux
+    Harbor can write there too, and the row's own writable flag says whether it may."""
+    return not hostplatform.IS_LINUX and str(row.get("source_id") or "").startswith("gcal:")
 
 
 def _read_only_calendar_row(c: dict) -> dict | None:
@@ -1722,7 +1732,7 @@ def _read_only_calendar_row(c: dict) -> dict | None:
         row = c if cid == c.get("id") else assistant_store.get(cid)
         if not row or row.get("source") != "calendar":
             continue
-        if str(row.get("source_id") or "").startswith("gcal:"):
+        if _google_read_only(row):
             return row
         with assistant_store.transaction(write=False) as db:
             flag = db.execute("SELECT writable FROM calendar_event_writable WHERE commitment_id=?",
@@ -1742,7 +1752,7 @@ def _calendar_cancel_check(row: dict) -> tuple[dict | None, str]:
     on a guess, and an event Harbor just created (none) can be undone before the next
     sync."""
     from service.assistant.checkin import cancel_block_reason
-    if str(row.get("source_id") or "").startswith("gcal:"):
+    if _google_read_only(row):
         return None, (f"“{row['title']}” is a Google Calendar event Harbor reads over the web; it "
                       "can't be changed from this Mac. Nothing was cancelled.")
     occurrence = assistant_store.calendar_occurrence(row["source_id"], row["when_ts"])
@@ -2011,7 +2021,7 @@ def _undated_report(query: str, scope: str) -> tuple[str, str]:
         if rows:
             lines = [f"- {item['title']}" + (f" ({item['context']})" if item.get("context") else "")
                      for item in rows]
-            header = ("Apple Reminders with no due date (incomplete)"
+            header = (_say("Apple Reminders with no due date (incomplete)")
                       + (f", showing {stored} of {total}; the rest were not synced:" if truncated else ":"))
             return header + "\n" + "\n".join(lines), ""
         if truncated:
@@ -2022,11 +2032,11 @@ def _undated_report(query: str, scope: str) -> tuple[str, str]:
         count = len(rows)
         if not count:
             return "", ""
-        return (f"{count} incomplete Apple reminder{plural(count)} with no due date "
+        return (f"{count} incomplete {_say('Apple reminder')}{plural(count)} with no due date "
                 f"{'are' if count != 1 else 'is'} not in this time window; ask for all reminders to see "
                 f"{'them' if count != 1 else 'it'}."), ""
     if not (query or "").strip():
-        return (f"{total} incomplete Apple reminder{plural(total)} with no due date "
+        return (f"{total} incomplete {_say('Apple reminder')}{plural(total)} with no due date "
                 f"{'are' if total != 1 else 'is'} not in this time window; ask for all reminders to see "
                 f"{'them' if total != 1 else 'it'}."), ""
     return (f"{len(rows)} of the {stored} synced reminders with no due date match (of {total} in all); "
@@ -2038,7 +2048,7 @@ def _stale_note(hidden: int) -> str:
         return ""
     return (f"\n{hidden} older Harbor-only record{'s' if hidden != 1 else ''} overdue by more "
             f"than {STALE_HARBOR_ONLY_DAYS} days {'are' if hidden != 1 else 'is'} not listed "
-            "(no Apple Reminders copy is confirmed). Ask to clear past-due items to remove them.")
+            + _say("(no Apple Reminders copy is confirmed). Ask to clear past-due items to remove them."))
 
 
 def _older_harbor_section(items: list[dict]) -> str:
@@ -2047,9 +2057,9 @@ def _older_harbor_section(items: list[dict]) -> str:
         return ""
     lines = [f"- {item['title']} — {datetime.fromtimestamp(float(item['when_ts'])):%a %b %-d, %Y at %-I:%M %p}"
              for item in items]
-    return (f"\nOlder Harbor-only records, overdue by more than {STALE_HARBOR_ONLY_DAYS} days (no "
-            "Apple Reminders copy is confirmed; Harbor no longer brings them up on its own). Ask to "
-            "clear past-due items to remove them:\n" + "\n".join(lines))
+    return (f"\nOlder Harbor-only records, overdue by more than {STALE_HARBOR_ONLY_DAYS} days "
+            + _say("(no Apple Reminders copy is confirmed; Harbor no longer brings them up on its own). Ask to "
+                   "clear past-due items to remove them:\n") + "\n".join(lines))
 
 
 def _quiet_reminders(scope: str, query: str, shown: list[dict]) -> list[dict]:
@@ -2072,8 +2082,8 @@ def _quiet_undated(query: str, scope: str) -> str:
         return ""
     lines = [f"- {item['title']}" + (f" ({item['context']})" if item.get("context") else "")
              for item in rows]
-    return ("Older Apple Reminders with no due date (a week old or more and not marked Keep; "
-            "Harbor no longer brings them up on its own, but they are still open):\n" + "\n".join(lines))
+    return (_say("Older Apple Reminders with no due date (a week old or more and not marked Keep; "
+                 "Harbor no longer brings them up on its own, but they are still open):\n") + "\n".join(lines))
 
 
 # "important", "urgent" or "priority" from the model is a request to see what needs
@@ -2192,13 +2202,13 @@ async def _search_reminders(query: str, scope: str) -> str:
                   if source["id"] == "reminders"), "unavailable")
     if state == "unavailable":
         rows = [source for source in readiness["sources"] if source["id"] == "reminders"]
-        notice = ("Harbor could not check Apple Reminders. " + _access_fixes(rows)
-                  + "No Apple Reminders item is listed or verified.")
+        notice = (_say("Harbor could not check Apple Reminders. ") + _access_fixes(rows)
+                  + _say("No Apple Reminders item is listed or verified."))
     elif not readiness.get("reminders_fresh", True):
-        notice = ("I haven't received a current Reminders read yet, so no Apple "
+        notice = _say("I haven't received a current Reminders read yet, so no Apple "
                   "Reminders item is listed or verified. Try again in a moment.")
     elif state != "ready":
-        notice = ("Apple Reminders is still syncing or waiting for access, so no "
+        notice = _say("Apple Reminders is still syncing or waiting for access, so no "
                   "Apple Reminders item is listed or verified yet. Try again in a moment.")
     else:
         notice = ""
@@ -2223,7 +2233,7 @@ async def _search_reminders(query: str, scope: str) -> str:
             return (float(c.get("when_ts") or 0) <= soon
                     or needle in (c.get("title") or "").lower())
         items = [c for c in items if pressing(c)]
-        priority_note = (f"Asked for {priority_word!r} reminders: Apple Reminders' priority and flag "
+        priority_note = (f"Asked for {priority_word!r} reminders: {_say("Apple Reminders'")} priority and flag "
                          "are not synced to Harbor, so this lists what is overdue or due in the next "
                          f"{PRIORITY_SOON_DAYS} days (plus any titled {priority_word!r}), soonest first.")
     stale_note = _older_harbor_section(older)
@@ -2240,15 +2250,15 @@ async def _search_reminders(query: str, scope: str) -> str:
             harbor_lines.append(f"- {item['title']} — {when:%a %b %-d, %Y at %-I:%M %p}")
         if not harbor_lines:
             return notice + f"\nNo Harbor-only reminder record matches {query!r}." + stale_note
-        return (notice + "\nHarbor-only records (Apple copy not confirmed because "
-                "Apple Reminders couldn't be checked; they may still be active):\n"
+        return (notice + _say("\nHarbor-only records (Apple copy not confirmed because "
+                              "Apple Reminders couldn't be checked; they may still be active):\n")
                 + "\n".join(harbor_lines) + stale_note)
     undated_section, undated_caveat = _undated_report(query, scope)
     if priority_word and undated_section and scope == "all":
         # Nothing undated is due, so none is pressing by time; count them instead of
         # burying the overdue and due-soon ones under the whole undated list.
         count = undated_section.count("\n- ")
-        undated_section = (f"{count} Apple reminder{'s' if count != 1 else ''} with no due date "
+        undated_section = (f"{count} {_say('Apple reminder')}{'s' if count != 1 else ''} with no due date "
                            f"{'are' if count != 1 else 'is'} not listed here; ask for all reminders "
                            f"to see {'them' if count != 1 else 'it'}.")
     elif not notice:
@@ -2273,22 +2283,22 @@ async def _search_reminders(query: str, scope: str) -> str:
         when = datetime.fromtimestamp(float(item["when_ts"]))
         line = f"- {item['title']} — {when:%a %b %-d, %Y at %-I:%M %p}"
         (native_lines if "reminders" in sources else harbor_lines).append(line)
-    sections = ["A fresh Apple Reminders read supersedes older remembered claims. "
-                "These lists describe storage, not who created an item."]
+    sections = [_say("A fresh Apple Reminders read supersedes older remembered claims. ")
+                + "These lists describe storage, not who created an item."]
     if priority_note:
         sections.append(priority_note)
     if filtered:
         sections.append(filtered)
-    sections.append("Apple Reminders incomplete-item matches:\n" +
+    sections.append(_say("Apple Reminders incomplete-item matches:\n") +
                     ("\n".join(native_lines) if native_lines else
                      "None with a due date." if undated_section else "None."))
     if undated_section:
         sections.append(undated_section)
     if harbor_lines:
-        sections.append("Harbor-only records, kept for review: these are not "
-                        "verified active Apple Reminders items. Some may be older "
-                        "Apple mirrors and others live Harbor reminders. Do not "
-                        "delete them without exact user selection.\n"
+        sections.append(_say("Harbor-only records, kept for review: these are not "
+                             "verified active Apple Reminders items. Some may be older "
+                             "Apple mirrors and others live Harbor reminders. Do not "
+                             "delete them without exact user selection.\n")
                         + "\n".join(harbor_lines))
     if undated_caveat:
         sections.append(undated_caveat)

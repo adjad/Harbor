@@ -29,6 +29,11 @@ from service.inference.inference_errors import *
 from service.inference import inference_errors
 from service.tools.registry import REGISTRY, tool_schemas
 hostplatform.hide_mac_only_tools()
+if hostplatform.IS_LINUX:             # as the reminder and calendar parts do when they start
+    from service.providers.calendar import tools as calendar_tools
+    from service.providers.tasks import tools as reminder_tools
+    calendar_tools.install()
+    reminder_tools.install()
 from starlette.datastructures import Headers
 offered = {schema["function"]["name"] for schema in tool_schemas()}
 memory = next(kind for kind in vars(inference_errors).values()
