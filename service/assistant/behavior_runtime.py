@@ -140,7 +140,11 @@ def purge_google_calendar_rows(behavior_store, prefix: str) -> int:
 def erase_google_calendar_account(account: str, home: Path | None = None) -> int:
     """Disconnect & erase: drop everything learned from one Google account's
     calendar, whether learning is on (live runtime) or off (file on disk)."""
-    prefix = f"{GOOGLE_CALENDAR_PREFIX}{account.strip().lower()}:"
+    return erase_calendar_rows(f"{GOOGLE_CALENDAR_PREFIX}{account.strip().lower()}:", home)
+
+
+def erase_calendar_rows(prefix: str, home: Path | None = None) -> int:
+    """The same for any calendar account, by the start of its events' source ids."""
     with _runtime_lock:
         runtime = _runtime
     if runtime is not None and runtime._local_engine is not None:

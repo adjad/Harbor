@@ -67,24 +67,30 @@ def _stamp(dest: Path) -> dict:
     return {"size": info.st_size, "mtime_ns": info.st_mtime_ns, "ino": info.st_ino}
 
 
-def verified(dest: Path, asset: Asset, *, full: bool = False) -> bool:
+def stamped(dest: Path, asset: Asset) -> bool:
+    """True when an earlier full check of this very file is on record, so it need not be read again."""
+    try:
+        return json.loads(_stamp_path(dest).read_text()) == {**_stamp(dest), "sha256": asset.sha256}
+    except (OSError, ValueError):
+        return False
+
+
+def verified(dest: Path, asset: Asset, *, full: bool = False, remember: bool = True) -> bool:
     """True when `dest` is the pinned file. Hashing 3 GB takes a while, so after one
     full check a stamp (size, mtime, inode and digest) stands in for it until the
-    file changes; `full` always hashes."""
+    file changes; `full` always hashes. With `remember` off nothing is written."""
     try:
         if dest.is_symlink() or not dest.is_file() or dest.stat().st_size != asset.size:
             return False
+        if not full and stamped(dest, asset):
+            return True
         stamp = {**_stamp(dest), "sha256": asset.sha256}
-        if not full:
-            if _checked.get(dest) == stamp:
-                return True
-            try:
-                if json.loads(_stamp_path(dest).read_text()) == stamp:
-                    return True
-            except (OSError, ValueError):
-                pass
+        if not full and _checked.get(dest) == stamp:
+            return True
         if sha256_file(dest) != asset.sha256:
             return False
+        if not remember:
+            return True
         try:
             _stamp_path(dest).write_text(json.dumps(stamp))
         except OSError:
@@ -168,8 +174,11 @@ def _download(asset: Asset, partial: Path, have: int, urlopen: Callable,
         response = urlopen(request, READ_TIMEOUT)
     except urllib.error.HTTPError as error:
         if error.code == 416 and have:
-            # The server says nothing is left past `have`: let the size check decide.
-            return
+            # It has nothing past `have`, and the pinned file does: kept, this part would end
+            # every later try the same way.
+            partial.unlink(missing_ok=True)
+            raise FetchError(f"{asset.name}: the server has less than the pinned {asset.size} bytes",
+                             "damaged") from None
         raise FetchError(f"{asset.name}: HTTP {error.code}", _status_kind(error.code)) from None
     except (urllib.error.URLError, OSError) as error:
         raise FetchError(f"{asset.name}: {error}", "offline") from None
@@ -179,6 +188,8 @@ def _download(asset: Asset, partial: Path, have: int, urlopen: Callable,
         if status == 206:
             match = re.match(r"bytes (\d+)-", response.headers.get("Content-Range", ""))
             if not match or int(match.group(1)) != have:
+                # A server that does this does it every time: the next try starts over.
+                partial.unlink(missing_ok=True)
                 raise FetchError(f"{asset.name}: the server resumed at the wrong offset", "damaged")
         elif status == 200:
             mode, have = "wb", 0          # no resume support: start over

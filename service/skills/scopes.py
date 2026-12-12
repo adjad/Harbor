@@ -36,6 +36,19 @@ _REFUSED_ROOTS = {
     Path("/Volumes"),
 }
 
+# The same on Linux: every account's files, other disks, the machine's own state, the
+# kernel's folders, and the root account's home.
+_LINUX_REFUSED_ROOTS = {Path(p) for p in (
+    "/home", "/root", "/mnt", "/media", "/srv", "/run", "/run/media", "/proc", "/sys", "/dev", "/dev/shm",
+    "/boot", "/opt", "/lib", "/lib64", "/var/lib", "/var/log", "/var/spool", "/var/home", "/nix", "/snap")}
+# A scope inside one of these is refused as well: nothing in them is a person's file.
+_LINUX_NEVER_INSIDE = tuple(Path(p) for p in ("/proc", "/sys", "/dev", "/boot", "/root"))
+
+
+def _refused_roots() -> set[Path]:
+    from service import hostplatform
+    return _REFUSED_ROOTS | _LINUX_REFUSED_ROOTS if hostplatform.IS_LINUX else _REFUSED_ROOTS
+
 
 def _homes() -> list[Path]:
     """The home folder as written and as resolved: when HOME is a link, a scope
@@ -100,7 +113,10 @@ def _code_run_overlap(path: Path) -> str:
 
 def _refused(path: Path) -> str:
     homes = _homes()
-    if path in _REFUSED_ROOTS:
+    roots = _refused_roots()
+    if path in roots or (roots is not _REFUSED_ROOTS
+                         and any(path.is_relative_to(p) for p in _LINUX_NEVER_INSIDE)
+                         and not any(home.is_relative_to("/root") for home in homes)):
         return f"{path} is too broad or too sensitive to grant a generated tool"
     if path in homes:
         return ("your whole home folder is too broad to grant — name the "
@@ -122,7 +138,7 @@ def _refused(path: Path) -> str:
         return f"{path} reaches {hit}, where files run as code later or Harbor keeps its own data"
     # A scope INSIDE a system root is fine (/usr/local/share/x); a scope that
     # IS one, or contains one, is not.
-    for root in _REFUSED_ROOTS:
+    for root in roots:
         if root != Path("/") and root.is_relative_to(path):
             return f"{path} contains {root}, which a generated tool must not reach"
     return ""
@@ -171,8 +187,12 @@ def describe(read_scopes: list[Path], write_scopes: list[Path],
             return str(p)
         return ", ".join(one(p) for p in paths)
 
+    from service import hostplatform
+    # The Linux sandbox can't tell this computer from the internet (service/linux/sandbox.py skill).
+    web = (" It can use the internet, and reach programs on this computer that answer on ports 53, 80 or 443 or "
+           "over UDP." if hostplatform.IS_LINUX else "")
     if not read_scopes and not write_scopes:
-        return "Sandboxed: cannot read or write any of your files."
+        return "Sandboxed: cannot read or write any of your files." + web
     # A path granted for writing is implicitly readable, so listing it under
     # both reads as two separate grants for what is one folder.
     read_only = [p for p in read_scopes if p not in write_scopes]
@@ -181,4 +201,4 @@ def describe(read_scopes: list[Path], write_scopes: list[Path],
         parts.append(f"read and modify {fmt(write_scopes)}")
     if read_only:
         parts.append(f"read {fmt(read_only)}")
-    return "Sandboxed. This tool can " + "; ".join(parts) + " — nothing else."
+    return "Sandboxed. This tool can " + "; ".join(parts) + (" — no other files." + web if web else " — nothing else.")

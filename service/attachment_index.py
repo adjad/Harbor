@@ -327,7 +327,8 @@ def schedule_tick() -> None:
         _skip("other_background")
         return
     from service.assistant.hub import hub
-    if not hub.has_subscribers:
+    from service.linux import executors
+    if not executors.ready(hub):
         _skip("no_subscribers")
         return
     _task = asyncio.create_task(_run())

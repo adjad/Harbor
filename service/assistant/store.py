@@ -2069,7 +2069,10 @@ class AssistantStore:
         row = matches[0]
         return {"row": {**row, "recurring": len(matches) > 1}}
 
-    def claim_calendar_action(self, event_id: str, kind: str, action_id: str, payload: dict) -> dict:
+    def claim_calendar_action(self, event_id: str, kind: str, action_id: str, payload: dict, *,
+                              expired_error: str = "action expired before native execution") -> dict:
+        """`expired_error` is the receipt's error when the action's time ran out before this
+        claim: the Mac app's own words by default; on Linux, the sentence the person sees."""
         proposed = self.calendar_payload(kind, payload)
         with self._write_transaction():
             row = self._db.execute("SELECT * FROM assistant_events WHERE id=?", (event_id,)).fetchone()
@@ -2094,7 +2097,7 @@ class AssistantStore:
             if row["state"] != "pending":
                 raise ValueError("action is not pending")
             if row["expires_at"] is None or row["expires_at"] < time.time():
-                result = {"ok": False, "status": "failed", "error": "action expired before native execution"}
+                result = {"ok": False, "status": "failed", "error": expired_error}
                 self._db.execute("UPDATE assistant_events SET result=?,state='ack',acknowledged_at=? WHERE id=?",
                                  (json.dumps(result, sort_keys=True), time.time(), event_id))
                 return {**identity, "execute": False, "recorded": True, "result": result}

@@ -1,0 +1,21 @@
+# Settings and setup routes over invented providers: temporary folders, no network, no accounts.
+tests/test_linux_setup_accounts.py
+# The pages as plain data: fake service answers, temporary folders, no display.
+tests/linux/pages/test_ideate.py
+tests/linux/pages/test_learned.py
+tests/linux/pages/test_meet.py
+tests/linux/pages/test_previews.py
+tests/linux/pages/test_research.py
+tests/linux/pages/test_saving.py
+tests/linux/pages/test_settings.py
+tests/linux/pages/test_study.py
+tests/linux/pages/test_study_logic.py
+tests/linux/pages/test_settings_accounts.py
+tests/linux/pages/test_settings_models.py
+tests/linux/pages/test_settings_vault.py
+tests/linux/pages/test_setup.py
+tests/test_linux_wording_for_pages.py
+tests/test_linux_study_key.py
+tests/test_linux_reset_says.py
+tests/test_linux_meet_routes_for_pages.py
+tests/test_linux_routes_for_pages.py

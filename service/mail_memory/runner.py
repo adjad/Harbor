@@ -72,7 +72,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from service import idle
+from service import hostplatform, idle
 from service.mail_memory import extract, importance, profile_facts
 from service.mail_memory.bridge import BridgeError, norm_rfc, read_body, read_index
 from service.mail_memory.store import store
@@ -220,6 +220,9 @@ def _read_hid_idle_s() -> float | None:
     Only the one key, one level deep: the whole IOHIDSystem subtree is ~5x the output
     for the same number, and power_tier.refresh_away runs it every scheduler tick
     while "Save power when away" is on."""
+    if hostplatform.IS_LINUX:
+        from service.linux import signals
+        return signals.idle_seconds()
     try:
         out = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1"],
                              capture_output=True, text=True, timeout=3).stdout
@@ -239,6 +242,9 @@ def _hid_idle_s() -> float | None:
 
 def _power() -> tuple[bool, int | None, bool]:
     """(on AC power, battery percent or None, Low Power Mode on)."""
+    if hostplatform.IS_LINUX:
+        from service.linux import signals
+        return signals.power()
     try:
         batt = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3).stdout
         general = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=3).stdout
@@ -581,6 +587,9 @@ async def tick(*, now: float | None = None) -> float:
         merged = await asyncio.to_thread(
             st.upsert_index, rows, lambda r: extract.tier(r, excluded, forums), now,
             prefilter=extract.PREFILTER, reconsider_since=now - RECONSIDER_DAYS * 86400 if known else None)
+        if hostplatform.IS_LINUX:
+            from service.providers.mail import memory as linux_memory
+            await asyncio.to_thread(linux_memory.erase_returned, st)
         # A tab list that arrives after the first index retires pending mail, except
         # mail whose subject carries an obligation (tier() keeps it, read last).
         retire = {r["rfc_message_id"] for r in rows
@@ -706,7 +715,7 @@ async def tick(*, now: float | None = None) -> float:
         # hold the queue (it used to escape tick() and be retried forever).
         st.fail(row["key"], f"validate:{type(exc).__name__}", now)
         return gap
-    added = st.add_items(row["key"], kept, extract.EXTRACTOR, now)
+    added = st.add_items(row["key"], kept, extract.EXTRACTOR, now, known_only=hostplatform.IS_LINUX)
     st.finish(row["key"], "done", f"model={len(items)} kept={len(kept)} added={added}", email.message_id)
     st.set_meta("last_tick", str(now))
     note_called()

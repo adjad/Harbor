@@ -31,6 +31,15 @@ struct GoogleStatus: Equatable {
         /// Google Tasks for this account (gmail_source status rows, tasks_*); nil
         /// from a service that has no Google Tasks.
         var tasks: GoogleTasks? = nil
+        /// Signed in with Harbor's built-in Google app.
+        var builtin = false
+
+        /// For the Disconnect confirmation. Google ends a person's sign-ins to an app all at once,
+        /// so Harbor on their other computers (Linux too) is signed out with this one.
+        var disconnectNote: String {
+            builtin ? "Disconnecting also signs Harbor out of \(id) on your other computers. "
+                + "You can connect it again there." : ""
+        }
 
         /// The one status line under the address.
         var statusLine: String {
@@ -68,7 +77,8 @@ struct GoogleStatus: Equatable {
                            calendar: row["calendar"] as? Bool,
                            workspaceRequested: row["workspace_requested"] as? Bool ?? false,
                            workspaceDeclined: (row["workspace_declined"] as? [Any] ?? []).compactMap { $0 as? String },
-                           tasks: GoogleTasks.parse(row))
+                           tasks: GoogleTasks.parse(row),
+                           builtin: row["client_source"] as? String == "builtin")
         }
     }
 

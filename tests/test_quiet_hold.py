@@ -443,7 +443,8 @@ def test_the_forget_tool_withdraws_what_says_the_same_thing(hub, quiet, monkeypa
     from service.assistant import store as assistant
     from service.tools import memory_tools
     monkeypatch.setattr(assistant, "assistant_store", hub.store)
-    monkeypatch.setattr(memory_tools.store, "delete_matching", lambda query: 0)
+    monkeypatch.setattr(memory_tools.store, "delete_only_match", lambda query: [])
+    monkeypatch.setattr(memory_tools.store, "search", lambda query, limit=10: [])
     names = hub.publish_sync({"type": "attention_added", "source_id": "m", "quote": "my gate code is 1234",
                               "relevant_until": NOW + 86400})
     says_less = hub.publish_sync({"type": "email_summary", "summary": "the gate was repaired"})
@@ -453,7 +454,8 @@ def test_the_forget_tool_withdraws_what_says_the_same_thing(hub, quiet, monkeypa
     assert state(hub, names) == "superseded" and "1234" not in stored(hub.store, names)
     assert state(hub, says_less) == "pending", "every word has to match, as it does for a memory"
     assert state(hub, reminder) == "pending", "the reminder is theirs and stays"
-    assert "Use recall" in asyncio.run(memory_tools.forget("nothing like this")), "the old answer otherwise"
+    assert asyncio.run(memory_tools.forget("nothing like this")).startswith(
+        "Nothing was forgotten: no memory has every word of"), "the plain no-match answer otherwise"
     assert hub.store.forget_held_matching(lambda text: False) == 0
 
 

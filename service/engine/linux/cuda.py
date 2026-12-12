@@ -4,6 +4,7 @@ if it then measures faster than the standard engine on the same card."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -49,9 +50,23 @@ def files() -> list:
     return [(asset, cache / asset.name) for asset in layout.lock().cuda_assets(layout.arch())]
 
 
+# What is kept of the two archives: the server and what it loads, by name, as for the packaged
+# engine (linux/packaging/engine_files.py). The rest is never written to the disk: some twenty
+# other programs, among them llama-connect and ggml-rpc-server, which open this computer to
+# others, and libggml-rpc.so. A new engine tag needs these names looked up again.
+_NEEDED = {"LICENSE", "llama-server", "libllama-server-impl.so", "libllama-common.so.1", "libllama-common.so.1.1.1",
+           "libllama.so.1", "libllama.so.1.1.1", "libmtmd.so.1", "libmtmd.so.1.1.1", "libggml.so.1", "libggml.so.1.2.0",
+           "libggml-base.so.1", "libggml-base.so.1.2.0", "libggml-cuda.so",
+           *(f"libggml-cpu-{name}.so" for name in (
+               "x64", "sse42", "sandybridge", "ivybridge", "piledriver", "haswell", "alderlake", "skylakex",
+               "cannonlake", "cascadelake", "icelake", "cooperlake", "zen4", "sapphirerapids"))}
+_NVIDIA = re.compile(r"lib(cudart|cublas|cublasLt)\.so(\.\d+)+")
+
+
 def unpack(archives: list[Path], target: Path) -> None:
     """Both archives hold one folder each; their contents end up side by side, where the
-    engine looks for its libraries. Moved into place only when complete."""
+    engine looks for its libraries. Only the server and what it loads.
+    Moved into place only when complete."""
     staging = target.with_name(target.name + ".new")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(mode=0o700, parents=True)
@@ -67,9 +82,14 @@ def unpack(archives: list[Path], target: Path) -> None:
                     if member.islnk():
                         link = Path(member.linkname).parts
                         member.linkname = str(Path(*(link[1:] if len(link) > 1 else link)))
-                    # "data": no absolute paths, nothing outside the folder, no devices.
-                    source.extract(member, staging, filter="data")
-        if not (staging / "llama-server").is_file() or not list(staging.glob("libggml-cuda*")):
+                    # "data": no absolute paths, nothing outside the folder, no devices. Asked of
+                    # every file, so that an archive with a bad one is refused whole.
+                    tarfile.data_filter(member, str(staging))
+                    if member.name in _NEEDED or _NVIDIA.fullmatch(member.name):
+                        source.extract(member, staging, filter="data")
+        here = {path.name for path in staging.iterdir() if path.is_file()}      # a link to nothing is not a file
+        runtime = {match[1] for name in here if (match := _NVIDIA.fullmatch(name))}
+        if _NEEDED - here or runtime != {"cudart", "cublas", "cublasLt"}:
             raise RuntimeError("The NVIDIA engine's files are incomplete.")
         shutil.rmtree(target, ignore_errors=True)
         os.replace(staging, target)

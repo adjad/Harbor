@@ -646,6 +646,15 @@ def _freshness_prefix(receipt: dict | None) -> str:
             "so a note created or edited since may be missing.)\n\n")
 
 
+def _linux() -> bool:
+    from service import hostplatform
+    return hostplatform.IS_LINUX
+
+
+def _reader() -> str:
+    return "Harbor reads" if _linux() else "the app reads"
+
+
 def _strict_miss(shown: str, receipt: dict | None, total: int, scope: str = "",
                  checked: int | None = None) -> str:
     """A truthful miss. Never claims absence the data cannot support."""
@@ -655,10 +664,10 @@ def _strict_miss(shown: str, receipt: dict | None, total: int, scope: str = "",
             return (f"Notes was re-read just now (current) and returned no notes at all, so there "
                     f"is nothing to match {shown}{scope}." + _SCOPE)
         if checked is not None and checked != total:
-            covered = (f"{checked} of {total} notes were checked (only those{scope}; the "
-                       "app reads at most 500)")
+            covered = (f"{checked} of {total} notes were checked (only those{scope}; "
+                       f"{_reader()} at most 500)")
         else:
-            covered = f"{total} notes were checked (the app reads at most 500)"
+            covered = f"{total} notes were checked ({_reader()} at most 500)"
         return (f"No note matches {shown}{scope} — Notes was re-read just now (current) and "
                 f"{covered}." + _SCOPE)
     if receipt is None:
@@ -702,8 +711,14 @@ async def search_notes_impl(query: str | None = None, count: int | None = None,
         receipt = await refresh_notes()
     _purge_if_expired()
     if not refresh:
-        from service.assistant.sync_status import ensure_sources
-        await ensure_sources(("notes",))
+        if _linux():
+            if notes_sync_state() == "syncing":
+                import asyncio
+                from service.providers.notes import folder as notes_folder
+                await asyncio.to_thread(notes_folder.read_and_publish)
+        else:
+            from service.assistant.sync_status import ensure_sources
+            await ensure_sources(("notes",))
     have_data = bool(_notes.strip())
     if receipt is not None and receipt["status"] in {"unavailable", "timeout"} and not have_data:
         if receipt["status"] == "unavailable":

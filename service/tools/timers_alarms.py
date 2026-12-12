@@ -48,6 +48,7 @@ from pathlib import Path
 # alias is how it still reads the clock.
 _clock = time
 
+from service import hostplatform
 from service.paths import MOE_DIR, private_write_bytes
 from service.tools.registry import not_done, register
 
@@ -322,8 +323,15 @@ async def _fire(tid: str) -> None:
     if _too_late(kind, now - deadline):
         # No label: only what kind it was and how late, for a debug log.
         _log.info("dropped a late %s ring (%d s past its time)", kind, int(now - deadline))
+        if hostplatform.IS_LINUX:
+            from service.linux.features import timers as linux_timers
+            await linux_timers.missed([{**entry, "deadline": deadline}])
         return
     label = entry.get("label") or ("Alarm" if kind == "alarm" else "Timer")
+    if hostplatform.IS_LINUX:
+        from service.linux.features import timers as linux_timers
+        await linux_timers.ring(tid, kind, label)
+        return
     # osascript blocks for up to ten seconds a call; never on the event loop.
     if kind == "alarm":
         await asyncio.to_thread(_notify, label, "Alarm")
@@ -368,6 +376,7 @@ def rearm_all() -> None:
         return
     now = time.time()
     changed = False
+    slept_through: list[dict] = []
     for tid, entry in list(_TIMERS.items()):
         deadline, kind = entry.get("deadline"), entry.get("kind")
         if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
@@ -379,6 +388,7 @@ def rearm_all() -> None:
         if task is not None and not task.done():
             continue
         if _too_late(kind, now - deadline):
+            slept_through.append(dict(entry))
             if not (kind == "alarm" and entry.get("repeat")):
                 del _TIMERS[tid]
                 changed = True
@@ -388,6 +398,24 @@ def rearm_all() -> None:
         _arm(tid)
     if changed:
         _save()
+    if slept_through and hostplatform.IS_LINUX:
+        from service.linux.features import timers as linux_timers
+        linux_timers.missed_soon(slept_through)
+
+
+def resume() -> None:
+    """The computer woke up: look at every deadline now, not at the next poll."""
+    for tid in list(_TIMERS):
+        _arm(tid)
+
+
+def ring_again(kind: str, label: str, seconds: float) -> None:
+    """A snoozed alarm or timer, as one new entry."""
+    tid = uuid.uuid4().hex[:8]
+    _TIMERS[tid] = {"kind": kind, "label": label, "deadline": time.time() + seconds,
+                    "created": time.time()}
+    _save()
+    _arm(tid)
 
 
 def _pause_media() -> None:

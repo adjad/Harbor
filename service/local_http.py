@@ -50,6 +50,8 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketClose
 
+from service.hostplatform import say
+
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
 _SAME_ORIGIN_SITES = frozenset({"same-origin", "none"})
@@ -78,7 +80,7 @@ def browser_request_problem(method: str, headers: Headers) -> str | None:
     hosts = headers.getlist("host")
     name = _host_name(hosts[0]) if len(hosts) == 1 else ""
     if name not in _LOOPBACK_HOSTS and name not in _TEST_HOSTS:
-        return "Harbor only answers web pages served from this Mac's own address"
+        return say("Harbor only answers web pages served from this Mac's own address")
     origins = headers.getlist("origin")
     sites = headers.getlist("sec-fetch-site")
     if not origins and not any(key.startswith("sec-fetch-") for key in headers.keys()):

@@ -162,7 +162,8 @@ _EFFECT_TARGET_ARGS = {
 }
 # Optimistic-concurrency tokens: they change after every write, so they never
 # make a second call a different action.
-_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply", "prepared"})
+_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply",
+                                   "expected_forward", "prepared"})
 
 
 def _effect_duplicate_key(tool: str, args: dict) -> str:
@@ -747,7 +748,7 @@ def _parse_args(raw: str) -> dict:
         return {}
 
 
-_CALENDAR_BATCH_STALE_MESSAGE = (
+_CALENDAR_BATCH_STALE_MESSAGE = _host.say(
     "Your Mac's clock or time zone changed while I was waiting, so I didn't change "
     "your calendar. Ask me again and I'll set it up with the new times."
 )
@@ -1580,9 +1581,9 @@ def build_system(offered: set[str], *, planner: bool = False) -> str:
     # question, which contradicts the plan step's "fewest calls" rule and is
     # the measured over-collection shape (LFM2.5-24B, "whats on my todo list":
     # 7 calls, 5 outside what the question needed).
-    return "\n".join(text for named, text in _blocks()
-                     if (not named or (named & offered))
-                     and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX)))
+    return _host.say("\n".join(text for named, text in _blocks()
+                               if (not named or (named & offered))
+                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 
 def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = False) -> str:
@@ -1594,9 +1595,9 @@ def system_rules_delta(sent: set[str], offered: set[str], *, planner: bool = Fal
     engine has cached for this turn and re-prefills everything, so the rules
     for newly loaded tools travel with the discovery receipt instead and the
     system message stays exactly as step 0 sent it."""
-    return "\n".join(text for named, text in _blocks()
-                     if named and (named & offered) and not (named & sent)
-                     and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX)))
+    return _host.say("\n".join(text for named, text in _blocks()
+                               if named and (named & offered) and not (named & sent)
+                               and not (planner and text.startswith(_AGGREGATE_BLOCK_PREFIX))))
 
 def explicit_skill_named(text: str) -> bool:
     """Whether `text` names an enabled skill as @name or $name, as a word of its
@@ -2286,6 +2287,22 @@ def _access_notes_scoped(function):
 _NARRATED_EVIDENCE_READS = frozenset({"daily_brief"})
 
 
+def _lock_request_scoped(function):
+    """A request to lock or sleep the computer counts for its own turn only: forgotten when
+    the turn starts and when it ends, however it ends (policy.note_lock_asked)."""
+    @wraps(function)
+    async def wrapped(*args, **kwargs):
+        from service.safety import policy
+        policy.forget_lock_asked()
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            policy.forget_lock_asked()
+    wrapped.forgets_lock_request = True
+    return wrapped
+
+
+@_lock_request_scoped
 @_meeting_redacted_return
 @_access_notes_scoped
 async def run_agent(
@@ -5994,6 +6011,9 @@ async def run_agent(
             name = _clean_tool_name(tc["function"]["name"])
             from service.tools.registry import unwrap_nested_args
             args = unwrap_nested_args(get_tool(name), _parse_args(tc["function"].get("arguments", "")))
+            if _host.IS_LINUX:
+                from service.linux import dirs as _dirs
+                args = _dirs.in_args(name, args)
             args = _schedule_title_clean(name, args, last_user_text)
             if (_draft_swap := _draft_instead_of_send(name, args, last_user_text)) is not None:
                 _draft_name, _draft_args = _draft_swap
@@ -6513,8 +6533,8 @@ async def run_agent(
                 # approve), and an email is bound to the one saved address.
                 _no_recipient = None
                 if dec.tier is Tier.CONFIRM:
-                    from service.tools.action_tools import prepare_send_recipient
-                    args, _no_recipient = prepare_send_recipient(tool, args)
+                    from service.tools.action_tools import settle_send
+                    args, _no_recipient = await settle_send(tool, args)
                 # Settle ONE attachment before its card: a file that cannot be
                 # settled is the tool result, with no card to approve.
                 args, _save_stopped = await settle_save_card(dec.tier, name, args)

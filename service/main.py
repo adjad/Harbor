@@ -41,6 +41,7 @@ from service.assistant.verified_reminders import expected_date_fields
 import asyncio
 import contextvars
 import dataclasses
+from service.hostplatform import say as _say
 from service.inference.remote_policy import (cloud_everything_active, remote_only_profile,
                                              require_generation_role,
                                              require_local_models_disabled)
@@ -348,12 +349,12 @@ ROLE_SYSTEM = {
               "blocks with a language tag (e.g. ```python).",
     "reasoning": "You are a careful reasoner. Think step by step and give a clear, "
                  "well-justified answer.",
-    "fast": "You are Harbor, a gentle, calm assistant on the user's Mac. "
+    "fast": _say("You are Harbor, a gentle, calm assistant on the user's Mac. ") +
             "Answer kindly and clearly: specific and unhurried. Keep it organized "
             "and easy to scan: the direct answer first, then short paragraphs or "
             "a bullet list, with the key facts in **bold**. No emoji.",
-    "general": "You are Harbor, a gentle, calm local assistant on the user's "
-               "Mac. Give full, specific answers in a kind, unhurried voice. Keep "
+    "general": _say("You are Harbor, a gentle, calm local assistant on the user's Mac. ") +
+               "Give full, specific answers in a kind, unhurried voice. Keep "
                "them organized and easy to scan: the direct answer first, then "
                "short paragraphs, bullet or numbered lists for several items or "
                "steps, and **bold** for the key facts; never a wall of text.",
@@ -669,8 +670,9 @@ async def lifespan(app: FastAPI):
             started_tasks.append(asyncio.create_task(memory_worker.run(client)))
     if hostplatform.IS_LINUX and app is not None:
         # Each feature's own start(app); what they run in the background joins started_tasks.
-        from service.linux import capabilities
+        from service.linux import capabilities, signals
         capabilities.start(app, started_tasks)
+        signals.start()                     # sleep and wake, lock and power changes
     # /resetharbor stops these before it deletes anything (service/harbor_reset.py).
     if app is not None:    # tests drive lifespan(None)
         app.state.harbor_background_tasks = started_tasks
@@ -2280,8 +2282,14 @@ async def get_identity() -> dict[str, Any]:
 
 @app.get("/mode")
 async def get_mode() -> dict[str, Any]:
+    from service import hostplatform
     from service.safety import read_only, full_access
-    return {"read_only": read_only(), "full_access": full_access()}
+    from service.safety.policy import full_access_offer
+    offered, why = full_access_offer()
+    return {"read_only": read_only(), "full_access": full_access(),
+            # Linux: why there is no switch, since it wouldn't stay on without a working sandbox,
+            # or "". A service that leaves this out is too old to offer it.
+            **({"full_access_unavailable": "" if offered else why} if hostplatform.IS_LINUX else {})}
 
 
 # Shown in Harbor's own Settings when the app itself could not be confirmed, and returned to any
@@ -2296,6 +2304,12 @@ def _require_harbor_app(request: Request, reason: str) -> None:
     do MORE without asking: another program on this Mac, or a command the assistant runs, must
     not be able to make it through this service. A change that only tightens never asks for
     this, so taking a permission back never depends on the proof succeeding."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX:
+        from service.harbor_reset import caller_is_shell
+        if not caller_is_shell(request):
+            raise HTTPException(status_code=403, detail=reason)
+        return
     client, server = request.scope.get("client"), request.scope.get("server")
     try:
         from service.harbor_reset import caller_is_parent_app, names_another_caller
@@ -2325,6 +2339,11 @@ async def set_mode(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="read_only and full_access must be true or false.")
     if chosen.get("full_access") is True or chosen.get("read_only") is False:
         _require_harbor_app(request, _APP_ONLY)
+    if chosen.get("full_access") is True:
+        from service.safety.policy import full_access_offer
+        offered, why = full_access_offer()
+        if not offered:
+            raise HTTPException(status_code=409, detail=why)
     try:
         choose_mode(chosen)
     except OSError:
@@ -2388,7 +2407,7 @@ async def voice_transcribe(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail="Harbor couldn't make out that recording. Try again, or type your question.") from None
 
 
-_VOICE_TOO_SLOW = ("That recording took longer than this Mac could hear in time. "
+_VOICE_TOO_SLOW = _say("That recording took longer than this Mac could hear in time. "
                    "Try a shorter one, or type your question.")
 _VOICE_CLOUD_TOO_SLOW = ("The cloud model took too long to hear that recording. "
                          "Try again, or type your question.")
@@ -2911,7 +2930,7 @@ def _managed_local_agent(client, target=None) -> bool:
 # Model cloud, a remote or unmanaged endpoint) never carries the reading, except
 # in cloud-everything mode with a model that reads pictures (_cloud_reads_pictures):
 # there the same chosen cloud model made the reading and answers the turn.
-PICTURE_LOCAL_ONLY_NOTICE = ("Pictures are only read on your Mac's local model, so this one wasn't used. "
+PICTURE_LOCAL_ONLY_NOTICE = _say("Pictures are only read on your Mac's local model, so this one wasn't used. "
                              "Nothing was done with it.")
 
 
@@ -5441,7 +5460,7 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)
         if resolved is None:
-            return {"ok": False, "error": "That Google account isn't connected"}
+            return {"ok": False, "error": gmail_source.not_connected(reconnect)}
         client_id, secret, source = resolved
     else:
         client_id, secret, source = gmail_source.resolve_client(
@@ -5476,7 +5495,10 @@ async def gmail_workspace(body: dict[str, Any]) -> dict[str, Any]:
 async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_native_google_removal(request)
     from service import gmail_source
-    result = await gmail_source.disconnect(str(body.get("account") or ""))
+    try:
+        result = await gmail_source.disconnect(str(body.get("account") or ""))
+    except gmail_source.StoreRefused as exc:      # Linux only: nothing was disconnected
+        return {"ok": False, "error": str(exc)}
     if not isinstance(result, dict):
         return {"ok": True}
     # Disconnect & erase reports exactly what was erased per account
@@ -5484,8 +5506,11 @@ async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, 
     # "unavailable" (that part isn't in this build) or "failed: ...". The
     # account itself is always removed; `partial` means something remains.
     erased = result.get("erased") or {}
-    return {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
-            "removed": result.get("removed") or [], "erased": erased}
+    answer = {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
+              "removed": result.get("removed") or [], "erased": erased}
+    if "detail" in result:      # Linux: what Google said about ending each sign-in, and what is left to do
+        answer |= {"revoked": result["revoked"], "detail": result["detail"]}
+    return answer
 
 
 def _require_native_google_removal(request: Request) -> None:

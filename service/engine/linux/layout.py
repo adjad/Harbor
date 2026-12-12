@@ -19,6 +19,10 @@ _BACKEND = Path(__file__).resolve().parents[3]
 SOCKET_PATH_LIMIT = 107
 
 
+# Set by `harbor doctor` in its own process: nothing is created, changed or stamped.
+only_looking = False
+
+
 class LayoutError(RuntimeError):
     """The engine's files or folders are missing or unsafe to use."""
 
@@ -66,7 +70,11 @@ def models_dir() -> Path:
 
 def data_dir() -> Path:
     """The engine's own folder in Harbor's data: choices, measurements, the NVIDIA engine."""
-    return shell("paths").private_dir(shell("paths").data_root() / "engine")
+    paths = shell("paths")
+    if only_looking:
+        return paths.data_root() / "engine"
+    paths.close_data_root()
+    return paths.private_dir(paths.data_root() / "engine")
 
 
 def logs_dir() -> Path:
@@ -94,5 +102,17 @@ def model_file(asset) -> Path:
 
 def installed(asset) -> bool:
     """Whether a pinned file is here and verified. The full hash runs once per file;
-    after that a stamp stands in for it (harbor_shell.fetch.verified)."""
+    after that a stamp stands in for it (harbor_shell.fetch.verified). When only looking,
+    a file of the right size counts, and `checked` says whether it was ever verified."""
+    if only_looking:            # doctor's own "Model" row reads the file; once is enough
+        path = model_file(asset)
+        try:
+            return not path.is_symlink() and path.is_file() and path.stat().st_size == asset.size
+        except OSError:
+            return False
     return shell("fetch").verified(model_file(asset), asset)
+
+
+def checked(asset) -> bool:
+    """Whether an earlier full check of this file is on record. Never reads the file."""
+    return shell("fetch").stamped(model_file(asset), asset)

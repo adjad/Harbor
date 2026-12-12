@@ -3,6 +3,16 @@
 // launches Harbor or contacts its service.
 import Foundation
 
+/// Linux vectors: a Calendar as the Python port takes it (day_types.DayCalendar).
+struct WeekCalendarVector {
+    let zone: String
+    let firstWeekday: Int
+}
+
+func weekCalendarVector(_ calendar: Calendar) -> WeekCalendarVector {
+    WeekCalendarVector(zone: calendar.timeZone.identifier, firstWeekday: calendar.firstWeekday)
+}
+
 /// The chat links a Needs you row may open: exactly service/assistant/chat_attention.safe_url's
 /// shapes (tests/test_platforms.py runs the same list through Python). Invented ids only.
 let chatLinkCases: [(String, Bool)] = [
@@ -33,11 +43,16 @@ let chatLinkCases: [(String, Bool)] = [
 func chatLinkChecks(_ check: (Bool, String) -> Void) {
     for (link, opens) in chatLinkCases {
         let row = NeedsYouRow(id: "t", label: "CHAT", text: "x", overdue: false, openURL: link)
-        check((row.chatLink != nil) == opens, "chat link \(opens ? "opens" : "refused"): \(link)")
+        check((vector("NeedsYouRow.chatLink", ["self_": row], row.chatLink) != nil) == opens,
+              "chat link \(opens ? "opens" : "refused"): \(link)")
+        vector("NeedsYouRow.safeChatLink", ["value": link], NeedsYouRow.safeChatLink(link))
     }
     let long = "whatsapp://send?phone=" + String(repeating: "1", count: 600)
-    check(NeedsYouRow(id: "t", label: nil, text: "x", overdue: false, openURL: long).chatLink == nil,
-          "a link over 600 characters opens nothing")
+    let longRow = NeedsYouRow(id: "t", label: nil, text: "x", overdue: false, openURL: long)
+    check(vector("NeedsYouRow.chatLink", ["self_": longRow], longRow.chatLink) == nil, "a link over 600 characters opens nothing")
+    let noLink = NeedsYouRow(id: "t", label: nil, text: "x", overdue: false)
+    vector("NeedsYouRow.chatLink", ["self_": noLink], noLink.chatLink)
+    vector("NeedsYouRow.safeChatLink", ["value": nil], NeedsYouRow.safeChatLink(nil))
 }
 
 func dayChecks(_ check: (Bool, String) -> Void) {
@@ -78,7 +93,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
         DayCaughtInput(id: "c3", title: "Lunch", when: at(14), state: "already_on_file"),
         DayCaughtInput(id: "c4", title: "n/a", when: at(17), state: "shadow"),
     ]
-    let timeline = DayTimeline.build(blocks: blocks, allDay: ["PA 2 [CMP-140-04]", "none"], needs: needs, caught: caught,
+    let timeline = DT.build(blocks: blocks, allDay: ["PA 2 [CMP-140-04]", "none"], needs: needs, caught: caught,
                                      now: now, dayStart: dayStart, dayEnd: dayEnd, workStart: at(9), workEnd: at(18),
                                      isToday: true, clock: clock, dayClock: dayClock)
     let ids = timeline.items.map(\.id)
@@ -91,7 +106,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
 
     // Two hours back, dim; at least three hours ahead; never past midnight either way.
     func window(_ blocks: [DayBlockInput], now: Double, needs: [DayNeedInput] = []) -> DayTimeline {
-        DayTimeline.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd,
+        DT.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd,
                           workStart: at(9), workEnd: at(18), isToday: true, clock: clock, dayClock: dayClock)
     }
     let recent = window([DayBlockInput(id: "coffee", title: "Coffee", start: at(11.25), end: at(11.75), kind: "calendar"),
@@ -111,7 +126,12 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(endedLunch?.isOver(cancelActive: true) == false, "a cancel still undoable or in flight keeps the ended block live")
     check(upcomingLate?.isOver(cancelActive: false) == false && upcomingLate?.isOver(cancelActive: true) == false,
           "a block that has not ended is never over")
-    check(DayTimeline.blurb(window([DayBlockInput(id: "coffee", title: "Coffee", start: at(11.25), end: at(11.75), kind: "calendar")], now: now),
+    for item in [endedLunch, upcomingLate].compactMap({ $0 }) {
+        for cancel in [false, true] {
+            vector("DayItem.isOver", ["self_": item, "cancelActive": cancel], item.isOver(cancelActive: cancel))
+        }
+    }
+    check(DT.blurb(window([DayBlockInput(id: "coffee", title: "Coffee", start: at(11.25), end: at(11.75), kind: "calendar")], now: now),
                             needs: [], isToday: true, endOfDay: dayEnd, clock: clock) == "Nothing is planned for the rest of today.",
           "the blurb ignores what is already over")
     let dawn = window([], now: at(1.5))
@@ -142,7 +162,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           "a plan caught in texts is amber, at the time it gave")
     check(!ids.contains("caught:c2") && !ids.contains("caught:c3") && !ids.contains("caught:c4"),
           "past, already-filed and junk caught plans are left off")
-    let filed = DayTimeline.build(blocks: [], allDay: [], needs: [DayNeedInput(id: "r", title: "Dinner with Jo?", source: "reminders", due: nil)],
+    let filed = DT.build(blocks: [], allDay: [], needs: [DayNeedInput(id: "r", title: "Dinner with Jo?", source: "reminders", due: nil)],
                                   caught: [DayCaughtInput(id: "c1", title: "Dinner with Jo?", when: at(19), state: "created"),
                                            DayCaughtInput(id: "c5", title: "Movie night", when: at(21), state: "created")],
                                   now: now, dayStart: dayStart, dayEnd: dayEnd, workStart: at(9), workEnd: at(18),
@@ -161,7 +181,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
             }
         }
     }
-    let agenda = timeline.agenda(now: now, isToday: true)
+    let agenda = DT.agenda(timeline, now: now, isToday: true)
     check(agenda.earlier.isEmpty, "nothing in this fixture is over")
     // Overdue leads at now; Call mom is listed at its 20:00 due time, after Dinner;
     // 17:30–18:00 is free, 18:45–19:00 too short to name; overlapping Club still
@@ -177,20 +197,24 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(rows(agenda.firstRows(holding: 4)) == ["need:n2", "free 13:07–13:45", "block:pa2", "block:club", "block:away"],
           "a free stretch whose next thing is hidden is left off: \(rows(agenda.firstRows(holding: 4)))")
     check(agenda.firstRows(holding: 9) == agenda.ahead, "a short day shows all of it")
+    vector("DayAgenda.thingsAhead", ["self_": agenda], agenda.thingsAhead)
+    for limit in [0, 1, 3, 4, 9] {
+        vector("DayAgenda.firstRows", ["self_": agenda, "holding": limit], agenda.firstRows(holding: limit))
+    }
     let clubItem = item("block:club")!
-    check(DayTimeline.gutter(clubItem, clock: clock) == ("15:00", "16:00"), "an event's column shows its start over its end")
-    check(DayTimeline.gutter(item("need:n2")!, clock: clock) == ("Overdue", ""), "an overdue one says so in red")
-    check(DayTimeline.gutter(item("need:n3")!, clock: clock) == ("20:00", "Due"), "a reminder is listed at its due time")
-    check(DayTimeline.gutter(item("caught:c1")!, clock: clock) == ("19:00", ""), "a caught plan has no end to show")
-    check(DayTimeline.agendaDetail(clubItem, now: now, isToday: true, clock: clock) == "Calendar · 1 h",
+    check(DT.gutter(clubItem, clock: clock) == ("15:00", "16:00"), "an event's column shows its start over its end")
+    check(DT.gutter(item("need:n2")!, clock: clock) == ("Overdue", ""), "an overdue one says so in red")
+    check(DT.gutter(item("need:n3")!, clock: clock) == ("20:00", "Due"), "a reminder is listed at its due time")
+    check(DT.gutter(item("caught:c1")!, clock: clock) == ("19:00", ""), "a caught plan has no end to show")
+    check(DT.agendaDetail(clubItem, now: now, isToday: true, clock: clock) == "Calendar · 1 h",
           "an event says it's from Calendar and how long it runs")
-    check(DayTimeline.agendaDetail(clubItem, now: at(15.5), isToday: true, clock: clock) == "Calendar · 30 min left",
+    check(DT.agendaDetail(clubItem, now: at(15.5), isToday: true, clock: clock) == "Calendar · 30 min left",
           "an event on now says how long is left")
-    check(DayTimeline.agendaDetail(item("need:n2")!, now: now, isToday: true, clock: clock) == "Since earlier 19:00",
+    check(DT.agendaDetail(item("need:n2")!, now: now, isToday: true, clock: clock) == "Since earlier 19:00",
           "the column already says overdue")
-    check(DayTimeline.agendaDetail(item("need:n3")!, now: now, isToday: true, clock: clock) == "Needs you",
+    check(DT.agendaDetail(item("need:n3")!, now: now, isToday: true, clock: clock) == "Needs you",
           "the column already says when it's due")
-    check(DayTimeline.agendaDetail(item("block:pa2")!, now: now, isToday: true, clock: clock) == item("block:pa2")!.detail,
+    check(DT.agendaDetail(item("block:pa2")!, now: now, isToday: true, clock: clock) == item("block:pa2")!.detail,
           "a suggestion keeps its own words")
 
     // A reminder with a date and no time arrives with its day's last minute as
@@ -212,9 +236,9 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     var dateOnlyWords: [String] = []
     for row in [dateOnlyRow, dateOnlyLateRow] {
         guard let row else { check(false, "a date-only reminder is on the agenda"); continue }
-        let column = DayTimeline.gutter(row, clock: clock)
+        let column = DT.gutter(row, clock: clock)
         dateOnlyWords += [row.detail, column.top, column.bottom,
-                          DayTimeline.agendaDetail(row, now: now, isToday: true, clock: clock)]
+                          DT.agendaDetail(row, now: now, isToday: true, clock: clock)]
     }
     check(dateOnlyWords == ["Due today · Needs you", "All day", "Due", "Needs you",
                             "Overdue since earlier", "Overdue", "", "Since earlier"],
@@ -225,7 +249,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     let dateOnlyLastMinuteRow = dateOnlyLastMinute.items.first { $0.id == "need:rent" }
     check(dateOnlyLastMinuteRow?.detail == "Overdue since today",
           "in the day's last minute it still names the day, not the minute")
-    let dateOnlyOtherDay = DayTimeline.build(blocks: [], allDay: [],
+    let dateOnlyOtherDay = DT.build(blocks: [], allDay: [],
                                              needs: [DayNeedInput(id: "rent", title: "Pay rent", source: "reminders",
                                                                   due: lastMinute, allDay: true)],
                                              caught: [], now: dayStart - 5 * hour, dayStart: dayStart, dayEnd: dayEnd,
@@ -238,50 +262,50 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     let timedLastMinute = window([], now: now, needs: [DayNeedInput(id: "late", title: "Submit form", source: "reminders",
                                                                     due: lastMinute)])
     let timedRow = timedLastMinute.items.first { $0.id == "need:late" }
-    let timedColumn = timedRow.map { DayTimeline.gutter($0, clock: clock) }
+    let timedColumn = timedRow.map { DT.gutter($0, clock: clock) }
     check(timedRow?.detail == "Due 23:59 · Needs you" && timedRow?.allDay == false, "a reminder set for 11:59 PM on purpose keeps its time")
     check(timedColumn?.top == "23:59" && timedColumn?.bottom == "Due", "and its column still shows 11:59 PM over Due")
     // The badge and Still to fit count a date-only reminder exactly as before.
-    check(DayTimeline.badgeCount([DayNeedInput(id: "rent", title: "Pay rent", source: "reminders", due: lastMinute, allDay: true)],
+    check(DT.badgeCount([DayNeedInput(id: "rent", title: "Pay rent", source: "reminders", due: lastMinute, allDay: true)],
                                  endOfDay: dayEnd) == 1, "a date-only reminder due today still counts on the badge")
-    check(DayTimeline.freeLine(start: now, end: at(13.75), startsNow: true, clock: clock) == "Free until 13:45 · 38 min",
+    check(DT.freeLine(start: now, end: at(13.75), startsNow: true, clock: clock) == "Free until 13:45 · 38 min",
           "free time from now says until when")
-    check(DayTimeline.freeLine(start: at(17.5), end: at(18), startsNow: false, clock: clock) == "Free 17:30 – 18:00 · 30 min",
+    check(DT.freeLine(start: at(17.5), end: at(18), startsNow: false, clock: clock) == "Free 17:30 – 18:00 · 30 min",
           "free time later says when it starts, too")
-    check(DayTimeline.length(25) == "25 min" && DayTimeline.length(60) == "1 h" && DayTimeline.length(135) == "2 h 15 min",
+    check(DT.length(25) == "25 min" && DT.length(60) == "1 h" && DT.length(135) == "2 h 15 min",
           "lengths read as hours and minutes")
     // What just ended folds into one line; what runs now leads, listed at its real start.
-    let recentAgenda = recent.agenda(now: now, isToday: true)
-    check(recentAgenda.earlier.map(\.id) == ["block:coffee"] && DayTimeline.earlierLine(recentAgenda.earlier) == "Coffee",
+    let recentAgenda = DT.agenda(recent, now: now, isToday: true)
+    check(recentAgenda.earlier.map(\.id) == ["block:coffee"] && DT.earlierLine(recentAgenda.earlier) == "Coffee",
           "what ended in the last two hours is earlier")
     check(rows(recentAgenda) == ["block:lunch", "free 13:30–15:00", "block:late"],
           "a block on now comes first, and free time starts when it ends: \(rows(recentAgenda))")
     let workshop = window([DayBlockInput(id: "workshop", title: "Workshop", start: at(10), end: at(14), kind: "calendar")],
                           now: now).items.first!
-    check(workshop.start == at(11) && DayTimeline.gutter(workshop, clock: clock) == ("10:00", "14:00"),
+    check(workshop.start == at(11) && DT.gutter(workshop, clock: clock) == ("10:00", "14:00"),
           "the column shows an event's own start, not where the lane cut it")
-    check(DayTimeline.agendaDetail(workshop, now: now, isToday: true, clock: clock) == "Calendar · 53 min left",
+    check(DT.agendaDetail(workshop, now: now, isToday: true, clock: clock) == "Calendar · 53 min left",
           "minutes left round up")
     let openEnded = window([DayBlockInput(id: "call", title: "Call", start: at(15), end: nil, kind: "calendar")], now: now).items.first!
-    check(DayTimeline.gutter(openEnded, clock: clock) == ("15:00", "")
-          && DayTimeline.agendaDetail(openEnded, now: now, isToday: true, clock: clock) == "Calendar",
+    check(DT.gutter(openEnded, clock: clock) == ("15:00", "")
+          && DT.agendaDetail(openEnded, now: now, isToday: true, clock: clock) == "Calendar",
           "an event with no end shows none")
     // Free time from now counts from 15 minutes; between things, from 30.
     let soon = window([DayBlockInput(id: "a", title: "A", start: at(13.5), end: at(14), kind: "calendar"),
                        DayBlockInput(id: "b", title: "B", start: at(14.4), end: at(15), kind: "calendar")], now: now)
-    check(rows(soon.agenda(now: now, isToday: true)) == ["free 13:07–13:30", "block:a", "block:b"],
+    check(rows(DT.agenda(soon, now: now, isToday: true)) == ["free 13:07–13:30", "block:a", "block:b"],
           "23 minutes from now is named; a 24-minute gap later is not")
     // A to-do that happens at its time holds it; one due by a time doesn't.
-    let withCall = DayTimeline.build(
+    let withCall = DT.build(
         blocks: [DayBlockInput(id: "lunch", title: "Lunch", start: at(12), end: at(13.5), kind: "calendar"),
                  DayBlockInput(id: "dinner", title: "Dinner", start: at(18), end: at(19), kind: "calendar")],
         allDay: [], needs: [], caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd, workStart: at(9), workEnd: at(18),
         isToday: true, clock: clock, dayClock: dayClock,
         todos: [DayTodoInput(id: "call", title: "Call Jo", source: "messages", who: "Jo", due: at(16.25), kind: "call"),
                 DayTodoInput(id: "form", title: "Send the form", source: "mail", who: "", due: at(17), kind: "task")])
-    check(rows(withCall.agenda(now: now, isToday: true))
+    check(rows(DT.agenda(withCall, now: now, isToday: true))
           == ["block:lunch", "free 13:30–16:15", "todo:call", "free 16:45–18:00", "todo:form", "block:dinner"],
-          "a call splits the free time; a form due at 17:00 doesn't: \(rows(withCall.agenda(now: now, isToday: true)))")
+          "a call splits the free time; a form due at 17:00 doesn't: \(rows(DT.agenda(withCall, now: now, isToday: true)))")
     let grouped = window([DayBlockInput(id: "reviews", title: "Review 3 emails · Corin, Maya +1", start: at(14),
                                         end: at(14.5), kind: "suggestion", evidenceID: "e1",
                                         members: [DayMember(title: "Week 4", evidenceID: "e1"),
@@ -291,58 +315,58 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           "a grouped review says how many it covers: \(grouped.items.first?.detail ?? "none")")
 
     // Another day: the lane starts at working hours, and nothing is overdue.
-    let other = DayTimeline.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: dayStart - 30 * hour,
+    let other = DT.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: dayStart - 30 * hour,
                                   dayStart: dayStart, dayEnd: dayEnd, workStart: at(9), workEnd: at(18),
                                   isToday: false, clock: clock, dayClock: dayClock)
     check(other.from == at(9) && other.items.contains { $0.id == "block:standup" }, "another day starts at working hours")
-    let otherAgenda = other.agenda(now: dayStart - 30 * hour, isToday: false)
+    let otherAgenda = DT.agenda(other, now: dayStart - 30 * hour, isToday: false)
     check(otherAgenda.earlier.isEmpty && rows(otherAgenda) == ["block:standup", "free 10:00–13:45", "block:pa2", "block:club",
                                                               "block:away", "free 17:30–18:00", "block:task:t1", "need:n3"],
           "another day lists all of it, free time counted from the first thing: \(rows(otherAgenda))")
     check(!other.items.contains { $0.style == .overdue }, "nothing is overdue on another day")
 
     // The badge counts only what is due today or overdue.
-    check(DayTimeline.badgeCount(needs, endOfDay: dayEnd) == 3, "badge: due today and overdue, not junk, undated or calendar")
-    check(DayTimeline.badgeCount([], endOfDay: dayEnd) == 0, "no items, no badge")
+    check(DT.badgeCount(needs, endOfDay: dayEnd) == 3, "badge: due today and overdue, not junk, undated or calendar")
+    check(DT.badgeCount([], endOfDay: dayEnd) == 0, "no items, no badge")
 
     // Junk reminders.
     for junk in ["nothing", " Nothing. ", "N/A", "", "--", "ok", "None!", "x"] {
-        check(DayTimeline.isJunk(junk), "junk: \"\(junk)\"")
+        check(DT.isJunk(junk), "junk: \"\(junk)\"")
     }
     for real in ["PA 2", "Call mom", "Get DoorDash order", "Dinner with Jo?", "茶", "Test", "Reminder"] {
-        check(!DayTimeline.isJunk(real), "not junk: \(real)")
+        check(!DT.isJunk(real), "not junk: \(real)")
     }
 
     // Planner warnings in plain words.
-    check(DayTimeline.plainWarning("Calendar is not current. Flexible tasks are waiting for a successful sync.")
+    check(DT.plainWarning("Calendar is not current. Flexible tasks are waiting for a successful sync.")
           == "Harbor is still reading your calendar, so I'm waiting before placing tasks.", "calendar sync warning")
-    check(DayTimeline.plainWarning("Tentative · You're usually at the gym") == nil, "the hatch already says tentative")
-    check(DayTimeline.plainWarning("Suggested time · duration is an estimate") == nil, "the dash already says suggested")
-    check(DayTimeline.plainWarning("Overlaps Club") == "Overlaps Club.", "overlap warning")
-    check(DayTimeline.plainWarning("Pinned time is in the past; mark done or move it")
+    check(DT.plainWarning("Tentative · You're usually at the gym") == nil, "the hatch already says tentative")
+    check(DT.plainWarning("Suggested time · duration is an estimate") == nil, "the dash already says suggested")
+    check(DT.plainWarning("Overlaps Club") == "Overlaps Club.", "overlap warning")
+    check(DT.plainWarning("Pinned time is in the past; mark done or move it")
           == "This time has passed. Move it or mark it done.", "past pin warning")
-    check(DayTimeline.plainWarning("Missed: this time passed without it being started. Move it or mark it done")
+    check(DT.plainWarning("Missed: this time passed without it being started. Move it or mark it done")
           == "Missed. This time passed. Move it or mark it done.", "missed held block warning")
-    check(DayTimeline.plainWarning("Missed: this suggested time passed. Move it or dismiss it")
+    check(DT.plainWarning("Missed: this suggested time passed. Move it or dismiss it")
           == "Missed. This time passed. Move it or dismiss it.", "missed suggestion warning: nothing to mark done")
-    check(DayTimeline.plainWarning("Something new") == "Something new", "an unknown warning passes through")
-    check(DayTimeline.plainReason("Needs 90 uninterrupted minutes; largest available gap before the deadline or end of working hours is 40 minutes")
+    check(DT.plainWarning("Something new") == "Something new", "an unknown warning passes through")
+    check(DT.plainReason("Needs 90 uninterrupted minutes; largest available gap before the deadline or end of working hours is 40 minutes")
           == "no gap long enough (the longest is 40\u{00A0}min)", "unscheduled reason: short, the number kept with its unit")
 
     // The Day blurb.
-    let blurb = DayTimeline.blurb(timeline, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock)
+    let blurb = DT.blurb(timeline, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock)
     check(blurb == "PA 2 is the main thing today. I've given it one block, around when you're usually away. Clear after 20:00.",
           "blurb: \(blurb)")
     // The service's tidied titles are shown; the raw title still does the matching.
     let rawTitle = "call Sam after the flight lands at 2PM tmrow"
     let tidyNeed = DayNeedInput(id: "sam-call", title: rawTitle, source: "reminders", due: at(14),
                                 shown: "Call Sam after the flight lands", summary: "Call Sam after the flight lands at 2:00 PM")
-    let tidyDay = DayTimeline.build(blocks: [DayBlockInput(id: "gym", title: "gym w/ priya 6pm??", shown: "Gym with Priya",
+    let tidyDay = DT.build(blocks: [DayBlockInput(id: "gym", title: "gym w/ priya 6pm??", shown: "Gym with Priya",
                                                            start: at(18), end: at(19), kind: "calendar")],
                                     allDay: [], needs: [tidyNeed], caught: [], now: at(9), dayStart: dayStart,
                                     dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true,
                                     clock: clock, dayClock: dayClock)
-    let tidyBlurb = DayTimeline.blurb(tidyDay, needs: [tidyNeed], isToday: true, endOfDay: dayEnd, clock: clock)
+    let tidyBlurb = DT.blurb(tidyDay, needs: [tidyNeed], isToday: true, endOfDay: dayEnd, clock: clock)
     check(tidyBlurb.hasPrefix("Call Sam after the flight lands at 2:00 PM is the main thing today.") && !tidyBlurb.contains("tmrow"),
           "the summary sentence uses summary_title: \(tidyBlurb)")
     let tidyRow = tidyDay.items.first { $0.needID == "sam-call" }
@@ -355,30 +379,39 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(olderNeed.label == rawTitle && olderNeed.summaryLabel == rawTitle, "an older service: the raw title shows")
     olderNeed.shown = "Call Sam"
     check(olderNeed.summaryLabel == "Call Sam" && olderNeed.label == "Call Sam", "no summary_title: display_title in the sentence")
-    check(DayTitle.clean("  ") == nil && DayTitle.clean(nil) == nil && DayTitle.pick("  ", nil, "raw") == "raw", "a blank display field falls back")
+    for need in [tidyNeed, olderNeed] {
+        vector("DayNeedInput.label", ["self_": need], need.label)
+        vector("DayNeedInput.summaryLabel", ["self_": need], need.summaryLabel)
+    }
+    check(vector("DayTitle.clean", ["text": "  "], DayTitle.clean("  ")) == nil
+          && vector("DayTitle.clean", ["text": nil], DayTitle.clean(nil)) == nil
+          && vector("DayTitle.pick", ["choices": ["  ", nil, "raw"]], DayTitle.pick("  ", nil, "raw")) == "raw", "a blank display field falls back")
+    vector("DayTitle.clean", ["text": " \t Tidy it \n"], DayTitle.clean(" \t Tidy it \n"))
+    vector("DayTitle.pick", ["choices": [nil, " Shown ", "raw"]], DayTitle.pick(nil, " Shown ", "raw"))
+    vector("DayTitle.pick", ["choices": [nil, "  "]], DayTitle.pick(nil, "  "))
 
-    let empty = DayTimeline.build(blocks: [], allDay: [], needs: [], caught: [], now: now, dayStart: dayStart,
+    let empty = DT.build(blocks: [], allDay: [], needs: [], caught: [], now: now, dayStart: dayStart,
                                   dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true,
                                   clock: clock, dayClock: dayClock)
-    check(DayTimeline.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock)
+    check(DT.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock)
           == "Nothing is planned for the rest of today.", "an empty day says so")
     check(empty.items.isEmpty && empty.to == at(18), "an empty day still shows working hours")
-    check(empty.agenda(now: now, isToday: true) == DayAgenda(earlier: [], ahead: []), "an empty day lists nothing")
+    check(DT.agenda(empty, now: now, isToday: true) == DayAgenda(earlier: [], ahead: []), "an empty day lists nothing")
 
     // The Brief's sentence.
-    check(DayTimeline.lede(weekday: "Saturday", isToday: true, load: .light, dueToday: ["PA 2"],
+    check(DT.lede(weekday: "Saturday", isToday: true, load: .light, dueToday: ["PA 2"],
                            overdue: ["Get DoorDash order"], next: nil)
           == "A light Saturday. PA 2 is due today, and Get DoorDash order is still open.", "lede with due and overdue")
-    check(DayTimeline.lede(weekday: "Sunday", isToday: true, load: .free, dueToday: [], overdue: [], next: nil)
+    check(DT.lede(weekday: "Sunday", isToday: true, load: .free, dueToday: [], overdue: [], next: nil)
           == "A free Sunday. Nothing needs you right now.", "lede on a free day")
-    check(DayTimeline.lede(weekday: "Monday", isToday: true, load: .packed, dueToday: ["nothing"], overdue: ["Pay rent", "Return book"],
+    check(DT.lede(weekday: "Monday", isToday: true, load: .packed, dueToday: ["nothing"], overdue: ["Pay rent", "Return book"],
                            next: (title: "Club", time: "3 PM"))
           == "A packed Monday. Two overdue reminders are still open.",
           "lede drops junk and counts overdue")
-    check(DayTimeline.lede(weekday: "Tuesday", isToday: true, load: .steady, dueToday: [], overdue: [],
+    check(DT.lede(weekday: "Tuesday", isToday: true, load: .steady, dueToday: [], overdue: [],
                            next: (title: "Club", time: "3 PM"))
           == "A steady Tuesday. Next up: Club at 3 PM.", "lede with only the next event")
-    check(DayTimeline.lede(weekday: "Sunday", isToday: true, load: .free, dueToday: [], overdue: [], next: nil,
+    check(DT.lede(weekday: "Sunday", isToday: true, load: .free, dueToday: [], overdue: [], next: nil,
                            othersNeedYou: true) == "A free Sunday.",
           "lede never says nothing needs you while the Needs you line lists something")
 
@@ -389,19 +422,19 @@ func dayChecks(_ check: (Bool, String) -> Void) {
         NeedsYouInput(kind: "due", text: "Library book", due: at(0), allDay: true),
         NeedsYouInput(kind: "mail", text: "a deadline notice from Dr. Patel"),
     ]
-    check(DayTimeline.needsYou(picked, more: 2, clock: clock)
+    check(DT.needsYou(picked, more: 2, clock: clock)
           == "Needs you today: Pay rent (overdue), PA 2 (due 23:30), Library book (due today), a deadline notice from Dr. Patel and 2 more.",
           "needs-you line lists items with their due words and the rest as a count")
-    check(DayTimeline.needsYou([NeedsYouInput(kind: "text", text: "a text from Mom")], more: 0, clock: clock)
+    check(DT.needsYou([NeedsYouInput(kind: "text", text: "a text from Mom")], more: 0, clock: clock)
           == "Needs you today: a text from Mom.", "needs-you line with one item")
-    check(DayTimeline.needsYou([NeedsYouInput(kind: "plan", text: "Finish slides"), NeedsYouInput(kind: "mail", text: "“Lab feedback” from Dr. Patel")],
+    check(DT.needsYou([NeedsYouInput(kind: "plan", text: "Finish slides"), NeedsYouInput(kind: "mail", text: "“Lab feedback” from Dr. Patel")],
                                more: 0, clock: clock)
           == "Needs you today: Finish slides and “Lab feedback” from Dr. Patel.", "needs-you line joins two with and")
-    check(DayTimeline.needsYou([], more: 0, clock: clock) == nil, "nothing to list: no line, not an empty header")
-    check(DayTimeline.needsYou([NeedsYouInput(kind: "due", text: "nothing", due: at(15))], more: 0, clock: clock) == nil,
+    check(DT.needsYou([], more: 0, clock: clock) == nil, "nothing to list: no line, not an empty header")
+    check(DT.needsYou([NeedsYouInput(kind: "due", text: "nothing", due: at(15))], more: 0, clock: clock) == nil,
           "a junk title alone makes no line")
 
-    let structuredNeeds = DayTimeline.needsYouList([
+    let structuredNeeds = DT.needsYouList([
         NeedsYouInput(id: "late", kind: "overdue", text: "Pay rent", due: dayStart - 5 * hour),
         NeedsYouInput(id: "timed", kind: "due", text: "PA 2", due: at(23.5)),
         NeedsYouInput(id: "all-day", kind: "due", text: "Library book", due: at(0), allDay: true),
@@ -420,14 +453,14 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(structuredNeeds?.rows.map(\.overdue) == [true, false, false, false, false, false, false],
           "only overdue rows receive overdue emphasis")
     check(structuredNeeds?.more == 2, "structured needs-you retains the service's additional-item count")
-    check(DayTimeline.needsYouList([NeedsYouInput(kind: "due", text: "Date withheld")], more: -1, clock: clock)?.more == 0,
+    check(DT.needsYouList([NeedsYouInput(kind: "due", text: "Date withheld")], more: -1, clock: clock)?.more == 0,
           "structured needs-you never displays a negative additional-item count")
-    check(DayTimeline.needsYouList([NeedsYouInput(kind: "due", text: "nothing")], more: 4, clock: clock) == nil,
+    check(DT.needsYouList([NeedsYouInput(kind: "due", text: "nothing")], more: 4, clock: clock) == nil,
           "junk-only selected items do not create a needs-you section")
 
     // Each row's actions: Clear for any row the service fingerprinted, Mark done
     // only for a reminder it can complete; an older service's rows offer nothing.
-    let actionable = DayTimeline.needsYouList([
+    let actionable = DT.needsYouList([
         NeedsYouInput(id: "reminders:r", kind: "overdue", text: "Harbor verification timed 2113", due: dayStart - 5 * hour,
                       fingerprint: "f1", canComplete: true),
         NeedsYouInput(id: "email:m", kind: "mail", text: "“Lab feedback” from Dr. Patel", fingerprint: "f2"),
@@ -445,12 +478,24 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           && NeedsYouRowAction.markDone.accessibilityLabel("Pay rent") == "Mark “Pay rent” done in Reminders",
           "each action names its row for VoiceOver")
     check(NeedsYouRowAction.clear.help("x").contains("stays in Reminders"), "Clear says it never touches the reminder")
+    for action in NeedsYouRowAction.allCases {
+        vector("NeedsYouRowAction.title", ["self_": action], action.title)
+        vector("NeedsYouRowAction.progress", ["self_": action], action.progress)
+        vector("NeedsYouRowAction.path", ["self_": action], action.path)
+        vector("NeedsYouRowAction.accessibilityLabel", ["self_": action, "text": "Pay rent"], action.accessibilityLabel("Pay rent"))
+        vector("NeedsYouRowAction.help", ["self_": action, "text": "Pay rent"], action.help("Pay rent"))
+    }
+    for row in actionable?.rows ?? [] {
+        vector("NeedsYouRow.actions", ["self_": row], row.actions)
+        vector("NeedsYouRow.dismissalKey", ["self_": row], row.dismissalKey)
+        vector("NeedsYouRow.snoozeKey", ["self_": row], row.snoozeKey)
+    }
 
     // The Brief's rows: always CAL, MAIL, TEXTS and SOON; a source Harbor can't read is dim.
     let utc = TimeZone(identifier: "UTC")!
-    let light = DayLoad.assess(events: [], allDay: ["PA 2 [CMP-140-04]"], from: now, dayStart: dayStart, isToday: true, zone: utc)
+    let light = DL.assess(events: [], allDay: ["PA 2 [CMP-140-04]"], from: now, dayStart: dayStart, isToday: true, zone: utc)
     func mailOf(_ titles: [String]) -> [BriefNeed] { titles.map { BriefNeed(title: $0) } }
-    let lines = DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: []),
+    let lines = DT.briefLines(calendar: light, mail: (ready: true, needing: []),
                                        texts: (ready: true, needing: mailOf(["nothing"]) + [BriefNeed(title: "Jo: dinner at 7?", sender: "Jo")]),
                                        soon: .item(title: "NSU startup club", when: "Wed 6 PM", source: "calendar"))
     check(lines.map(\.tag) == ["CAL", "MAIL", "TEXTS", "SOON"], "four rows in order")
@@ -458,32 +503,32 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           && lines[1].text == "Nothing needs a reply" && lines[2].text == "Jo is waiting on you"
           && lines[3].source == .calendar && lines[3].trailing == "Wed 6 PM", "row contents: \(lines.map(\.text))")
     check(!lines.contains(where: \.muted), "synced sources are never dim")
-    let quiet = DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: []), texts: (ready: true, needing: mailOf(["nothing"])),
+    let quiet = DT.briefLines(calendar: light, mail: (ready: true, needing: []), texts: (ready: true, needing: mailOf(["nothing"])),
                                        soon: .nothing)
     check(quiet.map(\.text).suffix(2) == ["No texts need you", "Nothing in the next week"] && !quiet.contains(where: \.muted),
           "TEXTS and SOON stay with nothing to say")
-    let unsynced = DayTimeline.briefLines(calendar: nil, calendarUnsynced: true, mail: (ready: false, needing: mailOf(["x"])),
+    let unsynced = DT.briefLines(calendar: nil, calendarUnsynced: true, mail: (ready: false, needing: mailOf(["x"])),
                                           texts: (ready: false, needing: []), soon: .unknown)
     check(unsynced.map(\.tag) == ["CAL", "MAIL", "TEXTS", "SOON"] && unsynced.allSatisfy(\.muted)
           && unsynced.map(\.text) == ["Reading your calendar…", "Mail hasn't been checked yet",
                                       "Messages haven't been checked yet", "The week ahead hasn't loaded yet"],
           "unread sources keep the four rows, dim: \(unsynced.map(\.text))")
-    let noAccess = DayTimeline.briefLines(calendar: light, mail: nil, texts: (ready: false, needing: []), textsNeedAccess: true,
+    let noAccess = DT.briefLines(calendar: light, mail: nil, texts: (ready: false, needing: []), textsNeedAccess: true,
                                           soon: .nothing)[2]
     check(noAccess.text == "Texts need Full Disk Access" && !noAccess.muted, "missing Full Disk Access is said plainly, not 'not checked yet'")
-    check(DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: [
+    check(DT.briefLines(calendar: light, mail: (ready: true, needing: [
         BriefNeed(title: "Office hours", sender: "John", received: 2), BriefNeed(title: "Canceled: Office hours", sender: "John", received: 1)]),
         texts: nil, soon: .nothing)[1].text == "Canceled: John · Office hours ×2", "a cancellation isn't hidden by its original")
-    check(DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: [BriefNeed(title: "Private details omitted.")]),
+    check(DT.briefLines(calendar: light, mail: (ready: true, needing: [BriefNeed(title: "Private details omitted.")]),
                                  texts: nil, soon: .nothing)[1].text == "1 private email not shown", "only private mail: counted")
-    let unread = DayTimeline.briefLines(calendar: nil, mail: nil, texts: nil, soon: .nothing)
+    let unread = DT.briefLines(calendar: nil, mail: nil, texts: nil, soon: .nothing)
     check(unread.map(\.text) == ["Calendar hasn't been checked yet", "Mail hasn't been checked yet", "Messages haven't been checked yet",
                                  "Nothing in the next week"] && unread[0].muted && unread[1].muted && unread[2].muted,
           "no coverage (the workspace couldn't be read) is unknown, never off")
     // "Nothing on your calendar" only once the calendar came in empty: never while
     // it loads, after a read that timed out (not ready, no state), or when unknown.
     func cal(_ unsynced: Bool = false, access: SourceAccess? = nil, read: Bool = false) -> DayTimeline.BriefLine {
-        DayTimeline.briefLines(calendar: nil, calendarUnsynced: unsynced, calendarAccess: access, calendarRead: read,
+        DT.briefLines(calendar: nil, calendarUnsynced: unsynced, calendarAccess: access, calendarRead: read,
                                mail: nil, texts: nil, soon: .unknown)[0]
     }
     check(cal(read: true).text == "Nothing on your calendar" && !cal(read: true).muted, "a read, empty calendar says so")
@@ -496,7 +541,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(timedOut.text != "Nothing on your calendar" && timedOut.muted, "a read that timed out is never empty: \(timedOut.text)")
     check(cal().text == "Calendar hasn't been checked yet" && cal().muted, "unknown is never empty")
     // MAIL says what the top email is about; TEXTS says who is waiting, never what they wrote.
-    let described = DayTimeline.briefLines(calendar: nil, mail: (ready: true, needing: [
+    let described = DT.briefLines(calendar: nil, mail: (ready: true, needing: [
         BriefNeed(title: "Lab report", sender: "Lab partner", person: true, received: 100),
         BriefNeed(title: "Thesis meeting", sender: "Prof. Lee", person: true, received: 200),
         BriefNeed(title: "Tech Week starts today", sender: "NSU Events", received: 300)]),
@@ -505,7 +550,7 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(described[1].text == "Prof. Lee · Thesis meeting" && described[1].trailing == "+2 more",
           "MAIL from an older service leads with the newest person's email: \(described[1].text) \(described[1].trailing)")
     // With overviews: the gist and how many need you / are waiting, with nothing trailing.
-    let overviewed = DayTimeline.briefLines(calendar: nil, mail: (ready: true, needing: [
+    let overviewed = DT.briefLines(calendar: nil, mail: (ready: true, needing: [
         BriefNeed(title: "Lab report", sender: "Lab partner", person: true, received: 100),
         BriefNeed(title: "50% off everything", sender: "Shop", received: 300)]),
         texts: (ready: true, needing: [BriefNeed(title: "Mom: call me", sender: "Mom", received: 50)]),
@@ -513,41 +558,41 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(overviewed[1].text == "Mostly lab work and promos · 1 needs you" && overviewed[1].trailing.isEmpty
           && overviewed[2].text == "Mostly family check-ins · 1 waiting on you",
           "MAIL and TEXTS rows with overviews: \(overviewed[1].text) / \(overviewed[2].text)")
-    check(DayTimeline.briefLines(calendar: nil, mail: nil, texts: (ready: false, needing: []), textsNeedAccess: true,
+    check(DT.briefLines(calendar: nil, mail: nil, texts: (ready: false, needing: []), textsNeedAccess: true,
                                  textsOverview: "Quiet", soon: .nothing)[2].text == "Texts need Full Disk Access",
           "Full Disk Access wins over an overview")
     check(described[2].text == "Jo and Mom are waiting on you" && !described[2].text.contains("dinner"),
           "TEXTS names who is waiting, newest first: \(described[2].text)")
-    check(DayTimeline.briefLines(calendar: light, mail: nil, texts: nil, soon: .item(title: "nothing", when: "Fri", source: "reminders"))[3]
+    check(DT.briefLines(calendar: light, mail: nil, texts: nil, soon: .item(title: "nothing", when: "Fri", source: "reminders"))[3]
           .text == "Nothing in the next week", "a placeholder is never what's coming")
 
     // Plan time on an overdue reminder (the "Get doordash order" case): the task
     // keeps the reminder's due time as its origin, and a second tap adds nothing.
     let doordashDue = now - 16 * 86400
-    check(DayTimeline.planOrigin(due: doordashDue, now: now) == doordashDue, "an overdue reminder's task starts at its due time")
-    check(DayTimeline.planOrigin(due: now + 3600, now: now) == nil && DayTimeline.planOrigin(due: nil, now: now) == nil,
+    check(DT.planOrigin(due: doordashDue, now: now) == doordashDue, "an overdue reminder's task starts at its due time")
+    check(DT.planOrigin(due: now + 3600, now: now) == nil && DT.planOrigin(due: nil, now: now) == nil,
           "a reminder not yet due, or undated, gives no origin")
-    check(DayTimeline.alreadyPlanned("Get doordash order", tasks: [(title: "get  DoorDash order", active: true)])
-          && DayTimeline.alreadyPlanned("Reply to Jo", tasks: [(title: "Review: Reply to Jo", active: true)])
-          && !DayTimeline.alreadyPlanned("Get doordash order", tasks: [(title: "Get doordash order", active: false)])
-          && !DayTimeline.alreadyPlanned("Get doordash order", tasks: [(title: "Call the bank", active: true)]),
+    check(DT.alreadyPlanned("Get doordash order", tasks: [(title: "get  DoorDash order", active: true)])
+          && DT.alreadyPlanned("Reply to Jo", tasks: [(title: "Review: Reply to Jo", active: true)])
+          && !DT.alreadyPlanned("Get doordash order", tasks: [(title: "Get doordash order", active: false)])
+          && !DT.alreadyPlanned("Get doordash order", tasks: [(title: "Call the bank", active: true)]),
           "Plan time isn't offered twice for the same need")
     // Remove on a suggested block sends the item it came from, or each item a review covers.
     let removeOne = DayItem(id: "block:s", title: "PA 2", detail: "", start: at(14), end: at(15), style: .suggested,
                          evidenceID: "reminders:aaa")
-    check(DayTimeline.removalIDs(removeOne) == ["reminders:aaa"], "Remove sends the suggestion's item")
+    check(DT.removalIDs(removeOne) == ["reminders:aaa"], "Remove sends the suggestion's item")
     let removeGroup = DayItem(id: "block:g", title: "Review 2 emails", detail: "", start: at(14), end: at(15), style: .suggested,
                           evidenceID: "email:a", members: [DayMember(title: "A", evidenceID: "email:a"),
                                                            DayMember(title: "B", evidenceID: "email:b")])
-    check(DayTimeline.removalIDs(removeGroup) == ["email:a", "email:b"], "Remove on a grouped review sends every email in it")
-    check(DayTimeline.removalIDs(DayItem(id: "block:c", title: "Standup", detail: "", start: at(9), end: at(10),
+    check(DT.removalIDs(removeGroup) == ["email:a", "email:b"], "Remove on a grouped review sends every email in it")
+    check(DT.removalIDs(DayItem(id: "block:c", title: "Standup", detail: "", start: at(9), end: at(10),
                                          style: .calendar, evidenceID: "calendar:x")).isEmpty,
           "a calendar block is never removed as a suggestion")
-    check(DayTimeline.removedNotice(removeOne) == "Removed “PA 2” from your day", "Undo bar names what Remove took")
-    check(DayTimeline.removedNotice(removeGroup) == "Removed 2 emails from your day",
+    check(DT.removedNotice(removeOne) == "Removed “PA 2” from your day", "Undo bar names what Remove took")
+    check(DT.removedNotice(removeGroup) == "Removed 2 emails from your day",
           "Undo bar on a grouped review counts every email it brings back")
     func groupNotice(_ title: String) -> String {
-        DayTimeline.removedNotice(DayItem(id: "block:n", title: title, detail: "", start: at(14), end: at(15), style: .suggested,
+        DT.removedNotice(DayItem(id: "block:n", title: title, detail: "", start: at(14), end: at(15), style: .suggested,
                                           evidenceID: "x:a", members: [DayMember(title: "A", evidenceID: "x:a"),
                                                                        DayMember(title: "B", evidenceID: "x:b"),
                                                                        DayMember(title: "C", evidenceID: "x:c")]))
@@ -557,33 +602,33 @@ func dayChecks(_ check: (Bool, String) -> Void) {
           && groupNotice("Review 3 items · Alice") == "Removed 3 items from your day"
           && groupNotice("Review 3 emails · Alice") == "Removed 3 emails from your day",
           "Undo bar on a grouped review names the kind of item its title names")
-    check(DayTimeline.bringBackLabel(blocks: 0) == nil, "no Bring back entry when nothing today was removed")
-    check(DayTimeline.bringBackLabel(blocks: 1) == "Bring back today's removed suggestion"
-          && DayTimeline.bringBackLabel(blocks: 3) == "Bring back today's 3 removed suggestions",
+    check(DT.bringBackLabel(blocks: 0) == nil, "no Bring back entry when nothing today was removed")
+    check(DT.bringBackLabel(blocks: 1) == "Bring back today's removed suggestion"
+          && DT.bringBackLabel(blocks: 3) == "Bring back today's 3 removed suggestions",
           "Bring back counts today's removed blocks, which is all it restores")
-    check(DayTimeline.undoFailedNotice(stillShowing: true).contains("Try Undo again")
-          && DayTimeline.undoFailedNotice(stillShowing: false).contains("Bring it back"),
+    check(DT.undoFailedNotice(stillShowing: true).contains("Try Undo again")
+          && DT.undoFailedNotice(stillShowing: false).contains("Bring it back"),
           "a failed Undo of an older Remove doesn't promise its gone Undo bar")
-    check(DayTimeline.plannedTitle("Reply to Jo", review: true) == "Review: Reply to Jo"
-          && DayTimeline.plannedTitle("PA 2", review: false) == "PA 2", "planned titles")
+    check(DT.plannedTitle("Reply to Jo", review: true) == "Review: Reply to Jo"
+          && DT.plannedTitle("PA 2", review: false) == "PA 2", "planned titles")
 
     // Unmistakable bulk mail never counts as needing you, and the row says it was left out.
     let inbox = ["You're subscribed: The Download", "Can you review my draft?", "50% off everything",
                  "Weekly digest: CMP 140", "Lab moved to Thursday", "nothing"]
-    check(DayTimeline.mailNeedingYou(inbox) == ["Can you review my draft?", "Lab moved to Thursday"],
-          "newsletters, promos and placeholders are left out: \(DayTimeline.mailNeedingYou(inbox))")
-    let promos = DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: mailOf(inbox)), texts: nil, soon: .nothing)[1]
+    check(DT.mailNeedingYou(inbox) == ["Can you review my draft?", "Lab moved to Thursday"],
+          "newsletters, promos and placeholders are left out: \(DT.mailNeedingYou(inbox))")
+    let promos = DT.briefLines(calendar: light, mail: (ready: true, needing: mailOf(inbox)), texts: nil, soon: .nothing)[1]
     check(promos.text == "Can you review my draft?" && promos.trailing == "+1 more", "the MAIL row describes real mail: \(promos.text)")
-    check(DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: mailOf(["Can you review my draft?", "50% off everything"])),
+    check(DT.briefLines(calendar: light, mail: (ready: true, needing: mailOf(["Can you review my draft?", "50% off everything"])),
                                  texts: nil, soon: .nothing)[1].trailing == "+1 promo", "one email: the row names the promo it left out")
-    check(DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: mailOf(["Can you review my draft?"])), texts: nil,
+    check(DT.briefLines(calendar: light, mail: (ready: true, needing: mailOf(["Can you review my draft?"])), texts: nil,
                                  soon: .nothing)[1].trailing == "", "no promos, no note")
     for personal in ["Last chance to submit your thesis form", "Webinar slides for Thursday", "Tech Week starts today",
                      "Don't miss the lab meeting", "Re: project offer", "Meeting with Jo", "This week in CMP 140"] {
-        check(!DayTimeline.isBulkMail(personal), "a subject a person could write still counts: \(personal)")
+        check(!DT.isBulkMail(personal), "a subject a person could write still counts: \(personal)")
     }
-    check(DayTimeline.isBulkMail("Last chance: 20% off") && DayTimeline.isBulkMail("Our October newsletter")
-          && DayTimeline.isBulkMail("Thanks for subscribing!"), "unmistakable bulk mail")
+    check(DT.isBulkMail("Last chance: 20% off") && DT.isBulkMail("Our October newsletter")
+          && DT.isBulkMail("Thanks for subscribing!"), "unmistakable bulk mail")
 
     briefSummaryChecks(check, dayStart: dayStart, now: now)
 
@@ -591,13 +636,14 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     dayWeekChecks(check, dayStart: dayStart, now: now)
     weekRouteChecks(check)
     dayNextChecks(check, dayStart: dayStart, clock: clock)
+    timelineLinuxCases(check)
 
     // How busy the calendar is: one verdict for the CAL line and the lede.
     func event(_ title: String, _ start: Double, _ end: Double?) -> DayLoad.Event {
         DayLoad.Event(title: title, start: at(start), end: end.map(at))
     }
     func load(_ events: [DayLoad.Event], allDay: [String] = [], from: Double = at(8), isToday: Bool = true) -> DayLoad {
-        DayLoad.assess(events: events, allDay: allDay, from: from, dayStart: dayStart, isToday: isToday, zone: utc)
+        DL.assess(events: events, allDay: allDay, from: from, dayStart: dayStart, isToday: isToday, zone: utc)
     }
     let free = load([], isToday: false)
     check(free.verdict == .free && free.summary == "Free all day", "free: \(free.summary)")
@@ -632,20 +678,20 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     check(backwards.uncertain && backwards.meetings == 1, "an end before the start counts as an hour and reads about")
     let nested = load([event("Workshop", 13, 16), event("Talk", 13.5, 14)])
     check(nested.summary.hasSuffix("1–4 PM"), "a nested meeting doesn't reverse the span: \(nested.summary)")
-    check(DayTimeline.lede(weekday: "Friday", isToday: true, load: nil, dueToday: [], overdue: [], next: nil)
+    check(DT.lede(weekday: "Friday", isToday: true, load: nil, dueToday: [], overdue: [], next: nil)
           == "It's Friday. Nothing needs you right now.", "no calendar, no verdict")
-    check(DayTimeline.lede(weekday: "Sunday", isToday: false, load: free.verdict, dueToday: [], overdue: [], next: nil)
+    check(DT.lede(weekday: "Sunday", isToday: false, load: free.verdict, dueToday: [], overdue: [], next: nil)
           .hasPrefix("A free Sunday.") && free.summary.hasPrefix("Free"), "the lede and the line share the word")
     let la = TimeZone(identifier: "America/Los_Angeles")!
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = la
     let springForward = cal.date(from: DateComponents(year: 2027, month: 3, day: 14))!.timeIntervalSince1970
-    check(DayLoad.at(9, springForward, la) - springForward == 8 * 3600, "9 AM on the spring-forward day is 8 hours after midnight")
-    check(DayLoad.union([(1, 3), (2, 5), (7, 8), (8, 9)]).map { [$0.0, $0.1] } == [[1, 5], [7, 9]], "union merges touching spans")
-    check(DayLoad.span(at(10), at(16), zone: utc) == "10 AM–4 PM" && DayLoad.span(at(13), at(17.5), zone: utc) == "1–5:30 PM",
+    check(DL.at(9, springForward, la) - springForward == 8 * 3600, "9 AM on the spring-forward day is 8 hours after midnight")
+    check(DL.union([(1, 3), (2, 5), (7, 8), (8, 9)]).map { [$0.0, $0.1] } == [[1, 5], [7, 9]], "union merges touching spans")
+    check(DL.span(at(10), at(16), zone: utc) == "10 AM–4 PM" && DL.span(at(13), at(17.5), zone: utc) == "1–5:30 PM",
           "spans")
     let gb = Locale(identifier: "en_GB")
-    check(DayLoad.span(at(13), at(17.5), zone: utc, locale: gb) == "13:00–17:30" && DayLoad.clock(at(9), zone: utc, locale: gb) == "09:00",
+    check(DL.span(at(13), at(17.5), zone: utc, locale: gb) == "13:00–17:30" && DL.clock(at(9), zone: utc, locale: gb) == "09:00",
           "a 24-hour locale drops AM/PM")
     check(HarborClock.hour(15, locale: gb) == "15:00" && HarborClock.hour(15, locale: HarborClock.fixedLocale) == "3 PM"
           && HarborClock.hour(0, locale: HarborClock.fixedLocale) == "12 AM", "hour labels follow the locale")
@@ -661,17 +707,17 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     let studyBlock = studied.items.first { $0.id == "block:study-block:canvas:1:2" }
     check(studyBlock?.style == .task && studyBlock?.detail == "Study block · 45 min" && studyBlock?.taskID == nil,
           "a study block is a plan row, not a calendar event: \(studyBlock?.detail ?? "missing")")
-    check(studyBlock.map { DayTimeline.agendaDetail($0, now: now, isToday: true, clock: clock) } == "Study block · 45 min",
+    check(studyBlock.map { DT.agendaDetail($0, now: now, isToday: true, clock: clock) } == "Study block · 45 min",
           "a study block's agenda line names it")
     let studyDue = studied.items.first { $0.id == "need:study:canvas:1:2" }
     check(studyDue?.style == .needsYou && studyDue?.detail == "Due 23:59 · Needs you" && studyDue?.due == at(23 + 59.0 / 60),
           "a school deadline is due at its time: \(studyDue?.detail ?? "missing")")
-    let schoolLines = DayTimeline.briefLines(calendar: light, mail: (ready: true, needing: []), texts: (ready: true, needing: []),
+    let schoolLines = DT.briefLines(calendar: light, mail: (ready: true, needing: []), texts: (ready: true, needing: []),
                                              soon: .nothing, school: " 2 due today: Lab 5 (CS 101), Essay draft ")
     check(schoolLines.map(\.tag) == ["CAL", "SCHOOL", "MAIL", "TEXTS", "SOON"]
           && schoolLines[1].text == "2 due today: Lab 5 (CS 101), Essay draft" && !schoolLines[1].muted,
           "SCHOOL follows CAL when school work is due: \(schoolLines.map(\.tag))")
-    check(DayTimeline.briefLines(calendar: light, mail: nil, texts: nil, soon: .nothing, school: "  ").map(\.tag)
+    check(DT.briefLines(calendar: light, mail: nil, texts: nil, soon: .nothing, school: "  ").map(\.tag)
             == ["CAL", "MAIL", "TEXTS", "SOON"], "no school line when nothing is due")
     let schoolGlance = BriefTiles.glance(schoolLines, mailProse: nil)
     check(schoolGlance.map(\.leading) == ["School", "Mail", "Texts"] && schoolGlance.first?.id == "glance-SCHOOL",
@@ -820,6 +866,11 @@ func dayChecks(_ check: (Bool, String) -> Void) {
     let oddReview = try? JSONDecoder().decode(SchoolReview.self, from: Data(#"{"minutes": "soon", "pages": []}"#.utf8))
     check(oddReview?.label == "Review (15 min)" && oddReview?.offered == false, "odd minutes read as 15; no pages, no review")
     studyBlockCalendarChecks(check)
+    linuxStudyVectors(check)
+    linuxStudyBlockVectors(check)
+    linuxClockVectors(check)
+    linuxSourceVectors(check)
+    linuxDayActionVectors(check)
 }
 
 /// "Add to calendar" on a study block: which rows offer it, the request, and the state machine.
@@ -994,7 +1045,7 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
         DayTodoInput(id: "old", title: "Renew library book", source: "reminders", due: dayStart - 30 * hour),
         DayTodoInput(id: "junk", title: "n/a", source: "notes"),
     ]
-    let timeline = DayTimeline.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now,
+    let timeline = DT.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now,
                                      dayStart: dayStart, dayEnd: dayEnd, workStart: at(9), workEnd: at(18),
                                      isToday: true, clock: clock, dayClock: dayClock, todos: todos)
     func item(_ id: String) -> DayItem? { timeline.items.first { $0.id == "todo:" + id } }
@@ -1017,22 +1068,22 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
     check(item("dup") == nil, "a to-do a reminder already draws is not drawn twice")
     check(item("dateonly") == nil && item("eod") == nil, "midnight and end-of-day times are date-only, not times")
     check(item("junk") == nil, "placeholder titles never draw")
-    check(DayTimeline.gutter(tj!, clock: clock) == ("17:30", "Due")
-          && DayTimeline.agendaDetail(tj!, now: now, isToday: true, clock: clock) == "Reminders",
+    check(DT.gutter(tj!, clock: clock) == ("17:30", "Due")
+          && DT.agendaDetail(tj!, now: now, isToday: true, clock: clock) == "Reminders",
           "an errand is listed at its due time, with where it came from")
-    check(DayTimeline.gutter(jo!, clock: clock) == ("16:15", "")
-          && DayTimeline.agendaDetail(jo!, now: now, isToday: true, clock: clock) == "Texts · Jo",
+    check(DT.gutter(jo!, clock: clock) == ("16:15", "")
+          && DT.agendaDetail(jo!, now: now, isToday: true, clock: clock) == "Texts · Jo",
           "a call is listed at its time, with who it's with")
     check(timeline.to >= at(19), "the lane still reaches the last block")
 
     // Not today: a to-do still draws at its time, without an overdue.
-    let other = DayTimeline.build(blocks: [], allDay: [], needs: [], caught: [], now: now, dayStart: dayStart,
+    let other = DT.build(blocks: [], allDay: [], needs: [], caught: [], now: now, dayStart: dayStart,
                                   dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: false,
                                   clock: clock, dayClock: dayClock, todos: [todos[5]])
     check(other.items.first?.style == .todo && other.items.first?.start == at(9.5),
           "on another day, a to-do due at 10 is drawn by 10, not as overdue")
     // No to-dos: the build is what it was.
-    let none = DayTimeline.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now, dayStart: dayStart,
+    let none = DT.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now, dayStart: dayStart,
                                  dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true,
                                  clock: clock, dayClock: dayClock)
     check(!none.items.contains { $0.style == .todo }, "without to-dos nothing new is drawn")
@@ -1043,17 +1094,17 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
                         DayTodoInput(id: "x", title: "Text Jo back", source: "messages", who: "Jo", due: nil, dueLabel: "", kind: "", done: false),
                         DayTodoInput(id: "r", title: "Buy stamps", source: "reminders", who: "", due: nil, dueLabel: "", kind: "", done: false)]
     let reviews = [(id: "g", title: "Review 8 emails · Orientation team +5", reason: ""), (id: "p", title: "Problem set 4", reason: "")]
-    let leaving = DayTimeline.stillToFit(todos: messageTodos, unscheduled: reviews, blocks: [], now: 0, dayStart: 0, dayEnd: 86_400,
+    let leaving = DT.stillToFit(todos: messageTodos, unscheduled: reviews, blocks: [], now: 0, dayStart: 0, dayEnd: 86_400,
                                          isToday: true, leavingMessages: true, dayClock: { _ in "" })
     check(leaving.map(\.title) == ["Problem set 4", "Buy stamps"], "Day leaves emails, texts and grouped mail reviews to the Brief")
-    let keeping = DayTimeline.stillToFit(todos: messageTodos, unscheduled: reviews, blocks: [], now: 0, dayStart: 0, dayEnd: 86_400,
+    let keeping = DT.stillToFit(todos: messageTodos, unscheduled: reviews, blocks: [], now: 0, dayStart: 0, dayEnd: 86_400,
                                          isToday: true, dayClock: { _ in "" })
     check(keeping.count == 5, "without it, Still to fit lists them as before")
-    check(DayTimeline.isMessageReview("Review 3 messages · Jo") && !DayTimeline.isMessageReview("Review 3 notes")
-            && !DayTimeline.isMessageReview("Review: lecture notes"), "only a grouped email or message review is mail")
-    check(DayTimeline.messagesWaitingLine(1) == "1 email or text waits in the Brief"
-            && DayTimeline.messagesWaitingLine(6) == "6 emails and texts wait in the Brief", "Day says how many wait in the Brief")
-    let fit = DayTimeline.stillToFit(
+    check(DT.isMessageReview("Review 3 messages · Jo") && !DT.isMessageReview("Review 3 notes")
+            && !DT.isMessageReview("Review: lecture notes"), "only a grouped email or message review is mail")
+    check(DT.messagesWaitingLine(1) == "1 email or text waits in the Brief"
+            && DT.messagesWaitingLine(6) == "6 emails and texts wait in the Brief", "Day says how many wait in the Brief")
+    let fit = DT.stillToFit(
         todos: todos, unscheduled: [(id: "t1", title: "Essay outline", reason: "Needs 45 min; the largest gap is 30 min"),
                                     (id: "t2", title: "nothing", reason: "")],
         blocks: blocks, needs: needs, now: now, dayStart: dayStart, dayEnd: dayEnd, isToday: true, dayClock: dayClock)
@@ -1068,32 +1119,32 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
           "an earlier day's to-do is overdue: \(fit[4].detail)")
     check(!fit.contains { ["todo:mom", "todo:jo", "todo:lecture", "todo:done", "todo:dup", "todo:junk"].contains($0.id) },
           "tomorrow's, timed, calendar, done, duplicate and placeholder to-dos aren't still to fit")
-    let elsewhere = DayTimeline.stillToFit(todos: todos, unscheduled: [], blocks: [], now: now, dayStart: dayStart,
+    let elsewhere = DT.stillToFit(todos: todos, unscheduled: [], blocks: [], now: now, dayStart: dayStart,
                                            dayEnd: dayEnd, isToday: false, dayClock: dayClock)
     check(!elsewhere.contains { $0.id == "todo:old" }, "another day shows no overdue to-dos")
 
     // An overdue reminder the agenda draws, with its Plan time, isn't also still to fit.
     let backlog = (0..<5).map { DayNeedInput(id: "old\($0)", title: "Backlog \($0)", source: "reminders", due: dayStart - Double($0 + 1) * hour) }
     let asTodos = backlog.map { DayTodoInput(id: "t" + $0.id, title: $0.title, source: "reminders", due: $0.due) }
-    let drawnOnce = DayTimeline.stillToFit(todos: Array(asTodos.prefix(3)), unscheduled: [], blocks: [], needs: Array(backlog.prefix(3)),
+    let drawnOnce = DT.stillToFit(todos: Array(asTodos.prefix(3)), unscheduled: [], blocks: [], needs: Array(backlog.prefix(3)),
                                            now: now, dayStart: dayStart, dayEnd: dayEnd, isToday: true, dayClock: dayClock)
     check(drawnOnce.isEmpty, "overdue reminders listed by name aren't repeated: \(drawnOnce.map(\.id))")
-    let folded = DayTimeline.stillToFit(todos: asTodos, unscheduled: [], blocks: [], needs: backlog, now: now, dayStart: dayStart,
+    let folded = DT.stillToFit(todos: asTodos, unscheduled: [], blocks: [], needs: backlog, now: now, dayStart: dayStart,
                                         dayEnd: dayEnd, isToday: true, dayClock: dayClock)
     check(folded.map(\.id) == ["todo:told2", "todo:told3", "todo:told4"],
           "those folded into \"N more overdue\" keep their row: \(folded.map(\.id))")
-    let anotherDay = DayTimeline.stillToFit(todos: [], unscheduled: [(id: "t", title: "Backlog 0", reason: "")], blocks: [], needs: backlog,
+    let anotherDay = DT.stillToFit(todos: [], unscheduled: [(id: "t", title: "Backlog 0", reason: "")], blocks: [], needs: backlog,
                                             now: now, dayStart: dayStart, dayEnd: dayEnd, isToday: false, dayClock: dayClock)
     check(anotherDay.map(\.id) == ["task:t"], "another day's agenda draws no overdue, so nothing is taken out")
 
     // The 2026-11-04 Day: an event and a kept review block, no backlog or repeat left, so
     // the summary counts two and ends at the block.
-    let settled = DayTimeline.build(blocks: [DayBlockInput(id: "a", title: "Attendance", start: now - 15 * 60, end: nil, kind: "calendar"),
+    let settled = DT.build(blocks: [DayBlockInput(id: "a", title: "Attendance", start: now - 15 * 60, end: nil, kind: "calendar"),
                                              DayBlockInput(id: "r", title: "Review 8 emails · Ana, Ben +1", start: now + 60, end: now + 60 + 45 * 60,
                                                            kind: "task", taskID: "r")],
                                     allDay: [], needs: [], caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd,
                                     workStart: at(9), workEnd: at(18), isToday: true, clock: clock, dayClock: dayClock)
-    let settledBlurb = DayTimeline.blurb(settled, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+    let settledBlurb = DT.blurb(settled, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
     check(settledBlurb.contains("on the clock") && !settledBlurb.contains("overdue") && !settledBlurb.contains("suggested")
           && settledBlurb.contains("Clear after " + clock(now + 60 + 45 * 60)), "summary after both fixes: \(settledBlurb)")
 
@@ -1102,7 +1153,7 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
     // a time (school work due tonight, a to-do due by then). It once counted
     // only the event and the block and said "nothing else planned".
     let schoolDue = DayNeedInput(id: "cs101-hw", title: "CS 101 problem set", source: "study", due: now + 5 * 3600)
-    let counted = DayTimeline.build(
+    let counted = DT.build(
         blocks: [DayBlockInput(id: "e", title: "Office hours", start: now + 1800, end: now + 3600, kind: "calendar"),
                  DayBlockInput(id: "study-block:cs101:1", title: "Study: CS 101", start: now + 2 * 3600, end: now + 3 * 3600, kind: "study")],
         allDay: [], needs: [schoolDue],
@@ -1111,23 +1162,23 @@ func dayTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
         clock: clock, dayClock: dayClock,
         todos: [DayTodoInput(id: "call", title: "Call the lab", source: "mail", due: now + 3 * 3600 + 1800, kind: "call"),
                 DayTodoInput(id: "form", title: "Send the QNT 210 form", source: "mail", due: now + 4 * 3600 + 1800)])
-    check(counted.items.filter(DayTimeline.isOnTheClock).count == 4 && counted.items.filter(DayTimeline.isDueBy).count == 2,
+    check(counted.items.filter(DT.isOnTheClock).count == 4 && counted.items.filter(DT.isDueBy).count == 2,
           "the agenda draws four at a time and two due: \(counted.items.map { ($0.id, $0.style) })")
-    let countedBlurb = DayTimeline.blurb(counted, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+    let countedBlurb = DT.blurb(counted, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
     check(countedBlurb.hasPrefix("Four things on the clock and two due today."), "the summary counts the agenda: \(countedBlurb)")
-    check(DayTimeline.clockAndDue(0, 1, isToday: false) == "one thing due that day, nothing on the clock"
-          && DayTimeline.clockAndDue(1, 3, isToday: true) == "one thing on the clock and three due today",
+    check(DT.clockAndDue(0, 1, isToday: false) == "one thing due that day, nothing on the clock"
+          && DT.clockAndDue(1, 3, isToday: true) == "one thing on the clock and three due today",
           "the count's words")
 
     // Sources and kinds.
-    check(DayTimeline.sourceSymbol("mail") == "envelope" && DayTimeline.sourceSymbol("messages") == "message"
-          && DayTimeline.sourceSymbol("calendar") == "calendar" && DayTimeline.sourceSymbol("reminders") == "checklist"
-          && DayTimeline.sourceSymbol("notes") == "note.text" && DayTimeline.sourceSymbol("other") == "circle.dashed",
+    check(DT.sourceSymbol("mail") == "envelope" && DT.sourceSymbol("messages") == "message"
+          && DT.sourceSymbol("calendar") == "calendar" && DT.sourceSymbol("reminders") == "checklist"
+          && DT.sourceSymbol("notes") == "note.text" && DT.sourceSymbol("other") == "circle.dashed",
           "one SF Symbol per source")
-    check(DayTimeline.happensAtTime("Meeting") && !DayTimeline.happensAtTime("errand"), "which kinds start at their time")
-    check(DayTimeline.todoKey("Go to Trader Joe's!") == DayTimeline.todoKey("go to trader joes"), "titles compare loosely")
-    check(DayTimeline.isTimed(at(9), dayStart: dayStart, dayEnd: dayEnd) && !DayTimeline.isTimed(dayStart, dayStart: dayStart, dayEnd: dayEnd)
-          && !DayTimeline.isTimed(dayEnd - 59, dayStart: dayStart, dayEnd: dayEnd), "timed versus date-only")
+    check(DT.happensAtTime("Meeting") && !DT.happensAtTime("errand"), "which kinds start at their time")
+    check(DT.todoKey("Go to Trader Joe's!") == DT.todoKey("go to trader joes"), "titles compare loosely")
+    check(DT.isTimed(at(9), dayStart: dayStart, dayEnd: dayEnd) && !DT.isTimed(dayStart, dayStart: dayStart, dayEnd: dayEnd)
+          && !DT.isTimed(dayEnd - 59, dayStart: dayStart, dayEnd: dayEnd), "timed versus date-only")
     briefTodoChecks(check, dayStart: dayStart, dayEnd: dayEnd, now: now, clock: clock, dayClock: dayClock)
     firstDayChecks(check, dayStart: dayStart, dayEnd: dayEnd, now: now, clock: clock, dayClock: dayClock)
 }
@@ -1140,7 +1191,7 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
     let hour = 3600.0
     func at(_ h: Double) -> Double { dayStart + h * hour }
     func build(_ blocks: [DayBlockInput], needs: [DayNeedInput] = [], allDay: [String] = []) -> DayTimeline {
-        DayTimeline.build(blocks: blocks, allDay: allDay, needs: needs, caught: [], now: now, dayStart: dayStart,
+        DT.build(blocks: blocks, allDay: allDay, needs: needs, caught: [], now: now, dayStart: dayStart,
                           dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true, clock: clock, dayClock: dayClock)
     }
 
@@ -1154,7 +1205,7 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
     check(titled.items.map(\.title) == ["1:1", "☕️", "(untitled)"],
           "letterless calendar titles stay, blank reads (untitled), placeholder words go: \(titled.items.map(\.title))")
     check(titled.allDay == ["🎂", "(untitled)"], "all-day calendar titles are never dropped")
-    let load = DayLoad.assess(events: [.init(title: "1:1", start: at(14), end: at(14.5))], allDay: [], from: now,
+    let load = DL.assess(events: [.init(title: "1:1", start: at(14), end: at(14.5))], allDay: [], from: now,
                               dayStart: dayStart, isToday: true, zone: TimeZone(identifier: "UTC")!)
     check(load.meetings == 1 && load.summary.contains("1:1"), "DayLoad counts a \"1:1\": \(load.summary)")
 
@@ -1164,19 +1215,19 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
     let overdue = crowded.items.filter { $0.style == .overdue }
     check(overdue.count == DayTimeline.maxOverdueShown, "at most three overdue blocks: \(overdue.map(\.title))")
     check(overdue.contains { $0.id == "need:overdue-more" && $0.title == "4 more overdue" }, "the rest as one block: \(overdue.map(\.title))")
-    check(DayTimeline.blurb(crowded, needs: backlog, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+    check(DT.blurb(crowded, needs: backlog, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
             .hasPrefix("Six overdue reminders to look at"),
-          "a backlog is counted, never \"the main thing today\": \(DayTimeline.blurb(crowded, needs: backlog, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart))")
+          "a backlog is counted, never \"the main thing today\": \(DT.blurb(crowded, needs: backlog, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart))")
     let mixed = backlog + [DayNeedInput(id: "t", title: "Essay", source: "reminders", due: at(20))]
-    check(DayTimeline.blurb(build([], needs: mixed), needs: mixed, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+    check(DT.blurb(build([], needs: mixed), needs: mixed, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
             .hasPrefix("Essay is the main thing today."), "what's due today leads, not the oldest overdue")
 
     // An unread calendar: never "Nothing is planned".
     let empty = build([])
     let cantRead = "Harbor can't read your calendar. Open Allow… to let it. If Calendars is already on in System Settings, press Start over, then Allow."
-    check(DayTimeline.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, calendar: .unread)
+    check(DT.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, calendar: .unread)
             == cantRead, "an unread calendar is named")
-    check(DayTimeline.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+    check(DT.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
             == "Nothing is planned for the rest of today.", "a read, empty calendar is an honest all-clear")
     // Reminders still coming in, or not read, or no workspace: the calendar's part
     // only, never "nothing is due", "nothing planned" or "Clear after".
@@ -1184,17 +1235,17 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
     let oneEvent = build([DayBlockInput(id: "coffee", title: "Coffee", start: at(14), end: at(14.5), kind: "calendar")])
     for state in [DayDueState.reading, .unread] {
         for timeline in [empty, oneEvent] {
-            let line = DayTimeline.blurb(timeline, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
+            let line = DT.blurb(timeline, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
                                          due: state)
             check(!dueClaims.contains { line.contains($0) }, "no all-clear for what's due before it is read: \(line)")
             check(line.contains("Harbor is still reading your reminders.") == (state == .reading),
                   "reading Reminders says so; an unread source has its own row: \(line)")
         }
     }
-    check(DayTimeline.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, due: .reading)
+    check(DT.blurb(empty, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, due: .reading)
             == "Nothing on the calendar for the rest of today. Harbor is still reading your reminders.",
           "an empty calendar while Reminders come in")
-    check(DayTimeline.blurb(oneEvent, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, due: .unread)
+    check(DT.blurb(oneEvent, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart, due: .unread)
             == "One thing on the clock for the rest of today.", "one event, what's due unknown")
     let remindersSyncing = SourceAccess(source: "reminders", ready: false, state: "syncing")
     check(DayDueState.of(reminders: remindersSyncing, workspaceRead: true) == .reading
@@ -1203,13 +1254,24 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
           && DayDueState.of(reminders: SourceAccess(source: "reminders", ready: true), workspaceRead: true) == .read
           && DayDueState.of(reminders: nil, workspaceRead: true) == .read,
           "what's due is known once Reminders are read and the workspace was built")
+    let remindersReady = SourceAccess(source: "reminders", ready: true)
+    let remindersDown = SourceAccess(source: "reminders", ready: false)
+    for (access, workspace) in [(remindersSyncing, true), (remindersDown, true), (remindersReady, false), (remindersReady, true)] {
+        vector("DayDueState.of", ["reminders": access, "workspaceRead": workspace], DayDueState.of(reminders: access, workspaceRead: workspace))
+    }
+    vector("DayDueState.of", ["reminders": nil, "workspaceRead": true], DayDueState.of(reminders: nil, workspaceRead: true))
+    vector("DayDueState.of", ["reminders": nil, "workspaceRead": false], DayDueState.of(reminders: nil, workspaceRead: false))
+    for state in [DayDueState.read, .reading, .unread] {
+        vector("DayDueState.isRead", ["self_": state], state.isRead)
+        vector("DayDueState.summaryLine", ["self_": state], state.summaryLine)
+    }
     noCalendarChecks(check, build: { build($0, needs: $1, allDay: $2) }, at: at, now: now, dayStart: dayStart, dayEnd: dayEnd, clock: clock, cantRead: cantRead)
 
     // The lede gives an all-clear only for what was read.
-    check(DayTimeline.lede(weekday: "Monday", isToday: true, load: nil, dueToday: [], overdue: [], next: nil,
+    check(DT.lede(weekday: "Monday", isToday: true, load: nil, dueToday: [], overdue: [], next: nil,
                            unread: ["calendar", "reminders"]) == "It's Monday. Harbor can't see your calendar and reminders yet.",
           "the lede names unread sources")
-    check(DayTimeline.lede(weekday: "Monday", isToday: true, load: .free, dueToday: [], overdue: [], next: nil)
+    check(DT.lede(weekday: "Monday", isToday: true, load: .free, dueToday: [], overdue: [], next: nil)
             == "A free Monday. Nothing needs you right now.", "the all-clear stays when everything was read")
 
     // Which source, and the one setting that fixes it.
@@ -1236,16 +1298,16 @@ func firstDayChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: D
             == "Calendar access is off for Harbor.", "the service's sentence is the detail")
     check(SourceAccess.cantSee(["email", "messages", "calendar"]) == "Harbor can't see your mail, texts and calendar yet.",
           "unread sources in one sentence")
-    let cal = DayTimeline.briefLines(calendar: nil, calendarAccess: calendarOff, mail: nil, texts: nil,
+    let cal = DT.briefLines(calendar: nil, calendarAccess: calendarOff, mail: nil, texts: nil,
                                      mailAccess: SourceAccess(source: "email", ready: false, blocked: "mail_closed"), soon: .unknown)
     check(cal[0].text == "Harbor can't see your calendar yet" && cal[0].muted, "the CAL row says why: \(cal[0].text)")
     check(cal[1].text == "Harbor reads Mail while Mail is open", "the MAIL row says why: \(cal[1].text)")
 
     // Planner reasons in plain words; no "Pin one" on the notch.
-    check(DayTimeline.plainReason("It's after your working hours") == "it's after your working hours", "after hours")
-    check(DayTimeline.plainWarning("All-day calendar events may reserve this day. Flexible tasks stay unscheduled; choose to plan the day anyway or pin a task.")?
+    check(DT.plainReason("It's after your working hours") == "it's after your working hours", "after hours")
+    check(DT.plainWarning("All-day calendar events may reserve this day. Flexible tasks stay unscheduled; choose to plan the day anyway or pin a task.")?
             .contains("Pin") == false, "the all-day warning never asks the notch user to pin")
-    check(DayTimeline.afterHoursLine(start: 540, end: 1080) == "It's after your working hours (9 AM–6 PM), so nothing new is placed today.",
+    check(DT.afterHoursLine(start: 540, end: 1080) == "It's after your working hours (9 AM–6 PM), so nothing new is placed today.",
           "after-hours line names the hours")
 }
 
@@ -1355,6 +1417,58 @@ func dayWeekChecks(_ check: (Bool, String) -> Void, dayStart: Double, now: Doubl
               == [1, 1, 1, 1, 1, 2, 1]
           && DayWeek.weights(weekLoad, full: true) == Array(repeating: 1, count: 7),
           "compact: the shown day twice as wide, before and after its load; full: equal")
+
+    // Linux vectors: the same calls, as the Python port is held to them.
+    var newYork = Calendar(identifier: .gregorian)
+    newYork.timeZone = TimeZone(identifier: "America/New_York")!
+    var newYorkMonday = newYork
+    newYorkMonday.firstWeekday = 2
+    // Weeks holding a clock change: the days keep their midnights.
+    let springWeek = newYork.date(from: DateComponents(year: 2026, month: 3, day: 11, hour: 12))!
+    let fallWeek = newYork.date(from: DateComponents(year: 2026, month: 11, day: 4, hour: 12))!
+    let zones = [(saturday, monday), (saturday, sunday), (sundayShown, monday), (thursdayAhead, fromToday), (monthEnd, monday),
+                 (monthEnd, sunday), (springWeek, newYork), (fallWeek, newYorkMonday), (springWeek, newYorkMonday)]
+    for (shownDay, calendar) in zones {
+        let cal = weekCalendarVector(calendar)
+        let dates = DayWeek.dates(containing: shownDay, calendar: calendar)
+        vector("DayWeek.dates", ["containing": shownDay, "calendar": cal], dates)
+        vector("DayWeek.start", ["of": shownDay, "calendar": cal], DayWeek.start(of: shownDay, calendar: calendar))
+        vector("DayWeek.keys", ["dates": dates, "calendar": cal], DayWeek.keys(dates, calendar: calendar))
+        let plain = DayWeek.cards(shown: shownDay, today: saturday, calendar: calendar, shownLoad: nil)
+        vector("DayWeek.cards", ["shown": shownDay, "today": saturday, "calendar": cal, "shownLoad": nil, "weekLoads": [String: DayLoadBar]()],
+               plain)
+        for card in plain { vector("DayWeek.spoken", ["card": card], DayWeek.spoken(card)) }
+        let loaded = DayWeek.cards(shown: shownDay, today: saturday, calendar: calendar, shownLoad: bar(3, 2),
+                                   weekLoads: [plain[0].day: load, plain[1].day: bar(0, 0), plain[3].day: bar(0, 4)])
+        vector("DayWeek.cards", ["shown": shownDay, "today": saturday, "calendar": cal, "shownLoad": bar(3, 2),
+                                 "weekLoads": [plain[0].day: load, plain[1].day: bar(0, 0), plain[3].day: bar(0, 4)]], loaded)
+        for card in loaded { vector("DayWeek.spoken", ["card": card], DayWeek.spoken(card)) }
+        vector("DayWeek.fullRow", ["cards": plain], DayWeek.fullRow(plain))
+        vector("DayWeek.fullRow", ["cards": loaded], DayWeek.fullRow(loaded))
+        for full in [false, true] {
+            vector("DayWeek.weights", ["cards": loaded, "full": full], DayWeek.weights(loaded, full: full))
+        }
+        for latched in [nil, false, true] as [Bool?] {
+            vector("DayWeek.full", ["latched": latched, "cards": loaded], DayWeek.full(latched: latched, cards: loaded))
+        }
+    }
+    vector("DayWeek.spans", ["blocks": blocks, "dayStart": dayStart, "dayEnd": at(24)], spans)
+    vector("DayWeek.span", ["workStart": at(9), "workEnd": at(17), "spans": spans, "dayStart": dayStart, "dayEnd": at(24)], span)
+    vector("DayWeek.span", ["workStart": at(9.5), "workEnd": at(17.25), "spans": [(start: Double, end: Double)](), "dayStart": dayStart,
+                            "dayEnd": at(24)], narrowSpan)
+    vector("DayWeek.span", ["workStart": at(7.5), "workEnd": at(10), "spans": [(start: at(5.25), end: at(6))], "dayStart": dayStart,
+                            "dayEnd": at(24)],
+           DayWeek.span(workStart: at(7.5), workEnd: at(10), spans: [(start: at(5.25), end: at(6))], dayStart: dayStart, dayEnd: at(24)))
+    for now in [Double?.none, at(7), at(12), at(30)] {
+        vector("DayWeek.load", ["onClock": 3, "due": 2, "spans": spans, "span": span, "now": now],
+               DayWeek.load(onClock: 3, due: 2, spans: spans, span: span, now: now))
+    }
+    vector("DayWeek.load", ["onClock": 0, "due": 0, "spans": [(start: Double, end: Double)](), "span": span, "now": at(10)],
+           DayWeek.load(onClock: 0, due: 0, spans: [], span: span, now: at(10)))
+    for shape in [bar(3, 2), bar(3, 0), bar(0, 2), bar(0, 0), bar(1, 0), bar(12, 11)] {
+        vector("DayWeek.countText", ["load": shape], DayWeek.countText(shape))
+        vector("DayWeek.shortCountText", ["load": shape], DayWeek.shortCountText(shape))
+    }
     _ = now
 }
 
@@ -1379,92 +1493,92 @@ func dayNextChecks(_ check: (Bool, String) -> Void, dayStart: Double, clock: (Do
         DayNeedInput(id: "ps", title: "Problem set 6 · MATH 110", source: "study", due: at(23.98)),
         DayNeedInput(id: "n9", title: "Review lecture 9 notes", source: "reminders", due: nil),
     ]
-    let timeline = DayTimeline.build(blocks: blocks, allDay: ["Campus Fall Fest"], needs: needs, caught: [], now: now,
+    let timeline = DT.build(blocks: blocks, allDay: ["Campus Fall Fest"], needs: needs, caught: [], now: now,
                                      dayStart: dayStart, dayEnd: at(24), workStart: at(9), workEnd: at(22),
                                      isToday: true, clock: clock, dayClock: clock)
-    let next = DayTimeline.nextUp(timeline.items, now: now)
+    let next = DT.nextUp(timeline.items, now: now)
     check(next?.id == "block:review", "a Calendar event beats a plan block at the same time; a suggestion is never next: \(next?.id ?? "nil")")
-    check(next.map { DayTimeline.nextLabel($0, now: now) } == "NEXT · IN 40 MIN", next.map { DayTimeline.nextLabel($0, now: now) } ?? "")
-    check(next.map { DayTimeline.spokenNextLabel($0, now: now) } == "Next, in 40 min", "said as words")
-    check(next.map { DayTimeline.nextTimeLine($0, clock: clock) } == "14:00 – 15:30 · 1 h 30 min",
-          next.map { DayTimeline.nextTimeLine($0, clock: clock) } ?? "")
+    check(next.map { DT.nextLabel($0, now: now) } == "NEXT · IN 40 MIN", next.map { DT.nextLabel($0, now: now) } ?? "")
+    check(next.map { DT.spokenNextLabel($0, now: now) } == "Next, in 40 min", "said as words")
+    check(next.map { DT.nextTimeLine($0, clock: clock) } == "14:00 – 15:30 · 1 h 30 min",
+          next.map { DT.nextTimeLine($0, clock: clock) } ?? "")
     // The suggestion at 1:30 holds the time, so free runs only until it.
-    check(DayTimeline.nowFreeLine(timeline.items, now: now, clock: clock) == "Now 13:20 · free until 13:30",
-          DayTimeline.nowFreeLine(timeline.items, now: now, clock: clock) ?? "nil")
-    check(DayTimeline.nowFreeLine(timeline.items, now: at(13.6), clock: clock) == nil, "not free while something holds now")
-    check(DayTimeline.nowFreeLine(timeline.items, now: now, clock: clock, calendarRead: false) == nil
-          && DayTimeline.nothingNextLine(.unread) == "Harbor can't read your calendar."
-          && DayTimeline.nothingNextLine(.read) == "Nothing else on the clock today.",
+    check(DT.nowFreeLine(timeline.items, now: now, clock: clock) == "Now 13:20 · free until 13:30",
+          DT.nowFreeLine(timeline.items, now: now, clock: clock) ?? "nil")
+    check(DT.nowFreeLine(timeline.items, now: at(13.6), clock: clock) == nil, "not free while something holds now")
+    check(DT.nowFreeLine(timeline.items, now: now, clock: clock, calendarRead: false) == nil
+          && DT.nothingNextLine(.unread) == "Harbor can't read your calendar."
+          && DT.nothingNextLine(.read) == "Nothing else on the clock today.",
           "no free time or all-clear claimed while Calendar can't be read")
-    let onNow = DayTimeline.nextUp(timeline.items, now: at(14.5))
-    check(onNow?.id == "block:review" && onNow.map { DayTimeline.nextLabel($0, now: at(14.5)) } == "NOW · 1 H LEFT",
-          "one already on stays next, with the time left: \(onNow.map { DayTimeline.nextLabel($0, now: at(14.5)) } ?? "nil")")
-    check(DayTimeline.nextUp(timeline.items, now: at(13.995)).map { DayTimeline.nextLabel($0, now: at(13.995)) } == "NEXT · IN 1 MIN"
-          && DayTimeline.nextUp(timeline.items, now: at(14)).map { DayTimeline.nextLabel($0, now: at(14)) } == "NOW · 1 H 30 MIN LEFT",
+    let onNow = DT.nextUp(timeline.items, now: at(14.5))
+    check(onNow?.id == "block:review" && onNow.map { DT.nextLabel($0, now: at(14.5)) } == "NOW · 1 H LEFT",
+          "one already on stays next, with the time left: \(onNow.map { DT.nextLabel($0, now: at(14.5)) } ?? "nil")")
+    check(DT.nextUp(timeline.items, now: at(13.995)).map { DT.nextLabel($0, now: at(13.995)) } == "NEXT · IN 1 MIN"
+          && DT.nextUp(timeline.items, now: at(14)).map { DT.nextLabel($0, now: at(14)) } == "NOW · 1 H 30 MIN LEFT",
           "a minute away, then on")
-    let far = DayTimeline.build(blocks: [DayBlockInput(id: "e", title: "Evening", start: at(18), end: nil, kind: "calendar")],
+    let far = DT.build(blocks: [DayBlockInput(id: "e", title: "Evening", start: at(18), end: nil, kind: "calendar")],
                                 allDay: [], needs: [], caught: [], now: at(16.9), dayStart: dayStart, dayEnd: at(24),
                                 workStart: at(9), workEnd: at(17), isToday: true, clock: clock, dayClock: clock)
-    let farNext = DayTimeline.nextUp(far.items, now: at(16.9))
-    check(farNext.map { DayTimeline.nextLabel($0, now: at(16.9)) } == "NEXT · IN 1 H 6 MIN"
-          && farNext.map { DayTimeline.nextTimeLine($0, clock: clock) } == "From 18:00",
+    let farNext = DT.nextUp(far.items, now: at(16.9))
+    check(farNext.map { DT.nextLabel($0, now: at(16.9)) } == "NEXT · IN 1 H 6 MIN"
+          && farNext.map { DT.nextTimeLine($0, clock: clock) } == "From 18:00",
           "hours and minutes; an event with no end reads From")
     // Only due rows and an all-day item left: nothing is next.
-    let late = DayTimeline.build(blocks: blocks, allDay: ["Campus Fall Fest"], needs: needs, caught: [], now: at(21),
+    let late = DT.build(blocks: blocks, allDay: ["Campus Fall Fest"], needs: needs, caught: [], now: at(21),
                                  dayStart: dayStart, dayEnd: at(24), workStart: at(9), workEnd: at(22),
                                  isToday: true, clock: clock, dayClock: clock)
-    check(DayTimeline.nextUp(late.items, now: at(21)) == nil, "due rows and all-day items are never next")
-    let studyNext = DayTimeline.nextUp(timeline.items, now: at(15.6))
-    check(studyNext.map { DayTimeline.nextTimeLine($0, clock: clock) } == "15:45 – 16:30 · 45 min · Study block",
-          "a study block says what it is: \(studyNext.map { DayTimeline.nextTimeLine($0, clock: clock) } ?? "nil")")
+    check(DT.nextUp(late.items, now: at(21)) == nil, "due rows and all-day items are never next")
+    let studyNext = DT.nextUp(timeline.items, now: at(15.6))
+    check(studyNext.map { DT.nextTimeLine($0, clock: clock) } == "15:45 – 16:30 · 45 min · Study block",
+          "a study block says what it is: \(studyNext.map { DT.nextTimeLine($0, clock: clock) } ?? "nil")")
 
     // Later today: the rest after the card's item, timed rows and due rows apart.
-    let agenda = timeline.agenda(now: now, isToday: true)
-    let later = DayTimeline.laterRows(agenda, excluding: next)
+    let agenda = DT.agenda(timeline, now: now, isToday: true)
+    let later = DT.laterRows(agenda, excluding: next)
     check(later.timed.map(\.id) == ["block:notes", "block:plan", "block:pset", "block:practice"],
           "timed rows after the card, in agenda order: \(later.timed.map(\.id))")
     check(later.due.map(\.id) == ["need:lab", "need:ps"], "due rows apart: \(later.due.map(\.id))")
-    let narrow = DayTimeline.agenda(agenda, without: next)
+    let narrow = DT.agendaWithout(agenda, without: next)
     check(!narrow.ahead.contains { $0.id == "block:review" } && narrow.thingsAhead == agenda.thingsAhead - 1
           && !narrow.ahead.contains { if case .free(_, let end) = $0 { return end == at(14) } else { return false } },
           "the one-column agenda drops the card's row and the free stretch up to it")
-    check(DayTimeline.agenda(agenda, without: nil) == agenda, "no card, the agenda as it was")
-    check(DayTimeline.moreLine(later.due, clock: clock) == "Show 2 more · due 23:59: CS 101 Lab 4 and Problem set 6 · MATH 110",
-          DayTimeline.moreLine(later.due, clock: clock))
-    check(DayTimeline.moreLine(Array(later.timed.suffix(2)) + later.due, clock: clock)
+    check(DT.agendaWithout(agenda, without: nil) == agenda, "no card, the agenda as it was")
+    check(DT.moreLine(later.due, clock: clock) == "Show 2 more · due 23:59: CS 101 Lab 4 and Problem set 6 · MATH 110",
+          DT.moreLine(later.due, clock: clock))
+    check(DT.moreLine(Array(later.timed.suffix(2)) + later.due, clock: clock)
           == "Show 4 more: Study: Problem set 6, Ultimate practice and 2 more",
-          DayTimeline.moreLine(Array(later.timed.suffix(2)) + later.due, clock: clock))
-    check(DayTimeline.moreLine([], clock: clock).isEmpty, "nothing hidden, no line")
-    check(later.timed.map { DayTimeline.laterTime($0, clock: clock) } == ["13:30", "14:00", "15:45", "18:30"]
-          && later.due.map { DayTimeline.laterTime($0, clock: clock) } == ["23:59", "23:59"], "times in a column")
-    check(later.timed.map { DayTimeline.laterDetail($0, now: now, isToday: true, clock: clock) }
+          DT.moreLine(Array(later.timed.suffix(2)) + later.due, clock: clock))
+    check(DT.moreLine([], clock: clock).isEmpty, "nothing hidden, no line")
+    check(later.timed.map { DT.laterTime($0, clock: clock) } == ["13:30", "14:00", "15:45", "18:30"]
+          && later.due.map { DT.laterTime($0, clock: clock) } == ["23:59", "23:59"], "times in a column")
+    check(later.timed.map { DT.laterDetail($0, now: now, isToday: true, clock: clock) }
           == ["Suggested · about 45 min", "Your plan · 30 min", "45 min", "1 h 30 min"],
-          "details: \(later.timed.map { DayTimeline.laterDetail($0, now: now, isToday: true, clock: clock) })")
+          "details: \(later.timed.map { DT.laterDetail($0, now: now, isToday: true, clock: clock) })")
     // Bars: two hours fills it, a short one keeps a sliver, due rows hold none.
-    let fractions = later.timed.map { DayTimeline.durationFraction($0) }
+    let fractions = later.timed.map { DT.durationFraction($0) }
     check(fractions == [0.375, 0.25, 0.375, 0.75], "duration bars against two hours: \(fractions)")
-    check(later.due.allSatisfy { DayTimeline.durationFraction($0) == nil }, "due rows draw a dot, not a bar")
+    check(later.due.allSatisfy { DT.durationFraction($0) == nil }, "due rows draw a dot, not a bar")
     let long = DayItem(id: "x", title: "Long", detail: "", start: at(9), end: at(13), style: .calendar, begins: at(9), ends: at(13))
     let short = DayItem(id: "y", title: "Short", detail: "", start: at(9), end: at(9.05), style: .calendar, begins: at(9), ends: at(9.05))
-    check(DayTimeline.durationFraction(long) == 1 && DayTimeline.durationFraction(short) == 0.12, "capped, and never invisible")
+    check(DT.durationFraction(long) == 1 && DT.durationFraction(short) == 0.12, "capped, and never invisible")
 
     // Rows before Show more, and the halves' balance.
-    check(DayTimeline.rowsBeforeMore(hasNext: false, oneFewer: false) == 8 && DayTimeline.rowsBeforeMore(hasNext: true, oneFewer: false) == 7
-          && DayTimeline.rowsBeforeMore(hasNext: true, oneFewer: true) == 6 && DayTimeline.rowsBeforeMore(1, hasNext: true, oneFewer: true) == 1,
+    check(DT.rowsBeforeMore(hasNext: false, oneFewer: false) == 8 && DT.rowsBeforeMore(hasNext: true, oneFewer: false) == 7
+          && DT.rowsBeforeMore(hasNext: true, oneFewer: true) == 6 && DT.rowsBeforeMore(1, hasNext: true, oneFewer: true) == 1,
           "eight, less the Next card, less one when asked, never none")
-    check(DayTimeline.trimLater(trimmed: false, left: 1400, right: 1000, rowAllowance: 44)
-          && !DayTimeline.trimLater(trimmed: false, left: 1300, right: 1000, rowAllowance: 44),
+    check(DT.trimLater(trimmed: false, left: 1400, right: 1000, rowAllowance: 44)
+          && !DT.trimLater(trimmed: false, left: 1300, right: 1000, rowAllowance: 44),
           "trim when the left is more than a third taller")
-    check(DayTimeline.trimLater(trimmed: true, left: 1310, right: 1000, rowAllowance: 44)
-          && !DayTimeline.trimLater(trimmed: true, left: 1280, right: 1000, rowAllowance: 44),
+    check(DT.trimLater(trimmed: true, left: 1310, right: 1000, rowAllowance: 44)
+          && !DT.trimLater(trimmed: true, left: 1280, right: 1000, rowAllowance: 44),
           "trimmed stays trimmed unless a row back would still be within the third")
-    check(!DayTimeline.trimLater(trimmed: false, left: 1400, right: 0, rowAllowance: 44), "no right half, no trim")
+    check(!DT.trimLater(trimmed: false, left: 1400, right: 0, rowAllowance: 44), "no right half, no trim")
 
     // The card's buttons: only for a described Calendar event; Move only where the menu has it.
-    check(DayTimeline.nextButtons(isDescribedEvent: true, menuOffersMove: true, cancelActive: false) == [.open, .move]
-          && DayTimeline.nextButtons(isDescribedEvent: true, menuOffersMove: false, cancelActive: false) == [.open]
-          && DayTimeline.nextButtons(isDescribedEvent: false, menuOffersMove: true, cancelActive: false).isEmpty
-          && DayTimeline.nextButtons(isDescribedEvent: true, menuOffersMove: true, cancelActive: true).isEmpty,
+    check(DT.nextButtons(isDescribedEvent: true, menuOffersMove: true, cancelActive: false) == [.open, .move]
+          && DT.nextButtons(isDescribedEvent: true, menuOffersMove: false, cancelActive: false) == [.open]
+          && DT.nextButtons(isDescribedEvent: false, menuOffersMove: true, cancelActive: false).isEmpty
+          && DT.nextButtons(isDescribedEvent: true, menuOffersMove: true, cancelActive: true).isEmpty,
           "Open and Move only where they work today; none during a cancel")
 }
 
@@ -1482,6 +1596,20 @@ func noCalendarChecks(_ check: (Bool, String) -> Void, build: ([DayBlockInput], 
           && DayCalendarState.of(ready: nil, eventsShown: false, access: nil) == .unread
           && DayCalendarState.of(ready: false, eventsShown: false, access: syncing) == .reading,
           "the Brief's rule: read when ready or its events show; unknown counts as unread")
+    let calendarReady = SourceAccess(source: "calendar", ready: true)
+    let calendarCases: [(Bool?, Bool, SourceAccess?)] = [
+        (true, false, calendarReady), (true, false, nil), (false, true, denied), (false, false, denied),
+        (nil, false, nil), (nil, true, nil), (false, false, syncing), (nil, false, syncing), (false, false, calendarReady),
+    ]
+    for (ready, shown, access) in calendarCases {
+        vector("DayCalendarState.of", ["ready": ready, "eventsShown": shown, "access": access],
+               DayCalendarState.of(ready: ready, eventsShown: shown, access: access))
+    }
+    for state in [DayCalendarState.read, .reading, .unread] {
+        vector("DayCalendarState.isRead", ["self_": state], state.isRead)
+        vector("DayCalendarState.summaryLine", ["self_": state], state.summaryLine)
+        vector("DayCalendarState.nextLine", ["self_": state], state.nextLine)
+    }
     let allClear = ["Nothing is planned", "nothing else", "Nothing else", "Clear after", "free", "nothing on the clock"]
     func claims(_ text: String) -> [String] { allClear.filter { text.contains($0) } }
     // Without other items, and with a reminder, school work and a plan caught in texts.
@@ -1493,24 +1621,24 @@ func noCalendarChecks(_ check: (Bool, String) -> Void, build: ([DayBlockInput], 
                      needs, [])
     for (state, line) in [(DayCalendarState.unread, cantRead),
                           (.reading, "Harbor is still reading your calendar, so this may not be your whole day.")] {
-        let alone = DayTimeline.blurb(bare, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
+        let alone = DT.blurb(bare, needs: [], isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
                                       calendar: state)
-        let others = DayTimeline.blurb(busy, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
+        let others = DT.blurb(busy, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
                                        calendar: state)
         check(alone == line, "\(state) alone: only the calendar line: \(alone)")
         check(others.hasPrefix(line) && claims(others).isEmpty && !others.contains("on the clock"),
               "\(state) with other items: the line, then only what was read: \(others)")
-        check(DayTimeline.nothingNextLine(state) == state.nextLine && claims(DayTimeline.nothingNextLine(state)).isEmpty,
+        check(DT.nothingNextLine(state) == state.nextLine && claims(DT.nothingNextLine(state)).isEmpty,
               "\(state): the Next line is the calendar line alone")
         // The agenda lists every row it read, and no free stretch between them.
-        let rows = DayTimeline.agenda(busy.agenda(now: now, isToday: true), without: nil, calendarRead: false).ahead
+        let rows = DT.agendaWithout(DT.agenda(busy, now: now, isToday: true), without: nil, calendarRead: false).ahead
         check(!rows.contains { if case .free = $0 { return true }; return false }
-              && rows.count == busy.agenda(now: now, isToday: true).ahead.filter { if case .item = $0 { return true }; return false }.count,
+              && rows.count == DT.agenda(busy, now: now, isToday: true).ahead.filter { if case .item = $0 { return true }; return false }.count,
               "\(state): no free stretch in the agenda, every item kept")
     }
-    let read = DayTimeline.blurb(busy, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+    let read = DT.blurb(busy, needs: needs, isToday: true, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
     check(!read.contains("calendar"), "granted: the summary as before: \(read)")
-    let readRows = DayTimeline.agenda(busy.agenda(now: now, isToday: true), without: nil).ahead
+    let readRows = DT.agendaWithout(DT.agenda(busy, now: now, isToday: true), without: nil).ahead
     check(readRows.contains { if case .free = $0 { return true }; return false }, "granted: free stretches stay")
     // The week card: no load (no count, no bar, never "free") without a read calendar.
     var calendar = Calendar(identifier: .gregorian)
@@ -1606,6 +1734,57 @@ func weekRouteChecks(_ check: (Bool, String) -> Void) {
           && DayWeek.full(latched: true, cards: []), "a latched form wins over the data that arrived since")
     let noWeek = DayWeek.cards(shown: wednesday, today: wednesday, calendar: utc, shownLoad: loads[keys[0]])
     check(!DayWeek.fullRow(noWeek), "without the week (pending, failed, 404): compact")
+
+    // Linux vectors. Keys sorted, so the recorded text is the same on every run.
+    func text(_ object: Any) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+    for zone in ["Area/City", "Etc/GMT+5", "America/Port-au-Prince", "A B&C=d?e"] {
+        vector("DayWeekReply.query", ["start": start, "timezone": zone], DayWeekReply.query(start: start, timezone: zone))
+    }
+    func decoded(_ name: String, _ object: [String: Any]) {
+        let json = text(object)
+        let result = DayWeekReply.decode(Data(json.utf8), start: start, timezone: "Area/City", days: keys)
+        vector("DayWeekReply.decode", ["json": json, "start": start, "timezone": "Area/City", "days": keys], result)
+        if let result { vector("DayWeekReply.loads", ["self_": result, "workStart": 540, "workEnd": 1080], result.loads(workStart: 540, workEnd: 1080))
+            for day in result.days {
+                vector("DayWeekReply.load", ["day": day, "workStart": 540, "workEnd": 1320], DayWeekReply.load(day, workStart: 540, workEnd: 1320))
+            }
+        }
+    }
+    decoded("good", good)
+    decoded("today", todayObject)
+    for (name, object) in [("six days", short), ("days out of order", shifted), ("another week", otherWeek), ("another zone", otherZone)] {
+        decoded(name, object)
+    }
+    for (name, list) in [("missing due", missing), ("a bool count", boolean), ("a backwards span", badSpan),
+                         ("a count the spans don't match", miscount), ("ready as a string", stringReady)] {
+        var object = good; object["days"] = list
+        decoded(name, object)
+    }
+    var odd = days
+    odd[0]["spans"] = [[0, 1500, "calendar"]]; odd[0]["on_clock"] = 1
+    odd[1]["spans"] = [[0, 1501, "calendar"]]; odd[1]["on_clock"] = 1
+    odd[2]["on_clock"] = 2.0; odd[2]["spans"] = [[1, 2, "calendar"], [3, 4.0, "task"]]
+    odd[3]["due"] = -1
+    odd[4]["due"] = 1.5
+    odd[5]["spans"] = [[1, 2]]; odd[5]["on_clock"] = 1
+    odd[6]["spans"] = [["1", 2, "calendar"]]; odd[6]["on_clock"] = 1
+    var oddObject = good; oddObject["days"] = odd
+    decoded("odd numbers", oddObject)
+    var notDay = good; notDay["days"] = days.map { $0 } + []
+    var rows: [Any] = days; rows[2] = "not an object"
+    notDay["days"] = rows
+    decoded("a row that isn't an object", notDay)
+    var missingStart = good; missingStart.removeValue(forKey: "start")
+    decoded("no start", missingStart)
+    for raw in ["[]", "not json", "", "{\"start\": 1}", "{\"days\": []}"] {
+        vector("DayWeekReply.decode", ["json": raw, "start": start, "timezone": "Area/City", "days": keys],
+               DayWeekReply.decode(Data(raw.utf8), start: start, timezone: "Area/City", days: keys))
+    }
+    vector("DayWeekReply.decode", ["json": text(good), "start": start, "timezone": "Area/City", "days": Array(keys.prefix(6))],
+           DayWeekReply.decode(Data(text(good).utf8), start: start, timezone: "Area/City", days: Array(keys.prefix(6))))
+    _ = cards
 }
 
 
@@ -1642,7 +1821,7 @@ func briefTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: 
     let listed = ["Reply to Priya about the ride"]
     func tasks(_ unscheduled: [(id: String, title: String, reason: String)] = unscheduled, needs: [DayNeedInput] = needs,
                blocks: [DayBlockInput] = blocks, listed: [String] = listed, isToday: Bool = true) -> [DayTimeline.BriefTask] {
-        DayTimeline.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed, now: now,
+        DT.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed, now: now,
                                dayStart: dayStart, dayEnd: dayEnd, isToday: isToday, clock: clock, dayClock: dayClock)
     }
     let rows = tasks()
@@ -1658,16 +1837,16 @@ func briefTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: 
     check(rows[1].dueLabel.hasPrefix("Overdue since") && rows[2].dueLabel == "Due " + clock(at(17)) && rows[3].dueLabel == "Today"
           && rows[2].needID == "reminders:a2",
           "due lines: \(rows.map(\.dueLabel))")
-    check(Set(rows.map { DayTimeline.todoKey($0.title) }).count == rows.count, "each item once")
+    check(Set(rows.map { DT.todoKey($0.title) }).count == rows.count, "each item once")
     check(tasks(listed: ["pay the library fine!"]).filter { $0.title == "Pay the library fine" }.isEmpty,
           "a reminder the list shows (any case or punctuation) isn't repeated")
     // Once in the Brief: what its Needs you section shows (by id, or by title) isn't a to-do as well.
-    let shownByID = DayTimeline.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed,
+    let shownByID = DT.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed,
                                            inNeedsYou: [(id: "reminders:a2", text: "Something else")], now: now,
                                            dayStart: dayStart, dayEnd: dayEnd, isToday: true, clock: clock, dayClock: dayClock)
     check(!shownByID.contains { $0.needID == "reminders:a2" } && shownByID.contains { $0.needID == "reminders:a4" },
           "a reminder Needs you shows (same id) isn't in the to-dos: \(shownByID.map(\.id))")
-    let shownByTitle = DayTimeline.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed,
+    let shownByTitle = DT.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed,
                                               inNeedsYou: [(id: "x", text: "pay the Library fine."), (id: "y", text: "Call Sam back")],
                                               now: now, dayStart: dayStart, dayEnd: dayEnd, isToday: true, clock: clock,
                                               dayClock: dayClock)
@@ -1675,7 +1854,7 @@ func briefTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: 
           "a title Needs you shows (any case or punctuation) isn't repeated, task or reminder: \(shownByTitle.map(\.id))")
     check(tasks(isToday: false).isEmpty, "another day has no to-do list from Day")
     let twice = tasks(unscheduled + [(id: "u9", title: "call sam back", reason: "")])
-    check(twice.filter { DayTimeline.todoKey($0.title) == "callsamback" }.count == 1, "a planner task repeated by title is listed once")
+    check(twice.filter { DT.todoKey($0.title) == "callsamback" }.count == 1, "a planner task repeated by title is listed once")
 
     // Done in the Brief is done in Day: a check-off completes the same planner task (or the same
     // Needs you item) Day's own Done does, and once it is done neither list holds it.
@@ -1685,22 +1864,1077 @@ func briefTodoChecks(_ check: (Bool, String) -> Void, dayStart: Double, dayEnd: 
     let afterNeed = tasks(needs: needs.filter { $0.id != "reminders:a2" })
     check(!afterTask.contains { $0.taskID == "u1" } && !afterNeed.contains { $0.needID == "reminders:a2" },
           "a finished task or reminder leaves the list")
-    let fit = DayTimeline.stillToFit(todos: [], unscheduled: unscheduled, blocks: blocks, needs: needs, now: now,
+    let fit = DT.stillToFit(todos: [], unscheduled: unscheduled, blocks: blocks, needs: needs, now: now,
                                      dayStart: dayStart, dayEnd: dayEnd, isToday: true, dayClock: dayClock)
     check(fit.first { $0.id == "task:u1" }?.taskID == "u1", "Day's Still to fit row carries the same planner id")
 
     // The duplicate: "Streaming plan renews" is a plan block and a reminder due today.
-    let plain = DayTimeline.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now, dayStart: dayStart,
+    let plain = DT.build(blocks: blocks, allDay: [], needs: needs, caught: [], now: now, dayStart: dayStart,
                                   dayEnd: dayEnd, workStart: at(9), workEnd: at(18), isToday: true, clock: clock,
                                   dayClock: dayClock)
     let renews = plain.items.filter { $0.title == "Streaming plan renews" }
     check(renews.count == 1 && renews[0].style == .task, "a due reminder Day scheduled as a plan block is drawn once, as the block: \(renews.map(\.id))")
     check(plain.items.contains { $0.title == "Renew passport" && $0.style == .needsYou },
           "a due reminder with no block still draws as due")
-    let overdueTwin = DayTimeline.build(
+    let overdueTwin = DT.build(
         blocks: [DayBlockInput(id: "task:cg", title: "Return Priya's charger", start: at(15), end: at(15.5), kind: "task", taskID: "cg")],
         allDay: [], needs: [needs[2]], caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd, workStart: at(9),
         workEnd: at(18), isToday: true, clock: clock, dayClock: dayClock)
     check(overdueTwin.items.filter { $0.title == "Return Priya's charger" }.map(\.style) == [.task],
           "an overdue reminder that is a plan block is drawn once too")
+}
+
+/// More cases for the Linux vectors, for branches the checks above leave out. Invented data only.
+func timelineLinuxCases(_ check: (Bool, String) -> Void) {
+    let hour = 3600.0
+    let dayStart = 86400.0 * 20_000
+    let dayEnd = dayStart + 24 * hour
+    let now = dayStart + 13 * hour + 7 * 60
+    func at(_ h: Double) -> Double { dayStart + h * hour }
+    func clock(_ t: Double) -> String {
+        let minutes = Int(((t - dayStart) / 60).rounded())
+        return String(format: "%d:%02d", minutes / 60, minutes % 60)
+    }
+    func dayClock(_ t: Double) -> String { "earlier " + clock(t + 24 * hour) }
+    func row(_ id: String, _ style: DayStyle, _ from: Double, _ to: Double, detail: String = "", kind: String = "",
+             source: String = "", due: Double? = nil, allDay: Bool = false, begins: Double? = nil, ends: Double? = nil,
+             title: String = "Thing") -> DayItem {
+        DayItem(id: id, title: title, detail: detail, start: at(from), end: at(to), style: style, kind: kind, source: source,
+                due: due.map(at), allDay: allDay, begins: begins.map(at), ends: ends.map(at))
+    }
+
+    // Planner warnings and reasons, every prefix.
+    for warning in ["", "   ", "Tentative · usually at the gym", "Suggested time · estimated", "Calendar is not current",
+                    "Older calendar events have unknown end times; times are rough",
+                    "Some fixed events have no end time and may overlap", "All-day calendar events may reserve this day",
+                    "Reminders are not current; a deadline may be missing", "Pinned time is in the past",
+                    "Missed: this suggested time passed", "Missed: it was not started", "Pinned outside working hours",
+                    "Pinned block ends after its deadline", "Pinned on a day with an all-day event", "Fixed event has no end time",
+                    "Continues from the previous day", "\t Overlaps Club \n", "Overlaps ", "Overlapsing"] {
+        _ = DT.plainWarning(warning)
+    }
+    for reason in ["All-day event needs the whole day", "It's after your working hours today", "Waiting for a current calendar",
+                   "Needs 45 minutes; the largest gap before the deadline is 6 minutes", "Needs 45 minutes with no gap",
+                   "Needs focus; this is 5 minutes long", "Needs a break: the gap is ", "Something else", ""] {
+        _ = DT.plainReason(reason)
+    }
+
+    // Words, lengths and hours.
+    for n in [-1, 0, 1, 2, 9, 10, 25] { _ = DT.count(n); _ = DT.things(n) }
+    for minutes in [0, 1, 59, 60, 61, 120, 135] { _ = DT.length(minutes) }
+    for minutes in [0, 45, 59, 60, 90, 120, 135, 150] { _ = DT.duration(minutes) }
+    for t in [dayStart, at(0.5), at(13.99), at(23.5)] { _ = DT.floorHour(t, dayStart: dayStart); _ = DT.ceilHour(t, dayStart: dayStart) }
+    for title in ["", "  ", "n/a", "1:1", "Untitled", "TBD.", "Standup", "?!", "🎉"] {
+        _ = DT.isPlaceholderEvent(title)
+        _ = DT.eventTitle(title)
+    }
+    for title in ["", "a", "ab", "界", "Nothing really", "  No plans!  ", "$5 rent", "2", "Café"] { _ = DT.isJunk(title) }
+    for source in ["Mail", "email", "messages", "TEXT", "texts", "calendar", "notes", "reminders", "harbor", "plan", "elsewhere"] {
+        _ = DT.sourceSymbol(source)
+        _ = DT.sourceName(source)
+        _ = DT.isMessageSource(source)
+    }
+    for kind in ["event", "Call", "APPOINTMENT", "plan", "task", ""] { _ = DT.happensAtTime(kind) }
+    for title in ["  review 12 Emails today", "Review 3 emailsx", "Review three emails", "Please review 3 emails", "review 1 message"] {
+        _ = DT.isMessageReview(title)
+    }
+    for source in ["calendar", "manual", "email", "mail", "messages", "reminders", "notes", ""] { _ = DT.briefSource(source) }
+    for subject in ["You are subscribed to Weekly", "Our weekly digest", "50% off", "Take 5% off today", "Take 123% off", "Meeting at 5% offsite"] {
+        _ = DT.isBulkMail(subject)
+    }
+    _ = DT.messagesWaitingLine(0)
+    _ = DT.plannedTitle("", review: true)
+    _ = DT.clockAndDue(2, 1, isToday: true)
+    _ = DT.clockAndDue(0, 4, isToday: true)
+    _ = DT.clockAndDue(12, 0, isToday: false)
+    _ = DT.isTimed(dayEnd - 60, dayStart: dayStart, dayEnd: dayEnd)
+    _ = DT.isTimed(dayStart + 1, dayStart: dayStart, dayEnd: dayEnd)
+
+    // Small rules.
+    for (needFailure, todoError, cancelFailure) in [(nil, nil, nil), ("", "Could not mark done", "Could not delete"),
+                                                    (nil, "", "Could not delete"), ("Reminder failed", "x", "y"), (nil, nil, "z")] as [(String?, String?, String?)] {
+        _ = DT.actionFailure(needFailure: needFailure, todoError: todoError, cancelFailure: cancelFailure)
+    }
+    for blocks in [-2, 0, 1, 2, 7] { _ = DT.bringBackLabel(blocks: blocks) }
+    _ = DT.planOrigin(due: 0, now: now)
+    _ = DT.planOrigin(due: now, now: now)
+    _ = DT.planOrigin(due: -5, now: now)
+    _ = DT.alreadyPlanned("Reply to Jo", tasks: [])
+    _ = DT.alreadyPlanned("  Reply   to Jo ", tasks: [(title: "reply to jo", active: true)])
+    _ = DT.mailNeedingYou(["", "50% off", "Lunch?", "Unsubscribe here"])
+    for (trimmed, left, right) in [(false, 100.0, 0.0), (true, 100.0, 100.0), (false, 0.0, 100.0), (true, 1340.0, 1000.0)] {
+        _ = DT.trimLater(trimmed: trimmed, left: left, right: right, rowAllowance: 44)
+    }
+    _ = DT.rowsBeforeMore(3, hasNext: false, oneFewer: true)
+    _ = DT.rowsBeforeMore(hasNext: false, oneFewer: true)
+    _ = DT.afterHoursLine(start: 570, end: 1110)
+    _ = DT.afterHoursLine(start: 0, end: 720)
+    _ = DT.afterHoursLine(start: 540, end: 1080, locale: Locale(identifier: "en_GB"))
+    _ = DT.afterHoursLine(start: 570, end: 1500, locale: Locale(identifier: "de_DE"))
+    _ = DT.nothingNextLine(.reading)
+    _ = DT.undoFailedNotice(stillShowing: false)
+
+    // The Next card and Later today, one of each kind of row.
+    let kinds: [DayItem] = [
+        row("cal", .calendar, 10, 11, begins: 10, ends: 11),
+        row("calOpen", .calendar, 10, 10.5, begins: 10),
+        row("plan", .task, 11, 12, detail: "Your plan · 1 h", begins: 11, ends: 12),
+        row("study", .task, 12, 12.75, detail: "Study block · 45 min", kind: "study", begins: 12, ends: 12.75),
+        row("sug", .suggested, 13, 14.5, detail: "Suggested · about 1.5 h", begins: 13, ends: 14.5),
+        row("usual", .usual, 14, 15, detail: "Usually busy · not on your calendar", kind: "behavior", begins: 14, ends: 15),
+        row("caught", .caught, 15, 16, detail: "Caught in texts · not on your calendar", begins: 15),
+        row("due", .needsYou, 17, 17.25, detail: "Due 17:30 · Needs you", due: 17.5),
+        row("allday", .needsYou, 23, 24, detail: "Due today · Needs you", due: 23.98, allDay: true),
+        row("late", .overdue, 13, 13.5, detail: "Overdue since 9:00"),
+        row("todoAt", .todo, 16, 16.5, detail: "At 16:00 · Mail · Jo", source: "mail", begins: 16),
+        row("todoDue", .todo, 16.5, 17, detail: "Due 17:00 · Texts", source: "messages", due: 17),
+        row("todoDueMore", .todo, 16.5, 17, detail: "Due 17:00 · Mail · Jo", source: "mail", due: 17),
+        row("todoOdd", .todo, 18, 18.5, detail: "Pick up", source: "notes", due: 19),
+        row("todoNone", .todo, 18, 18.5, detail: "Plain"),
+    ]
+    for item in kinds {
+        _ = DT.holdsTime(item)
+        _ = DT.isOnTheClock(item)
+        _ = DT.isDueBy(item)
+        _ = DT.isOnNow(item, now: at(10.25))
+        _ = DT.nextLabel(item, now: at(10.25))
+        _ = DT.nextLabel(item, now: at(30))
+        _ = DT.nextTimeLine(item, clock: clock)
+        _ = DT.laterTime(item, clock: clock)
+        _ = DT.laterDetail(item, now: at(10.25), isToday: true, clock: clock)
+        _ = DT.laterDetail(item, now: at(10.25), isToday: false, clock: clock)
+        _ = DT.agendaDetail(item, now: at(10.25), isToday: false, clock: clock)
+        _ = DT.gutter(item, clock: clock)
+        _ = DT.durationFraction(item)
+        _ = DT.removalIDs(item)
+        _ = DT.removedNotice(item)
+    }
+    _ = DT.spokenNextLabel(kinds[0], now: at(10.25))
+    _ = DT.spokenNextLabel(kinds[0], now: at(9))
+    _ = DT.nextUp(kinds, now: at(9))
+    _ = DT.nextUp(kinds, now: at(12.5))
+    _ = DT.nextUp([], now: at(9))
+    _ = DT.nowFreeLine(kinds.filter { $0.id == "sug" || $0.id == "todoAt" }, now: at(8), clock: clock)
+    _ = DT.nowFreeLine(kinds, now: at(9.995), clock: clock)
+    _ = DT.nowFreeLine([], now: at(9), clock: clock)
+    _ = DT.earlierLine([])
+    _ = DT.earlierLine(Array(kinds.prefix(2)))
+    _ = DT.earlierLine(Array(kinds.prefix(3)))
+    _ = DT.moreLine([kinds[0]], clock: clock)
+    _ = DT.moreLine([kinds[7], kinds[8]], clock: clock)
+    _ = DT.moreLine([kinds[7], kinds[11]], clock: clock)
+    _ = DT.moreLine(Array(kinds.prefix(4)), clock: clock)
+    for (start, end, startsNow) in [(at(13.2), at(13.7), true), (at(16), at(17), false), (at(9), at(11.25), false)] {
+        _ = DT.freeLine(start: start, end: end, startsNow: startsNow, clock: clock)
+    }
+    for item in [kinds[0], kinds[1]] {
+        _ = DT.nextButtons(isDescribedEvent: item.ends != nil, menuOffersMove: false, cancelActive: false)
+    }
+
+    // The lane, with the rows the checks above leave out.
+    let blocks: [DayBlockInput] = [
+        DayBlockInput(id: "m", title: "Mentoring", shown: "  ", start: at(9), end: nil, kind: "manual"),
+        DayBlockInput(id: "blank", title: " ", start: at(9.5), end: at(10), kind: "calendar"),
+        DayBlockInput(id: "ph", title: "tbd", start: at(10), end: at(11), kind: "calendar"),
+        DayBlockInput(id: "rev", title: "Review 3 emails", start: at(14), end: at(14.5), kind: "suggestion", evidenceID: "e0",
+                      members: [DayMember(title: "A", evidenceID: "e1"), DayMember(title: "B", evidenceID: "e2"),
+                                DayMember(title: "C", evidenceID: "e3")]),
+        DayBlockInput(id: "busy", title: "Gym", start: at(17), end: at(18), kind: "behavior"),
+        DayBlockInput(id: "away", title: "Away", start: at(18), end: at(19), kind: "behavior_away", patternID: "p"),
+        DayBlockInput(id: "study", title: "Study: Essay", start: at(19), end: at(20.25), kind: "study"),
+        DayBlockInput(id: "plan", title: "Pay rent", shown: "Pay the rent", start: at(20.25), end: at(21), kind: "task", taskID: "t9"),
+        DayBlockInput(id: "free", title: "Walk", start: at(21), end: at(21.5), kind: "task"),
+        DayBlockInput(id: "junk", title: "nothing", start: at(21.5), end: at(22), kind: "task", taskID: "t0"),
+        DayBlockInput(id: "late", title: "Past", start: at(2), end: at(3), kind: "calendar"),
+    ]
+    let needs: [DayNeedInput] = [
+        DayNeedInput(id: "n1", title: "Pay rent", source: "reminders", due: at(18)),
+        DayNeedInput(id: "n2", title: "Book flights", source: "reminders", due: at(15), allDay: true, shown: "Book the flights"),
+        DayNeedInput(id: "n3", title: "File taxes", source: "reminders", due: dayStart - 40 * hour, allDay: true),
+        DayNeedInput(id: "n4", title: "Return book", source: "reminders", due: dayStart - 10 * hour),
+        DayNeedInput(id: "e0", title: "Reply to Jo", source: "mail", due: at(16)),
+        DayNeedInput(id: "n5", title: "Send form", source: "reminders", due: at(11)),
+        DayNeedInput(id: "n6", title: "Undated", source: "reminders", due: nil),
+    ]
+    let caught: [DayCaughtInput] = [
+        DayCaughtInput(id: "c1", title: "Dinner at 7?", when: at(19), state: "created"),
+        DayCaughtInput(id: "c2", title: "Send form", when: at(12), state: "created"),
+        DayCaughtInput(id: "c3", title: "Hike", when: at(16), state: "shadow"),
+        DayCaughtInput(id: "c4", title: "Skip", when: nil, state: "shadow"),
+    ]
+    let todos: [DayTodoInput] = [
+        DayTodoInput(id: "d1", title: "Call the dentist", source: "messages", who: "Priya", due: at(15), kind: "call"),
+        DayTodoInput(id: "d2", title: "Sign lease", source: "mail", due: at(16.5), kind: "task"),
+        DayTodoInput(id: "d3", title: "Old thing", source: "notes", who: "Sam", due: at(11)),
+        DayTodoInput(id: "d4", title: "Old plain", source: "reminders", due: at(11.5)),
+        DayTodoInput(id: "d5", title: "Done thing", source: "mail", due: at(16), done: true),
+        DayTodoInput(id: "d6", title: "Pay rent", source: "mail", due: at(16)),
+        DayTodoInput(id: "d7", title: "Dated only", source: "mail", due: dayEnd - 30),
+        DayTodoInput(id: "d8", title: "Event", source: "calendar", due: at(16)),
+    ]
+    for (today, current) in [(true, now), (false, dayStart - 30 * hour), (true, at(1.5)), (true, at(22.5))] {
+        let timeline = DT.build(blocks: blocks, allDay: ["Fair", "tbd", " ", "Trip"], needs: needs, caught: caught,
+                                now: current, dayStart: dayStart, dayEnd: dayEnd, workStart: at(9), workEnd: at(18),
+                                isToday: today, clock: clock, dayClock: dayClock, todos: todos)
+        let agenda = DT.agenda(timeline, now: current, isToday: today)
+        let next = DT.nextUp(timeline.items, now: current)
+        _ = DT.agendaWithout(agenda, without: next, calendarRead: false)
+        _ = DT.agendaWithout(agenda, without: next)
+        _ = DT.agendaWithout(agenda, without: nil, calendarRead: false)
+        _ = DT.laterRows(agenda, excluding: next)
+        _ = DT.blurb(timeline, needs: needs, isToday: today, endOfDay: dayEnd, clock: clock, dayStart: dayStart)
+        _ = DT.blurb(timeline, needs: needs, isToday: today, endOfDay: dayEnd, clock: clock, dayStart: dayStart, calendar: .reading,
+                     due: .reading)
+        _ = DT.blurb(timeline, needs: needs, isToday: today, endOfDay: dayEnd, clock: clock, due: .unread)
+        _ = DT.blurb(timeline, needs: [], isToday: today, endOfDay: dayEnd, clock: clock, dayStart: dayStart, due: .reading)
+        _ = DT.blurb(timeline, needs: [], isToday: today, endOfDay: dayEnd, clock: clock, dayStart: dayStart, due: .unread)
+        _ = DT.blurb(timeline, needs: [needs[2], needs[3]], isToday: today, endOfDay: dayEnd, clock: clock, dayStart: dayStart,
+                     due: .unread)
+        _ = DT.badgeCount(needs, endOfDay: dayEnd)
+        let free = DT.stillToFit(todos: todos, unscheduled: [(id: "u1", title: "Plan trip", reason: "Needs 90 minutes; the largest gap is 40 minutes"),
+                                                             (id: "u2", title: "Plan trip", reason: ""),
+                                                             (id: "u3", title: "Review 4 messages · Jo", reason: "")],
+                                 blocks: blocks, needs: needs, now: current, dayStart: dayStart, dayEnd: dayEnd,
+                                 isToday: today, dayClock: dayClock)
+        check(free.count >= 0, "still to fit")
+        _ = DT.stillToFit(todos: todos, unscheduled: [(id: "u3", title: "Review 4 messages · Jo", reason: "")], blocks: [], now: current,
+                          dayStart: dayStart, dayEnd: dayEnd, isToday: today, leavingMessages: true, dayClock: dayClock)
+        _ = DT.briefTasks(unscheduled: [(id: "u1", title: "Plan trip", reason: "Waiting for a current calendar"),
+                                        (id: "u4", title: "Walk", reason: "")],
+                          needs: needs, blocks: blocks, listed: ["Sign lease"], inNeedsYou: [(id: "n5", text: "Send form")],
+                          now: current, dayStart: dayStart, dayEnd: dayEnd, isToday: today, clock: clock, dayClock: dayClock)
+    }
+    _ = DT.plannedTitles(blocks)
+    _ = DT.plannedTitles([])
+    let sameNeeds = [DayNeedInput(id: "t", title: "Pay rent", source: "reminders", due: at(11)),
+                     DayNeedInput(id: "u", title: "Pay rent", source: "reminders", due: at(12))]
+    _ = DT.build(blocks: [], allDay: [], needs: sameNeeds, caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd,
+                 workStart: at(9), workEnd: at(18), isToday: true, clock: clock, dayClock: dayClock)
+    // A quiet other day with nothing on it still has a lane.
+    _ = DT.build(blocks: [], allDay: [], needs: [], caught: [], now: now, dayStart: dayStart, dayEnd: dayEnd,
+                 workStart: at(9), workEnd: at(18), isToday: false, clock: clock, dayClock: dayClock)
+    // Right at midnight's end the lane still has an hour.
+    _ = DT.build(blocks: [], allDay: [], needs: [], caught: [], now: dayEnd - 60, dayStart: dayStart, dayEnd: dayEnd,
+                 workStart: at(9), workEnd: at(18), isToday: true, clock: clock, dayClock: dayClock)
+
+    // The Brief's words.
+    let light = DL.assess(events: [], allDay: ["Fair"], from: now, dayStart: dayStart, isToday: true, zone: TimeZone(identifier: "UTC")!)
+    for verdict in [DayLoad.Verdict.free, .light, .steady, .busy, .packed] { _ = DL.article(verdict) }
+    for (today, load, due, over, next, others, opening, ref, unread, unchecked) in [
+        (true, DayLoad.Verdict.busy as DayLoad.Verdict?, ["PA 2", "Lab 4"], ["Pay rent"], nil as (title: String, time: String)?, false, nil as String?, nil as String?, [String](), UncheckedMail()),
+        (false, DayLoad.Verdict.busy, ["PA 2", "Lab 4", "Essay"], ["a", "b", "c"], (title: "Club", time: "3 PM"), false, nil, "tomorrow", [], UncheckedMail()),
+        (true, nil, [], [], nil, true, "Good morning.", nil, [], UncheckedMail()),
+        (true, .light, [], [], nil, false, nil, nil, ["calendar", "email"], UncheckedMail()),
+        (false, .free, [], [], nil, false, nil, nil, ["email"], UncheckedMail(unreadBy: ["a@example.com", "b@example.com"], reasons: ["a@example.com": "reconnect"])),
+        (true, .steady, ["nothing"], ["n/a"], (title: "Lab", time: "9 AM"), false, nil, nil, [], UncheckedMail()),
+    ] as [(Bool, DayLoad.Verdict?, [String], [String], (title: String, time: String)?, Bool, String?, String?, [String], UncheckedMail)] {
+        _ = DT.lede(weekday: "Thursday", isToday: today, load: load, dueToday: due, overdue: over, next: next,
+                    othersNeedYou: others, openingOverride: opening, dueReference: ref, unread: unread, uncheckedMail: unchecked)
+    }
+    let inputs: [NeedsYouInput] = [
+        NeedsYouInput(id: "a", kind: "overdue", text: "Pay rent"),
+        NeedsYouInput(id: "b", kind: "due", text: "PA 2", due: at(23.98)),
+        NeedsYouInput(id: "c", kind: "due", text: "File taxes", due: at(23.98), allDay: true, fingerprint: "f", canComplete: true),
+        NeedsYouInput(kind: "due", text: "Date withheld"),
+        NeedsYouInput(id: "d", kind: "alert", text: "Backup failed"),
+        NeedsYouInput(id: "e", kind: "plan", text: "Finish slides"),
+        NeedsYouInput(id: "f", kind: "mail", text: "A note from Dr. Patel"),
+        NeedsYouInput(id: "g", kind: "text", text: "2 texts from Mom"),
+        NeedsYouInput(id: "h", kind: "chat", text: "A message in Club", url: "whatsapp://send?phone=15550100001"),
+        NeedsYouInput(kind: "other", text: "Something else"),
+        NeedsYouInput(id: "j", kind: "due", text: "n/a"),
+    ]
+    _ = DT.needsYou(inputs, more: 0, clock: clock)
+    _ = DT.needsYou(inputs, more: 3, clock: clock)
+    _ = DT.needsYou(Array(inputs.prefix(1)), more: 1, clock: clock)
+    _ = DT.needsYou(Array(inputs.prefix(2)), more: 0, clock: clock)
+    _ = DT.needsYouList(inputs, more: 3, clock: clock)
+    _ = DT.needsYouList(inputs, more: 0, clock: clock)
+
+    func need(_ text: String, sender: String = "", person: Bool = false, received: Double? = nil) -> BriefNeed {
+        BriefNeed(title: text, sender: sender, person: person, received: received)
+    }
+    let readyMail: (ready: Bool, needing: [BriefNeed])? = (ready: true, needing: [need("Lunch Friday?", sender: "Jo Quill <jo@example.com>", person: true, received: 5), need("Re: Lunch Friday?", sender: "Jo Quill", person: true)])
+    let readyTexts: (ready: Bool, needing: [BriefNeed])? = (ready: true, needing: [need("Are you free?", sender: "Priya", person: true, received: 9), need("ok", sender: "Priya", person: true, received: 8)])
+    let off = SourceAccess(source: "email", ready: false, state: "unavailable", blocked: "mail_not_configured")
+    let syncing = SourceAccess(source: "messages", ready: false, state: "syncing")
+    let ok = SourceAccess(source: "calendar", ready: true)
+    for soon in [DayTimeline.Soon.item(title: "Exam", when: "Fri", source: "manual"), .item(title: "Pay rent", when: "Sat", source: "email"),
+                 .item(title: "tbd", when: "Sun", source: "messages"), .nothing, .unknown] {
+        _ = DT.briefLines(calendar: light, mail: readyMail, texts: readyTexts, mailOverview: "Mostly updates", textsOverview: "Two friends",
+                          soon: soon)
+        _ = DT.briefLines(calendar: nil, calendarRead: true, mail: readyMail, texts: nil, mailAccess: off, textsAccess: syncing, soon: soon)
+    }
+    _ = DT.briefLines(calendar: nil, calendarAccess: ok, mail: nil, texts: (ready: true, needing: []), mailAccess: off, soon: .nothing)
+    _ = DT.briefLines(calendar: nil, calendarUnsynced: true, calendarAccess: ok, mail: (ready: true, needing: [need("50% off sale"), need("Private details omitted.")]), texts: nil,
+                      textsNeedAccess: true, soon: .nothing, school: "3 due today")
+    _ = DT.briefLines(calendar: nil, mail: (ready: true, needing: [need("Newsletter"), need("Private details omitted."), need("Private details omitted.")]),
+                      texts: (ready: false, needing: []), textsAccess: off, soon: .unknown)
+    _ = DT.briefLines(calendar: nil, mail: (ready: true, needing: [need("50% off sale"), need("Weekly digest")]),
+                      texts: (ready: true, needing: []), textsOverview: "Quiet", soon: .nothing)
+    _ = DT.briefLines(calendar: nil, mail: (ready: true, needing: []), texts: (ready: true, needing: []), mailOverview: "Quiet", soon: .nothing)
+
+    // How busy a day is, away from UTC and across a clock change.
+    let la = TimeZone(identifier: "America/Los_Angeles")!
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = la
+    let spring = cal.date(from: DateComponents(year: 2027, month: 3, day: 14))!.timeIntervalSince1970
+    let fall = cal.date(from: DateComponents(year: 2027, month: 11, day: 7))!.timeIntervalSince1970
+    let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+    let gb = Locale(identifier: "en_GB")
+    for hourOfDay in [0, 9, 12, 17, 18] {
+        _ = DL.at(hourOfDay, spring, la)
+        _ = DL.at(hourOfDay, fall, la)
+        _ = DL.at(hourOfDay, dayStart, tokyo)
+    }
+    for (day, zone) in [(spring, la), (fall, la)] {
+        let first = DL.at(10, day, zone), second = DL.at(11, day, zone)
+        _ = DL.assess(events: [DayLoad.Event(title: "Lab", start: first, end: second),
+                               DayLoad.Event(title: "Sync", start: second, end: DL.at(13, day, zone))],
+                      allDay: [], from: day, dayStart: day, isToday: false, zone: zone)
+        _ = DL.assess(events: [DayLoad.Event(title: "Lab", start: first, end: second)], allDay: [], from: day,
+                      dayStart: day, isToday: false, zone: zone, locale: gb)
+        _ = DL.part([first], [second], dayStart: day, zone: zone)
+        _ = DL.clock(first, zone: zone)
+        _ = DL.span(first, DL.at(13, day, zone), zone: zone)
+    }
+    for t in [at(0), at(0.5), at(11.99), at(12), at(12.25), at(23.75)] {
+        _ = DL.clock(t, zone: TimeZone(identifier: "UTC")!)
+        _ = DL.clock(t, zone: tokyo)
+        _ = DL.clock(t, zone: TimeZone(identifier: "UTC")!, locale: gb)
+    }
+    _ = DL.span(at(9), at(10), zone: TimeZone(identifier: "UTC")!)
+    _ = DL.span(at(11), at(13), zone: TimeZone(identifier: "UTC")!)
+    _ = DL.span(at(9), at(10.5), zone: TimeZone(identifier: "UTC")!, locale: Locale(identifier: "de_DE"))
+    for h in [0.0, 0.2, 0.25, 0.75, 1.0, 2.5, 3.74, 8.0] { _ = DL.hours(h) }
+    _ = DL.union([])
+    _ = DL.union([(5, 5), (3, 1), (2, 4), (4, 6)])
+    let utc = TimeZone(identifier: "UTC")!
+    for (starts, ends) in [([at(9)], [at(11)]), ([at(9), at(13)], [at(11), at(14)]), ([at(13)], [at(15)]), ([at(18)], [at(19)]),
+                           ([at(10)], [at(18)]), ([at(11), at(18)], [at(12), at(19)]), ([Double](), [Double]())] {
+        _ = DL.part(starts, ends, dayStart: dayStart, zone: utc)
+    }
+    func event(_ title: String, _ start: Double, _ end: Double?) -> DayLoad.Event { DayLoad.Event(title: title, start: at(start), end: end.map(at)) }
+    let scenarios: [(events: [DayLoad.Event], allDay: [String], from: Double, today: Bool)] = [
+        ([], ["Fair", "Trip", "tbd"], at(8), true),
+        ([], [], at(19), true),
+        ([], [], at(8), false),
+        ([event("Lab", 9, 10), event("Sync", 10, 11), event("Review", 11, 12), event("Demo", 12.1, 13)], [], at(8), true),
+        ([event("Lab", 9, 10), event("Sync", 10, 11), event("Review", 11, 12), event("Demo", 12.1, 18)], [], at(8), true),
+        ([event("Workshop", 9, 18), event("Late", 19, nil)], [], at(8), true),
+        ([event("Lab", 8, 9), event("Sync", 9.5, 10)], [], at(7), true),
+        ([event("Standup", 9, 9.5), event("Lunch talk", 12, 12.75), event("Review", 16, 16.5), event("Wrap", 17, 17.5)], [], at(8), true),
+        ([event("Standup", 9, 9.5), event("Lunch talk", 12, 12.75), event("Review", 16, 17)], [], at(8), true),
+        ([event("Dinner", 19, 20)], [], at(8), true),
+        ([event("Lunch", 12, 13), event("Review", 13.5, 14.5)], [], at(8), true),
+        ([event("Lunch", 12, 13), event("Review", 14, nil)], [], at(8), true),
+        ([event("Open", 12, nil)], [], at(8), true),
+        ([event("Open", 12, nil), event("Open 2", 12.5, nil)], [], at(8), true),
+        ([event("Breakfast", 7, 8.5), event("Brunch", 9, 11)], [], at(6), true),
+        ([event("Lab", 9, 10), event("Sync", 10, 10.5), event("Review", 10.5, 11), event("Demo", 11, 11.5), event("Wrap", 11.5, 12)], [], at(8), true),
+        ([event("nothing", 9, 10), event("", 10, 11)], [], at(8), true),
+        ([event("Long", 9, 14.5)], [], at(8), false),
+    ]
+    for scenario in scenarios {
+        _ = DL.assess(events: scenario.events, allDay: scenario.allDay, from: scenario.from, dayStart: dayStart,
+                      isToday: scenario.today, zone: utc)
+    }
+    _ = DL.assess(events: scenarios[7].events, allDay: [], from: at(8), dayStart: dayStart, isToday: true, zone: utc, locale: gb)
+    _ = DL.assess(events: scenarios[5].events, allDay: [], from: at(8), dayStart: dayStart, isToday: true, zone: tokyo)
+}
+
+// MARK: - Linux vectors for DayTimeline and DayLoad
+//
+// Every call the checks above make on DayTimeline and DayLoad goes through these, which record what it
+// answered (tests/LinuxVectors.swift) and hand it back unchanged. The labels and defaults are the app's own.
+
+/// A clock the checks pass is "clock" or, when it leads with "earlier ", "dayClock": the Python test supplies both.
+private func clockName(_ f: (Double) -> String) -> VectorFunction {
+    VectorFunction(name: f(86400.0 * 20_000 + 9 * 3600).hasPrefix("earlier ") ? "dayClock" : "clock")
+}
+
+enum DT {
+    static func nextUp(_ items: [DayItem], now: Double) -> DayItem? {
+        vector("DayTimeline.nextUp", ["items": items, "now": now], DayTimeline.nextUp(items, now: now))
+    }
+    static func nothingNextLine(_ calendar: DayCalendarState) -> String {
+        vector("DayTimeline.nothingNextLine", ["calendar": calendar], DayTimeline.nothingNextLine(calendar))
+    }
+    static func isOnNow(_ item: DayItem, now: Double) -> Bool {
+        vector("DayTimeline.isOnNow", ["item": item, "now": now], DayTimeline.isOnNow(item, now: now))
+    }
+    static func nextLabel(_ item: DayItem, now: Double) -> String {
+        vector("DayTimeline.nextLabel", ["item": item, "now": now], DayTimeline.nextLabel(item, now: now))
+    }
+    static func spokenNextLabel(_ item: DayItem, now: Double) -> String {
+        vector("DayTimeline.spokenNextLabel", ["item": item, "now": now], DayTimeline.spokenNextLabel(item, now: now))
+    }
+    static func nowFreeLine(_ items: [DayItem], now: Double, clock: (Double) -> String, calendarRead: Bool = true) -> String? {
+        vector("DayTimeline.nowFreeLine", ["items": items, "now": now, "clock": clockName(clock), "calendarRead": calendarRead],
+               DayTimeline.nowFreeLine(items, now: now, clock: clock, calendarRead: calendarRead))
+    }
+    static func nextTimeLine(_ item: DayItem, clock: (Double) -> String) -> String {
+        vector("DayTimeline.nextTimeLine", ["item": item, "clock": clockName(clock)], DayTimeline.nextTimeLine(item, clock: clock))
+    }
+    /// DayTimeline.agenda(_:without:calendarRead:), named apart from the instance method.
+    static func agendaWithout(_ agenda: DayAgenda, without next: DayItem?, calendarRead: Bool = true) -> DayAgenda {
+        vector("DayTimeline.agendaWithout", ["agenda": agenda, "without": next, "calendarRead": calendarRead],
+               DayTimeline.agenda(agenda, without: next, calendarRead: calendarRead))
+    }
+    static func laterRows(_ agenda: DayAgenda, excluding next: DayItem?) -> (timed: [DayItem], due: [DayItem]) {
+        vector("DayTimeline.laterRows", ["agenda": agenda, "excluding": next], DayTimeline.laterRows(agenda, excluding: next))
+    }
+    static func moreLine(_ hidden: [DayItem], clock: (Double) -> String) -> String {
+        vector("DayTimeline.moreLine", ["hidden": hidden, "clock": clockName(clock)], DayTimeline.moreLine(hidden, clock: clock))
+    }
+    static func laterTime(_ item: DayItem, clock: (Double) -> String) -> String {
+        vector("DayTimeline.laterTime", ["item": item, "clock": clockName(clock)], DayTimeline.laterTime(item, clock: clock))
+    }
+    static func durationFraction(_ item: DayItem) -> Double? {
+        vector("DayTimeline.durationFraction", ["item": item], DayTimeline.durationFraction(item))
+    }
+    static func laterDetail(_ item: DayItem, now: Double, isToday: Bool, clock: (Double) -> String) -> String {
+        vector("DayTimeline.laterDetail", ["item": item, "now": now, "isToday": isToday, "clock": clockName(clock)],
+               DayTimeline.laterDetail(item, now: now, isToday: isToday, clock: clock))
+    }
+    static func rowsBeforeMore(_ base: Int = 8, hasNext: Bool, oneFewer: Bool) -> Int {
+        vector("DayTimeline.rowsBeforeMore", ["base": base, "hasNext": hasNext, "oneFewer": oneFewer],
+               DayTimeline.rowsBeforeMore(base, hasNext: hasNext, oneFewer: oneFewer))
+    }
+    static func trimLater(trimmed: Bool, left: Double, right: Double, rowAllowance: Double) -> Bool {
+        vector("DayTimeline.trimLater", ["trimmed": trimmed, "left": left, "right": right, "rowAllowance": rowAllowance],
+               DayTimeline.trimLater(trimmed: trimmed, left: left, right: right, rowAllowance: rowAllowance))
+    }
+    static func nextButtons(isDescribedEvent: Bool, menuOffersMove: Bool, cancelActive: Bool) -> [DayTimeline.NextButton] {
+        vector("DayTimeline.nextButtons",
+               ["isDescribedEvent": isDescribedEvent, "menuOffersMove": menuOffersMove, "cancelActive": cancelActive],
+               DayTimeline.nextButtons(isDescribedEvent: isDescribedEvent, menuOffersMove: menuOffersMove, cancelActive: cancelActive))
+    }
+    static func build(blocks: [DayBlockInput], allDay: [String], needs: [DayNeedInput], caught: [DayCaughtInput],
+                      now: Double, dayStart: Double, dayEnd: Double, workStart: Double, workEnd: Double,
+                      isToday: Bool, clock: (Double) -> String, dayClock: (Double) -> String,
+                      todos: [DayTodoInput] = []) -> DayTimeline {
+        vector("DayTimeline.build",
+               ["blocks": blocks, "allDay": allDay, "needs": needs, "caught": caught, "now": now, "dayStart": dayStart,
+                "dayEnd": dayEnd, "workStart": workStart, "workEnd": workEnd, "isToday": isToday,
+                "clock": clockName(clock), "dayClock": clockName(dayClock), "todos": todos],
+               DayTimeline.build(blocks: blocks, allDay: allDay, needs: needs, caught: caught, now: now, dayStart: dayStart,
+                                 dayEnd: dayEnd, workStart: workStart, workEnd: workEnd, isToday: isToday,
+                                 clock: clock, dayClock: dayClock, todos: todos))
+    }
+    static func isPlaceholderEvent(_ title: String) -> Bool {
+        vector("DayTimeline.isPlaceholderEvent", ["title": title], DayTimeline.isPlaceholderEvent(title))
+    }
+    static func eventTitle(_ title: String) -> String {
+        vector("DayTimeline.eventTitle", ["title": title], DayTimeline.eventTitle(title))
+    }
+    static func isTimed(_ due: Double, dayStart: Double, dayEnd: Double) -> Bool {
+        vector("DayTimeline.isTimed", ["due": due, "dayStart": dayStart, "dayEnd": dayEnd],
+               DayTimeline.isTimed(due, dayStart: dayStart, dayEnd: dayEnd))
+    }
+    static func happensAtTime(_ kind: String) -> Bool {
+        vector("DayTimeline.happensAtTime", ["kind": kind], DayTimeline.happensAtTime(kind))
+    }
+    static func todoKey(_ title: String) -> String {
+        vector("DayTimeline.todoKey", ["title": title], DayTimeline.todoKey(title))
+    }
+    static func isMessageSource(_ source: String) -> Bool {
+        vector("DayTimeline.isMessageSource", ["source": source], DayTimeline.isMessageSource(source))
+    }
+    static func isMessageReview(_ title: String) -> Bool {
+        vector("DayTimeline.isMessageReview", ["title": title], DayTimeline.isMessageReview(title))
+    }
+    static func messagesWaitingLine(_ count: Int) -> String {
+        vector("DayTimeline.messagesWaitingLine", ["count": count], DayTimeline.messagesWaitingLine(count))
+    }
+    static func sourceSymbol(_ source: String) -> String {
+        vector("DayTimeline.sourceSymbol", ["source": source], DayTimeline.sourceSymbol(source))
+    }
+    static func sourceName(_ source: String) -> String {
+        vector("DayTimeline.sourceName", ["source": source], DayTimeline.sourceName(source))
+    }
+    static func stillToFit(todos: [DayTodoInput], unscheduled: [(id: String, title: String, reason: String)],
+                           blocks: [DayBlockInput], needs: [DayNeedInput] = [], now: Double, dayStart: Double,
+                           dayEnd: Double, isToday: Bool, leavingMessages: Bool = false,
+                           dayClock: (Double) -> String) -> [DayFitRow] {
+        vector("DayTimeline.stillToFit",
+               ["todos": todos, "unscheduled": unscheduled, "blocks": blocks, "needs": needs, "now": now,
+                "dayStart": dayStart, "dayEnd": dayEnd, "isToday": isToday, "leavingMessages": leavingMessages,
+                "dayClock": clockName(dayClock)],
+               DayTimeline.stillToFit(todos: todos, unscheduled: unscheduled, blocks: blocks, needs: needs, now: now,
+                                      dayStart: dayStart, dayEnd: dayEnd, isToday: isToday,
+                                      leavingMessages: leavingMessages, dayClock: dayClock))
+    }
+    static func plannedTitles(_ blocks: [DayBlockInput]) -> Set<String> {
+        vector("DayTimeline.plannedTitles", ["blocks": blocks], DayTimeline.plannedTitles(blocks))
+    }
+    static func briefTasks(unscheduled: [(id: String, title: String, reason: String)], needs: [DayNeedInput],
+                           blocks: [DayBlockInput], listed: [String],
+                           inNeedsYou: [(id: String, text: String)] = [], now: Double, dayStart: Double, dayEnd: Double,
+                           isToday: Bool, clock: (Double) -> String, dayClock: (Double) -> String) -> [DayTimeline.BriefTask] {
+        vector("DayTimeline.briefTasks",
+               ["unscheduled": unscheduled, "needs": needs, "blocks": blocks, "listed": listed, "inNeedsYou": inNeedsYou,
+                "now": now, "dayStart": dayStart, "dayEnd": dayEnd, "isToday": isToday, "clock": clockName(clock),
+                "dayClock": clockName(dayClock)],
+               DayTimeline.briefTasks(unscheduled: unscheduled, needs: needs, blocks: blocks, listed: listed,
+                                      inNeedsYou: inNeedsYou, now: now, dayStart: dayStart, dayEnd: dayEnd,
+                                      isToday: isToday, clock: clock, dayClock: dayClock))
+    }
+    static func holdsTime(_ item: DayItem) -> Bool {
+        vector("DayTimeline.holdsTime", ["item": item], DayTimeline.holdsTime(item))
+    }
+    /// DayTimeline.agenda(now:isToday:), the instance method.
+    static func agenda(_ timeline: DayTimeline, now: Double, isToday: Bool) -> DayAgenda {
+        vector("DayTimeline.agenda", ["self_": timeline, "now": now, "isToday": isToday],
+               timeline.agenda(now: now, isToday: isToday))
+    }
+    static func gutter(_ item: DayItem, clock: (Double) -> String) -> (top: String, bottom: String) {
+        vector("DayTimeline.gutter", ["item": item, "clock": clockName(clock)], DayTimeline.gutter(item, clock: clock))
+    }
+    static func agendaDetail(_ item: DayItem, now: Double, isToday: Bool, clock: (Double) -> String) -> String {
+        vector("DayTimeline.agendaDetail", ["item": item, "now": now, "isToday": isToday, "clock": clockName(clock)],
+               DayTimeline.agendaDetail(item, now: now, isToday: isToday, clock: clock))
+    }
+    static func freeLine(start: Double, end: Double, startsNow: Bool, clock: (Double) -> String) -> String {
+        vector("DayTimeline.freeLine", ["start": start, "end": end, "startsNow": startsNow, "clock": clockName(clock)],
+               DayTimeline.freeLine(start: start, end: end, startsNow: startsNow, clock: clock))
+    }
+    static func earlierLine(_ items: [DayItem]) -> String {
+        vector("DayTimeline.earlierLine", ["items": items], DayTimeline.earlierLine(items))
+    }
+    static func length(_ minutes: Int) -> String {
+        vector("DayTimeline.length", ["minutes": minutes], DayTimeline.length(minutes))
+    }
+    static func floorHour(_ t: Double, dayStart: Double) -> Double {
+        vector("DayTimeline.floorHour", ["t": t, "dayStart": dayStart], DayTimeline.floorHour(t, dayStart: dayStart))
+    }
+    static func ceilHour(_ t: Double, dayStart: Double) -> Double {
+        vector("DayTimeline.ceilHour", ["t": t, "dayStart": dayStart], DayTimeline.ceilHour(t, dayStart: dayStart))
+    }
+    static func duration(_ minutes: Int) -> String {
+        vector("DayTimeline.duration", ["minutes": minutes], DayTimeline.duration(minutes))
+    }
+    static func isJunk(_ title: String) -> Bool {
+        vector("DayTimeline.isJunk", ["title": title], DayTimeline.isJunk(title))
+    }
+    static func badgeCount(_ needs: [DayNeedInput], endOfDay: Double) -> Int {
+        vector("DayTimeline.badgeCount", ["needs": needs, "endOfDay": endOfDay], DayTimeline.badgeCount(needs, endOfDay: endOfDay))
+    }
+    static func plainWarning(_ warning: String) -> String? {
+        vector("DayTimeline.plainWarning", ["warning": warning], DayTimeline.plainWarning(warning))
+    }
+    static func afterHoursLine(start: Int, end: Int, locale: Locale = HarborClock.fixedLocale) -> String {
+        vector("DayTimeline.afterHoursLine", ["start": start, "end": end, "locale": locale],
+               DayTimeline.afterHoursLine(start: start, end: end, locale: locale))
+    }
+    static func plainReason(_ reason: String) -> String {
+        vector("DayTimeline.plainReason", ["reason": reason], DayTimeline.plainReason(reason))
+    }
+    static func count(_ n: Int) -> String {
+        vector("DayTimeline.count", ["n": n], DayTimeline.count(n))
+    }
+    static func blurb(_ timeline: DayTimeline, needs: [DayNeedInput], isToday: Bool, endOfDay: Double,
+                      clock: (Double) -> String, dayStart: Double? = nil, calendar: DayCalendarState = .read,
+                      due dueState: DayDueState = .read) -> String {
+        vector("DayTimeline.blurb",
+               ["timeline": timeline, "needs": needs, "isToday": isToday, "endOfDay": endOfDay, "clock": clockName(clock),
+                "dayStart": dayStart, "calendar": calendar, "due": dueState],
+               DayTimeline.blurb(timeline, needs: needs, isToday: isToday, endOfDay: endOfDay, clock: clock,
+                                 dayStart: dayStart, calendar: calendar, due: dueState))
+    }
+    static func isOnTheClock(_ item: DayItem) -> Bool {
+        vector("DayTimeline.isOnTheClock", ["item": item], DayTimeline.isOnTheClock(item))
+    }
+    static func isDueBy(_ item: DayItem) -> Bool {
+        vector("DayTimeline.isDueBy", ["item": item], DayTimeline.isDueBy(item))
+    }
+    static func things(_ n: Int) -> String {
+        vector("DayTimeline.things", ["n": n], DayTimeline.things(n))
+    }
+    static func clockAndDue(_ events: Int, _ due: Int, isToday: Bool) -> String {
+        vector("DayTimeline.clockAndDue", ["events": events, "due": due, "isToday": isToday],
+               DayTimeline.clockAndDue(events, due, isToday: isToday))
+    }
+    static func lede(weekday: String, isToday: Bool, load: DayLoad.Verdict?, dueToday: [String], overdue: [String],
+                     next: (title: String, time: String)?, othersNeedYou: Bool = false,
+                     openingOverride: String? = nil, dueReference: String? = nil,
+                     unread: [String] = [], uncheckedMail: UncheckedMail = UncheckedMail()) -> String {
+        vector("DayTimeline.lede",
+               ["weekday": weekday, "isToday": isToday, "load": load, "dueToday": dueToday, "overdue": overdue,
+                "next": next, "othersNeedYou": othersNeedYou, "openingOverride": openingOverride,
+                "dueReference": dueReference, "unread": unread, "uncheckedMail": uncheckedMail],
+               DayTimeline.lede(weekday: weekday, isToday: isToday, load: load, dueToday: dueToday, overdue: overdue,
+                                next: next, othersNeedYou: othersNeedYou, openingOverride: openingOverride,
+                                dueReference: dueReference, unread: unread, uncheckedMail: uncheckedMail))
+    }
+    static func needsYou(_ items: [NeedsYouInput], more: Int, clock: (Double) -> String) -> String? {
+        vector("DayTimeline.needsYou", ["items": items, "more": more, "clock": clockName(clock)],
+               DayTimeline.needsYou(items, more: more, clock: clock))
+    }
+    static func needsYouList(_ items: [NeedsYouInput], more: Int, clock: (Double) -> String) -> NeedsYouList? {
+        vector("DayTimeline.needsYouList", ["items": items, "more": more, "clock": clockName(clock)],
+               DayTimeline.needsYouList(items, more: more, clock: clock))
+    }
+    static func briefSource(_ source: String) -> DayTimeline.BriefSource {
+        vector("DayTimeline.briefSource", ["source": source], DayTimeline.briefSource(source))
+    }
+    static func briefLines(calendar: DayLoad?, calendarUnsynced: Bool = false, calendarAccess: SourceAccess? = nil,
+                           calendarRead: Bool = false,
+                           mail: (ready: Bool, needing: [BriefNeed])?,
+                           texts: (ready: Bool, needing: [BriefNeed])?,
+                           textsNeedAccess: Bool = false,
+                           mailAccess: SourceAccess? = nil, textsAccess: SourceAccess? = nil,
+                           mailOverview: String? = nil, textsOverview: String? = nil,
+                           soon: DayTimeline.Soon, school: String = "") -> [DayTimeline.BriefLine] {
+        vector("DayTimeline.briefLines",
+               ["calendar": calendar, "calendarUnsynced": calendarUnsynced, "calendarAccess": calendarAccess,
+                "calendarRead": calendarRead, "mail": mail, "texts": texts, "textsNeedAccess": textsNeedAccess,
+                "mailAccess": mailAccess, "textsAccess": textsAccess, "mailOverview": mailOverview,
+                "textsOverview": textsOverview, "soon": soon, "school": school],
+               DayTimeline.briefLines(calendar: calendar, calendarUnsynced: calendarUnsynced, calendarAccess: calendarAccess,
+                                      calendarRead: calendarRead, mail: mail, texts: texts, textsNeedAccess: textsNeedAccess,
+                                      mailAccess: mailAccess, textsAccess: textsAccess, mailOverview: mailOverview,
+                                      textsOverview: textsOverview, soon: soon, school: school))
+    }
+    static func removalIDs(_ item: DayItem) -> [String] {
+        vector("DayTimeline.removalIDs", ["item": item], DayTimeline.removalIDs(item))
+    }
+    static func removedNotice(_ item: DayItem) -> String {
+        vector("DayTimeline.removedNotice", ["item": item], DayTimeline.removedNotice(item))
+    }
+    static func bringBackLabel(blocks: Int) -> String? {
+        vector("DayTimeline.bringBackLabel", ["blocks": blocks], DayTimeline.bringBackLabel(blocks: blocks))
+    }
+    static func undoFailedNotice(stillShowing: Bool) -> String {
+        vector("DayTimeline.undoFailedNotice", ["stillShowing": stillShowing], DayTimeline.undoFailedNotice(stillShowing: stillShowing))
+    }
+    static func plannedTitle(_ title: String, review: Bool) -> String {
+        vector("DayTimeline.plannedTitle", ["title": title, "review": review], DayTimeline.plannedTitle(title, review: review))
+    }
+    static func planOrigin(due: Double?, now: Double) -> Double? {
+        vector("DayTimeline.planOrigin", ["due": due, "now": now], DayTimeline.planOrigin(due: due, now: now))
+    }
+    static func actionFailure(needFailure: String?, todoError: String?, cancelFailure: String?) -> String? {
+        vector("DayTimeline.actionFailure",
+               ["needFailure": needFailure, "todoError": todoError, "cancelFailure": cancelFailure],
+               DayTimeline.actionFailure(needFailure: needFailure, todoError: todoError, cancelFailure: cancelFailure))
+    }
+    static func alreadyPlanned(_ title: String, tasks: [(title: String, active: Bool)]) -> Bool {
+        vector("DayTimeline.alreadyPlanned", ["title": title, "tasks": tasks], DayTimeline.alreadyPlanned(title, tasks: tasks))
+    }
+    static func mailNeedingYou(_ subjects: [String]) -> [String] {
+        vector("DayTimeline.mailNeedingYou", ["subjects": subjects], DayTimeline.mailNeedingYou(subjects))
+    }
+    static func isBulkMail(_ subject: String) -> Bool {
+        vector("DayTimeline.isBulkMail", ["subject": subject], DayTimeline.isBulkMail(subject))
+    }
+}
+
+enum DL {
+    static func assess(events: [DayLoad.Event], allDay: [String], from: Double, dayStart: Double, isToday: Bool,
+                       zone: TimeZone, locale: Locale = HarborClock.fixedLocale) -> DayLoad {
+        vector("DayLoad.assess",
+               ["events": events, "allDay": allDay, "from": from, "dayStart": dayStart, "isToday": isToday,
+                "zone": zone, "locale": locale],
+               DayLoad.assess(events: events, allDay: allDay, from: from, dayStart: dayStart, isToday: isToday,
+                              zone: zone, locale: locale))
+    }
+    static func union(_ intervals: [(Double, Double)]) -> [(Double, Double)] {
+        vector("DayLoad.union", ["intervals": intervals], DayLoad.union(intervals))
+    }
+    static func part(_ starts: [Double], _ ends: [Double], dayStart: Double, zone: TimeZone) -> String {
+        vector("DayLoad.part", ["starts": starts, "ends": ends, "dayStart": dayStart, "zone": zone],
+               DayLoad.part(starts, ends, dayStart: dayStart, zone: zone))
+    }
+    static func at(_ hour: Int, _ dayStart: Double, _ zone: TimeZone) -> Double {
+        vector("DayLoad.at", ["hour": hour, "dayStart": dayStart, "zone": zone], DayLoad.at(hour, dayStart, zone))
+    }
+    static func hours(_ h: Double) -> String {
+        vector("DayLoad.hours", ["h": h], DayLoad.hours(h))
+    }
+    static func clock(_ t: Double, zone: TimeZone, locale: Locale = HarborClock.fixedLocale) -> String {
+        vector("DayLoad.clock", ["t": t, "zone": zone, "locale": locale], DayLoad.clock(t, zone: zone, locale: locale))
+    }
+    static func span(_ a: Double, _ b: Double, zone: TimeZone, locale: Locale = HarborClock.fixedLocale) -> String {
+        vector("DayLoad.span", ["a": a, "b": b, "zone": zone, "locale": locale], DayLoad.span(a, b, zone: zone, locale: locale))
+    }
+    static func article(_ verdict: DayLoad.Verdict) -> String {
+        vector("DayLoad.Verdict.article", ["self_": verdict], verdict.article)
+    }
+}
+
+// MARK: Linux vectors: the school summary, source access, the clock and the Day's reminder and plan-hold rules.
+// Invented data only. Each call is recorded by `vector` (tests/LinuxVectors.swift).
+
+func studyDecode(_ json: String) -> StudyDaySummary? {
+    vector("StudyDaySummary.decode", ["json": json],
+           try? JSONDecoder().decode(StudyDaySummary.self, from: Data(json.utf8)))
+}
+
+func linuxStudyVectors(_ check: (Bool, String) -> Void) {
+    let full = studyDecode(#"""
+    {"due_today": [{"id": "m:1:2", "title": "  Problem set 4 ", "course_name": "Algebra II", "course_label": " ALG 2 ", "due_ts": 1790000000.5,
+                    "all_day": false, "kind": "assignment", "status": "upcoming",
+                    "url": "https://school.example.org/courses/3/assignments/9", "url_kind": "assignment", "day": "today",
+                    "material": {"id": "g1", "kind": "guide", "scope": "assignment", "title": "PS4 guide"}},
+                   {"id": "x", "title": "Reading log", "course_name": null, "due_ts": null, "url": "http://school.example.org/a", "url_kind": "assignment",
+                    "material": {"id": "", "scope": "course"}}],
+     "due_tomorrow_count": 2, "due_week_count": 5.0, "missing_count": 1,
+     "next_test": {"id": "t1", "title": "Unit test", "course_name": "Algebra II", "due_ts": 1790100000},
+     "line": "  2 due today: Problem set 4, Reading log  ", "sample": true, "extra": [1, 2],
+     "upcoming": [{"id": "a", "title": "Essay", "course_name": "English", "due_ts": 1790000100},
+                  {"id": "b", "title": "Lab", "course_name": "Physics", "course_label": "PHY 1", "due_ts": 1790200000},
+                  {"id": "c", "title": "Quiz", "course_name": "Physics", "due_ts": 1790300000},
+                  {"id": "d", "title": "Map", "course_name": "History", "due_ts": 1790400000},
+                  {"id": "e", "title": "Poster", "course_name": "Art", "due_ts": 1790500000},
+                  {"id": "", "title": "Journal", "course_name": "English"}],
+     "upcoming_more": 2,
+     "due_soon": [{"id": "s1", "title": "Quiz 1", "day": "tomorrow", "url": "https://school.example.org/courses/3/quizzes/4", "url_kind": "quiz_page"},
+                  {"id": "s2", "title": "Old", "day": "friday"}], "due_soon_more": -1}
+    """#)
+    _ = studyDecode(#"{"due_today": [1], "due_tomorrow_count": "two", "due_week_count": 3.5, "next_test": "soon", "line": 4, "upcoming_more": -5}"#)
+    _ = studyDecode(#"{"upcoming": [{"id": "a"}, "bad"], "ready": "no", "weak": null, "sample": 1}"#)
+    _ = studyDecode("{}")
+    _ = studyDecode("[]")
+    _ = studyDecode("not json")
+    let ready = studyDecode(#"""
+    {"line": "x", "ready": [
+      {"id": "r1", "kind": "quiz", "assignment_id": 7, "course": "ALG 2", "title": " Quiz 3 ", "due_ts": 1700000000,
+       "text": " An ALG 2 quiz is Thursday. ", "material_id": "m1", "slides": [{"source_id": "s5", "deck": " Week 5 ", "pages": [2, 3, 3, "x", 0, -1, 4.0]}]},
+      {"id": 9, "kind": "assignment", "title": "PA 3", "text": "PA 3 is due Friday.", "material_id": "  ",
+       "slides": [{"source_id": "s7", "deck": "Lecture 7", "pages": [4, 5, 6]}, {"source_id": 8, "deck": "Lecture 8", "pages": [2]},
+                  {"source_id": "s9", "deck": "Lecture 9", "pages": []}, {"deck": "No id", "pages": [1]}]},
+      {"id": "r3", "kind": "seminar", "text": "Something new.", "slides": []},
+      {"id": "r4", "text": "   "}, "bad"],
+     "weak": [{"id": "w1", "course": "ALG 2", "topic": " Limits ", "count": 3, "text": "You missed 3.",
+               "slides": [{"source_id": "s7", "deck": "Lecture 7", "pages": [6, 8]}]},
+              {"id": 2, "topic": "", "count": "two", "text": "You missed some.", "slides": "bad"},
+              {"id": "w3", "count": -4, "text": ""}]}
+    """#)
+    func sum(_ s: StudyDaySummary?) {
+        guard let s else { check(false, "linux vectors: the summary decodes"); return }
+        vector("StudyDaySummary.briefLine", ["self_": s], s.briefLine)
+        vector("StudyDaySummary.briefHeadline", ["self_": s], s.briefHeadline)
+        let upcoming = vector("StudyDaySummary.briefUpcoming", ["self_": s], s.briefUpcoming)
+        vector("StudyUpcomingRows.isEmpty", ["self_": upcoming], upcoming.isEmpty)
+        vector("StudyUpcomingRows.moreLine", ["self_": upcoming], upcoming.moreLine)
+        vector("StudyDaySummary.briefPlate", ["self_": s], s.briefPlate)
+        vector("StudyDaySummary.dayUpcoming", ["self_": s, "dayStart": 1790000000.0, "dayEnd": 1790086400.0, "shownIDs": Set<String>()],
+               s.dayUpcoming(dayStart: 1790000000, dayEnd: 1790086400))
+        vector("StudyDaySummary.dayUpcoming", ["self_": s, "dayStart": 1790000000.0, "dayEnd": 1790086400.0, "shownIDs": Set(["b"])],
+               s.dayUpcoming(dayStart: 1790000000, dayEnd: 1790086400, shownIDs: ["b"]))
+        let cards = vector("StudyDaySummary.briefCards", ["self_": s], s.briefCards)
+        vector("StudyBriefCards.isEmpty", ["self_": cards], cards.isEmpty)
+        vector("StudyBriefCards.moreLine", ["self_": cards], cards.moreLine)
+        for r in s.ready {
+            let card = vector("StudyBriefCard.init(ready:)", ["ready": r], StudyBriefCard(ready: r))
+            if let card { vector("StudyBriefCard.actionTitle", ["self_": card], card.actionTitle) }
+        }
+        for w in s.weak {
+            let card = vector("StudyBriefCard.init(weak:)", ["weak": w], StudyBriefCard(weak: w))
+            if let card { vector("StudyBriefCard.actionTitle", ["self_": card], card.actionTitle) }
+        }
+        for d in s.upcoming + s.dueToday {
+            vector("StudyDaySummary.Due.course", ["self_": d], d.course)
+            vector("StudyDaySummary.Due.shownTitle", ["self_": d], d.shownTitle)
+        }
+        vector("StudyDaySummary.rows", ["items": s.upcoming, "extra": 3, "limit": 2], StudyDaySummary.rows(s.upcoming, extra: 3, limit: 2))
+        vector("StudyDaySummary.rows", ["items": s.upcoming, "extra": -3, "limit": -1], StudyDaySummary.rows(s.upcoming, extra: -3, limit: -1))
+    }
+    sum(full)
+    sum(ready)
+    vector("StudyDaySummary.deadlineIDs", ["ids": ["study:a", "b", "study:c:1:2", "study:"]],
+           StudyDaySummary.deadlineIDs(["study:a", "b", "study:c:1:2", "study:"]))
+    vector("StudyDaySummary.Due.link", ["url": "https://school.example.org/courses/3/quizzes/4", "kind": "quiz_page"],
+           StudyDaySummary.Due.link("https://school.example.org/courses/3/quizzes/4", kind: "quiz_page"))
+    vector("StudyDaySummary.Due.link", ["url": "https://school.example.org/courses/3/quizzes/4", "kind": "attempt"],
+           StudyDaySummary.Due.link("https://school.example.org/courses/3/quizzes/4", kind: "attempt"))
+    vector("StudyDaySummary.Due.link", ["url": nil, "kind": "assignment"], StudyDaySummary.Due.link(nil, kind: "assignment"))
+
+    let pagesText: ([Int]) -> String = { $0.count == 1 ? "p. \($0[0])" : "pp. \($0.first!)–\($0.last!)" }
+    let decks = ready?.ready[1].slides ?? []
+    vector("SchoolSlidesText.line", ["slides": decks, "pagesText": VectorFunction(name: "pagesText")], SchoolSlidesText.line(decks, pagesText: pagesText))
+    vector("SchoolSlidesText.line", ["slides": [SchoolSlides](), "pagesText": VectorFunction(name: "pagesText")],
+           SchoolSlidesText.line([], pagesText: pagesText))
+    let unnamed = [SchoolSlides(sourceID: "s", deck: "", pages: [])]
+    vector("SchoolSlidesText.line", ["slides": unnamed, "pagesText": VectorFunction(name: "pagesText")], SchoolSlidesText.line(unnamed, pagesText: pagesText))
+    let many = [SchoolSlides(sourceID: "a", deck: "A", pages: Array(1...30)),
+                SchoolSlides(sourceID: "b", deck: "B", pages: Array(1...30)), SchoolSlides(sourceID: "", deck: "C", pages: [1])]
+    vector("SchoolSlidesText.pages", ["slides": many], SchoolSlidesText.pages(many))
+    vector("SchoolSlidesText.pages", ["slides": decks], SchoolSlidesText.pages(decks))
+    for t in [" Lectures 7 and 8 cover it. ", "  ", ""] { vector("SchoolSlidesText.covers", ["text": t], SchoolSlidesText.covers(t)) }
+    vector("SchoolSlidesText.covers", ["text": nil], SchoolSlidesText.covers(nil))
+
+    for json in [#"{"minutes": 20, "pages": [{"source_id": "s7", "page": 4}, {"source_id": "s7", "page": 4}, {"source_id": "s7"}, {"page": 2}, {"source_id": 5, "page": 1.0}]}"#,
+                 #"{"minutes": "soon", "pages": []}"#, #"{"minutes": 241}"#, #"{"minutes": 0, "pages": 3}"#, "[]"] {
+        let review = vector("SchoolReview.decode", ["json": json], try? JSONDecoder().decode(SchoolReview.self, from: Data(json.utf8)))
+        if let review {
+            vector("SchoolReview.label", ["self_": review], review.label)
+            vector("SchoolReview.offered", ["self_": review], review.offered)
+        }
+    }
+    let longPages = "[" + (1...45).map { "{\"source_id\": \"s\", \"page\": \($0)}" }.joined(separator: ",") + "]"
+    let capJSON = "{\"pages\": \(longPages)}"
+    vector("SchoolReview.decode", ["json": capJSON], try? JSONDecoder().decode(SchoolReview.self, from: Data(capJSON.utf8)))
+}
+
+func linuxStudyBlockVectors(_ check: (Bool, String) -> Void) {
+    typealias C = StudyBlockCalendar
+    let now = 1_000_000.0
+    let id = "study-block:alg2:7"
+    func block(_ bid: String = id, start: Double = 1_003_600, added: Bool?, source: String? = nil, kind: String = "study") -> C.Block {
+        C.Block(id: bid, kind: kind, start: start, added: added, eventSourceID: source)
+    }
+    for raw in ["study-block:canvas:12/3", "a b?#%", "plain-_.~", "caf\u{e9} \u{1F600}"] {
+        vector("StudyBlockCalendar.pathSegment", ["id": raw], C.pathSegment(raw))
+    }
+    vector("StudyBlockCalendar.path", ["operation": C.Operation.add, "blockID": "study-block:a/b"], C.path(.add, blockID: "study-block:a/b"))
+    vector("StudyBlockCalendar.path", ["operation": C.Operation.undo, "blockID": "study-block:a b"], C.path(.undo, blockID: "study-block:a b"))
+    vector("StudyBlockCalendar.body", ["operation": C.Operation.add, "day": "2027-01-02", "timezone": "Europe/Paris"],
+           C.body(.add, day: "2027-01-02", timezone: "Europe/Paris"))
+    vector("StudyBlockCalendar.body", ["operation": C.Operation.undo, "day": "x", "timezone": "y"], C.body(.undo, day: "x", timezone: "y"))
+    let long = String(repeating: "x", count: 300)
+    for text in ["one\ntwo", "a\r\nb\rc", "  spaced  ", "\n\n", "", long, String(repeating: "e\u{301}", count: 170)] as [String?] {
+        vector("StudyBlockCalendar.errorLine", ["text": text], C.errorLine(text))
+    }
+    vector("StudyBlockCalendar.errorLine", ["text": nil], C.errorLine(nil))
+    vector("StudyBlockCalendar.errorLine", ["text": " ", "fallback": "Nope."], C.errorLine(" ", fallback: "Nope."))
+    let replies: [(C.Operation, Int?, String?)] = [
+        (.add, 200, #"{"ok": true, "status": "succeeded", "block_id": "b", "source_id": "ev9"}"#),
+        (.add, 201, #"{"ok": true}"#),
+        (.add, 200, #"{"ok": false, "status": "conflict", "error": "That time is taken now."}"#),
+        (.add, 200, #"{"ok": false, "error": "  "}"#),
+        (.add, 200, #"{"status": "succeeded"}"#),
+        (.add, 404, #"{"detail": "Not Found"}"#), (.undo, 404, ""), (.undo, 404, nil), (.add, 404, "[1]"),
+        (.add, 404, #"{"ok": false, "status": "not_found", "error": "That block left your plan."}"#),
+        (.add, nil, nil), (.undo, nil, nil), (.add, 500, "oops"), (.undo, 500, #"{"ok": "yes"}"#),
+        (.undo, 200, #"{"ok": true, "status": "gone", "block_id": "b"}"#), (.undo, 404, #"{"ok": true, "status": "gone"}"#),
+        (.add, 200, #"{"ok": true, "status": "gone"}"#),
+        (.undo, 409, #"{"ok": false, "status": "changed", "error": "That event was edited, so it was left alone."}"#),
+        (.undo, 200, #"{"ok": false, "status": "changed"}"#), (.add, 200, #"{"ok": false, "status": "changed"}"#),
+        (.undo, 200, #"{"ok": true, "source_id": "ev1"}"#), (.undo, 500, #"{"error": "Calendar said no."}"#),
+    ]
+    for (op, status, data) in replies {
+        vector("StudyBlockCalendar.outcome", ["operation": op, "status": status, "data": data],
+               C.outcome(op, status: status, data: data.map { Data($0.utf8) }))
+    }
+    // show
+    let ledger = C.Ledger()
+    let shows: [(C.Block, Double, Bool)] = [
+        (block(added: nil), now, false), (block(added: false), now, false), (block(added: false), now, true),
+        (block(start: now - 60, added: false), now, false), (block(start: now, added: false), now, false),
+        (block("block:x", added: false), now, false), (block(added: false, kind: "task"), now, false),
+        (block(added: true, source: "ev1"), now, true), (block(added: true, source: "ev1"), now, false), (block(added: true), now, false),
+    ]
+    for (b, at, sync) in shows {
+        vector("StudyBlockCalendar.Ledger.show", ["self_": ledger, "block": b, "now": at, "calendarSync": sync], ledger.show(b, now: at, calendarSync: sync))
+    }
+    vector("StudyBlockCalendar.Ledger.phase", ["self_": ledger, "id": id], ledger.phase(id))
+    // The state machine, each step recorded with the ledger it started from.
+    func begin(_ l: inout C.Ledger, _ op: C.Operation, _ id: String) -> Bool {
+        let before = l
+        let began = l.begin(op, id)
+        vector("StudyBlockCalendar.Ledger.begin", ["self_": before, "operation": op, "id": id], (ledger: l, began: began))
+        return began
+    }
+    func finish(_ l: inout C.Ledger, _ op: C.Operation, _ id: String, _ outcome: C.Outcome, at: Double) {
+        let before = l
+        l.finish(op, id, outcome, at: at)
+        vector("StudyBlockCalendar.Ledger.finish", ["self_": before, "operation": op, "id": id, "outcome": outcome, "at": at], l)
+    }
+    func settle(_ l: inout C.Ledger, _ id: String, _ added: Bool?, _ at: Double?) {
+        let before = l
+        l.settle(id, snapshotAdded: added, generatedAt: at)
+        vector("StudyBlockCalendar.Ledger.settle", ["self_": before, "id": id, "snapshotAdded": added, "generatedAt": at], l)
+    }
+    func settleAll(_ l: inout C.Ledger, _ blocks: [C.Block], _ at: Double) {
+        let before = l
+        l.settle(blocks, generatedAt: at)
+        vector("StudyBlockCalendar.Ledger.settleBlocks", ["self_": before, "blocks": blocks, "generatedAt": at], l)
+    }
+    var l = C.Ledger()
+    _ = begin(&l, .add, id); _ = begin(&l, .add, id); _ = begin(&l, .undo, id)
+    finish(&l, .add, id, .succeeded(sourceID: "ev1"), at: now)
+    settle(&l, id, false, nil); settle(&l, id, nil, now + 5); settle(&l, id, false, now - 5); settle(&l, id, true, nil)
+    _ = begin(&l, .undo, id)
+    finish(&l, .undo, id, .failed("Calendar said no."), at: now + 1)
+    settle(&l, id, true, now + 5); settle(&l, id, false, now + 5)
+    _ = begin(&l, .undo, id)
+    finish(&l, .undo, id, .succeeded(sourceID: nil), at: now + 10)
+    settle(&l, id, true, now + 11); settle(&l, id, false, nil)
+    _ = begin(&l, .add, id)
+    finish(&l, .add, id, .failed(C.fallbackError), at: now + 20)
+    settle(&l, id, true, now + 5); settle(&l, id, true, now + 30)
+    _ = begin(&l, .add, id)
+    finish(&l, .add, id, .routeMissing, at: now + 40)
+    _ = begin(&l, .add, "study-block:other")
+    for b in [block(added: false), block(added: true, source: "ev1")] {
+        vector("StudyBlockCalendar.Ledger.show", ["self_": l, "block": b, "now": now, "calendarSync": false], l.show(b, now: now))
+    }
+    var m = C.Ledger()
+    _ = begin(&m, .add, id)
+    let gone = block(added: false), mine = block(added: true, source: "ev2"), other = block("study-block:cs:1", start: now + 60, added: true)
+    settleAll(&m, [gone, other], now + 60)
+    for b in [mine, gone] {
+        vector("StudyBlockCalendar.Ledger.show", ["self_": m, "block": b, "now": now, "calendarSync": false], m.show(b, now: now))
+    }
+    finish(&m, .add, id, .succeeded(sourceID: "ev2"), at: now)
+    settleAll(&m, [gone], now - 30); settleAll(&m, [gone], now + 60)
+    var n = C.Ledger()
+    _ = begin(&n, .undo, id)
+    finish(&n, .undo, id, .failed("changed"), at: now)
+    settleAll(&n, [mine], now + 60); settleAll(&n, [gone], now + 60)
+}
+
+/// Which regions read a 24-hour clock is the system's own data, and it can change with macOS, so these
+/// have a file of their own that another macOS may answer differently (LinuxVectors.finish).
+func linuxClockRegionVectors() {
+    let names = [
+        "en_US", "en_GB", "en_AU", "en_CA", "en_IN", "en_IE", "en_NZ", "en_ZA", "en_SG", "en_PH", "en", "en_150",
+        "de_DE", "de_AT", "de_CH", "de", "fr_FR", "fr_CA", "fr_BE", "fr_CH", "es_ES", "es_MX", "es_US", "es_AR",
+        "es_CO", "es_CL", "es_PE", "es_419", "es", "it_IT", "pt_BR", "pt_PT", "nl_NL", "nl_BE", "sv_SE", "da_DK",
+        "nb_NO", "fi_FI", "pl_PL", "cs_CZ", "sk_SK", "hu_HU", "ro_RO", "bg_BG", "uk_UA", "ru_RU", "tr_TR", "el_GR",
+        "he_IL", "ar_SA", "ar_EG", "ar_AE", "ar", "hi_IN", "bn_BD", "ta_IN", "th_TH", "vi_VN", "id_ID", "ms_MY",
+        "fil_PH", "ja_JP", "ko_KR", "zh_CN", "zh_TW", "zh_HK", "zh", "ca_ES", "hr_HR", "sl_SI", "lt_LT", "lv_LV",
+        "et_EE", "sr_RS", "ur_PK", "fa_IR", "sw_KE", "en_US@hours=h23", "en_GB@hours=h12", "de_DE@hours=h12",
+        "en_US@hours=h24", "fr_FR@hours=h11", "es_UY", "es_BO", "es_PY", "es_EC", "es_GT", "es_HN", "es_NI", "es_PA",
+        "es_SV", "es_CR", "es_DO", "es_CU", "es_VE", "es_PR", "es_GQ", "sw_TZ", "en_JM", "en_NG", "en_KE", "en_GH",
+        "en_ZW", "en_HK", "en_MY", "en_AE", "en_PK", "ar_MA", "ar_DZ", "ar_TN", "ar_LY", "ar_JO", "ar_KW", "ar_QA",
+        "ar_IQ", "ar_SY", "ar_LB", "ar_OM", "ar_BH", "ar_YE", "ar_SD", "pt_AO", "pt_MZ", "mr_IN", "gu_IN", "kn_IN",
+        "ml_IN", "te_IN", "pa_IN", "ne_NP", "bn_IN", "hy_AM", "ka_GE", "az_AZ", "kk_KZ", "uz_UZ", "mn_MN", "my_MM",
+        "km_KH", "lo_LA", "si_LK", "am_ET", "so_SO", "sq_AL", "mk_MK", "bs_BA", "is_IS", "ga_IE", "cy_GB", "eu_ES",
+        "gl_ES", "af_ZA", "zu_ZA", "yue_HK", "nn_NO", "no_NO", "tl_PH", "lb_LU", "mt_MT", "be_BY", "ky_KG", "tg_TJ",
+        "ps_AF", "ku_TR", "ha_NG", "yo_NG", "ig_NG", "tk_TM", "ms_SG", "ms_BN", "en_BE", "en_001", "ru_UA", "zh_SG",
+        "zh_MO", "ar_001"
+    ]
+    for name in names {
+        let locale = Locale(identifier: name)
+        vector("HarborClock.uses24Hour", ["locale": locale], HarborClock.uses24Hour(locale))
+    }
+}
+
+func linuxClockVectors(_ check: (Bool, String) -> Void) {
+    let en = Locale(identifier: "en_US"), gb = Locale(identifier: "en_GB")
+    for hour in [0, 1, 11, 12, 13, 23, 24, 25, -1, -13] {
+        vector("HarborClock.hour", ["hour": hour, "locale": en], HarborClock.hour(hour, locale: en))
+        vector("HarborClock.hour", ["hour": hour, "locale": gb], HarborClock.hour(hour, locale: gb))
+    }
+    let utc = TimeZone(identifier: "UTC")!, tokyo = TimeZone(identifier: "Asia/Tokyo")!
+    let base = 1_800_000_000.0
+    // One sum at a time: the pinned compiler gives up on a list of them.
+    let after: [Double] = [0, 21540.7, 43140, 43200, -1.5, 61259]
+    for seconds in after {
+        let t: Double = base + seconds
+        for zone in [utc, tokyo] {
+            vector("HarborClock.time", ["t": t, "zone": zone, "locale": en], HarborClock.time(t, zone: zone, locale: en))
+            vector("HarborClock.time", ["t": t, "zone": zone, "locale": gb], HarborClock.time(t, zone: zone, locale: gb))
+        }
+    }
+}
+
+func linuxSourceVectors(_ check: (Bool, String) -> Void) {
+    let cases: [(String, Bool, String?, String?, String?)] = [
+        ("calendar", true, nil, nil, nil), ("calendar", true, "unavailable", "calendar_access", "ignored"),
+        ("calendar", false, "syncing", nil, nil), ("reminders", false, "syncing", "reminders_access", "  Waiting.  "),
+        ("calendar", false, nil, nil, nil), ("calendar", false, "unavailable", "calendar_access", nil), ("reminders", false, nil, "reminders_access", nil),
+        ("reminders", false, nil, "reminders_access", "Reminders are off."), ("messages", false, nil, "full_disk_access", nil),
+        ("email", false, nil, "mail_automation", nil), ("email", false, nil, "mail_not_configured", nil),
+        ("email", false, nil, "no_accounts", nil), ("email", false, nil, "mail_closed", nil), ("notes", false, nil, "notes_closed", nil),
+        ("notes", false, nil, "other", nil), ("email", false, "unavailable", "", "  "), ("texts", false, nil, "full_disk_access", nil),
+        ("mail", false, "weird", nil, nil), ("thing", false, nil, nil, nil),
+    ]
+    for (source, ready, state, blocked, reason) in cases {
+        let access = vector("SourceAccess.init", ["source": source, "ready": ready, "state": state, "blocked": blocked, "reason": reason],
+                            SourceAccess(source: source, ready: ready, state: state, blocked: blocked, reason: reason))
+        vector("SourceAccess.headline", ["self_": access], access.headline)
+        vector("SourceAccess.detail", ["self_": access], access.detail)
+        vector("SourceAccess.readable", ["self_": access], access.readable)
+        vector("SourceAccess.noun", ["self_": access], access.noun)
+        vector("SourceAccess.hasFix", ["self_": access], access.fix != nil)
+    }
+    for source in ["calendar", "reminders", "email", "mail", "messages", "texts", "notes", "other"] {
+        vector("SourceAccess.noun(_:)", ["source": source], SourceAccess.noun(source))
+    }
+    for blocked in ["calendar_access", "reminders_access", "full_disk_access", "mail_automation", "mail_not_configured", "no_accounts",
+                    "mail_closed", "notes_closed", "google_mail", "other", ""] {
+        vector("SourceAccess.hasFix(for:)", ["blocked": blocked], SourceAccess.fix(for: blocked) != nil)
+    }
+    vector("SourceAccess.hasFix(for:)", ["blocked": nil], SourceAccess.fix(for: nil) != nil)
+    let unreadBy = ["a@x.test", "b@y.test", "c@z.test"]
+    let reasons = ["a@x.test": "reconnect", "b@y.test": "syncing"]
+    let mails = [UncheckedMail(), UncheckedMail(reconnect: ["a@x.test"]), UncheckedMail(syncing: ["b@y.test"]),
+                 UncheckedMail(reconnect: ["a@x.test", "b@y.test"], syncing: ["c@z.test"]),
+                 UncheckedMail(reconnect: ["a@x.test"], syncing: ["b@y.test", "c@z.test", "d@w.test"]),
+                 vector("UncheckedMail.init(unreadBy:)", ["unreadBy": unreadBy, "reasons": reasons], UncheckedMail(unreadBy: unreadBy, reasons: reasons))]
+    vector("UncheckedMail.init(unreadBy:)", ["unreadBy": [String](), "reasons": [String: String]()], UncheckedMail(unreadBy: [], reasons: [:]))
+    for m in mails {
+        vector("UncheckedMail.isEmpty", ["self_": m], m.isEmpty)
+        vector("UncheckedMail.headline", ["self_": m], m.headline)
+        vector("UncheckedMail.detail", ["self_": m], m.detail)
+        vector("UncheckedMail.sentence", ["self_": m], m.sentence)
+    }
+    for list in [[String](), ["a"], ["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d"]] {
+        vector("UncheckedMail.list", ["accounts": list], UncheckedMail.list(list))
+    }
+    let ready = SourceAccess(source: "email", ready: true)
+    let closed = SourceAccess(source: "email", ready: false, state: "unavailable", blocked: "mail_closed", reason: "Mail is not open.")
+    let silent = SourceAccess(source: "email", ready: false)
+    for m in mails {
+        for row in [ready, closed, silent] {
+            for read in [[String](), ["me@x.test"]] {
+                let got = vector("SourceAccess.mail", ["row": row, "readBy": read, "unchecked": m], SourceAccess.mail(row, readBy: read, unchecked: m))
+                vector("SourceAccess.headline", ["self_": got], got.headline)
+                vector("SourceAccess.detail", ["self_": got], got.detail)
+            }
+        }
+    }
+    for sources in [[String](), ["calendar"], ["calendar", "reminders"], ["email", "messages", "calendar"], ["mail", "email", "texts", "messages"],
+                    ["a", "b", "c", "d"]] {
+        vector("SourceAccess.cantSee", ["sources": sources], SourceAccess.cantSee(sources))
+        for m in mails {
+            vector("SourceAccess.cantSee", ["sources": sources, "uncheckedMail": m], SourceAccess.cantSee(sources, uncheckedMail: m))
+        }
+    }
+}
+
+func linuxDayActionVectors(_ check: (Bool, String) -> Void) {
+    typealias R = DayReminderCancel
+    let named = "From Ines, who you said matters to you. Google Tasks. Due in this day."
+    for (id, source, due) in [("reminders:abc", "reminders", 1_800_000_000.0 as Double?), ("reminders:abc", "reminders", nil),
+                              ("harbor:abc", "reminders", 1), ("reminders:abc", "email", 1), ("reminders:abc", "reminders", Double.infinity)] {
+        vector("DayReminderCancel.isCancellable", ["id": id, "source": source, "due": due], R.isCancellable(id: id, source: source, due: due))
+    }
+    let refused = #"{"detail": "That reminder changed; nothing was cancelled."}"#
+    for (status, body) in [(200, ""), (409, refused), (500, ""), (500, "[]"), (404, #"{"detail": 5}"#), (400, "not json"), (200, refused)] {
+        vector("DayReminderCancel.failure", ["status": status, "body": body], R.failure(status: status, body: Data(body.utf8)))
+    }
+    for (reason, backend) in [("Due in this day.", nil), (named, "google_tasks"), ("Google Tasks. Due in this day.", nil), (named, nil),
+                              ("Past due; review what is still needed.", "other"), ("", "google_tasks")] as [(String, String?)] {
+        vector("DayReminderCancel.store", ["reason": reason, "backend": backend], R.store(reason: reason, backend: backend))
+        vector("DayReminderCancel.question", ["reason": reason, "backend": backend], R.question(reason: reason, backend: backend))
+        vector("DayReminderCancel.doneHelp", ["reason": reason, "backend": backend], R.doneHelp(reason: reason, backend: backend))
+        vector("DayReminderCancel.opensRemindersApp", ["reason": reason, "backend": backend], R.opensRemindersApp(reason: reason, backend: backend))
+    }
+    let codes: [(URLError.Code?, String)] = [(.cannotConnectToHost, "Reminders"), (.cannotFindHost, "Reminders"), (.dnsLookupFailed, "Google Tasks"),
+                                             (.notConnectedToInternet, "Reminders"), (.timedOut, "Reminders"), (.networkConnectionLost, "Google Tasks"),
+                                             (nil, "Google Tasks"), (nil, "Reminders")]
+    for (code, store) in codes {
+        vector("DayReminderCancel.noReply", ["transport": code?.rawValue, "store": store], R.noReply(transport: code, store: store))
+    }
+    // DayPlanHold.
+    vector("DayPlanHold.key", ["day": "2027-01-02", "zone": "UTC"], DayPlanHold.key(day: "2027-01-02", zone: "UTC"))
+    vector("DayPlanHold.pick", ["cached": "wed", "previous": "tue"], DayPlanHold.pick(cached: "wed", previous: "tue"))
+    vector("DayPlanHold.pick", ["cached": nil, "previous": "tue"], DayPlanHold.pick(cached: nil, previous: "tue"))
+    vector("DayPlanHold.pick", ["cached": nil, "previous": nil], DayPlanHold.pick(cached: nil as String?, previous: nil))
+    var cache: [String: Int] = [:]
+    var order: [String] = []
+    for n in 0..<10 {
+        let key = DayPlanHold.key(day: "d\(n)", zone: "UTC")
+        let (before, orderBefore) = (cache, order)
+        cache = DayPlanHold.store(n, key: key, in: cache, order: &order)
+        vector("DayPlanHold.store", ["plan": n, "key": key, "cache": before, "order": orderBefore], (cache: cache, order: order))
+    }
+    let (before, orderBefore) = (cache, order)
+    cache = DayPlanHold.store(42, key: "d5|UTC", in: cache, order: &order)
+    vector("DayPlanHold.store", ["plan": 42, "key": "d5|UTC", "cache": before, "order": orderBefore], (cache: cache, order: order))
 }

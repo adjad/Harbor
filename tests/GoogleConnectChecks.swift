@@ -54,6 +54,13 @@ struct GoogleConnectChecks {
               "the notice is shown even if the backend omits it")
         check(GoogleConsentCopy.notice(userClient).isEmpty, "the user's own client gets no Harbor notice")
 
+        // The Disconnect confirmation says the other computers are signed out too, with Harbor's own app.
+        let own = status(#"{"accounts":[{"email":"sam@example.com","state":"connected","client_source":"builtin"},{"email":"robin@example.org","state":"connected","client_source":"user"},{"email":"kim@example.net","state":"connected"}]}"#)
+        check(own.accounts[0].disconnectNote == "Disconnecting also signs Harbor out of sam@example.com on your other "
+              + "computers. You can connect it again there.", "built-in app: the other computers are named")
+        check(own.accounts[1].disconnectNote.isEmpty && own.accounts[2].disconnectNote.isEmpty,
+              "the person's own app, or a backend that doesn't say: nothing added")
+
         // One status line per account.
         let connected = builtinOneAccount.accounts[0]
         check(connected.statusLine == "Connected" && connected.reconnectTitle == nil, "connected")

@@ -40,6 +40,17 @@ class Asset:
 
 
 @dataclass(frozen=True)
+class Shape:
+    """What a chat model's memory depends on, from its GGUF header: its layers, the longest context
+    it was trained for, its attention memory per 1,024 tokens (MiB, f16, the layers that keep their
+    own), and its per-layer embedding table (MiB), which stays in system memory, mapped."""
+    layers: int
+    context_max: int
+    kv_mb_per_1k: int
+    lookup_mb: int
+
+
+@dataclass(frozen=True)
 class Model:
     """One pinned GGUF and, when it can read pictures, its vision projector."""
     id: str
@@ -47,6 +58,7 @@ class Model:
     context: int
     file: Asset
     projector: Asset | None = None
+    shape: Shape | None = None          # chat models only
 
 
 @dataclass(frozen=True)
@@ -130,8 +142,9 @@ def _model(entry: dict) -> Model:
     def asset(part: dict) -> Asset:
         return Asset(part["file"], part["size"], part["sha256"], base + quote(part["file"]))
     projector = entry.get("projector")
+    shape = entry.get("shape")
     return Model(entry["id"], entry["label"], entry["context"], asset(entry),
-                 asset(projector) if projector else None)
+                 asset(projector) if projector else None, Shape(**shape) if shape else None)
 
 
 def _asset(section: dict, arch: str) -> Asset:
@@ -180,7 +193,7 @@ def _check_file(part: dict, where: str) -> None:
 
 
 def _check_model(model, where: str) -> None:
-    _require(isinstance(model, dict) and set(model) - {"projector"} == {
+    _require(isinstance(model, dict) and set(model) - {"projector", "shape"} == {
         "id", "label", "license", "repo", "revision", "file", "size", "sha256", "context"}, where)
     _require(isinstance(model["id"], str) and _MODEL_ID.fullmatch(model["id"]) is not None, f"{where}.id")
     _require(isinstance(model["label"], str) and bool(model["label"].strip()), f"{where}.label")
@@ -189,6 +202,13 @@ def _check_model(model, where: str) -> None:
              f"{where}.revision")
     _check_file(model, where)
     _require(type(model["context"]) is int and 128 <= model["context"] <= 262144, f"{where}.context")
+    if "shape" in model:
+        shape = model["shape"]
+        _require(isinstance(shape, dict) and set(shape) == {"layers", "context_max", "kv_mb_per_1k", "lookup_mb"}
+                 and all(type(value) is int for value in shape.values()), f"{where}.shape")
+        _require(1 <= shape["layers"] <= 512 and model["context"] <= shape["context_max"] <= 1048576
+                 and 1 <= shape["kv_mb_per_1k"] <= 4096 and 0 <= shape["lookup_mb"] < model["size"] // 2**20,
+                 f"{where}.shape")
     if "projector" in model:
         part = model["projector"]
         _require(isinstance(part, dict) and set(part) == {"file", "size", "sha256"}, f"{where}.projector")
@@ -221,6 +241,7 @@ def validate(doc) -> Lock:
     _require(isinstance(models, list) and bool(models), "models")
     for index, model in enumerate(models):
         _check_model(model, f"models.{index}")
+        _require("shape" in model, f"models.{index}.shape")
         # Harbor's tools need this much context.
         _require(model["context"] >= 8192, f"models.{index}.context")
     _check_model(doc["embedding"], "embedding")

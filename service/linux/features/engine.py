@@ -22,23 +22,29 @@ def _ours() -> bool:
     return os.environ.get(OWNER_ENV, "service") == "service"
 
 
+def _runtime():
+    """The service's own engine; in any other process, one that only looks."""
+    from service.engine.linux import layout, runtime
+    layout.only_looking = not managed()
+    engine = runtime.current()
+    engine.state.keep = managed()
+    return engine
+
+
 def probe() -> None:
     """List the graphics devices, for a process that has just started. It touches no engine
     and saves nothing: over SSH, say, it may see other devices than the service does."""
     if _ours():
-        from service.engine.linux import runtime
-        engine = runtime.current()
-        engine.state.keep = managed()
-        engine.devices()
+        _runtime().devices()
 
 
 def doctor() -> list[tuple[str, str, str]]:
     """From what is already known: nothing is started or measured for this."""
     if not _ours():
         return []
-    from service.engine.linux import choose, runtime
+    from service.engine.linux import choose, layout
     from service.engine.linux.devices import CPU_KIND
-    engine = runtime.current()
+    engine = _runtime()
     if engine._devices is None:
         return [("Local model", "limited", "Harbor is still looking at this computer.")]
     rows = []
@@ -48,12 +54,21 @@ def doctor() -> list[tuple[str, str, str]]:
         pace = f", about {speed.write_tps:.0f} words or word parts a second" if speed else ", not measured yet"
         where = "the processor" if plan.device.kind == CPU_KIND else plan.device.label
         slow = speed is not None and speed.turn_seconds > choose.COMFORTABLE_TURN_S * 2
-        rows.append(("Local model", "limited" if slow else "ok", f"Runs on {where}{pace}."))
+        unchecked = not managed() and not layout.checked(layout.lock().model(plan.model).file)
+        rows.append(("Local model", "limited" if slow or unchecked else "ok", f"Runs on {where}{pace}."
+                     + (" Harbor checks the model file when it next starts." if unchecked else "")))
     elif engine.recommended() is not None:
         rows.append(("Local model", "missing", "No model is downloaded yet. Harbor's setup downloads one."))
     else:
-        rows.append(("Local model", "missing", "This computer doesn't have enough memory for a local model. "
-                                               "Connect a cloud provider in Settings."))
+        from service.engine.linux.runtime import no_room_text
+        rows.append(("Local model", "missing", no_room_text(engine._read_memory())))
+    in_file, wrong = engine.state.set_by_file()
+    if wrong:
+        rows.append(("Engine settings", "limited", f"{engine.state.config} has values Harbor can't use, so it "
+                                                   f"ignores them: {', '.join(wrong)}."))
+    elif in_file:
+        rows.append(("Engine settings", "ok", f"{engine.state.config} sets {', '.join(in_file)}, "
+                                              "which wins over Settings."))
     failed = [key.partition(":")[2] for key in engine.state.refused() if not key.startswith("cpu:")]
     if failed:
         rows.append(("Graphics", "limited", f"{failed[0]} didn't pass Harbor's test, so the processor is used. "

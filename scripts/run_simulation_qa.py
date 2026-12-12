@@ -624,6 +624,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_ask_multiturn_022.py",
     "tests/test_ask_emoji_strip.py",
     "tests/test_intent_guard.py",
+    # forget only when asked: the shared rule, the real loop and forget tool with a throwaway
+    # memory store, and /agent turns with a disposable SQLite and a stubbed agent; invented values.
+    "tests/test_forget_only_when_asked.py",
     # Ask eval fixes: spoken periods, tool-call markup, tool wording and head start;
     # fake model client, stubbed tools, private HARBOR_HOME.
     "tests/test_ask_eval_tool_wording.py",
@@ -1114,6 +1117,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_shell_cli.py",
     "tests/test_linux_shell_launcher.py",
     "tests/test_linux_packaging.py",
+    # The Linux shell's page interface, its fake context, tokens and markdown: no GTK, no display.
+    "tests/test_linux_pages_interface.py",
+    "tests/test_linux_kit_markdown.py",
     "tests/test_linux_locks.py",
     "tests/test_linux_skips.py",
     # Linux: routes that do a hidden Mac-only tool's work refuse before anything runs.
@@ -1122,8 +1128,33 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux mail: building, sending and answering for approved mail. Invented messages; the one
+    # server is a fake on 127.0.0.1 that delivers nothing; server lookups use mock transports.
+    "tests/test_linux_mail_compose.py",
+    "tests/test_linux_mail_smtp.py",
+    "tests/test_linux_mail_executor.py",
+    "tests/test_linux_mail_autoconfig.py",
+    "tests/test_linux_mail_accounts.py",
+    # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
+    "tests/test_linux_secrets.py",
+    # Google sign-ins on Linux: invented values, a stand-in keyring, a MockTransport Google.
+    "tests/test_linux_google_signin_storage.py",
+    # The real keyring library against a scripted session bus on a socket in /tmp.
+    "tests/test_linux_secrets_bus.py",
+    # The Linux sandbox: its plans and system-call filter, worked out but never applied.
+    "tests/test_linux_sandbox.py",
+    # The Linux safety policy: what asks, what is refused, and when Full access is offered.
+    "tests/test_linux_policy.py",
+    "tests/test_linux_policy_choices.py",
+    # The Linux vault, against a stand-in gocryptfs and a stand-in password store.
+    "tests/test_linux_vault.py",
+    "tests/test_linux_vault_crashes.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
+    "tests/test_linux_dirs.py",
+    "tests/test_linux_hardware.py",
+    "tests/test_linux_signals.py",
+    "tests/test_linux_transport.py",
     "tests/test_reply_stale_dates.py",
     "tests/test_reply_card_context.py",
     "tests/test_composer_stale_dates.py",
@@ -1849,7 +1880,8 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 "tests/NotchTabChecks.swift", "tests/WildcardTabsChecks.swift", "tests/NotchDayChecks.swift",
                 "tests/BriefSummaryChecks.swift", "tests/QuickSettingsChecks.swift",
                 "tests/StaleReminderChecks.swift", "tests/NeedsYouActionChecks.swift",
-                "tests/StudyChecks.swift", "tests/TextMeFlowChecks.swift", "-o", notch_tab,
+                "tests/StudyChecks.swift", "tests/TextMeFlowChecks.swift",
+                "tests/LinuxVectors.swift", "-o", notch_tab,
             ],
         ),
         ("native/notch-tab-contract", [notch_tab]),
@@ -1978,7 +2010,7 @@ def _native_gates(build_dir: Path) -> list[tuple[str, list[str]]]:
                 TRUSTED_SWIFTC, "-parse-as-library", "-swift-version", "5",
                 "-module-cache-path", module_cache,
                 "app/Sources/HarborApp/CheckInCancel.swift",
-                "tests/CheckInCancelChecks.swift", "-o", checkin_cancel,
+                "tests/CheckInCancelChecks.swift", "tests/LinuxVectors.swift", "-o", checkin_cancel,
             ],
         ),
         ("native/checkin-cancel-contract", [checkin_cancel]),

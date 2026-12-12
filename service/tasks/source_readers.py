@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from service import hostplatform
 from service.tasks.references import Candidate, SourceBatch, SourceRef
 
 
@@ -67,7 +68,9 @@ class MailReader:
                             reason=_MAIL_FAILURE_REASONS.get(
                                 self.failure_reason,
                                 "Mail’s recent-message cache is unavailable, stale or only partly synced. "
-                                "Nothing was sent. Refresh Mail and try again."))
+                                "Nothing was sent. Refresh Mail and try again.") if not hostplatform.IS_LINUX else
+                            "Your recent mail is unavailable, stale or only partly synced. "
+                            "Nothing was sent. Refresh your email and try again.")
         if account_problem:
             batch.reason = account_problem + " Nothing was sent."
         if not self.available or not complete:

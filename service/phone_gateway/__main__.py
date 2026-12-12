@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from service import gateway_link
+from service import gateway_link, hostplatform
 
 from . import DEFAULT_BACKEND, DEFAULT_PORT
 from . import qr as qrmod
@@ -38,7 +38,18 @@ def _err(message: str) -> int:
     return 2
 
 
+def _port_not_opened() -> bool:
+    """On Linux, Harbor's service opens its port only for a paired phone (local_port). Until it
+    has, whatever answers there isn't Harbor, and must not get the gateway's key."""
+    if not hostplatform.IS_LINUX:
+        return False
+    from service.linux import local_port
+    return not local_port.wanted()["phone"]
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
+    if _port_not_opened():
+        return _err("Harbor isn't set up for a phone yet. Pair one in Harbor's settings first.")
     import uvicorn
 
     from .app import create_app

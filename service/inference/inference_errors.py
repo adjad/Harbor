@@ -27,8 +27,9 @@ class ModelMemoryLimitError(ModelLoadError):
     reason = "model_memory_limit"
 
     def __init__(self, message: str | None = None) -> None:
-        super().__init__(message or (
-            f"Harbor's model couldn't load in the memory this {THIS_COMPUTER} has free right now. "
+        from service.hostplatform import say
+        super().__init__(message or say(
+            "Harbor's model couldn't load in the memory this Mac has free right now. "
             "Quit some apps, then try again. If it keeps happening, choose a smaller "
             "model in Harbor's Settings → Models."
         ))

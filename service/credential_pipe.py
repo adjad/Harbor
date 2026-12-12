@@ -15,6 +15,14 @@ _attempted = False
 _app_key = None
 # The backend the app launched (HARBOR_LAUNCH_NONCE) consumed a primary frame.
 _app_launch = False
+# Linux only: the process that started this service, named by a version 2 frame
+# (service/linux/peers.ShellIdentity).
+_shell = None
+
+
+def shell_identity():
+    """Who Harbor's card said it is in this launch's frame, or None. Linux only."""
+    return _shell
 
 
 def app_key_state():
@@ -27,7 +35,7 @@ def app_key_state():
 
 
 def consume(role, *, optional=False):
-    global _attempted, _app_key, _app_launch
+    global _attempted, _app_key, _app_launch, _shell
     metadata = os.environ.pop('HARBOR_CREDENTIAL_PIPE', None)
     inherited = [os.environ.pop(name, None) for name in NAMES]
     if not _attempted and metadata is None and optional and not any(value is not None for value in inherited):
@@ -37,7 +45,7 @@ def consume(role, *, optional=False):
         if _attempted:
             raise ValueError
         _attempted = True
-        _app_key, _app_launch = None, False
+        _app_key, _app_launch, _shell = None, False, None
         if any(value is not None for value in inherited) or not isinstance(metadata, str):
             raise ValueError
         parts = metadata.split(':')
@@ -71,10 +79,20 @@ def consume(role, *, optional=False):
             return result
         doc = json.loads(raw[12:], object_pairs_hook=unique)
         base = {'version','pid','uid','role','generation','credentials'}
+        version, shell = 1, None
+        if role == 'primary' and isinstance(doc, dict) and doc.get('version') == 2:
+            # Version 2 (Linux): the same frame, and the card that wrote it. All of it is
+            # required, the app key too.
+            from service import hostplatform
+            if not hostplatform.IS_LINUX:
+                raise ValueError
+            from service.linux.peers import identity_from
+            version, shell = 2, identity_from(doc)
+            base = base | {'app_key', 'shell_pid', 'shell_start', 'shell_boot'}
         if (not (set(doc) == base or (role == 'primary' and set(doc) == base | {'app_key'}))
                 or ('app_key' in doc and (not isinstance(doc['app_key'], str)
                                           or not re.fullmatch('[0-9a-f]{64}', doc['app_key'])))
-                or type(doc['version']) is not int or doc['version'] != 1
+                or type(doc['version']) is not int or doc['version'] != version
                 or type(doc['pid']) is not int or doc['pid'] != os.getpid()
                 or type(doc['uid']) is not int or doc['uid'] != os.getuid() or doc['role'] != role
                 or not isinstance(doc['generation'], str)
@@ -89,6 +107,7 @@ def consume(role, *, optional=False):
         if role == 'primary':
             _app_key = doc.get('app_key')
             _app_launch = bool(os.environ.get('HARBOR_LAUNCH_NONCE'))
+            _shell = shell
         return values, doc['generation']
     except (OSError, ValueError, TypeError, KeyError, RecursionError, struct.error):
         raise ValueError('Native credential pipe unavailable') from None

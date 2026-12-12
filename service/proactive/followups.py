@@ -70,7 +70,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from service.proactive import guard
+from service import hostplatform
+from service.proactive import guard, host
+from service.proactive.wording import said
 
 DAY_S = 86400
 FOLLOW_UP_AFTER_S = DAY_S           # unanswered for a day
@@ -697,8 +699,10 @@ def plan_for(item: dict, *, now: float, tz: str, history: dict | None = None, se
     return {
         "kind": "reminder", "action": "followup", "title": title, "due_ts": float(due),
         "quote": quote,
-        "why": f"{name} asked {_age_phrase(waited)} by {channel}, and there's no reply in "
-               + ("Mail. " if source == "mail" else "Messages or Mail. ") + "Harbor can't see calls.",
+        "why": said("{name} asked {age} by {channel}, and there's no reply in Mail. Harbor can't see calls."
+                    if source == "mail" else
+                    "{name} asked {age} by {channel}, and there's no reply in Messages or Mail. "
+                    "Harbor can't see calls.").format(name=name, age=_age_phrase(waited), channel=channel),
         "fingerprint": fp, "person_key": person_key(item), "item_id": item.get("id"), "source": source,
         "channel": channel, "who": name, "account": item.get("account", ""), "received_ts": float(ask_ts),
         "consent_ts": float(min(ask_ts, consent_ts)),
@@ -764,7 +768,9 @@ _WAKETIME = re.compile(r"\bsec\s*=\s*(\d+)")
 
 
 def _kernel_waketime() -> float:
-    """macOS's own record of the last wake (`sysctl kern.waketime`), or 0."""
+    """The system's own record of the last wake (macOS: `sysctl kern.waketime`), or 0."""
+    if hostplatform.IS_LINUX:
+        return host.linux_last_wake()
     try:
         import subprocess
         out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.waketime"], capture_output=True, text=True, timeout=2)
@@ -858,8 +864,14 @@ def apple_mail_current(now: float | None = None, *, read_at: float | None = None
     AWAKE_GRACE_S, the Mac has been awake that long, the app finished a Mail read
     after both, and the Sent rows in hand (`read_at`) were read at least
     AWAKE_GRACE_S after Mail started and after the wake. Blocking (pgrep, ps,
-    sysctl): `plans` runs it off the event loop."""
+    sysctl): `plans` runs it off the event loop.
+
+    Linux has no mail app in between: its Sent rows come from each account's own
+    server (mail_memory/bridge.read_sent, which fails as a whole when one account
+    can't be read), so they are current by age alone, like a Gmail account's."""
     now = time.time() if now is None else now
+    if hostplatform.IS_LINUX:
+        return _finite(read_at) and 0 <= now - float(read_at) <= SENT_FRESH_S
     try:
         began = started()
         if began is None or not _finite(read_at):
@@ -1205,7 +1217,9 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
         debug.extend({"item": k, "follow_up": v} for k, v in why.items())
     if write is None:
         from functools import partial
-        from service.proactive.autoadd import create_reminder
+        from service.proactive.autoadd import create_reminder, nothing_writes
+        if nothing_writes(create_reminder):
+            return {"added": []}         # nothing to try, and nothing to record on every pass
         # The write's own last check asks about THIS action, not auto-add's.
         write = partial(create_reminder, action=ACTION)
     added = []
@@ -1227,11 +1241,12 @@ async def step(survivors: list[dict], sched: dict, *, now: float, tz: str, store
                 timezone=tz, account=plan.get("account", ""), person=plan["person_key"], attempts=attempts,
                 due_ts=plan["due_ts"], item_fingerprint=plan["item_fingerprint"],
                 card={"meta": "REMINDER", "title": guard.clean_title(f"Reminder to reply to {plan['who']}"),
-                      "did": f"No reply yet in Mail, so I'll remind you {when}. If you answer before then, "
-                             "check it off. Harbor can't see calls: if you already called, Undo."
-                             if plan["source"] == "mail" else
-                             f"No reply yet in Messages or Mail, so I'll remind you {when}. If you answer before "
-                             "then, check it off. Harbor can't see calls: if you already called, Undo."},
+                      "did": said("No reply yet in Mail, so I'll remind you {when}. If you answer before then, "
+                                  "check it off. Harbor can't see calls: if you already called, Undo."
+                                  if plan["source"] == "mail" else
+                                  "No reply yet in Messages or Mail, so I'll remind you {when}. If you answer before "
+                                  "then, check it off. Harbor can't see calls: if you already called, Undo."
+                                  ).format(when=when)},
                 show_until=plan["due_ts"], undo=undo)
 
         # In flight BEFORE the write: a timeout or cancellation between the write and its outcome

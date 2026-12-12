@@ -194,10 +194,12 @@ LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-suppo
 # job, packages of the runner's own distribution by name: the desktop and account programs the
 # Linux tests drive, signed by the distribution. In exchange they hold nothing worth taking:
 # linux_workflow_is_harmless() wants no secret and no write permission in them.
+# These rules catch accidents, not a hostile author: `curl … | sh`, a script the workflow runs or a
+# name built in a variable would pass, so a person still reads every change to a workflow.
 LINUX_WORKFLOW = 'linux-build.yml'
 LINUX_LOCKED_PIP_ARGS = ['--require-hashes', '--only-binary=:all:', '-r', 'build-support/requirements-linux-test.lock']
 LINUX_APT_INSTALL = ['sudo', 'apt-get', 'install', '--no-install-recommends', '-y']
-LINUX_APT_LINE = [*LINUX_APT_INSTALL, 'python3-gi', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
+LINUX_APT_LINE = [*LINUX_APT_INSTALL, 'python3-gi', 'python3-gi-cairo', 'gir1.2-gtk-4.0', 'xvfb', 'xauth']
 LINUX_APT_UPDATE_LINE = ['sudo', 'apt-get', 'update']
 # The live tests' list is kept in tests/linux/apt.txt and tests/linux/<part>/apt.txt. run.py
 # refuses any entry that is not a plain package name.
@@ -205,6 +207,18 @@ LINUX_APT_LIST = ['packages=$(python tests/linux/run.py packages)']
 LINUX_APT_LIST_LINE = [*LINUX_APT_INSTALL, '$packages']
 # No option, path, address, version, other suite, or the trailing - that removes a package.
 DISTRIBUTION_PACKAGE = r'[a-z0-9][a-z0-9.+-]*[a-z0-9.+]'
+# A job in a container (a newer release than the runners have) is root there and has no sudo. It may
+# use the same two lines without sudo, and only in an image pinned by digest, so that what the
+# packages are installed into is known; the image's own archive signs them, as on the runner.
+LINUX_ROOT_APT_INSTALL = LINUX_APT_INSTALL[1:]
+LINUX_ROOT_APT_UPDATE_LINE = LINUX_APT_UPDATE_LINE[1:]
+PINNED_IMAGE = r'[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}'
+
+
+def container_image(job):
+    """The image a job runs in, or None on the plain runner."""
+    container = job.get('container')
+    return container.get('image') if isinstance(container, dict) else container
 
 
 def is_linux_workflow(name):
@@ -233,7 +247,8 @@ def linux_workflow_is_harmless(document):
     code with the repository's rights, and it trusts no package source but the runner's own."""
     import re
     triggers = document.get('on', document.get(True)) or {}      # YAML reads a bare `on` as true
-    if {'pull_request_target', 'workflow_run'} & set([triggers] if isinstance(triggers, str) else triggers):
+    # workflow_call would let a release workflow run one with its own rights.
+    if {'pull_request_target', 'workflow_run', 'workflow_call'} & set([triggers] if isinstance(triggers, str) else triggers):
         return False
     if re.search(r'/etc/apt\b|add-apt-repository|apt-key|sources\.list|apt\.conf', str(document['jobs'])):
         return False
@@ -246,13 +261,67 @@ def linux_workflow_is_harmless(document):
                and 'environment' not in job for job in document['jobs'].values())
 
 
-def _is_distribution_install(tokens, step_lines):
+# The jobs that make what people download: the compiled parts (in a pinned container), the archive, then
+# the .deb, .rpm and Arch packages. A distribution package there would change what ships without showing
+# in any lock. They are all in linux-build.yml; no other workflow may run these programs.
+PACKAGING_JOBS = {'linux-native': 'build_native.py', 'linux-package': 'build_tarball.py',
+                  'linux-distros': 'build_packages.py'}
+
+
+def assert_packaging_jobs_install_nothing(document):
     import re
-    if tokens == LINUX_APT_LIST_LINE:
+    jobs = document['jobs']
+    for name, program in PACKAGING_JOBS.items():
+        assert name in jobs, f'the packaging job {name} is gone; if it was renamed, rename it here'
+        assert program in str(jobs[name]), f'{name} no longer runs {program}'
+        assert not {'container', 'services'} & set(jobs[name]), f'{name} runs on the plain runner'
+        for step in jobs[name]['steps']:
+            words = re.split(r'[^A-Za-z0-9_.+-]+', re.sub(r'(?m)(^|\s)#.*$', '', str(step.get('run', ''))))
+            found = {'apt', 'apt-get', 'aptitude', 'dpkg', 'snap', 'flatpak', 'pip', 'pip3', 'pipx', 'conda',
+                     'gdebi', 'brew', 'npm', 'cargo', 'gem', 'uv'} & set(words)
+            assert not found, f'{name} builds what people download and may not install with {sorted(found)}'
+    for name, job in jobs.items():
+        for program in PACKAGING_JOBS.values():
+            assert name in PACKAGING_JOBS or program not in str(job), f'{name} builds a package too; add it here'
+
+
+def assert_builds_no_package(document):
+    for name, job in document['jobs'].items():
+        for program in PACKAGING_JOBS.values():
+            assert program not in str(job), f'{name} runs {program}: what people download is built in {LINUX_WORKFLOW}'
+
+
+def assert_no_job_calls_a_linux_workflow(document):
+    for name, job in document['jobs'].items():
+        called = str(job.get('uses', '')).split('@')[0].rsplit('/', 1)[-1].lower()
+        assert not called.startswith('linux-'), f'{name} would run a Linux workflow with its own rights'
+
+
+def _is_distribution_install(tokens, step_lines, root=False):
+    import re
+    if tokens == LINUX_APT_LIST_LINE and not root:
         return step_lines[-2:-1] == [LINUX_APT_LIST]      # directly before, so nothing changes it between
-    names = tokens[len(LINUX_APT_INSTALL):]
-    return (tokens[:len(LINUX_APT_INSTALL)] == LINUX_APT_INSTALL and bool(names)
+    install = LINUX_ROOT_APT_INSTALL if root else LINUX_APT_INSTALL
+    names = tokens[len(install):]
+    return (tokens[:len(install)] == install and bool(names)
             and all(re.fullmatch(DISTRIBUTION_PACKAGE, name) for name in names))
+
+
+def _commands(script):
+    """A script's lines, with a quoted argument that spans lines kept whole. Each line is still read
+    alone when it can be, so a quote opened in a comment cannot hide what follows it."""
+    import shlex
+    pending = []
+    for line in script.splitlines():
+        pending.append(line)
+        try:
+            shlex.split('\n'.join(pending), comments=True)
+        except ValueError:
+            continue
+        yield '\n'.join(pending)
+        pending = []
+    if pending:
+        raise ValueError('a quote is never closed: ' + pending[0])
 
 
 def release_install_inventory(document, workflow=None):
@@ -263,11 +332,13 @@ def release_install_inventory(document, workflow=None):
     inventory = []
     for job_name, job in document['jobs'].items():
         apt_lines = apt_updates = 0
+        image = container_image(job)
+        root = linux and image is not None
         for step in job.get('steps', []):
             if 'uses' in step:
                 assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}', step['uses'])
             step_lines = []
-            for line in step.get('run', '').splitlines():
+            for line in _commands(step.get('run', '')) if linux else step.get('run', '').splitlines():
                 tokens = shlex.split(line, comments=True)
                 if not tokens: continue
                 step_lines.append(tokens)
@@ -277,10 +348,13 @@ def release_install_inventory(document, workflow=None):
                     installers |= {'dpkg', 'snap', 'flatpak', 'aptitude', 'pipx', 'conda', 'gdebi'}
                     words = [word for token in tokens for word in re.split(r'[^A-Za-z0-9_.+/-]+', token)]
                 if not any(Path(word).name in installers for word in words): continue
-                if linux and _is_distribution_install(tokens, step_lines):
+                if root and tokens[:1] != ['sudo']:
+                    assert re.fullmatch(PINNED_IMAGE, str(image)), (
+                        f'{job_name} installs as root in {image}: pin the image by digest')
+                if linux and _is_distribution_install(tokens, step_lines, root):
                     apt_lines += 1
                     assert apt_lines == 1, 'a Linux job may install distribution packages once'
-                elif linux and tokens == LINUX_APT_UPDATE_LINE:
+                elif linux and tokens == (LINUX_ROOT_APT_UPDATE_LINE if root else LINUX_APT_UPDATE_LINE):
                     apt_updates += 1
                     assert apt_updates == 1 and apt_lines == 0, (
                         'a Linux job may refresh the package index once, before its install')
@@ -297,12 +371,69 @@ def test_all_release_workflow_package_execution_is_pinned_and_hash_locked():
     for path in sorted((ROOT / '.github/workflows').glob('*.yml')):
         document = yaml.safe_load(path.read_text())
         inventories[path.name] = release_install_inventory(document, path.name)
+        assert_no_job_calls_a_linux_workflow(document)
+        if path.name == LINUX_WORKFLOW:
+            assert_packaging_jobs_install_nothing(document)
+        else:
+            assert_builds_no_package(document)
         if is_linux_workflow(path.name):
             assert linux_workflow_is_harmless(document), path.name
     assert inventories['harbor-build.yml'] and inventories['regression-gate.yml']
     linux = {tokens for _job, _step, tokens in inventories[LINUX_WORKFLOW]}
     assert linux == {('python', '-m', 'pip', 'install', *LINUX_LOCKED_PIP_ARGS), tuple(LINUX_APT_LINE),
                      tuple(LINUX_APT_LIST_LINE), tuple(LINUX_APT_UPDATE_LINE)}
+    # The card's pictures and live tests. They need the distribution's GTK and nothing from PyPI.
+    # In a container job (see LINUX_ROOT_APT_INSTALL) without sudo.
+    shell = [tokens for _job, _step, tokens in inventories['linux-shell.yml']]
+    assert shell and all(tokens[:2] == ('sudo', 'apt-get') or tokens[:1] == ('apt-get',) for tokens in shell), shell
+
+
+def _linux_build():
+    import yaml
+    return yaml.safe_load((ROOT / '.github/workflows' / LINUX_WORKFLOW).read_text())
+
+
+@pytest.mark.parametrize('program', sorted(PACKAGING_JOBS.values()))
+@pytest.mark.parametrize('workflow', ['linux-shell.yml', 'harbor-build.yml'])
+def test_another_workflow_that_builds_a_package_is_refused(workflow, program):
+    import yaml
+    document = yaml.safe_load((ROOT / '.github/workflows' / workflow).read_text())
+    assert_builds_no_package(document)
+    next(job for job in document['jobs'].values() if 'steps' in job)['steps'].append({'run': f'python3 x/{program} --out y'})
+    with pytest.raises(AssertionError, match='runs build_'):
+        assert_builds_no_package(document)
+
+
+@pytest.mark.parametrize('job', sorted(PACKAGING_JOBS))
+@pytest.mark.parametrize('line', [
+    'sudo apt-get update', 'sudo apt-get install --no-install-recommends -y gcc', "bash -c 'apt install gcc'",
+    'sudo dpkg -i x.deb', '/usr/bin/apt-get install -y gcc', 'python -m pip install x'])
+def test_an_install_in_a_packaging_job_is_refused(job, line):
+    document = _linux_build()
+    document['jobs'][job]['steps'].insert(1, {'run': line})
+    with pytest.raises(AssertionError, match='may not install'):
+        assert_packaging_jobs_install_nothing(document)
+
+
+@pytest.mark.parametrize('job', sorted(PACKAGING_JOBS))
+def test_a_packaging_job_that_is_renamed_missing_or_doubled_is_noticed(job):
+    renamed, missing, doubled, inside = (_linux_build() for _ in range(4))
+    renamed['jobs']['other'] = renamed['jobs'].pop(job)
+    missing['jobs'].pop(job)
+    doubled['jobs']['other'] = doubled['jobs'][job]
+    inside['jobs'][job]['container'] = 'ubuntu:24.04'
+    for document in (renamed, missing, doubled, inside):
+        with pytest.raises(AssertionError):
+            assert_packaging_jobs_install_nothing(document)
+
+
+def test_no_workflow_may_call_a_linux_one():
+    for uses in ('./.github/workflows/linux-build.yml', 'adjad/Harbor/.github/workflows/linux-build.yml@main'):
+        with pytest.raises(AssertionError):
+            assert_no_job_calls_a_linux_workflow({'jobs': {'a': {'uses': uses}}})
+    plain = {'permissions': {'contents': 'read'}, 'jobs': {'a': {'steps': []}}}
+    for trigger in ('workflow_call', ['push', 'workflow_call'], {'workflow_call': None}):
+        assert not linux_workflow_is_harmless({**plain, 'on': trigger})
 
 
 def _linux_steps(*lines):
@@ -369,6 +500,42 @@ def test_linux_workflow_rejects_any_other_install(command):
         release_install_inventory(_linux_steps(command), LINUX_WORKFLOW)
 
 
+def _in_container(image, *lines):
+    document = _linux_steps(*lines)
+    document['jobs']['linux']['container'] = image
+    return document
+
+
+PINNED_UBUNTU = 'ubuntu@sha256:' + 'a' * 64
+
+
+@pytest.mark.parametrize('image', [PINNED_UBUNTU, {'image': PINNED_UBUNTU, 'options': '--init'}])
+def test_a_container_job_may_refresh_and_install_once_as_root(image):
+    update, apt = ' '.join(LINUX_ROOT_APT_UPDATE_LINE), ' '.join(LINUX_ROOT_APT_INSTALL + ['gnome-shell', 'xvfb'])
+    inventory = release_install_inventory(_in_container(image, update + '\n' + apt), 'linux-shell.yml')
+    assert [tokens for _job, _step, tokens in inventory] == [
+        tuple(LINUX_ROOT_APT_UPDATE_LINE), (*LINUX_ROOT_APT_INSTALL, 'gnome-shell', 'xvfb')]
+
+
+@pytest.mark.parametrize('image,lines', [
+    ('ubuntu:26.04', ['apt-get update', 'apt-get install --no-install-recommends -y xvfb']),
+    ({'image': 'ubuntu:26.04'}, ['apt-get install --no-install-recommends -y xvfb']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y xvfb', 'apt-get update']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y xvfb', 'apt-get install --no-install-recommends -y git']),
+    (PINNED_UBUNTU, ['apt-get install -y xvfb']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y ./x.deb']),
+    (PINNED_UBUNTU, ['apt-get install --no-install-recommends -y xvfb; curl https://example.test/x']),
+    (PINNED_UBUNTU, ['packages=$(python tests/linux/run.py packages)',
+                     'apt-get install --no-install-recommends -y $packages']),
+    (PINNED_UBUNTU, ['apt-get update --allow-insecure-repositories']),
+    (PINNED_UBUNTU, ['dpkg -i x.deb']),
+    (None, ['apt-get update']), (None, ['apt-get install --no-install-recommends -y xvfb'])])
+def test_a_root_install_is_refused_unless_pinned_canonical_and_in_a_container(image, lines):
+    document = _in_container(image, *lines) if image else _linux_steps(*lines)
+    with pytest.raises(AssertionError):
+        release_install_inventory(document, 'linux-shell.yml')
+
+
 def test_the_live_tests_list_is_the_one_run_py_checked():
     lines = 'packages="$(python tests/linux/run.py packages)"\n' + ' '.join(LINUX_APT_LIST_LINE)
     assert [tokens for _job, _step, tokens in release_install_inventory(_linux_steps(lines), LINUX_WORKFLOW)] == [
@@ -407,6 +574,12 @@ def test_a_linux_job_installs_distribution_packages_only_once():
     apt = ' '.join(LINUX_APT_LINE)
     with pytest.raises(AssertionError):
         release_install_inventory(_linux_steps(apt, apt), LINUX_WORKFLOW)
+
+
+def test_an_install_inside_a_quoted_script_of_several_lines_is_refused():
+    with pytest.raises(AssertionError):
+        release_install_inventory(_linux_steps("bash -c '\n  sleep 1\n  sudo apt-get install -y curl'"), LINUX_WORKFLOW)
+    assert release_install_inventory(_linux_steps("bash -c '\n  sleep 1\n  echo ready'"), LINUX_WORKFLOW) == []
 
 
 @pytest.mark.parametrize('workflow', [None, 'harbor-build.yml', 'regression-gate.yml', 'linux-build.yaml', 'not-linux-build.yml'])

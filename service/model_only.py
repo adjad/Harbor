@@ -27,6 +27,8 @@ from contextvars import ContextVar
 from datetime import date, timedelta
 from typing import NamedTuple
 
+from service.hostplatform import say as _say
+
 
 # Set by service/main.py for one /agent turn that cannot be model-led (an agent
 # role bound to a cloud or local-provider endpoint): that turn takes the rules
@@ -1254,7 +1256,7 @@ def harbor_self_hint() -> str:
     return "\n".join(lines) + "\n" + ASK_CAPABILITY_HINT
 
 
-ASK_KNOWLEDGE_HINT = (
+ASK_KNOWLEDGE_HINT = _say(
     "GENERAL QUESTION: no personal data is involved, so answer from your own "
     "knowledge, directly and briefly. No tool is needed and none is available. "
     "Start with the answer itself (begin with Yes or No only for a yes/no "

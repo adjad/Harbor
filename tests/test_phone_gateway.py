@@ -819,10 +819,27 @@ def test_serve_binds_tailscale_ip_and_loopback_override(tmp_path, monkeypatch):
     monkeypatch.setattr(tailscale, "_run", lambda a, timeout=8.0: "100.88.1.2\n")
     monkeypatch.setattr(cli, "_computer_name", lambda: "Mac")
     bound = _fake_listener(monkeypatch)
+    monkeypatch.setattr(cli, "_port_not_opened", lambda: False)     # a phone is paired
     assert cli.main(["serve"]) == 0
     assert cli.main(["serve", "--host", "127.0.0.1", "--port", "18799"]) == 0
     assert started == [("100.88.1.2", 8799), ("127.0.0.1", 18799)]
     assert bound == [("100.88.1.2", 8799), ("127.0.0.1", 18799)]
+
+
+def test_on_linux_the_gateway_waits_for_a_paired_phone(tmp_path, monkeypatch, capsys):
+    """Until Harbor opens its port for a phone, another program may be the one listening there."""
+    from service import gateway_link, hostplatform
+    from service.linux import local_port
+    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    bound = _fake_listener(monkeypatch)
+    for wanted in ({"phone": False, "developer": False}, {"phone": False, "developer": True}):
+        monkeypatch.setattr(local_port, "wanted", lambda wanted=wanted: wanted)
+        assert cli.main(["serve", "--host", "127.0.0.1"]) == 2
+        assert "Pair one in Harbor's settings" in capsys.readouterr().err
+    assert bound == [] and not gateway_link.secret_path().exists()
+    monkeypatch.setattr(local_port, "wanted", lambda: {"phone": True, "developer": False})
+    assert cli._port_not_opened() is False
 
 
 def test_backend_must_be_loopback(tmp_path, monkeypatch):

@@ -21,6 +21,7 @@ EVENTS = ("ask", "tab_opened", "tool_used", "approval", "denial")
 ASK_DETAILS = ("local", "cloud")
 _DETAIL = re.compile(r"^[a-z0-9_.:-]{1,48}$")
 LOOKBACK_DAYS = 28
+HERE = "this Mac"       # assistant/behavior_runtime.py names another kind of computer
 MIN_USES = 30           # busiest hours need this many uses
 MIN_LIST = 10           # a top-3 list needs this many events
 MIN_ASKS = 20           # local-vs-cloud and response time need this many asks
@@ -125,19 +126,19 @@ def mine_usage(rows: list[dict], now: float, tz: tzinfo) -> list[Pattern]:
     n_asks = sum(asks.values())
     if n_asks >= MIN_ASKS:
         local, cloud = asks.get("local", 0), asks.get("cloud", 0)
-        text = (f"All {n_asks} of your recent questions were answered on this Mac." if not cloud else
-                f"{round(100 * local / n_asks)}% of your recent questions were answered on this Mac "
+        text = (f"All {n_asks} of your recent questions were answered on {HERE}." if not cloud else
+                f"{round(100 * local / n_asks)}% of your recent questions were answered on {HERE} "
                 f"and {round(100 * cloud / n_asks)}% by a cloud model.")
         out.append(_pattern("local_cloud", text, n=n_asks, support=local, opportunities=n_asks,
                             confidence=wilson_lower(local, n_asks), last=last,
-                            label=f"{local} of {n_asks} questions answered on this Mac", local=local, cloud=cloud))
+                            label=f"{local} of {n_asks} questions answered on {HERE}", local=local, cloud=cloud))
         ms: dict[str, list[int]] = {"local": [0, 0], "cloud": [0, 0]}
         for r in rows:
             if r["event"] == "ask" and r["detail"] in ms and int(r["total_ms"]) > 0:
                 ms[r["detail"]][0] += int(r["total_ms"])
                 ms[r["detail"]][1] += int(r["n"])
         parts, stats = [], {}
-        for mode, where in (("local", "on this Mac"), ("cloud", "from a cloud model")):
+        for mode, where in (("local", f"on {HERE}"), ("cloud", "from a cloud model")):
             total_ms, count = ms[mode]
             if count >= MIN_ASKS:
                 seconds = round(total_ms / count / 1000, 1)
@@ -181,7 +182,7 @@ def usage_report(rows: list[dict], now: float, tz: tzinfo) -> dict[str, Any]:
     lines.append(f"Questions asked: {n_asks}{compare(n_asks, 'ask')}")
     if n_asks:
         local, cloud = asks.get("local", 0), asks.get("cloud", 0)
-        lines.append(f"Answered on this Mac: {local} of {n_asks}" + (f"; by a cloud model: {cloud}" if cloud else ""))
+        lines.append(f"Answered on {HERE}: {local} of {n_asks}" + (f"; by a cloud model: {cloud}" if cloud else ""))
         timed = [(int(r["total_ms"]), int(r["n"])) for r in week if r["event"] == "ask" and int(r["total_ms"]) > 0]
         count = sum(c for _, c in timed)
         if count:

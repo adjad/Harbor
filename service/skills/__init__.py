@@ -40,10 +40,13 @@ from pathlib import Path
 
 import yaml
 
+from service import hostplatform
 from service.paths import MOE_DIR
 from service.skills import trust
 
 SKILLS_DIR = MOE_DIR / "skills"
+# Works only by asking Mac apps; Linux has its own tools for volume, music and the lock.
+_MAC_ONLY_SKILLS = frozenset({"mac-controls"})
 BUNDLED_SKILLS_DIR = Path(__file__).parent / "bundled"
 # A bundled skill's on/off, by name. The signed bundle can't hold it, and a copy
 # of the skill in SKILLS_DIR would freeze it at the version it was copied from:
@@ -95,6 +98,22 @@ _FRONTMATTER_RE = trust._FRONTMATTER_RE
 # that no reasonable skill hits it.
 MAX_SKILL_MD_BYTES = 1 << 20
 MAX_BODY_CHARS = 6000
+
+
+def body_for_model(skill: "Skill") -> str:
+    """The skill's text as a turn reads it. A Linux desktop can name the person's folders in
+    another language, so the file-tidying skill is told what they are called here."""
+    if skill.name != "file-tidy":
+        return skill.body
+    from service.safety import policy
+    home = Path.home()
+    names = [str(folder.relative_to(home)) for folder in policy.linux_user_folders()]
+    if not set(names) - {"Desktop", "Downloads", "Documents", "Pictures", "Movies", "Music", "Videos"}:
+        return skill.body
+    return (skill.body + "\n\nOn this computer the person's own folders are: "
+            + ", ".join(f"`~/{name}`" for name in names)
+            + ". Use these paths in place of the English names above.")
+
 
 # Always-on style skills that shape only the messages Harbor writes for the user
 # to send (emails, texts, replies, forward notes, scheduled sends, reply
@@ -418,6 +437,8 @@ def _scan() -> dict[str, Skill]:
                     continue
                 md = child / "SKILL.md"
                 if not (md.exists() or md.is_symlink()):
+                    continue
+                if bundled and hostplatform.IS_LINUX and child.name in _MAC_ONLY_SKILLS:
                     continue
                 try:
                     skill = _parse(md, bundled=bundled)
@@ -857,7 +878,7 @@ def skills_context_block(user_text: str = "", active_name: str = "",
 
     for s in matched:
         out.append(f"\n--- Skill: {s.name} ---\nThe user set up this procedure "
-                   f"for requests like this one. Follow it:\n{s.body}")
+                   f"for requests like this one. Follow it:\n{body_for_model(s)}")
     return "\n".join(out)
 
 
@@ -970,7 +991,7 @@ def selected_skill_block(user_text: str = "", active_name: str = "") -> str:
     return "".join(
         f"\n--- Active skill: {skill.name} ---\n"
         "The user chose this conversational workflow. Follow it until it "
-        f"finishes or they stop it:\n{skill.body}\n"
+        f"finishes or they stop it:\n{body_for_model(skill)}\n"
         for skill in selected
     )
 

@@ -10,6 +10,9 @@ request is a non-durable `mail_memory_read` hub event carrying a random,
 single-use `request_id`, and the app answers by POST to
 /assistant/sync/mail_memory. A reply is accepted only for a request still
 waiting here, of the kind that was asked, so nothing can push mail in unasked.
+
+On Linux there is no app to ask: the service reads the connected accounts itself
+(service/providers/mail/memory.py), behind the same functions.
 """
 from __future__ import annotations
 
@@ -25,6 +28,15 @@ _pending: dict[str, tuple[str, asyncio.Future]] = {}
 
 class BridgeError(RuntimeError):
     pass
+
+
+def _linux():
+    """service/providers/mail/memory.py on Linux, else None."""
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return None
+    from service.providers.mail import memory
+    return memory
 
 
 async def _ask(kind: str, timeout: float, **fields) -> dict:
@@ -93,6 +105,8 @@ def _rows(reply: dict) -> list[dict]:
 
 
 async def read_index(days: int, timeout: float = 60.0) -> tuple[list[dict], bool]:
+    if (linux := _linux()) is not None:
+        return await linux.read_index(days, timeout)
     reply = await _ask("index", timeout, days=int(days))
     if reply.get("ok") is not True:
         raise BridgeError(str(reply.get("error") or "index_failed")[:40])
@@ -101,6 +115,8 @@ async def read_index(days: int, timeout: float = 60.0) -> tuple[list[dict], bool
 
 async def read_body(rowid: int, timeout: float = 15.0) -> tuple[bytes | None, str]:
     """The message's raw bytes, or (None, why). `not_on_disk` is final for that message."""
+    if (linux := _linux()) is not None:
+        return await linux.read_body(rowid, timeout)
     reply = await _ask("body", timeout, rowid=int(rowid))
     if reply.get("ok") is not True:
         return None, str(reply.get("error") or "body_failed")[:40]
@@ -142,6 +158,8 @@ async def read_sent(days: int, timeout: float = 8.0) -> tuple[list[dict], bool]:
     Raises BridgeError with the app's reason. `no_sent_mailbox` means Mail has an account
     but no folder the app recognises as Sent (its name is in a language the app doesn't
     know): that is a read that failed, never "nothing was sent"."""
+    if (linux := _linux()) is not None:
+        return await linux.read_sent(days, timeout)
     reply = await _ask("sent", timeout, days=max(1, min(int(days), SENT_DAYS_MAX)))
     if reply.get("ok") is not True:
         raise BridgeError(str(reply.get("error") or "sent_failed")[:40])
@@ -182,6 +200,8 @@ async def read_archive(terms: list[str], since: float = 0.0, until: float = 0.0,
     cleaned = [str(t).strip()[:80] for t in terms or [] if str(t).strip()][:ARCHIVE_TERMS_MAX]
     if not cleaned:
         return [], False
+    if _linux() is not None:
+        return [], False            # a search asks each account itself (gmail_source.search_all_mail)
     reply = await _ask("archive_search", timeout, terms=cleaned, since=float(since or 0),
                        until=float(until or 0), limit=max(1, min(int(limit), ARCHIVE_LIMIT_MAX)))
     if reply.get("ok") is not True:
@@ -232,6 +252,8 @@ async def read_attachment_index(terms: list[str], since: float, until: float, rf
     """Apple Mail's attachments, one row per file, newest first, and whether the app capped
     the list. Every term must match subject, sender or file name; `rfc_ids` (when given)
     restricts it to those messages. Raises BridgeError."""
+    if _linux() is not None:
+        return [], False            # attachments are found in each account (gmail_source.search_attachments)
     cleaned = [str(t).strip()[:80] for t in terms or [] if str(t).strip()][:ATTACHMENT_TERMS_MAX]
     bare = list(dict.fromkeys(b for b in (norm_rfc(i) for i in rfc_ids or []) if b))
     # Both forms go to the app: Mail stores some Message-IDs with brackets and some without.
@@ -247,6 +269,8 @@ async def read_attachment(rowid: int, attachment_id: str, timeout: float = 45.0)
     """(data, name, why_not): the saved copy's bytes, or (None, "", the app's reason such as
     `not_on_disk` or `too_large`). Raises BridgeError only when the app can't be asked."""
     if int(rowid) <= 0 or not _ATTACHMENT_ID.match(str(attachment_id or "")):
+        return None, "", "not_found"
+    if _linux() is not None:
         return None, "", "not_found"
     reply = await _ask("attachment", timeout, rowid=int(rowid), attachment_id=str(attachment_id))
     if reply.get("ok") is not True:
@@ -265,6 +289,16 @@ RECOGNIZE_MAX_CHARS = 200_000
 _RECOGNIZE_ERRORS = {"bad_image", "too_large", "failed"}
 
 
+def can_recognize() -> bool:
+    """Linux: whether Harbor's own text reader is here and set up (its program and a language).
+    A Mac asks the app instead."""
+    try:
+        from service.linux.voice import ocr
+    except ImportError:
+        return False
+    return ocr.ready()
+
+
 async def recognize_text(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float]:
     """Text the app reads in one JPEG with Apple Vision: (text, confidence 0..1).
 
@@ -275,6 +309,8 @@ async def recognize_text(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float
         raise BridgeError("bad_image")
     if len(jpeg) > RECOGNIZE_MAX_BYTES:
         raise BridgeError("too_large")
+    if (linux := _linux()) is not None:
+        return await linux.recognize_text(bytes(jpeg), timeout)
     # `wait` tells the app how long we will wait, so it skips a request that sat in its queue
     # past that. An app from before this field drops a request carrying it (strict keys) and
     # the call then times out; that is acceptable because app and backend ship in one bundle.

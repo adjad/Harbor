@@ -1,0 +1,5 @@
+# A real Evolution Data Server, for test_evolution_live.py.
+evolution-data-server
+gir1.2-ecal-2.0
+gir1.2-edataserver-1.2
+gir1.2-ical-3.0

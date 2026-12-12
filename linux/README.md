@@ -44,7 +44,8 @@ cd harbor-linux-<version>-x86_64
 That copies Harbor to `~/.local/share/harbor`, adds the `harbor` command and a menu entry, and
 says what your system still needs. You can delete the unpacked folder afterwards. To update, run
 the new version's `install.sh`; the version before is kept in `~/.local/share/harbor/versions`.
-`./install.sh --uninstall` removes all of it.
+`./install.sh --uninstall` removes all of it but the GNOME extension, if you added that:
+`gnome-extensions uninstall harbor@adjad.github.io` does.
 
 Your data in `~/.moe` stays when Harbor is updated or removed, whichever way you installed it.
 
@@ -52,7 +53,8 @@ Then run `harbor setup` once to download the model, and open Harbor from the app
 
 `harbor doctor` lists what works on this computer and what does not, and ends with the one command
 that installs what is missing. `harbor doctor --brief` shows only the problems, and
-`harbor doctor --json` is for a bug report.
+`harbor doctor --json` is for a bug report: your home folder is written as `~` in it. Doctor only looks:
+Harbor creates and changes nothing while it runs.
 
 The `harbor` command runs on `/usr/bin/python3`, because that is the Python the window's
 libraries are installed for; a pyenv, conda or venv `python3` earlier in your `PATH` is not used.
@@ -111,8 +113,12 @@ Harbor says the engine was refused, and you quit and start it again. A system th
 `/proc/net/tcp` cannot run Harbor's local engine. A program running as you is not told
 apart from the engine; it could read the key file anyway.
 
-With the real `~/.moe` the service listens on 127.0.0.1:8765, like the Mac app. With any
-other `HARBOR_HOME` it takes a free port instead.
+The window and the commands here talk to the service over a Unix socket in your runtime
+folder, and the service answers only the program that started it. Port 8765 stays closed
+unless you turn it on for development or pair a phone.
+
+One Harbor runs per data folder. While it is open, `harbor ask` says so and stops; ask in the
+window instead, or quit Harbor first.
 
 ## What Harbor can do here
 
@@ -127,7 +133,7 @@ files and documents in your home folder, and remember things you ask it to keep.
   and hands them to the service; there is no such reader on Linux yet. Their tools are not
   offered to the model, and a question about one is answered with "not available in the
   Linux build yet".
-- The notch, Brief, Day, settings, onboarding, voice, images and documents.
+- Brief, Day, settings, onboarding, voice, images and documents.
 - Approving actions: a request that needs confirmation is not approved.
 - Shell commands, document conversion and skills that need the macOS sandbox are
   refused instead of running unguarded.
@@ -142,4 +148,5 @@ HARBOR_ENGINE_DIR=/path/to/unpacked/llama-b12977 PYTHONPATH=linux python3 -m har
 
 The service then runs on the Python you use (it needs the packages from
 `build-support/requirements-linux-runtime.lock`). The package is built with
-`python3 linux/packaging/build_tarball.py --arch x86_64 --commit <sha> --out dist/`.
+`python3 linux/packaging/build_tarball.py --native <files> --arch x86_64 --commit <sha> --out dist/`,
+where `<files>` is the folder `linux/packaging/native/build_native.py` filled.

@@ -1,7 +1,9 @@
 """Routes for the Models part of Settings and setup on Linux.
 
 GET    /engine/linux                 everything the page shows (below); starts nothing
-POST   /engine/linux/choice          {"model": id|"auto", "device": key|"auto"}, either or both
+POST   /engine/linux/choice          {"model": id|"auto", "device": key|"auto", "layers": "auto"|"all"|n,
+                                      "context": 0|tokens}, any of them; the config file
+                                      (~/.config/harbor/engine.json) wins over these
 POST   /engine/linux/download        {"model": id}
 POST   /engine/linux/download/stop   {"id": download id}
 POST   /engine/linux/test            test every device again
@@ -13,6 +15,7 @@ Every change answers with the same body as GET.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -21,10 +24,9 @@ from . import choose, cuda, downloads, layout, runtime
 from .devices import CPU, CPU_KIND
 from .state import AUTO
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/engine/linux", tags=["engine"])
 
-NO_LOCAL = ("This computer doesn't have enough memory to run a model well. "
-            "Connect a cloud provider and Harbor will use that instead.")
 SLOW_TURN_S = 25.0      # reading and answering a usual question, once Harbor's instructions are read
 
 
@@ -40,14 +42,22 @@ def device_view() -> dict[str, Any]:
     plan = running.plan if running is not None else plans[0] if plans else engine.recommended()
     if plan is None:
         return {"state": "untested", "name": "Processor", "kind": "cpu", "tokens_per_second": None, "detail": "",
-                "recommend": "cloud", "why": NO_LOCAL}
+                "recommend": "cloud", "why": runtime.no_room_text(engine._read_memory())}
     speed = engine._speed_of(plan)
-    refused = engine.state.results.get(engine.state.device, {})
+    chosen = engine.state.choice()
+    refused = engine.state.results.get(chosen.device, {})
     view = {"name": plan.device.label, "kind": "cpu" if plan.device.kind == CPU_KIND else "gpu",
             "tokens_per_second": round(speed.write_tps, 1) if speed else None, "detail": "",
             "recommend": "local", "why": plan.reason}
+    short = engine.short
+    if running is not None and short is not None and short.model != plan.model:
+        names = {model.id: model.label for model in layout.lock().models}
+        view["detail"] = (f"There wasn't enough free memory for {names[short.model]}, "
+                          f"so Harbor is using {names[plan.model]}.")
     if engine.testing:
         view.update(state="testing", detail=f"Testing {engine.testing}.")
+    elif lacking := engine.lacks_memory():
+        view.update(state="failed", detail=lacking)
     elif engine.last_error:
         view.update(state="failed", detail=engine.last_error)
     elif speed is None:
@@ -57,7 +67,7 @@ def device_view() -> dict[str, Any]:
                     why="A model runs here, but answers will be slow. A cloud provider would be quicker.")
     else:
         view.update(state="ok")
-    if engine.state.device != AUTO and refused.get("ok") is False:
+    if chosen.device != AUTO and refused.get("ok") is False:
         view["detail"] = f"The device you chose didn't pass its test: {refused.get('reason', '')}"
     return view
 
@@ -87,8 +97,9 @@ def view() -> dict[str, Any]:
                         "tokens_per_second": round(speed.write_tps, 1) if speed else None})
     return {
         "local": recommended is not None or bool(here),
-        "no_local_reason": "" if recommended is not None or here else NO_LOCAL,
-        "choice": {"model": engine.state.model, "device": engine.state.device},
+        "no_local_reason": "" if recommended is not None or here else runtime.no_room_text(memory),
+        "choice": {**vars(engine.state.choice()), "set_in_file": engine.state.set_by_file()[0],
+                   "file": str(engine.state.config)},
         "recommended": {"model": recommended.model, "why": recommended.reason} if recommended else None,
         "models": models, "devices": devices, "no_device_reason": engine._no_device_reason,
         "device": device_view(), "loaded": running is not None,
@@ -119,6 +130,10 @@ async def _change(call, *args, **kwargs) -> dict[str, Any]:
         raise HTTPException(422, str(error)) from None
     except RuntimeError as error:
         raise HTTPException(409, str(error)) from None
+    except OSError as error:
+        log.warning("an engine change failed (%s)", type(error).__name__)
+        raise HTTPException(409, "Harbor couldn't change its files. Check that the disk isn't full, "
+                                 "then try again.") from None
     return await _view()
 
 
@@ -130,8 +145,9 @@ async def status() -> dict[str, Any]:
 @router.post("/choice")
 async def choice(body: dict[str, Any]) -> dict[str, Any]:
     values = {name: _text(body, name) for name in ("model", "device") if name in body}
+    values.update({name: body[name] for name in ("layers", "context") if name in body})
     if not values:
-        raise HTTPException(422, "Send a model or a device.")
+        raise HTTPException(422, "Send a model, a device, layers or a context.")
     return await _change(runtime.current().choose, **values)
 
 

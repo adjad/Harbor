@@ -16,9 +16,9 @@ KNOWN_ABSENT = {("debian", "gir1.2-gtk4layershell-1.0")}
 
 here = distro.detect()
 absent = []
-for names in distro.PACKAGES.values():
-    name = names[distro.FAMILIES.index(here.family)]
-    if not name or name in [item for item, _ in absent]:
+for name in (name for names in distro.PACKAGES.values()
+             for name in names[distro.FAMILIES.index(here.family)].split()):
+    if name in [item for item, _ in absent]:
         continue
     done = subprocess.run([*QUERY[here.family], name], capture_output=True, text=True)
     if done.returncode or not done.stdout.strip():

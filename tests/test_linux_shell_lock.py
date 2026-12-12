@@ -201,6 +201,16 @@ def test_verified_rehashes_when_the_file_changes(tmp_path):
     assert not fetch.verified(dest, _asset())
 
 
+def test_a_model_in_a_folder_harbor_cannot_write_to_is_read_once(tmp_path, monkeypatch):
+    """No stamp can be left there, and this check runs before every start of the engine."""
+    dest, read, real = tmp_path / "m.gguf", [], fetch.sha256_file
+    dest.write_bytes(PAYLOAD)
+    monkeypatch.setattr(fetch, "_stamp_path", lambda path: tmp_path / "missing" / "stamp")
+    monkeypatch.setattr(fetch, "sha256_file", lambda path: read.append(path) or real(path))
+    assert fetch.verified(dest, _asset()) and fetch.verified(dest, _asset())
+    assert len(read) == 1 and not fetch.stamped(dest, _asset())
+
+
 def test_redirects_to_plain_http_are_refused():
     handler = fetch._HttpsOnlyRedirects()
     with pytest.raises(fetch.FetchError):

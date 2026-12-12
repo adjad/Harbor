@@ -4,6 +4,7 @@ the key file and the routes Harbor uses. What it does wrong is read from fake.js
 it: {"fail_devices": [...], "crash_devices": [...], "wrong_devices": [...], "speeds": {id: [read, write]}}."""
 import json
 import os
+import resource
 import signal
 import socketserver
 import sys
@@ -31,12 +32,17 @@ if "--list-devices" in arguments:
 
 device = value("--device", "none")
 with open(folder / "starts.jsonl", "a") as log:
-    log.write(json.dumps({"device": device, "arguments": arguments, "env": sorted(os.environ)}) + "\n")
+    log.write(json.dumps({"device": device, "arguments": arguments, "env": sorted(os.environ),
+                          "core": resource.getrlimit(resource.RLIMIT_CORE)}) + "\n")
 if device in plan.get("fail_devices", []):
     print("error: not enough memory on the device")
     sys.exit(1)
 if device in plan.get("crash_devices", []):
-    os.kill(os.getpid(), signal.SIGSEGV)
+    # On a Mac a real SIGSEGV writes a crash report each run: exit with linux_crash_seam's
+    # CRASH_EXIT there, which the tests report as SIGSEGV.
+    if sys.platform.startswith("linux"):
+        os.kill(os.getpid(), signal.SIGSEGV)   # real crash: Linux only
+    sys.exit(86)
 key = Path(value("--api-key-file")).read_text().strip()
 read, write = plan.get("speeds", {}).get(device, [500.0, 20.0])
 wrong = device in plan.get("wrong_devices", [])

@@ -11,6 +11,7 @@ dbus
 sway
 grim
 xvfb
+xauth
 openbox
 imagemagick
 xdotool

@@ -22,9 +22,10 @@ from typing import Callable
 
 from . import choose, cuda, devices, layout, memory, process, selftest
 from .choose import Plan, Speed
-from .devices import CPU, CPU_KIND, DISCRETE, Device
+from .devices import CPU, CPU_KIND, Device
 from .downloads import Downloads, Job
-from .process import Child, EngineStartError
+from .process import Child, EngineStartError, StillThere
+from . import state as state_module
 from .state import AUTO, State
 
 log = logging.getLogger(__name__)
@@ -62,6 +63,10 @@ class NotDownloaded(RuntimeError):
 
 class NothingFits(RuntimeError):
     """No local model can run on this computer."""
+
+
+class NotEnoughMemory(EngineStartError):
+    """A model would fit this computer, but not in the memory that is free right now."""
 
 
 class Stopping(RuntimeError):
@@ -122,6 +127,9 @@ class Runtime:
         self._unsure: dict[str, float] = {}                 # device key -> when a test couldn't tell
         self._failed: dict[str, tuple[float, str]] = {}     # plan key -> (when, why)
         self._crashes: dict[str, list[float]] = {}
+        self._promised: dict[str, int] = {}                 # MB that an engine starting now is about to take
+        self._reaped: set[str] = set()      # engines whose leftovers were cleared away
+        self.short: Plan | None = None      # the best plan that the last start had no memory for
         self._waiting = 0               # questions waiting for an engine; a measurement gives way
         self._closed = False
         self.testing = ""               # the device being tested, for the setup page
@@ -178,13 +186,14 @@ class Runtime:
         plans = choose.ladder(layout.lock().models, self.installed() if here is None else here,
                               self.devices() if found is None else found,
                               self._read_memory(), self.state.speeds(), self.state.refused(),
-                              self.state.model, self.state.device)
+                              self.state.choice())
         return [plan if not plan.projector or plan.model in self._readers
                 else choose.replace(plan, projector=False, projector_on_device=False) for plan in plans]
 
     def recommended(self, found: list[Device] | None = None) -> Plan | None:
         return choose.recommend(layout.lock().models, self.devices() if found is None else found,
-                                self._read_memory(), self.state.speeds(), self.state.refused(), self.state.device)
+                                self._read_memory(), self.state.speeds(), self.state.refused(),
+                                self.state.choice().device)
 
     def engine(self, name: str = CHAT) -> Engine | None:
         with self._lock:
@@ -208,7 +217,7 @@ class Runtime:
             except (OSError, RuntimeError):
                 pass
         pinned = layout.lock()
-        chosen = pinned.model(self.state.model) or pinned.models[0]
+        chosen = pinned.model(self.state.choice().model) or pinned.models[0]
         return chosen.id, choose.CONTEXT
 
     def rows(self) -> list[dict]:
@@ -233,7 +242,8 @@ class Runtime:
         speed = self.state.speeds().get(plan.device.key)
         if speed is None:
             return None
-        return speed if plan.model == layout.lock().models[0].id else speed.scaled(choose.LARGE_SPEED)
+        pinned = layout.lock()
+        return choose.speed_for(pinned.model(plan.model), pinned.models, speed)
 
     # -- using an engine -----------------------------------------------------------------------
 
@@ -253,6 +263,8 @@ class Runtime:
                         return Lease(self, engine)
                     if self._busy(name):
                         wait = True         # it runs, but without pictures, and is in use
+                    elif vision and self._no_room_for_pictures():
+                        raise self._too_little(self.short)      # and the engine there is stays
                     else:
                         wait = not self._clear(name)
                         if not wait:
@@ -296,16 +308,18 @@ class Runtime:
             engine.used = self._clock()
 
     def _usable(self, plans: list[Plan]) -> list[Plan]:
-        """`plans` without the ones that failed lately; all of them if none is left."""
+        """`plans` without the ones that failed lately; all of them if none is left. One that
+        failed without its picture reader, left out for lack of memory, fails with it too. The
+        other way round says nothing: the pictures may have been the trouble."""
         now = self._clock()
-        good = [plan for plan in plans if plan.key not in self._failed
-                or now - self._failed[plan.key][0] > RETRY_AFTER_S]
-        return good or plans
 
-    def _open(self, name: str, vision: bool) -> None:
-        """Start `name`. The caller holds _starting[name] and has cleared the one before."""
-        if name == EMBED:
-            return self._open_embed()
+        def failed(plan: Plan) -> bool:
+            return any(key in self._failed and now - self._failed[key][0] <= RETRY_AFTER_S
+                       for key in (plan.key, choose.replace(plan, projector=False).key))
+        return [plan for plan in plans if not failed(plan)] or plans
+
+    def _plans(self, vision: bool) -> list[Plan]:
+        """The ways to run now, best first; raises when there is none."""
         plans = self.ladder()
         if not plans:
             raise self._why_nothing()
@@ -314,25 +328,49 @@ class Runtime:
                      for plan in plans if plan.model in self._readers]
             if not plans:
                 raise NotDownloaded()
-        why = ""
-        for plan in self._usable(plans):
+        return self._usable(plans)
+
+    def _open(self, name: str, vision: bool) -> None:
+        """Start `name`. The caller holds _starting[name] and has cleared the one before."""
+        self._clear_leftovers(name)
+        if name == EMBED:
+            return self._open_embed()
+        why, short, least = "", None, None
+        for plan in self._plans(vision):
             if plan.device.kind != CPU_KIND and plan.device.key in self.state.refused():
                 continue        # an earlier step just found that this device can't be trusted
             if self._closed:
                 raise Stopping("Harbor is closing.")
-            self._make_room(plan)
-            try:
-                engine = self._start_chat(plan)
-            except EngineStartError as error:
-                why = str(error)
-                self._note_failure(plan, error)
-                continue
-            self._keep(CHAT, engine)
-            self._last_plan = plan
+            with self._promise(CHAT, self._need(plan)):
+                fitted = self._fitted(plan, vision)
+                if fitted is None:
+                    # The search model goes first. Through its own lock (always taken after the chat
+                    # model's): a new search engine uses the same socket and files as the one stopped.
+                    self.unload(EMBED)
+                    fitted = self._fitted(plan, vision)
+                if fitted is None:
+                    plan = plan if vision else choose.replace(plan, projector=False, projector_on_device=False)
+                    short = short or plan
+                    least = min(least or plan, plan, key=self._need)
+                    continue
+                plan = fitted
+                try:
+                    engine = self._start_chat(plan)
+                except StillThere as error:
+                    self.last_error = str(error)
+                    raise
+                except EngineStartError as error:
+                    why = str(error)
+                    self._note_failure(plan, error)
+                    continue
+                self._keep(CHAT, engine)
+            self._last_plan, self.short = plan, short
             self._failed.pop(plan.key, None)
             self.last_error = ""
             return None
-        self.last_error = why
+        self.last_error, self.short = why, least
+        if least is not None and not why:
+            raise self._too_little(least)
         raise EngineStartError(why or "Harbor's engine couldn't start.")
 
     def _keep(self, name: str, engine: Engine) -> None:
@@ -375,9 +413,12 @@ class Runtime:
 
     def _as_small(self, plan: Plan, speed: Speed) -> Speed:
         """Speeds are kept as the smaller model's, so that any two devices compare."""
-        return speed if plan.model == layout.lock().models[0].id else speed.scaled(1 / choose.LARGE_SPEED)
+        pinned = layout.lock()
+        return choose.as_smallest(pinned.model(plan.model), pinned.models, speed)
 
     def _chat_child(self, plan: Plan, log_name: str = "engine.log") -> Child:
+        if process.unended(CHAT):
+            raise StillThere()
         model = layout.lock().model(plan.model)
         server = cuda.server() if plan.device.backend == "cuda" else layout.server()
         return self._child(server, chat_arguments(plan, model), name=CHAT, socket=layout.socket_path(CHAT),
@@ -387,31 +428,101 @@ class Runtime:
         model = layout.lock().embedding
         if not layout.installed(model.file):
             raise NotDownloaded()
-        free = self._read_memory().available_mb
-        if free and free < EMBED_WORKING_MB:
-            raise EngineStartError("There isn't enough free memory to search by meaning right now.")
-        child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
-                            log=layout.logs_dir() / "engine-search.log", label=model.label)
-        try:
-            ready = child.wait_ready(EMBED_TIMEOUT, lambda: self._closed)
-        except BaseException:
-            child.stop()
-            raise
-        self._keep(EMBED, Engine(child, None, ready, used=self._clock()))
+        with self._promise(EMBED, EMBED_WORKING_MB):
+            now = self._read_memory()
+            # The same live reserve as the chat model: no engine starts into the last free memory.
+            if now.total_mb and choose.system_room_mb(now, now=True) - self._promised_to(CHAT) < EMBED_WORKING_MB:
+                raise NotEnoughMemory("There isn't enough free memory to search by meaning right now.")
+            child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
+                                log=layout.logs_dir() / "engine-search.log", label=model.label)
+            try:
+                ready = child.wait_ready(EMBED_TIMEOUT, lambda: self._closed)
+            except BaseException:
+                child.stop()
+                raise
+            self._keep(EMBED, Engine(child, None, ready, used=self._clock()))
 
     def _why_nothing(self) -> Exception:
         if not self.installed() and self.recommended() is not None:
             return NotDownloaded(self.progress())
-        return NothingFits("This computer doesn't have enough memory to run a model. "
-                           "Connect a cloud provider in Settings instead.")
+        return NothingFits(no_room_text(self._read_memory()))
 
-    def _make_room(self, plan: Plan) -> None:
-        """The search model goes first when the chat model would otherwise not fit."""
-        if choose.fits(layout.lock().model(plan.model), plan.device, self._read_memory(), plan.context, now=True):
-            return
-        # Through its own lock (always taken after the chat model's): a new search engine
-        # uses the same socket and files as the one being stopped.
-        self.unload(EMBED)
+    # -- memory --------------------------------------------------------------------------------
+
+    def _need(self, plan: Plan) -> int:
+        return choose.system_need_mb(layout.lock().model(plan.model), plan)
+
+    @contextmanager
+    def _promise(self, name: str, mb: int):
+        """While `name` starts. Free memory doesn't show yet what it is about to take, so the
+        other engine has to leave that much. Promised before memory is read: of two engines
+        starting at once, at least one sees the other. The chat model then has the search model
+        stopped and measures again; search is refused."""
+        with self._lock:
+            self._promised[name] = mb
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._promised.pop(name, None)
+
+    def _promised_to(self, name: str) -> int:
+        with self._lock:
+            return self._promised.get(name, 0)
+
+    def _given_back(self) -> int:
+        """What stopping the engines would really free: the chat model's own memory, and the
+        search model's if nobody is using it. The model files they map are left out, because
+        the system already counts those pages as available."""
+        with self._lock:
+            going = [engine for name, engine in self._engines.items()
+                     if engine.works() and (name == CHAT or not engine.uses)]
+        return sum(memory.own_mb(engine.child.pid) for engine in going)
+
+    def _fitted(self, plan: Plan, vision: bool = False, given_back: int = 0) -> Plan | None:
+        """`plan` as the memory free right now allows it, or None. The picture reader stays out
+        when only text was asked for, and earlier conversations get what is left over.
+        `given_back`: what engines that would go first leave."""
+        now = self._read_memory()
+        if not now.total_mb:
+            return plan             # it can't be read, so nothing is known against it
+        if self._pressure() == memory.CRITICAL:
+            return None             # the kernel is already fighting for memory: no load now
+        # What is free less the live reserve, which a load always leaves for the desktop.
+        room = choose.system_room_mb(now, now=True) + given_back - self._promised_to(EMBED)
+        # Less context before leaving the picture reader out; the reader before the model itself.
+        for way in (plan, None if vision else choose.replace(plan, projector=False, projector_on_device=False)):
+            for smaller in choose.smaller_contexts(way) if way is not None else ():
+                if (spare := room - self._need(smaller)) >= 0:
+                    return choose.replace(smaller, cache_mb=min(choose.cache_mb(now), choose.CACHE_FLOOR_MB + spare))
+        return None
+
+    def _no_room_for_pictures(self) -> bool:
+        """Known before the running engine is stopped for one that reads pictures."""
+        if self.engine() is None:
+            return False
+        plans, given_back = self._plans(True), self._given_back()
+        if any(self._fitted(plan, True, given_back) for plan in plans):
+            return False
+        self.short = min(plans, key=self._need)
+        return True
+
+    def lacks_memory(self) -> str:
+        """Why no chat model can load at this moment, for the page; "" when one can, or nobody tried."""
+        short = self.short
+        if short is None or self.engine() is not None or self._fitted(short, short.projector) is not None:
+            return ""
+        return str(self._too_little(short))
+
+    def _too_little(self, plan: Plan) -> NotEnoughMemory:
+        what = "for Harbor to look at pictures" if plan.projector else "to run Harbor's model"
+        now = self._read_memory()
+        # The need as the person can check it: the model and what is left free beside it.
+        need = self._need(plan) + choose.live_reserve_mb(now)
+        return NotEnoughMemory(
+            f"There isn't enough free memory {what} right now. It needs about {need / 1024:.1f} GB free, "
+            f"with room left for your other programs, and {now.available_mb / 1024:.1f} GB is free. "
+            "Close some programs, then try again.")
 
     # -- failures ------------------------------------------------------------------------------
 
@@ -513,20 +624,33 @@ class Runtime:
 
     def prepare(self) -> None:
         """Once at startup: end engines an earlier Harbor left, then list the devices."""
-        for name in (CHAT, EMBED, "check"):
-            # A question that arrives meanwhile starts its engine on the same paths.
-            with self._starting[EMBED if name == EMBED else CHAT]:
-                if name not in self._engines:
-                    process.reap_orphan(layout.socket_path(name).with_suffix(".pid"))
+        for name in (CHAT, EMBED):
+            with self._starting[name]:
+                self._clear_leftovers(name)
         cuda.remove_old()
         self.devices()
         self.installed()
+
+    def _clear_leftovers(self, name: str) -> None:
+        """End what an earlier Harbor left running, once, before anything starts in its place:
+        a new engine writes its own record over the old one's. The caller holds _starting[name]."""
+        if name in self._reaped:
+            return
+        self._reaped.add(name)
+        for left in (CHAT, "check") if name == CHAT else (EMBED,):
+            try:
+                record = layout.socket_path(left).with_suffix(".pid")
+            except layout.LayoutError:
+                # A socket path that long can't exist, so no engine was ever started there and
+                # there is nothing to end. Starting one still refuses, with the HARBOR_HOME sentence.
+                continue
+            process.reap_orphan(record)
 
     def needs_measuring(self) -> bool:
         return not self._closed and bool(self.installed()) and bool(self._unmeasured())
 
     def _unmeasured(self) -> list[Device]:
-        chosen, now, results = self.state.device, self._clock(), self.state.known()
+        chosen, now, results = self.state.choice().device, self._clock(), self.state.known()
         here = [CPU, *self.devices()]
         if chosen not in {device.key for device in here} - self.state.refused():
             chosen = AUTO       # it is gone or failed, so Harbor chooses again, and needs to know
@@ -545,6 +669,7 @@ class Runtime:
         with self._starting[CHAT]:
             if given_way() or not self._clear(CHAT):
                 return
+            self._clear_leftovers(CHAT)
             try:
                 for device in self._unmeasured():
                     if given_way():
@@ -567,11 +692,13 @@ class Runtime:
             if not checked.ok:
                 return self._no_result(device, checked)
         now = self._read_memory()
-        if device.kind != DISCRETE and not choose.fits(model, device, now, now=True):
-            return self._no_result(device, selftest.Result(False, "There isn't enough free memory right now."))
         layers = "0" if not graphics else "all" if choose.fits(model, device, now) else "auto"
-        result = selftest.measure(lambda: self._chat_child(Plan(model.id, device, layers=layers), "engine-check.log"),
-                                  warm_up=graphics, cancelled=given_way)
+        plan = Plan(model.id, device, layers=layers)
+        with self._promise(CHAT, self._need(plan)):
+            if self._fitted(plan) is None:
+                return self._no_result(device, selftest.Result(False, "There isn't enough free memory right now."))
+            result = selftest.measure(lambda: self._chat_child(plan, "engine-check.log"),
+                                      warm_up=graphics, cancelled=given_way)
         if given_way() and not result.ok and not result.fault:
             return
         if result.ok:
@@ -599,13 +726,17 @@ class Runtime:
 
     # -- choices and downloads -----------------------------------------------------------------
 
-    def choose(self, *, model: str | None = None, device: str | None = None) -> None:
+    def choose(self, *, model: str | None = None, device: str | None = None, layers=None, context=None) -> None:
         """Save the person's choice. The running engine is replaced at its next quiet moment."""
         if model is not None and model != AUTO and layout.lock().model(model) is None:
             raise ValueError("Choose one of Harbor's models.")
         if device is not None and device not in (AUTO, CPU.key, *(found.key for found in self.devices())):
             raise ValueError("Choose one of the devices Harbor found.")
-        self.state.choose(model=model, device=device)
+        if layers is not None and (layers := state_module.layers_value(layers)) is None:
+            raise ValueError('Layers on the graphics device: "auto", "all" or a number.')
+        if context is not None and (context := state_module.context_value(context)) is None:
+            raise ValueError(f"Context: 0 for Harbor to choose, or from {state_module.LEAST_CONTEXT:,} tokens up.")
+        self.state.choose(model=model, device=device, layers=layers, context=context)
         with self._lock:
             self._failed.clear()
         self.settle()
@@ -619,6 +750,9 @@ class Runtime:
             return False
         plans = self._usable(self.ladder())
         if plans and (plans[0].model, plans[0].device.key) == (engine.plan.model, engine.plan.device.key):
+            return False
+        if plans and self._fitted(plans[0], given_back=self._given_back()) is None:
+            self.short = plans[0]       # stopping this one would only bring it back
             return False
         return self.unload(CHAT)
 
@@ -650,6 +784,8 @@ class Runtime:
             engine = self.engine()
             if engine is not None and engine.plan.device.backend == "cuda":
                 raise RuntimeError("Harbor is using this. Try again when it has finished answering.")
+            if not self.downloads.stop("cuda"):
+                raise RuntimeError("Harbor is still stopping this download. Try again in a moment.")
             cuda.uninstall()
             self.look_again()
 
@@ -671,6 +807,8 @@ class Runtime:
         model = layout.lock().model(model_id)
         if model is None:
             raise ValueError("Choose one of Harbor's models.")
+        if not self.downloads.stop(model_id):
+            raise RuntimeError("Harbor is still stopping this model's download. Try again in a moment.")
         engine = self.engine()
         if engine is not None and engine.plan.model == model_id and not self.unload(CHAT):
             raise RuntimeError("Harbor is using this model. Try again when it has finished answering.")
@@ -683,6 +821,14 @@ class Runtime:
         return freed
 
 
+def no_room_text(now: memory.Memory) -> str:
+    """Why nothing local runs here, with the figures the person can check against their computer."""
+    floor = choose.floor_mb(layout.lock().models)
+    have = f"This computer has {now.total_mb / 1024:.1f} GB of memory. " if now.total_mb else ""
+    return (f"{have}Harbor's smallest model needs a computer with about {floor / 1024:.0f} GB, so that your other "
+            "programs keep enough to run smoothly. Connect a cloud provider in Settings instead.")
+
+
 # -- arguments -----------------------------------------------------------------------------------
 
 def chat_arguments(plan: Plan, model) -> list[str]:
@@ -693,8 +839,8 @@ def chat_arguments(plan: Plan, model) -> list[str]:
                  "--parallel", "1", "--threads", str(process.physical_cores()),
                  "--device", plan.device.id, "--gpu-layers", plan.layers,
                  # Conversations read earlier, kept in memory so that returning to one is quick.
-                 "--cache-ram", "1024", "--jinja"]
-    if plan.device.kind == CPU_KIND or plan.layers == "all":
+                 "--cache-ram", str(plan.cache_mb), "--jinja"]
+    if plan.device.kind == CPU_KIND or plan.layers != "auto":
         # What fits was worked out already; the engine would otherwise shrink the context.
         arguments += ["--fit", "off"]
     if plan.device.kind == CPU_KIND:
@@ -742,9 +888,11 @@ def current() -> Runtime:
 
 def as_load_error(error: Exception) -> Exception:
     """The service's own error for anything that kept an engine from starting."""
-    from service.inference.inference_errors import ModelLoadError, ModelNotDownloadedError
+    from service.inference.inference_errors import ModelLoadError, ModelMemoryLimitError, ModelNotDownloadedError
     if isinstance(error, NotDownloaded):
         return ModelNotDownloadedError(error.progress)
+    if isinstance(error, NotEnoughMemory):
+        return ModelMemoryLimitError(str(error))
     return ModelLoadError(str(error) or "Harbor's engine couldn't start.")
 
 

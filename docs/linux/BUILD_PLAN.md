@@ -12,7 +12,7 @@ Ask, Brief, Day, Emails, Ideate, Study, Meet, Settings, setup, voice, vision, ma
 reminders, notes, contacts, messages, system control, skills and the GPU engine.
 
 Left out, because it is Apple-only or has no Linux use: iMessage, AppleScript and Shortcuts, the
-Safari extension, the notch itself (Linux uses the notchless card), the MLX style adapter, the
+Safari extension, the notch itself (Linux opens only from its hotkey, command or icon: no edge push), the MLX style adapter, the
 Air and mini nodes, GPU watt caps, macOS privacy-permission screens, Apple Maps arrival times.
 Everything else ends in one of four states: works, works with a stated limit, hidden with a
 reason, dropped with a reason. Nothing is offered to the model and then fails.
@@ -125,6 +125,12 @@ checks.
   replaces it only after it passes the same safety checks as GGUF.
 - Linux has three tools the Mac does not: `set_level`, `media_control` and `lock_or_sleep`, because volume,
   brightness, media keys, lock and sleep are not on/off switches. They are registered only on Linux.
+- Every tool in `hostplatform.MAC_ONLY_TOOLS` has one owner, who turns it on or states for good why not.
+  Assigned late: `today` (`features/today.py`) has daily_brief, get_my_day_plan, get_recent_activity,
+  collect_task_evidence, search_coverage, predict_my_day, my_patterns, correct_pattern and describe_me;
+  `mail` (`features/contacts.py`) has list_contacts, lookup_contact, contact_dates and manage_contacts;
+  `calendar` has route_to_arrive, worked out from the drive time Harbor already looks up, with no live traffic
+  claimed; `foundation` drops run_applescript, which only a Mac can run, and adds the test that no tool is unowned.
 - Full access is off on a fresh Linux install, and is offered only where the sandbox works.
 - Ubuntu 24.04 x86-64 comes first, then Fedora, Debian 13 and Arch. arm64 is second tier.
 - Microsoft accounts are built but stay hidden until a Microsoft client id exists. IMAP, SMTP,

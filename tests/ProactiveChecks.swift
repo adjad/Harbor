@@ -1208,6 +1208,496 @@ struct ProactiveChecks {
                   && BriefReady.metaAfterGroup("MAIL · NEW") == "MAIL · NEW" && BriefReady.metaAfterGroup("NEWSLETTER · MAIL") == "NEWSLETTER · MAIL",
                   "only a leading NEW goes; anything else is kept")
         }
+
+        // MARK: Linux vectors. Invented data only; the Linux port is checked against every answer here.
+        struct LinuxCalendar { let zone: String; let firstWeekday: Int }
+        func lvState(_ json: String) -> ProactiveState {
+            vector("ProactiveState.decode", ["json": json], try? JSONDecoder().decode(ProactiveState.self, from: Data(json.utf8)))!
+        }
+        func lvCard(_ json: String) -> ProactiveCard {
+            vector("ProactiveCard.decode", ["json": json], try? JSONDecoder().decode(ProactiveCard.self, from: Data(json.utf8)))!
+        }
+        func lvThread(_ json: String) -> ProactiveThread {
+            vector("ProactiveThread.decode", ["json": json], try? JSONDecoder().decode(ProactiveThread.self, from: Data(json.utf8)))!
+        }
+        func lvTodo(_ json: String) -> ProactiveTodo {
+            vector("ProactiveTodo.decode", ["json": json], try? JSONDecoder().decode(ProactiveTodo.self, from: Data(json.utf8)))!
+        }
+        // Decoding: absent, wrong-typed, partial and odd shapes.
+        for json in [
+            #"{"state":"working","as_of":1800000000,"progress":{"done":50,"total":40},"accounts":["me","","pat@example.org",3],"summary":"Dr. Ames wrote. Then more.","lede":"  ","reason":"x","unread":["mail",""],"mail_read_by":["a@example.org"],"mail_unread_by":["b@example.org"],"mail_unread_reasons":{"b@example.org":"reconnect"},"owner":{"id":"","label":"Pat"},"stats":{"read":12,"found":1,"drafted":2,"filtered":3,"as_of":1800000100,"cut":{"mail":4,"texts":0,"x":-2},"filtered_rows":[{"id":7,"source":"mail","sender":"Shop","title":"Sale","ts":1800000000},{"sender":"","title":""},"x"]},"updating":true,"building":1,"building_for":["email"],"late":["day",5]}"#,
+            #"{"state":5,"as_of":"soon","progress":{"done":"a"},"accounts":"me","mail_unread_reasons":{"a":1},"stats":{"read":1.5,"cut":[1]},"updating":"yes","cards":{"id":"c"},"todos":[{"id":"t","title":""},{"id":"t2","title":"Keep"},5,null],"threads":[{"id":"h"},{"id":""}]}"#,
+            #"{"state":"ready","cards":[{"id":"c1","action":{"method":"reminder","slot":{"start":5,"end":3}}},{"id":"c2","action":"nope","reply_ref":"msg-1","sources":[{"kind":"mail"},7]},{"id":"c3","reply_ref":{"message_id":9,"account":"a","extra":null,"n":1.5},"received_ts":-4},{"title":"no id"}]}"#,
+            #"{"state":"ready","building":0,"updating":1}"#,
+            #"{"state":"ready","stats":{"read":0}}"#,
+            #"{}"#, #"[]"#, #""soon""#, "null", #"{"state":1e999}"#,
+        ] { _ = lvState(json) }
+        for json in ["{", "", "12", "NaN", #"{"as_of":NaN}"#] {
+            _ = vector("ProactiveState.decode", ["json": json], try? JSONDecoder().decode(ProactiveState.self, from: Data(json.utf8)))
+        }
+        let lvPs = lvState(#"{"state":"ready","as_of":1800000000,"progress":{"done":12,"total":40},"accounts":["me","pat@example.org","pat@work.example.org","sam@example.org"],"summary":"Dr. Ames wrote. A calm day.","lede":"","owner":{"id":"me","label":"Pat"},"stats":{"read":49,"found":3,"drafted":1,"filtered":2,"as_of":1800000100},"cards":[{"id":"c1","meta":"Overdue · 3 days · Mail","title":"Reply to Ames","account":"me","sources":[{"kind":"mail","ref":"m1","who":"Ames","quote":"coffee?"}],"action":{"method":"email_reply","draft":"Hi","recipient":"ames@example.org"}},{"id":"c2","meta":"","title":"","account":"pat@example.org","sources":[{"kind":"messages"}]},{"id":"c3","meta":"Added · Calendar","title":"Lunch","action":{"method":"undo_add"}}],"todos":[{"id":"t1","title":"Readings","source":"reminders","due_ts":1800003600},{"id":"t2","title":"readings!","source":"mail","who":"Ames, recruiter","due_ts":1800000600},{"id":"t3","title":"Done thing","done":true},{"id":"t4","title":"Worksheet 3","account":"pat@example.org"}],"threads":[{"id":"h1","source":"mail","who":"Acme Team","title":"Sale","summary":"Big","received_ts":1800000500},{"id":"h2","source":"messages","who":" Mom ","summary":"Talk tmrw","needs_reply":true,"received_ts":1800000100},{"id":"h3","source":"mail","who":"Ed","received_ts":1800000900,"gist":"  Noon in Hall B  "},{"id":"h4","source":"mail","who":"Mom","received_ts":1800000200,"reply_ref":{"message_id":"<m4>","account":"a@b.c"}}]}"#)
+        for s in [lvPs, lvState(#"{"state":"working","progress":{"done":1,"total":0}}"#), lvState("{}"), lvState(#"{"state":"ready","summary":"  Just one  "}"#)] {
+            vector("ProactiveState.headline", ["self_": s], s.headline)
+            vector("ProactiveState.workLine", ["self_": s], s.workLine)
+            vector("ProactiveState.workLine", ["self_": s, "short": true], s.workLine(short: true))
+            vector("ProactiveState.footLine", ["self_": s], s.footLine)
+            vector("ProactiveState.todoLine", ["self_": s], s.todoLine)
+            vector("ProactiveState.peopleLine", ["self_": s], s.peopleLine)
+            vector("ProactiveState.progressLabel", ["self_": s], s.progressLabel)
+            vector("ProactiveState.progressFraction", ["self_": s], s.progressFraction)
+            vector("ProactiveState.isWorking", ["self_": s], s.isWorking)
+            vector("ProactiveState.isUnavailable", ["self_": s], s.isUnavailable)
+            vector("ProactiveState.hasReadNothing", ["self_": s], s.hasReadNothing)
+            vector("ProactiveState.orderedTodos", ["self_": s], s.orderedTodos)
+            vector("ProactiveState.orderedThreads", ["self_": s], s.orderedThreads)
+        }
+        for text in ["One. Two", "Meet Dr. Lee. Then", "It is 2.5 hours. Ok", "Wow! Really? Yes.", "See e.g. this one. Next", "no end", "", "ends with period.", "a. b", "St. Mary's. Hi"] {
+            vector("ProactiveState.firstSentence", ["text": text], ProactiveState.firstSentence(text))
+        }
+        for chosen in [nil, "me", "PAT@example.org", "nobody"] as [String?] {
+            vector("ProactiveState.only", ["self_": lvPs, "chosen": chosen], lvPs.only(chosen))
+            for account in ["", "me", "Pat@Example.org"] {
+                vector("ProactiveState.belongs", ["self_": lvPs, "account": account, "to": chosen], lvPs.belongs(account, to: chosen))
+            }
+        }
+        for account in ["me", "pat@example.org", "pat@work.example.org", "sam@example.org", "@odd", "x", ""] {
+            vector("ProactiveState.chipName", ["self_": lvPs, "account": account], lvPs.chipName(account))
+        }
+        // Cards, actions, to-dos, threads.
+        let lvCards = [
+            lvCard(#"{"id":"a","meta":"Overdue · 3 days · Mail","title":"Reply to Ames","body":"b","why":"w","account":"me","sources":[{"kind":"mail","ref":"m1","who":"Ames","quote":"q"}],"action":{"method":"email_reply","button":"Reply & add to calendar?","draft":"Hi Ames","recipient":"ames@example.org","locked":""},"reply_ref":{"message_id":"<a>"},"received_ts":1800000000,"context":"Hello"}"#),
+            lvCard(#"{"id":"b","meta":" ","title":"","sources":[{"kind":"messages"}],"action":{"method":"text_reply","locked":"unknown","draft":"ok"}}"#),
+            lvCard(#"{"id":"c","meta":"","title":"","action":{"method":"block_time","button":"  ","slot":{"start":1800000000,"end":1800003600}}}"#),
+            lvCard(#"{"id":"d","meta":"Added · Calendar","title":"Lunch","action":{"method":"undo_add"}}"#),
+            lvCard(#"{"id":"e","meta":"HARBOR_DID","title":"Today","action":{"method":"harbor_did"},"members":[{"id":"m1","title":"One","when":"Fri at 7 PM","action":{"method":"undo_add"}},{"id":"m2","title":"Two"},"bad"],"notes":["May have added x","",3]}"#),
+            lvCard(#"{"id":"f","action":{"method":"text_reply","locked":"not_delivered"}}"#),
+            lvCard(#"{"id":"g","meta":"x","action":{"method":"reminder"}}"#),
+            lvCard(#"{"id":"h","action":{"method":"calendar_event","button":"Add it"}}"#),
+        ]
+        for card in lvCards {
+            vector("ProactiveCard.metaLine", ["self_": card], card.metaLine)
+            vector("ProactiveCard.chipTitle", ["self_": card], card.chipTitle)
+            vector("ProactiveCard.harborDidThis", ["self_": card], card.harborDidThis)
+            vector("ProactiveCard.isGroup", ["self_": card], card.isGroup)
+            if let action = card.action {
+                vector("ProactiveCard.Action.label", ["self_": action], action.label)
+                vector("ProactiveCard.Action.undoLabel", ["self_": action], action.undoLabel)
+                vector("ProactiveCard.Action.sendsDraft", ["self_": action], action.sendsDraft)
+                vector("ProactiveCard.Action.isUnconfirmed", ["self_": action], action.isUnconfirmed)
+                vector("ProactiveCard.Action.lockedLine", ["self_": action], action.lockedLine)
+                vector("ProactiveCard.Action.fireTimeout", ["self_": action], action.fireTimeout)
+                for open in [false, true] {
+                    vector("ProactiveCard.Action.primaryStep", ["self_": action, "draftOpen": open], action.primaryStep(draftOpen: open))
+                    vector("ProactiveCard.Action.primaryLabel", ["self_": action, "draftOpen": open], action.primaryLabel(draftOpen: open))
+                }
+            }
+        }
+        for meta in ["Added · Calendar", "REMINDER", "", "done", "Done · x · y", "a·b"] {
+            vector("ProactiveCard.didThisLine", ["meta": meta], ProactiveCard.didThisLine(meta))
+        }
+        let lvTodos = [
+            lvTodo(#"{"id":"t1","title":"Readings [CS 101]","source":"mail","account":"me","who":"Sam in a group of 3 (Ames, Lee)","quote":"hi","due_ts":1800003600,"due_label":"3 PM","kind":"event","done":false,"card_id":"c1","fingerprint":"f","ref":"m1","can_complete":true,"ask":"a1","added_to_day":true}"#),
+            lvTodo(#"{"id":"t2","title":"Call Mom","source":"messages","due_ts":null,"due_label":"Overdue · 1 day","kind":"call","done":true,"card_id":""}"#),
+            lvTodo(#"{"id":"t3","title":"Meeting","source":"calendar","due_ts":1800000000}"#),
+            lvTodo(#"{"id":7,"title":"Numeric id","due_ts":"soon","done":"yes"}"#),
+        ]
+        for todo in lvTodos {
+            vector("ProactiveTodo.shownWho", ["self_": todo], todo.shownWho)
+            vector("ProactiveTodo.canAddToDay", ["self_": todo], todo.canAddToDay)
+        }
+        let lvThreads = [
+            lvThread(#"{"id":"h1","source":"mail","account":"judge@example.org","who":"Team","title":"Judging","summary":"Noon in Hall B","needs_reply":false,"received_ts":1800000000,"reply_ref":{"message_id":"<g1>","account":"judge@example.org","account_id":7},"gist":" Noon "}"#),
+            lvThread(#"{"id":"h2","source":"messages","who":"Mom","title":"","summary":"Talk tmrw","needs_reply":true,"reply_ref":"msg","gist":"   "}"#),
+            lvThread(#"{"id":"h3","source":"email","who":"No-Reply Billing","title":"Receipt","reply_ref":{"message_id":"<r>"},"deadline_ts":1800100000,"gist":5}"#),
+            lvThread(#"{"id":"h4","source":"mail","who":"","title":"Plain"}"#),
+        ]
+        for thread in lvThreads {
+            vector("ProactiveThread.canReply", ["self_": thread], thread.canReply)
+            vector("ProactiveThread.replyAccount", ["self_": thread], thread.replyAccount)
+            vector("ProactiveThread.reference", ["self_": thread], thread.reference)
+            vector("ProactiveThread.line", ["self_": thread], thread.line)
+            vector("ProactiveThread.isOrganization", ["self_": thread], thread.isOrganization)
+            vector("ProactiveThread.shownWho", ["self_": thread], thread.shownWho)
+        }
+        for gist in [nil, "", "  x  ", "\n"] as [String?] {
+            vector("ProactiveThread.cleanGist", ["raw": gist], ProactiveThread.cleanGist(gist))
+        }
+        // Outcomes.
+        let outcomeJSON = [
+            #"{"ok":true}"#, "{}", #"{"ok":false,"error":"Mail isn't set up"}"#, #"{"ok":1}"#, #"{"ok":0}"#, #"{"ok":2}"#,
+            #"{"error":"send_unavailable"}"#, #"{"ok":true,"result":"open_in_calendar","detail":"Finish in Calendar"}"#,
+            #"{"ok":true,"open_url":"https://mail.google.com/mail/u/0/#search/x"}"#, #"{"ok":true,"url":""}"#, "not json", "[]", "5",
+            #"{"ok":false,"status":"confirm","error":"recipients_changed","result":"Mail will send this to a@b.c. Tap Send to confirm.","recipient":"a@b.c"}"#,
+            #"{"ok":false,"status":"confirm"}"#, #"{"ok":false,"status":"unknown","error":"unconfirmed","result":"Mail didn't confirm the reply. Check Mail before trying again."}"#,
+            #"{"ok":false,"status":"locked","error":"Check Messages before sending again: the last send wasn't confirmed."}"#,
+            #"{"ok":false,"status":"not_delivered"}"#, #"{"ok":false,"status":"unknown","error":"KeyError"}"#,
+            #"{"ok":false,"status":"refused","error":"prepare_failed","result":"Mail couldn't prepare this reply. Nothing was sent."}"#,
+            #"{"ok":false,"status":"failed","error":"The text wasn't sent. Try again.","result":"(the message was NOT sent)"}"#,
+            #"{"ok":true,"status":"sent","result":"Sent.","event":{"ok":false,"status":"blocked"}}"#, #"{"ok":true,"event":null}"#,
+            #"{"ok":true,"event":{"ok":0}}"#, #"{"ok":true,"event":"no"}"#, #"{"ok":true,"message":"Done, thanks","detail":""}"#,
+            #"{"ok":true,"result":"open_in_mail"}"#, #"{"ok":true,"handoff":"open_in_gmail"}"#, #"{"ok":false,"result":"Not a code","error":"bad_code"}"#,
+        ]
+        for json in outcomeJSON {
+            let outcome = vector("ProactiveOutcome.parse", ["data": json], ProactiveOutcome.parse(Data(json.utf8)))
+            for handed in [false, true] {
+                vector("ProactiveOutcome.doneLine", ["self_": outcome, "handedBack": handed], outcome.doneLine(handedBack: handed))
+            }
+            for method in ["email_reply", "text_reply", "reminder", ""] {
+                vector("ProactiveOutcome.refusal", ["self_": outcome, "method": method], outcome.refusal(method: method))
+            }
+        }
+        for line in ["Sent, but not added to your calendar", "Done", "", "Opened to finish"] {
+            vector("ProactiveOutcome.doneWarns", ["line": line], ProactiveOutcome.doneWarns(line))
+        }
+        for method in ["email_reply", "text_reply", "reminder"] {
+            vector("ProactiveOutcome.unconfirmedLine", ["method": method], ProactiveOutcome.unconfirmedLine(method: method))
+        }
+        for (code, error) in [("timedOut", URLError(.timedOut) as Error), ("cannotConnectToHost", URLError(.cannotConnectToHost)),
+                              ("badURL", URLError(.badURL)), ("networkConnectionLost", URLError(.networkConnectionLost)),
+                              ("cannotFindHost", URLError(.cannotFindHost)), ("cocoa.fileNoSuchFile", CocoaError(.fileNoSuchFile))] {
+            vector("ProactiveOutcome.neverReached", ["code": code], ProactiveOutcome.neverReached(error))
+        }
+        // Marks, kept cards, replied, events, hold, building.
+        let lvTodoA = lvTodo(#"{"id":"t1","title":"A","ask":"a1"}"#), lvTodoB = lvTodo(#"{"id":"t1","title":"A","ask":"a2"}"#), lvTodoN = lvTodo(#"{"id":"t1","title":"A"}"#)
+        for mark in [BriefTodoMark(true, for: lvTodoA), BriefTodoMark(false, for: lvTodoA), BriefTodoMark(true, for: nil)] {
+            for todo in [lvTodoA, lvTodoB, lvTodoN] {
+                vector("BriefTodoMark.holds", ["self_": mark, "todo": todo], mark.holds(for: todo))
+                for lvPlan in [false, true] {
+                    vector("BriefTodoMark.state", ["mark": mark, "of": todo, "plan": lvPlan], BriefTodoMark.state(mark, of: todo, plan: lvPlan))
+                }
+            }
+        }
+        vector("BriefTodoMark.state", ["mark": nil as BriefTodoMark?, "of": lvTodoA, "plan": true], BriefTodoMark.state(nil, of: lvTodoA, plan: true))
+        let lvMarks: [String: BriefTodoMark] = ["t1": BriefTodoMark(true, for: lvTodoA), "t9": BriefTodoMark(true, for: nil), "t8": BriefTodoMark(false, for: nil)]
+        for listed in [[lvTodoA], [lvTodoB], [lvTodoN], [], [lvTodo(#"{"id":"t9","title":"Z","ask":"q"}"#)]] {
+            vector("BriefTodoMark.held", ["marks": lvMarks, "listed": listed], BriefTodoMark.held(lvMarks, listed: listed))
+        }
+        let lvKeptA = BriefKeptCard(card: lvCards[0], listed: ["x", "a", "y"]), lvKeptB = BriefKeptCard(card: lvCards[1], listed: ["b"])
+        let lvKeptC = BriefKeptCard(card: lvCards[2], listed: ["q", "r", "c"])
+        vector("BriefKeptCard.init", ["card": lvCards[3], "listed": ["z", "d", "w"]], BriefKeptCard(card: lvCards[3], listed: ["z", "d", "w"]))
+        vector("BriefKeptCard.init", ["card": lvCards[3], "listed": ["z"]], BriefKeptCard(card: lvCards[3], listed: ["z"]))
+        let lvPlan = [ProactiveCard(id: "x"), ProactiveCard(id: "y"), ProactiveCard(id: "q", account: "other")]
+        for (name, fn) in [("allCards", { (_: ProactiveCard) in true }), ("noCards", { _ in false }), ("ownOnly", { $0.account != "pat@example.org" })] as [(String, (ProactiveCard) -> Bool)] {
+            vector("BriefKeptCard.merged", ["cards": lvPlan, "kept": [lvKeptA, lvKeptB, lvKeptC], "belongs": VectorFunction(name: name)],
+                   BriefKeptCard.merged(lvPlan, kept: [lvKeptA, lvKeptB, lvKeptC], belongs: fn))
+            vector("BriefKeptCard.merged", ["cards": [ProactiveCard](), "kept": [lvKeptC], "belongs": VectorFunction(name: name)],
+                   BriefKeptCard.merged([], kept: [lvKeptC], belongs: fn))
+        }
+        for (id, ts) in [("thread:a", 1_800_000_000.0), ("thread:a", 1_800_000_000.5), ("thread:b", nil)] as [(String, Double?)] {
+            vector("BriefReplied.key", ["id": id, "receivedTs": ts], BriefReplied.key(id: id, receivedTs: ts))
+        }
+        let lvKey = BriefReplied.key(id: "thread:a", receivedTs: 1_800_000_000), lvKeyLater = BriefReplied.key(id: "thread:a", receivedTs: 1_800_000_600)
+        for replying in [nil, "thread:a"] as [String?] {
+            for replied in [Set<String>(), [lvKey]] {
+                vector("BriefReplied.listed", ["id": "thread:a", "receivedTs": 1_800_000_000.0, "replied": replied, "replying": replying],
+                       BriefReplied.listed(id: "thread:a", receivedTs: 1_800_000_000, replied: replied, replying: replying))
+            }
+        }
+        for answered in [nil, [lvKeyLater], [lvKey], Set<String>()] as [Set<String>?] {
+            for listed in [["thread:a"], ["thread:b"], Set<String>()] as [Set<String>] {
+                vector("BriefReplied.kept", ["replied": [lvKey, "thread:z|"], "listed": listed, "answered": answered],
+                       BriefReplied.kept([lvKey, "thread:z|"], listed: listed, answered: answered))
+            }
+        }
+        let lvStandup: [BriefEvents.Row] = [(start: 1_800_003_600, end: 1_800_005_400, title: "Team lvStandup")]
+        for other in [lvStandup, [(start: 1_800_003_600, end: 1_800_007_200, title: "Team lvStandup")], [(start: 1_800_003_600, end: nil, title: "Team lvStandup")],
+                      [(start: 1_800_003_600, end: 1_800_005_400, title: "Standup")], []] as [[BriefEvents.Row]] {
+            vector("BriefEvents.same", ["a": lvStandup, "b": other], BriefEvents.same(lvStandup, other))
+        }
+        let holdKey = BriefHold.key(day: "2027-01-15", zone: "America/Los_Angeles")
+        vector("BriefHold.key", ["day": "2027-01-15", "zone": "America/Los_Angeles"], holdKey)
+        for (current, held, key, failed) in [("fresh", (holdKey, "held"), holdKey, false), (nil, (holdKey, "held"), holdKey, false),
+                                              (nil, (holdKey, "held"), "other", false), (nil, (holdKey, "held"), holdKey, true),
+                                              (nil, nil, holdKey, false)] as [(String?, (String, String)?, String, Bool)] {
+            vector("BriefHold.pick", ["current": current, "held": held.map { ["key": $0.0, "plan": $0.1] }, "key": key, "failed": failed],
+                   BriefHold.pick(current: current, held: held.map { (key: $0.0, plan: $0.1) }, key: key, failed: failed))
+        }
+        for ids in [["email", "calendar", "day", "drafts"], ["day", "bogus"], ["day"], ["email", "email", "messages"], []] {
+            vector("BriefBuilding.names", ["ids": ids], BriefBuilding.names(ids))
+            vector("BriefBuilding.waitingLine", ["ids": ids], BriefBuilding.waitingLine(ids))
+            vector("BriefBuilding.lateLine", ["ids": ids], BriefBuilding.lateLine(ids))
+        }
+        for names in [[], ["Mail"], ["Mail", "Day"], ["Mail", "Day", "Drafts"]] {
+            vector("BriefBuilding.joined", ["names": names], BriefBuilding.joined(names))
+        }
+        for (building, buildingFor, late) in [(false, [], ["calendar"]), (true, ["email"], ["calendar"]), (true, ["calendar"], []), (false, ["calendar"], ["email"]), (true, ["email"], [])] as [(Bool, [String], [String])] {
+            vector("BriefBuilding.calendarPending", ["building": building, "buildingFor": buildingFor, "late": late],
+                   BriefBuilding.calendarPending(building: building, buildingFor: buildingFor, late: late))
+        }
+        // READY FOR YOU's pages, groups, Emails board, gists and senders.
+        struct LinuxArrival { let id: String; let arrived: Double? }
+        let lvNow = 1_800_050_000.0
+        let lvTokyo = LinuxCalendar(zone: "Asia/Tokyo", firstWeekday: 2), lvLA = LinuxCalendar(zone: "America/Los_Angeles", firstWeekday: 1)
+        func realCalendar(_ c: LinuxCalendar) -> Calendar {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: c.zone)!
+            calendar.firstWeekday = c.firstWeekday
+            return calendar
+        }
+        let lvEmailTodo = lvTodo(#"{"id":"e1","title":"Send form","source":"mail","who":"Ames","ref":"m1","due_ts":1800100000,"quote":"please send"}"#)
+        let lvEmailTodo2 = lvTodo(#"{"id":"e2","title":"Send form","source":"email","who":"Ames, recruiter","ref":"m2"}"#)
+        let lvEmailTodo3 = lvTodo(#"{"id":"e3","title":"Send  FORM!","source":"mail","who":"Lee","ref":""}"#)
+        let lvTextTodo = lvTodo(#"{"id":"e4","title":"Call back","source":"messages","who":"Mom","card_id":"c9","due_ts":1800000000}"#)
+        let lvOtherTodo = lvTodo(#"{"id":"e5","title":"Pay rent","source":"reminders","due_ts":1799900000,"due_label":"Overdue"}"#)
+        let lvNoDue = lvTodo(#"{"id":"e6","title":"Water plants","source":"reminders"}"#)
+        func lvOtherTodoCalendar() -> [ProactiveTodo] {
+            [lvTodo(#"{"id":"cal1","title":"Team  standup!","source":"calendar","kind":"event"}"#), lvTodo(#"{"id":"cal2","title":"Pay rent","source":"mail","kind":"event"}"#)]
+        }
+        let lvAllTodos = [lvEmailTodo, lvEmailTodo2, lvEmailTodo3, lvTextTodo, lvOtherTodo, lvNoDue]
+        for (name, fn) in [("openAll", { (_: ProactiveTodo) in true }), ("openNone", { _ in false }), ("notE1", { $0.id != "e1" })] as [(String, (ProactiveTodo) -> Bool)] {
+            for ids in [Set<String>(), ["c9"]] {
+                vector("BriefReady.messageTodos", ["todos": lvAllTodos, "cardIDs": ids, "isOpen": VectorFunction(name: name)],
+                       BriefReady.messageTodos(lvAllTodos, cardIDs: ids, isOpen: fn))
+            }
+        }
+        for todo in lvAllTodos {
+            vector("BriefReady.todoTag", ["todo": todo, "now": lvNow], BriefReady.todoTag(todo, now: lvNow))
+            vector("BriefReady.todoMeta", ["todo": todo], BriefReady.todoMeta(todo))
+            vector("BriefReady.todoFrom", ["todo": todo], BriefReady.todoFrom(todo))
+            for added in [false, true] {
+                vector("BriefReady.todoDid", ["todo": todo, "addedToDay": added], BriefReady.todoDid(todo, addedToDay: added))
+            }
+            vector("BriefReady.otherTodos", ["todos": [todo]], BriefReady.otherTodos([todo]))
+            vector("BriefReady.column.todo", ["todo": todo, "now": lvNow], BriefReady.column(todo, now: lvNow))
+        }
+        vector("BriefReady.otherTodos", ["todos": lvAllTodos], BriefReady.otherTodos(lvAllTodos))
+        // Page groups.
+        for (arrived, cal) in [(nil, lvTokyo), (0.0, lvTokyo), (-5.0, lvLA), (lvNow, lvTokyo), (lvNow - 40_000, lvTokyo), (lvNow - 40_000, lvLA), (lvNow + 90_000, lvLA), (Double.nan, lvLA)] as [(Double?, LinuxCalendar)] {
+            vector("BriefReady.pageGroup", ["arrived": arrived, "now": Date(timeIntervalSince1970: lvNow), "calendar": cal],
+                   BriefReady.pageGroup(arrived: arrived, now: Date(timeIntervalSince1970: lvNow), calendar: realCalendar(cal)))
+        }
+        let lvArrivals = [LinuxArrival(id: "a", arrived: lvNow - 100), LinuxArrival(id: "b", arrived: nil), LinuxArrival(id: "c", arrived: lvNow - 200_000),
+                          LinuxArrival(id: "d", arrived: lvNow - 50), LinuxArrival(id: "e", arrived: 12)]
+        let lvGroups = BriefReady.PageGroups(lvArrivals.map { (id: $0.id, arrived: $0.arrived) }, now: Date(timeIntervalSince1970: lvNow), calendar: realCalendar(lvTokyo))
+        vector("BriefReady.PageGroups.init", ["pages": lvArrivals, "now": Date(timeIntervalSince1970: lvNow), "calendar": lvTokyo], lvGroups)
+        let lvGroupSets: [BriefReady.PageGroups] = [
+            lvGroups, BriefReady.PageGroups(today: [], earlier: ["x", "y"]), BriefReady.PageGroups(today: ["x"], earlier: []),
+            BriefReady.PageGroups(today: [], earlier: []), BriefReady.PageGroups.ungrouped(["p", "q", "r"]),
+        ]
+        vector("BriefReady.PageGroups.ungrouped", ["pages": ["p", "q", "r"]], BriefReady.PageGroups.ungrouped(["p", "q", "r"]))
+        for g in lvGroupSets {
+            vector("BriefReady.PageGroups.order", ["self_": g], g.order)
+            vector("BriefReady.PageGroups.showsSwitch", ["self_": g], g.showsSwitch)
+            vector("BriefReady.PageGroups.opening", ["self_": g], g.opening)
+            for group in BriefReady.PageGroup.allCases {
+                vector("BriefReady.PageGroups.ids", ["self_": g, "group": group], g.ids(in: group))
+                vector("BriefReady.PageGroups.isEmpty", ["self_": g, "group": group], g.isEmpty(group))
+                vector("BriefReady.PageGroups.first", ["self_": g, "group": group], g.first(of: group))
+                vector("BriefReady.PageGroups.segmentTitle", ["self_": g, "group": group], g.segmentTitle(group))
+                vector("BriefReady.PageGroups.segmentLabel", ["self_": g, "group": group], g.segmentLabel(group))
+                for chosen in [false, true] {
+                    vector("BriefReady.PageGroups.segmentHelp", ["self_": g, "group": group, "chosen": chosen], g.segmentHelp(group, chosen: chosen))
+                }
+                vector("BriefReady.PageGroup.title", ["self_": group], group.title)
+                vector("BriefReady.PageGroup.metaWord", ["self_": group], group.metaWord)
+            }
+            for id in ["a", "b", "c", "x", "p", "zzz"] {
+                vector("BriefReady.PageGroups.group", ["self_": g, "id": id], g.group(of: id))
+                vector("BriefReady.PageGroups.counter", ["self_": g, "id": id], g.counter(id))
+                vector("BriefReady.PageGroups.counterText", ["self_": g, "id": id], g.counterText(id))
+                vector("BriefReady.PageGroups.counterLabel", ["self_": g, "id": id], g.counterLabel(id))
+                vector("BriefReady.PageGroups.metaGroup", ["self_": g, "id": id], g.metaGroup(id))
+                for step in [-1, 1, 3, -4] {
+                    vector("BriefReady.PageGroups.step", ["self_": g, "id": id, "by": step], g.step(from: id, by: step))
+                    vector("BriefReady.PageGroups.arrowLabel", ["self_": g, "id": id, "by": step], g.arrowLabel(from: id, by: step))
+                }
+            }
+            for (hero, remembered) in [(nil, []), ("a", []), ("gone", ["a", "gone", "c"]), ("gone", ["gone"]), ("gone", ["c", "b", "gone"]), ("x", ["x", "y"])] as [(String?, [String])] {
+                vector("BriefReady.PageGroups.shown", ["self_": g, "hero": hero, "remembered": remembered], g.shown(hero: hero, remembered: remembered))
+            }
+            for pages in [0, 1, 4] {
+                for side in [false, true] {
+                    vector("BriefReady.headRows", ["pages": pages, "groups": g, "sideBySide": side], BriefReady.headRows(pages: pages, groups: g, sideBySide: side))
+                }
+            }
+        }
+        for meta in ["NEW · MAIL", "NEW", "new · Mail", "WAITING 1 DAY · MAIL", "MAIL · NEW", "NEWSLETTER · MAIL", "", " New · x"] {
+            for group in BriefReady.PageGroup.allCases {
+                vector("BriefReady.groupedMeta", ["group": group, "meta": meta], BriefReady.groupedMeta(group, meta: meta))
+            }
+            vector("BriefReady.metaAfterGroup", ["meta": meta], BriefReady.metaAfterGroup(meta))
+        }
+        // Arrivals, covered threads, the plate.
+        let lvArrThreads = [lvThread(#"{"id":"thread:m1","source":"mail","received_ts":1800000500,"reply_ref":{"message_id":"<m1>"}}"#),
+                          lvThread(#"{"id":"thread:m2","source":"mail","received_ts":1800000900,"reply_ref":{"message_id":"<m2>"}}"#),
+                          lvThread(#"{"id":"h9","source":"messages","who":"Mom","received_ts":-1}"#)]
+        let lvArrCards = [lvCard(#"{"id":"k1","sources":[{"kind":"mail","ref":"m1"},{"kind":"mail","ref":"m2"}],"action":{"method":"email_reply","draft":"x"}}"#),
+                        lvCard(#"{"id":"k2","reply_ref":{"message_id":"<m2>"},"action":{"method":"email_reply","draft":"x"}}"#),
+                        lvCard(#"{"id":"k3","received_ts":1800000007,"action":{"method":"reminder"}}"#),
+                        lvCard(#"{"id":"k4","sources":[{"kind":"messages","ref":"h9"}],"action":{"method":"text_reply","draft":"x"}}"#),
+                        lvCard(#"{"id":"k5"}"#)]
+        for thread in lvArrThreads {
+            vector("BriefReady.arrivalThread", ["thread": thread], BriefReady.arrival(thread))
+            vector("BriefReady.threadItem", ["thread": thread], BriefReady.threadItem(thread))
+            vector("BriefReady.emailTag", ["thread": thread], BriefReady.emailTag(thread))
+            vector("BriefReady.emailDid", ["thread": thread], BriefReady.emailDid(thread))
+        }
+        for card in lvArrCards {
+            vector("BriefReady.arrivalCard", ["card": card, "threads": lvArrThreads], BriefReady.arrival(card: card, threads: lvArrThreads))
+            vector("BriefReady.arrivalCard", ["card": card, "threads": [ProactiveThread]()], BriefReady.arrival(card: card, threads: []))
+            vector("BriefReady.cardThread", ["card": card, "threads": lvArrThreads], BriefReady.cardThread(card, threads: lvArrThreads))
+            vector("BriefReady.isEmailCard", ["card": card], BriefReady.isEmailCard(card))
+            vector("BriefReady.column.card", ["card": card], BriefReady.column(card: card))
+            vector("BriefReady.replyState.card", ["card": card], BriefReady.replyState(card: card))
+            vector("BriefReady.cardSender", ["card": card], BriefReady.cardSender(card))
+            vector("ProactiveState.threadsCovered", ["threads": lvArrThreads, "cards": [card]], ProactiveState.threads(lvArrThreads, coveredBy: [card]))
+            for thread in [nil, lvArrThreads[0]] as [ProactiveThread?] {
+                vector("BriefReady.cardSubject", ["card": card, "thread": thread], BriefReady.cardSubject(card, thread: thread))
+                vector("BriefReady.cardExcerpt", ["card": card, "thread": thread], BriefReady.cardExcerpt(card, thread: thread))
+                vector("BriefReady.rowGist.card", ["card": card, "thread": thread, "sender": "Ames"], BriefReady.rowGist(card: card, thread: thread, sender: "Ames"))
+            }
+        }
+        vector("ProactiveState.threadsCovered", ["threads": lvArrThreads, "cards": lvArrCards], ProactiveState.threads(lvArrThreads, coveredBy: lvArrCards))
+        for todo in lvAllTodos {
+            vector("BriefReady.arrivalTodo", ["todo": todo, "threads": lvArrThreads], BriefReady.arrival(todo: todo, threads: lvArrThreads))
+        }
+        vector("BriefReady.arrivalTodo", ["todo": lvTodo(#"{"id":"w","title":"W","ref":"m2"}"#), "threads": lvArrThreads],
+               BriefReady.arrival(todo: lvTodo(#"{"id":"w","title":"W","ref":"m2"}"#), threads: lvArrThreads))
+        let lvSchool = [try! JSONDecoder().decode(StudyDaySummary.Due.self, from: Data(#"{"id":"s1","title":"Essay","due_ts":1800020000,"course_name":"Writing"}"#.utf8)),
+                      try! JSONDecoder().decode(StudyDaySummary.Due.self, from: Data(#"{"id":"","title":"Quiz","due_ts":1800090000,"all_day":true}"#.utf8))]
+        let lvDayStart = 1_800_000_000.0, lvTodayEnd = lvDayStart + 86_400, lvTomorrowEnd = lvDayStart + 172_800
+        for (name, fn) in [("none", { (_: ProactiveTodo) in false }), ("e1Only", { $0.id == "e1" })] as [(String, (ProactiveTodo) -> Bool)] {
+            for named in [[], ["Pay Rent"]] as [[String]] {
+                vector("ProactiveState.plate", ["todos": lvAllTodos + lvOtherTodoCalendar(), "school": lvSchool, "isDone": VectorFunction(name: name), "now": lvDayStart + 3000, "dayStart": lvDayStart,
+                                               "todayEnd": lvTodayEnd, "tomorrowEnd": lvTomorrowEnd, "named": named],
+                       ProactiveState.plate(todos: lvAllTodos + lvOtherTodoCalendar(), school: lvSchool, isDone: fn, now: lvDayStart + 3000, dayStart: lvDayStart,
+                                            todayEnd: lvTodayEnd, tomorrowEnd: lvTomorrowEnd, named: named))
+            }
+        }
+        for named in [[], ["team standup"], ["Pay rent", ""]] as [[String]] {
+            for todo in lvOtherTodoCalendar() + [lvOtherTodo] {
+                vector("ProactiveState.restatesCalendar", ["todo": todo, "named": named], ProactiveState.restatesCalendar(todo, named: named))
+            }
+        }
+        for unread in [true, false] {
+            for earlier in [0, 2] {
+                vector("ProactiveState.emptyDayLine", ["calendarUnread": unread, "earlierToday": earlier], ProactiveState.emptyDayLine(calendarUnread: unread, earlierToday: earlier))
+            }
+        }
+        // Analyze, tabs, the Emails board.
+        for busy in [false, true] {
+            vector("BriefReady.analyzeControl", ["busy": busy], BriefReady.analyzeControl(busy: busy))
+            for building in [false, true] {
+                vector("BriefReady.showsAnalyze", ["building": building, "busy": busy], BriefReady.showsAnalyze(building: building, busy: busy))
+            }
+        }
+        for building in [false, true] { vector("BriefReady.showsAnalyzeButton", ["building": building], BriefReady.showsAnalyzeButton(building: building)) }
+        for line in ["Nothing yet. Tap Analyze now.", "Tap ✦ to read your mail and texts.", "Not caught up yet. Tap ✦ to read your mail and texts.", "Quiet. tap analyze now!", "Tap Analyze now.", "Plain line"] {
+            for withButton in [false, true] {
+                vector("BriefReady.emptyLine.button", ["line": line, "withButton": withButton], BriefReady.emptyLine(line, withButton: withButton))
+            }
+        }
+        for source in ["mail", "Email", "EMAIL", "messages", "", "text"] { vector("BriefReady.isEmail", ["source": source], BriefReady.isEmail(source)) }
+        vector("BriefReady.emailPageID", ["id": "x"], BriefReady.emailPageID("x"))
+        vector("BriefReady.todoPageID", ["id": "x"], BriefReady.todoPageID("x"))
+        vector("BriefReady.emailThreads", ["threads": lvThreads + lvArrThreads], BriefReady.emailThreads(lvThreads + lvArrThreads))
+        let lvCardsForEmail = [lvCards[0], lvArrCards[0], lvArrCards[3], lvCards[3]]
+        vector("BriefReady.emailTodos", ["todos": lvAllTodos, "threads": [ProactiveThread](), "cards": [ProactiveCard]()], BriefReady.emailTodos(lvAllTodos, besides: [], cards: []))
+        vector("BriefReady.emailTodos", ["todos": lvAllTodos, "threads": lvArrThreads, "cards": lvCardsForEmail], BriefReady.emailTodos(lvAllTodos, besides: lvArrThreads, cards: lvCardsForEmail))
+        vector("BriefReady.emailTodos", ["todos": lvAllTodos, "threads": lvThreads, "cards": [lvArrCards[0]]], BriefReady.emailTodos(lvAllTodos, besides: lvThreads, cards: [lvArrCards[0]]))
+        for chosen in [nil, BriefReady.Tab.ready, BriefReady.Tab.emails] as [BriefReady.Tab?] {
+            for (items, emails) in [(0, 0), (0, 2), (3, 0), (3, 2)] {
+                vector("BriefReady.tab", ["chosen": chosen, "readyItems": items, "emails": emails], BriefReady.tab(chosen: chosen, readyItems: items, emails: emails))
+            }
+            for shown in [nil, BriefReady.Tab.ready, BriefReady.Tab.emails] as [BriefReady.Tab?] {
+                vector("BriefReady.emailsAlone", ["chosen": chosen, "shown": shown], BriefReady.emailsAlone(chosen: chosen, shown: shown))
+            }
+        }
+        for thread in lvThreads + lvArrThreads {
+            vector("BriefReady.emailMeta", ["thread": thread, "time": "9:14 AM"], BriefReady.emailMeta(thread, time: "9:14 AM"))
+            vector("BriefReady.emailMeta", ["thread": thread, "time": ""], BriefReady.emailMeta(thread, time: ""))
+            vector("BriefReady.emailTitle", ["thread": thread], BriefReady.emailTitle(thread))
+            vector("BriefReady.emailSummary", ["thread": thread], BriefReady.emailSummary(thread))
+            vector("BriefReady.replyState.thread", ["thread": thread], BriefReady.replyState(thread))
+            vector("BriefReady.rowGist.thread", ["thread": thread, "sender": "Team"], BriefReady.rowGist(thread, sender: "Team"))
+            for now in [1_800_000_000.0, 1_800_200_000.0] {
+                vector("BriefReady.column.thread", ["thread": thread, "now": now], BriefReady.column(thread, now: now))
+                vector("BriefReady.column.threadTodos", ["thread": thread, "todos": lvAllTodos, "now": now], BriefReady.column(thread, todos: lvAllTodos, now: now))
+            }
+        }
+        for todo in lvAllTodos { vector("BriefReady.rowGist.todo", ["todo": todo, "sender": "Ames"], BriefReady.rowGist(todo, sender: "Ames")) }
+        for state in [BriefReady.ReplyState.drafted, .canDraft, .none] {
+            vector("BriefReady.replyMark", ["state": state], BriefReady.replyMark(state))
+            vector("BriefReady.replyMarkHelp", ["state": state], BriefReady.replyMarkHelp(state))
+            vector("BriefReady.rowSpoken", ["reply": state, "sender": "Ames", "gist": "Noon"], BriefReady.rowSpoken(reply: state, sender: "Ames", gist: "Noon"))
+            vector("BriefReady.rowSpoken", ["reply": state, "sender": "", "gist": ""], BriefReady.rowSpoken(reply: state, sender: "", gist: ""))
+        }
+        for count in [-1, 0, 1, 5] { vector("BriefReady.draftedCount", ["count": count], BriefReady.draftedCount(count)) }
+        let lvCounts: [[BriefReady.EmailColumn: Int]] = [[.actNow: 2, .thisWeek: 1, .whenever: 4], [.actNow: 0, .thisWeek: 3, .whenever: 0], [.actNow: 0, .thisWeek: 0, .whenever: 2], [:], [.actNow: 0]]
+        for column in BriefReady.EmailColumn.allCases {
+            vector("BriefReady.EmailColumn.title", ["self_": column], column.title)
+            vector("BriefReady.EmailColumn.spoken", ["self_": column], column.spoken)
+            vector("BriefReady.EmailColumn.help", ["self_": column], column.help)
+            vector("BriefReady.EmailColumn.empty", ["self_": column], column.empty)
+            for drafted in [0, 5] {
+                vector("BriefReady.sectionDrafted", ["column": column, "drafted": drafted], BriefReady.sectionDrafted(column, drafted: drafted))
+                vector("BriefReady.sectionHeader", ["column": column, "count": 7, "drafted": drafted], BriefReady.sectionHeader(column, count: 7, drafted: drafted))
+                for open in [false, true] {
+                    for count in [1, 7] {
+                        vector("BriefReady.sectionSpoken", ["column": column, "count": count, "drafted": drafted, "open": open], BriefReady.sectionSpoken(column, count: count, drafted: drafted, open: open))
+                    }
+                }
+            }
+        }
+        let lvChoices: [BriefReady.SectionChoice] = [.unset, .open(.actNow), .open(.thisWeek), .open(.whenever), .allFolded]
+        for counts in lvCounts {
+            for chosen in [nil, BriefReady.EmailColumn.actNow, .thisWeek, .whenever] as [BriefReady.EmailColumn?] {
+                vector("BriefReady.openSection", ["chosen": chosen, "counts": counts], BriefReady.openSection(chosen: chosen, counts: counts))
+            }
+            for choice in lvChoices {
+                vector("BriefReady.shownSection", ["choice": choice, "counts": counts], BriefReady.shownSection(choice, counts: counts))
+                for tapped in BriefReady.EmailColumn.allCases {
+                    for emailIn in [nil, BriefReady.EmailColumn.actNow, .whenever] as [BriefReady.EmailColumn?] {
+                        vector("BriefReady.tapSection", ["tapped": tapped, "choice": choice, "counts": counts, "emailIn": emailIn],
+                               BriefReady.tapSection(tapped, choice: choice, counts: counts, emailIn: emailIn))
+                    }
+                }
+            }
+        }
+        for raw in [nil, "folded", "actNow", "thisWeek", "bogus", ""] as [String?] {
+            vector("BriefReady.sectionChoice", ["raw": raw], BriefReady.sectionChoice(raw))
+        }
+        for choice in lvChoices { vector("BriefReady.sectionRaw", ["choice": choice], BriefReady.sectionRaw(choice)) }
+        for senders in [[], ["A", "B", "A", " ", "C", "D", "E"], ["X", "X"], ["", "Y"], ["A", "B", "C", "D"]] as [[String]] {
+            for limit in [1, 3] {
+                vector("BriefReady.senderPreview", ["senders": senders, "limit": limit], BriefReady.senderPreview(senders, limit: limit))
+                vector("BriefReady.senderPreviewText", ["senders": senders, "limit": limit], BriefReady.senderPreviewText(senders, limit: limit))
+            }
+        }
+        for open in [false, true] { vector("BriefReady.sectionRows", ["emailOpen": open], BriefReady.sectionRows(emailOpen: open)) }
+        for (total, limit) in [(0, 3), (2, 3), (3, 3), (9, 3), (-1, 3), (5, -1)] {
+            vector("BriefReady.rowsShown", ["total": total, "limit": limit], BriefReady.rowsShown(total: total, limit: limit))
+        }
+        // Gist text.
+        for text in ["a  b\n c", "", "  ", "\tx\u{00A0}y "] { vector("BriefReady.oneLine", ["text": text], BriefReady.oneLine(text)) }
+        vector("BriefReady.firstText", ["candidates": ["", "  ", "one\ntwo", "three"]], BriefReady.firstText(["", "  ", "one\ntwo", "three"]))
+        vector("BriefReady.firstText", ["candidates": [String]()], BriefReady.firstText([]))
+        for (raw, sender) in [("Ames emailed: Noon in Hall B", "Ames"), ("ames wrote you — details withheld", "Ames"), ("Ames emailed you.", "Ames"), ("Ames sent - a note", "Ames"),
+                              ("Ames said", "Ames"), ("Noon …and more", "Ames"), ("Ends with…", "Ames"), ("Hello", ""), ("Ames asked: …", "Ames"), ("Amesbury emailed: hi", "Ames"),
+                              ("Ames texted you: See you...", "Ames"), ("Ames wrote: wait... then go", "Ames"), ("   ", "x")] {
+            vector("BriefReady.gistText", ["raw": raw, "sender": sender], BriefReady.gistText(raw, sender: sender))
+            vector("BriefReady.hasHole", ["text": raw], BriefReady.hasHole(raw))
+        }
+        vector("BriefReady.gist", ["candidates": ["Ames emailed you.", "Plain"], "sender": "Ames"], BriefReady.gist(["Ames emailed you.", "Plain"], sender: "Ames"))
+        vector("BriefReady.gist", ["candidates": ["A…B", "Ames emailed you."], "sender": "Ames"], BriefReady.gist(["A…B", "Ames emailed you."], sender: "Ames"))
+        vector("BriefReady.gist", ["candidates": ["", " "], "sender": "Ames"], BriefReady.gist(["", " "], sender: "Ames"))
+        for context in ["Coffee — “Can you come Thursday at 5?”", "Coffee — “Thursday?”", "Coffee — “Coffee”", "Plain", "Coffee — Mon: “Can you come Thursday at 5?”", " — “Can you come Thursday at 5 pm”", "Subject — “a b c…”", "x — “a b c d” "] {
+            vector("BriefReady.answers", ["context": context], BriefReady.answers(context))
+        }
+        for kind in [BriefReady.OpenedKind.card, .todo, .email] {
+            vector("BriefReady.letGo", ["kind": kind], BriefReady.letGo(kind))
+            for board in [false, true] { vector("BriefReady.headGlyph", ["kind": kind, "onBoard": board], BriefReady.headGlyph(kind, onBoard: board)) }
+        }
+        for raw in ["Dana <dana@example.edu>", "dana@example.edu", "\"Dana O\" <dana@example.edu>", "<x>", "Dana", "", "A B <>", "a@b c", " <q@r> "] {
+            vector("BriefReady.address", ["raw": raw], BriefReady.address(raw))
+            vector("BriefReady.addressName", ["raw": raw], BriefReady.addressName(raw))
+        }
+        for (name, address) in [("Dana Okafor", "dana@example.edu"), ("dana@example.edu", "dana@example.edu"), ("", "x@y.z"), ("Dana", ""), ("", ""), (" Dana ", " ")] {
+            vector("BriefReady.senderLine", ["name": name, "address": address], BriefReady.senderLine(name: name, address: address))
+            vector("BriefReady.senderSpoken", ["name": name, "address": address], BriefReady.senderSpoken(name: name, address: address))
+        }
+        for time in ["9:14 AM", "", "  ", "Mon"] { vector("BriefReady.arrivedLine", ["time": time], BriefReady.arrivedLine(time)) }
+        LinuxVectors.finish("proactive", floor: 1850)
         print("Proactive checks: \(count) passed")
     }
 }

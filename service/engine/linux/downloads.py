@@ -7,6 +7,7 @@ This adds what a page needs: progress, cancel, a free-space check and retries.
 from __future__ import annotations
 
 import errno
+import fcntl
 import logging
 import os
 import shutil
@@ -21,6 +22,7 @@ from . import layout
 log = logging.getLogger(__name__)
 
 RETRIES = 5
+STOP_S = 15.0                   # for a download to notice that it was stopped
 SPARE_BYTES = 2 * 2**30         # never fill the disk
 
 
@@ -96,13 +98,15 @@ class Downloads:
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
+        self._now: Job | None = None            # the one the worker is on
         self._worker: threading.Thread | None = None
 
     def start(self, job: Job) -> Job:
-        """Queue it; a second request for one already under way returns that one."""
+        """Queue it; a second request for one already under way returns that one. One that is
+        being stopped is not under way: this one then follows it and carries on from there."""
         with self._lock:
             held = self._jobs.get(job.id)
-            if held is not None and held.active():
+            if held is not None and held.active() and not held.cancel.is_set():
                 return held
             self._jobs[job.id] = job
             self._order.append(job.id)
@@ -120,6 +124,16 @@ class Downloads:
             if job.state == "waiting":
                 job.state = "cancelled"
             return True
+
+    def stop(self, job_id: str, timeout: float = STOP_S) -> bool:
+        """Cancel it and wait until nothing is written any more. False: it still is."""
+        self.cancel(job_id)
+        end = time.monotonic() + timeout
+        while (now := self._now) is not None and now.id == job_id:
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.02)
+        return True
 
     def cancel_all(self) -> None:
         for job_id in list(self._jobs):
@@ -142,7 +156,11 @@ class Downloads:
                 job = self._jobs[self._order.pop(0)]
                 if not job.active():
                     continue
-            self._download(job)
+                self._now = job
+            try:
+                self._download(job)
+            finally:
+                self._now = None
             if job.state == "done":
                 try:
                     self._finished(job)
@@ -211,8 +229,25 @@ class Downloads:
                     job.retrying = False
 
 
+def _being_downloaded(dest: Path) -> bool:
+    """By anyone, `harbor setup` in a terminal included: fetch holds <file>.lock meanwhile."""
+    try:
+        fd = os.open(dest.with_name(dest.name + ".lock"), os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def remove(files) -> int:
     """Delete exactly these files and their leftovers; returns the bytes freed."""
+    if any(_being_downloaded(dest) for _, dest in files):
+        raise RuntimeError("This model is being downloaded. Stop the download, then try again.")
     freed = 0
     for asset, dest in files:
         for path in (dest, dest.with_name(dest.name + ".partial"), dest.with_name(dest.name + ".verified")):
