@@ -38,6 +38,7 @@ import asyncio
 import contextvars
 import functools
 import re
+import sys
 import time
 import traceback
 from datetime import datetime, timedelta
@@ -46,6 +47,19 @@ from typing import Callable
 from service.config import role_to_model, user_facing_summary_kwargs
 from service.inference.omlx_client import OMLXClient
 from service.assistant.store import assistant_store
+
+
+def _on_linux() -> bool:
+    """Read from the module the service has loaded, so a build with Mac sources only needs neither."""
+    platform = sys.modules.get("service.hostplatform")
+    return bool(platform and platform.IS_LINUX)
+
+
+def _say(text: str) -> str:
+    if not _on_linux():
+        return text
+    from service.providers.wording import say
+    return say(text)
 
 _client: OMLXClient | None = None
 
@@ -996,7 +1010,7 @@ def _reminder_title(item: dict, limit: int) -> str:
     if item.get("source") == "google_tasks":
         return title + " (Google Tasks)"
     if _harbor_only_reminder(item):
-        return title + " [Harbor-only; Apple status unverified]"
+        return title + _say(" [Harbor-only; Apple status unverified]")
     return title
 
 
@@ -1154,8 +1168,8 @@ def _schedule_section(now: float) -> str:
     if states["reminders"]["state"] == "unavailable":
         blocks.append("**✅ Reminders source**\n- Reminders couldn't be read — check "
                       "Harbor's access in Settings. Harbor reminders are shown "
-                      "without a confirmed Apple copy; they may still be active.")
-    elif any("reminders" in _kinds(item) for item in agenda["reminders"]):
+                      + _say("without a confirmed Apple copy; they may still be active."))
+    elif not _on_linux() and any("reminders" in _kinds(item) for item in agenda["reminders"]):
         blocks.append("Apple Reminders deletion status is unverified; "
                       "Recently Deleted status cannot be confirmed here.")
     return "\n\n".join(blocks)
@@ -2110,13 +2124,13 @@ def _today_card(now: float) -> str:
     lines = [f"Today: {', '.join(counts)}."]
     if agenda["states"]["reminders"]["state"] == "unavailable":
         lines.append("Reminders couldn't be read; check Harbor's access in Settings.")
-    if any(_harbor_only_reminder(item) for item in reminders):
+    if not _on_linux() and any(_harbor_only_reminder(item) for item in reminders):
         lines.append("Harbor-only reminders: Apple status unverified; "
                      "they may still be active, so keep them unless you pick one to delete."
                      if agenda["states"]["reminders"]["state"] != "ready" else
                      "Harbor-only reminders: Apple status unverified; some may be "
                      "older Apple mirrors, others live Harbor reminders.")
-    if any("reminders" in _kinds(item) for item in reminders):
+    if not _on_linux() and any("reminders" in _kinds(item) for item in reminders):
         lines.append("Apple Reminders deletion status is unverified; "
                      "Recently Deleted status cannot be confirmed here.")
     upcoming = [item for item in events + reminders if item["when_ts"] >= now]

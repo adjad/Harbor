@@ -1,0 +1,2 @@
+libffi 3.4.6 is built into cffi. Its licence is in libffi-LICENSE. The version is the one cffi 2.1.1's
+own build for Linux fetches (.github/workflows/ci.yaml in its source).

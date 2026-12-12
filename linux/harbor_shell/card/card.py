@@ -18,6 +18,8 @@ from .reveal import Reveal
 from .state import CardState, Questions, strip
 
 NOTICE_SECONDS = 6
+KEPT = "resetLeft"
+"""The setting that holds what a reset could not delete, until the person has closed that message."""
 BOTTOM_MARGIN = 12
 CALL_ROOM = 44
 """Kept free under the tallest page for the line that leads to a waiting page, so it moves nothing."""
@@ -96,6 +98,11 @@ class Card:
         self.tabs.set_margin_start(8)
         self.line = w.label("", "body", tone="secondary")
         w.classes(self.line, "h-notice")
+        self.kept_words = w.label("", "body", tone="bad", selectable=True)
+        self.kept = w.hbox(w.icon("warning", 14, "bad"), w.scroll(self.kept_words, 120),
+                           w.icon_button("close", "Close this message", self._seen_it))
+        self.kept_words.set_hexpand(True)
+        self.kept.set_visible(False)
         self.slot = w.vbox()
         self.stack = Gtk.Stack(vhomogeneous=False, hhomogeneous=False, vexpand=True,
                                transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
@@ -105,7 +112,7 @@ class Card:
         self.call_button = w.button("Open", lambda: self._waiting and self.show_page(next(iter(self._waiting)), {}), "primary")
         self.call = w.hbox(w.icon("shield", 14, "warn"), self.call_words, self.call_button)
         self.call.set_visible(False)
-        self.body = w.vbox(header, self.line, self.slot, self.stack, self.call, spacing=10, css="harbor")
+        self.body = w.vbox(header, self.kept, self.line, self.slot, self.stack, self.call, spacing=10, css="harbor")
         w.margins(self.body, PAD - 4, PAD, PAD - 2, PAD)
         self.reveal = Reveal(self.body)
         self.reveal.resized = self._resized
@@ -127,6 +134,7 @@ class Card:
         press = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
         press.connect("pressed", lambda *_: self._used())
         self.window.add_controller(press)
+        self.keep(self.settings.get(KEPT))
 
     def place(self, placement: Any) -> None:
         """Before the window is first shown."""
@@ -164,6 +172,34 @@ class Card:
                 host.page.start(host.ctx)
             except Exception:  # noqa: BLE001 - one broken page leaves the rest of Harbor working
                 traceback.print_exc(file=sys.stderr)
+
+    def forget_pages(self, then: str) -> None:
+        """Throws away every page with all it holds, and shows `then` newly made. For after a reset."""
+        self.unsay()
+        self._questions.refuse_all()
+        self._next_question()
+        for page, host in self._hosts.items():
+            try:
+                host.ctx.end()
+            except Exception:  # noqa: BLE001 - its connection has already gone; the others must go too
+                traceback.print_exc(file=sys.stderr)
+            if host.widget is not None and host.widget.get_parent() is not None:
+                self.stack.remove(host.widget)
+            for reason in self.state.holds(page):
+                self.release(reason)
+            self.badge(page, 0)
+        self._waiting.clear()
+        self._hosts = {page: _Host(self, host.page) for page, host in self._hosts.items()}
+        self.wide, self.state.pinned = self.settings.get("twoColumns") is True, bool(self.settings.get("pinned", False))
+        self.columns.set_active(self.wide)
+        self.pin.set_icon("pin-on" if self.state.pinned else "pin")
+        self.pin.set_active(self.state.pinned)
+        self.shell.apply_text_size()
+        self._set_strip()
+        if self.service.state()["state"] == "ready":
+            self.start_pages()
+        self.show_page(then)
+        self._watch()
 
     def badge(self, page: str, count: int) -> None:
         self.tabs.set_count(page, count)
@@ -292,7 +328,7 @@ class Card:
             self.call.set_visible(called)
             self.fit_soon()
 
-    def _moved(self) -> None:
+    def came_back(self) -> None:
         """Something on the card has moved, or come back: no yes counts until it has been seen there."""
         self._time_question()
         self.service.events.emit({"type": "moved"})
@@ -309,7 +345,7 @@ class Card:
     def aside(self) -> Callable[[], None]:
         """Out of the way of another window, with everything as it was. Call the result to come back."""
         if self.placement.rung == "window" or not self.state.open:
-            return self._moved
+            return self.came_back
         self._aside += 1
         self.hold("card:aside")
         self.placement.close()
@@ -320,7 +356,7 @@ class Card:
             if not self._aside and self.state.open:
                 self.state.used()
                 self.placement.open(self._monitor, self._keyboard())
-                self._moved()
+                self.came_back()
         return back
 
     def step_back(self) -> None:
@@ -479,14 +515,14 @@ class Card:
     # ---- what the card says and asks
 
     def say(self, sentence: str, *, urgent: bool = False) -> None:
-        w.announce(self.window, sentence, urgent=urgent)
+        w.announce(self.window, sentence, urgent=urgent, still=lambda: self.state.open)
 
     def notice(self, text: str, *, bad: bool = False) -> None:
         self.line.set_text(text)
         w.toggle_class(self.line, "bad", bad)
         if not self.line.get_visible():
             self.line.set_visible(True)
-            self._moved()
+            self.came_back()
         self.say(text)
         if self._notice_timer:
             GLib.source_remove(self._notice_timer)
@@ -494,12 +530,38 @@ class Card:
         def over() -> bool:
             self._notice_timer = 0
             self.line.set_visible(False)
-            self._moved()
+            self.came_back()
             self.fit_soon()
             return GLib.SOURCE_REMOVE
 
         self._notice_timer = GLib.timeout_add_seconds(NOTICE_SECONDS + len(text) // 40, over)
         self.fit_soon()
+
+    def keep(self, text: Any) -> None:
+        """Says `text` until the person closes it, also after Harbor has been started again."""
+        text = text if isinstance(text, str) else ""
+        if text != self.settings.get(KEPT, ""):
+            self.settings.set(KEPT, text or None)
+        self.kept_words.set_text(text)
+        if bool(text) != self.kept.get_visible():
+            self.kept.set_visible(bool(text))
+            self.came_back()
+        if text:
+            self.say(text)
+        self.fit_soon()
+
+    def _seen_it(self) -> None:
+        self.window.child_focus(Gtk.DirectionType.TAB_FORWARD)      # or the keyboard would be nowhere
+        self.keep("")
+
+    def unsay(self) -> None:
+        if self._notice_timer:
+            GLib.source_remove(self._notice_timer)
+            self._notice_timer = 0
+        self.line.set_text("")
+        if self.line.get_visible():
+            self.line.set_visible(False)
+            self.came_back()
 
     def set_recording(self, on: bool) -> None:
         self.recording.set_visible(on)
@@ -519,7 +581,7 @@ class Card:
         while (first := self._questions.first) is not None:
             try:
                 self._show_question(*first)
-                self._moved()
+                self.came_back()
                 return
             except Exception:  # noqa: BLE001 - what cannot be shown cannot be agreed to
                 traceback.print_exc(file=sys.stderr)
@@ -529,7 +591,7 @@ class Card:
         self.slot.set_visible(False)
         self.stack.set_sensitive(True)
         self.release("card:question")
-        self._moved()
+        self.came_back()
         self.fit_soon()
 
     def _answer(self, number: int, answer: Answer) -> None:

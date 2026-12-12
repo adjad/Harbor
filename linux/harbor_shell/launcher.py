@@ -67,6 +67,8 @@ _NOT_INHERITED = frozenset({
 })
 _PR_SET_PDEATHSIG, _PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 1, 3, 4
 PRIVATE_UMASK = 0o077
+# Who runs the engine: "service" (also when unset) or "launcher".
+ENGINE_OWNER = "HARBOR_ENGINE_OWNER"
 
 
 class LaunchError(RuntimeError):
@@ -472,6 +474,10 @@ class Settings:
     service_umask: int | None = None
     engine_timeout: float = ENGINE_START_TIMEOUT
     service_timeout: float = SERVICE_START_TIMEOUT
+    # The service starts, chooses and stops the engine itself (service/engine/linux). Then
+    # no model is needed to start: Harbor's setup downloads one. Otherwise this launcher
+    # starts one engine on a loopback port and the service only talks to it.
+    service_owns_engine: bool = False
     engine_command: Callable[..., list[str]] = engine_command
     service_command: Callable[[Path, int, int, int], list[str]] = service_command
 
@@ -485,7 +491,8 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
         backend_root=layout.backend_root, site_packages=layout.site_packages,
         runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
         environ=dict(environ), temperature=engine_temperature(environ),
-        service_umask=service_umask)
+        service_umask=service_umask,
+        service_owns_engine=(environ.get(ENGINE_OWNER) or "service") == "service")
 
 
 class Launcher:
@@ -534,14 +541,15 @@ class Launcher:
     def start(self) -> None:
         if not self.s.engine_server.is_file():
             raise LaunchError(f"llama-server not found at {self.s.engine_server}")
-        if not self.s.model.is_file():
+        if not self.s.service_owns_engine and not self.s.model.is_file():
             raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
         try:
             close_to_debuggers()                # before there is a key to find
             self._take_data_lock()
             self._take_runtime_lock()
             paths.private_dir(self.s.logs)      # Reset Harbor deletes it
-            self._start_engine()
+            if not self.s.service_owns_engine:
+                self._start_engine()
             self._start_service()
         except BaseException:
             self.stop()
@@ -631,6 +639,12 @@ class Launcher:
                                   model_id=self.s.model_id, context=self.s.context,
                                   generation=generation, site_packages=self.s.site_packages,
                                   launch_nonce=self._launch_nonce, environ=self.s.environ)
+        env.pop(ENGINE_OWNER, None)
+        if self.s.service_owns_engine:
+            env = {name: value for name, value in env.items()
+                   if name not in ("HARBOR_ENGINE_URL", "HARBOR_ENGINE_KEY_FILE", "HARBOR_ENGINE_MODEL",
+                                   "HARBOR_ENGINE_CONTEXT")}
+            env[ENGINE_OWNER] = "service"
         self.say("Starting the service…")
         listener, path = listening_socket(self.s.runtime)
         self._secrets.append(path)      # removed with the keys
