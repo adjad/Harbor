@@ -78,6 +78,7 @@ CLOSING = "Harbor was closing, so nothing was done."
 NOTHING_SET_UP = "Nothing on this computer is set up for Harbor to do that, so nothing was done."
 
 TOO_LATE = "Harbor didn't get to this in time, so nothing was done."
+STOPPED = "Harbor stopped with an error before it began, so nothing was done."
 
 
 class NotAttempted(Exception):
@@ -275,7 +276,9 @@ def ready(hub, kind: str | None = None) -> bool:
 
 async def call(kind: str, event: dict) -> dict:
     """Run the handler for `event` and return its result dict. A NotAttempted that comes out
-    is proof; every other exception means it may have happened (outbox.py)."""
+    is proof; every other exception means it may have happened (outbox.py). An error from a
+    handler that declared it calls begin(), before it did, is proof too: a send that never
+    began is never "unknown"."""
     work = _handlers.get(kind)
     if _closing or work is None:
         raise NotAttempted(CLOSING if _closing else NOTHING_SET_UP)
@@ -288,6 +291,7 @@ async def call(kind: str, event: dict) -> dict:
         if inspect.isawaitable(result):
             result = await result
     except SystemExit as exc:               # it would end the whole service
+        _stopped_before_begin(kind, this, exc)
         raise RuntimeError(f"the {kind} executor tried to stop Harbor") from exc
     except NotAttempted as exc:
         begins = this.end()
@@ -298,6 +302,9 @@ async def call(kind: str, event: dict) -> dict:
         if _closing and this.give_up():
             raise NotAttempted(CLOSING) from None
         raise
+    except Exception as exc:  # noqa: BLE001 - before begin() it is proof; after it, unknown
+        _stopped_before_begin(kind, this, exc)
+        raise
     finally:
         begins = this.end()
         _current.reset(token)
@@ -307,6 +314,15 @@ async def call(kind: str, event: dict) -> dict:
         # It can act after the person was told that nothing was done.
         raise RuntimeError(f"the {kind} executor never called begin()")
     return result
+
+
+def _stopped_before_begin(kind: str, this: Start, error: BaseException) -> None:
+    """Raise NotAttempted when the handler failed before it could begin: give_up() then also
+    stops anything it left behind from beginning later. Otherwise the caller re-raises, and
+    the action may have taken effect."""
+    if this.give_up():
+        log.warning("the %s executor stopped before it began, so nothing was done: %s", kind, where(error))
+        raise NotAttempted(STOPPED) from error
 
 
 def run(work: Coroutine, name: str, action_id: str) -> None:
