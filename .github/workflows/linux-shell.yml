@@ -34,7 +34,7 @@ defaults:
 jobs:
   pictures:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30     # was 15; the pages' preview scenes went from 21 to 94 pictures, and shell's PR 189 speeds up their waits
     env:
       # No GPU on the runner.
       GSK_RENDERER: cairo
@@ -216,6 +216,10 @@ jobs:
           mkdir -p /run/dbus
           dbus-daemon --system --fork
           test -S /run/dbus/system_bus_socket || { echo "no system bus"; exit 1; }
+          # No logind runs in a container, but installing systemd leaves /run/systemd/seats behind, and
+          # GNOME Shell takes that folder to mean logind is there (haveSystemd() in js/misc/loginManager.js),
+          # asks the bus to start it and stops. Without the folder it uses its own no-logind path.
+          rm -rf /run/systemd/seats
           HARBOR_SHOT_DIR="$PWD/shots" bash tests/linux/gnome/run.sh 2>&1 | tee gnome.log
           # A paint or input path that raised on every frame (issue 169) is a failure, even if the card worked.
           if grep -E "foreign struct converter|could not find foreign type" gnome.log; then
