@@ -25,6 +25,7 @@ from .choose import Plan, Speed
 from .devices import CPU, CPU_KIND, Device
 from .downloads import Downloads, Job
 from .process import Child, EngineStartError, StillThere
+from . import state as state_module
 from .state import AUTO, State
 
 log = logging.getLogger(__name__)
@@ -185,13 +186,14 @@ class Runtime:
         plans = choose.ladder(layout.lock().models, self.installed() if here is None else here,
                               self.devices() if found is None else found,
                               self._read_memory(), self.state.speeds(), self.state.refused(),
-                              self.state.model, self.state.device)
+                              self.state.choice())
         return [plan if not plan.projector or plan.model in self._readers
                 else choose.replace(plan, projector=False, projector_on_device=False) for plan in plans]
 
     def recommended(self, found: list[Device] | None = None) -> Plan | None:
         return choose.recommend(layout.lock().models, self.devices() if found is None else found,
-                                self._read_memory(), self.state.speeds(), self.state.refused(), self.state.device)
+                                self._read_memory(), self.state.speeds(), self.state.refused(),
+                                self.state.choice().device)
 
     def engine(self, name: str = CHAT) -> Engine | None:
         with self._lock:
@@ -215,7 +217,7 @@ class Runtime:
             except (OSError, RuntimeError):
                 pass
         pinned = layout.lock()
-        chosen = pinned.model(self.state.model) or pinned.models[0]
+        chosen = pinned.model(self.state.choice().model) or pinned.models[0]
         return chosen.id, choose.CONTEXT
 
     def rows(self) -> list[dict]:
@@ -240,7 +242,8 @@ class Runtime:
         speed = self.state.speeds().get(plan.device.key)
         if speed is None:
             return None
-        return speed if plan.model == layout.lock().models[0].id else speed.scaled(choose.LARGE_SPEED)
+        pinned = layout.lock()
+        return choose.speed_for(pinned.model(plan.model), pinned.models, speed)
 
     # -- using an engine -----------------------------------------------------------------------
 
@@ -410,7 +413,8 @@ class Runtime:
 
     def _as_small(self, plan: Plan, speed: Speed) -> Speed:
         """Speeds are kept as the smaller model's, so that any two devices compare."""
-        return speed if plan.model == layout.lock().models[0].id else speed.scaled(1 / choose.LARGE_SPEED)
+        pinned = layout.lock()
+        return choose.as_smallest(pinned.model(plan.model), pinned.models, speed)
 
     def _chat_child(self, plan: Plan, log_name: str = "engine.log") -> Child:
         if process.unended(CHAT):
@@ -426,7 +430,8 @@ class Runtime:
             raise NotDownloaded()
         with self._promise(EMBED, EMBED_WORKING_MB):
             now = self._read_memory()
-            if now.total_mb and now.usable_mb - self._promised_to(CHAT) < EMBED_WORKING_MB:
+            # The same live reserve as the chat model: no engine starts into the last free memory.
+            if now.total_mb and choose.system_room_mb(now, now=True) - self._promised_to(CHAT) < EMBED_WORKING_MB:
                 raise NotEnoughMemory("There isn't enough free memory to search by meaning right now.")
             child = self._child(layout.server(), embed_arguments(model), name=EMBED, socket=layout.socket_path(EMBED),
                                 log=layout.logs_dir() / "engine-search.log", label=model.label)
@@ -440,8 +445,7 @@ class Runtime:
     def _why_nothing(self) -> Exception:
         if not self.installed() and self.recommended() is not None:
             return NotDownloaded(self.progress())
-        return NothingFits("This computer doesn't have enough memory to run a model. "
-                           "Connect a cloud provider in Settings instead.")
+        return NothingFits(no_room_text(self._read_memory()))
 
     # -- memory --------------------------------------------------------------------------------
 
@@ -482,10 +486,15 @@ class Runtime:
         now = self._read_memory()
         if not now.total_mb:
             return plan             # it can't be read, so nothing is known against it
-        room = now.usable_mb + given_back - self._promised_to(EMBED)
+        if self._pressure() == memory.CRITICAL:
+            return None             # the kernel is already fighting for memory: no load now
+        # What is free less the live reserve, which a load always leaves for the desktop.
+        room = choose.system_room_mb(now, now=True) + given_back - self._promised_to(EMBED)
+        # Less context before leaving the picture reader out; the reader before the model itself.
         for way in (plan, None if vision else choose.replace(plan, projector=False, projector_on_device=False)):
-            if way is not None and (spare := room - self._need(way)) >= 0:
-                return choose.replace(way, cache_mb=min(choose.cache_mb(now), choose.CACHE_FLOOR_MB + spare))
+            for smaller in choose.smaller_contexts(way) if way is not None else ():
+                if (spare := room - self._need(smaller)) >= 0:
+                    return choose.replace(smaller, cache_mb=min(choose.cache_mb(now), choose.CACHE_FLOOR_MB + spare))
         return None
 
     def _no_room_for_pictures(self) -> bool:
@@ -507,9 +516,13 @@ class Runtime:
 
     def _too_little(self, plan: Plan) -> NotEnoughMemory:
         what = "for Harbor to look at pictures" if plan.projector else "to run Harbor's model"
+        now = self._read_memory()
+        # The need as the person can check it: the model and what is left free beside it.
+        need = self._need(plan) + choose.live_reserve_mb(now)
         return NotEnoughMemory(
-            f"There isn't enough free memory {what} right now. It needs about {self._need(plan) / 1024:.1f} GB, "
-            f"and {self._read_memory().available_mb / 1024:.1f} GB is free. Close some programs, then try again.")
+            f"There isn't enough free memory {what} right now. It needs about {need / 1024:.1f} GB free, "
+            f"with room left for your other programs, and {now.available_mb / 1024:.1f} GB is free. "
+            "Close some programs, then try again.")
 
     # -- failures ------------------------------------------------------------------------------
 
@@ -637,7 +650,7 @@ class Runtime:
         return not self._closed and bool(self.installed()) and bool(self._unmeasured())
 
     def _unmeasured(self) -> list[Device]:
-        chosen, now, results = self.state.device, self._clock(), self.state.known()
+        chosen, now, results = self.state.choice().device, self._clock(), self.state.known()
         here = [CPU, *self.devices()]
         if chosen not in {device.key for device in here} - self.state.refused():
             chosen = AUTO       # it is gone or failed, so Harbor chooses again, and needs to know
@@ -713,13 +726,17 @@ class Runtime:
 
     # -- choices and downloads -----------------------------------------------------------------
 
-    def choose(self, *, model: str | None = None, device: str | None = None) -> None:
+    def choose(self, *, model: str | None = None, device: str | None = None, layers=None, context=None) -> None:
         """Save the person's choice. The running engine is replaced at its next quiet moment."""
         if model is not None and model != AUTO and layout.lock().model(model) is None:
             raise ValueError("Choose one of Harbor's models.")
         if device is not None and device not in (AUTO, CPU.key, *(found.key for found in self.devices())):
             raise ValueError("Choose one of the devices Harbor found.")
-        self.state.choose(model=model, device=device)
+        if layers is not None and (layers := state_module.layers_value(layers)) is None:
+            raise ValueError('Layers on the graphics device: "auto", "all" or a number.')
+        if context is not None and (context := state_module.context_value(context)) is None:
+            raise ValueError(f"Context: 0 for Harbor to choose, or from {state_module.LEAST_CONTEXT:,} tokens up.")
+        self.state.choose(model=model, device=device, layers=layers, context=context)
         with self._lock:
             self._failed.clear()
         self.settle()
@@ -804,6 +821,14 @@ class Runtime:
         return freed
 
 
+def no_room_text(now: memory.Memory) -> str:
+    """Why nothing local runs here, with the figures the person can check against their computer."""
+    floor = choose.floor_mb(layout.lock().models)
+    have = f"This computer has {now.total_mb / 1024:.1f} GB of memory. " if now.total_mb else ""
+    return (f"{have}Harbor's smallest model needs a computer with about {floor / 1024:.0f} GB, so that your other "
+            "programs keep enough to run smoothly. Connect a cloud provider in Settings instead.")
+
+
 # -- arguments -----------------------------------------------------------------------------------
 
 def chat_arguments(plan: Plan, model) -> list[str]:
@@ -815,7 +840,7 @@ def chat_arguments(plan: Plan, model) -> list[str]:
                  "--device", plan.device.id, "--gpu-layers", plan.layers,
                  # Conversations read earlier, kept in memory so that returning to one is quick.
                  "--cache-ram", str(plan.cache_mb), "--jinja"]
-    if plan.device.kind == CPU_KIND or plan.layers == "all":
+    if plan.device.kind == CPU_KIND or plan.layers != "auto":
         # What fits was worked out already; the engine would otherwise shrink the context.
         arguments += ["--fit", "off"]
     if plan.device.kind == CPU_KIND:
