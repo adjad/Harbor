@@ -161,12 +161,17 @@ EFFECT_RECEIPTS = {
     "open_app": ("opened ",), "quit_app": ("asked ",),
     "window_control": ("minimized ", "closed ", "maximized ", "tiled ", "zoomed ", "entered full screen for ", "exited full screen for "),
     "create_tool": ("created '",),
-    "remember": ("saved memory ",), "forget": ("forgot ", "no exact matching memories were forgotten."),
+    "remember": ("saved memory ",), "forget": ("forgot ", "no exact matching memories were forgotten.", "nothing was forgotten: ",
+               "already forgotten: "),
     "text_to_speech": ("spoken.", "saved speech to "),
     "email_triage": ("marked as ", "moved to archive.", "flagged.", "unflagged."),
     "create_note": ("created the ",), "append_note": ("added it to ",),
     "write_document": ("created ",), "spreadsheet_ops": ("created ",),
     "screen_capture": ("saved ",),
+    # Linux only (service/linux/desktop/tools.py).
+    "set_level": ("volume set to ", "brightness set to "),
+    "media_control": ("playing ", "paused ", "skipped ", "went back "),
+    "lock_or_sleep": ("locked ", "asked "),
     "study_make": ("made ",),
 }
 _PERSONAL_COMMUNICATION = re.compile(

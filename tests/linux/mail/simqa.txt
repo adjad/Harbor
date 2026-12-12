@@ -1,0 +1,25 @@
+# Mail and contacts: invented accounts, in-memory keyring, stand-in servers on 127.0.0.1, tmp_path stores.
+tests/test_linux_mail_connect.py
+tests/test_linux_mail_feature.py
+tests/test_linux_mail_memory.py
+tests/test_linux_imap_provider.py
+tests/test_linux_contacts_carddav.py
+tests/test_linux_contacts_google.py
+tests/test_linux_contacts_sync.py
+tests/test_linux_contacts_tools.py
+tests/test_linux_contacts_vcard.py
+tests/linux/mail/test_carddav_radicale.py
+tests/linux/mail/test_imap_dovecot.py
+tests/test_linux_contacts_connect.py
+tests/test_linux_mail_wording.py
+tests/test_linux_google_secrets.py
+tests/test_linux_mail_draft.py
+tests/test_linux_gmail_send.py
+tests/test_linux_mail_every_account.py
+tests/test_linux_mail_recipients.py
+tests/test_linux_microsoft_signin.py
+tests/test_linux_graph_provider.py
+tests/test_linux_graph_send.py
+tests/test_linux_contacts_microsoft.py
+tests/test_linux_mail_scheduled.py
+tests/test_linux_mail_send_paths.py

@@ -58,6 +58,15 @@ def mail_server(tmp_path):
 
 
 @pytest.fixture
+def tls_mail_server(tmp_path):
+    from tests.fakes.smtp_server import authority
+    trusted, certificate, key = authority(tmp_path / "certificates")
+    for server in _running(Dovecot(tmp_path, tls=(certificate, key))):
+        server.authority = trusted
+        yield server
+
+
+@pytest.fixture
 def smtp_server():
     need_loopback()
     yield from _running(SmtpSink())

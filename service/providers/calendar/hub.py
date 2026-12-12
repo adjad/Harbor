@@ -172,6 +172,7 @@ async def read_and_post() -> bool:
     providers = await asyncio.to_thread(accounts.providers)
     for gone in set(_accounts) - {p.key for p in providers}:
         forget(gone)
+    await asyncio.to_thread(_tools_follow, providers)
     if not providers:
         await _post({"diagnostics": {"authorized": False, "available": False, "reason": NONE_CONNECTED,
                                      "reason_kind": NOT_CONNECTED, "snapshot_started_at": started}})
@@ -202,6 +203,15 @@ async def read_and_post() -> bool:
             if c.name not in s.missing]
     await _post({"events": events, "harbor_events": blocks, "diagnostics": diagnostics})
     return True
+
+
+def _tools_follow(providers: list[CalendarProvider]) -> None:
+    """Google sign-ins happen outside this part: when a read finds the accounts allow other
+    than the tools were last told, they are told again (also what executors.ready sees)."""
+    from service.linux import capabilities
+    from service.linux.features import calendar as feature
+    if feature.stale(providers):
+        capabilities.changed("calendar")
 
 
 def _drop(provider: CalendarProvider) -> None:

@@ -660,6 +660,13 @@ HOST_BOUND_ARGS: dict[str, frozenset[str]] = {
     "send_message": frozenset({"resolved_to"}),
     # The one chat id a send_chat card was settled on (prepare_send_recipient).
     "send_chat": frozenset({"resolved_to"}),
+    # Linux: the account an email's card said it goes out from (prepare_send_recipient).
+    "send_email": frozenset({"sent_from"}),
+    "schedule_send": frozenset({"sent_from"}),
+    # Linux: the exact email a forward's card showed, with its fingerprint (settle_send).
+    "forward_email": frozenset({"expected_forward"}),
+    # The memory picked from forget's own list last turn (service/agent/loop.py).
+    "forget": frozenset({"pick"}),
 }
 
 

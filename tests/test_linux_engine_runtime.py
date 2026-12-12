@@ -571,7 +571,7 @@ def test_making_room_leaves_the_next_search_engine_whole(bench, monkeypatch):
             go.wait(20)
         return real(self, *args, **kwargs)
     monkeypatch.setattr(process.Child, "stop", slow)
-    bench.runtime._read_memory = lambda: Memory(16384, 5000 if go.is_set() else 2000)      # none before search went
+    bench.runtime._read_memory = lambda: Memory(16384, 6100 if go.is_set() else 2000)      # none before search went (1 GB stays free)
     chat = threading.Thread(target=lambda: bench.runtime.lease().close())
     chat.start()
     assert stopping.wait(10)
@@ -623,7 +623,7 @@ def test_a_failed_listing_drops_nothing_and_is_tried_again(bench):
 
 
 def test_a_better_model_is_used_once_it_is_here(bench):
-    bench.plan(devices=[CARD])
+    bench.plan(devices=[CARD], speeds={"Vulkan0": [1500.0, 60.0]})        # quick enough for it
     bench.runtime.measure()
     bench.runtime.lease().close()
     bench.here.add(LARGE)
@@ -1034,7 +1034,7 @@ PICTURES = layout.lock().models[0].projector.name
 def test_no_model_loads_without_the_memory_for_it_and_the_person_is_told(bench):
     from service.engine.linux import api
     bench.memory = Memory(7700, 250)
-    with pytest.raises(runtime.NotEnoughMemory, match="isn't enough free memory to run Harbor's model.*2.9 GB"):
+    with pytest.raises(runtime.NotEnoughMemory, match="isn't enough free memory to run Harbor's model.*3.4 GB free"):
         bench.runtime.lease()
     assert bench.starts() == []
     assert isinstance(runtime.as_load_error(runtime.NotEnoughMemory("x")), ModelMemoryLimitError)
@@ -1061,7 +1061,7 @@ async def test_opening_harbor_loads_nothing_when_memory_is_short(owned, monkeypa
         await client.aclose()
 
 
-@pytest.mark.parametrize("after, starts", [(3200, 2), (2400, 1)])
+@pytest.mark.parametrize("after, starts", [(3800, 2), (2400, 1)])     # 512 MB stays free beside it at 7.7 GB
 def test_memory_is_measured_again_after_search_made_room(bench, after, starts):
     bench.here.add(SEARCH)
     bench.runtime.lease(runtime.EMBED).close()
@@ -1077,15 +1077,15 @@ def test_memory_is_measured_again_after_search_made_room(bench, after, starts):
 def test_pictures_need_room_of_their_own_and_a_refusal_keeps_the_running_engine(bench, monkeypatch):
     monkeypatch.setattr(memory, "own_mb", lambda pid: 2900)
     bench.here.add(PICTURES)
-    bench.memory = Memory(8000, 3400)
+    bench.memory = Memory(8000, 3950)                           # the text model and 512 MB beside it
     bench.runtime.lease().close()
     running = bench.runtime.engine()
     bench.memory = Memory(8000, 500)                            # less than the picture reader takes
     with pytest.raises(runtime.NotEnoughMemory, match="look at pictures"):
         bench.runtime.lease(vision=True)
     assert bench.runtime.engine() is running
-    bench.memory = Memory(8000, 1500)                           # beside what the running one gives back
-    bench.runtime._read_memory = lambda: Memory(8000, 1500 if bench.runtime.engine() else 4500)
+    bench.memory = Memory(8000, 2050)                           # beside what the running one gives back
+    bench.runtime._read_memory = lambda: Memory(8000, 2050 if bench.runtime.engine() else 5050)
     assert bench.runtime.lease(vision=True).engine.plan.projector
 
 
@@ -1093,12 +1093,12 @@ def test_only_the_memory_an_engine_really_gives_back_counts_for_a_picture(bench,
     """2,000 MB free and 1,300 MB of the engine's own: the rest of it is the mapped model file,
     which is in the 2,000 already. Stopping it would end in a refusal and no engine."""
     bench.here |= {PICTURES, SEARCH}
-    bench.memory = Memory(8000, 4000)
+    bench.memory = Memory(8000, 4550)
     bench.runtime.lease().close()
     running, own = bench.runtime.engine(), {}
     monkeypatch.setattr(memory, "own_mb", lambda pid: own.get(pid, 0))
     own[running.child.pid] = 1300
-    bench.memory = Memory(8000, 2000)
+    bench.memory = Memory(8000, 2550)
     with pytest.raises(runtime.NotEnoughMemory, match="look at pictures"):
         bench.runtime.lease(vision=True)
     assert bench.runtime.engine() is running and len(bench.starts()) == 1
@@ -1118,9 +1118,10 @@ def test_own_memory_is_read_without_the_mapped_file(tmp_path):
 
 @pytest.mark.parametrize("how", ["crashes in use", "fails to start"])
 def test_a_chip_that_fails_without_its_picture_reader_is_not_picked_again(bench, how):
-    """Ordinary at 8 GB with built-in graphics: the reader was left out for lack of memory."""
+    """Ordinary with built-in graphics: the reader was left out for lack of memory. 24 GB, where it
+    is planned at all on shared memory; 1.5 GB stays free beside the model."""
     bench.here.add(PICTURES)
-    bench.memory = Memory(16384, 3100)
+    bench.memory = Memory(24576, 4650)
     bench.plan(devices=[IRIS], speeds={"none": [50, 5], "Vulkan0": [300, 14]})
     bench.runtime.measure()
     assert bench.runtime.ladder()[0].projector and bench.runtime.ladder()[0].device.id == "Vulkan0"
@@ -1142,6 +1143,7 @@ def test_a_chip_that_fails_without_its_picture_reader_is_not_picked_again(bench,
 
 
 def test_a_failure_with_pictures_says_nothing_about_text(quiet_bench):
+    quiet_bench.memory = Memory(24576, 18000)       # where the picture reader stays loaded on the processor
     quiet_bench.here.add(PICTURES)
     plan = quiet_bench.runtime.ladder()[0]
     text = choose.replace(plan, projector=False)
@@ -1151,9 +1153,10 @@ def test_a_failure_with_pictures_says_nothing_about_text(quiet_bench):
 
 @pytest.mark.parametrize("first", [runtime.CHAT, runtime.EMBED])
 def test_chat_and_search_starting_together_never_take_the_same_memory(bench, first):
-    """3,000 MB free: enough for either. Free memory shows nothing of one that is still loading."""
+    """3,550 MB free: enough for either, with 512 MB left beside it. Free memory shows nothing of
+    one that is still loading."""
     bench.here.add(SEARCH)
-    bench.memory = Memory(7700, 3000)
+    bench.memory = Memory(7700, 3550)
     bench.plan(load_s=1.5)
 
     def start():
@@ -1172,13 +1175,13 @@ def test_chat_and_search_starting_together_never_take_the_same_memory(bench, fir
         assert bench.runtime.engine(runtime.EMBED) is None
     starting.join(10)
     assert bench.runtime.engine() is not None and bench.runtime._promised == {}
-    bench.memory = Memory(7700, 1300)                           # it has loaded: what is free is true again
+    bench.memory = Memory(7700, 1812)                           # it has loaded: what is free is true again
     bench.runtime.lease(runtime.EMBED).close()
 
 
 def test_the_picture_reader_stays_out_where_only_the_text_model_fits(bench):
     bench.here.add(PICTURES)
-    bench.memory = Memory(16384, 3100)
+    bench.memory = Memory(24576, 4650)                          # planned at 24 GB; only text fits now
     assert not bench.runtime.lease().engine.plan.projector
 
 
@@ -1196,7 +1199,7 @@ def _cache(bench) -> int:
 
 
 @pytest.mark.parametrize("now, most", [(Memory(7700, 6000), 256), (Memory(16384, 12000), 512),
-                                       (Memory(32768, 30000), 1024), (Memory(32768, 3100), 370)])
+                                       (Memory(32768, 30000), 1024), (Memory(32768, 5148), 370)])
 def test_earlier_conversations_get_what_the_computer_can_spare(bench, now, most):
     bench.memory = now
     bench.runtime.lease().close()
@@ -1206,7 +1209,7 @@ def test_earlier_conversations_get_what_the_computer_can_spare(bench, now, most)
 def test_the_smaller_model_stands_in_for_one_there_is_no_memory_for(bench):
     from service.engine.linux import api
     bench.here |= {SMALL, LARGE}
-    bench.memory = Memory(16384, 3500)
+    bench.memory = Memory(16384, 4550)                          # E2B and 1 GB beside it; not E4B
     bench.runtime.choose(model=LARGE)
     bench.runtime.lease().close()
     assert bench.runtime.engine().plan.model == SMALL
@@ -1229,6 +1232,18 @@ def test_search_does_not_start_without_the_memory_for_it(quiet_bench):
     bench = quiet_bench
     bench.here.add(SEARCH)
     bench.memory = Memory(7700, 900)
+    with pytest.raises(runtime.NotEnoughMemory, match="search by meaning"):
+        bench.runtime.lease(runtime.EMBED)
+    assert bench.starts() == []
+
+
+def test_search_leaves_the_live_reserve_free_too(quiet_bench):
+    """Enough free for the search model alone, but not with the live reserve left beside it."""
+    bench = quiet_bench
+    bench.here.add(SEARCH)
+    reserve = choose.live_reserve_mb(Memory(7700, 0))
+    bench.memory = Memory(7700, runtime.EMBED_WORKING_MB + reserve // 2)
+    assert bench.memory.usable_mb >= runtime.EMBED_WORKING_MB
     with pytest.raises(runtime.NotEnoughMemory, match="search by meaning"):
         bench.runtime.lease(runtime.EMBED)
     assert bench.starts() == []
@@ -1361,3 +1376,31 @@ def test_clearing_leftovers_never_fails_on_a_socket_path_too_long(quiet_bench, m
         quiet_bench.runtime._clear_leftovers(name)
     with pytest.raises(layout.LayoutError, match="Set HARBOR_HOME to a shorter one"):
         layout.socket_path(runtime.CHAT)
+
+
+def test_no_model_loads_while_the_kernel_is_fighting_for_memory(bench):
+    """Plenty free, but the kernel's pressure measure is critical: a load now is how a computer freezes."""
+    bench.memory = Memory(16384, 12000)
+    bench.runtime._pressure = lambda: memory.CRITICAL
+    with pytest.raises(runtime.NotEnoughMemory):
+        bench.runtime.lease()
+    assert bench.starts() == []
+    bench.runtime._pressure = lambda: memory.NORMAL
+    bench.runtime.lease().close()
+    assert bench.starts() == ["none"]
+
+
+def test_a_load_takes_less_context_rather_than_the_last_free_memory(quiet_bench):
+    """Planned with a long context; by the time it loads, only the least context fits beside the
+    live reserve. It loads with that, never into the reserve."""
+    model = layout.lock().model(SMALL)
+    plan = choose.Plan(SMALL, devices.CPU, 65536, "0")
+    least = choose.replace(plan, context=choose.CONTEXT)
+    reserve = choose.live_reserve_mb(Memory(16384, 0))
+    free = choose.system_need_mb(model, least) + reserve + 10
+    assert free < choose.system_need_mb(model, plan) + reserve
+    quiet_bench.memory = Memory(16384, free)
+    fitted = quiet_bench.runtime._fitted(plan)
+    assert fitted is not None and fitted.context == choose.CONTEXT
+    quiet_bench.memory = Memory(16384, free - 20)
+    assert quiet_bench.runtime._fitted(plan) is None
