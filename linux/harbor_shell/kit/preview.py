@@ -97,10 +97,10 @@ def main(argv: list[str] | None = None) -> int:
                 loop.run()
                 continue
             window.set_focus(None)
-            shot.settle()
+            shot.quiet(ready=window.get_mapped)
             if page is not None and callable(result):
                 result(widget)
-                shot.settle()
+                shot.quiet()
             if page is not None:
                 shot.fit(window)
             path = options.out / f"{name}-{scene}{options.suffix}.png"

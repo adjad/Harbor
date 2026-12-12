@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "build-support"
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.MULTILINE)
 APPLE_ONLY = {"laya-coreml", "coremltools"}
-# The Linux keyring and encrypted password file (service/linux/secrets.py); a Mac uses Keychain.
-LINUX_ONLY = {"secretstorage", "jeepney", "cryptography"}
+# The Linux keyring and encrypted password file (service/linux/secrets.py), where a Mac uses
+# Keychain, and the time zones zoneinfo reads, where a Mac has its own.
+LINUX_ONLY = {"secretstorage", "jeepney", "cryptography", "tzdata"}
 PAIRS = [("requirements-linux-runtime.lock", "requirements-runtime.lock"),
          ("requirements-linux-test.lock", "requirements-test.lock")]
 

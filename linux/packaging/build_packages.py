@@ -61,7 +61,8 @@ DEPENDENCIES = {
                      "plocate", "brightnessctl", "kdeconnect"],
     },
     "rpm": {
-        "depends": ["python3 >= 3.11", "python3-gobject", "python3-cairo",
+        # openSUSE keeps PyGObject's cairo bridge apart; Fedora's python3-gobject holds it.
+        "depends": ["python3 >= 3.11", "python3-gobject", "(python3-gobject-cairo if rpm-config-SUSE)", "python3-cairo",
                     _rpm("typelib-1_0-Gtk-4_0", "gtk4"),
                     _rpm("typelib-1_0-Gtk-4_0", "gobject-introspection"), _rpm("typelib-1_0-Adw-1", "libadwaita"),
                     "bubblewrap", "libgomp.so.1()(64bit)", "libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)",

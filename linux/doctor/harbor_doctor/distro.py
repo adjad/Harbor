@@ -13,6 +13,10 @@ import shlex
 PACKAGES: dict[str, tuple[str, str, str, str]] = {
     "gi": ("python3-gi", "python3-gobject", "python3-gobject", "python-gobject"),
     "cairo": ("python3-gi-cairo", "python3-cairo", "python3-cairo", "python-cairo"),
+    # PyGObject's bridge to pycairo (gi._gi_cairo), without which GTK cannot hand the window cairo
+    # to draw with. Ubuntu 26.04's python3-gi no longer pulls it in; Fedora and Arch keep it in the
+    # main package, openSUSE in a package of its own.
+    "gi-cairo": ("python3-gi-cairo", "python3-gobject", "python3-gobject-cairo", "python-gobject"),
     "Gtk-4.0": ("gir1.2-gtk-4.0", "gtk4 gobject-introspection", "typelib-1_0-Gtk-4_0", "gtk4"),
     "Adw-1": ("gir1.2-adw-1", "libadwaita", "typelib-1_0-Adw-1", "libadwaita"),
     "Gtk4LayerShell-1.0": ("gir1.2-gtk4layershell-1.0", "gtk4-layer-shell",
@@ -46,7 +50,7 @@ PACKAGES: dict[str, tuple[str, str, str, str]] = {
     "tesseract": ("tesseract-ocr", "tesseract", "tesseract-ocr", "tesseract"),
 }
 # What to call them where the distribution is not one of the four.
-PLAIN = {"gi": "PyGObject", "cairo": "pycairo", "Gtk-4.0": "GTK 4", "Adw-1": "libadwaita",
+PLAIN = {"gi": "PyGObject", "cairo": "pycairo", "gi-cairo": "PyGObject's cairo support", "Gtk-4.0": "GTK 4", "Adw-1": "libadwaita",
          "Gtk4LayerShell-1.0": "gtk4-layer-shell", "bwrap": "bubblewrap",
          "secret-service": "a keyring such as GNOME Keyring", "vulkan-driver": "a Vulkan driver"}
 FAMILIES = ("debian", "fedora", "suse", "arch")
