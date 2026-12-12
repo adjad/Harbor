@@ -16,6 +16,7 @@ Only the mail provider is a stand-in. All people and mail are invented."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -36,6 +37,10 @@ SAM, WORK = "sam@example.com", "work@example.org"
 DANA = "dana@example.com"
 RAW = (b"From: Lee Park <lee@example.org>\r\nTo: sam@example.com\r\nSubject: Boat plan\r\n"
        b"Date: Thu, 10 Dec 2026 09:00:00 +0000\r\nMessage-ID: <a1@example.org>\r\n\r\nThe boat leaves at nine.\r\n")
+_SPEC = importlib.util.spec_from_file_location(
+    "linux_mail_feature_send_paths", Path(__file__).resolve().parents[1] / "service/linux/features/mail.py")
+mail_feature = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(mail_feature)
 TWIN = RAW.replace(b"Lee Park <lee@example.org>", b"Mallory <mallory@example.net>").replace(b"The boat", b"The scam")
 
 
@@ -71,6 +76,9 @@ def box(monkeypatch, tmp_path):
     monkeypatch.setattr(Q, "outbound_queue", made.queue)
     monkeypatch.setattr(executors, "_handlers", {})
     executor.register()
+    # The safety policy refuses a tool this computer can't run (policy._unavailable_tool). Mail's
+    # tools answer as the mail feature does for these accounts; the rest of Linux isn't under test.
+    monkeypatch.setattr(hostplatform, "mac_only_reason", lambda tool: mail_feature.tools().get(tool, ""))
     return made
 
 
