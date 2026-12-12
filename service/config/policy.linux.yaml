@@ -1,0 +1,142 @@
+# Harbor safety policy for Linux. Read instead of policy.yaml on a Linux computer; a Mac never
+# reads this file.
+#
+# How it is read (service/safety/policy.py, _rules):
+# - a list here REPLACES the built-in list of the same name, it does not add to it, so every
+#   list below is complete;
+# - every entry is a regular expression, matched anywhere and in any letter case, not a glob.
+#   (?-i:...) marks a part whose letter case counts;
+# - there is no `shell_allow`, and none may be added: its presence alone changes which commands
+#   run without asking;
+# - if this file is missing or damaged, Harbor does not start.
+
+# The fresh-install mode: reading is allowed, changing anything asks first. A choice made in
+# Harbor is saved in ~/.moe/access_mode.json and wins at the next start.
+read_only: false
+# Off until the person turns it on, and then in force only where commands can be kept in a
+# sandbox (policy.full_access_offer), whatever this line or a saved choice says.
+full_access: false
+disable_safety_floor: false
+
+# Places the file tools never write, move or delete. Matched against the path as given and as
+# it resolves on disk.
+path_deny:
+  # The same rules a Mac has.
+  - '^/usr(?!/local)'
+  - '^/bin'
+  - '^/sbin'
+  - '^/etc'
+  - '^/var/db'
+  - '\.ssh(?:/|$)'
+  - 'Keychains?(?:/|$)'
+  - '\.aws/credentials'
+  # /usr/local is the one exemption, spelled exactly: /usr/LOCAL and /usr/local-x are not it.
+  - '^/usr(?!(?-i:/local)(?:/|$))(?:/|$)'
+  # The rest of a Linux system. /opt and /srv may be yours, but programs run from them.
+  - '^/(?:boot|efi|proc|sys|dev|srv|opt|snap|root|nix|ostree|sysroot)(?:/|$)'
+  - '^/lib(?:32|64|x32)?(?:/|$)'
+  # /run/media/<you>/<disk>/... is where a USB drive appears, so files on one stay writable.
+  - '^/run(?!(?-i:/media/[^/]+/[^/]+/))(?:/|$)'
+  # /var/home is home on some systems, and /var/tmp is an ordinary temporary folder.
+  - '^/var/(?:lib|cache|logs?|spool|run|lock|opt|srv|mnt|backups|mail|www|crash|snap|roothome|local|games)(?:/|$)'
+  # The folders that hold everyone's files, as a whole.
+  - '^/+(?:home|var|var/home|mnt|media|run/media(?:/[^/]+)?)?/*$'
+  # Saved passwords.
+  - '\.local/share/(?:keyrings|kwalletd)(?:/|$)'
+
+# Commands that are refused.
+shell_deny:
+  # The same rules a Mac has. The second one must stay word for word: policy.py lifts exactly
+  # that entry for one plain delete it has checked itself.
+  - '\brm\s+(-[a-zA-Z]*\s+)*(-rf|-fr|-r\s+-f|-f\s+-r)\b.*\s+(/|~|\$HOME)\s*$'
+  - '\brm\s+-rf?\s+/'
+  - '\bsudo\b'
+  - '\bsu\b\s'
+  - '\bdoas\b'
+  - '\bmkfs\b'
+  - '\bdd\b\s+if='
+  - '\bfdisk\b'
+  - 'curl[^|]*\|\s*(sudo\s+)?(sh|bash|zsh)'
+  - 'wget[^|]*\|\s*(sh|bash|zsh)'
+  - ':\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;'
+  - '>\s*/dev/(disk|sd|rdisk)'
+  - '\bchmod\s+-R\s+777\s+/'
+  - '\bkillall\b'
+  - '\bshutdown\b'
+  - '\breboot\b'
+  - '\bhalt\b'
+  # Other ways to become the administrator.
+  - '\bpkexec\b'
+  - '\brun0\b'
+  - '(?<![\w.-])(?:runuser|newgrp|visudo|sudoedit)(?![\w.-])'
+  # Turning the computer off, and stopping or hiding the services it runs on.
+  - '\bpoweroff\b'
+  - '(?<![\w.-])(?:init|telinit)\s+[0-6s]\b'
+  - '\bsystemctl\b[^;&|\n]*\s(?:poweroff|reboot|soft-reboot|halt|kexec|suspend\S*|hibernate|hybrid-sleep|sleep|isolate|mask|disable|set-default|rescue|emergency|default|exit|switch-root)\b'
+  - '\bloginctl\b[^;&|\n]*\s(?:poweroff|reboot|halt|suspend\S*|hibernate|hybrid-sleep|terminate-\S+|kill-\S+)\b'
+  - '\bkill\s+(?:-\S+\s+)*-1\b'
+  # Erasing, repartitioning or writing straight onto a disk.
+  - '(?<![\w.-])(?:mke2fs|mkswap|mkdosfs|mkntfs|wipefs|blkdiscard|parted|partprobe|sfdisk|cfdisk|gdisk|sgdisk|cgdisk|badblocks|hdparm|mdadm|efibootmgr|grub2?-install|bootctl)(?![\w.-])'
+  - '\bcryptsetup\b'
+  - '(?<![\w.-])(?:lv|vg|pv)(?:remove|reduce|create|resize)(?![\w.-])'
+  - '\b(?:zpool|zfs)\s+(?:destroy|create|rollback|labelclear)\b'
+  - '\bbtrfs\s+(?:subvolume|su\w*)\s+(?:delete|snapshot)\b'
+  - '\bnvme\s+(?:format|sanitize|write\S*|delete-ns)\b'
+  - '(?:>|\bof=|\btee\b[^;&|\n]*\s)\s*["'']?/dev/(?:nvme|mmcblk|vd|sd|hd|xvd|dm-|md|loop|sr|nbd|zram|pmem|mapper|disk|mem|kmem|port)'
+  # Installing and removing software. Most of it needs the administrator anyway; the rest
+  # (flatpak, snap) can still bring in, or take away, a whole program.
+  - '(?<![\w.-])(?:apt|apt-get|aptitude|nala)(?![\w.-])[^;&|\n]*\s(?:install|reinstall|remove|purge|autoremove|autopurge|upgrade|full-upgrade|dist-upgrade|safe-upgrade|build-dep|satisfy|edit-sources)\b'
+  - '(?<![\w.-])(?:dnf5?|yum|microdnf)(?![\w.-])[^;&|\n]*\s(?:install|reinstall|localinstall|groupinstall|remove|erase|autoremove|upgrade|update|downgrade|distro-sync|swap|system-upgrade|copr|config-manager)\b'
+  - '(?<![\w.-])zypper(?![\w.-])[^;&|\n]*\s(?:install|in|remove|rm|update|up|dup|dist-upgrade|patch|addrepo|ar|removerepo|rr)\b'
+  - '(?<![\w.-])(?:pacman|yay|paru|pamac)(?![\w.-])[^;&|\n]*\s(?:(?-i:-(?:[RU][a-z]*|S(?![a-z]*[silgp])[a-z]*))|--(?:sync|remove|upgrade)|install|remove)(?![\w-])'
+  - '(?<![\w.-])flatpak(?![\w.-])[^;&|\n]*\s(?:install|uninstall|remove|update|upgrade|override|mask|repair|remote-(?:add|delete|modify))\b'
+  - '(?<![\w.-])snap(?![\w.-])\s+(?:-\S+\s+)*(?:install|remove|refresh|revert|disable|enable|connect|disconnect|alias|unalias|set|unset|try|restore)\b'
+  - '(?<![\w.-])dpkg(?![\w.-])[^;&|\n]*\s(?:(?-i:-[a-zA-Z]*[irP])|--(?:install|remove|purge|unpack|configure|force-\S+))(?![\w-])'
+  - '(?<![\w.-])rpm(?![\w.-])[^;&|\n]*\s(?:(?-i:-[iUeF][a-z]*)|--(?:install|upgrade|erase|freshen|import))(?![\w-])'
+  - '\brpm-ostree\s+(?:install|uninstall|upgrade|update|rebase|rollback|deploy|override|reset|cleanup|kargs|initramfs)\b'
+  - '(?<![\w.-])nix-env(?![\w.-])[^;&|\n]*\s(?:(?-i:-[a-z]*[ieu])|--(?:install|uninstall|upgrade|rollback|delete-generations))'
+  - '\bnix\s+profile\s+(?:install|add|remove|upgrade|rollback|wipe-history)\b'
+  - '(?<![\w.-])(?:nixos-rebuild|nix-collect-garbage|add-apt-repository|apt-key)(?![\w.-])'
+  - '(?<![\w.-])(?:apk\s+(?:add|del)|emerge\s|xbps-(?:install|remove)|eopkg\s+(?:install|remove))\b'
+  # Accounts, and the protections only the administrator manages.
+  # As a command, after a wrapper or a path, never as a file's name: `cat /etc/passwd` reads.
+  - '(?:^|[;&|({\n`]|\$\(|\b(?:then|do|else)\b|(?<![\w.-])(?:sudo|doas|run0|pkexec|env|exec|command|builtin|nohup|nice|time|timeout|setsid|stdbuf|xargs|busybox|toybox|watch|flatpak-spawn|host-spawn|systemd-run|unshare|nsenter|fakeroot)\b[^;&|\n]{0,200}?\s)\s*(?:[\w./~-]*/)?(?:useradd|adduser|userdel|deluser|usermod|groupadd|groupdel|groupmod|gpasswd|chpasswd|passwd)(?![\w./-])'
+  - '\bsetenforce\b'
+  - '\bufw\s+(?:disable|reset)\b'
+  - '(?<![\w.-])(?:aa-teardown|aa-disable|insmod|rmmod|modprobe)(?![\w.-])'
+  - '\b(?:timeshift\b[^;&|\n]*--delete\S*|snapper\b[^;&|\n]*\sdelete)\b'
+
+# Commands that delete for good: a card in every mode, full access included.
+destructive_shell:
+  # The same rules a Mac has.
+  - '\brm\s+[^|;&]*-[a-zA-Z]*[rR]'
+  - '\brm\s+[^|;&]*--recursive\b'
+  - '\brm\s+[^|;&]*[*?]'
+  - '\bfind\b[^|;&]*-delete\b'
+  - '\bfind\b[^|;&]*-exec\s+rm\b'
+  - '\brsync\b[^|;&]*--delete\b'
+  - '\bgit\s+clean\s+-[a-zA-Z]*[dx]'
+  # GNU spellings and Linux programs that do the same.
+  - '\bfind\b[^|;&]*-(?:exec|execdir|ok|okdir)\s[^|;&]*\b(?:rm|unlink|shred|rmdir|truncate)\b'
+  - '\b(?:xargs|parallel)\b[^|;&]*\b(?:rm|unlink|shred|truncate)\b'
+  - '\brsync\b[^|;&]*--(?:del|remove-source-files)\b'
+  - '\bshred\b'
+  - '\bgio\s+remove\b'
+  - '\bgio\s+trash\b[^|;&]*--empty\b'
+  - '(?<![\w.-])(?:trash-empty|trash-rm|kioclient[56]?\s+(?:remove|del|emptytrash))(?![\w.-])'
+  - '\bcrontab\b[^|;&]*\s-[a-z]*r'
+  - '\bsecret-tool\s+clear\b'
+  - '\b(?:docker|podman)\b[^|;&]*\s(?:prune|rm|rmi)\b'
+  - '\bjournalctl\b[^|;&]*--vacuum'
+
+# A command the read-only check accepted is still not run unasked if it matches one of these.
+shell_mutate:
+  # The same rules a Mac has, without the programs only a Mac has.
+  - '>>?\s*(?!&|/dev/null\b|/dev/stdout\b|/dev/stderr\b)[\w./~$-]'
+  - '\b(tee|rm|rmdir|mv|cp|mkdir|touch|ln|chmod|chown|chgrp|truncate|dd|kill|pkill|killall|shutdown|reboot|crontab)\b'
+  - '\bgit\s+(commit|push|reset|checkout|clean|rm|mv|stash|merge|rebase|apply)\b'
+  - '\bpip3?\s+(install|uninstall)\b'
+  - '\bbrew\s+(install|uninstall|upgrade|reinstall)\b'
+  - '\bnpm\s+(install|uninstall|i|update)\b'
+  - '(?<![\w./-])(?:apt|apt-get|aptitude|dnf|yum|pacman|zypper|flatpak|snap|rpm-ostree|nix|dpkg|rpm)(?![\w./-])'
+  - '\b(?:systemctl|loginctl|systemd-run|gsettings|dconf|gio|nmcli|rfkill|bluetoothctl|hostnamectl|timedatectl|localectl)\b'

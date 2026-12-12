@@ -869,6 +869,8 @@ print(json.dumps({'headers': E._headers, 'history': E._history, 'raw': E._raw_em
     def test_load_save_only_adapter_import_does_not_assume_native_provenance(self):
         code = """
 import importlib, json, sys, types
+from service import hostplatform
+hostplatform.IS_LINUX = False        # the Mac app's saved mail, whatever runs this
 from service.tools import email_tools as E
 import service.tools
 adapter = types.ModuleType('service.tools.cache_store')
@@ -895,6 +897,8 @@ print('safe staged import')
     def test_registered_cold_unknown_body_is_rejected_in_staged_and_filesystem_cache(self):
         code = r'''
 import asyncio, importlib, json, sys, types
+from service import hostplatform
+hostplatform.IS_LINUX = False        # the Mac app's saved mail, whatever runs this
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from service.tools import email_tools as E, cache_store

@@ -234,6 +234,12 @@ async def execute_task(plan: TaskPlan, emit, approver, *, test_mode: bool = Fals
             return True
 
         policy = decide(tool.category, step.args, tool=step.tool)
+        # Linux: an email's account is settled before its card, and the approved email leaves
+        # from that one. Everything else keeps the step's own arguments.
+        args, unsettled = step.args, None
+        if step.effect and not test_mode and policy.tier is not Tier.DENY:
+            from service.tools.action_tools import settle_mail_send
+            args, unsettled = await settle_mail_send(tool, step.args)
         call = {"id": call_id, "name": step.tool, "args": dict(step.args),
                 "decision": policy.tier.value, "reason": policy.reason,
                 "task_id": plan.id, "task_revision": plan.revision}
@@ -247,8 +253,11 @@ async def execute_task(plan: TaskPlan, emit, approver, *, test_mode: bool = Fals
         elif policy.tier is Tier.DENY:
             raw = f"BLOCKED by safety policy: {policy.reason}"
             outcome = classify_tool_outcome(step.tool, raw, denied=True)
+        elif unsettled:
+            raw = unsettled
+            outcome = classify_tool_outcome(step.tool, raw)
         elif policy.tier is Tier.CONFIRM:
-            action = {"id": call_id, "tool": step.tool, "args": step.args,
+            action = {"id": call_id, "tool": step.tool, "args": args,
                       "reason": policy.reason, "task_id": plan.id,
                       "task_revision": plan.revision}
             if plan.intent == "email.reply":
@@ -265,7 +274,9 @@ async def execute_task(plan: TaskPlan, emit, approver, *, test_mode: bool = Fals
                 destination = (f"{requested} → {address}"
                                if requested and requested.casefold() != address.casefold()
                                else address)
-                lines = [f"To: {destination}"]
+                from service.tools.action_tools import _bound_sender
+                sender = _bound_sender(args)
+                lines = [*([f"From: {sender}"] if sender else []), f"To: {destination}"]
                 if plan.temporal.absolute_iso:
                     when = datetime.fromisoformat(plan.temporal.absolute_iso)
                     lines.append(f"When: {when:%a %b %-d at %-I:%M %p}")
@@ -295,7 +306,7 @@ async def execute_task(plan: TaskPlan, emit, approver, *, test_mode: bool = Fals
                 from service.tools.action_tools import effect_claim_scope, human_reviewed_content
                 with human_reviewed_content(bool(action.get("preview"))), \
                         access_needed.noting() as needs, effect_claim_scope():
-                    raw = await run_tool(tool, step.args)
+                    raw = await run_tool(tool, args)
                 outcome = classify_tool_outcome(step.tool, raw)
             else:
                 raw = "The user denied this action."
@@ -306,7 +317,7 @@ async def execute_task(plan: TaskPlan, emit, approver, *, test_mode: bool = Fals
                                      calls, results, finalize=False)
             from service.tools.action_tools import effect_claim_scope
             with access_needed.noting() as needs, effect_claim_scope():
-                raw = await run_tool(tool, step.args)
+                raw = await run_tool(tool, args)
             outcome = classify_tool_outcome(step.tool, raw)
         if (not test_mode and outcome.status == "succeeded"
                 and not (_verified_send(plan, raw)
@@ -332,6 +343,8 @@ async def execute_task(plan: TaskPlan, emit, approver, *, test_mode: bool = Fals
             return TaskExecution("planned", _result_text(plan, "planned"), calls, results)
         if outcome.status == "denied":
             return TaskExecution("denied", response("denied"), calls, results)
+        if unsettled:                       # no card was shown: say what to do, not "unconfirmed"
+            return TaskExecution("failed", getattr(unsettled, "question", "") or str(unsettled), calls, results)
         if outcome.status not in step.success_statuses:
             return TaskExecution("failed", response("failed"), calls, results)
         completed.add(step.id)

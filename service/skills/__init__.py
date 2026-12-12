@@ -99,6 +99,22 @@ _FRONTMATTER_RE = trust._FRONTMATTER_RE
 MAX_SKILL_MD_BYTES = 1 << 20
 MAX_BODY_CHARS = 6000
 
+
+def body_for_model(skill: "Skill") -> str:
+    """The skill's text as a turn reads it. A Linux desktop can name the person's folders in
+    another language, so the file-tidying skill is told what they are called here."""
+    if skill.name != "file-tidy":
+        return skill.body
+    from service.safety import policy
+    home = Path.home()
+    names = [str(folder.relative_to(home)) for folder in policy.linux_user_folders()]
+    if not set(names) - {"Desktop", "Downloads", "Documents", "Pictures", "Movies", "Music", "Videos"}:
+        return skill.body
+    return (skill.body + "\n\nOn this computer the person's own folders are: "
+            + ", ".join(f"`~/{name}`" for name in names)
+            + ". Use these paths in place of the English names above.")
+
+
 # Always-on style skills that shape only the messages Harbor writes for the user
 # to send (emails, texts, replies, forward notes, scheduled sends, reply
 # drafts), never Harbor's own answers. Owner decision 2026-11-10 (a04-settings#1).
@@ -862,7 +878,7 @@ def skills_context_block(user_text: str = "", active_name: str = "",
 
     for s in matched:
         out.append(f"\n--- Skill: {s.name} ---\nThe user set up this procedure "
-                   f"for requests like this one. Follow it:\n{s.body}")
+                   f"for requests like this one. Follow it:\n{body_for_model(s)}")
     return "\n".join(out)
 
 
@@ -975,7 +991,7 @@ def selected_skill_block(user_text: str = "", active_name: str = "") -> str:
     return "".join(
         f"\n--- Active skill: {skill.name} ---\n"
         "The user chose this conversational workflow. Follow it until it "
-        f"finishes or they stop it:\n{skill.body}\n"
+        f"finishes or they stop it:\n{body_for_model(skill)}\n"
         for skill in selected
     )
 

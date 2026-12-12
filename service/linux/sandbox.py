@@ -38,9 +38,6 @@ NOT_YET = "Harbor is still checking this computer's sandbox. Try again in a mome
 FAILED = "Harbor couldn't start its sandbox, so nothing was run."
 UNSURE = "Harbor's sandbox stopped with an error, and Harbor can't tell whether the command ran."
 REFUSED = 125                           # harbor_jail.py's exit code when it ran nothing; a command can use it too
-# Why commands and skills stay off here, whatever the sandbox can do: the rules that decide what
-# asks first and what is refused on Linux (service/safety/policy.py) aren't in yet. "" turns them on.
-COMMANDS_OFF = "Harbor can't run commands or skills on Linux yet."
 _RETRY_S = 30.0                         # how long a failed check stands before it is tried again
 _CHECK_S = 20.0
 _RETRY_AT_MOST_S = 900.0                # Harbor checks by itself again and again, less and less often
@@ -609,6 +606,12 @@ def check(*, only: str = "") -> Form | None:
     else:
         log.warning("no sandbox works on this computer (%s); commands, skills and documents are refused", _why)
     _announce()
+    if found:
+        for each in list(on_ready):
+            try:
+                each()
+            except Exception:  # noqa: BLE001 - one listener never stops the others
+                log.exception("a listener for the sandbox failed")
     return found
 
 
@@ -621,6 +624,10 @@ def _check_later(seconds: float) -> None:
     _timer = threading.Timer(seconds, check)
     _timer.daemon = True
     _timer.start()
+
+
+# Called, on the thread that proved it, each time a sandbox is proven (features/security.py).
+on_ready: list = []
 
 
 def _announce() -> None:
@@ -659,5 +666,11 @@ def works() -> bool:
 
 
 def full_access_allowed() -> bool:
-    """Whether Full access may be offered: only over a proven sandbox."""
-    return works()
+    """Whether Full access may be offered: only over a sandbox already proven. Never waits:
+    it is asked on the service's event loop, and proving is the background check's job."""
+    return known()[0] == "ready"
+
+
+def full_access_pending() -> bool:
+    """Whether the answer above is only "not proven yet"."""
+    return known()[0] == "checking"

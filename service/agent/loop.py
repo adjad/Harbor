@@ -162,7 +162,8 @@ _EFFECT_TARGET_ARGS = {
 }
 # Optimistic-concurrency tokens: they change after every write, so they never
 # make a second call a different action.
-_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply", "prepared"})
+_EFFECT_VOLATILE_ARGS = frozenset({"expected_revision", "expected_id", "expected_reply",
+                                   "expected_forward", "prepared"})
 
 
 def _effect_duplicate_key(tool: str, args: dict) -> str:
@@ -2286,6 +2287,22 @@ def _access_notes_scoped(function):
 _NARRATED_EVIDENCE_READS = frozenset({"daily_brief"})
 
 
+def _lock_request_scoped(function):
+    """A request to lock or sleep the computer counts for its own turn only: forgotten when
+    the turn starts and when it ends, however it ends (policy.note_lock_asked)."""
+    @wraps(function)
+    async def wrapped(*args, **kwargs):
+        from service.safety import policy
+        policy.forget_lock_asked()
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            policy.forget_lock_asked()
+    wrapped.forgets_lock_request = True
+    return wrapped
+
+
+@_lock_request_scoped
 @_meeting_redacted_return
 @_access_notes_scoped
 async def run_agent(
@@ -6494,8 +6511,8 @@ async def run_agent(
                 # approve), and an email is bound to the one saved address.
                 _no_recipient = None
                 if dec.tier is Tier.CONFIRM:
-                    from service.tools.action_tools import prepare_send_recipient
-                    args, _no_recipient = prepare_send_recipient(tool, args)
+                    from service.tools.action_tools import settle_send
+                    args, _no_recipient = await settle_send(tool, args)
                 # Settle ONE attachment before its card: a file that cannot be
                 # settled is the tool result, with no card to approve.
                 args, _save_stopped = await settle_save_card(dec.tier, name, args)

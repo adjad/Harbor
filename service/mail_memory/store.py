@@ -272,10 +272,15 @@ class Store:
 
     # --- suggestions ------------------------------------------------------------------
 
-    def add_items(self, key: str, items: list[dict], extractor: str, now: float | None = None) -> int:
+    def add_items(self, key: str, items: list[dict], extractor: str, now: float | None = None,
+                  *, known_only: bool = False) -> int:
+        """`known_only`: add nothing when the message is gone (its account was disconnected
+        while the model was reading it)."""
         now = time.time() if now is None else now
         added = 0
         with self._lock:
+            if known_only and self.message(key) is None:
+                return 0
             for it in items:
                 cur = self._db.execute(
                     "INSERT OR IGNORE INTO items(key,what,date_phrase,due,precision,evidence,suspicious,"
@@ -434,6 +439,22 @@ class Store:
             if account is None:
                 return self._db.execute("DELETE FROM fact_candidates").rowcount
             return self._db.execute("DELETE FROM fact_candidates WHERE account=?", (account,)).rowcount
+
+    def erase_account(self, account: str) -> int:
+        """Delete every message of a disconnected account and the suggestions made from it.
+        Returns how many messages went."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                for table in ("items", "fact_candidates"):
+                    self._db.execute(f"DELETE FROM {table} WHERE key IN (SELECT key FROM messages WHERE account=?)",
+                                     (account,))
+                gone = self._db.execute("DELETE FROM messages WHERE account=?", (account,)).rowcount
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return gone
 
     def account_newest(self) -> dict[str, float]:
         """Each account's newest indexed message (Mail's received time)."""

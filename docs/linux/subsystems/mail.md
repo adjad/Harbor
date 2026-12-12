@@ -170,7 +170,7 @@ confirmations before Disconnect and Reset say that the other computers are signe
 
 | Choice | Gmail scopes | Other scopes |
 |---|---|---|
-| Read | `https://www.googleapis.com/auth/gmail.readonly` | Read-only calendar, Drive and Tasks, and changing Google Tasks; Contacts once something on Linux uses it; never Docs, Sheets, Slides or Chat |
+| Read | `https://www.googleapis.com/auth/gmail.readonly` | Read-only calendar, Drive, Contacts and Tasks, and changing Google Tasks; never Docs, Sheets, Slides or Chat |
 | Read and send | `gmail.readonly`, `gmail.send` | Same |
 | Read, send, and calendar, tasks and contacts writes | `gmail.readonly`, `gmail.send` | Same, with the calendar, tasks and contacts write scopes that the calendar and contacts subsystems need |
 
@@ -340,6 +340,13 @@ native "prepare" step that asked Mail to build and discard a window becomes a pu
   reply-all; `Subject` is `Re: ` added once; `In-Reply-To` is the original `Message-ID`;
   `References` is the original `References` plus that id; `threadId` for Gmail. Gmail threads
   only when `threadId`, `References` and `In-Reply-To` and the subject all line up.
+- **One forward, one email:** `action_tools.settle_send` fetches the original before the card (`executor.prepare_forward`)
+  and seals the mailbox's own id, the account and a fingerprint. `forward_email` fetches that id again and compares. It
+  never searches by `Message-ID` after the card, because anyone can send a second email with the same one. Different
+  emails with one `Message-ID` get no card.
+- **Nothing starts late:** `Commit.begin()` also asks the action's `executors.Start`. Once `outbox.request` has answered,
+  nothing can start, and the answer is "nothing was done" instead of `unknown`. A send that hasn't started after 40 s stops and says nothing was sent.
+- **Domains:** IDNA 2008, and only a name that converts back to exactly what was shown (`domains.py`).
 - **Check on send:** the sealed envelope is what is sent, so "send equals approved" is a
   comparison of two values in Python.
 - **Receipt:** after send, read back `From`, `To`, `Cc`, `Subject` and the thread (Gmail
