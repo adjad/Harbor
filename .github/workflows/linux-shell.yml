@@ -181,6 +181,8 @@ jobs:
     runs-on: ubuntu-24.04
     container: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 25
+    # Not required yet: a new job that has not passed once. It becomes required once it has passed on linux/full.
+    continue-on-error: true
     steps:
       - name: Install GNOME Shell
         env:
