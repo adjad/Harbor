@@ -729,8 +729,10 @@ checks `GET /mode` and `/identity`, runs `harbor --version`, then uninstalls. Te
 manager run in a systemd-enabled container (`podman --systemd=always`) or a VM.
 
 **As built (2026-12-11).** The paragraph above is the plan. What runs is
-`tests/linux/packages/try_all.sh`, from the `linux-distros` job of `linux-build.yml` on every pull
-request, every push to `linux/full` and nightly from `main`: x86-64 only, in six images pinned by digest in
+`tests/linux/packages/try_all.sh`, from the `linux-distros` job of `linux-build.yml`: on every pull
+request, every push to `linux/full` and nightly from `main`, and on a push to another `linux/`
+branch without a pull request only when it changes packaging, doctor or build paths (the `plan`
+step decides). x86-64 only, in six images pinned by digest in
 `tests/linux/packages/images.txt` (the nightly run takes their newest): `ubuntu:24.04`,
 `ubuntu:26.04`, `debian:13`, `fedora:latest`, `opensuse/tumbleweed:latest` and
 `archlinux:latest`. Fedora's previous release, Alma 10, Leap 16 and aarch64 images are not run.
@@ -738,8 +740,10 @@ Each container installs the package, runs `harbor version` and `harbor doctor` a
 user, checks the compiled parts load and time zones resolve from the packaged `tzdata`, gets a
 first answer from a stand-in engine, reinstalls and removes it. The window is opened under GNOME
 Shell and KWin on virtual screens in `ubuntu:24.04` and `fedora:latest` only
-(`try_desktop.sh`), on pushes to `linux/full`, nightly, and pull requests that change the surface. Headless sway and Xvfb run on every change to the shell (`linux-shell.yml`),
-with one headless GNOME Shell, Ubuntu 24.04's GNOME 46. No job runs Weston.
+(`try_desktop.sh`), on pushes to `linux/full`, nightly, and pull requests that change the surface.
+Headless sway and Xvfb run on every change to the shell (`linux-shell.yml`), with two headless
+GNOME Shells: Ubuntu 24.04's GNOME 46 on the runner, and GNOME 50 in a pinned Ubuntu 26.04
+container (the `gnome-50` job). No job runs Weston.
 
 ## Dropped
 

@@ -6,8 +6,8 @@ Status: history. This is the design as proposed before the build, written agains
 to be wrong, it says so in a note marked **As built**:
 
 - Harbor has run on Linux: CI runs the suite and builds the package on every change, and installs
-  that package and gets a first answer in six distributions' containers; the first real machine
-  (Ubuntu 26.04, GNOME 50) ran it on 2026-12-11.
+  that package and gets a first answer in containers of six distribution images. The first report
+  from a real machine (Ubuntu 26.04, GNOME 50) is in GitHub issues 165, 166, 168, 169 and 172.
   Section 12 is still the plan for proving each claim; what runs today is in
   [build-packaging-lifecycle.md](subsystems/build-packaging-lifecycle.md), under "As built".
 - `harbor-jail` is standard-library Python (`linux/jail/harbor_jail.py`, with the rules in
