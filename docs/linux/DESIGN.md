@@ -1,9 +1,22 @@
 # Harbor for Linux: design
 
-Status: proposed design, not built. Written against `main` at `afe1e35` (Harbor 0.1.8) and
-re-checked against `1b8499a` (Harbor 0.1.10).
-Nothing here has run on a Linux machine yet; section 12 says how each claim gets proven and
-section 14 lists what is still unproven or undecided.
+Status: history. This is the design as proposed before the build, written against `main` at
+`afe1e35` (Harbor 0.1.8) and re-checked against `1b8499a` (Harbor 0.1.10). The build started on
+2026-12-11 and [BUILD_PLAN.md](BUILD_PLAN.md) rules where the two differ. Where this page is known
+to be wrong, it says so in a note marked **As built**:
+
+- Harbor has run on Linux: CI runs the suite and builds the package on every change, and installs
+  that package and gets a first answer in six distributions' containers; the first real machine
+  (Ubuntu 26.04, GNOME 50) ran it on 2026-12-11.
+  Section 12 is still the plan for proving each claim; what runs today is in
+  [build-packaging-lifecycle.md](subsystems/build-packaging-lifecycle.md), under "As built".
+- `harbor-jail` is standard-library Python (`linux/jail/harbor_jail.py`, with the rules in
+  `service/linux/sandbox.py`), not a static C or Rust helper.
+- No package carries an AppArmor profile (`SHIP_APPARMOR_PROFILE = False` in
+  `linux/packaging/build_packages.py`) until the profile has had its own review.
+- A computer with about 7 GB of memory or more and no usable GPU runs Gemma 4 E2B on the CPU
+  (`service/engine/linux/choose.py`); the "8 GB: cloud provider" rows below are the old plan.
+- The subsystem files repeat some of these; where they do, they are history on that point too.
 
 This page is the whole design. The eleven files under [subsystems/](subsystems/) carry the
 per-feature detail (every tool, endpoint and Swift file, with the Linux mechanism chosen for it).
@@ -126,7 +139,7 @@ flowchart LR
 | `harbor-shell` | Python on the distro's `python3` with PyGObject, pycairo, GTK 4, libadwaita 1.4+ and gtk4-layer-shell. Standard library, `gi` and pycairo only. | The card and every tab, the status icon, the hotkey, the edge sensor, desktop notifications, what only a GUI client may do (clipboard on GNOME, portal dialogs, AT-SPI reading, microphone capture), and the life of the service. |
 | `harbor-service` | The existing service on a bundled, relocatable CPython (python-build-standalone) with a hash-locked environment. | Everything else: agent loop, tools, memory, providers, proactive cycle, engine management, sandboxing. |
 | `llama-server` | Pinned llama.cpp build shipped in the tree. | One loaded model per process. Loading is spawning; unloading is terminating. |
-| `harbor-jail` | Small static C or Rust helper. | Applies one of two sandbox forms (section 8) and then `execve`s the shell command, skill tool or document reader. |
+| `harbor-jail` | Small static C or Rust helper. **As built:** standard-library Python, `linux/jail/harbor_jail.py`. | Applies one of two sandbox forms (section 8) and then `execve`s the shell command, skill tool or document reader. |
 | `harbor-wl-helper` | Small native Wayland client (Rust proposed). | Idle time, frontmost app and idle inhibit on Wayland compositors other than GNOME. Spawned by the service. |
 | EDS helper | System `python3` with `gi`. | Evolution Data Server calendars, tasks and address books, only when the person turns that source on. |
 | GNOME extension | Plain JavaScript (GJS), GNOME 46 and newer. | Card placement, edge sensor, panel status button, hotkey where GNOME has no portal, fullscreen awareness; later a window list (M6). |
@@ -571,7 +584,7 @@ depends on card and driver, and for several rows only the self-test can tell.
 | Intel integrated before Skylake | Mesa hasvk where the distro builds it | Self-test; expect CPU. |
 | No usable GPU, AVX2 CPU, 16 GB RAM | CPU | CPU, with the small quant. |
 | CPU without AVX2 | Cloud recommended; local run allowed | CPU. Speed unmeasured. |
-| No usable GPU and 8 GB RAM or less | Cloud provider | Not met locally (see the tiers below). |
+| No usable GPU and 8 GB RAM or less | Cloud provider | Not met locally (see the tiers below). **As built:** from about 7 GB, Gemma 4 E2B on the CPU. |
 
 The engine uses any device the Vulkan loader lists. Harbor records each device's Vulkan version and
 driver with the self-test result and asserts no minimum Mesa or driver version until M5 measures
@@ -622,14 +635,15 @@ Harbor downloads models itself (HTTPS with resume and SHA-256 pins), as oMLX did
 
 | Machine | Quant | Context | Offload |
 |---|---|---|---|
-| CPU only, 8 GB RAM | Cloud provider | — | — |
+| CPU only, 8 GB RAM | Cloud provider (**as built:** Gemma 4 E2B on the CPU) | — | — |
 | CPU only or iGPU, 16 GB RAM | Q4_K_M | 8k | iGPU only if the self-test says so |
 | 6 GB VRAM | Q4_K_M | 8k | Partial; projector and embedder on CPU |
 | 8 GB VRAM | Q4_K_M | 8k to 16k | Full; projector on CPU |
 | 12 to 16 GB VRAM, or 24 GB RAM | Q6_K | 16k | Full, with vision |
 | 24 GB VRAM or more, or 32 GB RAM | Q8_0 | 16k and up | Full |
 
-An 8 GB CPU-only machine gets a cloud provider because Harbor's tool context needs at least
+**As built,** an 8 GB CPU-only machine runs Gemma 4 E2B locally (`service/engine/linux/choose.py`).
+The plan was: an 8 GB CPU-only machine gets a cloud provider because Harbor's tool context needs at least
 8,192 tokens, and at that context the model does not fit on most 8 GB machines. The split between
 weights, KV cache and VRAM on the 6 and 8 GB rows is measured at M5.
 
@@ -671,7 +685,8 @@ writes go only where the grant says. harbor-jail has two forms, and `harbor doct
 one is active.
 
 - **Form A: bubblewrap**, where unprivileged user namespaces work. On Ubuntu 24.04 and later that
-  needs an AppArmor profile, which the `.deb` installs and the per-user archive cannot.
+  needs an AppArmor profile, which the `.deb` installs and the per-user archive cannot. **As
+  built:** no package carries it yet (`SHIP_APPARMOR_PROFILE = False`).
 - **Form B, where bubblewrap cannot start:** Landlock for files (kernel 5.13+, enabled on every
   listed distro) plus a seccomp filter that refuses creating or connecting `AF_UNIX` sockets (and
   other families the profile does not allow) and sets `no_new_privs`. Landlock only grants access,
@@ -757,7 +772,8 @@ harbor/
    Tumbleweed). On Ubuntu 24.04, Mint 22, Pop!_OS 24.04, RHEL-family 10 and Leap 16 the tree's
    own copy in `lib/` is used. Two package sources disagree about Ubuntu 25.04 and 25.10, so the
    `.deb` does not declare it there; the run-time rule in section 4 picks the system copy if one
-   is present. The `.deb` also installs the AppArmor profile that form A needs.
+   is present. The `.deb` also installs the AppArmor profile that form A needs (**as built:** not
+   yet; `SHIP_APPARMOR_PROFILE = False`).
 3. **A Flatpak, after v1, as a reduced sandboxed edition.** It brings its own GTK, so it is the
    answer for old LTS releases. Bubblewrap cannot run inside it; tool sandboxing there, the GNOME
    extension, FUSE and the GPU are confirmed only on a real build (section 14).
@@ -849,7 +865,7 @@ counts as hidden with a reason in v1, and the reason names what it waits for.
 | 1. Shared logic vectors | The Swift pure-logic checks (`DisplayGeometryChecks`, `NotchDayChecks` and the rest) export their cases as JSON. The Python ports must produce the same outputs. | macOS CI writes, Linux CI reads |
 | 2. Service suite on Linux | The existing Python tests on `ubuntu-24.04`, each classified once in a manifest as run, skip (Darwin-only, with reason) or port. New code may not add an unclassified test. | Every pull request |
 | 3. Fakes for the desktop | `python-dbusmock` for Secret Service, logind, UPower, NetworkManager, KDE Connect, the notification server and the portals. Dovecot and Radicale for accounts. A local fake OpenAI-style server for cloud mode. Hostile files for the readers and canaries for the sandbox. | Every pull request |
-| 4. Shell under real compositors, headless | The shell opens the card, takes focus, closes and reports geometry under sway headless and Xvfb with a window manager; weston headless, KWin's virtual backend and GNOME nested inside headless sway run nightly. An AT-SPI client checks names and roles in the card. | Every pull request for sway and Xvfb; nightly for the rest |
+| 4. Shell under real compositors, headless | The shell opens the card, takes focus, closes and reports geometry under sway headless and Xvfb with a window manager; weston headless, KWin's virtual backend and GNOME nested inside headless sway run nightly. **As built:** no job runs weston; GNOME Shell and KWin run in the distro job. An AT-SPI client checks names and roles in the card. | Every pull request for sway and Xvfb; nightly for the rest |
 | 5. Distro matrix | The built packages are installed in containers of each supported distro. `harbor doctor` exits with its "reduced desktop" code and names each missing piece; a cloud-mode Ask goes to the fake server. | Nightly and on release candidates |
 | 6. Engine | The CPU path runs with a tiny model (tool call, thinking off, embeddings). Vulkan runs on the software rasteriser only, which proves the plugin loads and nothing about GPUs. | Every pull request |
 | 7. Real hardware | A manual matrix before each release, with the open list in section 14 as its checklist. | Release candidates |

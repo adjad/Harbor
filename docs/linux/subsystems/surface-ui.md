@@ -404,6 +404,10 @@ It contains no logic of its own and is optional.
   later (it needs the separate `mutter-devkit` package), and `dbus-run-session gnome-shell --nested
   --wayland` on GNOME 48 and earlier, where `--devkit` does not exist (gjs.guide). Until a new
   release is listed in `shell-version`, that GNOME runs the stock (floor) experience.
+  As built (2026-12-11), this is the plan and not what runs: CI has one headless GNOME Shell, the
+  GNOME 46 that Ubuntu 24.04 ships (`tests/linux/gnome/run.sh` in `linux-shell.yml`), and the
+  distro job opens the window under GNOME Shell in `ubuntu:24.04` and `fedora:latest`. No job runs
+  each supported release.
 - **Delivery.** `extensions.gnome.org`, and a package `gnome-shell-extension-harbor` that installs to
   `/usr/share/gnome-shell/extensions`. Setup offers to enable it (DESIGN section 11).
   `org.gnome.Shell.Extensions` has `InstallRemoteExtension(uuid)` and `EnableExtension(uuid)`, but
