@@ -204,6 +204,12 @@ jobs:
         run: test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: The extension in a headless GNOME Shell 50
         run: |
+          # GNOME Shell 50 opens the system bus as it starts and stops if there is none, as in a
+          # bare container; a real desktop always has one. The ubuntu-24.04 runner of the gnome job does too.
+          test -s /etc/machine-id || dbus-uuidgen --ensure=/etc/machine-id
+          mkdir -p /run/dbus
+          dbus-daemon --system --fork
+          test -S /run/dbus/system_bus_socket || { echo "no system bus"; exit 1; }
           HARBOR_SHOT_DIR="$PWD/shots" bash tests/linux/gnome/run.sh 2>&1 | tee gnome.log
           # A paint or input path that raised on every frame (issue 169) is a failure, even if the card worked.
           if grep -E "foreign struct converter|could not find foreign type" gnome.log; then
