@@ -3,6 +3,7 @@ the workflow, the installer, the packages and `harbor doctor` use."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -53,6 +54,7 @@ def test_the_doctor_messages_it_quotes_are_in_the_code():
         ("linux", "doctor", "harbor_doctor", "checks.py"), ("service", "linux", "features", "engine.py"),
         ("service", "linux", "features", "security.py"), ("service", "linux", "sandbox.py"),
         ("service", "linux", "secrets.py"), ("service", "linux", "capabilities.py"),
+        ("service", "engine", "linux", "runtime.py"),
         ("linux", "harbor_shell", "cli.py"), ("linux", "packaging", "install.sh"),
         ("linux", "packaging", "scripts", "postinstall.sh"), (".github", "workflows", "linux-build.yml")))
     sources = re.sub(r'"\s*\n\s*"', "", sources)      # sentences split over lines
@@ -69,5 +71,13 @@ def test_the_limits_it_gives_are_the_codes():
     lock = json.loads(_text("linux", "engine.lock.json"))
     assert f"{lock['models'][0]['size'] / 1e9:.1f} GB" in DOC
     assert lock["engine"]["cuda"]["min_driver"] in DOC
-    assert "LOCAL_FLOOR_MB = 7000" in _text("service", "engine", "linux", "choose.py") and "about **7 GB**" in DOC
+    # The floor is worked out from the smallest model, so the guide's figure is the code's figure.
+    sys.path.insert(0, str(REPO))
+    from service.engine.linux import choose, layout
+    models = layout.lock().models
+    assert f"about **{choose.floor_mb(models) / 1024:.0f} GB**" in DOC
+    # The larger model on shared memory: within the share, which is about 20 GB of memory or more.
+    larger = max(models, key=lambda model: model.file.size)
+    share_gb = math.ceil(choose.footprint_mb(larger, choose.CONTEXT) / choose.SHARED_SHARE / 1024)
+    assert f"{choose.SHARED_SHARE:.0%} of the computer's memory (about {share_gb} GB" in DOC
     assert '"gir1.2-gtk-4.0 (>= 4.14)"' in _text("linux", "packaging", "build_packages.py") and "4.14" in DOC
