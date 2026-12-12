@@ -19,7 +19,7 @@ def test_metadata_is_valid():
     meta = json.loads((EXT / "metadata.json").read_text(encoding="utf-8"))
     assert meta["uuid"] == gnome.UUID == EXT.name
     assert meta["settings-schema"] == gnome.SCHEMA
-    assert meta["shell-version"] == ["46", "47", "48", "49"]
+    assert meta["shell-version"] == ["46", "47", "48", "49", "50"]
     assert meta["name"] and meta["description"]
 
 

@@ -1,0 +1,2 @@
+# security: tests whose real branch needs what Simulation QA's sandbox refuses.
+tests/test_linux_sandbox.py       # a trial's child process group, killed when it takes too long

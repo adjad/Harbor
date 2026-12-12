@@ -422,7 +422,8 @@ async def _execute_native(row: dict, action_id: str) -> None:
                "error": "The change was not confirmed; check the exact item before retrying"}
     result = unknown
     try:
-        claim = hub.store.claim_calendar_action(row["id"], kind, action_id, row["payload"])
+        claim = hub.store.claim_calendar_action(row["id"], kind, action_id, row["payload"],
+                                               expired_error=executors.TOO_LATE)
         if not claim["execute"]:
             result = claim.get("result") or unknown
             return

@@ -870,6 +870,28 @@ async def test_a_change_whose_turn_comes_too_late_is_never_sent(mine, monkeypatc
     assert json.loads(receipt)["error"] == executors.TOO_LATE    # kept as what was said, not as unknown
 
 
+async def test_a_change_claimed_after_its_time_ran_out_says_the_sentence(mine, monkeypatch):
+    """The action's own clock ran out before its turn (a busy machine): the store records it,
+    and the person and the saved receipt get the plain sentence, never the store's own words."""
+    enqueue = outbox.hub.store.enqueue_event
+
+    def ran_out(*args, **kwargs):
+        return enqueue(*args, **{**kwargs, "expires_at": time.time() - 1})
+    monkeypatch.setattr(outbox.hub.store, "enqueue_event", ran_out)
+    payload = {"title": "Lunch", "when_ts": at(26), "duration_min": 60, "location": ""}
+    said = await outbox.request("create_calendar_event", payload, 30)
+    assert (said["ok"], said["status"], said["error"]) == (False, "failed", executors.TOO_LATE)
+    await idle()
+    assert mine.sent == []
+    with assistant_store.transaction() as db:
+        receipt = db.execute("SELECT result FROM assistant_events WHERE kind='create_calendar_event'"
+                             " ORDER BY rowid DESC LIMIT 1").fetchone()[0]       # this one's
+    assert json.loads(receipt) == {"ok": False, "status": "failed", "error": executors.TOO_LATE}
+    monkeypatch.setattr(outbox.hub.store, "enqueue_event", enqueue)
+    again = await outbox.request("create_calendar_event", payload, 30)   # nothing was done: it may be asked again
+    assert again["ok"] is True and mine.sent == ["create"]
+
+
 async def test_a_change_already_sent_when_the_wait_ends_is_unknown_and_not_sent_again(mine, monkeypatch):
     sent, answered = asyncio.Event(), asyncio.Event()
     create = mine.create
