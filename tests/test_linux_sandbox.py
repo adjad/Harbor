@@ -262,7 +262,7 @@ def test_a_form_is_proven_with_the_rules_that_will_be_used(ready, monkeypatch):
     monkeypatch.setattr(S, "_shell_rules", lambda: rules)
     real = S._command
     monkeypatch.setattr(S, "_command", lambda form, argv, **given: asked.append(given) or real(form, argv, **given))
-    monkeypatch.setattr(S.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no"))
+    monkeypatch.setattr(S, "_run_child", lambda argv, **k: subprocess.CompletedProcess(argv, 1, "", "no"))
     listening = MagicMock()
     listening.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 9)
     monkeypatch.setattr(S.socket, "socket", lambda *a: listening)
@@ -544,8 +544,11 @@ def test_no_part_of_a_command_is_on_a_command_line(ready, monkeypatch):
 def test_the_helper_reads_what_it_was_handed(ready, monkeypatch):
     command = S.shell(["/bin/sh", "-c", "echo é; true"])
     monkeypatch.setattr(jail, "ORDER", command.order.fileno())
+    if not hasattr(os, "memfd_create"):         # a Mac: nothing is sealed here
+        monkeypatch.setattr(jail, "_sealed", lambda number: True)
     policy, argv = jail._order()
     assert argv == ["/bin/sh", "-c", "echo é; true"] and policy == policy_of(command)[0]
+    monkeypatch.setattr(jail, "_sealed", lambda number: True)
     for wrong in ("", "[]", "{}", '{"policy": {}, "argv": ["x"]}', json.dumps({"policy": good(), "argv": []}),
                   json.dumps({"policy": good(), "argv": "x"}), json.dumps({"policy": good(), "argv": ["a\0b"]})):
         (ready / "order").write_text(wrong)
@@ -1130,7 +1133,14 @@ def test_without_python_s_seal_numbers_a_hand_off_is_still_sealed(monkeypatch):
 
 # -- `harbor doctor`'s own process ----------------------------------------------------------------------
 
-def test_doctor_s_process_looks_at_the_sandbox_and_the_row_resolves(linux, monkeypatch):
+@pytest.fixture
+def told(linux, monkeypatch):
+    said = []
+    monkeypatch.setattr(S, "_announce", lambda: said.append(1))
+    return said
+
+
+def test_doctor_s_process_looks_at_the_sandbox_and_the_row_resolves(linux, told, monkeypatch):
     from service.linux.features import security
     monkeypatch.setattr(security.secrets, "quick_status", lambda: {"state": "ready", "detail": "ok"})
     monkeypatch.setattr(S, "_try", lambda form: "")
@@ -1138,24 +1148,72 @@ def test_doctor_s_process_looks_at_the_sandbox_and_the_row_resolves(linux, monke
     assert security.doctor()[1][2] == S.NOT_YET
     security.probe()
     assert S.known()[0] == "ready" and security.doctor()[1][2] != S.NOT_YET
+    assert told == [] and LATER == []           # nobody told, nothing planned in doctor's process
 
 
-def test_doctor_s_look_at_the_sandbox_has_a_time_limit(linux, monkeypatch):
-    import threading
+def test_doctor_s_look_plans_nothing_when_no_sandbox_works(linux, told, monkeypatch):
+    from service.linux.features import security
+    monkeypatch.setattr(S, "_try", lambda form: "no")
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    security.probe()
+    assert S.known()[0] == "missing" and told == [] and LATER == []
+
+
+def test_doctor_s_look_at_the_sandbox_has_a_time_limit(linux, told, monkeypatch):
     import time
     from service.linux.features import security
-    let_go = threading.Event()
-    monkeypatch.setattr(S, "check", lambda: let_go.wait(10))
+    tried = []
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap", "/usr/local/bin/bwrap"]))
+    monkeypatch.setattr(S, "_try", lambda form: tried.append(form) or time.sleep(0.3) or "slow")
     started = time.monotonic()
     security.probe(limit=0.2)
-    assert time.monotonic() - started < 2 and S.known()[0] == "checking"
-    let_go.set()
+    assert time.monotonic() - started < 1 and len(tried) == 1
+    assert S.known()[0] == "checking" and told == [] and LATER == [] and S._until is None
+
+
+def test_a_trial_cut_short_leaves_no_process_behind(tmp_path, monkeypatch):
+    import time
+    try:
+        runs = subprocess.run(["/bin/sleep", "0"], capture_output=True, timeout=5).returncode == 0
+    except OSError:
+        runs = False
+    if not runs:
+        pytest.skip("the sandbox does not allow running sleep")
+    pid = tmp_path / "pid"
+    monkeypatch.setattr(S, "_until", time.monotonic() + 0.5)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        S._run_child(["/bin/sh", "-c", f"sleep 30 & echo $! > {pid}; wait"])
+    assert time.monotonic() - started < 5        # nothing it started kept it waiting
+    left = int(pid.read_text())
+    for _ in range(50):
+        try:
+            os.kill(left, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the trial's own child outlived it")
+
+
+def test_a_trial_cut_short_leaves_no_folder_behind(ready, tmp_path, monkeypatch):
+    import tempfile
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+
+    def late(argv, **given):
+        raise subprocess.TimeoutExpired(argv, 0.1)
+    monkeypatch.setattr(S, "_run_child", late)
+    listening = MagicMock()
+    listening.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 9)
+    monkeypatch.setattr(S.socket, "socket", lambda *a: listening)
+    assert S._try(BWRAP) == "TimeoutExpired" and list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_doctor_looks_only_where_there_is_something_to_learn(linux, monkeypatch):
     from service.linux.features import security
     looked = []
-    monkeypatch.setattr(S, "check", lambda: looked.append(1))
+    monkeypatch.setattr(S, "check", lambda **k: looked.append(1))
     monkeypatch.setattr(S, "_found", BWRAP)
     security.probe()
     monkeypatch.setattr(S, "_found", None)
@@ -1165,3 +1223,47 @@ def test_doctor_looks_only_where_there_is_something_to_learn(linux, monkeypatch)
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     security.probe()
     assert looked == []
+
+
+# -- nothing is handed over that could still be changed -------------------------------------------------
+
+def test_an_order_that_can_not_be_sealed_is_not_handed_over(ready, monkeypatch):
+    monkeypatch.setattr(S, "F_ADD_SEALS", 1024 + 9)         # as on Linux
+    monkeypatch.setattr(S, "_seal", lambda number: False)
+    with pytest.raises(S.Unavailable, match="nothing was run"):
+        S.private_file("harbor-order", b"{}")
+    with pytest.raises(S.Unavailable):
+        S.shell(["true"])
+    assert S.private_file("harbor-report").fileno() >= 0     # empty: sealed only when it is read
+
+
+def test_a_document_that_can_not_be_sealed_is_not_read(ready, monkeypatch):
+    from service import documents
+    monkeypatch.setattr(S, "F_ADD_SEALS", 1024 + 9)
+    monkeypatch.setattr(S, "_seal", lambda number: False)
+    monkeypatch.setattr(documents, "_contained", lambda argv, workdir, **k: list(argv))
+    monkeypatch.setattr(documents.subprocess, "Popen", lambda *a, **k: pytest.fail("a reader was started"))
+    with pytest.raises(ValueError, match=documents.LINUX_NO_SANDBOX[:30]):
+        documents.read_contained("a.pdf", b"%PDF-1.4")
+
+
+def test_the_helper_refuses_an_order_that_could_still_be_changed(tmp_path, monkeypatch):
+    order = tmp_path / "order"
+    order.write_text(json.dumps({"policy": good(), "argv": ["true"]}))
+    with open(order) as given:
+        monkeypatch.setattr(jail, "ORDER", given.fileno())
+        with pytest.raises(jail.Refused, match="could still be changed"):
+            jail._order()
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="memfd and its seals are Linux's")
+def test_the_helper_takes_an_order_only_once_it_is_sealed(monkeypatch):
+    text = json.dumps({"policy": good(), "argv": ["true"]}).encode()
+    unsealed = os.fdopen(os.memfd_create("x", os.MFD_ALLOW_SEALING), "w+b", buffering=0)
+    unsealed.write(text)
+    monkeypatch.setattr(jail, "ORDER", unsealed.fileno())
+    with pytest.raises(jail.Refused, match="could still be changed"):
+        jail._order()
+    sealed = S.private_file("harbor-order", text)
+    monkeypatch.setattr(jail, "ORDER", sealed.fileno())
+    assert jail._order()[1] == ["true"]

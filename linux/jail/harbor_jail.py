@@ -526,6 +526,7 @@ def _refuse(error) -> None:
 # Linux's own numbers (include/uapi/linux/fcntl.h), for interpreters built without them,
 # such as the packaged one. Kept apart from the service's: this file imports nothing of Harbor's.
 F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1024 + 9)
+F_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1024 + 10)
 SEALED = (getattr(fcntl, "F_SEAL_WRITE", 0x8) | getattr(fcntl, "F_SEAL_GROW", 0x4)
           | getattr(fcntl, "F_SEAL_SHRINK", 0x2) | getattr(fcntl, "F_SEAL_SEAL", 0x1))
 
@@ -647,7 +648,17 @@ def _take(given: list[str]) -> None:
     os.dup2(report, REPORT)
 
 
+def _sealed(number: int) -> bool:
+    """Whether nobody can change this open file any more."""
+    try:
+        return fcntl.fcntl(number, F_GET_SEALS) & SEALED == SEALED
+    except OSError:
+        return False
+
+
 def _order() -> tuple[dict, list[str]]:
+    if not _sealed(ORDER):
+        raise Refused("what to run could still be changed")
     size = os.fstat(ORDER).st_size
     text = b""
     while len(text) < size and (more := os.pread(ORDER, size - len(text), len(text))):
