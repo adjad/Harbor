@@ -112,14 +112,23 @@ def test_brightness_scales_to_the_panel_and_reads_back(tmp_path, monkeypatch):
     assert (tmp_path / "intel_backlight" / "brightness").read_text().strip() == "48000"
 
 
-def test_brightness_below_five_is_refused_until_it_may_ask(tmp_path, monkeypatch):
+def test_brightness_below_five_is_refused_only_when_it_may_not_ask(tmp_path, monkeypatch):
     backlight(tmp_path, monkeypatch, {"b": ("raw", 100, 50)})
     Programs(monkeypatch)
     system = logind(tmp_path, "b", 100)
     use_buses(monkeypatch, system=system)
+    assert levels.LOW_BRIGHTNESS_ASKS is True          # the safety rules confirm it first
+    assert levels.set_level("brightness", 3) == "Brightness set to 3%." and system.calls
+    monkeypatch.setattr(levels, "LOW_BRIGHTNESS_ASKS", False)
+    system.calls.clear()
     said = levels.set_level("brightness", 3)
     assert said.startswith("(") and "did not change the brightness" in said and system.calls == []
     assert levels.set_level("brightness", 5) == "Brightness set to 5%."
+
+
+def test_the_rules_ask_from_the_same_brightness_this_part_does():
+    from service.safety import policy
+    assert policy._LOWEST_UNASKED_BRIGHTNESS == levels.LOW_BRIGHTNESS
 
 
 def test_brightness_falls_back_to_brightnessctl_and_to_a_reason(tmp_path, monkeypatch):
