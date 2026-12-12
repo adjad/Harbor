@@ -525,13 +525,18 @@ def _time_left() -> float:
     return _CHECK_S if _until is None else max(0.1, min(_CHECK_S, _until - time.monotonic()))
 
 
+_REAP_S = 2.0                           # how long a killed trial's output is waited for
+
+
 def _out_of_time() -> bool:
     return _until is not None and time.monotonic() >= _until
 
 
 def _run_child(argv, **given) -> subprocess.CompletedProcess:
     """A trial command in a process group of its own. When it takes too long, the whole group
-    is killed and waited for, so no helper, bubblewrap or systemd-run outlives the check."""
+    is killed and waited for, so no helper, bubblewrap or systemd-run outlives the check. That
+    wait is bounded too: something outside the group may still hold the output open, and then
+    the pipes are closed rather than read, and the trial still counts as failed."""
     child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True, **given)
     try:
@@ -539,7 +544,14 @@ def _run_child(argv, **given) -> subprocess.CompletedProcess:
     except BaseException:
         with contextlib.suppress(OSError):
             os.killpg(child.pid, signal.SIGKILL)
-        child.communicate()
+        try:
+            child.communicate(timeout=_REAP_S)
+        except subprocess.TimeoutExpired:
+            for pipe in (child.stdout, child.stderr):
+                with contextlib.suppress(OSError):
+                    pipe.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=_REAP_S)
         raise
     return subprocess.CompletedProcess(argv, child.returncode, out, err)
 

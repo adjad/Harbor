@@ -7,6 +7,7 @@ through a small interpreter, and the command lines are read.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import os
@@ -1223,6 +1224,27 @@ def test_a_trial_cut_short_leaves_no_process_behind(tmp_path, monkeypatch):
         time.sleep(0.05)
     else:
         pytest.fail("the trial's own child outlived it")
+
+
+def test_a_trial_cut_short_is_not_held_by_a_process_outside_its_group(tmp_path, monkeypatch):
+    """Something in another session that keeps the trial's output open can't make the check wait."""
+    import signal
+    import time
+    pid = tmp_path / "pid"
+    outside = ("import subprocess, sys, time; "
+               "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True); "
+               f"open({str(pid)!r}, 'w').write(str(p.pid)); time.sleep(30)")
+    monkeypatch.setattr(S, "_until", time.monotonic() + 1.5)
+    monkeypatch.setattr(S, "_REAP_S", 0.3)
+    started = time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            S._run_child([sys.executable, "-c", outside])
+        assert time.monotonic() - started < 5        # the output still open didn't keep it waiting
+    finally:
+        if pid.exists():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 def test_a_trial_cut_short_leaves_no_folder_behind(ready, tmp_path, monkeypatch):
