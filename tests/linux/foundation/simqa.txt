@@ -2,5 +2,7 @@
 tests/test_linux_notify.py
 tests/test_linux_wl_helper.py
 tests/test_linux_wording.py
+# Every real executor calls begin() before it writes, against each provider's own stand-in.
+tests/linux/foundation/test_begin_before_write.py
 # The reader of these per-part lists, over files in tmp_path.
 tests/test_linux_part_lists.py
