@@ -29,6 +29,11 @@ _PROCESS = secrets.token_hex(16)
 _PREVIEW_TTL = 10 * 60
 _IDENTITY_TTL = 10 * 60
 _LATE_WINDOW = 30 * 60
+# Linux: a day's email is tried at most this often, the first try included, and only again
+# after a try that proved nothing was sent (not_attempted). A Mac never tries again.
+_MAX_TRIES = 3
+_TRY_AGAIN = "Nothing was sent. Harbor tries again while today's delivery window is open."
+_TRIES_USED = "Nothing was sent, and Harbor won't try again today."
 _EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}")
 _CONSENT = dict(feature="daily_self_plan", generator_version=1,
                 source_scope=["calendar", "reminders", "email", "messages", "notes", "harbor", "behavior"])
@@ -98,7 +103,43 @@ class EmailStore:
         # was still running: the occurrence can never be claimed a second time.
         self._db.execute("UPDATE occurrences SET status='unknown', detail=? WHERE status='submitting' AND process!=?",
                          ("Submission was interrupted; check Mail before sending again.", process))
+        if self._linux_history():
+            self._db.execute("UPDATE occurrence_tries SET status='unknown', detail=?, finished_at=? "
+                             "WHERE status='submitting' AND process!=?",
+                             ("Submission was interrupted; check Mail before sending again.", time.time(), process))
         self._db.commit()
+
+    def _linux_history(self) -> bool:
+        """Linux keeps every try of a day's email in occurrence_tries; occurrences holds the
+        newest. A Mac's store is left as it was. Asked at call time; call with the lock held."""
+        if not hostplatform.IS_LINUX:
+            return False
+        self._db.execute("""CREATE TABLE IF NOT EXISTS occurrence_tries (
+            day TEXT NOT NULL, try INTEGER NOT NULL, status TEXT NOT NULL, claimed_at REAL NOT NULL,
+            finished_at REAL, process TEXT NOT NULL, revision INTEGER NOT NULL, recipient TEXT NOT NULL,
+            subject TEXT NOT NULL, body_hash TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(day, try))""")
+        return True
+
+    def _tries(self, day) -> int:
+        """How often this day's email was claimed. A row from before the history counts once."""
+        if self._db.execute("SELECT 1 FROM occurrences WHERE day=?", (day,)).fetchone() is None:
+            return 0
+        if not self._linux_history():
+            return 1
+        return max(1, self._db.execute("SELECT COUNT(*) FROM occurrence_tries WHERE day=?", (day,)).fetchone()[0])
+
+    def tries(self, day) -> int:
+        with self._lock:
+            return self._tries(day)
+
+    def history(self, day) -> list[dict]:
+        """Linux: every try of this day's email, oldest first. Empty on a Mac."""
+        with self._lock:
+            if not self._linux_history():
+                return []
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM occurrence_tries WHERE day=? ORDER BY try", (day,))]
 
     def close(self):
         self._db.close()
@@ -233,6 +274,10 @@ class EmailStore:
                 changed = self._db.execute("INSERT OR IGNORE INTO occurrences VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (day, current["revision"], status, scheduled_at, now, self.process, current["recipient"],
                      subject, hashlib.sha256(body.encode()).hexdigest(), detail)).rowcount
+                if changed and status == "submitting" and self._linux_history():
+                    self._db.execute("INSERT INTO occurrence_tries VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (day, 1, status, now, None, self.process, current["revision"], current["recipient"],
+                         subject, hashlib.sha256(body.encode()).hexdigest(), detail))
                 self._db.execute("DELETE FROM previews WHERE created<?", (now - _PREVIEW_TTL,))
                 self._db.execute("DELETE FROM occurrences WHERE claimed_at<?", (now - 90 * 86400,))
                 self._db.commit()
@@ -241,12 +286,50 @@ class EmailStore:
                 self._db.rollback()
                 raise
 
+    def reclaim(self, expected, day, scheduled_at, subject, body, *, now, tries):
+        """Linux: claim again a day whose newest try proved nothing was sent. Compare-and-set in
+        one write transaction: the row must still be not_attempted and tried exactly `tries`
+        times, fewer than _MAX_TRIES, so two ticks or processes can never both win. The try is
+        added to the history; the earlier ones stay as they were."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.settings()
+                if (not self._linux_history() or current != expected or current["enabled"] is not True
+                        or type(tries) is not int or not 1 <= tries < _MAX_TRIES or self._tries(day) != tries):
+                    self._db.rollback()
+                    return False
+                recent = self._db.execute("SELECT 1 FROM occurrences WHERE status IN ('submitting','submitted','unknown') AND claimed_at>?", (now - 20 * 3600,)).fetchone()
+                if recent:
+                    self._db.rollback()
+                    return False
+                digest = hashlib.sha256(body.encode()).hexdigest()
+                changed = self._db.execute(
+                    "UPDATE occurrences SET revision=?, status='submitting', scheduled_at=?, claimed_at=?, process=?, "
+                    "recipient=?, subject=?, body_hash=?, detail='' WHERE day=? AND status='not_attempted'",
+                    (current["revision"], scheduled_at, now, self.process, current["recipient"], subject, digest, day)).rowcount
+                if changed != 1:
+                    self._db.rollback()
+                    return False
+                self._db.execute("INSERT INTO occurrence_tries VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (day, tries + 1, "submitting", now, None, self.process, current["revision"], current["recipient"],
+                     subject, digest, ""))
+                self._db.commit()
+                return True
+            except BaseException:
+                self._db.rollback()
+                raise
+
     def finish(self, day, status, detail):
         if status not in {"submitted", "not_attempted", "unknown"}:
             raise ValueError("Invalid submission result")
         with self._lock, self._db:
-            self._db.execute("UPDATE occurrences SET status=?,detail=? WHERE day=? AND status='submitting' AND process=?",
-                             (status, detail, day, self.process))
+            changed = self._db.execute("UPDATE occurrences SET status=?,detail=? WHERE day=? AND status='submitting' AND process=?",
+                                       (status, detail, day, self.process)).rowcount
+            if changed and self._linux_history():
+                self._db.execute("UPDATE occurrence_tries SET status=?, detail=?, finished_at=? "
+                                 "WHERE day=? AND status='submitting' AND process=?",
+                                 (status, detail, time.time(), day, self.process))
 
     def occurrence(self, day):
         with self._lock:
@@ -258,7 +341,10 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
     """One sweep using host-supplied verified identity, composer and fakeable sender.
 
     No retry follows any claimed attempt, including an unconfirmed native
-    receipt. Source holdback is checked before claim and may recover in-window.
+    receipt, with one exception on Linux: a try that proved nothing was sent
+    (not_attempted) may be claimed again in the same day's window, up to
+    _MAX_TRIES tries in all, each kept in the store's history (EmailStore.reclaim).
+    Source holdback is checked before claim and may recover in-window.
     """
     read_clock = clock or (time.time if now is None else lambda: now)
     now = read_clock()
@@ -273,7 +359,9 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
     if day < config["start_day"]:
         return store.note("not_due", now)
     existing = store.occurrence(day)
-    if existing:
+    tries = store.tries(day) if existing else 0
+    again = bool(existing) and hostplatform.IS_LINUX and existing["status"] == "not_attempted" and tries < _MAX_TRIES
+    if existing and not again:
         return store.note(existing["status"], now)
     try:
         due = wall_time(day, config["timezone"], config["minute"])
@@ -311,7 +399,9 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
         return store.note("waiting_for_self_identity", dispatch_now)
     if not policy_allows(config["recipient"]):
         return store.note("blocked_by_policy", dispatch_now)
-    if not store.claim(config, day, due, subject, body, now=dispatch_now):
+    claimed = (store.reclaim(config, day, due, subject, body, now=dispatch_now, tries=tries) if again
+               else store.claim(config, day, due, subject, body, now=dispatch_now))
+    if not claimed:
         return store.note("already_claimed_or_settings_changed", dispatch_now)
     try:
         result = await sender("send_email", dict(
@@ -325,6 +415,8 @@ async def deliver_due(store, *, identity, compose, sender, policy_allows, now=No
         status, detail = "submitted", "Mail accepted the submission; inbox delivery is not confirmed."
     elif result.get("ok") is False and result.get("status") == "not_attempted" and result.get("dispatch_started") is False:
         status, detail = "not_attempted", "Mail submission did not start. No automatic retry today."
+        if hostplatform.IS_LINUX:
+            detail = _TRY_AGAIN if tries + 1 < _MAX_TRIES else _TRIES_USED
     else:
         status, detail = "unknown", "Submission was not confirmed; check Mail before sending again."
     store.finish(day, status, detail)
