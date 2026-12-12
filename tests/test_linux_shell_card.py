@@ -68,6 +68,22 @@ def test_opened_on_purpose_it_waits_to_be_read_until_the_person_turns_away(clock
     assert card.wait() is None, "the pointer is still on it"
 
 
+def test_losing_the_keyboard_is_turning_away_only_once_this_opening_had_it(clock):
+    card = CardState(clock)
+    card.opened("key")
+    card.focus(False)       # late word from the opening before, or a window manager that gave it no focus
+    assert card.wait() == READING_SECONDS
+    card.focus(True)
+    clock.now += 10
+    card.focus(False)       # the person turned to another window
+    assert card.wait() == 5
+    card.closed()
+    card.focus(True)        # a closed card is never "had"
+    card.opened("key")
+    card.focus(False)
+    assert card.wait() == READING_SECONDS, "having the keyboard counts for one opening only"
+
+
 def test_a_card_nobody_asked_for_goes_after_five_seconds(clock):
     card = CardState(clock)
     card.opened("attention")
@@ -521,6 +537,27 @@ def test_after_a_reset_the_card_forgets_before_anything_can_reach_the_new_servic
         loop.until(lambda: answers)
         assert answers == [""] and len(made) == again
     assert order == ["connected", "connected", left[2], "connected"], "any other restart forgets nothing"
+    service.close()
+
+
+def test_a_restart_asked_as_a_start_ends_is_a_new_start(server):
+    """Asked after the card heard "ready" and before the service thread had answered the start before it,
+    a restart used to be told that older start's answer, and nothing started again."""
+    loop, made, answers = Loop(), [], []
+    service = Service(lambda _say, _agreed: made.append(FakeLauncher(server.server_port)) or made[-1], loop.post)
+    once = service._once
+
+    def then_asked() -> str:
+        problem = once()
+        if len(made) == 1:
+            service._state = {"state": "ready"}     # as the card has it once "ready" arrived
+            service.restart(answers.append)
+        return problem
+
+    service._once = then_asked
+    service.begin()
+    loop.until(lambda: answers)
+    assert answers == [""] and len(made) == 2
     service.close()
 
 

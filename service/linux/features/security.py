@@ -43,6 +43,19 @@ def tools() -> dict[str, str]:
     return {**dict.fromkeys(TOOLS, why), "create_tool": why or NO_NEW_TOOLS}
 
 
+PROBE_S = 15.0                          # `harbor doctor` gives every area together a minute
+
+
+def probe(limit: float = PROBE_S) -> None:
+    """For `harbor doctor`'s own process, where nothing is known yet: try the sandbox now, as
+    the service does at its start, for `limit` seconds at most. Nothing is planned for later
+    and nobody is told; a trial still running then is killed and cleaned up, and the row
+    says it is still checking."""
+    from service import hostplatform
+    if hostplatform.IS_LINUX and sandbox.known()[0] == "checking":
+        sandbox.check(within=limit)
+
+
 def doctor() -> list[tuple[str, str, str]]:
     state = secrets.quick_status()
     grade = {"ready": "ok", "locked": "limited"}.get(state["state"], "missing")

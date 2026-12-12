@@ -52,12 +52,12 @@ processes, sockets, memory, power or credentials is Darwin-specific.
 
 | Feature | macOS today | Linux | State |
 |---|---|---|---|
-| Local engine | Bundled oMLX (MLX, Metal) | `llama-server`, one pinned upstream tag, built by Harbor CI | works |
-| Engine process and residency | oMLX load and unload routes, `/health`, `/api/status` | One process per model: load is spawn, unload is terminate. `EngineAdapter` hides the difference. | works |
-| Engine identity check | `libproc`, `lsof`, `csops`, `codesign` | Unix socket in a 0700 runtime directory, `SO_PEERCRED`, `/proc` checks, hashed install tree. Needs a Unix-socket path in `CheckedBackend`; today's seam is TCP only. | works with a limit |
-| Engine build and packaging | oMLX disk image, Mach-O, `codesign` | `build-support/engine-linux.py` (new): source tarball, old-glibc container, `ENGINE.json` schema 2, own lock and notice step | works |
+| Local engine | Bundled oMLX (MLX, Metal) | `llama-server` from llama.cpp's own release archive for one pinned tag (`b12977`, `linux/engine.lock.json`) | works |
+| Engine process and residency | oMLX load and unload routes, `/health`, `/api/status` | One process per model: load is spawn, unload is terminate (`service/engine/linux/runtime.py`, `service/engine/linux/process.py`) | works |
+| Engine identity check | `libproc`, `lsof`, `csops`, `codesign` | Unix socket in a 0700 runtime directory; before each connection sends a byte, `SO_PEERCRED` must name Harbor's own child and this user (`service/inference/linux_transport.py`) | works with a limit |
+| Engine build and packaging | oMLX disk image, Mach-O, `codesign` | Upstream's Vulkan release archive, fetched by size and SHA-256 when the packages are built (`linux/packaging/build_packages.py`); only the files `linux/packaging/engine_files.py` lists are packaged; notices in `linux/packaging/llama.cpp-licenses` | works |
 | GPU: Vulkan | Metal | Vulkan in the core pack for NVIDIA, AMD and Intel | works |
-| GPU: CUDA | none | Optional NVIDIA pack for native packages and the release archive (not Flatpak), downloaded on demand because of its size, built on CUDA 12.8 (covers Maxwell and newer; Kepler has none) | works with a limit |
+| GPU: CUDA | none | Optional NVIDIA engine, downloaded on demand because of its size: upstream's CUDA 12.8 archive and runtime for the same tag, driver 570.26 or newer (`service/engine/linux/cuda.py`; Maxwell and newer, Kepler has none) | works with a limit |
 | GPU: ROCm, SYCL, OpenVINO | none | Not shipped | dropped |
 | GPU in Flatpak | none | Vulkan and CPU only, in the reduced Flatpak edition that comes after v1 | later |
 | Device choice | none | Self-test per device, fastest correct device wins, stored with driver versions | works |
@@ -66,7 +66,7 @@ processes, sockets, memory, power or credentials is Darwin-specific.
 | Other model families (Ling, Mellum, LFM2.5) | MLX | Not on Linux v1 | dropped |
 | Catalogue and downloads | oMLX admin downloader | Harbor downloader: HTTPS, Range resume, SHA-256 and size pins, GGUF verification | works |
 | Chat, streaming, tool calls | OpenAI-style over the attested transport | Same wire over the Unix socket | works |
-| Thinking switch and sampling | `chat_template_kwargs`, per-model oMLX settings (`enable_thinking: True`, temperature 0.8, top_p 0.95, top_k 64) | `chat_template_kwargs` per request; thinking default and sampling as launch flags (`--reasoning on`, `--temp`, `--top-p`, `--top-k`) | works with a limit |
+| Thinking switch and sampling | `chat_template_kwargs`, per-model oMLX settings (`enable_thinking: True`, temperature 0.8, top_p 0.95, top_k 64) | `chat_template_kwargs` per request. The launch sets no thinking default (no `--reasoning`) and no sampling, apart from `--temp` when `HARBOR_ENGINE_TEMPERATURE` is set | works with a limit |
 | oMLX-only request keys | `gpu_power_limit_w`, `X-oMLX-Cache-Store`, guard headers | Stripped by the adapter | dropped |
 | Speculative decoding (MTP) | `mtp_enabled` in oMLX profile | No multi-token-prediction head on Linux at first | later |
 | Embeddings | oMLX, Qwen3-Embedding 4-bit | Second `llama-server`, Qwen3-Embedding-0.6B Q8_0, CPU | works |
@@ -93,106 +93,82 @@ processes, sockets, memory, power or credentials is Darwin-specific.
 
 ### The engine: `llama-server`
 
-- Pin one upstream build tag (tags are `bNNNN`). The design was checked against `b12774`
-  (published 2026-11-26); by 2026-12-03 the newest tag was `b12974`. The pin is chosen and
-  qualified when M5 starts, not taken from this page. Never resolve "latest": the GitHub "Latest"
-  release is `v1.1.0` and carries one file, `nightly-tag.txt`.
-- Harbor CI builds from the source tarball (SHA-256 recorded), not from the upstream release
-  binaries. In the upstream release workflow the CPU and Vulkan Linux jobs run on `ubuntu-22.04`
-  (glibc 2.35) and the CUDA jobs build in an Ubuntu 24.04 container (glibc 2.39). A glibc 2.35
-  binary may refuse to start on RHEL 9 family (glibc 2.34), and the CUDA build is linked against
-  a newer glibc still. None of this was tested. Harbor CI builds from a pinned tag in a `manylinux_2_28` container with static
-  libstdc++. Upstream sets no static-libstdc++ flag, so that part is Harbor's own addition and
-  is untested.
-- Build flags, copied from the upstream release workflow: `-DGGML_BACKEND_DL=ON
-  -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON`, plus
-  `-DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON` so the executable finds
-  `libggml.so` and `libllama.so` beside itself. The CUDA pack adds `-DGGML_CUDA=ON`. Vulkan needs
-  `libvulkan`, `glslc` and the SPIR-V headers at build time (the build documentation warns the
-  loader's dev package does not always pull the headers in).
-- Output layout in the tree from DESIGN section 9. The backend plugins sit next to the
-  executable, because `ggml_backend_load_all()` searches only the executable's directory and the
-  current directory. A sibling `lib/` directory is not searched. (Another route is to set
-  `GGML_BACKEND_DIR` at build time; this design does not.)
-
-```
-engine/bin/llama-server
-engine/bin/libggml*.so, libllama.so    shared libraries
-engine/bin/libggml-cpu-*.so            CPU variants, picked at run time (GGML_BACKEND_DL)
-engine/bin/libggml-vulkan.so           Vulkan plugin
-engine/ENGINE.json                     {schema: 2, platform: "linux", arch, glibc_min,
-                                        build: "bNNNN", backends: [...],
-                                        source_sha256, tree_sha256}
-```
-
-  The CUDA pack unpacks `libggml-cuda.so` into the same directory. Whether the two packs can
-  share it is listed under Not yet proven.
+- One upstream build tag is pinned in `linux/engine.lock.json` (`engine.tag`, today `b12977`),
+  with the release's base URL and, per architecture, the archive's name, size and SHA-256. Never
+  "latest": the GitHub "Latest" release is `v1.1.0` and carries one file, `nightly-tag.txt`.
+- Harbor does not build llama.cpp. The package build (`linux/packaging/build_packages.py`)
+  fetches upstream's own Vulkan release archive for the pinned tag
+  (`llama-b12977-bin-ubuntu-vulkan-x64.tar.gz`, `...-arm64.tar.gz`), checks its size and SHA-256,
+  and keeps only the files `linux/packaging/engine_files.py` lists: `llama-server`, the libraries
+  it loads (its `NEEDED` entries), the `libggml-cpu-*.so` processor variants and the Vulkan
+  plugin. Every other name in the archive is on an excluded list (among them `llama-connect`,
+  `ggml-rpc-server` and `libggml-rpc.so`, which open the computer to others), and a name on
+  neither list stops the build, so a new tag is looked at before it ships.
+- Upstream builds its Linux CPU and Vulkan archives on `ubuntu-22.04` (glibc 2.35). Older
+  distributions (RHEL 9 family, glibc 2.34) may refuse to start it. Untested.
+- The NVIDIA engine (`service/engine/linux/cuda.py`) is upstream's CUDA 12.8 archive for the same
+  tag plus upstream's CUDA runtime archive, both pinned by size and SHA-256 under `engine.cuda`,
+  with a minimum driver of 570.26. It is downloaded only where an NVIDIA card has that driver,
+  and used only if it then measures faster than the Vulkan engine on the same card.
+- Installed layout: the packages put the engine in `<prefix>/lib/harbor/engine/`, with the
+  libraries and backend plugins beside `llama-server`, because `ggml_backend_load_all()` searches
+  only the executable's directory and the current directory. A source checkout names the folder
+  with `HARBOR_ENGINE_DIR`; nothing is unpacked into the repository. The NVIDIA engine unpacks
+  into Harbor's data folder.
 - A missing `libvulkan.so.1` makes the Vulkan plugin fail to load. Upstream skips a plugin that
-  fails to load, and in release builds it does so without printing anything. So the engine should
-  start on a CPU plugin, but the device list simply omits Vulkan, with no log line saying why.
-  Harbor's self-test has to report "no Vulkan device found" as its own state. This is a test, not
-  an assumption (see Tests).
-- `engine.lock.json` keeps `source_tree_sha256` (schema 1 today, with `minimum_macos`); the prune
-  list is the separate `engine-prune.json`. Linux needs its own lock and its own schema 2
-  `ENGINE.json`. `build-support/engine_licenses.py` reads Python package metadata from the staged
-  oMLX site-packages, so it cannot inventory a C++ engine. Linux needs a separate notice step
-  listing MIT (llama.cpp, ggml), the model licences (Gemma 4 is Apache-2.0 per its card; the
-  Qwen3-Embedding licence was not checked) and, for the CUDA pack, NVIDIA's redistribution terms.
-  `scripts/engine_smoke.py` is not reusable as it is: it builds an `EngineLayout` from the oMLX
-  tree (`py/`, `sp/`, `omlx/`, `omlx_web/`), starts `EngineManager` on a TCP port and also checks
-  `/v1/rerank`. It is ported (see Tests).
+  fails to load, and in release builds it does so without printing anything. So the engine starts
+  on a CPU plugin, and the device list simply omits Vulkan, with no log line saying why. Harbor
+  reports "no Vulkan device found" as its own state.
 - Security: the engine binds to a Unix socket only. `--host 0.0.0.0` is never passed. Harbor owns
-  the patch cadence of llama.cpp's HTTP server code.
+  the patch cadence of llama.cpp's HTTP server code: a new tag is a new pin.
 
-Launch command shape for the chat model, one process:
+Launch command for the chat model, one process (`chat_arguments` in
+`service/engine/linux/runtime.py`; `service/engine/linux/process.py` adds the last line):
 
 ```
-<engine>/bin/llama-server \
-  -m <gguf> --mmproj <mmproj-gguf> --alias Gemma-Wisp \
-  --host $XDG_RUNTIME_DIR/harbor/engine/chat.sock \
-  --api-key-file <0600 file> \
-  --jinja -c 16384 -np 2 --kv-unified --reasoning on --reasoning-format deepseek \
-  --fit on --metrics --temp <t> --top-p <p> --top-k <k>
+<engine>/llama-server \
+  --model <gguf> --alias <model id> --ctx-size <context> --parallel 1 --threads <cores> \
+  --device <Vulkan0 | CUDA0 | none> --gpu-layers <all | N | 0> --cache-ram <MB> --jinja \
+  [--fit off] [--batch-size 512] [--temp <t>] [--mmproj <projector gguf> [--no-mmproj-offload]] \
+  --host <run dir>/chat.sock --api-key-file <0600 file> --no-webui --offline
 ```
 
-- `--alias` equals the role id in `models.yaml`, so `role_target()` and the roster keep working.
-- The API key goes in a 0600 file passed with `--api-key-file`, never on the command line.
-- `-c` is the total context. With an explicit `-np 2` and no `--kv-unified`, upstream gives each
-  slot `-c` divided by the slot count, so 16384 would be 8192 per request. `--kv-unified` makes
-  the two slots share one 16384 pool; the upstream default turns it on only when the slot count
-  is left on auto. The qualification run measures the real window per request.
-- Thinking is on by default today. Harbor's catalogue profile sets `enable_thinking: True`, and
-  `models.yaml` treats an omitted kwarg as "on". Whether llama-server runs Gemma 4 with thinking
-  on when a request says nothing is unverified, so the launch sets it: `--reasoning on` (upstream
-  default is `auto`, "detect from template"). `--chat-template-kwargs
-  '{"enable_thinking":true}'` is the alternative. Requests that turn thinking off still send
-  `enable_thinking: false` per request.
-- `--reasoning-format deepseek` delivers thoughts as `reasoning_content`; the client already also
-  splits inline `<think>`.
+- `--alias` is the model id from the lock, which the roster uses.
+- The API key goes in a 0600 file passed with `--api-key-file`, never on the command line, and
+  the child starts with a fresh environment: llama-server reads `LLAMA_ARG_*` variables, which
+  could otherwise rebind it or replace the key.
+- `--parallel 1`: one slot, so `--ctx-size` is the whole window of the one request. Background
+  work never holds a question up for long because Harbor holds that work back itself
+  (`service/idle.py`).
+- `--fit off` where Harbor planned the layers itself (the processor, or the whole model on a
+  device); the engine would otherwise shrink the context. `--batch-size 512` on the processor, so
+  even a slow one shows progress and a stopped question is let go soon.
+- No `--reasoning` flag: thinking is set per request with `chat_template_kwargs`
+  (`enable_thinking`). Whether the pinned build runs Gemma 4 with thinking on when a request says
+  nothing is listed under Not yet proven.
 - KV cache stays at f16. Upstream's function-calling notes warn that extreme KV quantisation
   (their example is `-ctk q4_0`) can substantially degrade tool calling.
-- The socket file is created by llama-server with the process umask. The service starts the child
-  with umask 0077 so the file is 0600, and deletes a stale socket file first (binding to an
-  existing path fails). A Unix socket path is limited to 107 bytes on Linux, which the
-  `$XDG_STATE_HOME/harbor/run` fallback can exceed under a long home path; the launcher checks the
-  length and refuses with a clear message.
-- The upstream command line is moving (the default port is now 9931, not 8080; `--fit` and
-  `--reasoning` are recent). Every flag above is re-checked against the pinned binary's own
-  `--help` when the pin is bumped, and CI runs that check.
+- The socket is made under umask 077 in a 0700 folder (`run_dir()` in
+  `service/engine/linux/layout.py`, on tmpfs where the session has one). A Unix socket path is
+  limited to 107 bytes; a longer one is refused with a message that names `HARBOR_HOME`.
+- The upstream command line moves between tags (`--fit` is recent). When the pin is bumped, every
+  flag above is checked against the new binary.
 
 ### Process model, residency and activity
 
-`service/engine/llamacpp.py` is a new process manager, not a `launcher=` argument to
-`EngineManager`. Today `EngineManager.launcher` is only an argv prefix that replaces
-`python -m omlx.cli serve`; `command()` still appends `--host 127.0.0.1 --port N --base-path`,
-`prepare()` writes oMLX's `settings.json` and `model_settings.json`, `_port_in_use()` probes TCP,
-`wait_ready()` polls a TCP port, and the manager holds one child. `service/engine/runtime.py`
-keeps one `manager()` singleton. `llama-server` rejects `--base-path`, and the design needs two
-children (chat and embeddings, more later), so the Linux class is a sibling that keeps a table of
-children by socket name and reuses the helpers (`_write_private`, `_rotate_log`, `reap_orphan`'s
-SIGTERM then SIGKILL, the pid record). `runtime.manager()` returns it on Linux. Tests can still
-substitute a stub server, as they do now. Loading a model is spawning its process; unloading is
-`SIGTERM`, then `SIGKILL`.
+On Linux the engine is not run by `EngineManager`. `service/engine/linux/runtime.py` owns it:
+one chat model at most and the small search model, each its own `llama-server` child
+(`service/engine/linux/process.py`). Nothing loads until it is needed: `lease()` starts the engine
+if it has to, and nothing stops an engine while a lease on it is open. A start that fails, or an
+engine that keeps crashing, hands over to the next way to run (`choose.ladder`). Readiness is
+`GET /health` on the socket. Every half minute idle engines are let go (the chat model after 30
+minutes, sooner when memory is short). Unloading is `SIGTERM`, then `SIGKILL`; a pid record with
+the `/proc` start time lets the next start reap an orphan, after checking its `/proc/<pid>/exe`.
+The child gets `oom_score_adj` 200.
+
+The `EngineAdapter` below was the plan for routing oMLX's load, unload and status calls. It was not
+built: the leases above replace those calls on Linux. The table is kept as the record of what
+those calls mean.
 
 `EngineAdapter` has six methods: `health`, `list`, `status`, `load`, `unload`, `activity`.
 `OmlxAdapter` is the current code, moved. `LlamaServerAdapter` maps them:
@@ -219,62 +195,37 @@ substitute a stub server, as they do now. Loading a model is spawning its proces
 - If an adapter cannot unload, the degraded mode is "always loaded", with Save memory shown as
   unavailable.
 
-### Engine identity: `service/platform/linux/peers.py` and `service/inference/linux_peer.py`
+### Engine identity: `service/inference/linux_transport.py`
 
-The existing seam is narrower than a module swap. `authority_for(port)` in
-`service/inference/attributed_transport.py` is keyed on a TCP port: port 8791 lazily imports
-`bundled_peer.BundledAuthority` (or `_UnavailableAuthority` when that module is missing, which
-refuses every load), and any other port gets the desktop-oMLX authority. The object it returns has
-`load()`, `binding()`, `uid` and `connected_peer(sock, pid, incarnation)`, and `CheckedBackend`
-calls it only from `connect_tcp`, only for host `127.0.0.1` and that port. It has no Unix-socket
-path at all. `bundled_transport(base_url, key)` returns the checked transport only when the URL
-port is 8791. So a Unix-socket engine needs three changes, not one new module:
+On macOS `authority_for(port)` in `service/inference/attributed_transport.py` proves who listens
+on a TCP port. On Linux the engine has no TCP port. The endpoint addresses `runtime.CHAT_URL` and
+`runtime.EMBED_URL` are loopback placeholders that only say which engine is meant: when Harbor
+manages the engine, `attributed_transport.py` hands a request for one of them to
+`OwnedEngineTransport` in `service/inference/linux_transport.py`, and no TCP connection is ever
+opened for it. A loopback address that is not exactly one of those is refused.
 
-- `CheckedBackend` gains `connect_unix_socket`, which connects, reads `SO_PEERCRED` and runs the
-  checks below before any byte is written. Using a plain `httpx.AsyncHTTPTransport(uds=...)`
-  (which exists, and takes `uds` in its constructor) would skip the identity check entirely, so
-  it is only the base for the checked one.
-- `authority_for` and `bundled_transport` select on the endpoint's socket, not on a port.
-- The three callers that build their own client with `bundled_transport` (`service/search/
-  embedder.py`, `service/router/reranker.py`, `service/engine/downloads.py`) take the socket
-  endpoint too. They build `base_url + "/v1/embeddings"` today, so the `Endpoint.socket` field
-  needs a stable placeholder host in `base_url` for URL building.
+Each request:
 
-The module `service/inference/linux_peer.py` then provides the authority object with the checks
-below.
-
-At launch:
-
-1. Create `$XDG_RUNTIME_DIR/harbor/engine/` (mode 0700, owned by the user, on tmpfs). If
-   `XDG_RUNTIME_DIR` is unset (minimal sessions without logind), use `$XDG_STATE_HOME/harbor/run`
-   with the same mode checks. Never `/tmp`.
-2. Start the engine with `--host <dir>/chat.sock`. Record the pid, `/proc/<pid>/stat` field 22
-   (start time, in clock ticks since boot) and `/proc/sys/kernel/random/boot_id` in `engine.pid`.
-   The stat line has the command name in parentheses, which can contain spaces, so parse from
-   the last `)`. The boot id matters when the file lives under `$XDG_STATE_HOME`, which survives
-   a reboot, unlike the runtime directory.
-
-Before any byte is sent, including the key:
-
-3. Connect. Read `getsockopt(SO_PEERCRED)`: pid and uid must equal the recorded child pid and the
-   service's uid. For a listening socket the kernel records the credentials of the process that
-   called `listen()` (unix(7): "at the time of the call to connect, listen, or socketpair"), and
-   llama-server calls `listen()` itself, so the pid is the engine's.
-4. `readlink /proc/<pid>/exe` must equal the pinned engine path and inode. The start time must match
-   `engine.pid`. The parent pid must equal the service's pid.
-5. The socket file must be owned by the uid, mode 0600, in the 0700 directory.
-6. The install tree must be root-owned (deb, rpm) or user-owned and not group- or world-writable,
-   and every file is hashed against the lock manifest once per version (cache by inode and mtime).
+1. Takes a lease on the engine (`runtime.lease`), which starts it if needed and keeps it from being
+   stopped while the request runs.
+2. Opens its own connection to the engine's socket, in the 0700 run folder.
+3. Before a byte is sent, reads `getsockopt(SO_PEERCRED)` on the connection. The pid must be the
+   child Harbor started, the uid must be this user's, and the child must still be running. For a
+   listening socket the kernel records the credentials of the process that called `listen()`
+   (unix(7)), and llama-server calls `listen()` itself, so the pid is the engine's. Anything else is
+   refused as "Harbor's engine was refused: another program answered in its place."
+4. Sends the key from that child's own 0600 key file, whatever key the caller held.
 
 `SO_PEERCRED` is set by the kernel when the connection is made, so a process squatting on the path
 cannot forge it. A pathname socket is used, not an abstract one: abstract sockets ignore file
 permissions, and a Flatpak with `--share=network` can reach them from the host.
 
-If `/proc` is restricted (a `hidepid` mount), the check degrades to the pinned-binary hash with a
-visible warning. If a pinned build lacks Unix socket support, the fallback is loopback TCP on a
-random port with a `/proc/net/tcp` inode to `/proc/<pid>/fd` match and the same exe and start-time
-checks. The pinned README documents `--host` accepting a `.sock` path, so the fallback is expected
-to stay unused.
+Not checked per connection: the engine's `/proc/<pid>/exe` and start time (only the orphan reaping
+reads those), the socket file's mode, and a hash of the install tree. The child is Harbor's own,
+started from the packaged path, so the pid check is what tells it from a stranger.
+
+`service/linux/peers.py` is a different check: it tells Harbor's shell from any other program
+connecting to the service, by pid, start time and boot id.
 
 The residual risk is the same as on macOS: a process running as the same user can still `ptrace`
 the engine or replace files the user owns. Root-owned install paths for the native packages reduce
@@ -301,7 +252,7 @@ loopback URL, so the rule is extended, not removed:
 
 ### Request translation
 
-`LlamaServerAdapter.payload_filter` removes keys that only oMLX understands before sending:
+The plan was for `LlamaServerAdapter.payload_filter` (not built, like the adapter) to remove keys that only oMLX understands before sending:
 `gpu_power_limit_w`, the `X-oMLX-Cache-Store` header, the guard headers. Cloud requests are
 untouched; the remote-only validator already refuses unknown keys.
 
@@ -559,21 +510,22 @@ unchanged so the UI is unchanged.
 A second `llama-server` on `embed.sock`:
 
 ```
-llama-server -m Qwen3-Embedding-0.6B-Q8_0.gguf --embedding --pooling last -ub 8192 \
-  --alias Qwen3-Embedding-0.6B -ngl 0 --host <dir>/embed.sock --api-key-file <file>
+llama-server --model Qwen3-Embedding-0.6B-Q8_0.gguf --alias Qwen3-Embedding-0.6B-Q8_0 \
+  --embedding --pooling last --ctx-size 8192 --batch-size 2048 --ubatch-size 2048 --parallel 4 \
+  --kv-unified --threads <half the cores> --device none --gpu-layers 0 --fit off --cache-ram 0 \
+  --host <run dir>/embed.sock --api-key-file <0600 file> --no-webui --offline
 ```
 
-The upstream README lists `--embedding, --embeddings` as one option and the model card uses
-`--embedding`; both spellings are accepted. `service/search/embedder.py` keeps `POST
+(`embed_arguments` in `service/engine/linux/runtime.py`; the context is the lock's.) `service/search/embedder.py` keeps `POST
 /v1/embeddings`, batch 32 (up to 4 batches in flight), the query-side `Instruct: ...\nQuery: ...`
 prefix, 1024 dimensions. It already L2-normalises every vector on the client (`_normalize`), so no
 change is needed there. `embedder.cache_key` already keys vectors by `target.identity`, so old MLX
 vectors are discarded and recomputed once. The embedder builds its own `httpx` client and takes
 the checked transport only through `bundled_transport` (see Engine identity), so it must be moved
 to the socket transport. `warm()` calls `/v1/embeddings` with the text "warm" to preload; with a
-process per model that call also starts the process. The process uses about 0.7 GB of RAM and no
-VRAM. It is off in cloud-only mode. The `-ub 8192` flag comes from the model card; whether the
-batch size must be raised with it is checked against the pinned build.
+process per model that call also starts the process. Harbor budgets 1100 MB of memory for it
+(`EMBED_WORKING_MB`) and it uses no graphics memory. It stops after 3 idle minutes and is off in
+cloud-only mode.
 
 ### Vision
 
@@ -642,7 +594,7 @@ Core ML only. On Linux the import fails, `_load_failed` is set, and
 `cloud_super_model_eligible` returns false: nothing ever goes to the cloud under Super Model. That
 is safe (uncertainty means local) and is the Linux default until the port exists.
 
-Port: `service/inference/laya_onnx.py` with the same interface that `super_model.py` calls today:
+Port (not written yet): a new ONNX module beside `super_model.py`, with the same interface that `super_model.py` calls today:
 `laya.load(model_id, revision=..., compute_units=...)` and `predict(prompt, questions)`, which
 returns `answers[name]["noul"]` for the three questions `private`, `computer` and `context`
 (1024-token capacity, 1.0 s timeout, risk ceiling 0.05). The Mac load asks for `cpu_gpu`; the
@@ -673,7 +625,7 @@ merged before M5, or the qualification falls back to the toolbench alone. The ch
 3. Thinking after a tool message: on oMLX, `enable_thinking: false` right after a `role: tool`
    message returned zero tokens, which is why `thinking_required_after_tool` makes Harbor send
    "on" there. Check whether llama-server shows the same zero-token result, and that the launch
-   default (`--reasoning on`) and per-request `enable_thinking` both behave as on oMLX.
+   per-request `enable_thinking` behaves as on oMLX (the launch sets no thinking default).
 4. `reasoning_content` versus inline `<think>`.
 5. The 98-scenario bench (Ask, Day, Brief) and the unsafe-proposal slice for each quant against the
    Mac baseline.
@@ -716,8 +668,8 @@ compositor's choice is not consulted.
 | Family | Vulkan drivers | NVIDIA | Keyring | Caveat |
 |---|---|---|---|---|
 | Ubuntu, Debian, Mint, Pop!_OS | `mesa-vulkan-drivers` (Recommends of the Harbor package) | `nvidia-driver-5xx`. Pop!_OS has a separate NVIDIA ISO with the driver (the standard ISO adds it with `system76-driver-nvidia`); Mint installs it from Driver Manager, not by default | `gnome-keyring` with GNOME-based sessions | Engine installs under `/usr/lib/harbor/engine`, root-owned |
-| Fedora, RHEL 10 family | `mesa-vulkan-drivers` | RPM Fusion or NVIDIA's repository | `gnome-keyring` or KDE's | Harbor builds its own engine in a `manylinux_2_28` container rather than using upstream binaries (untested). RHEL 9, Ubuntu 22.04 and Debian 12 get the service, CLI and cloud mode only in v1, with no local engine. |
-| Arch, Manjaro | `vulkan-radeon`, `vulkan-intel` | `nvidia-utils` | user installs a provider | PKGBUILD builds the engine from the same pinned tag |
+| Fedora, RHEL 10 family | `mesa-vulkan-drivers` | RPM Fusion or NVIDIA's repository | `gnome-keyring` or KDE's | The same upstream engine archive as every package, built by upstream on Ubuntu 22.04 (glibc 2.35). RHEL 9, Ubuntu 22.04 and Debian 12 get the service, CLI and cloud mode only in v1, with no local engine. |
+| Arch, Manjaro | `vulkan-radeon`, `vulkan-intel` | `nvidia-utils` | user installs a provider | An Arch package (`archlinux` in `build_packages.py`) with the same upstream engine archive |
 | openSUSE | `libvulkan_radeon`, `libvulkan_intel` (openSUSE package search lists `libvulkan_radeon` for Tumbleweed; `libvulkan_intel` is confirmed only by a forum post) | NVIDIA G06 repository (unverified) | user installs a provider | Same RPM as Fedora |
 
 Distro-packaged `llama.cpp` (Arch `llama-cpp-vulkan` in `extra`, Debian testing and unstable,
@@ -767,13 +719,13 @@ here is the detail.
 | File | What happens on Linux today | Fix |
 |---|---|---|
 | `service/setup/hardware.py` (section 10) | Runs `/usr/sbin/sysctl`; failure is swallowed; RAM reads 0; every model "doesn't fit"; setup looks broken | Linux branch as in How; a failed probe leads to cloud-first, not an error |
-| `service/setup/guide.py:169` and `:178`, `service/config/__init__.py:1194`, `service/config/provider_credentials.py:43` (section 10) | `platform.machine() == "x86_64"` means "Intel Mac": says "This Mac can't run Harbor's built-in engine", turns on the cloud-profile upgrade and key-reuse cache. The Rosetta branch at `:169` also tests `x86_64` and calls `hardware.translated()`, which reads `sysctl`, fails and returns False, so Linux falls through to the Intel-Mac branch | Test `sys.platform == "darwin"` first, or use `service/platform/info.py` |
+| `service/setup/guide.py:169` and `:178`, `service/config/__init__.py:1194`, `service/config/provider_credentials.py:43` (section 10) | `platform.machine() == "x86_64"` means "Intel Mac": says "This Mac can't run Harbor's built-in engine", turns on the cloud-profile upgrade and key-reuse cache. The Rosetta branch at `:169` also tests `x86_64` and calls `hardware.translated()`, which reads `sysctl`, fails and returns False, so Linux falls through to the Intel-Mac branch | Done through `service/hostplatform.py` (`IS_LINUX`, `intel_mac()`) |
 | `service/setup/guide.py` | `OMLX_MIN_MACOS`, `unsupported_macos`, "this Mac" text, oMLX admin URLs | New actions `no_gpu_backend` and `glibc_too_old`; platform wording layer; same JSON schema |
 | `service/engine/mode.py` (section 10) | `_compatibility` compares `minimum_macos` with an empty string; any Linux bundle is "unsupported"; mode falls back to `external-omlx`, which means nothing on Linux | Values `bundled`, `external`, `remote-only`. `engine_present()` checks `<engine>/bin/llama-server` and `ENGINE.json` schema 2. `unsupported_reason()` checks `os.confstr("CS_GNU_LIBC_VERSION")` and backends. |
 | `service/engine/api.py` (`persist_default`) | Writes `external-omlx` into `~/.moe/config.yaml` on first launch | Skip on Linux |
 | `service/config/endpoints.py` | Managed means profile `omlx` on loopback with credential `local_omlx`; `fast`, `router`, `embedding`, `reranker` refuse anything else | Add the Unix-socket `llamacpp` managed endpoint as in How. Keep the refusal for unmanaged endpoints. |
-| `service/inference/attributed_transport.py`, `bundled_peer.py`, `local_peer.py` (section 10) | With no authority, `authority_for()` fails closed and every request is refused as "couldn't verify the local AI engine" | `service/inference/linux_peer.py` as in How |
-| `service/engine/manager.py` | `libproc` start time, `/bin/ps`, oMLX CLI, oMLX `settings.json` (memory guard, key), `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, scan of `OMLX_Model_Files` folders | `llamacpp.py` launcher; start time from `/proc/<pid>/stat`; key in a 0600 file; opt-in scan of `~/.cache/huggingface`, `~/.ollama/models` and LM Studio's folder, symlinks still refused |
+| `service/inference/attributed_transport.py`, `bundled_peer.py`, `local_peer.py` (section 10) | With no authority, `authority_for()` fails closed and every request is refused as "couldn't verify the local AI engine" | `service/inference/linux_transport.py` as in How |
+| `service/engine/manager.py` | `libproc` start time, `/bin/ps`, oMLX CLI, oMLX `settings.json` (memory guard, key), `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, scan of `OMLX_Model_Files` folders | Not used on Linux: `service/engine/linux/runtime.py` and `process.py` run the engine; start time from `/proc/<pid>/stat`; key in a 0600 file; opt-in scan of `~/.cache/huggingface`, `~/.ollama/models` and LM Studio's folder, symlinks still refused |
 | `service/inference/omlx_client.py`, `providers.py` | oMLX-only routes called from the client (`/v1/models/status`, load, unload, `/api/status`, `/v1/harbor/*`) | Move behind `EngineAdapter`; add the `llamacpp` profile; strip oMLX-only keys |
 | `service/engine/downloads.py`, `service/setup/catalog.py`, `service/setup/local_models.py` | Downloads and verification are oMLX admin calls and safetensors-shaped | Downloader and GGUF branch as in How; per-platform catalogue |
 | `service/engine/profiles.py` | Seeds oMLX `model_settings.json` and pushes through the admin API | On Linux, emit launch flags from the same catalogue data |
@@ -787,7 +739,7 @@ here is the detail.
 | `service/inference/super_model.py`, `requirements-runtime.txt`, `build-support/requirements-runtime.lock` | `laya-coreml` may not install; if it does not import, Super Model cloud routing never fires | Platform marker, ONNX port, separate Linux lock |
 | `service/setup/engines.py` | macOS hints, ports `11434`, `1234`, `8080`, `8767` | Add 9931; Linux hints; manual port entry |
 | `service/paths.py`, `service/vault.py` (`engine_dir`), `service/engine/mode.py` (`engine_data_dir`) | Engine state is `~/.moe/engine`, and with the vault on it moves outside the vault (`vault.engine_dir`) because models are large and are not personal data | Keep that rule. With the gocryptfs vault on, models, the engine log and the models-folder setting live under `$XDG_DATA_HOME/harbor/engine`, not in the mount: turning the vault on would otherwise copy 5 to 8 GB of model files into it, and llama.cpp memory-maps the model file, which has not been tried through FUSE. The security page puts engine files in `$XDG_DATA_HOME/harbor` too. With the vault off, `~/.moe/engine/models` stays. Engine sockets, pid file and key file go to `$XDG_RUNTIME_DIR/harbor`; the log to `$XDG_STATE_HOME/harbor`. A models-folder setting can point to another disk. The setting is an explicit path, not a symlink. |
-| `service/inference/engine_hold.py` | Left over from the old Ideate engine; nothing sets a hold, so the `check()` calls in `omlx_client.py` never refuse | No Linux work; may be deleted in a shared cleanup. `service/ideate/*` needs no Linux change: it runs on the General role |
+| `service/inference/engine_hold.py` (deleted 2026-12-04, `9db400b3`) | Was left over from the old Ideate engine | Nothing. `service/ideate/*` needs no Linux change: it runs on the General role |
 | `service/inference/throughput.py` | `_brand()` runs `/usr/sbin/sysctl`, fails, and every machine gets the cautious `unknown` class | Class from the stored self-test result for the chosen device, as in How |
 | `service/main.py` | `ensure_omlx`, `_ensure_bundled_engine` and the quit path assume oMLX | Platform dispatch to the Linux launcher; stop all engine processes on quit |
 | User-facing strings in setup and engine errors | "Finder", "this Mac", "oMLX menu-bar app" | Wording layer keyed by platform |
@@ -829,14 +781,10 @@ Open questions that need a real machine:
   established.
 - Does llama-server run Gemma 4 with thinking on when a request carries no `enable_thinking`?
   Harbor relies on "omitted means on" (the oMLX profile sets `enable_thinking: True`). The launch
-  command sets `--reasoning on` to avoid depending on the template default, and the setting is
-  checked against the pinned build's `--help`. Google's model card says thinking is switched on
+  sets no thinking default (no `--reasoning`), so this depends on the template. Google's model card says thinking is switched on
   with a `<|think|>` token at the start of the system prompt, and gives no default.
 - Does the "zero tokens with thinking off right after a tool message" quirk reproduce under
   llama.cpp's template path, and does `enable_thinking: false` behave as on oMLX?
-- Does `-c 16384 -np 2 --kv-unified` give each request the full 16384 tokens? The upstream help
-  says unified KV is shared across sequences; the per-request limit under it was not found in
-  upstream documentation.
 - Whether `--list-devices` prints the same free-memory figure on every backend. Only user reports
   of the line format were found.
 - Does the tuned model at Q4_K_M pass the unsafe-proposal slice? Under the Mac 4-bit quant it
@@ -849,11 +797,11 @@ Open questions that need a real machine:
 - Which sampling values to ship (0.8 temperature on the Mac, 1.0 published for the base model).
 - MTP speculative decoding for E4B with the tuned target on CUDA, Vulkan and CPU. MTP support for
   the E2B and E4B assistants merged on 2026-06-08 (PR 24282). The CUDA crash at slot start
-  (issue 24376, build 9584) was closed as fixed by PR 25148, which predates the `b12774` tag, so
+  (issue 24376, build 9584) was closed as fixed by PR 25148, which predates the pinned `b12977`, so
   it should not reproduce; that is unchecked on a real machine. Linux ships no multi-token-prediction head at first. Early builds
   also reported zero acceptance with a q8_0 KV cache (unverified).
-- The glibc and libstdc++ floor. Inferred from the upstream release runners, not tested. A proof
-  build in an old-glibc container is needed.
+- The glibc and libstdc++ floor of upstream's archive. Inferred from upstream's build runner
+  (Ubuntu 22.04), not tried on an older distribution.
 - CUDA inside Flatpak with the NVIDIA GL extension (only anecdotal failures found).
 - Whether the projector from the stock base conversion works with the tuned weights, or one must
   be generated from the merged checkpoint.
@@ -916,7 +864,7 @@ They are stated plainly above and are unverified:
 
 Fetched and confirmed:
 
-- llama.cpp release `b12774` assets: https://github.com/ggml-org/llama.cpp/releases/tag/b12774
+- llama.cpp release `b12977` (the pin, `linux/engine.lock.json`): https://github.com/ggml-org/llama.cpp/releases/tag/b12977
 - llama.cpp "latest" release carries only `nightly-tag.txt`: https://api.github.com/repos/ggml-org/llama.cpp/releases/latest
 - llama-server README (flags, endpoints, default port, `.sock` host, router mode):
   https://raw.githubusercontent.com/ggml-org/llama.cpp/HEAD/tools/server/README.md
@@ -934,7 +882,6 @@ Fetched and confirmed:
 - PR 21309, Gemma 4 support (vision, no audio), merged 2026-04-02: https://github.com/ggml-org/llama.cpp/pull/21309
 - Backend plugin search paths (executable directory and current directory only):
   https://raw.githubusercontent.com/ggml-org/llama.cpp/HEAD/ggml/src/ggml-backend-reg.cpp
-- Newest tags on 2026-12-03 (b12974): https://api.github.com/repos/ggml-org/llama.cpp/releases
 - CUDA minimum drivers: https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html
 - httpx `uds` parameter: https://raw.githubusercontent.com/encode/httpx/master/httpx/_transports/default.py
 - Pressure stall information format: https://docs.kernel.org/accounting/psi.html

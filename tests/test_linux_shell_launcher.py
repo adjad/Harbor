@@ -736,8 +736,9 @@ def test_start_refuses_a_home_folder_others_can_write_and_does_not_repair_it(set
     moe = tmp / "home" / ".moe"
     moe.mkdir()
     moe.chmod(0o775)
-    with pytest.raises(LaunchError, match="only this user can write"):
+    with pytest.raises(LaunchError, match="only this user can write") as refused:
         Launcher(settings).start()
+    assert str(refused.value).endswith(f"close it with: chmod 700 {moe}")
     assert stat.S_IMODE(moe.stat().st_mode) == 0o775
     assert not (record / "service.json").exists()
     moe.chmod(0o755)                           # readable by others, not writable: closed, then used

@@ -261,3 +261,31 @@ def test_an_answer_that_takes_focus_is_not_selected():
     bounds = label.get_selection_bounds()
     assert not (bounds and bounds[0])
     window.destroy()
+
+
+def test_without_the_cairo_bridge_every_icon_and_the_orb_still_draw(monkeypatch):
+    """What PyGObject 3.5x without its cairo module does (issue 169): GTK's own paths instead."""
+    from harbor_shell.kit import icons, paint
+
+    def refuse(_rect):
+        raise TypeError("Couldn't find foreign struct converter for 'cairo.Context'")
+
+    monkeypatch.setattr(paint, "_bridge", True)
+    monkeypatch.setattr(Gtk.Snapshot, "append_cairo", lambda _self, rect: refuse(rect), raising=False)
+    for name in icons.ICONS:
+        snapshot = Gtk.Snapshot()
+        paint.draw_icon(snapshot, 24, 24, lambda cr, n=name: icons.draw(cr, n, 24, (1, 1, 1, 1)))
+        node = snapshot.to_node()
+        assert node is not None, name
+        bounds = node.get_bounds()
+        assert bounds.get_width() > 0 and bounds.get_x() >= -2 and bounds.get_x() + bounds.get_width() <= 26, name
+    assert paint._bridge is False
+    orb = w.Orb(28)
+    window = shown(w.hbox(w.icon("done", 24), orb))
+    shot.settle(100)
+    snapshot = Gtk.Snapshot()
+    Gtk.WidgetPaintable.new(orb).snapshot(snapshot, 28, 28)
+    node = snapshot.to_node()
+    assert node is not None and node.get_bounds().get_width() > 20, "the orb's glow is drawn"
+    window.destroy()
+

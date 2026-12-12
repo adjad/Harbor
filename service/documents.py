@@ -455,7 +455,11 @@ def read_contained(name: str, data: bytes, *, timeout: float = _EXTRACT_TIMEOUT_
     try:
         command = _contained([sys.executable, "-I", "-B", "-c", _CHILD, PurePath(name or "").name[:200], "large"], None)
         from service.linux import sandbox
-        with sandbox.private_file("harbor-document", data) as given:       # never on disk
+        try:
+            handed = sandbox.private_file("harbor-document", data)          # never on disk
+        except sandbox.Unavailable:
+            raise ValueError(LINUX_NO_SANDBOX) from None
+        with handed as given:
             child = subprocess.Popen(command, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      env={**_CHILD_ENV, "HOME": "/", "TMPDIR": "/tmp"}, start_new_session=True,
                                      **getattr(command, "given", {}))

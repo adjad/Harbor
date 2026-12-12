@@ -192,17 +192,35 @@ def write_secret(path: Path, value: str) -> None:
         os.close(fd)
 
 
+def moe_refusal(home: Path) -> str | None:
+    """Why <home>/.moe stops Harbor from starting, or None. `harbor doctor` asks the same.
+
+    A ~/.moe that other accounts can write is refused, never closed and then used: what
+    they may have put in it would be trusted. Ubuntu's umask 002 makes a folder the user
+    makes by hand 0775, so the refusal says how to close it."""
+    parent = home / ".moe"
+    try:
+        info = parent.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        return f"{parent} must be a directory of this user that only this user can write"
+    if info.st_mode & 0o022:
+        return (f"{parent} must be a directory of this user that only this user can write. "
+                f"Other accounts can change it now; close it with: chmod 700 {parent}")
+    return None
+
+
 def credential_generation(home: Path) -> str:
     """The value the service's recovery gate will read from <home>/.moe
     (service/config/quarantine.py RecoveryGate.generation). The frame and
     HARBOR_CREDENTIAL_GENERATION must both carry it, or the service refuses to start."""
     parent = home / ".moe"
-    try:
-        info = parent.lstat()
-    except FileNotFoundError:
+    if not os.path.lexists(parent):
         return "absent"
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise LaunchError(f"{parent} must be a directory of this user that only this user can write")
+    refusal = moe_refusal(home)
+    if refusal is not None:
+        raise LaunchError(refusal)
     if (parent / ".helper-transaction.json").exists():
         raise LaunchError("a credential recovery is in progress; Harbor cannot start until it finishes")
     try:

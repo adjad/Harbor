@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the extension in a headless GNOME Shell and checks it (ubuntu-24.04: GNOME Shell 46).
+# Runs the extension in a headless GNOME Shell and checks it (ubuntu-24.04: GNOME Shell 46; ubuntu:26.04: 50).
 # Needs: gnome-shell mutter dbus-x11 dconf-service libglib2.0-bin python3-gi gir1.2-gtk-4.0 xvfb
 # HARBOR_GNOME_MODE=headless|nested picks one way to start the shell; the default tries headless, then nested.
 set -euo pipefail
@@ -28,8 +28,13 @@ inner() {
   # "Screen Lock disabled" would cover the card in the pictures.
   gsettings set org.gnome.desktop.notifications show-banners false
   # --unsafe-mode lets drive_extension.py pretend a finger and a mouse from inside the shell.
+  # GNOME 50 has no X11 at all, and may no longer take the options that turned it off.
+  only_wayland=()
+  for option in --wayland --no-x11; do
+    if gnome-shell --help 2>&1 | grep -q -- "$option\b"; then only_wayland+=("$option"); fi
+  done
   case "$mode" in
-    headless) gnome-shell --unsafe-mode --headless --wayland --no-x11 --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
+    headless) gnome-shell --unsafe-mode --headless "${only_wayland[@]}" --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
     nested) gnome-shell --unsafe-mode --nested --wayland --virtual-monitor 1440x900 >"$HARBOR_SHELL_LOG" 2>&1 & ;;
   esac
   shell_pid=$!
@@ -38,6 +43,9 @@ inner() {
     if [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && gdbus call --session --dest org.freedesktop.DBus \
         --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.gnome.Shell 2>/dev/null | grep -q true; then
       export WAYLAND_DISPLAY=wayland-0
+      # The service's idle reading (service/linux/signals.py): the method is GetIdletime, lower-case t.
+      echo "GNOME's idle time: $(gdbus call --session --dest org.gnome.Mutter.IdleMonitor \
+        --object-path /org/gnome/Mutter/IdleMonitor/Core --method org.gnome.Mutter.IdleMonitor.GetIdletime 2>&1)"
       python3 "$here/drive_extension.py" || return 1
       GTK_A11Y=none XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland python3 "$here/../shell/drive_card.py" \
         --rung gnome --shot "python3 $here/shot.py {}" --out "$HARBOR_SHOT_DIR" \

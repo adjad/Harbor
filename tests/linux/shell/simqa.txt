@@ -1,3 +1,4 @@
+tests/test_linux_kit_paint.py
 tests/test_linux_pages_ask.py
 tests/test_linux_pages_search.py
 tests/test_linux_shell_card.py
