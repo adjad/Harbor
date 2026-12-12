@@ -14,8 +14,8 @@ tests/linux/pages/test_settings_accounts.py
 tests/linux/pages/test_settings_models.py
 tests/linux/pages/test_settings_vault.py
 tests/linux/pages/test_setup.py
-tests/test_linux_pages_wording.py
+tests/test_linux_wording_for_pages.py
 tests/test_linux_study_key.py
 tests/test_linux_reset_says.py
-tests/test_linux_pages_meet_routes.py
-tests/test_linux_pages_features.py
+tests/test_linux_meet_routes_for_pages.py
+tests/test_linux_routes_for_pages.py
