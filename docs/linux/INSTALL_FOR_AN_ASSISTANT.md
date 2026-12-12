@@ -111,8 +111,9 @@ older or missing, stop and tell the person.
   the program itself and its download take more. If less than **8 GB** is free in the home folder,
   stop and tell the person.
 - Memory: below about **7 GB** of total memory (`free -h`, the "total" column), Harbor offers no
-  local model. Stop and tell the person. Harbor's larger model is only offered with about 15 GB or
-  more.
+  local model. Stop and tell the person. Harbor's larger model is offered on a graphics card it fits
+  on; on the processor or built-in graphics only once Harbor has measured it answers quickly enough
+  and it takes no more than 30% of the computer's memory (about 20 GB of memory or more).
 
 ### Graphics
 
@@ -365,7 +366,7 @@ Each row `harbor doctor` can show, when it is not ✓:
 | Window | "No screen in this session" | Your shell has no display (SSH). Not a fault: the person opens Harbor from their desktop. |
 | Local model | "Harbor is still looking at this computer." | Run `harbor doctor` again in a few seconds. |
 | Local model | "No model is downloaded yet." | See section 4. |
-| Local model | "This computer doesn't have enough memory for a local model." | Below about 7 GB of memory. Tell the person; Harbor can use a cloud provider instead, which the person sets up in Harbor's Settings with their own key. |
+| Local model | "Harbor's smallest model needs a computer with about … GB, so that your other programs keep enough to run smoothly." | Below about 7 GB of memory. Tell the person; Harbor can use a cloud provider instead, which the person sets up in Harbor's Settings with their own key. |
 | Local model | limited, with a speed | Answers will be slow on this computer. Tell the person. |
 | Graphics | "… didn't pass Harbor's test, so the processor is used. A newer graphics driver may fix it." | The card's driver failed Harbor's check. Tell the person; driver changes are theirs to make. |
 | Graphics | (another reason) "… Harbor uses the processor." | No usable card or no Vulkan driver. doctor's command adds Vulkan if it is missing (ask first). |
