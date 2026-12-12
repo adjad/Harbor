@@ -320,11 +320,13 @@ def _command(form: Form, argv: list[str], **rules) -> Command:
     return Command(policy, [str(each) for each in argv])
 
 
-def _shell_rules() -> dict:
+def _shell_rules(*, make: bool = True) -> dict:
+    """With `make` False (`harbor doctor`, which only looks), Harbor's folders are not made:
+    those that aren't there are left out, as the helper leaves out any it can't find."""
     from service.paths import MOE_DIR
     # bubblewrap can only cover a folder that is there. One that Harbor makes while a command
     # runs would be open to it. Where this person can't make one, nothing of theirs can either.
-    for folder in _own_folders():
+    for folder in _own_folders() if make else ():
         try:
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
@@ -593,7 +595,7 @@ def _try(form: Form) -> str:
         tcp.listen(1)
         port = tcp.getsockname()[1]
         net = {"net": "except", "ports": [port]} if form.ports else {}
-        rules = _shell_rules()          # the real ones, so what is proven is what will be used
+        rules = _shell_rules(make=_until is None)   # the real ones, so what is proven is what will be used
         argv = _command(form, [sys.executable, "-I", "-S", "-c", _CANARY, hidden, frozen, listener, port,
                                os.getpid(), work],
                         view="host", hide=[*rules["hide"], hidden], freeze=[*rules["freeze"], frozen],
