@@ -806,6 +806,17 @@ Layers are the ones in DESIGN section 12.
 | 6. Engine | CPU run in CI with a tiny model: chat, streamed tool call, thinking off, embeddings with normalisation, `/props` modalities, unload frees the process. Vulkan on the software rasteriser only proves the plugin loads. Identity-check negative tests: squatter socket, wrong uid, replaced binary, wrong start time, wrong mode on the directory. Long SSE stream through `httpx` over the socket. Flag check: the launch command parses against the pinned `--help`. Port of `scripts/engine_smoke.py`. |
 | 7. Real hardware | Qualification run (How, last section) on one NVIDIA, one AMD and one Intel iGPU machine, one CPU-only x86-64 machine and one aarch64 machine, per quant; measured tier table; hybrid-graphics laptop selection; CUDA pack next to Vulkan pack; 24-hour soak. Result files are kept next to the lock. |
 
+## Known limits
+
+- An automatic all-layers plan on a separate card is sized from the card's total memory less a
+  500 MB reserve, not from what is free when it starts, as before the scaling work. If another
+  program has filled the card, that start can fail (the engine's own fitting is off for a planned
+  start); Harbor then tries the next step, the split planned beside it, and then the processor.
+  Only a plan set in Settings or engine.json is held to the card's free memory.
+- The card's free memory is read when its devices are listed. Listed while Harbor's own model is
+  on the card, that model's memory counts as taken, so a split or context chosen then can come out
+  smaller than the card could hold once that model is unloaded.
+
 ## Not yet proven
 
 Open questions that need a real machine:

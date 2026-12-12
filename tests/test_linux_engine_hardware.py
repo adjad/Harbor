@@ -390,6 +390,16 @@ def test_the_config_file_is_read_only_when_it_is_a_small_regular_file(tmp_path, 
         reader.join(5)
         pytest.fail("read_config opened a named pipe")
     assert answer == [({}, ["the file"])]
+    # A pipe swapped in after the first check: opened without waiting and refused once open.
+    swapped = threading.Thread(target=lambda: answer.append(real_parse(config)), daemon=True)
+    swapped.start()
+    swapped.join(5)
+    if swapped.is_alive():
+        with open(config, "w"):
+            pass
+        swapped.join(5)
+        pytest.fail("the config file's open waited on a named pipe")
+    assert answer[-1] == ({}, ["the file"])
     config.unlink()
     config.write_text(json.dumps({"layers": 12}))
     parsed = []
@@ -416,6 +426,25 @@ def test_a_chosen_split_or_context_is_held_to_the_cards_free_memory(vram, gb, ch
         if plan.device.kind == DISCRETE:
             assert choose.card_part_mb(model(plan.model), plan) <= choose.room_mb(plan.device, ram(gb), now=True)
             assert plan.reason.startswith("Set in Settings")
+
+
+@pytest.mark.parametrize("choice", [Choice(layers="all"), Choice(layers="20"), Choice(context=131072)],
+                         ids=["all", "split", "long"])
+def test_a_card_too_full_for_one_layer_leaves_a_choice_to_the_processor(choice):
+    """Free memory below scratch plus one layer: never zero or fewer layers (a negative
+    --gpu-layers can mean all of them), and the processor is next. With exactly one layer's
+    room, one layer."""
+    import dataclasses
+    one = int(choose.layer_mb(SMALLEST, CONTEXT))
+    least = choose.CARD_RESERVE_MB + choose._SCRATCH_MB + one
+    for free_mb in (least - 1, least - one // 2, least - one - 1, choose.CARD_RESERVE_MB, 0):
+        full = dataclasses.replace(card("amd-radv", 8), free_mb=free_mb)
+        plans = choose.ladder(MODELS, {SMALLEST.id}, [full], ram(16), choice=choice)
+        assert plans and all(plan.device.kind != DISCRETE for plan in plans), (free_mb, plans)
+        assert plans[0].device is CPU
+    full = dataclasses.replace(card("amd-radv", 8), free_mb=least)
+    first = choose.ladder(MODELS, {SMALLEST.id}, [full], ram(16), choice=choice)[0]
+    assert first.device.kind == DISCRETE and first.layers == "1"
 
 
 def test_a_chosen_long_context_on_a_split_is_made_smaller_not_kept():

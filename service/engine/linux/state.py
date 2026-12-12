@@ -95,7 +95,13 @@ def read_config(path: Path) -> tuple[dict, list[str]]:
 
 def _parse_config(path: Path) -> tuple[dict, list[str]]:
     try:
-        with open(path, "rb") as handle:
+        # Not blocking, and checked again once open: a named pipe put in its place since the
+        # check before can neither make the open wait nor be read.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        with open(fd, "rb") as handle:
+            seen = os.fstat(handle.fileno())
+            if not stat.S_ISREG(seen.st_mode) or seen.st_size > CONFIG_MOST_BYTES:
+                return {}, ["the file"]
             raw = handle.read(CONFIG_MOST_BYTES + 1)
         doc = json.loads(raw.decode("utf-8")) if len(raw) <= CONFIG_MOST_BYTES else None
     except (OSError, ValueError, RecursionError):
