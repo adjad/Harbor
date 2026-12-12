@@ -1021,7 +1021,8 @@ def test_a_second_disconnect_once_the_store_is_open_finishes_the_first(world, mo
     if not online:
         world.google.revoke = unreachable
     answer = disconnect_route(monkeypatch, ME)
-    assert answer["ok"] is online and answer["revoked"] == {ME: "revoked" if online else "offline"}
+    # The whole answer when it fails (no token or secret is in it): what was left, and why.
+    assert answer["ok"] is online and answer["revoked"] == {ME: "revoked" if online else "offline"}, answer
     assert (answer["detail"] == "") is online and ("once Google can be reached" in answer["detail"]) is not online
     assert (world.store.token() is None) is online
     world.google.revoke = lambda: httpx.Response(200)

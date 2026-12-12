@@ -17,10 +17,9 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Pango", "1.0")
-import cairo  # noqa: E402,F401  (GTK hands cairo contexts to icon drawing)
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-from . import icons, theme, tokens  # noqa: E402
+from . import icons, paint, theme, tokens  # noqa: E402
 from .markdown_text import whole  # noqa: E402
 
 Action = Callable[[], Any]
@@ -424,10 +423,13 @@ class Icon(Gtk.Widget):
     def do_snapshot(self, snapshot):
         width, height = self.get_width(), self.get_height()
         side = min(width, height)
-        cr = snapshot.append_cairo(Graphene.Rect().init(0, 0, width, height))
-        cr.translate((width - side) / 2, (height - side) / 2)
         colour = self.get_color()
-        icons.draw(cr, self.name, side, (colour.red, colour.green, colour.blue, colour.alpha), self.weight)
+
+        def draw(cr) -> None:
+            cr.translate((width - side) / 2, (height - side) / 2)
+            icons.draw(cr, self.name, side, (colour.red, colour.green, colour.blue, colour.alpha), self.weight)
+
+        paint.draw_icon(snapshot, width, height, draw)
 
 
 def icon(name: str, size: float = tokens.ICON_GLYPH, tone: str = "") -> Icon:
@@ -1144,6 +1146,9 @@ def working(text: str) -> Gtk.Box:
     return box
 
 
+ORB_STOPS = ((0.0, (1, 1, 1, 1)), (0.5, (0.85, 0.85, 0.85, 0.55)), (1.0, (0.7, 0.7, 0.7, 0)))
+
+
 class Orb(Gtk.Widget):
     """Harbor's mark: a soft white glow."""
 
@@ -1158,10 +1163,17 @@ class Orb(Gtk.Widget):
 
     def do_snapshot(self, snapshot):
         side = min(self.get_width(), self.get_height())
-        cr = snapshot.append_cairo(Graphene.Rect().init(0, 0, side, side))
-        glow = cairo.RadialGradient(side / 2, side / 2, 0, side / 2, side / 2, side / 2)
-        glow.add_color_stop_rgba(0, 1, 1, 1, 1)
-        glow.add_color_stop_rgba(0.5, 0.85, 0.85, 0.85, 0.55)
-        glow.add_color_stop_rgba(1, 0.7, 0.7, 0.7, 0)
-        cr.set_source(glow)
-        cr.paint()
+
+        def draw(cr) -> None:
+            if isinstance(cr, paint.Pen):       # no cairo: the glow as narrow rings (kit/paint.py)
+                paint.glow_rings(cr, side, ORB_STOPS)
+                return
+            import cairo
+
+            glow = cairo.RadialGradient(side / 2, side / 2, 0, side / 2, side / 2, side / 2)
+            for offset, colour in ORB_STOPS:
+                glow.add_color_stop_rgba(offset, *colour)
+            cr.set_source(glow)
+            cr.paint()
+
+        paint.draw_icon(snapshot, side, side, draw)

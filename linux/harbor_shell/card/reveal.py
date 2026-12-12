@@ -9,10 +9,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-import cairo  # noqa: E402
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
-from ..kit import theme, tokens  # noqa: E402
+from ..kit import paint, theme, tokens  # noqa: E402
 from ..surface import motion  # noqa: E402
 
 
@@ -166,8 +165,7 @@ class Reveal(Gtk.Box):
         if surface is None:
             return
         left = round((self.window[0] - self.shape.width) / 2)
-        surface.set_input_region(cairo.Region(cairo.RectangleInt(
-            left, 0, round(self.shape.width), round(self.shape.height))))
+        paint.input_rect(surface, left, 0, round(self.shape.width), round(self.shape.height))
 
     def do_snapshot(self, snapshot):
         shape, t = self.shape, theme.current()
