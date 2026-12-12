@@ -16,6 +16,9 @@ import math
 from service import hostplatform
 
 
+BATTERY_FACTOR = 3
+
+
 def _has_app() -> bool:
     from service.assistant.hub import hub
     return bool(hub.has_subscribers)
@@ -30,7 +33,9 @@ def can_write(kind: str) -> bool:
     """Whether an action of this kind (its event name) can be carried out now."""
     if hostplatform.IS_LINUX:
         from service.linux import executors
-        return executors.available(kind)
+        from service.assistant.hub import hub
+        # Registered and able to work now; an add can still fail, and is handled where it does.
+        return bool(executors.ready(hub, kind))
     return _has_app()
 
 
@@ -40,6 +45,19 @@ def cannot_write_reason(kind: str) -> str:
         return "The Harbor app isn't connected"
     from service.linux import executors
     return executors.NOTHING_SET_UP
+
+
+def between_cycles(seconds: float) -> float:
+    """How long to wait before the next automatic cycle: `seconds`, and three times as long on a Linux
+    computer running on its battery. The day's builds keep their times."""
+    if not hostplatform.IS_LINUX:
+        return seconds
+    try:
+        from service.linux import signals
+        plugged_in = signals.power()[0]
+    except Exception:  # noqa: BLE001 - no reading counts as plugged in
+        return seconds
+    return seconds if plugged_in else seconds * BATTERY_FACTOR
 
 
 def _finite(value) -> float | None:

@@ -11,7 +11,7 @@ import pytest
 
 from service import brief_pace, hostplatform
 from service.assistant.hub import hub
-from service.proactive import autoadd, cycle, followups, host
+from service.proactive import autoadd, cycle, followups, host, sources
 from service.proactive.store import ProactiveStore
 from tests import test_followups_cycle as fc
 from tests import test_proactive_auto_add as aa
@@ -110,11 +110,55 @@ def test_a_write_needs_something_to_carry_it_out(linux, monkeypatch):
     assert result == {"ok": False, "status": "blocked", "error": executors.NOTHING_SET_UP}
 
 
+def test_one_that_is_registered_but_not_ready_offers_nothing(linux, monkeypatch, adds):
+    from service.linux import executors
+    made = _executors(monkeypatch, "create_calendar_event")
+    asked_about = []
+
+    def ready(on, kind=None):
+        asked_about.append((on, kind))
+        return False
+    monkeypatch.setattr(executors, "ready", ready)
+    assert not host.can_write("create_calendar_event") and asked_about == [(hub, "create_calendar_event")]
+    passes, _store, _audits = adds
+    [result] = passes(1)
+    assert made == [] and result["added"] == [] and len(result["tap"]) == 1
+    monkeypatch.setattr(executors, "ready", lambda on, kind=None: True)
+    assert host.can_write("create_calendar_event")
+
+
+def test_automatic_cycles_come_a_third_as_often_on_battery(linux, monkeypatch):
+    power = [True]
+    _signals(monkeypatch, power=lambda: (power[0], 50, False))
+    assert host.between_cycles(300) == 300 and cycle._light_gap() in (60, 300)
+    plugged_in = cycle._light_gap()
+    power[0] = False
+    assert host.between_cycles(300) == 900 and cycle._light_gap() == 3 * plugged_in
+
+    async def done(**_kw):
+        return {"status": "done"}
+    monkeypatch.setattr(cycle, "run_cycle", done)
+    monkeypatch.setattr(cycle, "_rerun", None)
+    monkeypatch.setattr(cycle, "_next_tick_at", 0.0)
+    asyncio.run(cycle._tick())
+    assert cycle._next_tick_at - time.time() == pytest.approx(900, abs=5)
+
+
+def test_a_battery_that_cannot_be_read_changes_nothing_and_a_mac_is_never_asked(monkeypatch):
+    from service.linux import signals
+    monkeypatch.setattr(signals, "power", _raises)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    assert host.between_cycles(300) == 300
+    monkeypatch.setattr(signals, "power", lambda: (False, 50, False))
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    assert host.between_cycles(300) == 300
+
+
 def test_a_platform_layer_that_fails_writes_nothing(linux, monkeypatch):
-    def broken(kind=None):
+    def broken(on, kind=None):
         raise RuntimeError("no bus")
     from service.linux import executors
-    monkeypatch.setattr(executors, "available", broken)
+    monkeypatch.setattr(executors, "ready", broken)
     assert autoadd._app_connected_now("create_reminder") is False
 
 
@@ -170,6 +214,107 @@ def test_linux_runs_no_mac_program(linux, monkeypatch):
     cycle.hid_idle_seconds()
     followups._kernel_waketime()
     followups.apple_mail_current(read_at=time.time())
+
+
+# --- which mailboxes the Brief says it couldn't check ---------------------------------------
+
+NOW = 1_790_000_000.0
+
+
+@pytest.fixture
+def mailboxes(monkeypatch, tmp_path):
+    """Two mailboxes that aren't Google's, as gmail_source gives them on Linux: one read just now,
+    one whose password was refused."""
+    from service import gmail_source
+    from service.tools import email_tools
+    held = {"ada@mail.example": {"auth_expired": False, "provider": "imap"},
+            "club@mail.example": {"auth_expired": True, "provider": "imap"}}
+    box = types.SimpleNamespace(held=held, errors={}, locked={}, last={})
+    for name, answer in (("mail_accounts", lambda: {a: dict(item) for a, item in held.items()}),
+                         ("mail_last", lambda: box.last), ("mail_errors", lambda: box.errors),
+                         ("mail_locked", lambda: box.locked)):
+        monkeypatch.setattr(gmail_source, name, answer, raising=False)
+    monkeypatch.setattr(gmail_source, "CONFIG_PATH", tmp_path / "gmail.json")
+    monkeypatch.setattr(gmail_source, "_errors", {})
+    monkeypatch.setattr(email_tools, "_external_accounts", {
+        "ada@mail.example": dict(headers_verified=True, headers_at=NOW - 30),
+        "club@mail.example": dict(headers_verified=True, headers_at=NOW - 30)})
+    monkeypatch.setattr(email_tools, "_source_receipt", lambda value: float(value or 0))
+    monkeypatch.setattr(email_tools, "_email_available", False)
+    return box
+
+
+def test_a_mailbox_that_needs_signing_in_is_named(linux, mailboxes):
+    status = cycle.google_mail_status(NOW)
+    assert status == (["ada@mail.example"], ["club@mail.example"], {"club@mail.example": "reconnect"})
+    view = cycle.honest({}, [dict(source="email", ready=True)], *status)
+    assert view["unread"] == ["email"] and view["mail_unread_by"] == ["club@mail.example"]
+    mailboxes.held["club@mail.example"]["auth_expired"] = False
+    assert cycle.google_mail_status(NOW) == (["ada@mail.example", "club@mail.example"], [], {})
+
+
+def test_google_and_other_mailboxes_are_judged_together(linux, mailboxes):
+    from service import gmail_source
+    from service.tools import email_tools
+    mailboxes.held["ada@gmail.com"] = {"refresh_token": "test", "client_id": "test", "scopes": [gmail_source.SCOPE]}
+    email_tools._external_accounts["ada@gmail.com"] = dict(headers_verified=True, headers_at=NOW - 3600)
+    assert cycle.google_mail_status(NOW) == (["ada@mail.example"], ["ada@gmail.com", "club@mail.example"],
+                                             {"ada@gmail.com": "syncing", "club@mail.example": "reconnect"})
+
+
+def test_a_locked_account_is_named_with_what_to_do(linux, mailboxes):
+    said = "Unlock your keyring, then try again."
+    # One Harbor already lists, and a Google account it can't list while the keyring is locked.
+    mailboxes.locked = {"ada@mail.example": said, "ada@gmail.com": said}
+    status = cycle.google_mail_status(NOW)
+    assert status == ([], ["ada@gmail.com", "ada@mail.example", "club@mail.example"],
+                      {"ada@gmail.com": "locked", "ada@mail.example": "locked", "club@mail.example": "reconnect"})
+    view = cycle.honest({}, [dict(source="email", ready=True)], *status)
+    assert view["unread"] == ["email"] and view["mail_locked"] == {"ada@gmail.com": said, "ada@mail.example": said}
+
+
+def test_on_a_mac_only_google_accounts_are_asked_about(mac, mailboxes):
+    mailboxes.locked = {"ada@gmail.com": "locked"}
+    assert cycle.google_mail_status(NOW) == ([], [], {})
+    assert sources.gmail_accounts() == set() and "mail_elsewhere" not in cycle.honest({}, [])
+
+
+def test_a_mailbox_whose_last_read_failed_is_not_counted_as_read(linux, mailboxes):
+    mailboxes.errors = {"ada@mail.example": "The server didn't answer."}
+    read, unread, reasons = cycle.google_mail_status(NOW)
+    assert read == [] and unread == ["ada@mail.example", "club@mail.example"]
+    assert reasons["ada@mail.example"] == "syncing"           # waiting helps: nobody is told to sign in again
+
+
+def test_only_locked_mailboxes_still_say_so(linux, mailboxes):
+    mailboxes.held.clear()
+    mailboxes.locked = {"ada@gmail.com": "Unlock your keyring, then try again."}
+    assert cycle.google_mail_status(NOW) == ([], ["ada@gmail.com"], {"ada@gmail.com": "locked"})
+
+
+def test_every_mailbox_is_one_of_the_persons_linked_accounts(linux, mailboxes):
+    mailboxes.held["ada@gmail.com"] = {"refresh_token": "test"}
+    assert sources.gmail_accounts() == {"ada@gmail.com", "ada@mail.example", "club@mail.example"}
+    # Named so the page never offers Gmail for them; a Google account isn't in the list.
+    assert cycle.honest({}, [])["mail_elsewhere"] == ["ada@mail.example", "club@mail.example"]
+
+
+def test_sent_mail_of_every_mailbox_counts_once_it_is_current(linux, mailboxes, monkeypatch):
+    from service import gmail_source
+    from service.proactive import mail_known
+    mailboxes.last = {"ada@mail.example": {"sent": NOW - 30}, "club@mail.example": {"sent": NOW - 30}}
+    assert followups.gmail_sent_state(NOW) == ({"ada@mail.example"}, {"club@mail.example"})
+    rows = [{"account": "ada@mail.example", "to": "sam@example.com"}, {"account": "club@mail.example", "to": "x@example.com"}]
+    monkeypatch.setattr(gmail_source, "sent_rows", lambda: rows)
+    assert mail_known._gmail_rows(NOW) == (rows[:1], True)
+
+
+def test_linux_without_the_other_mailboxes_reads_googles(linux, monkeypatch):
+    from service import gmail_source
+    for name in ("mail_accounts", "mail_last", "mail_errors", "mail_locked"):
+        monkeypatch.delattr(gmail_source, name, raising=False)
+    monkeypatch.setattr(gmail_source, "connected_accounts", lambda cfg=None: {"ada@gmail.com": {"auth_expired": True}})
+    assert cycle.google_mail_status(NOW) == ([], ["ada@gmail.com"], {"ada@gmail.com": "reconnect"})
 
 
 REMINDER = {"fingerprint": "f2", "title": "Reply to Maya", "due_ts": time.time() + 86400, "timezone": "UTC"}

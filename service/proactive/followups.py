@@ -892,9 +892,8 @@ def gmail_sent_state(now: float | None = None) -> tuple[set[str], set[str]]:
     account's cached Sent list may miss a reply, so its mail is never followed up."""
     now = time.time() if now is None else now
     try:
-        from service import gmail_source
-        accounts = gmail_source.connected_accounts()
-        last = getattr(gmail_source, "_last", {}) or {}
+        from service.proactive.sources import mailboxes, mailboxes_last
+        accounts, last = mailboxes(), mailboxes_last()
     except Exception:  # noqa: BLE001 — Google state unreadable: no Google account is current
         return set(), {"*"}
     current, stale = set(), set()
