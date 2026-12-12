@@ -17,10 +17,9 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Pango", "1.0")
-import cairo  # noqa: E402,F401  (GTK hands cairo contexts to icon drawing)
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-from . import icons, theme, tokens  # noqa: E402
+from . import icons, paint, theme, tokens  # noqa: E402
 from .markdown_text import whole  # noqa: E402
 
 Action = Callable[[], Any]
@@ -424,10 +423,13 @@ class Icon(Gtk.Widget):
     def do_snapshot(self, snapshot):
         width, height = self.get_width(), self.get_height()
         side = min(width, height)
-        cr = snapshot.append_cairo(Graphene.Rect().init(0, 0, width, height))
-        cr.translate((width - side) / 2, (height - side) / 2)
         colour = self.get_color()
-        icons.draw(cr, self.name, side, (colour.red, colour.green, colour.blue, colour.alpha), self.weight)
+
+        def draw(cr) -> None:
+            cr.translate((width - side) / 2, (height - side) / 2)
+            icons.draw(cr, self.name, side, (colour.red, colour.green, colour.blue, colour.alpha), self.weight)
+
+        paint.draw_icon(snapshot, width, height, draw)
 
 
 def icon(name: str, size: float = tokens.ICON_GLYPH, tone: str = "") -> Icon:
@@ -1158,10 +1160,12 @@ class Orb(Gtk.Widget):
 
     def do_snapshot(self, snapshot):
         side = min(self.get_width(), self.get_height())
-        cr = snapshot.append_cairo(Graphene.Rect().init(0, 0, side, side))
-        glow = cairo.RadialGradient(side / 2, side / 2, 0, side / 2, side / 2, side / 2)
-        glow.add_color_stop_rgba(0, 1, 1, 1, 1)
-        glow.add_color_stop_rgba(0.5, 0.85, 0.85, 0.85, 0.55)
-        glow.add_color_stop_rgba(1, 0.7, 0.7, 0.7, 0)
-        cr.set_source(glow)
-        cr.paint()
+        # GTK's own gradient: no cairo context to hand over (see kit/paint.py)
+        stops = []
+        for offset, (r, g, b, a) in ((0, (1, 1, 1, 1)), (0.5, (0.85, 0.85, 0.85, 0.55)), (1, (0.7, 0.7, 0.7, 0))):
+            stop = Gsk.ColorStop()
+            stop.offset = offset
+            stop.color = Gdk.RGBA(red=r, green=g, blue=b, alpha=a)
+            stops.append(stop)
+        middle = Graphene.Point().init(side / 2, side / 2)
+        snapshot.append_radial_gradient(Graphene.Rect().init(0, 0, side, side), middle, side / 2, side / 2, 0, 1, stops)

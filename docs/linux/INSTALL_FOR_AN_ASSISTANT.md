@@ -98,7 +98,7 @@ older or missing, stop and tell the person.
 
 ### Desktop and session
 
-- GNOME 46, 47, 48 or 49: supported. Harbor also has a GNOME extension for these (section 4).
+- GNOME 46, 47, 48, 49 or 50: supported. Harbor also has a GNOME extension for these (section 4).
 - KDE Plasma: supported. The window opens on KDE's compositor.
 - Other desktops (Xfce, Cinnamon, MATE and so on): the window opens as an ordinary window. Tell the
   person that this is less tested.
@@ -291,7 +291,7 @@ says so and stops: one Harbor runs per data folder.
 
 ### The GNOME extension (GNOME only, optional)
 
-On GNOME 46 to 49 Harbor has an extension, `harbor@adjad.github.io`, that places Harbor's card and
+On GNOME 46 to 50 Harbor has an extension, `harbor@adjad.github.io`, that places Harbor's card and
 its keys on GNOME's screen. Harbor's window offers to add it itself. This build's window does not
 show that offer yet, so leave it out unless the person asks for it. If they do, this is what the
 window would do: copy the bundled extension into their home folder, compile its settings and
