@@ -994,3 +994,114 @@ def test_read_file_and_web_pdfs_are_read_by_a_child_in_the_sandbox(ready, monkey
     assert documents.LINUX_NO_SANDBOX in builtin.read_file(str(ready / "a.docx"))
     with pytest.raises(ValueError, match="only inside a sandbox"):
         asyncio.run(documents.run_child("x", [], b"x", timeout=20))
+
+
+# -- an interpreter built without the seal numbers (issue 165) ------------------------------------------
+# The packaged Python's fcntl has no F_ADD_SEALS, F_GET_SEALS or F_SEAL_*. Every kernel Harbor runs
+# on has them, so Harbor uses Linux's own numbers (include/uapi/linux/fcntl.h) when Python lacks them.
+
+_KERNEL = {"F_ADD_SEALS": 1024 + 9, "F_GET_SEALS": 1024 + 10, "F_SEAL_SEAL": 0x1, "F_SEAL_SHRINK": 0x2,
+           "F_SEAL_GROW": 0x4, "F_SEAL_WRITE": 0x8}
+
+
+def _without_seal_numbers(monkeypatch, path: Path, name: str, platform: str = "linux"):
+    """A fresh copy of `path`, loaded with an fcntl and an os that have no seal or memfd numbers.
+    Calls still reach the real fcntl.fcntl."""
+    import fcntl as real
+    calls = []
+
+    def fcntl_call(number, command, argument=0):
+        calls.append((command, argument))
+        return real.fcntl(number, command, argument)
+    bare = SimpleNamespace(fcntl=fcntl_call, **{key: getattr(real, key) for key in dir(real)
+                                                if not key.startswith(("F_ADD_SEALS", "F_GET_SEALS", "F_SEAL_", "_"))
+                                                and key != "fcntl"})
+    assert not hasattr(bare, "F_ADD_SEALS") and not hasattr(bare, "F_SEAL_WRITE")
+    os_bare = SimpleNamespace(**{key: getattr(os, key) for key in dir(os)
+                                 if not key.startswith(("MFD_", "_"))})
+    monkeypatch.setitem(sys.modules, "fcntl", bare)
+    monkeypatch.setattr(sys, "platform", platform)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)      # its dataclasses look themselves up
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, "fcntl", real)
+    monkeypatch.setattr(module, "os", os_bare, raising=False)
+    return module, calls
+
+
+def test_without_python_s_seal_numbers_the_kernel_s_own_are_used(monkeypatch):
+    copy, calls = _without_seal_numbers(monkeypatch, ROOT / "service/linux/sandbox.py", "sandbox_bare")
+    assert {key: getattr(copy, key) for key in _KERNEL} == _KERNEL
+    assert (copy.MFD_CLOEXEC, copy.MFD_ALLOW_SEALING) == (0x1, 0x2)       # include/uapi/linux/memfd.h
+    helper, _ = _without_seal_numbers(monkeypatch, ROOT / "linux/jail/harbor_jail.py", "jail_bare")
+    assert helper.F_ADD_SEALS == _KERNEL["F_ADD_SEALS"] and helper.SEALED == 0xF
+
+
+def test_where_python_has_the_seal_numbers_they_are_the_kernel_s():
+    import fcntl
+    known = {key: getattr(fcntl, key) for key in _KERNEL if hasattr(fcntl, key)}
+    assert known == {key: _KERNEL[key] for key in known}
+
+
+def test_off_linux_nothing_is_sealed_with_linux_s_numbers(monkeypatch):
+    copy, calls = _without_seal_numbers(monkeypatch, ROOT / "service/linux/sandbox.py", "sandbox_mac", "darwin")
+    assert copy.F_ADD_SEALS is None
+    with copy.private_file("x") as made:
+        assert copy._seal(made.fileno()) is False and calls == []
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="memfd and its seals are Linux's")
+def test_without_python_s_seal_numbers_a_hand_off_is_still_sealed(monkeypatch):
+    """What the packaged interpreter does on a real kernel: it seals with Linux's numbers."""
+    copy, calls = _without_seal_numbers(monkeypatch, ROOT / "service/linux/sandbox.py", "sandbox_sealing")
+    order = copy.private_file("harbor-order", b"{}")
+    assert (1033, 0xF) in calls and copy._seal(order.fileno()) is True
+    with pytest.raises(OSError):
+        os.write(order.fileno(), b"x")
+    report = copy.private_file("harbor-report")
+    helper, _ = _without_seal_numbers(monkeypatch, ROOT / "linux/jail/harbor_jail.py", "jail_sealing")
+    monkeypatch.setattr(helper, "REPORT", os.dup(report.fileno()), raising=False)
+    helper._say_started()
+    with pytest.raises(OSError):
+        os.write(report.fileno(), b"x")
+    assert os.pread(report.fileno(), 64, 0) == b"started\n"
+
+
+# -- `harbor doctor`'s own process ----------------------------------------------------------------------
+
+def test_doctor_s_process_looks_at_the_sandbox_and_the_row_resolves(linux, monkeypatch):
+    from service.linux.features import security
+    monkeypatch.setattr(security.secrets, "quick_status", lambda: {"state": "ready", "detail": "ok"})
+    monkeypatch.setattr(S, "_try", lambda form: "")
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    assert security.doctor()[1][2] == S.NOT_YET
+    security.probe()
+    assert S.known()[0] == "ready" and security.doctor()[1][2] != S.NOT_YET
+
+
+def test_doctor_s_look_at_the_sandbox_has_a_time_limit(linux, monkeypatch):
+    import threading
+    import time
+    from service.linux.features import security
+    let_go = threading.Event()
+    monkeypatch.setattr(S, "check", lambda: let_go.wait(10))
+    started = time.monotonic()
+    security.probe(limit=0.2)
+    assert time.monotonic() - started < 2 and S.known()[0] == "checking"
+    let_go.set()
+
+
+def test_doctor_looks_only_where_there_is_something_to_learn(linux, monkeypatch):
+    from service.linux.features import security
+    looked = []
+    monkeypatch.setattr(S, "check", lambda: looked.append(1))
+    monkeypatch.setattr(S, "_found", BWRAP)
+    security.probe()
+    monkeypatch.setattr(S, "_found", None)
+    monkeypatch.setattr(S, "_checked_at", 1.0)
+    security.probe()
+    monkeypatch.setattr(S, "_checked_at", None)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    security.probe()
+    assert looked == []
