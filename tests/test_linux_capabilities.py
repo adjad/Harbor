@@ -698,9 +698,13 @@ def test_only_a_raised_proof_counts_as_not_sent(hub):
         return {"ok": False, "status": "not_attempted", "error": "trust me", "dispatch_started": False}
 
     def fails(event):
+        executors.begin()
+        raise OSError("invented")
+
+    def fails_first(event):                                 # before begin(): nothing was sent
         raise OSError("invented")
     for work, status in ((refused, "not_attempted"), (claims, "unknown"), (fails, "unknown"),
-                         (lambda event: None, "unknown")):
+                         (fails_first, "not_attempted"), (lambda event: None, "unknown")):
         undo = executors.register("send_email", work, calls_begin=True)
         result = asyncio.run(outbox.request("send_email", {"to": "pat@example.com"}))
         assert result["ok"] is False and result["status"] == status, work
@@ -709,8 +713,11 @@ def test_only_a_raised_proof_counts_as_not_sent(hub):
         assert not executors.available("send_email")
 
 
-def test_an_async_executor_that_tries_to_stop_harbor_does_not(hub):
+@pytest.mark.parametrize("begins, status", [(0, "not_attempted"), (1, "unknown")])
+def test_an_async_executor_that_tries_to_stop_harbor_does_not(hub, begins, status):
     async def send(event):
+        for _ in range(begins):
+            executors.begin()
         raise SystemExit(3)
 
     async def scenario():
@@ -719,7 +726,7 @@ def test_an_async_executor_that_tries_to_stop_harbor_does_not(hub):
         await asyncio.sleep(0)
         return result
     result = asyncio.run(scenario())
-    assert (result["ok"], result["status"]) == (False, "unknown")
+    assert (result["ok"], result["status"]) == (False, status)
 
 
 def _own_functions(function):
@@ -814,14 +821,16 @@ def test_a_calendar_write_is_claimed_once_and_its_receipt_saved(hub):
     assert row["result"] == CREATED and row["claim_token"]
 
 
-@pytest.mark.parametrize("raised, status, tries", [
-    (executors.NotAttempted("The calendar is read only, so nothing was added."), "failed", 2),
-    (OSError("invented"), "unknown", 1)])
-def test_an_uncertain_calendar_write_is_never_repeated(hub, raised, status, tries):
+@pytest.mark.parametrize("raised, begins, status, tries", [
+    (executors.NotAttempted("The calendar is read only, so nothing was added."), 0, "failed", 2),
+    (OSError("invented"), 1, "unknown", 1), (OSError("invented"), 0, "failed", 2)])
+def test_a_calendar_write_that_began_is_never_repeated(hub, raised, begins, status, tries):
     calls = []
 
     def write(event):
         calls.append(event)
+        for _ in range(begins):
+            executors.begin()
         raise raised
     executors.register("create_calendar_event", write, calls_begin=True)
     for _ in range(2):
@@ -1304,7 +1313,7 @@ def test_every_send_and_change_must_say_that_it_calls_begin():
     executors.register("invented_draft", lambda event: {})()
 
 
-@pytest.mark.parametrize("ending", ["NotAttempted", "error"])
+@pytest.mark.parametrize("ending", ["NotAttempted", "error", "began"])
 @pytest.mark.parametrize("kind, payload, status", ACTIONS)
 def test_what_a_handler_leaves_behind_can_never_start(hub, kind, payload, status, ending):
     """The handler has its own time limit on a thread or a task, and gives up on it. The
@@ -1340,14 +1349,16 @@ def test_what_a_handler_leaves_behind_can_never_start(hub, kind, payload, status
             try:
                 await asyncio.wait_for(asyncio.shield(children[1]), 0.05)
             except TimeoutError:
-                if ending == "error":
+                if ending == "began":
+                    executors.begin()
+                if ending in ("error", "began"):
                     raise
                 raise executors.NotAttempted("The server took too long, so nothing was done.") from None
         executors.register(kind, work, calls_begin=True)
         ask = lambda: outbox.request(kind, dict(payload), 30, idempotency_key=(  # noqa: E731
             "capture:left" if kind == "create_calendar_event" else None))
         result = await ask()
-        assert result["status"] == (status if ending == "NotAttempted" else "unknown")
+        assert result["status"] == ("unknown" if ending == "began" else status)    # an error before begin() did nothing
         await asyncio.sleep(0)
         assert not executors._starts and left == []
         go.set()
@@ -1355,7 +1366,7 @@ def test_what_a_handler_leaves_behind_can_never_start(hub, kind, payload, status
         assert left == [] and refused == [kind, kind]
         again = await ask()
         # A change whose outcome is unknown is never tried again by itself.
-        repeats = ending == "NotAttempted" or status == "not_attempted"
+        repeats = ending != "began" or status == "not_attempted"
         assert len(left) == int(repeats) and (again["ok"] is True) is repeats
     asyncio.run(scenario())
 
@@ -1393,6 +1404,28 @@ def test_nothing_was_done_is_believed_only_when_it_can_be_true(hub, kind, payloa
     proven = begins == 0 or (begins == 1 and error is executors.HandOverFailed)
     assert result["ok"] is False and result["status"] == (status if proven else "unknown")
     assert ("invented program" in result["error"]) is proven
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("begins", [0, 1])
+@pytest.mark.parametrize("error", [RuntimeError, OSError, SystemExit])
+@pytest.mark.parametrize("kind, payload, status", ACTIONS)
+def test_an_error_before_begin_did_nothing_and_after_it_may_have(hub, caplog, kind, payload, status, error,
+                                                                 begins, asynchronous):
+    """A send or change that never began is never "unknown"; one that began is never "nothing was done"."""
+    def fail(event):
+        for _ in range(begins):
+            executors.begin()
+        raise error("an invented address someone@example.invalid")
+
+    async def fail_later(event):
+        await asyncio.sleep(0)
+        fail(event)
+    executors.register(kind, fail_later if asynchronous else fail, calls_begin=True)
+    result = asyncio.run(outbox.request(kind, dict(payload)))
+    assert result["ok"] is False and result["status"] == (status if begins == 0 else "unknown")
+    assert (result["error"] == executors.STOPPED) is (begins == 0)
+    assert "example.invalid" not in result["error"] and "example.invalid" not in caplog.text
 
 
 @pytest.mark.parametrize("kind, payload, status", ACTIONS)
@@ -1499,12 +1532,12 @@ def test_an_action_someone_asked_for_cannot_call_itself_unwaited(hub, where):
             try:
                 write() if where == "handler" else await asyncio.to_thread(write)
             except Exception as refused:
-                raised.append(refused)                      # looked at below: a failure here reads as "unknown"
+                raised.append(refused)                      # looked at below
                 raise
             return dict(CREATED)
         executors.register("create_calendar_event", work, calls_begin=True)
         result = await outbox.request("create_calendar_event", dict(EVENT))
-        assert result["status"] == "unknown" and wrote == []
+        assert result["status"] == "failed" and wrote == []  # nothing had begun, so nothing was written
         assert [type(refused) for refused in raised] == [executors.NotNow]
         assert not issubclass(executors.NotNow, executors.NotAttempted)
     asyncio.run(scenario())
