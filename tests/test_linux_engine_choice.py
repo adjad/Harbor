@@ -7,6 +7,7 @@ from service.engine.linux import choose, devices, layout, memory
 from service.engine.linux.choose import Speed
 from service.engine.linux.devices import CPU, Device
 from service.engine.linux.memory import Memory
+from tests import linux_crash_seam
 
 SMALL, LARGE = (model.id for model in layout.lock().models)
 MODELS = layout.lock().models
@@ -123,9 +124,9 @@ def test_kind_from_the_name_when_the_driver_line_is_absent(name, kind):
 def test_no_devices_and_a_crashing_driver_both_mean_the_processor(tmp_path):
     assert devices.parse("Available devices:\n  (none)\n") == []
     crash = tmp_path / "llama-server"
-    crash.write_text("#!/bin/sh\nkill -SEGV $$\n")
+    crash.write_text(f"#!/bin/sh\n{linux_crash_seam.shell_crash()}\n")
     crash.chmod(0o755)
-    found, why = devices.list_devices(crash)
+    found, why = devices.list_devices(crash, run=linux_crash_seam.run)
     assert found == [] and "driver stopped the engine" in why
     assert devices.list_devices(tmp_path / "absent")[0] == []
 

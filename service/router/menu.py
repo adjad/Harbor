@@ -110,6 +110,159 @@ _FORGET_INTENT_RE = re.compile(
     r"what\s+you\s+(?:know|remember))|"
     r"(?:delete|remove|erase|wipe|clear)\s+(?:(?!but\b|keep\b|not\b|and\b)[^\s,.;:?!]+\s+){0,6}"
     r"from\s+(?:your\s+)?memory)\b", re.I)
+# ...but not when that first clause is about forgetting some other time or how it works:
+# "can you forget my birthday later if I want". Asked of the first clause only, so
+# "forget my gate code, I'll give you the new one later" still counts.
+_FORGET_SOMEDAY_RE = re.compile(
+    r"\b(?:later|someday|some\s+day|one\s+day|eventually|in\s+the\s+future|ever|"
+    r"if\s+i\s+(?:\w+\s+){0,2}(?:want|wanted|ask|asked|need|needed|say|said)|"
+    r"would\s+(?:that|it|you)|is\s+it\s+(?:stuck|permanent|forever)|or\s+(?:is|will|would|can|do)|"
+    r"how\s+(?:do|would|can|could|does))\b", re.I)
+_FIRST_CLAUSE_RE = re.compile(r"[^.!?\n,;]*")
+# The instruction words in front of what is to be forgotten.
+_FORGET_LEAD_RE = re.compile(
+    r"^\s*(?:(?:hey\s+)?harbor[,:]?\s+)?(?:(?:please|pls|just|can\s+you|could\s+you|would\s+you|"
+    r"will\s+you|i\s+want\s+you\s+to|i\s+need\s+you\s+to)\s+)*"
+    r"(?:forget|stop\s+remembering|unlearn|delete|remove|erase|wipe|clear)\b\s*"
+    r"(?:(?:all\s+)?(?:of\s+)?(?:your\s+|the\s+|my\s+)?(?:memor(?:y|ies)|what\s+you\s+(?:know|remember))"
+    r"\s*(?:of|about|on)?\b\s*)?", re.I)
+_FROM_MEMORY_RE = re.compile(r"\s*\bfrom\s+(?:your\s+)?memory\s*$", re.I)
+# "forget it", "forget about that", "forget I asked", "forget what I just said": never mind, not a
+# fact to remove.
+_DISMISSAL_RE = re.compile(
+    r"(?:about\s+)?(?:it|that|this|them|all\s+that|"
+    r"(?:that\s+|what\s+|everything\s+)?i\s+(?:just\s+)?(?:said|asked(?:\s+for)?|told\s+you|mentioned|wrote))?",
+    re.I)
+# A second clause that asks for something else: "forget the email, just tell me my schedule".
+_NEXT_REQUEST_RE = re.compile(
+    r"\s*(?:(?:just|instead|now|rather|and|but|so|then|please|ok(?:ay)?)\s+)*"
+    r"(?:remind|set|tell|show|what|what['’]?s|whats|when|where|who|how|is|are|can|could|will|would|do|does|"
+    r"check|read|send|text|email|call|add|create|find|open|play|schedule|book|make|give|list|search|"
+    r"look|get|start|turn|move|reply|write|draft)\b", re.I)
+# Harbor's own offer to forget, as the whole last sentence of its reply.
+_FORGET_OFFER_RE = re.compile(
+    r"(?:shall\s+i|should\s+i|do\s+you\s+want\s+me\s+to|would\s+you\s+like\s+me\s+to|want\s+me\s+to)\s+"
+    r"(?:forget\s+(?P<forget>[^?\n]{1,160}?)|(?:delete|remove|erase)\s+(?P<delete>[^?\n]{1,120}?)\s+"
+    r"from\s+(?:my\s+)?memory)\s*\?", re.I)
+_ASSENT_RE = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please(?:\s+do)?|do\s+it|go\s+ahead)"
+                        r"(?:[\s,]+(?:please|thanks|thank\s+you|do\s+it|go\s+ahead))*\s*[.!]*\s*", re.I)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Words that don't name the fact itself: "my OLD gate code", "your gate code INSTEAD". Never a
+# pronoun: "her phone number" must not become every phone number. Dropped from both what was asked and the query, on top of the
+# memory store's own stop words (service/memory/facts.terms), which forget itself matches with.
+FORGET_FILLER = frozenset("old former previous current instead memory memories just".split())
+# Harbor's own things, not memories: "forget the reminder, I'll do it myself", "forget about the email".
+_OWN_THINGS = frozenset("email emails mail mails reminder reminders timer timers alarm alarms draft drafts "
+                        "message messages text texts event events meeting meetings task tasks call calls "
+                        "search request question order list it that this".split())
+_MEMORY_WORD_RE = re.compile(r"\b(?:memor(?:y|ies)|remember\w*)\b", re.I)
+
+# What the model is told when it reaches for forget without the rule: true for typos, other
+# languages and questions too.
+FORGET_NOT_ASKED = ("the user's message does not ask Harbor to forget something. Harbor forgets only when "
+                    "the person's own message starts with an English instruction such as \"forget my gate "
+                    "code\" (not a question, not \"forget it\" or \"forget what I said\"), or is a yes to "
+                    "Harbor's own question \"Shall I forget …?\"")
+
+
+def forget_request(text: str, reply_before: str = "") -> str | None:
+    """What the person asked Harbor to forget in THIS message, or None if they did not ask.
+
+    The one rule behind every way `forget` is offered or run (the planner menu below,
+    service/agent/loop.py for every other turn, and service/safety/intent_guard.py at the call).
+    Only the person's own message counts, with quoted words masked; never an email, a page or a
+    tool result. It counts when:
+    - the message starts with an instruction to forget (_FORGET_INTENT_RE), is not a question
+      (no "?" anywhere), its first clause is not about some other time, what follows the verb is
+      not a dismissal ("forget it", "forget what I said"), and the next clause asks for nothing
+      else. The answer is what follows the instruction in that first clause.
+    - or the message is a bare yes and `reply_before`, Harbor's reply right before it, ends with
+      its own offer to forget as a whole sentence with no "or" in it. The answer is that offer's
+      object.
+    A forget that runs without a card relies on this."""
+    from service.utterance_shape import mask_quoted
+    said = mask_quoted(text or "").strip()
+    if _FORGET_INTENT_RE.search(said):
+        if "?" in said:
+            return None
+        first = _FIRST_CLAUSE_RE.match(said).group(0)
+        if _FORGET_SOMEDAY_RE.search(first):
+            return None
+        rest = said[len(first):].lstrip(".!,;\n ")
+        if rest and _NEXT_REQUEST_RE.match(rest):
+            return None
+        obj = _FROM_MEMORY_RE.sub("", _FORGET_LEAD_RE.sub("", first, count=1)).strip()
+        if not obj or _DISMISSAL_RE.fullmatch(obj):
+            return None
+        obj = _unmask(obj, text or "")
+        named = forget_words(obj)
+        if named and named <= _OWN_THINGS and not _MEMORY_WORD_RE.search(said):
+            return None
+        return obj
+    if reply_before and _ASSENT_RE.fullmatch(said):
+        last = _SENTENCE_END_RE.split(mask_quoted(reply_before).strip())[-1].strip()
+        offer = _FORGET_OFFER_RE.fullmatch(last)
+        # "…your gate code and your birthday?" names two things: a yes cannot say which.
+        if offer and not re.search(r"\b(?:or|and)\b", last, re.I):
+            return _unmask((offer.group("forget") or offer.group("delete")).strip(), reply_before, last=True)
+    return None
+
+
+# "Which one?" after forget listed several memories: "the gate code one", "Ana's".
+_PICK_EXTRA = frozenset("one ones mean yes ok okay sure the".split())
+
+
+def forget_pick(text: str, listed: list[dict] | None) -> dict | None:
+    """The one memory the person names from the list forget itself returned last turn
+    (service/memory/subject.awaiting_forget), or None. Never from words in Harbor's reply, an
+    agenda or an email: only that list's own ids. Every content word they use must be in
+    exactly one listed memory, and a question picks nothing."""
+    from service.utterance_shape import mask_quoted
+    said = mask_quoted(text or "")
+    if not listed or "?" in said or _FORGET_INTENT_RE.search(said):
+        return None
+    named = forget_words(said) - _PICK_EXTRA
+    hits = [item for item in listed if named and named <= forget_words(item["text"])]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _unmask(obj: str, original: str, *, last: bool = False) -> str:
+    """Put the person's (or Harbor's offer's) quoted words back into the object, so "forget the
+    note "call me later"" names that note and not every note. `last`: the object is in the last
+    sentence of `original`, not the first clause."""
+    from service.utterance_shape import mask_quoted, quoted_spans
+    if '"…"' not in obj:
+        return obj
+    masked = mask_quoted(original)
+    at = masked.rfind(obj) if last else masked.find(obj)
+    quotes = [original[a:b] for a, b in quoted_spans(original)][masked[:max(at, 0)].count('"…"'):]
+    parts = obj.split('"…"')
+    return parts[0] + "".join(q + rest for q, rest in zip(quotes, parts[1:]))
+
+
+def forget_words(text: str) -> frozenset[str]:
+    """The words that name the fact: the memory store's own terms, without FORGET_FILLER."""
+    from service.memory.facts import terms
+    return frozenset(t for t in terms(text or "") if t not in FORGET_FILLER)
+
+
+def forget_query_problem(query: str, named: str) -> str | None:
+    """Why `forget(query)` is not what the person asked for, or None. The query must name every
+    word of the fact that was asked (one part of "X and Y" at a time) and nothing else: "gate
+    code" for "forget my old gate code", but never "dentist" alone for "forget that my dentist is on
+    Friday", since forget removes every memory that has all of the query's words."""
+    asked = forget_words(query)
+    if not asked:
+        return "its query names no fact"
+    parts = [forget_words(p) for p in re.split(r"\s*,\s*|\s+and\s+", named)]
+    if any(part and asked == part for part in parts):
+        return None
+    return "its query does not name exactly what the user asked to forget"
+
+
+def asks_to_forget(text: str, reply_before: str = "") -> bool:
+    """Whether `forget` may be offered or run for this message (see forget_request)."""
+    return forget_request(text, reply_before) is not None
 
 
 def family_of(name: str) -> str:
@@ -127,7 +280,8 @@ def hinted_families(text: str) -> list[str]:
     return seen
 
 
-def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = False) -> bool:
+def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = False,
+                last_assistant: str = "") -> bool:
     """Registered, routable and available, and through the same write/outbound
     gates the retrievers already apply (sends are offered only when the words
     can ask for one; file deletion only with file-action words).
@@ -151,7 +305,7 @@ def _admissible(name: str, text: str, *, context_open: bool, hinted: bool = Fals
         # Independent review of #211: "what is my gate code", "do not forget
         # my gate code" and "delete the old file and recall my gate code" had
         # all put it on the menu.
-        if not _FORGET_INTENT_RE.search(text):
+        if not asks_to_forget(text, last_assistant):
             return False
     elif tool.category.endswith("_delete") and not (context_open or _DELETE_INTENT_RE.search(text)):
         return False
@@ -214,7 +368,8 @@ def build_menu(text: str, *, last_assistant: str | None = None,
 
     def add(name: str, fam: str | None = None) -> None:
         if (name not in menu and name not in forbidden
-                and _admissible(name, masked, context_open=context_open, hinted=fam in hinted)):
+                and _admissible(name, masked, context_open=context_open, hinted=fam in hinted,
+                            last_assistant=last_assistant or "")):
             menu.append(name)
 
     # The shared named-time grammar supplies a missing capability hint, not
