@@ -153,7 +153,15 @@ def window(environ) -> list[Row]:
                 importlib.import_module(f"gi.repository.{name}")
             except (ImportError, ValueError):
                 wants.append(f"{name}-{version}")
-    if wants:
+        try:
+            gi.require_foreign("cairo")
+        except (ImportError, AttributeError):
+            wants.append("gi-cairo")
+    if wants and set(wants) <= {"cairo", "gi-cairo"}:
+        rows.append(Row("Desktop", "Window", MISSING,
+                        "Harbor's window needs PyGObject's cairo support to draw. Until then, harbor chat works in a terminal.",
+                        tuple(wants)))
+    elif wants:
         rows.append(Row("Desktop", "Window", MISSING,
                         "Harbor's window needs GTK 4 and libadwaita. Until then, harbor chat works in a terminal.",
                         tuple(wants)))

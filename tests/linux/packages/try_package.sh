@@ -47,7 +47,7 @@ as_person harbor version
 as_person "$tree/engine/llama-server --version"
 as_person "/usr/bin/python3 -c \"
 import gi, cairo
-gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
+gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_foreign('cairo')
 from gi.repository import Adw, Gtk
 print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), 'libadwaita', Adw.MINOR_VERSION)\""
 

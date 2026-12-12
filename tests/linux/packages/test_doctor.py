@@ -50,6 +50,58 @@ def test_every_entry_names_a_package_for_each_family():
         assert len(names) == len(distro.FAMILIES), want
 
 
+def _fake_gtk(monkeypatch, *, bridge: bool, pycairo: bool = True, gtk: bool = True):
+    """A PyGObject with or without its cairo bridge, GTK and pycairo, and nothing real loaded."""
+    import types
+    gi = types.ModuleType("gi")
+    gi.require_version = lambda name, version: None if gtk else (_ for _ in ()).throw(ValueError(name))
+
+    def require_foreign(name):
+        if not (bridge and pycairo):
+            raise ImportError(f"could not find foreign type {name}")
+    gi.require_foreign = require_foreign
+    modules = {"gi": gi, "gi.repository": types.ModuleType("gi.repository")}
+    if gtk:
+        modules |= {"gi.repository.Gtk": types.ModuleType("Gtk"), "gi.repository.Adw": types.ModuleType("Adw")}
+    for name in ("gi.repository.Gtk", "gi.repository.Adw", "cairo"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    if pycairo:
+        modules["cairo"] = types.ModuleType("cairo")
+    else:
+        monkeypatch.setitem(sys.modules, "cairo", None)       # import cairo raises ImportError
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+SCREEN = {"WAYLAND_DISPLAY": "wayland-9", "XDG_CURRENT_DESKTOP": "GNOME"}
+
+
+def test_the_window_needs_pygobjects_cairo_bridge(monkeypatch):
+    _fake_gtk(monkeypatch, bridge=True)
+    assert [row.state for row in checks.window(SCREEN)] == [OK]
+    _fake_gtk(monkeypatch, bridge=False)
+    (row,) = checks.window(SCREEN)
+    assert (row.state, row.wants) == (MISSING, ("gi-cairo",))
+    assert row.text.startswith("Harbor's window needs PyGObject's cairo support to draw.")
+    assert [distro.Distro(family, family).command(row.wants) for family in distro.FAMILIES] == ["sudo apt install python3-gi-cairo", "sudo dnf install python3-gobject",
+                                       "sudo zypper install python3-gobject-cairo", "sudo pacman -S --needed python-gobject"]
+
+
+def test_without_pycairo_both_parts_are_named_once(monkeypatch):
+    _fake_gtk(monkeypatch, bridge=True, pycairo=False)
+    (row,) = checks.window(SCREEN)
+    assert row.wants == ("cairo", "gi-cairo")
+    assert distro.Distro("Ubuntu", "debian").command(row.wants) == "sudo apt install python3-gi-cairo"
+    assert distro.Distro("Fedora", "fedora").command(row.wants) == "sudo dnf install python3-cairo python3-gobject"
+
+
+def test_missing_gtk_keeps_its_own_sentence(monkeypatch):
+    _fake_gtk(monkeypatch, bridge=False, gtk=False)
+    (row,) = checks.window(SCREEN)
+    assert row.text.startswith("Harbor's window needs GTK 4 and libadwaita.")
+    assert row.wants == ("Gtk-4.0", "Adw-1", "gi-cairo")
+
+
 def _layout(tmp_path, monkeypatch, areas: dict[str, str]):
     """A backend holding only feature files, run by this Python."""
     folder = tmp_path / "backend" / "service" / "linux" / "features"
