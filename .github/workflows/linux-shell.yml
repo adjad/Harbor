@@ -200,7 +200,8 @@ jobs:
       - name: Verify exact candidate checkout
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+        # The container is root and the checkout is not, so git asks for this folder to be named.
+        run: test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: The extension in a headless GNOME Shell 50
         run: |
           HARBOR_SHOT_DIR="$PWD/shots" bash tests/linux/gnome/run.sh 2>&1 | tee gnome.log
