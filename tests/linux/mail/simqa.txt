@@ -24,3 +24,4 @@ tests/test_linux_contacts_microsoft.py
 tests/test_linux_mail_scheduled.py
 tests/test_linux_mail_send_paths.py
 tests/test_linux_mail_can_run.py
+tests/test_linux_day_plan_retry.py
