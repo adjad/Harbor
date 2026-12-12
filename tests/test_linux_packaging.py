@@ -714,6 +714,12 @@ class _Home:
         tools.mkdir()
         (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo ${FAKE_MACHINE:-x86_64}\n')
         (tools / "uname").chmod(0o755)
+        # What a desktop's update-desktop-database does: it writes the cache into the folder it is
+        # given. Here on every machine, so a computer's own copy never decides what a test sees.
+        (tools / "update-desktop-database").write_text(
+            '#!/bin/sh\nfor folder; do :; done\n[ -z "${MENU_LOG:-}" ] || echo "$folder" >> "$MENU_LOG"\n'
+            'printf \'[MIME Cache]\\n\' > "$folder/mimeinfo.cache"\n')
+        (tools / "update-desktop-database").chmod(0o755)
         if shutil.which("flock") is None:       # a Mac has none; the same lock on the same open folder
             (tools / "flock").write_text(f"""#!{sys.executable}
 import fcntl, sys, time
@@ -880,6 +886,40 @@ def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
     result = home.run(package, "--uninstall")
     assert result.returncode == 0, result.stderr
     assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe/kept.db"]
+
+
+def test_uninstall_takes_away_the_menu_cache_the_install_made(home, tmp_path):
+    package = _fake_package(tmp_path)
+    cache = home.data / "applications" / "mimeinfo.cache"
+    assert home.run(package).returncode == 0 and cache.is_file()
+    assert home.run(package).returncode == 0, "an update keeps the record"
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert not cache.exists() and not log.exists()
+    assert home.left() == []
+
+
+def test_uninstall_keeps_a_menu_cache_that_was_there_and_makes_it_again(home, tmp_path):
+    package = _fake_package(tmp_path)
+    cache = home.data / "applications" / "mimeinfo.cache"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("the desktop's own\n")
+    assert home.run(package).returncode == 0
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert cache.is_file() and log.read_text() == f"{cache.parent}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache"]
+
+
+def test_uninstall_makes_the_cache_again_when_another_entry_came_since(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    other = home.data / "applications" / "other.desktop"
+    other.write_text("[Desktop Entry]\nName=Other\n")
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert (other.parent / "mimeinfo.cache").is_file() and log.read_text() == f"{other.parent}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache", ".local/share/applications/other.desktop"]
 
 
 def _login_entry(home, command: str) -> Path:

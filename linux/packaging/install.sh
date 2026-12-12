@@ -19,6 +19,10 @@ bus_service="$data_dir/dbus-1/services/$app.service"
 extension=harbor@adjad.github.io
 old_desktop="$data_dir/applications/harbor.desktop"
 icons="$data_dir/icons/hicolor"
+mime_cache="$data_dir/applications/mimeinfo.cache"
+# Says that update-desktop-database made $mime_cache during an install, so that --uninstall may
+# take it away again. A cache that was there before belongs to the desktop and stays.
+mime_mark="$store/made-mimeinfo-cache"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -102,12 +106,23 @@ clear_leftovers() {
     done
 }
 
-refresh_caches() {
+refresh_menu() {
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data_dir/applications" 2>/dev/null || true
+}
+
+refresh_icons() {
     # Only a cache that is already there: without one the folder itself is read, and a new one
     # would stay behind after --uninstall.
     [ -f "$icons/icon-theme.cache" ] || return 0
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$icons" 2>/dev/null || true
+}
+
+# Whether any menu entry besides those removed is left in the folder.
+other_menu_entries() {
+    for entry in "$data_dir/applications"/*.desktop; do
+        if [ -e "$entry" ] || [ -L "$entry" ]; then return 0; fi
+    done
+    return 1
 }
 
 uninstall() {
@@ -143,8 +158,17 @@ uninstall() {
         fi
     done
     if [ -L "$current" ]; then rm -f -- "$current"; fi
+    made_cache=no
+    if [ -f "$mime_mark" ]; then made_cache=yes; rm -f -- "$mime_mark"; fi
     rmdir -- "$versions" "$store" 2>/dev/null || true
-    refresh_caches
+    # The cache an install made goes when nothing else in the folder needs it; otherwise it is
+    # made again without Harbor's entry.
+    if [ "$made_cache" = yes ] && ! other_menu_entries; then
+        rm -f -- "$mime_cache"
+    else
+        refresh_menu
+    fi
+    refresh_icons
     say "Harbor is uninstalled. Your data was not touched. To remove it too, delete what is there of:"
     say "  $HOME/.moe"
     for folder in "${XDG_CONFIG_HOME:-$HOME/.config}/harbor" "${XDG_STATE_HOME:-$HOME/.local/state}/harbor" "$store"; do
@@ -241,7 +265,10 @@ if [ -d "$root/share/icons/hicolor" ]; then
     mkdir -p -- "$icons"
     cp -R -- "$root/share/icons/hicolor/." "$icons/"
 fi
-refresh_caches
+if [ -e "$mime_cache" ] || [ -L "$mime_cache" ]; then had_cache=yes; else had_cache=no; fi
+refresh_menu
+if [ "$had_cache" = no ] && [ -f "$mime_cache" ]; then : > "$mime_mark"; fi
+refresh_icons
 say "Added Harbor to the applications menu"
 
 # The version used before this one stays, to go back to; older ones go. Installing the version in
