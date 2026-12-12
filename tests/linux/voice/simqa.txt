@@ -1,0 +1,3 @@
+# Voice on Linux: synthetic documents, pictures and clips, stand-in converter programs, tmp_path folders.
+tests/test_linux_readers.py
+tests/test_linux_voice_ocr.py
