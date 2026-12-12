@@ -1,0 +1,2 @@
+tests/linux/desktop/test_screen.py  # a stand-in compositor on a Unix socket
+tests/linux/desktop/test_bus_errors.py  # stand-in buses on Unix sockets

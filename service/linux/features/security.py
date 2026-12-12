@@ -17,6 +17,9 @@ from service.linux import sandbox, secrets
 
 AREA = "security"
 TOOLS = {"run_shell": (), "use_skill": (), "create_tool": (), "harbor_skills": ()}
+# Its card names folders. Until "~/Downloads" is turned into the person's own folder in lists
+# too (service/linux/dirs.py), the card could name one folder and the tool get another.
+NO_NEW_TOOLS = "Harbor can't make new tools on Linux yet."
 _BODY_LIMIT = 16 * 1024
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _BAD_REQUEST = "Harbor couldn't read that request."
@@ -27,7 +30,8 @@ router = APIRouter(prefix="/linux/secrets")
 
 def tools() -> dict[str, str]:
     """Everything that runs a program the model or somebody else chose."""
-    return dict.fromkeys(TOOLS, sandbox.COMMANDS_OFF or sandbox.reason())
+    why = sandbox.reason()
+    return {**dict.fromkeys(TOOLS, why), "create_tool": why or NO_NEW_TOOLS}
 
 
 def doctor() -> list[tuple[str, str, str]]:
@@ -41,8 +45,6 @@ def _sandbox_row() -> tuple[str, str, str]:
     if form is None:
         said = sandbox.NOT_YET if state == "checking" else sandbox.NOT_HERE
         return ("Command sandbox", "limited" if state == "checking" else "missing", said)
-    if sandbox.COMMANDS_OFF:            # the limits below are about commands and skills
-        return ("Command sandbox", "limited", f"Document readers run in a sandbox. {sandbox.COMMANDS_OFF}")
     limits = []
     if not form.ports:
         limits.append("this system is too old to let commands and skills use the internet safely, so they can't")
@@ -58,8 +60,21 @@ def _sandbox_row() -> tuple[str, str, str]:
 
 
 def start(app) -> None:
-    """Prove the sandbox in the background; check() tells the tool list when it knows."""
+    """Prove the sandbox in the background; check() tells the tool list when it knows. Skills'
+    own tools left out while it was unproven are read again once it is."""
     from service.linux import capabilities
+    loop = asyncio.get_running_loop()
+
+    async def skills_again() -> None:
+        from service import skills
+        skills.publish(*await asyncio.to_thread(skills.scan))
+
+    def proven() -> None:
+        from service.skills import tools as skill_tools
+        if skill_tools.held_back:
+            loop.call_soon_threadsafe(lambda: capabilities.background(skills_again(), "skills after the sandbox"))
+    if proven not in sandbox.on_ready:
+        sandbox.on_ready[:] = [proven]
     capabilities.background(asyncio.to_thread(sandbox.check), "sandbox check")
 
 

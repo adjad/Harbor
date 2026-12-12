@@ -5,14 +5,18 @@ service/config/policy.yaml but ships with safe defaults so it works standalone.
 """
 from __future__ import annotations
 
+import asyncio
 import fnmatch
+import importlib
 import json
 import os
 import re
 import shlex
 import stat
+import threading
 import time
 import unicodedata
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import chain
@@ -23,10 +27,30 @@ from urllib.parse import unquote
 
 import yaml
 
+from service import hostplatform
 from service.paths import MOE_DIR
 from service.publication_authority import Authority, Witness, revocation
 
 POLICY_YAML = Path(__file__).parent.parent / "config" / "policy.yaml"
+# Read instead of policy.yaml on Linux, never as well as it.
+POLICY_LINUX_YAML = POLICY_YAML.with_name("policy.linux.yaml")
+
+
+def _on_linux() -> bool:
+    """Every Linux rule below is behind this, asked at each call so a test can set the flag."""
+    return hostplatform.IS_LINUX
+
+
+def _exact(text: str) -> str:
+    """`text` for a comparison that LOOSENS something: a match skips a card, lifts a refusal
+    or finds an exemption. A Mac's disk ignores letter case; on Linux /home/a/Work and
+    /home/a/work are two folders, so there the case counts. Comparisons that only refuse or
+    ask keep casefold(): matching too much is safe."""
+    return text if _on_linux() else text.casefold()
+
+
+def _computer() -> str:
+    return "computer" if _on_linux() else "Mac"
 
 
 class Tier(str, Enum):
@@ -135,7 +159,7 @@ def read_only_shell_argv(cmd: str) -> tuple[str, ...] | None:
         return ((executable, *args) if all(re.fullmatch(f"-[{flags}]+", arg) for arg in args)
                 else None)
 
-    validated = [executable]
+    validated, paths = [executable], []
     options = True
     index = 0
     while index < len(args):
@@ -172,6 +196,13 @@ def read_only_shell_argv(cmd: str) -> tuple[str, ...] | None:
             if path is None:
                 return None
             validated.append(path)
+            paths.append(path)
+    # On Linux private state also sits in folders that are not hidden (~/snap/<browser>, an
+    # XDG folder or HARBOR_HOME the person moved), so the file tools' own checks apply too.
+    # Asked once for every path together: each question looks up all of the folders again.
+    if paths and _on_linux() and (credential_path_hit({"paths": paths}) is not None
+                                  or private_read_path_hit({"paths": paths}) is not None):
+        return None
     return tuple(validated)
 
 
@@ -403,6 +434,8 @@ def _app_base_name(name: str) -> str:
     if "/" in name:                      # also folds "Terminal.app/." and "x/../Terminal.app"
         name = os.path.normpath(name).rsplit("/", 1)[-1]
     name = name.strip().casefold()
+    if _on_linux() and name.endswith(".desktop"):
+        return name[:-8].rstrip()
     return name[:-4].rstrip() if name.endswith(".app") else name
 
 
@@ -427,14 +460,14 @@ def app_open_hit(args: dict) -> str | None:
     file that runs or links somewhere when opened."""
     name = str(args.get("name") or "").strip()
     target = str(args.get("target") or "").strip()
-    if _app_base_name(name) in _ACTING_APPS:
+    if _app_base_name(name) in _ACTING_APPS or (_on_linux() and _linux_runs_what_it_is_given(name)):
         return f"opens {name}, which runs what it is given"
     if (m := re.match(r"\s*([a-z][a-z0-9+.-]*):", target, re.IGNORECASE)) and len(m.group(1)) > 1:
         if m.group(1).lower() not in _PLAIN_SCHEMES:
             return f"opens a {m.group(1)}: link"
     if target and _ACTIVE_FILE.search(target):
         return "opens a file that runs or links somewhere"
-    return None
+    return _linux_app_open_hit(name, target) if _on_linux() else None
 
 
 def shell_egress_hit(args: dict) -> str | None:
@@ -453,6 +486,8 @@ def shell_egress_hit(args: dict) -> str | None:
             return hit
         if _HTTP_CLIENT.search(form) and (m := _CURL_UPLOAD.search(form)):
             return f"curl/wget {m.group(0).strip()}"
+        if _on_linux() and (hit := _first_match(_LINUX_SHELL_EGRESS, form)):
+            return hit
     for form in _command_forms(text):     # percent-encoded loopback hosts
         if (hit := _first_match(_LOOPBACK_ANYWHERE, form)):
             return hit
@@ -542,17 +577,24 @@ def _path_forms(raw: str) -> list[str]:
             forms.add(bare)
             if bare.casefold().startswith("/private/"):
                 forms.add(bare[len("/private"):])
+    if _on_linux():
+        for form in list(forms):
+            forms.update(_linux_plain_forms(form))
     return sorted(forms)
 
 
-def _speech_target(save_to: str) -> Path:
-    """Where text_to_speech's `say -o` writes for this `save_to`."""
+def speech_output_path(save_to: str) -> Path:
+    """The file text_to_speech saves for this `save_to`: .aiff from the Mac's `say`, .wav on
+    Linux, and Speech.* inside a folder ("~/Desktop" must not become "~/Desktop.aiff").
+    Shared by the tools of both systems and the floor, so the card names the file they write."""
     raw = save_to.strip()
     target = Path(raw).expanduser()
-    # Same naming as speech_tools.text_to_speech: a folder gets Speech.aiff inside it.
-    if raw.endswith(("/", "\\")) or target.is_dir():
-        target = target / "Speech.aiff"
-    return target if target.suffix.lower() == ".aiff" else target.with_suffix(".aiff")
+    if _on_linux():
+        target = Path(os.path.abspath(target))      # the card names the whole place
+    suffix, folder_ends = (".wav", "/") if _on_linux() else (".aiff", ("/", "\\"))
+    if raw.endswith(folder_ends) or target.is_dir():
+        target = target / ("Speech" + suffix)
+    return target if target.suffix.lower() == suffix else target.with_suffix(suffix)
 
 
 def speech_saves_file(tool: str | None, args: dict) -> bool:
@@ -579,7 +621,7 @@ def _speech_save_problem(args: dict) -> str | None:
     if (msg := _wrong_account_path(raw)):
         return msg
     try:
-        target = _speech_target(raw)
+        target = speech_output_path(raw)
         if target.exists() or target.is_symlink():
             return (f"(refusing to overwrite {target} — it already exists. "
                     "Pick a different name.)")
@@ -611,11 +653,11 @@ def _derived_path_operands(tool: str | None, args: dict):
     # three were retired in the 182 -> 100 tool consolidation, so nothing could
     # reach them (test_every_tool_name_policy_names_is_registered keeps it so).
     if tool == "text_to_speech":
-        # `say -o` writes the audio where the tool names it: an .aiff suffix
-        # replaces any other one ("~/.zshrc" stays ".zshrc.aiff" beside it).
+        # The audio's own suffix replaces any other one ("~/.zshrc" stays
+        # ".zshrc.aiff" beside it).
         if not isinstance(args.get("save_to"), str) or not args["save_to"].strip():
             return
-        yield "derived output", str(_speech_target(args["save_to"]))
+        yield "derived output", str(speech_output_path(args["save_to"]))
     elif tool in {"write_document", "spreadsheet_ops"}:
         if not isinstance(args.get("path"), str):
             return
@@ -685,7 +727,27 @@ def _known_config(data) -> bool:
     return True
 
 
+_LINUX_POLICY_LISTS = ("shell_deny", "shell_mutate", "path_deny", "destructive_shell")
+
+
+def _load_linux_snapshot() -> tuple[dict, bool]:
+    """policy.linux.yaml, which must be there and whole. The built-in lists are the Mac's and
+    name no Linux folder, so falling back to them would quietly drop protections: a missing
+    or damaged file stops the service instead. `shell_allow` is refused because its mere
+    presence changes what runs without asking."""
+    try:
+        raw = yaml.safe_load(POLICY_LINUX_YAML.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        raise RuntimeError(f"Harbor's safety rules ({POLICY_LINUX_YAML.name}) can't be read") from e
+    if (not _known_config(raw) or "shell_allow" in raw
+            or not all(raw.get(key) for key in _LINUX_POLICY_LISTS)):
+        raise RuntimeError(f"Harbor's safety rules ({POLICY_LINUX_YAML.name}) are damaged")
+    return raw, True
+
+
 def _load_snapshot() -> tuple[dict, bool]:
+    if _on_linux():
+        return _load_linux_snapshot()
     if POLICY_YAML.exists():
         with POLICY_YAML.open() as f:
             raw = yaml.safe_load(f)
@@ -718,6 +780,7 @@ def publication_witness() -> Witness | None:
 # in-memory only (tests and scripts flip them freely); only choose_mode saves.
 MODE_PATH = MOE_DIR / "access_mode.json"
 _MODE_KEYS = frozenset({"read_only", "full_access"})
+_mode_file_lock = threading.Lock()
 
 
 class _BadModeFile(Exception):
@@ -818,16 +881,82 @@ if _proof_known:
     _publication.publish()
 
 
+_NOT_YET_FULL_ACCESS = "Harbor is still checking its sandbox. Try again in a moment."
+_NO_FULL_ACCESS = "Full access isn't available because this computer can't keep commands in a sandbox."
+
+
+def full_access_offer() -> tuple[bool, str]:
+    """(whether Full access may be offered and may take effect, a whole sentence saying why
+    not or ""). Always (True, "") on a Mac. On Linux it needs a working sandbox
+    (service/linux/sandbox.py), and anything but a plain True from it, an error or a missing
+    module included, is a no. Asked again at each use, so a sandbox that stops working ends
+    Full access at the next action."""
+    if not _on_linux():
+        return True, ""
+    try:
+        from service.linux.sandbox import full_access_allowed
+        allowed = full_access_allowed() is True
+    except Exception:  # noqa: BLE001 - not known to work is not working
+        allowed = False
+    return (True, "") if allowed else (False, _NOT_YET_FULL_ACCESS if _sandbox_undecided() else _NO_FULL_ACCESS)
+
+
+def _sandbox_undecided() -> bool:
+    """Whether the sandbox is still being proven, as it is for a moment after each start and
+    after a command it would not run. Full access is off then, but the choice is kept."""
+    try:
+        from service.linux.sandbox import full_access_pending
+        return full_access_pending() is True
+    except Exception:  # noqa: BLE001 - not known to be deciding is decided
+        return False
+
+
 def full_access() -> bool:
+    """Whether Full access is in force. Whatever a saved file says, it is not on a Linux
+    computer whose sandbox does not work (full_access_offer). A simulated mode is a question
+    about the mode itself, whose verdict nothing acts on, so it is answered as asked."""
     simulated = _SIMULATED_MODE.get()
-    return _FULL_ACCESS if simulated is None else simulated[1]
+    if simulated is not None:
+        return simulated[1]
+    if not _FULL_ACCESS:
+        return False
+    if full_access_offer()[0]:
+        return True
+    if not _sandbox_undecided():
+        _lapse_full_access()
+    return False
+
+
+def _lapse_full_access() -> None:
+    """The sandbox Full access rests on is not working (Linux only): forget the choice, in
+    memory and in the saved file, so that Full access does not switch itself back on when the
+    sandbox returns. It stays off until the person chooses it again.
+
+    decide() gets here from anywhere, a publication included, so this takes only the lock on
+    the saved file, never revocation(). It can only turn Full access off."""
+    global _FULL_ACCESS
+    _FULL_ACCESS = False
+    import logging
+    log = logging.getLogger("harbor.policy")
+    log.warning("Full access was turned off: commands can't be kept in a sandbox")
+    try:
+        _save_mode_in_force()
+    except OSError as e:
+        log.warning("access_mode.json couldn't be updated (%s)", e)
+
+
+def _save_mode_in_force() -> None:
+    """Both keys, as they are in force at this moment."""
+    with _mode_file_lock:
+        _save_mode({"read_only": bool(_READ_ONLY), "full_access": bool(_FULL_ACCESS)})
 
 
 def set_full_access(value: bool) -> None:
     global _FULL_ACCESS
     with revocation():
         _publication.withdraw()
-        _FULL_ACCESS = bool(value)
+        # Not stored when it could not take effect: it would switch itself on later.
+        _FULL_ACCESS = bool(value) and full_access_offer()[0]
         if _proof_known:
             _publication.publish()
 
@@ -846,6 +975,9 @@ def choose_mode(chosen: dict[str, bool]) -> None:
     chosen = {key: bool(value) for key, value in chosen.items()}
     if not chosen:
         return
+    if not full_access_offer()[0] and ("full_access" in chosen or not _sandbox_undecided()):
+        # An older saved "on" must not be written back by a choice about view-only.
+        chosen["full_access"] = False
     with revocation():
         if "read_only" in chosen:
             set_read_only(chosen["read_only"])
@@ -854,11 +986,17 @@ def choose_mode(chosen: dict[str, bool]) -> None:
         # Both keys, as they are in force now, every time. Saving only the key that was chosen
         # left the other to policy.yaml's default at the next start: after a damaged file had
         # forced Full access off, choosing view-only alone would have brought Full access back.
-        _save_mode({"read_only": bool(_READ_ONLY), "full_access": bool(_FULL_ACCESS)})
+        _save_mode_in_force()
 
 
 def _rules(key: str, default: list[str]) -> list[str]:
     return _CFG.get(key, default)
+
+
+def _matched_words(pattern: str, text: str) -> str:
+    """What of `text` a rule matched, for a sentence: never the rule itself."""
+    found = re.search(pattern, text, re.IGNORECASE)
+    return _card_text(found.group(0).strip(" ;&|(\n") if found else "", 60) or "part of it"
 
 
 def _any(patterns: list[str], text: str) -> str | None:
@@ -1085,6 +1223,8 @@ def toggle_off_hit(tool: str | None, args: dict | None) -> str | None:
     key = setting_key(str(args.get("setting", "")))
     if key in _TOGGLE_OFF_HARMLESS:
         return None
+    if _on_linux() and key in _LINUX_TOGGLE_OFF_CUTS:
+        return _LINUX_TOGGLE_OFF_CUTS[key]
     return _TOGGLE_OFF_CUTS.get(key, f"the {key or 'unnamed'} setting")
 
 
@@ -1217,7 +1357,7 @@ def _credential_roots() -> list[Path]:
                   moe / ".reset-pending",
                   # The phone gateway's link key and paired-device secrets (pentest #20).
                   moe / "phone_gateway"]
-    return roots
+    return _linux_credential_roots(roots) if _on_linux() else roots
 
 
 _SHELL_SECRET = [
@@ -1301,7 +1441,14 @@ def _harbor_folders() -> list[str]:
             found.append(str(folder.resolve()).rstrip("/").casefold())
         except (OSError, RuntimeError):
             pass
-    return found
+    if _on_linux():
+        for folder in linux_harbor_dirs():
+            found.append(str(folder).rstrip("/").casefold())
+            try:
+                found.append(str(folder.resolve()).rstrip("/").casefold())
+            except (OSError, RuntimeError):
+                pass
+    return list(dict.fromkeys(found)) if _on_linux() else found
 
 
 def _password_folder_spellings() -> list[str]:
@@ -1372,6 +1519,8 @@ def credential_path_hit(args: dict, tool: str | None = None, *, mutating: bool =
             return operand            # cannot tell where it points: ask
         if any(_within(form, roots) for form in forms):
             return operand
+        if _on_linux() and any(_LINUX_ODD_READS.search(form) for form in forms):
+            return operand
         # Harbor's databases (mail memory, sessions, facts) and their SQLite sidecars.
         if any(_within(form, folders) and _HARBOR_DB.search(form) for form in forms):
             return operand
@@ -1408,6 +1557,7 @@ def private_read_path_hit(args: dict, tool: str | None = None) -> str | None:
     except (OSError, RuntimeError):
         pass
     homes = [home.rstrip("/").casefold() for home in dict.fromkeys(homes)]
+    linux_places = _linux_private_dirs() if _on_linux() else []
     for _, operand in operands:
         try:
             forms = _path_forms(operand)
@@ -1417,6 +1567,8 @@ def private_read_path_hit(args: dict, tool: str | None = None) -> str | None:
             if not os.path.isabs(form):
                 continue
             folded = form.rstrip("/").casefold()
+            if linux_places and _within(form, linux_places):
+                return operand
             for home in homes:
                 if folded.startswith(home + "/") and _private_home_parts(
                         Path(folded[len(home) + 1:]).parts):
@@ -1474,6 +1626,8 @@ def _code_exec_roots() -> list[Path]:
         roots += shell_sandbox.protected_roots()
     except Exception:  # noqa: BLE001 — the fixed list still applies
         pass
+    if _on_linux():
+        roots = _linux_code_exec_roots(roots)
     return list(dict.fromkeys(roots))
 
 
@@ -1497,7 +1651,7 @@ def code_exec_path_hit(args: dict, tool: str | None = None) -> str | None:
     above_home = set()
     for base in dict.fromkeys((home, home.resolve())):
         above_home.update(str(p).rstrip("/").casefold() or "/" for p in (base, *base.parents))
-    for _, operand in operands:
+    for key, operand in operands:
         try:
             forms = _path_forms(operand)
         except (ValueError, OSError, RuntimeError):
@@ -1506,6 +1660,10 @@ def code_exec_path_hit(args: dict, tool: str | None = None) -> str | None:
             return operand
         for form in forms:
             p = form.rstrip("/").casefold() or "/"
+            # Home itself, or a folder above it, as the thing moved or deleted takes every one
+            # of the places with it. As a destination it is ordinary.
+            if _on_linux() and p in above_home and key in _LINUX_ACTED_ON_KEYS:
+                return operand
             # A folder that holds one of the places: moving ~/.config aside, writing
             # into the moved copy and moving it back plants git config with no card
             # unless the folder itself counts (Auditor finding on #1).
@@ -1812,6 +1970,9 @@ def _home_glob_hit(form: str, places: tuple[tuple[str, ...], ...]) -> str | None
     `[...]` is any one character and `*`/`?` do not match a leading dot unless dotglob is on,
     as in _moe_glob_hit."""
     import posixpath
+    if _on_linux():
+        places += (_LINUX_HOME_SECRET_GLOBS if places is _HOME_SECRET_GLOBS
+                   else _LINUX_HOME_CODE_RUN_GLOBS)
     dotglob = bool(_SHELL_DOTGLOB.search(form))
     budget = _GLOB_BUDGET
     for word in _SHELL_WORD_BREAK.split(form.casefold()):
@@ -1853,11 +2014,15 @@ def shell_secret_hit(args: dict) -> str | None:
 
     def hit_in(form: str) -> str | None:
         return (_first_match(_SHELL_SECRET, form) or _moe_glob_hit(form)
+                or (_linux_secret_hit(form) if _on_linux() else None)
+                or (_linux_glob_reaches_passwords(form) if folder and _on_linux() else None)
                 or ((_moe_folder_hit(form) or _home_glob_hit(form, _HOME_SECRET_GLOBS)) if folder else None))
 
     if not args.get("script") and len(cmd) <= SHELL_TEXT_LIMIT:
         if read_only_shell_argv(cmd) is not None:
             return None               # validated reads never reach hidden paths or ~/Library
+        if _on_linux() and folder and (hit := _linux_link_hit(cmd)):
+            return hit
         if _cannot_reach_network(args):
             cmd = _grep_file_operands(cmd)
             return next((hit for form in _quote_forms(cmd) if (hit := hit_in(form))), None)
@@ -1899,13 +2064,16 @@ def shell_code_exec_hit(args: dict) -> str | None:
                 first = shlex.split(cmd)[:1]
             except ValueError:
                 first = []
-            if first and first[0].rsplit("/", 1)[-1] in _PLAIN_READS:
+            reads = _LINUX_PLAIN_READS if _on_linux() else _PLAIN_READS
+            if first and first[0].rsplit("/", 1)[-1] in reads:
                 return None
     for form in shell_forms(args):
         for pattern in _SHELL_CODE_RUN:
             if (m := pattern.search(form)):
                 return m.group(0).strip(" >\"'")
         if (hit := _home_glob_hit(form, _HOME_CODE_RUN_GLOBS)):
+            return hit
+        if _on_linux() and (hit := _linux_code_run_hit(form)):
             return hit
     return None
 
@@ -1982,16 +2150,19 @@ def shell_grant_problem(args: dict) -> str | None:
         return "unusual spaces or characters are confirmed every time"
     if re.search(r"[\x00-\x1f\x7f$`|&;<>(){}\\]", cmd):
         return "compound commands are confirmed every time"
-    first = words[0].rsplit("/", 1)[-1].casefold()
+    # `LS` is ls on a Mac and some other program on Linux.
+    first = _exact(words[0].rsplit("/", 1)[-1])
     if "=" in words[0]:
         return "commands that set variables are confirmed every time"
     if first in _UNGRANTABLE_SHELL_PROGRAMS or re.fullmatch(r"python[\d.]*|pip[\d.]*", first):
         return f"{first} runs other programs, so it is confirmed every time"
     # A quoted or escaped first word, or one in another folder, is not the
     # listed program it spells.
-    folder = words[0].casefold().rpartition("/")[0]
-    if (first not in _GRANTABLE_SHELL_PROGRAMS
-            or ("/" in words[0] and folder not in _GRANTABLE_SHELL_FOLDERS)):
+    folder = _exact(words[0]).rpartition("/")[0]
+    programs, folders = _GRANTABLE_SHELL_PROGRAMS, _GRANTABLE_SHELL_FOLDERS
+    if _on_linux():
+        programs, folders = programs - _NOT_LINUX_GRANTABLE, folders - {"/opt/homebrew/bin"}
+    if first not in programs or ("/" in words[0] and folder not in folders):
         return f"{words[0]} may run other programs, so it is confirmed every time"
     if is_destructive_shell(cmd):
         return "permanent deletes are confirmed every time"
@@ -2098,7 +2269,8 @@ def _save_folder_problem(folder) -> str | None:
             # on the usual case-insensitive volume ~/library IS ~/Library.
             parts = tuple(unicodedata.normalize("NFC", part).casefold() for part in parts)
             if parts and parts[0] in ("library", "applications"):
-                return "a saved file may not go into ~/Library or ~/Applications"
+                return ("a saved file may not go into that folder" if _on_linux()
+                        else "a saved file may not go into ~/Library or ~/Applications")
             if any(part.startswith(".") for part in parts):
                 return "a saved file may not go into a hidden folder"
             if any(part.endswith(_SAVE_BUNDLE_SUFFIXES) for part in parts):
@@ -2363,8 +2535,11 @@ def _hard_deny(category: str, args: dict, tool: str | None = None) -> Decision |
             rules = [rule for rule in rules if rule != _SHELL_BROAD_RM]
         for cmd in _floor_forms(args):
             if (hit := _any(rules, cmd)):
+                if _on_linux():
+                    return Decision(Tier.DENY, f"Harbor won't run this command, because of "
+                                    f"“{_matched_words(hit, cmd)}”. {_never_run_tail()}")
                 return Decision(Tier.DENY, "Harbor won't run this command (it matches a blocked "
-                                f"pattern: {hit}). {NEVER_RUN_TAIL}")
+                                f"pattern: {hit}). {_never_run_tail()}")
     if tool in ALWAYS_CONFIRM_FILE_TOOLS and (problem := _save_folder_problem(args.get("folder"))):
         return Decision(Tier.DENY, problem)
     if category in ("fs_write", "fs_delete"):
@@ -2394,10 +2569,957 @@ def _hard_deny(category: str, args: dict, tool: str | None = None) -> Decision |
                 forms = _path_forms(operand)
                 for form in forms:
                     if (hit := _any(rules, form)):
+                        if _on_linux():
+                            return Decision(Tier.DENY, f"Harbor won't change {_card_text(operand, 120)}: "
+                                            "it is one of this computer's protected places.")
                         return Decision(Tier.DENY, f"protected path in {key}: {hit}")
         except (ValueError, OSError, RuntimeError):
             return Decision(Tier.DENY, "filesystem output path could not be safely resolved")
     return None
+
+
+# --- Linux ----------------------------------------------------------------------
+# What differs on a Linux computer, all of it reached only behind _on_linux(). The lists a
+# person could read as rules (shell_deny, path_deny, shell_mutate, destructive_shell) are in
+# config/policy.linux.yaml; what is here needs code: folders that depend on the environment,
+# paths that stand for other paths, and commands that start other commands.
+#
+# The text checks are tripwires, as on a Mac: a name built at run time or a script file gets
+# past them. What holds then is the sandbox, which is why Full access needs one
+# (full_access_offer), and outside Full access every command that is not a validated read asks.
+
+def _unavailable_tool(tool: str | None) -> str:
+    """Why this computer cannot run `tool` (a whole sentence), or "". Always "" on a Mac. The
+    one place decide() asks, so a tool hidden from the model is refused when it is named
+    anyway. Not knowing is a refusal."""
+    if not tool or not _on_linux():
+        return ""
+    try:
+        return hostplatform.mac_only_reason(tool)
+    except Exception:  # noqa: BLE001 - cannot tell: refuse
+        return "Harbor couldn't check whether this works on this computer, so it did nothing."
+
+
+def _linux_base(var: str, default: str) -> list[Path]:
+    """Both places an XDG folder can be: the default, and where `var` points when it is set
+    (an absolute path, as the XDG rules require; anything else is ignored by programs too).
+    Both, because the desktop's programs may not share this service's environment."""
+    found = [Path.home() / default]
+    value = os.environ.get(var) or ""
+    if os.path.isabs(value):
+        found.append(Path(value))
+    return list(dict.fromkeys(found))
+
+
+_LINUX_XDG_HOMES = (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"),
+                    ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache"))
+
+
+def _linux_runtime_dirs() -> list[Path]:
+    """/run/user/<uid> and $XDG_RUNTIME_DIR: the sockets of the keyring, the session bus and
+    Harbor itself."""
+    found = [Path(f"/run/user/{os.getuid()}")]
+    value = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if os.path.isabs(value):
+        found.append(Path(value))
+    return list(dict.fromkeys(found))
+
+
+def linux_harbor_dirs() -> list[Path]:
+    """Harbor's own folders outside its data folder: settings, data, state (logs), cache, and
+    the sockets and per-launch tokens in the runtime folder. [] on a Mac."""
+    if not _on_linux():
+        return []
+    bases = [base for var, default in _LINUX_XDG_HOMES for base in _linux_base(var, default)]
+    return list(dict.fromkeys(base / "harbor" for base in (*bases, *_linux_runtime_dirs())))
+
+
+def _linux_also_moved(roots: list[Path]) -> list[Path]:
+    """`roots`, and each one below ~/.config, ~/.local/share... also where the matching XDG
+    variable puts it."""
+    out = list(roots)
+    for var, default in _LINUX_XDG_HOMES:
+        usual, *moved = _linux_base(var, default)
+        for base in moved:
+            out += [base / root.relative_to(usual) for root in roots
+                    if root != usual and root.is_relative_to(usual)]
+    return list(dict.fromkeys(out))
+
+
+_LINUX_KEYRINGS = (".local/share/keyrings", ".local/share/kwalletd", ".password-store")
+# Beside the Linux stores _credential_roots already lists on every platform: whole snap and
+# flatpak data folders (each app keeps its sign-ins there under a name of its own), more
+# browsers, chat apps and password managers, mail stores, other tools' tokens, the cookie
+# that lets a program draw on and read the X screen, and more shell histories.
+_LINUX_SECRET_PLACES = (
+    "snap", ".var/app", ".pki", ".cert", ".Xauthority", ".ICEauthority",
+    ".config/vivaldi", ".config/opera", ".config/librewolf", ".librewolf", ".waterfox", ".zen",
+    ".config/Signal", ".config/Bitwarden", ".config/1Password", ".config/keepassxc",
+    ".config/KeePass", ".config/Slack", ".config/discord", ".config/Element",
+    ".config/op", ".config/sops", ".config/age", ".config/rclone", ".config/containers",
+    ".config/hub", ".config/glab-cli", ".config/goa-1.0", ".config/evolution", ".config/geary",
+    ".local/share/evolution", ".local/share/geary", ".local/share/kmail2", ".local/share/akonadi",
+    ".local/share/TelegramDesktop", ".local/share/gnome-online-accounts", ".local/share/kpeople",
+    ".local/share/python_keyring", ".local/share/gopass", ".local/share/fish/fish_history",
+    ".config/kwalletrc", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history",
+    ".pgpass", ".my.cnf", ".cargo/credentials", ".cargo/credentials.toml", ".terraform.d",
+    ".config/doctl", ".azure", ".oci", ".fetchmailrc", ".msmtprc", ".mutt", ".muttrc",
+    ".config/mutt", ".config/neomutt", ".config/msmtp", ".codex", ".gemini", ".cursor")
+# Beside _LINUX_SESSION_STARTUP: the rest of what a desktop, a terminal or a file manager
+# reads and then runs commands from.
+_LINUX_RUN_PLACES = (
+    ".config/systemd", ".local/share/systemd", ".local/share/dbus-1", ".config/plasma-workspace",
+    ".config/wayfire.ini", ".config/wayfire", ".config/weston.ini", ".config/waybar", ".config/kanshi",
+    ".config/swayidle", ".config/swaylock", ".config/mako", ".config/dunst", ".config/rofi",
+    ".config/wofi", ".config/cosmic", ".config/miracle-wm", ".config/mango", ".config/dwl",
+    ".sway", ".i3", ".config/openbox", ".config/awesome", ".config/bspwm", ".config/sxhkd",
+    ".config/qtile", ".config/herbstluftwm", ".xbindkeysrc", ".xmonad", ".config/xmonad",
+    ".config/kglobalshortcutsrc", ".config/khotkeysrc", ".config/kwinrc", ".config/kwinrulesrc",
+    ".config/mimeapps.list", ".local/share/mime", ".config/dconf", ".config/xfce4", ".config/lxsession",
+    ".config/lxqt", ".config/cinnamon-session", ".local/share/cinnamon", ".config/pipewire",
+    ".config/wireplumber", ".pam_environment", ".config/user-dirs.dirs", ".config/user-tmpfiles.d",
+    ".local/share/user-tmpfiles.d", ".local/share/kwin", ".local/share/kio", ".local/share/kservices5",
+    ".local/share/kservices6", ".local/share/nautilus", ".local/share/nautilus-python",
+    ".local/share/nemo", ".local/share/caja", ".local/share/file-manager", ".local/share/thunar",
+    ".config/Thunar", ".config/zsh", ".zsh", ".oh-my-zsh", ".config/tmux", ".tmux.conf", ".screenrc",
+    ".config/kitty", ".config/alacritty", ".config/foot", ".config/ghostty", ".config/wezterm",
+    ".wezterm.lua", ".config/mpv", ".config/direnv", ".lesskey", ".config/lesskey", ".config/ranger",
+    ".config/lf", ".config/yazi", ".config/containers/systemd", ".config/flatpak", ".bash_aliases",
+    ".local/share/flatpak", ".cargo/config", ".cargo/config.toml", ".config/pip", ".pip",
+    ".local/share/bash-completion", ".selected_editor", ".crontab")
+
+# Arguments that name the thing acted on, not where it goes.
+_LINUX_ACTED_ON_KEYS = frozenset({"path", "paths", "source", "src", "target", "file", "files"})
+
+
+def _linux_credential_roots(roots: list[Path]) -> list[Path]:
+    home = Path.home()
+    return _linux_also_moved([*roots, *(home / name for name in _LINUX_SECRET_PLACES),
+                              *linux_harbor_dirs(), *_linux_runtime_dirs()])
+
+
+def _linux_path_dirs() -> list[Path]:
+    """Folders a file placed in runs by its name: the ones on PATH inside home, and
+    /usr/local, which policy.linux.yaml leaves writable."""
+    home = Path.home()
+    found = [Path("/usr/local"), Path("/var/usrlocal"), home / ".cargo" / "bin", home / "go" / "bin",
+             home / ".local" / "bin", home / "bin"]
+    for word in (os.environ.get("PATH") or "").split(os.pathsep):
+        place = Path(word)
+        if place.is_absolute() and place != home and place.is_relative_to(home):
+            found.append(place)
+    return list(dict.fromkeys(found))
+
+
+def _linux_code_exec_roots(roots: list[Path]) -> list[Path]:
+    home = Path.home()
+    return _linux_also_moved([*roots, *(home / name for name in _LINUX_RUN_PLACES),
+                              *linux_harbor_dirs(), *_linux_path_dirs()])
+
+
+def _linux_private_dirs() -> list[str]:
+    """Where apps keep their state in folders that need not be hidden, in _within's spelling:
+    ~/snap, Harbor's own data folder (HARBOR_HOME can put it anywhere), and an XDG folder the
+    person moved. One that is home itself, or holds it, says
+    nothing about what is inside and is left out."""
+    home = Path.home()
+    above = {home, *home.parents}
+    from service.paths import MOE_DIR
+    places = [home / "snap", *(root for root in (MOE_DIR,) if root not in above)]
+    places += [base for var, default in _LINUX_XDG_HOMES for base in _linux_base(var, default)
+               if base not in above]
+    out = []
+    for place in places:
+        out.append(str(place).rstrip("/").casefold())
+        try:
+            out.append(str(place.resolve()).rstrip("/").casefold())
+        except (OSError, RuntimeError):
+            pass
+    return list(dict.fromkeys(out))
+
+
+# The main home folders by the names the desktop gave them, often not in English.
+_LINUX_USER_DIR = re.compile(
+    r'\s*XDG_(?:DESKTOP|DOWNLOAD|DOCUMENTS|MUSIC|PICTURES|VIDEOS)_DIR="((?:[^"\\]|\\.)*)"\s*')
+
+
+def _linux_named_folders() -> list[Path]:
+    """The folders ~/.config/user-dirs.dirs names that are written as below home, unchecked.
+
+    The file is shell text, read here as data and never run: a value is an absolute path or
+    starts with $HOME/, and any other `$` or a backquote drops it."""
+    home = Path.home()
+    found = []
+    for base in _linux_base("XDG_CONFIG_HOME", ".config"):
+        for line in _linux_small_text(base / "user-dirs.dirs").splitlines():
+            if not (m := _LINUX_USER_DIR.fullmatch(line)):
+                continue
+            raw = re.sub(r"\\(.)", r"\1", m.group(1).removeprefix("$HOME/"))
+            if re.search(r"[$`\x00-\x1f]", raw) or (raw == m.group(1) and not raw.startswith("/")):
+                continue
+            folder = Path(os.path.normpath(home / raw))
+            if folder != home and folder.is_relative_to(home):
+                found.append(folder)
+    return list(dict.fromkeys(found))
+
+
+def linux_user_folders() -> list[Path]:
+    """The person's own Desktop, Downloads, Documents, Music, Pictures and Videos folders as
+    ~/.config/user-dirs.dirs names them. [] on a Mac, or when that file is not there. One is
+    kept only when it is below the home folder, has no hidden part, and neither is in nor holds
+    a place Harbor protects, both as written and where it really points."""
+    if not _on_linux() or not (named := _linux_named_folders()):
+        return []
+    home = Path.home()
+    found = []
+    try:
+        real_home = home.resolve()
+        guarded = [*_credential_roots(), *_code_exec_roots(), home / "snap", MOE_DIR]
+        guarded += [root.resolve() for root in guarded]
+    except (OSError, RuntimeError):
+        return []
+    for folder in named:
+        try:
+            real = folder.resolve()
+            below = (folder.relative_to(home).parts, real.relative_to(real_home).parts)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if (not all(below) or os.path.islink(real)                     # a link that leads to itself
+                or any(part.startswith(".") for parts in below for part in parts)):
+            continue
+        if not any(root.is_relative_to(place) or place.is_relative_to(root)
+                   for root in guarded for place in (folder, real)):
+            found.append(folder)
+    return found
+
+
+def _linux_small_text(path: Path, limit: int = 64_000) -> str:
+    """A small ordinary text file, or "" when it is anything else (a pipe would hang a read)."""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8", errors="replace") as f:
+            return f.read(limit) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else ""
+    except (OSError, ValueError):
+        return ""
+
+
+# /proc/<process>/root is the whole disk again, and /proc/<process>/cwd, fd/N and /dev/fd/N are
+# whatever that process has open: names that say nothing about what they reach.
+_LINUX_PROC_ROOT = re.compile(r"^/proc/(?:self|thread-self|[0-9]+)(?:/task/[0-9]+)?/root(?=/|$)", re.IGNORECASE)
+
+
+def _linux_plain_forms(path: str) -> set[str]:
+    """Other spellings of an absolute path: repeated slashes and `/./` dropped (Python keeps a
+    leading `//`, Linux reads it as `/`), and /proc/<process>/root taken off. Read from the
+    text as well as resolved on disk, so the answer does not depend on that process still
+    being there."""
+    if not path.startswith("/"):
+        return set()
+    plain = re.sub(r"/(?:\.?/)+", "/", path)
+    found = {plain}
+    while (m := _LINUX_PROC_ROOT.match(plain)):
+        plain = plain[m.end():] or "/"
+        found.add(plain)
+    return found
+
+
+# Reading one of these asks: a process's open files, memory and environment (tokens are handed
+# over there), raw disks, and the runtime folder's sockets and app mounts.
+_LINUX_ODD_READS = re.compile(
+    r"^/(?:proc/(?:self|thread-self|[0-9]+|kcore|keys|kmsg)(?:/|$)|dev/(?!(?:null|zero|full|u?random)$|shm/)"
+    r"|run/(?:user|credentials|secrets)(?:/|$)|var/run/user(?:/|$))", re.IGNORECASE)
+# Device files any program writes to.
+_LINUX_PLAIN_DEVICE = re.compile(r"/dev/(?:null|zero|full|tty|stdin|stdout|stderr|fd/[0-9]+|pts/[0-9]+|shm/.+)")
+# The system's own folders: the same places path_deny in policy.linux.yaml names, for what a
+# command writes (tests/test_linux_policy.py holds the two together). The exemptions are
+# matched in exact case. /run/media holds the person's own USB drives.
+_LINUX_SYSTEM = re.compile(
+    r"/(?:bin|sbin|etc|boot|efi|sys|srv|opt|nix|ostree|sysroot|snap|root|lib(?:32|64|x32)?"
+    r"|run(?!(?-i:/media/[^/]+/[^/]+/))|usr(?!(?-i:/local)(?:/|$))"
+    r"|var/(?:lib|db|cache|log|logs|spool|run|lock|opt|srv|mnt|backups|mail|www|crash|snap|roothome|local|games))"
+    r"(?:/|$)", re.IGNORECASE)
+
+
+def _linux_system_write(path: str | None) -> str | None:
+    """What an absolute path is when no command may write, move or delete there, or None."""
+    if not path or not path.startswith("/"):
+        return None
+    for spelled in _linux_plain_forms(path):
+        if _within(spelled, ["/proc"]):
+            return "a system folder that can stand for any other place"
+        if _within(spelled, ["/dev"]) and not _LINUX_PLAIN_DEVICE.fullmatch(spelled):
+            return "a disk or another device"
+        if _LINUX_SYSTEM.match(spelled):
+            return "a system folder"
+    return None
+
+
+_LINUX_ROOTS = frozenset({"/home", "/root", "/boot", "/efi", "/proc", "/sys", "/dev", "/run", "/srv",
+                          "/mnt", "/media", "/snap", "/lib", "/lib32", "/lib64", "/nix", "/ostree",
+                          "/sysroot", "/var/home", "/var/lib", "/run/media"})
+_LINUX_HOME_NAMES = frozenset({"videos", "templates", "snap", ".local", ".var", ".mozilla",
+                               ".thunderbird", ".password-store", ".pki"})
+_LINUX_CRITICAL_PROCESSES = frozenset({
+    "systemd", "dbus-daemon", "dbus-broker", "gnome-shell", "gnome-session", "gnome-session-binary",
+    "plasmashell", "kwin", "kwin_wayland", "kwin_x11", "ksmserver", "xorg", "xwayland", "sway", "hyprland",
+    "niri", "labwc", "river", "cosmic-comp", "cinnamon", "xfce4-session", "gdm", "gdm3", "sddm", "lightdm",
+    "greetd", "networkmanager"})
+# They keep the commands they read and run them later, in a shell.
+_LINUX_LATER_SHELLS = frozenset({"at", "batch"})
+# What a plain delete may be carded for outside home. Other disks are not here, so a recursive
+# delete on one is refused, as any absolute recursive delete is.
+_LINUX_PLAIN_ORDINARY = (("/tmp", 1), ("/var/tmp", 1), ("/usr/local", 2))
+
+
+def _linux_plain_delete_problem(full: str) -> bool:
+    """_plain_delete_problem's last part. Finding a match here is what earns the card instead of
+    the refusal, so every comparison is in exact case."""
+    for home in dict.fromkeys((_nr_home(), os.path.realpath(_nr_home()))):
+        if full == home:
+            return True
+        if full.startswith(home + "/"):
+            return _nr_rel_problem(full[len(home) + 1:]) is not None
+    for root, depth in _LINUX_PLAIN_ORDINARY:
+        if full.startswith(root + "/"):
+            return len(full[len(root) + 1:].split("/")) < depth
+    return True
+
+
+# Programs that start the command after them, and how many words of their own come first
+# (`timeout 5 rm`, `flock FILE rm`). The options in between are not parsed: see
+# _linux_command_starts. The Mac's own list (_nr_unwrap) reads the BSD forms of some of them.
+_LINUX_WRAPPERS = {
+    **dict.fromkeys((
+        "env", "nice", "nohup", "time", "stdbuf", "busybox", "toybox", "xargs", "command", "exec",
+        "builtin", "watch", "unbuffer", "chronic", "setsid", "ionice", "systemd-run", "flatpak-spawn",
+        "host-spawn", "distrobox-host-exec", "unshare", "nsenter", "firejail", "fakeroot", "dbus-run-session",
+        "dbus-launch", "systemd-inhibit", "systemd-cat", "prlimit", "numactl", "linux32", "linux64",
+        "setpriv", "uclampset", "strace", "ltrace", "parallel", "sem", "xvfb-run", "cgexec", "choom",
+        "eatmydata", "torsocks", "torify", "proxychains", "proxychains4", "runuser", "run0", "pkexec",
+        "sudo", "doas", "gamemoderun", "prime-run", "ssh-agent", "sshpass", "expect", "coproc"), 0),
+    **dict.fromkeys(("timeout", "chrt", "taskset", "flock", "chroot", "faketime", "setarch", "sg", "script",
+                     "arch"), 1),
+    **dict.fromkeys(("bwrap", "tmux", "screen"), 99)}
+_LINUX_LOADER = re.compile(r"ld-(?:linux|musl)")            # /lib64/ld-linux-x86-64.so.2 /bin/rm ...
+
+
+def _linux_command_starts(words: list[str]):
+    """Where, in a wrapper's words, the command it starts may begin. A word after an option may
+    be that option's value or the command, so both readings are given: a wrong one only
+    judges words that are not a command."""
+    own = _LINUX_WRAPPERS.get(_nr_prog(words[0]), 0)
+    after_option = False
+    for k in range(1, len(words)):
+        word = words[k]
+        if word.startswith("-") and word != "-":
+            after_option = "=" not in word
+            continue
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word, re.DOTALL):
+            after_option = False
+            continue
+        yield k
+        if after_option or re.fullmatch(r"[0-9.,:+-]+[smhd%]?|0x[0-9a-fA-F]+", word):
+            after_option = False
+        elif own > 0:
+            own -= 1
+        else:
+            return
+
+
+# An option whose value is itself a command (tar, rsync, sort, split, git, env).
+_LINUX_RUN_OPTION = re.compile(
+    r"--(?:split-string|checkpoint-action=exec|to-command|use-compress-program|compress-program|filter"
+    r"|rsh|rsh-command|rsync-path|command|exec|eval|pager|info-script|new-volume-script)=(.*)"
+    r"|[\w.-]+=!(.*)"                                        # git -c alias.x='!command'
+    r"|-[a-zA-Z0]*S(.*\s.*)", re.DOTALL)                     # env -S'command', -vS'command'
+
+
+def _linux_wrapped(words: list[str], ctx: "_NrContext") -> str | None:
+    """Why the command inside a wrapper, or inside an option's value, is never run, or None."""
+    while words and (words[0] in ("{", "!", "then", "do", "else", "elif", "if", "while", "until")
+                     or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0], re.DOTALL)):
+        words = words[1:]
+    if not words:
+        return None
+    for word in words[1:]:
+        if (m := _LINUX_RUN_OPTION.fullmatch(word)):
+            inside = next((g for g in m.groups() if g), "")
+            if inside and (hit := _nr_judge_text(inside, ctx.child())):
+                return hit
+    name = _nr_prog(words[0])
+    if name not in _LINUX_WRAPPERS and not _LINUX_LOADER.match(name):
+        return None
+    for k in _linux_command_starts(words):
+        inside = ctx.child()
+        inside.fed = ctx.fed or name in ("xargs", "parallel")
+        hit = (_nr_judge_text(words[k], inside) if re.search(r"\s", words[k])
+               else _nr_judge_words(words[k:], inside))
+        if hit:
+            return hit
+    return None
+
+
+_LINUX_AWKS = frozenset({"awk", "gawk", "mawk", "nawk", "original-awk"})
+_LINUX_TRASHERS = frozenset({"trash", "trash-put", "gvfs-trash"})
+_LINUX_FOLDER_COMMANDS = frozenset({"touch", "mkdir", "rmdir", "mkfifo", "mknod", "chattr", "setfacl"})
+
+
+# Programs that write the file an option names: (its letters, its long names).
+_LINUX_SAVES = {
+    "curl": ("ocDK", ("--output", "--output-dir", "--cookie-jar", "--dump-header", "--trace", "--trace-ascii",
+                      "--stderr", "--etag-save", "--libcurl", "--hsts", "--alt-svc")),
+    "wget": ("OPoa", ("--output-document", "--directory-prefix", "--output-file", "--append-output",
+                      "--save-cookies", "--warc-file")),
+    "aria2c": ("dol", ("--dir", "--out", "--log")),
+    "sort": ("o", ("--output",)), "shuf": ("o", ("--output",)), "tree": ("o", ()), "gcc": ("o", ()),
+    "cc": ("o", ()), "unzip": ("d", ()), "7z": ("o", ())}
+
+
+def _linux_option_values(args: list[str], letters: str, names: tuple[str, ...]) -> list[str]:
+    """The values these options are given: `-o X`, `-oX`, `-sSo X`, `--output X`, `--outp=X`."""
+    found = []
+    for k, a in enumerate(args):
+        after = args[k + 1:k + 2]
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if len(name) > 3 and any(full.startswith(name) for full in names):
+                found += [value] if eq else after
+        elif a.startswith("-") and (m := re.search(f"[{letters}]", a[1:])):
+            rest = a[1:][m.end():]
+            found += [rest] if rest else after
+    return found
+
+
+def _linux_copy_into(args: list[str]) -> tuple[str, list[str]] | None:
+    """(the folder, what goes into it) for GNU's `cp -t FOLDER FILE...`, where the last word is
+    not the destination, or None."""
+    into, rest, k = None, [], 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if a == "--":
+            rest += args[k:]
+            break
+        if a.startswith("--") and "=" not in a and len(a) > 3 and "--target-directory".startswith(a):
+            into = args[k] if k < len(args) else ""
+            k += 1
+        elif a.startswith("--") and len(a.split("=", 1)[0]) > 3 and "--target-directory".startswith(
+                a.split("=", 1)[0]) and "=" in a:
+            into = a.split("=", 1)[1]
+        elif (m := re.fullmatch(r"-([a-zA-Z]*?)t(.*)", a)) and not set(m.group(1)) & set("Sgmo"):
+            into = m.group(2) or (args[k] if k < len(args) else "")
+            k += 0 if m.group(2) else 1
+        elif not a.startswith("-") or a == "-":
+            rest.append(a)
+    return None if into is None else (into, rest)
+
+
+def _linux_judge(name: str, args: list[str], ctx: "_NrContext") -> str | None:
+    """Why one simple command is never run for reasons only a Linux program gives, or None."""
+    def full(op: str) -> str | None:
+        if op.lower().startswith("file://"):
+            op = unquote(op[len("file://"):])
+            op = op[len("localhost"):] if op.startswith("localhost/") else op
+        return _nr_full(*_nr_target(op, ctx.cwd))
+
+    operands = [a for a in args if not a.startswith("-") or a == "-"]
+    if name == "rm" and any(a.startswith("--no-p") and "--no-preserve-root".startswith(a) for a in args):
+        return "switches off the guard against deleting the whole disk"
+    if name in _LINUX_AWKS:
+        for program in args:
+            if ("system" in program or "|" in program) and (hit := _nr_code_hit("system " + program, ctx)):
+                return hit
+        return None
+    if name in _LINUX_TRASHERS or (name == "gio" and operands[:1] and operands[0] in ("trash", "remove")) or (
+            name.startswith("kioclient") and operands[:1] and operands[0] in ("move", "remove", "del")):
+        for op in operands if name in _LINUX_TRASHERS else operands[1:]:
+            place = full(op)
+            if (hit := _nr_protected_hit(place)):
+                return f"removes {hit} ({op})"
+            if _nr_root_like(place):
+                return f"removes your home folder, one of its main folders or a top folder of the computer ({op})"
+        return None
+    if name == "gio" and operands[:1] and operands[0] in ("copy", "move", "save", "mkdir"):
+        if len(operands) > 1 and (hit := _nr_protected_hit(full(operands[-1]), erasing=False)):
+            return f"overwrites or moves {hit} ({operands[-1]})"
+    if name == "find":
+        for k, a in enumerate(args[:-1]):
+            if a in ("-fprint", "-fprint0", "-fprintf", "-fls") and (
+                    hit := _nr_protected_hit(full(args[k + 1]))):
+                return f"overwrites {hit} ({args[k + 1]})"
+        if any(a.startswith("-files0-from") for a in args) and (
+                "-delete" in args or any(a.startswith(("-exec", "-ok")) for a in args)):
+            return "changes files in folders it only learns while running"
+        return None
+    if name in ("cp", "mv", "install", "ln") and (found := _linux_copy_into(args)):
+        into, sources = found
+        if (hit := _nr_protected_hit(full(into), erasing=False)):
+            return f"overwrites or moves {hit} ({into})"
+        for op in sources if name == "mv" else ():
+            place = full(op)
+            if (hit := _nr_protected_hit(place, erasing=False)):
+                return f"overwrites or moves {hit} ({op})"
+            if _nr_root_like(place) and _nr_protected_hit(place) != "Harbor's own data":
+                return f"moves your home folder, one of its main folders or a top folder of the computer ({op})"
+        return None
+    saves = _LINUX_SAVES.get(name)
+    if name in ("tar", "bsdtar"):
+        # Unpacking writes into -C; packing only reads there, and writes -f.
+        unpacks = any(re.fullmatch(r"-?[a-zA-Z]*x[a-zA-Z]*|--(?:extract|get)", a) for a in args)
+        saves = ("C", ("--directory",)) if unpacks else ("f", ("--file",))
+    if saves:
+        for op in _linux_option_values(args, *saves):
+            if op != "-" and (hit := _nr_protected_hit(full(op), erasing=False)):
+                return f"writes {hit} ({op})"
+        return None
+    if name in _LINUX_FOLDER_COMMANDS or (name == "ln" and len(operands) > 1):
+        for op in operands if name != "ln" else operands[-1:]:
+            if op.startswith(("/", "~", ".")) and (hit := _nr_protected_hit(full(op), erasing=False)):
+                return f"changes {hit} ({op})"
+        return None
+    if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args):
+        # The first word is the sed program itself unless -e or -f gave one.
+        given = any(re.match(r"-[a-zA-Z]*[ef]|--(?:expression|file)\b", a) for a in args)
+        for op in operands if given else operands[1:]:
+            if (hit := _nr_protected_hit(full(op))):
+                return f"overwrites {hit} ({op})"
+    return None
+
+
+_LINUX_WRAPPER_WORDS = "|".join(sorted((re.escape(w) for w in _LINUX_WRAPPERS), key=len, reverse=True))
+# A program by name, wherever it stands in the command: behind a wrapper, a path or quotes.
+_LINUX_START = r"(?<![\w.-])"
+_LINUX_END = r"(?![\w./-])"
+# Where a command starts, wrappers included. For names that are also ordinary words.
+_LINUX_CMD_POS = (r"(?:^|[;&|({\n`]|\$\(|\b(?:then|do|else)\b|(?<![\w.-])(?:" + _LINUX_WRAPPER_WORDS
+                  + r")\b[^;&|\n]{0,200}?\s)\s*(?:[\w./~-]*/)?")
+_LINUX_SHELL_EGRESS = [
+    # Asks another program to act: the session bus, a portal, the window manager, a fake
+    # keyboard or mouse, the clipboard, a service manager, a container or another namespace.
+    _LINUX_START + r"(?:dbus-send|dbus-monitor|dbus-run-session|dbus-update-activation-environment|busctl|gdbus"
+    r"|qdbus(?:6|-qt[56])?|kdeconnect-cli|xdg-open|xdg-email|kde-open[56]?|kioclient[56]?|gtk-launch|gnome-open"
+    r"|exo-open|systemd-run|run0|flatpak-spawn|host-spawn|distrobox(?:-[a-z-]+)?|nsenter|unshare|bwrap|firejail"
+    r"|chroot|machinectl|loginctl|xdotool|ydotool|wtype|wlrctl|wl-copy|wl-paste|xclip|xsel|swaymsg|i3-msg"
+    r"|hyprctl|riverctl|gnome-session-quit|notify-send\.sh|docker|podman|nerdctl|buildah|lxc|incus|virsh|kubectl"
+    r"|tmux|parallel|gdb|strace|fusermount3?|bindfs|sshfs|gocryptfs)" + _LINUX_END,
+    _LINUX_CMD_POS + r"(?:toolbox|dex|screen|niri|handlr|dotool|mount|umount|udisksctl|ssh-add|mutt|neomutt|msmtp"
+    r"|swaks|s-nail|xterm|foot|konsole|kitty|alacritty|wezterm|ghostty|gnome-terminal|ptyxis|kgx|expect)(?=\s|$)",
+    r"\bgio\s+(?:open|launch|mount|set)\b", r"\b(?:flatpak|snap)\s+run\b",
+    r"\bsystemctl\b[^;&|\n]*\s(?:start|stop|restart|try-\S+|reload\S*|kill|revert|clean|freeze|thaw)\b",
+    # The network tools the list above already names, behind a wrapper it does not know.
+    _LINUX_CMD_POS + r"(?:nc|ncat|netcat|socat|telnet|ssh|scp|sftp|ftp|tftp|ftpput|sendmail|mailx?)(?=\s|$|[;&|)`])",
+    r"\bopenssl\s+s_client\b",
+    r"/inet[46]?/(?:tcp|udp)/",                              # gawk's own sockets
+    # Cuts the network or a device, or sends it another way.
+    r"\bnmcli\b[^;&|\n]*\s(?:off|on|up|down|disconnect|connect|delete|modify|add|import|edit)\b",
+    r"\brfkill\s+(?:block|toggle)\b",
+    # Changes the whole computer: its clock, name, firewall, kernel settings or memory.
+    r"\b(?:hostnamectl|timedatectl|localectl)\b[^;&|\n]*\sset-\w+", r"\bsysctl\b[^;&|\n]*(?:\s-\w*[wp]|=)",
+    _LINUX_CMD_POS + r"date\b[^;&|\n]*\s(?:-s|--s)",
+    _LINUX_START + r"(?:ip6?tables(?:-\w+)?|nft|ufw|firewall-cmd|swapoff|swapon|killall5|update-alternatives"
+    r"|hwclock|setenforce|dmsetup|cryptsetup|losetup)" + _LINUX_END,
+    _LINUX_CMD_POS + r"kill\b[^;&|\n]*\s1(?=\s|$|[;&|)`])",
+    r"\bbluetoothctl\b[^;&|\n]*\s(?:off|disconnect|connect|remove|pair|trust)\b",
+    # Loads code into, or changes the helper of, the program that follows.
+    r"\b(?:LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|BASH_ENV|PROMPT_COMMAND|GIT_SSH(?:_COMMAND)?|GIT_PAGER|PAGER"
+    r"|GIT_EXTERNAL_DIFF|MANPAGER|LESSOPEN|GIT_CONFIG_\w+)\s*=",
+    r"\bgit\b[^;&|\n]*\s(?:-c|--config-env)[\s=]*[\"']?[\w.-]*(?:alias|pager|editor|sshcommand|hookspath|fsmonitor"
+    r"|helper|textconv|external|command|cmd|program|driver|proxy)",
+    # Ordinary programs with an option that runs a command.
+    r"\btar\b[^;&|\n]*\s--?(?:checkpoint-action|to-command|use-compress-program|I\b|rsh-command|info-script)",
+    r"\bsort\b[^;&|\n]*\s--compress-prog", r"\bsplit\b[^;&|\n]*\s--filter\b",
+    r"\brsync\b[^;&|\n]*\s(?:-\w*e\b|--rsh\b|--rsync-path\b)",
+    r"\b(?:less|more|man|vi|vim|nvim|view|ex|ed|emacs)\b[^;&|\n]*\s[\"']?(?:\+|-c\b|-P\b|--cmd\b|--pager|--eval|-[oO]\b)",
+    r"\b[gmn]?awk\b[\s\S]*(?:\bsystem\s*\(|\|&?\s*[\"'\\]|[\"'\\]\s*\||\bprint\w*[^;}\n]*\|)",
+    r"\bsed\b[^;&|\n]*(?:[\"'\s;{}/0-9$]e\s+[\w./~]|[/|,#]\w*e\w*[\"'](?:\s|$))",
+]
+_LINUX_SHELL_SECRET = [
+    # /proc/<process>/... in any spelling, the fixed system facts aside.
+    r"/proc(?:(?=$|[\s;&|)\"'])|/(?!(?:cpuinfo|meminfo|uptime|loadavg|version|swaps|filesystems|partitions"
+    r"|diskstats)(?:$|[\s;&|)\"'])))",
+    r"/dev/(?:fd(?![\w])|(?:nvme|mmcblk|vd|sd|hd|xvd|dm-|md|loop|sr|nbd|zram|pmem|mapper|disk|mem|kmem|port)[\w/]*)",
+    r"/run/(?:user|credentials|secrets)\b", r"\$\{?XDG_(?:RUNTIME_DIR|(?:CONFIG|DATA|STATE|CACHE)_HOME)\b",
+    _LINUX_START + r"(?:secret-tool|keyctl|kwallet-query|kwalletcli|kwalletmanager5?|keepassxc-cli|gopass|rbw"
+    r"|pass-cli|lssecret|gnome-keyring(?:-daemon|-3)?|seahorse)" + _LINUX_END,
+    r"\bkeyring\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:get|set|del|diagnose)\b", r"\bsecretstorage\b",
+    r"\borg\.(?:freedesktop\.secrets?|gnome\.keyring|kde\.kwalletd?\d*)\b",
+    _LINUX_CMD_POS + r"(?:pass|bw|op)(?=\s)",
+    r"\bgpg2?\b[^;&|\n]*--(?:export-secret|delete-secret|export-ownertrust|edit-key)",
+    r"\.(?:config|cache|local/(?:share|state))/harbor(?![\w-])",
+    r"(?<![\w-])\.(?:Xauthority|pgpass|fetchmailrc|msmtprc|python_history|pki|codex|gemini|cursor)(?![\w-])",
+    r"\.config/(?:vivaldi|opera|librewolf|Signal|Bitwarden|1Password|keepassxc|Slack|discord|Element|op|sops|age"
+    r"|rclone|containers|goa-1\.0|evolution|geary)(?![\w-])",
+    r"\.local/share/(?:evolution|geary|TelegramDesktop|gnome-online-accounts|akonadi|python_keyring)(?![\w-])",
+    r"(?<![\w-])\.var(?:/app)?(?![\w-])",
+]
+_LINUX_SHELL_CODE_RUN = [
+    r"\.config/(?:autostart(?:-scripts)?|systemd|environment\.d|plasma-workspace|sway|i3|hypr|niri|labwc|river"
+    r"|wayfire|waybar|openbox|awesome|bspwm|sxhkd|qtile|cosmic|kglobalshortcutsrc|khotkeysrc|kwinrc"
+    r"|mimeapps\.list|dconf|xfce4|lxsession|tmux|kitty|alacritty|foot|ghostty|wezterm|mpv|direnv|user-tmpfiles\.d"
+    r"|zsh|containers/systemd)(?![\w-])",
+    r"\.local/share/(?:applications|systemd|dbus-1|gnome-shell|plasma|kwin|kio|kservices[56]|nautilus(?:-python)?"
+    r"|nemo|caja|cinnamon|file-manager|thunar|flatpak|user-tmpfiles\.d)(?![\w-])",
+    r"(?<![\w.-])\.(?:xprofile|xinitrc|xsession|xsessionrc|pam_environment|tmux\.conf|screenrc|xbindkeysrc"
+    r"|bash_aliases|lesskey|wezterm\.lua|oh-my-zsh)(?![\w-])",
+    # Runs something later: timers, units, shortcuts, launchers, extensions.
+    _LINUX_CMD_POS + r"(?:crontab|batch)(?=\s|$|[;&|)`])",
+    _LINUX_CMD_POS + r"at\s+(?:-|\+|now\b|noon\b|midnight\b|teatime\b|today\b|tomorrow\b|[0-9])",
+    r"\bsystemctl\b[^;&|\n]*\s(?:enable|reenable|link|edit|preset\S*|add-\S+|set-\S+|unset-\S+|import-environment"
+    r"|daemon-\S+|bind|mount-image)\b",
+    r"\bgsettings\s+(?:set|reset\S*)\b", r"\bdconf\s+(?:write|load|reset|update)\b",
+    _LINUX_START + r"(?:kwriteconfig[56]?|desktop-file-install|xdg-desktop-menu|xdg-desktop-icon|xdg-autostart"
+    r"|systemd-analyze)" + _LINUX_END,
+    r"\bxdg-(?:mime\s+(?:default|install)|settings\s+set)\b", r"\bgnome-extensions\s+(?:install|enable|pack)\b",
+    r"\bkpackagetool[56]?\b", r"\bflatpak\s+override\b",
+]
+# A program that only reads whatever its options say. Not `less` or `more`, which take commands
+# to run, nor `file`, which can write its own database.
+_LINUX_PLAIN_READS = frozenset({"cat", "ls", "head", "tail", "wc", "stat", "grep", "diff", "cmp", "md5sum",
+                                "sha256sum"})
+# On Linux these names are another program, or none, so whatever is called that is not known to
+# start nothing; and `top` runs the commands its settings file names.
+_NOT_LINUX_GRANTABLE = frozenset({
+    "jot", "chflags", "ditto", "md5", "sw_vers", "vm_stat", "ioreg", "system_profiler", "pmset", "log",
+    "mdfind", "mdls", "xattr", "plutil", "pbcopy", "pbpaste", "afplay", "top"})
+# The rest of the home places as _home_glob_hit reads them: three names deep at most.
+_LINUX_HOME_SECRET_GLOBS = tuple(tuple(place.casefold().split("/")) for place in (
+    *(place for place in _LINUX_SECRET_PLACES if place.count("/") < 3),
+    *(f"{base}/harbor" for _, base in _LINUX_XDG_HOMES)))
+_LINUX_HOME_CODE_RUN_GLOBS = tuple(tuple(place.casefold().split("/")) for place in (
+    *_LINUX_RUN_PLACES, *(place for place in _LINUX_SESSION_STARTUP if place.count("/") < 3)))
+
+
+def _linux_names_a(form: str, roots: list[Path], *, as_argument: bool = False) -> str | None:
+    """Which of `roots` a command's text spells out, from `/`, `~` or `$HOME`, or None. This is
+    how a folder only the environment knows (a moved XDG folder) is recognized in text.
+    `as_argument`: only after a space or a `>`, so running a program from it is not a hit."""
+    text = re.sub(r"/(?:\.?/)+", "/", form).casefold()
+    home = _nr_home().casefold()
+    for root in roots:
+        path = str(root).rstrip("/").casefold()
+        if not path:
+            continue
+        spellings = [path]
+        if path.startswith(home + "/"):
+            spellings += [start + path[len(home):] for start in ("~", "$home", "${home}")]
+        for spelled in spellings:
+            # Found by plain search: as patterns these hundreds of names overflow re's cache
+            # and are compiled again for every command.
+            at = text.find(spelled)
+            while at >= 0:
+                end = at + len(spelled)
+                if end == len(text) or not (text[end].isalnum() or text[end] in "_.-"):
+                    start = at - 1 if at and text[at - 1] in "\"'" else at
+                    if not as_argument or (start and (text[start - 1].isspace() or text[start - 1] in ">=")):
+                        return spelled[:60]
+                at = text.find(spelled, at + 1)
+    return None
+
+
+def _linux_moved_data(form: str) -> str | None:
+    """Where a command's text names Harbor's data folder when HARBOR_HOME put it somewhere the
+    `.moe` rules don't know: from `/`, `~` or $HOME, by its name after a `cd ~`, or as a glob."""
+    from service.paths import MOE_DIR
+    home = Path.home()
+    if MOE_DIR in (home / ".moe", home, *home.parents):
+        return None
+    places = [MOE_DIR]
+    try:
+        places.append(MOE_DIR.resolve())
+    except (OSError, RuntimeError):
+        pass
+    if (hit := _linux_names_a(form, places)):
+        return hit
+    text = re.sub(r"/(?:\.?/)+", "/", form).casefold()
+    for place in dict.fromkeys(places):
+        if not place.is_relative_to(home):
+            continue
+        parts = tuple(part.casefold() for part in place.relative_to(home).parts)
+        if re.search(r"(?:^|[\s\"'=:(<>|;&/])" + re.escape("/".join(parts)) + r"(?![\w.-])", text):
+            return "/".join(parts)[:60]
+        if len(parts) <= 3 and (hit := _home_glob_hit(form, (parts,))):
+            return hit
+    return None
+
+
+def _linux_link_hit(cmd: str) -> str | None:
+    """A word of the command that is a link, or a path through one, into a place of secrets or
+    Harbor's data: the name says nothing, so it is looked up on disk. The first 64 words that
+    exist are looked at, from home and from the working folder."""
+    words, looked = [], 0
+    for word in dict.fromkeys(re.split(r"[\s;&|<>()\"'=`]+", cmd)):
+        if not word or looked >= 64:
+            continue
+        try:
+            path = Path(re.sub(r"^\$(?:HOME|\{HOME\})(?=/|$)", "~", word)).expanduser()
+            for place in dict.fromkeys((path,) if path.is_absolute() else (Path.home() / path, Path.cwd() / path)):
+                if not os.path.lexists(place):
+                    continue
+                looked += 1
+                if (real := place.resolve()) != Path(os.path.normpath(place)):
+                    words.append((word, str(real)))
+        except (OSError, RuntimeError, ValueError):
+            continue
+    if not words:
+        return None
+    from service.paths import MOE_DIR
+    folders = [] if MOE_DIR in (Path.home(), *Path.home().parents) else [str(MOE_DIR), str(MOE_DIR.resolve())]
+    folders = [folder.rstrip("/").casefold() for folder in folders]
+    for word, real in words:
+        if _within(real, folders) or credential_path_hit({"path": real}) is not None:
+            return word[:60]
+    return None
+
+
+def _linux_secret_hit(form: str) -> str | None:
+    after = _linux_after_cd(form)
+    return (_first_match(_LINUX_SHELL_SECRET, form) or _linux_names_a(form, _credential_roots())
+            or _linux_moved_data(form) or bool(after) and (_first_match(_LINUX_SHELL_SECRET, after)
+                                                           or _linux_names_a(after, _credential_roots())
+                                                           or _linux_moved_data(after)) or None)
+
+
+# What the folders that hold passwords have in them: a wildcard is judged by whether it can name one.
+_LINUX_PASSWORD_FILES = {"harbor": ("secrets.v1", "keyring-used", "vault"),
+                         "keyrings": ("login.keyring", "default", "user.keystore"),
+                         "kwalletd": ("kdewallet.kwl", "kdewallet.salt")}
+
+
+def _linux_glob_reaches_passwords(form: str) -> str | None:
+    """A wildcard that the shell can expand to a folder of passwords or a file in it, also when
+    no part of the folder's name is left: `cat ~/.local/share/*/secrets*`. From home, from
+    each folder the command changes to, and wherever XDG_DATA_HOME points. One that could
+    only name other files (`~/.local/share/*/a.txt`) is not a hit."""
+    import posixpath
+    if not any(mark in form for mark in "*?["):
+        return None
+    home, data = str(Path.home()).casefold(), str(_linux_password_folders()[0].parent).casefold()
+    shares = list(dict.fromkeys((data, home + "/.local/share", str(Path(data).resolve()).casefold(),
+                                 str(Path(home).resolve()).casefold() + "/.local/share")))
+    text = form.casefold().replace("\\ ", " ")
+    for name, value in (("${xdg_data_home}", data), ("$xdg_data_home", data), ("${home}", home), ("$home", home)):
+        text = text.replace(name, value)
+    words = [home + word[1:] if word == "~" or word.startswith("~/") else word
+             for word in _SHELL_WORD_BREAK.split(text) if word]
+    bases = [home, str(Path.cwd()).casefold()]
+    for before, word in zip(words, words[1:]):
+        if before in ("cd", "pushd") or before in ("-c", "--directory"):       # also `git -C`, `tar -C`
+            bases += [posixpath.normpath(posixpath.join(base, word)) for base in bases[:8]]
+    dotglob = bool(_SHELL_DOTGLOB.search(form))
+    for word in words:
+        if not any(mark in word for mark in "*?["):
+            continue
+        opened = _brace_options(_glob_unbalanced(word), _GLOB_BUDGET) if len(word) <= _GLOB_WORD_CHARS else None
+        if opened is None:
+            return word[:60]                      # too long to work out
+        for option in opened[0]:
+            # `--file=x*` and `a:b*` start a path after the sign as well.
+            for start in dict.fromkeys((option, *re.split(r"[=:,]", option)[1:])):
+                for base in dict.fromkeys(bases):
+                    path = posixpath.normpath(posixpath.join(base, start))
+                    if any(_linux_pattern_names(path, share, dotglob) for share in shares):
+                        return word.replace(_GLOB_ANY, "…")[:60]
+    return None
+
+
+def _linux_pattern_names(path: str, share: str, dotglob: bool) -> bool:
+    """Whether the wildcard `path` can name a password folder below `share`, or a file in one."""
+    parts = path.strip("/").split("/")
+    spread = [parts]
+    if "**" in parts:                             # bash's globstar: any number of folders
+        at = parts.index("**")
+        spread = [parts[:at] + ["*"] * count + parts[at + 1:] for count in range(8)]
+    above = share.strip("/").split("/")
+    for pattern in spread:
+        if len(pattern) <= len(above) or not all(
+                _glob_segment_matches(name, part, dotglob) for name, part in zip(above, pattern)):
+            continue
+        folder, rest = pattern[len(above)], pattern[len(above) + 1:]
+        for name, files in _LINUX_PASSWORD_FILES.items():
+            if _glob_segment_matches(name, folder, dotglob) and (
+                    not rest or any(_glob_segment_matches(each, rest[0], dotglob) for each in files)):
+                return True
+    return False
+
+
+def _linux_after_cd(form: str) -> str:
+    """Each relative word of a command written out from the folder a `cd` (pushd, `-C`) went to
+    before it: `cd ~/.config && cp a autostart/b.desktop` names `~/.config/autostart/b.desktop`.
+    Later `cd`s add to the folder; it is never taken back, so this errs toward asking."""
+    import posixpath
+    words = [word for word in _SHELL_WORD_BREAK.split(form) if word]
+    folder, written = "", []
+    for before, word in zip(["", *words], words):
+        if before in ("cd", "pushd", "-C", "--directory"):
+            folder = word if not folder or word.startswith(("/", "~", "$")) else posixpath.join(folder, word)
+        elif folder and not word.startswith(("/", "~", "$", "-")):
+            written.append(posixpath.normpath(posixpath.join(folder, word)))
+    return " ".join(written)
+
+
+def _linux_code_run_hit(form: str) -> str | None:
+    if (hit := _first_match(_LINUX_SHELL_CODE_RUN, form)):
+        return hit
+    if (after := _linux_after_cd(form)) and (hit := _first_match(_LINUX_SHELL_CODE_RUN, after)):
+        return hit
+    runs_from = set(_linux_path_dirs())
+    return (_linux_names_a(form, [root for root in _code_exec_roots() if root not in runs_from])
+            or _linux_names_a(form, list(runs_from), as_argument=True))
+
+
+# Terminals, beside _ACTING_APPS: by name, by desktop id, and as a person says them.
+_LINUX_ACTING_APPS = frozenset({
+    "gnome-terminal", "org.gnome.terminal", "ptyxis", "org.gnome.ptyxis", "app.devsuite.ptyxis", "kgx",
+    "org.gnome.console", "console", "konsole", "org.kde.konsole", "yakuake", "org.kde.yakuake", "foot",
+    "footclient", "org.codeberg.dnkl.foot", "xterm", "uxterm", "urxvt", "rxvt", "st", "xfce4-terminal",
+    "tilix", "com.gexperts.tilix", "terminator", "terminology", "kitty", "alacritty", "wezterm", "wezterm-gui",
+    "org.wezfurlong.wezterm", "ghostty", "com.mitchellh.ghostty", "cosmic-term", "com.system76.cosmicterm",
+    "x-terminal-emulator", "xdg-terminal-exec", "terminal", "guake", "tilda", "sakura", "rio", "contour",
+    "blackbox", "black box", "com.raggesilver.blackbox", "warp-terminal", "dev.warp.warp", "tabby"})
+_LINUX_ACTIVE_FILE = re.compile(
+    r"\.(?:desktop|sh|bash|zsh|fish|run|bin|appimage|deb|rpm|flatpak|flatpakref|flatpakrepo|snap|jar|jnlp|py|pyw"
+    r"|pyc|pl|rb|exe|msi|bat|cmd|com|scr|pif|kdesktop|url|service)/?[\"']?\s*$", re.IGNORECASE)
+
+
+def _linux_runs_what_it_is_given(name: str) -> bool:
+    """Whether an app named to open_app is a terminal: on the list, called one, or said to be
+    one by its own desktop entry. The entry can only add to the list, never take from it."""
+    base = _app_base_name(name)
+    if base in _LINUX_ACTING_APPS or re.search(r"terminal|konsole|ptyxis|[\w-]term$", base):
+        return True
+    try:
+        apps = importlib.import_module("service.linux.desktop.apps")
+        return bool(apps.runs_what_it_is_given(name))
+    except Exception:  # noqa: BLE001 - not there, or it failed: the list is the answer
+        return False
+
+
+def _linux_active_path(raw: str) -> str | None:
+    """Why opening this file could run something, or None. Judged where it really points, by
+    name and by its execute permission. A file Harbor cannot look at counts as one that runs."""
+    unknown = "opens a file Harbor can't check, which may run when opened"
+    runs = "opens a file that runs or links somewhere"
+    if _LINUX_ACTIVE_FILE.search(raw):
+        return runs
+    seen = False
+    try:
+        path = Path(raw).expanduser()
+        for place in (path,) if path.is_absolute() else (Path.home() / path, Path.cwd() / path):
+            real = place.resolve()
+            try:
+                info = os.stat(real)
+            except FileNotFoundError:
+                continue
+            seen = True
+            if _LINUX_ACTIVE_FILE.search(real.name):
+                return runs
+            if stat.S_ISDIR(info.st_mode):
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                return unknown
+            if info.st_mode & 0o111:
+                return runs
+            with open(real, "rb") as file:            # a launcher or a program by any name
+                start = file.read(64)
+            if start.startswith((b"\x7fELF", b"MZ", b"#!")) or start.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(
+                    (b"[Desktop Entry]", b"[KDE Desktop Entry]", b"[InternetShortcut]")):
+                return runs
+    except (OSError, RuntimeError, ValueError):
+        return unknown
+    return None if seen else unknown
+
+
+def _linux_app_open_hit(name: str, target: str) -> str | None:
+    """app_open_hit's file check on Linux, once the app and the link scheme have passed."""
+    for word in ([name] if "/" in name else []) + ([target] if target else []):
+        if (m := re.match(r"([a-z][a-z0-9+.-]+):", word, re.IGNORECASE)):
+            if m.group(1).lower() in ("http", "https"):
+                continue
+            rest = word[m.end():]
+            if rest.startswith("//"):
+                host, _, rest = rest[2:].partition("/")
+                if host.lower() not in ("", "localhost"):
+                    return "opens a file on another computer"
+                rest = "/" + rest
+            word = unquote(re.split(r"[?#]", rest, maxsplit=1)[0])
+        if (hit := _linux_active_path(word)):
+            return hit
+    return None
+
+
+# lock_or_sleep runs only for a person who asked for it in the request being answered:
+# (action, whose request). service/safety/intent_guard.py notes it from that request's own
+# words. A workflow, a check-in, a skill's steps or any other caller has noted nothing and is
+# refused, and so is a call that has lost track of its request.
+_LOCK_ASKED: ContextVar[tuple[str, object] | None] = ContextVar("harbor_policy_lock_asked", default=None)
+
+
+def _this_request() -> object:
+    """Who is asking: the running task, or the thread when there is none. Background work
+    started during a turn copies the turn's context but is another task."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return weakref.ref(task) if task is not None else threading.get_ident()
+
+
+def forget_lock_asked() -> None:
+    """A turn ended (agent/loop.py): what its message asked for is not asked in the next."""
+    _LOCK_ASKED.set(None)
+
+
+def note_lock_asked(action: str | None) -> None:
+    """Record that the person's own request asks for this lock_or_sleep action; None forgets
+    it. Only service/safety/intent_guard.py calls this."""
+    _LOCK_ASKED.set((action, _this_request()) if action in ("lock", "sleep") else None)
+
+
+def _lock_not_asked(tool: str | None, args: dict | None) -> str:
+    """Why this lock_or_sleep call is refused whatever the mode or grant, or ""."""
+    if tool != "lock_or_sleep" or not _on_linux():
+        return ""
+    if _LOCK_ASKED.get() == (linux_lock_action(args if isinstance(args, dict) else {}), _this_request()):
+        return ""
+    return ("Harbor locks this computer or puts it to sleep only when you ask for it in that same "
+            "message.")
+
+
+_LINUX_TOGGLE_OFF_CUTS = {"voiceover": "the screen reader", "screen_reader": "the screen reader",
+                          "airdrop": "file sharing"}
+_LOWEST_UNASKED_BRIGHTNESS = 5
+
+
+def linux_always_asks(tool: str | None, args: dict | None) -> str | None:
+    """Why this call asks in every mode, whatever grant is stored, or None. Always None on a Mac.
+
+    Sleep stops everything the person has running, an almost black screen hides the way back,
+    and the clipboard often holds a password. Anything unclear counts as the case that asks."""
+    if not _on_linux():
+        return None
+    args = args if isinstance(args, dict) else {}
+    if tool == "clipboard_read":
+        return "reads what you last copied, which can be a password — always confirmed"
+    if tool == "lock_or_sleep":
+        if linux_lock_action(args) == "lock":
+            return None
+        return "puts this computer to sleep, which stops what is running — always confirmed"
+    if tool == "set_level":
+        if args.get("setting") == "volume":
+            return None
+        percent = args.get("percent")
+        if isinstance(percent, str) and re.fullmatch(r"\s*[0-9]{1,3}(?:\.[0-9]{1,6})?\s*%?\s*", percent):
+            percent = float(percent.strip().rstrip("% "))
+        if type(percent) in (int, float) and _LOWEST_UNASKED_BRIGHTNESS <= percent < float("inf"):
+            return None
+        return "can make the screen too dark to see — always confirmed"
+    return None
+
+
+def linux_lock_action(args: dict) -> str:
+    """"lock" or "sleep": anything that is not plainly "lock" is treated as sleep."""
+    return "lock" if args.get("action") == "lock" else "sleep"
 
 
 # --- commands Harbor never runs -------------------------------------------------
@@ -2433,6 +3555,13 @@ def _hard_deny(category: str, args: dict, tool: str | None = None) -> Decision |
 # (printf escapes, a script file written first and run second, an
 # interpreter's own rmtree) gets past it, and then gets the ordinary card.
 NEVER_RUN_TAIL = "If you want it done, you can run it yourself in Terminal."
+
+
+def _never_run_tail() -> str:
+    return ("If you want it done, you can run it yourself in a terminal." if _on_linux()
+            else NEVER_RUN_TAIL)
+
+
 
 _NR_SUBST = "$_w{}_"
 _NR_SUBST_RE = re.compile(r"\$_w(\d+)_")
@@ -2568,6 +3697,10 @@ def _nr_protected_hit(path: str | None, *, erasing: bool = True) -> str | None:
              ("/private/etc/sudoers", "the administrator rules"),
              ("/etc/sudoers.d", "the administrator rules"),
              ("/private/etc/sudoers.d", "the administrator rules")]
+    if _on_linux():
+        if (hit := _linux_system_write(path)):
+            return hit
+        trees += [(f"{home}/{name}", "your saved passwords") for name in _LINUX_KEYRINGS]
     if erasing:
         trees += [(folder, "Harbor's own data") for folder in _harbor_folders()]
     for root, what in trees:
@@ -2730,6 +3863,8 @@ def _nr_stdin_program(words: list[str]) -> str | None:
     name = _nr_prog(unwrapped[0])
     if name == "osascript":
         return "applescript" if not [a for a in unwrapped[1:] if not a.startswith("-")] else None
+    if _on_linux() and name in _LINUX_LATER_SHELLS:
+        return "shell"
     if not (name in _NR_INTERPRETERS or re.fullmatch(r"python[\d.]*", name)):
         return None
     if not _nr_reads_stdin(name, unwrapped[1:]):
@@ -3099,13 +4234,24 @@ def _nr_full(kind: str, path: str | None) -> str | None:
     return None
 
 
+def _nr_home_names() -> frozenset[str]:
+    if not _on_linux():
+        return _NR_HOME_NAMES
+    # The person's own names for them too ("Téléchargements"). More names only refuse more.
+    home = Path.home()
+    return _NR_HOME_NAMES | _LINUX_HOME_NAMES | {
+        folder.name.casefold() for folder in _linux_named_folders() if folder.parent == home}
+
+
 def _nr_root_like(path: str | None) -> bool:
     if not path:
         return False
     home = _nr_home().casefold()
     p = path.rstrip("/").casefold() or "/"
+    if _on_linux() and (p in _LINUX_ROOTS or re.fullmatch(r"/(?:var/)?home/[^/]+", p)):
+        return True
     return (p in _NR_ROOTS or p == home or p == f"{home}/library"
-            or (p.startswith(home + "/") and p[len(home) + 1:] in _NR_HOME_NAMES))
+            or (p.startswith(home + "/") and p[len(home) + 1:] in _nr_home_names()))
 
 
 def _nr_rel_problem(rel: str) -> str | None:
@@ -3117,7 +4263,7 @@ def _nr_rel_problem(rel: str) -> str | None:
     if rel == ".." or rel.startswith("../"):
         return "a path outside the working folder"
     parts = rel.split("/")
-    if parts[0].casefold() in _NR_HOME_NAMES:
+    if parts[0].casefold() in _nr_home_names():
         if len(parts) == 1:
             return "one of your main folders"
         if len(parts) == 2:
@@ -3181,7 +4327,7 @@ def _nr_place(path: str) -> tuple[str, str]:
     """An absolute folder as a working-folder state: below home it is
     ("rel", path below home), so the relative-folder rules apply to it."""
     home = _nr_home()
-    p, h = path.rstrip("/").casefold() or "/", home.casefold()
+    p, h = _exact(path.rstrip("/")) or "/", _exact(home)
     if p == h:
         return "rel", "."
     if p.startswith(h + "/"):
@@ -3204,8 +4350,11 @@ def _nr_system_like(path: str | None) -> bool:
     if not path or _nr_root_like(path):
         return bool(path)
     p = path.rstrip("/").casefold() or "/"
-    if p == "/usr/local" or p.startswith("/usr/local/"):
+    local = _exact(path.rstrip("/"))            # an exemption: /usr/LOCAL is not it on Linux
+    if local == "/usr/local" or local.startswith("/usr/local/"):
         return False
+    if _on_linux() and _linux_system_write(path):
+        return True
     return any(p == s or p.startswith(s + "/") for s in _NR_SYSTEM)
 
 
@@ -3220,7 +4369,7 @@ def _nr_rel_delete(word: str, cwd) -> str | None:
         folder = head.rstrip("/") or "."
         bare = not re.sub(r"\[[^\]]*\]|[*?.]", "", pattern)
         homeish = bare or any(fnmatch.fnmatchcase(name, pattern.casefold()[:200])
-                              for name in _NR_HOME_NAMES)
+                              for name in _nr_home_names())
     else:
         folder, bare, homeish = word, False, False
     parts = [p for p in folder.split("/") if p not in ("", ".")]
@@ -3229,7 +4378,7 @@ def _nr_rel_delete(word: str, cwd) -> str | None:
         where = "a folder that is only known while it runs"
         if up or (not wild and not parts):
             return f"the working folder or a folder above it, which is only known while it runs ({word})"
-        if parts and parts[0].casefold() in (_NR_HOME_NAMES | _NR_TOP_NAMES
+        if parts and parts[0].casefold() in (_nr_home_names() | _NR_TOP_NAMES
                                              | {_nr_home().rsplit("/", 1)[-1].casefold()}):
             return f"a folder named like one of your main folders, in {where} ({word})"
         if wild and not parts and homeish:
@@ -3252,7 +4401,7 @@ def _nr_rel_delete(word: str, cwd) -> str | None:
         return None
     base = cwd[1]
     if _nr_system_like(base):
-        return f"{'everything in ' if wild else ''}{shown}, inside {base}, one of the Mac's top or system folders"
+        return f"{'everything in ' if wild else ''}{shown}, inside {base}, one of the {_computer()}'s top or system folders"
     if up:
         return f"{shown}, a path above the working folder {base}"
     if not parts and not wild:
@@ -3260,7 +4409,7 @@ def _nr_rel_delete(word: str, cwd) -> str | None:
     if wild and not parts and bare:
         return f"everything in {base}"
     if _nr_system_like(shown):
-        return f"{shown}, one of the Mac's top or system folders"
+        return f"{shown}, one of the {_computer()}'s top or system folders"
     return None
 
 
@@ -3400,7 +4549,7 @@ def _nr_find_root(root: str, cwd, named: bool) -> str | None:
         parts = [p for p in path.split("/") if p not in ("", ".")]
         if ".." in parts or (not parts and not named):
             return f"the working folder or a folder above it, which is only known while it runs ({root})"
-        if parts and parts[0].casefold() in (_NR_HOME_NAMES | _NR_TOP_NAMES):
+        if parts and parts[0].casefold() in (_nr_home_names() | _NR_TOP_NAMES):
             return f"a folder named like one of your main folders ({root})"
         return None
     if kind == "rel":
@@ -3417,7 +4566,7 @@ def _nr_find_root(root: str, cwd, named: bool) -> str | None:
     if not named:
         return f"an absolute path, with no filter for which files ({root})"
     if _nr_system_like(path) or _nr_protected_hit(path):
-        return f"{path}, one of the Mac's top folders, your home folder or one of its main folders"
+        return f"{path}, one of the {_computer()}'s top folders, your home folder or one of its main folders"
     return None
 
 
@@ -3640,6 +4789,8 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
     if ctx.depth > _NR_DEPTH:
         return _TOO_DEEP
     ctx.tick()
+    if _on_linux() and (hit := _linux_wrapped(list(words), ctx)):
+        return hit
     words, admin, via_shell = _nr_unwrap(list(words), ctx)
     if via_shell is not None:
         return _nr_judge_text(via_shell, ctx.child())
@@ -3648,6 +4799,8 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
     first, args = words[0], words[1:]
     name = _nr_prog(first)
     low = [a.lower() for a in args]
+    if _on_linux() and (hit := _linux_judge(name, args, ctx)):
+        return hit
     if "$" in first or "`" in first:
         # A program name only known at run time: what a $(...) prints is run,
         # so a download or a heredoc it prints is judged; otherwise as if it were rm.
@@ -3731,7 +4884,7 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
             if (kind == "dynamic" or _nr_root_like(path)
                     or (kind in ("rel", "unknown") and path
                         and (path in (".", "..") or path.startswith("../")
-                             or path.casefold() in _NR_HOME_NAMES))
+                             or path.casefold() in _nr_home_names()))
                     or (kind == "glob" and path == ".")):
                 return f"changes permissions on every file in {op}"
         return None
@@ -3744,14 +4897,16 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
             rest.pop(0)
         return "stops every program you are running" if "-1" in rest else None
     if name in ("killall", "pkill"):
-        if any(a.casefold() in _NR_CRITICAL_PROCESSES for a in args):
-            return "stops a process macOS needs, which logs you out or freezes the Mac"
+        critical = _NR_CRITICAL_PROCESSES | (_LINUX_CRITICAL_PROCESSES if _on_linux() else frozenset())
+        if any(a.casefold() in critical for a in args):
+            return (f"stops a process {'the desktop' if _on_linux() else 'macOS'} needs, which logs you out "
+                    f"or freezes the {_computer()}")
         return None
     if name in ("shutdown", "halt", "reboot", "fasthalt", "fastboot"):
-        return "shuts down or restarts the Mac"
+        return f"shuts down or restarts the {_computer()}"
     if name == "launchctl":
         if "reboot" in low:
-            return "shuts down or restarts the Mac"
+            return f"shuts down or restarts the {_computer()}"
         if low and low[0] in ("bootout", "unload", "remove", "disable") and any(
                 re.search(r"system/|/system/|/library/launchdaemons|com\.apple\.", a) for a in low):
             return "removes a macOS system service"
@@ -3793,7 +4948,7 @@ def _nr_judge_words(words: list[str], ctx: _NrContext) -> str | None:
                 full = _nr_full(*_nr_target(op, ctx.cwd))
                 # Moving Harbor's own folder keeps its card (the #409/#413 design).
                 if _nr_root_like(full) and _nr_protected_hit(full) != "Harbor's own data":
-                    return f"moves your home folder, one of its main folders or a top folder of the Mac ({op})"
+                    return f"moves your home folder, one of its main folders or a top folder of the {_computer()} ({op})"
         if name == "rsync" and len(operands) > 1 and any(a.startswith("--del") for a in low):
             dest = operands[-1]
             if ":" not in dest and _nr_root_like(_nr_full(*_nr_target(dest, ctx.cwd))):
@@ -3839,7 +4994,8 @@ def _nr_pipeline(stages: list[list[str]], ctx: _NrContext) -> str | None:
         fetched = fetched or bool(_NR_FETCH.search(" ".join(unwrapped)))
     if stages[0] and _nr_prog(stages[0][0]) in ("echo", "printf"):
         last, _, _ = _nr_unwrap(list(stages[-1]), _NrContext(ctx.cwd, ctx.depth, ctx.inner))
-        if last and _nr_prog(last[0]) in _NR_SHELLS and _nr_reads_stdin(_nr_prog(last[0]), last[1:]):
+        if last and ((_nr_prog(last[0]) in _NR_SHELLS and _nr_reads_stdin(_nr_prog(last[0]), last[1:]))
+                     or (_on_linux() and _nr_prog(last[0]) in _LINUX_LATER_SHELLS)):
             printed = " ".join(stages[0][1:])
             return _nr_shell_program(printed, ctx)
     return None
@@ -3970,6 +5126,8 @@ def _plain_delete_problem(full: str) -> bool:
         return True
     if _PLAIN_NEVER_NAMES & set(low.split("/")):
         return True
+    if _on_linux():
+        return _linux_plain_delete_problem(full.rstrip("/"))
     # Home under the name it is given and the name the disk has for it.
     for home in dict.fromkeys((_nr_home().casefold(), os.path.realpath(_nr_home()).casefold())):
         if low == home:
@@ -4005,7 +5163,7 @@ def _plain_look_alike(part: str) -> bool:
         return True
     squashed = re.sub(r"\s+", "", part).casefold()
     return squashed != part.casefold() and (
-        squashed in _PLAIN_KNOWN_NAMES or squashed == _nr_home().rsplit("/", 1)[-1].casefold())
+        squashed in _PLAIN_KNOWN_NAMES or (_on_linux() and squashed in _LINUX_HOME_NAMES) or squashed == _nr_home().rsplit("/", 1)[-1].casefold())
 
 
 def _plain_delete_words(cmd: str) -> tuple[list[str], list[str]] | None:
@@ -4194,8 +5352,10 @@ def _never_run(args: dict) -> tuple[Decision | None, bool]:
     for k, text in enumerate(texts):
         hit, partly = _nr_check(text)
         if hit:
+            if hit is _FORK_BOMB and _on_linux():
+                hit = "starts programs without end until the computer stops responding"
             return Decision(Tier.DENY, f"Harbor won't run this command because it {_card_text(hit, 300)}. "
-                            f"{NEVER_RUN_TAIL}"), False
+                            f"{_never_run_tail()}"), False
         unknown = unknown or (partly and k == 0)
     return None, unknown
 
@@ -4345,6 +5505,14 @@ def _shell_segments(text: str) -> list[list[str]]:
 
 
 def _files_run_by(words: list[str]) -> list[str]:
+    if _on_linux():
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words = words[1:]
+        if words and _nr_prog(words[0]) in _LINUX_WRAPPERS:
+            for k in _linux_command_starts(words):
+                if (found := _files_run_by(words[k:])):
+                    return found
+            return []
     while words and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
                      or words[0].rsplit("/", 1)[-1] in _COMMAND_PREFIXES):
         words = words[1:]
@@ -4364,7 +5532,9 @@ def _files_run_by(words: list[str]) -> list[str]:
                 continue
             return [word]
         return []
-    if "/" in first and not first.startswith(_SYSTEM_PROGRAM_DIRS):
+    # /usr/bin/../../home/... is no system program.
+    if "/" in first and not (os.path.normpath(first) if _on_linux() else first).startswith(
+            _SYSTEM_PROGRAM_DIRS):
         return [first]                        # ./x.sh, ~/bin/thing, /Users/me/run
     return []
 
@@ -4455,7 +5625,9 @@ def _fs_change(category: str, tool: str | None, args: dict) -> str:
     if tool == "move_path":
         return f"moving {_card_text(args.get('source'))} to {_card_text(args.get('destination'))}"
     if tool == "text_to_speech":
-        return f"saving spoken audio to {_card_text(args.get('save_to'))}"
+        # Judged by _speech_save_problem first, so the name can be worked out here.
+        named = speech_output_path(str(args["save_to"])) if _on_linux() else args.get("save_to")
+        return f"saving spoken audio to {_card_text(named)}"
     verb = "deleting" if category == "fs_delete" else "writing"
     return f"{verb} {_card_text(args.get('path'))}"
 
@@ -4528,8 +5700,15 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     # always-confirm sends, grants, view-only mode) unchanged.
     from service.inference.remote_policy import remote_only_profile, remote_tool_allowed
     if remote_only_profile() is not None and not remote_tool_allowed(tool):
-        return Decision(Tier.DENY, "This tool needs on-Mac models or extensions, "
+        return Decision(Tier.DENY, "This tool needs models on this computer, which this "
+                        "remote-inference build does not run" if _on_linux() else
+                        "This tool needs on-Mac models or extensions, "
                         "which this remote-inference build does not run")
+    # A tool this computer cannot run is refused by name too, not only left off the list.
+    if (problem := _unavailable_tool(tool)):
+        return Decision(Tier.DENY, problem)
+    if (problem := _lock_not_asked(tool, args)):
+        return Decision(Tier.DENY, problem)
     # The floor runs before everything, including full_access and grants.
     # `disable_safety_floor` only ever meant "let full_access mean literally
     # everything" — outside full_access these checks have always been
@@ -4639,6 +5818,8 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     # protection (_TOGGLE_OFF_CUTS). A grant on "wifi" was given for a call the
     # user saw, not for every future Wi-Fi off.
     cut_off = toggle_off_hit(tool, args)
+    # The calls Linux asks about whatever the mode or grant (linux_always_asks).
+    asks = linux_always_asks(tool, args)
 
     # A standing grant the user gave for this exact tool (and scope). Checked
     # after the floor and before the mode logic, so it can answer a repeat of a
@@ -4654,7 +5835,7 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
                 and tool not in ALWAYS_CONFIRM_TOOLS and tool not in ALWAYS_CONFIRM_FILE_TOOLS
                 and tool not in ALWAYS_CONFIRM_DELETE_TOOLS
                 and not destructive and not outbound and not secret and not cut_off
-                and not persists and not speech_saves_file(tool, args)
+                and not persists and not asks and not speech_saves_file(tool, args)
                 and grants.is_grantable(tool, args)):
             return Decision(Tier.ALLOW, f"you allowed {tool} for this target")
 
@@ -4685,7 +5866,7 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if tool in ALWAYS_CONFIRM_FILE_TOOLS:
         if read_only():
             return Decision(Tier.DENY, "view-only mode: saving files is disabled")
-        return Decision(Tier.CONFIRM, "saves a file somebody sent onto this Mac — always confirmed; "
+        return Decision(Tier.CONFIRM, f"saves a file somebody sent onto this {_computer()} — always confirmed; "
                         "the card names the exact file")
 
     if tool in ALWAYS_CONFIRM_DELETE_TOOLS:
@@ -4697,12 +5878,13 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
     if outbound and tool == "open_app":
         if read_only():
             return Decision(Tier.DENY, f"view-only mode: {category} is disabled")
-        return Decision(Tier.CONFIRM, f"this {outbound} — it can start a call, a message or a "
-                        "Shortcut, so it is always confirmed. Check the app and target.")
+        return Decision(Tier.CONFIRM, f"this {outbound} — it can start a call, a message or "
+                        f"{'another program' if _on_linux() else 'a Shortcut'}, so it is always "
+                        "confirmed. Check the app and target.")
     if outbound:
         if read_only():
             return Decision(Tier.DENY, "view-only: only read-only commands are allowed")
-        return Decision(Tier.CONFIRM, "this command can send something off this Mac, control "
+        return Decision(Tier.CONFIRM, f"this command can send something off this {_computer()}, control "
                         f"another app, or read a secret (matched: {outbound}) — always confirmed. "
                         "Check the command before allowing it.")
 
@@ -4718,10 +5900,15 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
                         "(login items, shell startup files, Harbor's own folder or app) — "
                         "always confirmed, even with full access")
 
+    if asks:
+        if read_only() and tool != "clipboard_read":
+            return Decision(Tier.DENY, "view-only mode: system changes are disabled")
+        return Decision(Tier.CONFIRM, asks)
+
     if cut_off:
         if read_only():
             return Decision(Tier.DENY, "view-only mode: system changes are disabled")
-        return Decision(Tier.CONFIRM, f"turns {cut_off} off, which can disconnect this Mac or "
+        return Decision(Tier.CONFIRM, f"turns {cut_off} off, which can disconnect this {_computer()} or "
                         "its devices — confirmed even with full access")
 
     # Outbound messages sent as the user, to other people. Irreversible and
@@ -4808,7 +5995,12 @@ def _decide(category: str, args: dict, tool: str | None = None) -> Decision:
         # read in a hidden folder or ~/Library asks first outside full access.
         if (private := private_read_path_hit(args, tool)):
             if ro:
-                return Decision(Tier.DENY, "view-only mode: hidden files and ~/Library are off limits")
+                return Decision(Tier.DENY, "view-only mode: hidden files and app data are off limits"
+                                if _on_linux() else
+                                "view-only mode: hidden files and ~/Library are off limits")
+            if _on_linux():
+                return Decision(Tier.CONFIRM, f"{private} is hidden or holds an app's data, where "
+                                "sign-ins are kept — confirmed before reading")
             return Decision(Tier.CONFIRM, f"{private} is a hidden file or in ~/Library, where sign-ins "
                             "and app data are kept — confirmed before reading")
         return Decision(Tier.ALLOW, "reading a file")
@@ -4952,6 +6144,9 @@ UNTRUSTED_CONTENT_CATEGORIES = frozenset({
 })
 # Window titles, and text other people wrote (installed skills, MCP servers).
 UNTRUSTED_CONTENT_TOOLS = frozenset({"clipboard_read", "list_running_apps", "harbor_skills", "harbor_mcp"})
+# On Linux, names that others choose too: the playing track's title, and the Wi-Fi network's and
+# nearby Bluetooth devices' names. The Mac's system_status stays out (test_outbound_shell_gate).
+_LINUX_UNTRUSTED_CONTENT_TOOLS = frozenset({"media_control", "system_status"})
 # Validated read-only programs whose output is not file text: names and counts.
 _NON_CONTENT_READS = frozenset({"pwd", "echo", "whoami", "uname", "ls", "wc"})
 
@@ -4970,6 +6165,8 @@ def turn_reads_untrusted(tool: str, category: str, args: dict) -> bool:
     if tool in OWN_DATA_READ_TOOLS:
         return False
     if category in UNTRUSTED_CONTENT_CATEGORIES or tool in UNTRUSTED_CONTENT_TOOLS:
+        return True
+    if tool in _LINUX_UNTRUSTED_CONTENT_TOOLS and _on_linux():
         return True
     if category != "shell":
         return False

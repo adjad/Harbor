@@ -1128,6 +1128,13 @@ ADDITIONAL_FULL_TESTS = {
     # flags patched, a scripted model, no sockets.
     "tests/test_linux_agent_branches.py",
     "tests/test_linux_secret_stores.py",
+    # Linux mail: building, sending and answering for approved mail. Invented messages; the one
+    # server is a fake on 127.0.0.1 that delivers nothing; server lookups use mock transports.
+    "tests/test_linux_mail_compose.py",
+    "tests/test_linux_mail_smtp.py",
+    "tests/test_linux_mail_executor.py",
+    "tests/test_linux_mail_autoconfig.py",
+    "tests/test_linux_mail_accounts.py",
     # Linux passwords: an in-memory stand-in keyring and an encrypted file in tmp_path.
     "tests/test_linux_secrets.py",
     # Google sign-ins on Linux: invented values, a stand-in keyring, a MockTransport Google.
@@ -1136,6 +1143,9 @@ ADDITIONAL_FULL_TESTS = {
     "tests/test_linux_secrets_bus.py",
     # The Linux sandbox: its plans and system-call filter, worked out but never applied.
     "tests/test_linux_sandbox.py",
+    # The Linux safety policy: what asks, what is refused, and when Full access is offered.
+    "tests/test_linux_policy.py",
+    "tests/test_linux_policy_choices.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
     "tests/test_linux_dirs.py",

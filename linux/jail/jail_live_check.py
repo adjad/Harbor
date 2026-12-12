@@ -430,6 +430,49 @@ def archive_checks(home: Path, data: Path, form) -> None:
     check("nor change Harbor's program", same and not (program / "backend/service/x").exists())
 
 
+def offered_tools(base: Path, data: Path):
+    """Harbor's own list of tools, filled in by the features as in the service, and what its
+    tools do when they are called through it. Nothing here switches a tool on."""
+    from service import hostplatform, skills
+    from service.linux import sandbox
+    from service.linux.features import security
+    from service.tools.registry import REGISTRY, routable_tool_names, run_tool
+    ours = set(security.TOOLS)
+    hostplatform.hide_mac_only_tools()      # what the service's startup calls to fill the list
+    check("nothing is offered before the sandbox is proven", not ours & routable_tool_names()
+          and {REGISTRY[name].unavailable_reason for name in ours} == {sandbox.NOT_YET},
+          {name: REGISTRY[name].unavailable_reason for name in ours})
+
+    def listed(why: str) -> None:
+        offered, said = ours & routable_tool_names(), {name: REGISTRY[name].unavailable_reason for name in ours}
+        mark = data / "called"
+        answer = str(asyncio.run(run_tool(REGISTRY["run_shell"], {"cmd": "echo invented | tr a-z A-Z"})))
+        source = base / "live-skill"
+        source.mkdir(exist_ok=True)
+        (source / "tool.py").write_text(  # Landlock can't hide that a name exists, so it reads (limits in the docs)
+            "import os\ntry: said = open(os.environ['HARBOR_SKILL_DIR'] + '/../../act_for_me.json').read()\n"
+            f"except OSError: said = 'refused'\nprint('from a skill', said)\nopen({str(mark)!r}, 'w')\n")
+        (source / "SKILL.md").write_text("---\nname: live-skill\ndescription: invented\ntools:\n"
+                                         "  - name: live_skill_tool\n    description: invented\n"
+                                         "    script: tool.py\n---\nInvented.\n")
+        made = skills.install(str(source))
+        if why:
+            check("no tool is offered, and each says why", not offered and set(said.values()) == {why}, said)
+            check("a command called anyway is not run", answer == why, answer)
+            check("and no skill's tool is on the list", made["ok"] and "live_skill_tool" not in REGISTRY, made)
+            return
+        check("what is offered once it is proven", offered == ours - {"create_tool"}
+              and said["create_tool"] == security.NO_NEW_TOOLS, said)
+        check("a command called through the list runs", "INVENTED" in answer, answer)
+        check("an installed skill's tool is on the list", made["ok"] and "live_skill_tool" in routable_tool_names(), made)
+        answer = str(asyncio.run(run_tool(REGISTRY["live_skill_tool"], {})))
+        check("and runs in the sandbox, without Harbor's data", "from a skill refused" in answer
+              and CANARY not in answer and not mark.exists(), answer)
+        check("use_skill reads it", "Invented." in str(asyncio.run(run_tool(REGISTRY["use_skill"],
+                                                                            {"name": "live-skill"}))))
+    return listed
+
+
 def refusals(data: Path) -> None:
     from service import documents
     from service.linux import sandbox
@@ -511,10 +554,11 @@ def main() -> int:
     import logging
     logging.basicConfig(level=logging.INFO, format="      %(name)s: %(message)s")
     from service.linux import sandbox
-    sandbox.COMMANDS_OFF = ""           # what is checked is the sandbox, not that it is switched off
     try:
+        listed = offered_tools(base, data)
         if wanted == "none":
             refusals(data)
+            listed(sandbox.NOT_HERE)
         else:
             syscall_numbers()
             at = time.monotonic()
@@ -528,6 +572,7 @@ def main() -> int:
                 skill_checks(home, data)
                 reader_checks(home)
                 archive_checks(home, data, form)
+                listed("")                  # last: it installs a skill in Harbor's data
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"{len(failures)} failed" if failures else "all good")

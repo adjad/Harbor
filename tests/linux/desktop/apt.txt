@@ -1,0 +1,15 @@
+at-spi2-core
+baloo-kf5
+foot
+gir1.2-atspi-2.0
+gir1.2-gtk-3.0
+libkf5filemetadata-bin
+plocate
+slurp
+tracker
+tracker-extract
+tracker-miner-fs
+wl-clipboard
+xclip
+xdg-desktop-portal
+xterm
