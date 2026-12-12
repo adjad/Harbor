@@ -40,6 +40,16 @@ def _text(value: str, limit: int = 80) -> str:
     return clean if len(clean) <= limit else clean[:limit - 3].rstrip() + "..."
 
 
+def _shown_target(value: str, limit: int = 200) -> str:
+    """A file or link for a sentence, as _text, but a long one loses its middle, not its end:
+    the file name is the part a person needs to see."""
+    clean = _text(value, len(str(value)) + 1)
+    if len(clean) <= limit:
+        return clean
+    tail = (limit - 3) // 2
+    return clean[:limit - 3 - tail] + "..." + clean[-tail:]
+
+
 def _fold(value: str) -> str:
     folded = " ".join(str(value).casefold().split())
     return folded[4:] if folded.startswith("the ") else folded
@@ -393,7 +403,7 @@ def _own_launch(entry: Entry, target: str) -> str:
 
 
 def _opened(name: str, target: str) -> str:
-    return f"opened {_text(name, 60)}" + (f" with {_text(target, 200)}" if target else "")
+    return f"opened {_text(name, 60)}" + (f" with {_shown_target(target)}" if target else "")
 
 
 def _launch(entry: Entry, target: str) -> str:
@@ -417,7 +427,7 @@ def _open_plain(target: str) -> str:
             continue
         result = proc.run([program, *argv[0][1:]], timeout=10.0)
         if result.ok:
-            return f"opened {_text(target, 200)}"
+            return f"opened {_shown_target(target)}"
         return f"(Couldn't open that: {_text(result.why, 120)}.)"
     return "(Harbor needs the glib tools (gio) or xdg-utils to open files and links.)"
 
