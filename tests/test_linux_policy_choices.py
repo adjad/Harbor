@@ -390,7 +390,7 @@ def _check_breaks(S, monkeypatch):
 
 def _rules_break(S, monkeypatch):
     monkeypatch.setattr(S, "_found", S.Form("bwrap", "/usr/bin/bwrap", True, True))
-    monkeypatch.setattr(S, "_shell_rules", lambda: 1 / 0)
+    monkeypatch.setattr(S, "_shell_rules", lambda **how: 1 / 0)
 
 
 def _no_module(S, monkeypatch):
