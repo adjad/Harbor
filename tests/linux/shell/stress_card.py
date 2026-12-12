@@ -1,6 +1,9 @@
 """Asks the real card for a long answer, over and over, each time in a program of its own.
 
-    xvfb-run -a python3 tests/linux/shell/stress_card.py --runs 20 [--collect]
+    xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 tests/linux/shell/stress_card.py --runs 20 [--collect]
+
+-noreset matters: between two runs nothing holds the display, and an X server that resets then
+refuses the next card now and again.
 
 A crash in GTK comes and goes, so one good run proves little. `--collect` runs Python's garbage
 collector all the time on a thread that is not GTK's, which turns a once-in-many crash into a certain
