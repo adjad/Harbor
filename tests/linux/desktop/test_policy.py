@@ -11,12 +11,9 @@ from service.safety import grants, intent_guard, policy
 from service.safety.policy import Tier
 from service.tools import registry, short_descriptions
 
-# These arrive with the security part. Until they are merged the tools below stay hidden.
-try:
-    from tests.test_linux_policy import linux, mode
-except ImportError:
-    linux = mode = None
-pytestmark = pytest.mark.skipif(mode is None, reason="the Linux safety rules are not merged yet")
+# The security part's rules, which the switched-on tools rely on. Imported plainly: if they
+# ever stop importing, this file fails instead of passing by skipping every test.
+from tests.test_linux_policy import linux, mode  # noqa: F401  (linux is a fixture)
 
 
 @pytest.fixture
@@ -79,6 +76,37 @@ def test_a_screen_too_dark_to_see_asks_and_the_rule_and_the_tool_agree_where(jud
     assert judged("set_level", setting="brightness", percent=edge - 1) is Tier.CONFIRM
     assert judged("set_level", setting="brightness", percent=edge) is Tier.ALLOW
     assert judged("set_level", setting="volume", percent=0) is Tier.ALLOW
+
+
+@pytest.mark.parametrize("percent", ["3%", " 4 % ", float("nan"), float("-inf"), True, False, -1, 4.9,
+                                     4.999999, None, "five", [3]])
+def test_every_odd_low_brightness_asks(judged, monkeypatch, percent):
+    for access in ("normal", "full"):
+        mode(monkeypatch, access)
+        assert judged("set_level", setting="brightness", percent=percent) is Tier.CONFIRM, (access, percent)
+
+
+def test_a_stored_grant_or_full_access_never_skips_the_question(judged, monkeypatch):
+    mode(monkeypatch, "full")
+    assert grants.grant("set_level", {"setting": "brightness", "percent": 40})["ok"]
+    assert grants.grant("lock_or_sleep", {"action": "lock"})["ok"]
+    assert judged("set_level", setting="brightness", percent=40) is Tier.ALLOW
+    assert judged("set_level", setting="brightness", percent=3) is Tier.CONFIRM
+    assert judged("lock_or_sleep", "Put the computer to sleep", action="sleep") is Tier.CONFIRM
+    # Tool-wide grants, as "always allow" for every setting and action.
+    assert grants.grant("set_level", {"setting": "brightness", "percent": 40}, scoped=False)["ok"]
+    assert grants.grant("lock_or_sleep", {"action": "lock"}, scoped=False)["ok"]
+    assert judged("set_level", setting="brightness", percent=3) is Tier.CONFIRM
+    assert judged("lock_or_sleep", "Put the computer to sleep", action="sleep") is Tier.CONFIRM
+    assert judged("clipboard_read") is Tier.CONFIRM
+    # A grant asked for on the calls themselves is refused.
+    assert not grants.grant("set_level", {"setting": "brightness", "percent": 3})["ok"]
+    assert not grants.grant("lock_or_sleep", {"action": "sleep"})["ok"]
+    assert not grants.grant("clipboard_read", {})["ok"]
+    for access in ("normal", "full"):
+        mode(monkeypatch, access)
+        assert judged("set_level", setting="brightness", percent=4.9) is Tier.CONFIRM
+        assert judged("lock_or_sleep", "Put the computer to sleep", action="sleep") is Tier.CONFIRM
 
 
 def test_the_clipboard_is_never_read_unasked(judged, monkeypatch):
