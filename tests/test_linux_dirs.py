@@ -232,5 +232,5 @@ def test_the_safety_check_gets_the_real_path():
     # The rewrite sits between reading the call and everything that judges or runs it.
     source = (Path(__file__).resolve().parents[1] / "service" / "agent" / "loop.py").read_text()
     body = source[source.index("for call_index, tc in enumerate(tool_calls):"):]
-    assert body.index("_dirs.in_args(name, args)") < body.index("_validate_args(tool, args)")
+    assert body.index("_dirs.in_args(name, args)") < body.index("_validate_args(tool, args")
     assert body.index("_dirs.in_args(name, args)") < body.index("execute_tool(")
