@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -736,9 +737,10 @@ while True:
         self.env = {"PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
                     "HOME": str(self.path)}
 
-    def run(self, package: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["sh", str(package / "install.sh"), *args], capture_output=True, text=True,
-                              env={**self.env, **env}, timeout=60)
+    def run(self, package: Path, *args: str, umask: str = "0002", **env: str) -> subprocess.CompletedProcess:
+        # Under a desktop login's umask, 0002 on Ubuntu, unless a test asks for another.
+        return subprocess.run(["sh", "-c", f'umask {umask} && exec sh "$0" "$@"', str(package / "install.sh"), *args],
+                              capture_output=True, text=True, env={**self.env, **env}, timeout=60)
 
     def versions(self) -> list[str]:
         folder = self.data / "harbor" / "versions"
@@ -767,6 +769,23 @@ def test_install_copies_harbor_and_the_unpacked_folder_can_go(home, tmp_path):
     assert (home.data / "icons" / "hicolor" / "48x48" / "apps" / f"{APP}.png").is_file()
     # It ends with what this computer still needs.
     assert "ran doctor --brief" in result.stdout
+
+
+@pytest.mark.parametrize("umask", ["0002", "0022", "0077"])
+def test_harbors_folder_is_closed_to_other_accounts_whatever_the_umask(home, tmp_path, umask):
+    store = home.data / "harbor"
+    bin_mode = stat.S_IMODE(home.link.parent.stat().st_mode)
+    assert home.run(_fake_package(tmp_path), umask=umask).returncode == 0
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+    assert stat.S_IMODE(home.link.parent.stat().st_mode) == bin_mode, "~/.local/bin is shared and keeps its mode"
+
+
+def test_an_update_closes_a_folder_an_older_install_left_open(home, tmp_path):
+    store = home.data / "harbor"
+    store.mkdir(parents=True)
+    store.chmod(0o775)
+    assert home.run(_fake_package(tmp_path)).returncode == 0
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
 
 
 def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):

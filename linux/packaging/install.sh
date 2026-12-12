@@ -225,6 +225,10 @@ case "$name" in
     *[!A-Za-z0-9._+-]* | .* | -*) fail "the version in build-info.json is not usable: $name" ;;
 esac
 mkdir -p -- "$bin_dir" "$data_dir/applications" "$data_dir/dbus-1/services" "$versions"
+# Harbor's folder also holds the encrypted password file (secrets.v1). A desktop login's umask
+# (0002 on Ubuntu) would leave it open to the person's group, so it is closed to everyone else
+# here, on every install. ~/.local/bin and the shared folders beside it keep their mode.
+if [ ! -L "$store" ]; then chmod -- 700 "$store"; fi
 place="$versions/$name"
 clear_leftovers
 if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then
