@@ -259,7 +259,7 @@ def test_a_form_is_proven_with_the_rules_that_will_be_used(ready, monkeypatch):
     """All of them: without `give`, an archive install's helper was out of its own reach."""
     rules = {"view": "host", "hide": ["/a/store"], "freeze": ["/a/rc"], "give": ["/a/store/program"]}
     asked = []
-    monkeypatch.setattr(S, "_shell_rules", lambda: rules)
+    monkeypatch.setattr(S, "_shell_rules", lambda **how: rules)
     real = S._command
     monkeypatch.setattr(S, "_command", lambda form, argv, **given: asked.append(given) or real(form, argv, **given))
     monkeypatch.setattr(S, "_run_child", lambda argv, **k: subprocess.CompletedProcess(argv, 1, "", "no"))
@@ -873,7 +873,7 @@ def _check_breaks(S, monkeypatch):
 
 def _rules_break(S, monkeypatch):
     monkeypatch.setattr(S, "_found", S.Form("bwrap", "/usr/bin/bwrap", True, True))
-    monkeypatch.setattr(S, "_shell_rules", lambda: 1 / 0)
+    monkeypatch.setattr(S, "_shell_rules", lambda **how: 1 / 0)
 
 
 def _no_module(S, monkeypatch):
@@ -1126,6 +1126,23 @@ def test_doctor_s_process_looks_at_the_sandbox_and_the_row_resolves(linux, told,
     security.probe()
     assert S.known()[0] == "ready" and security.doctor()[1][2] != S.NOT_YET
     assert told == [] and LATER == [] and listened == []    # nobody told, nothing planned
+
+
+def test_doctor_s_look_makes_none_of_harbor_s_folders(linux, told, monkeypatch, tmp_path):
+    """`harbor doctor` only looks: the real trial runs, and nothing of Harbor's is made."""
+    import tempfile
+    from service.linux.features import security
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(S, "_facts", lambda: (4, True, ["/usr/bin/bwrap"]))
+    monkeypatch.setattr(S, "_run_child", lambda argv, **k: subprocess.CompletedProcess(argv, 1, "", "no"))
+    listening = MagicMock()
+    listening.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 9)
+    monkeypatch.setattr(S.socket, "socket", lambda *a: listening)
+    before = sorted(str(path) for path in linux.rglob("*"))
+    security.probe()
+    assert S.known()[0] == "missing" and sorted(str(path) for path in linux.rglob("*")) == before
+    assert not (linux / ".moe").exists() and list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_doctor_s_look_plans_nothing_when_no_sandbox_works(linux, told, monkeypatch):
