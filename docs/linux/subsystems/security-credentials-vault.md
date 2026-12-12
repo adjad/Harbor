@@ -552,6 +552,8 @@ This section adds the rules for the two forms and for the policy tables.
   - Neither form can tell this computer from the internet. A command can reach every local port
     but Harbor's and the engine's. A skill's tool can reach ports 53, 80 and 443, and send UDP, on
     this computer too. The Mac refuses a skill all of this computer. The card for a new tool says so.
+- **Making new tools is off.** `create_tool` names folders in lists, and `~/Downloads` in a list is
+  not yet turned into the person's own folder before the card is shown (`service/linux/dirs.py`).
 - **Resource limits.** A transient `systemd --user` scope (`systemd-run --user --scope`) sets
   memory, task and CPU limits. I/O limits are not set by default.
 - **Policy tables** (`service/safety/policy.py`, `config/policy.yaml`): already present and
