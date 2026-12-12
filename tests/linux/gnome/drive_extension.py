@@ -222,11 +222,19 @@ check("a finger and a mouse can be pretended", made is True, made)
 
 
 def press(*buttons):
-    """Moves the pointer onto Harbor's button, waits until the shell has it there, then presses each."""
-    in_shell("(() => { harborTest.move(); return true; })()")
-    where = []
-    arrived = spin(lambda: where.append(in_shell("harborTest.over()")) or where[-1] is True, 3)
-    if not arrived:
+    """Moves the pointer onto Harbor's button until the shell has it there, then presses each.
+
+    On GNOME 50 a new pretend mouse's first move can be lost outright: the shell kept the pointer
+    over Activities for 3 s after it. So the move is sent again until the shell's own pick finds
+    the button, and how many moves it took is printed."""
+    where, moves = [], 0
+    for _ in range(12):
+        in_shell("(() => { harborTest.move(); return true; })()")
+        moves += 1
+        if spin(lambda: where.append(in_shell("harborTest.over()")) or where[-1] is True, 0.25):
+            break
+    print(f"     the pointer took {moves} move(s) to reach the button", flush=True)
+    if where[-1] is not True:
         check("the pointer reaches the button", False, where[-1:])
     does(*(f"click({n})" for n in buttons))
 
