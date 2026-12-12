@@ -48,7 +48,7 @@ def desk():
 
     mine = program()
     heard = {"chosen": [], "changed": []}
-    ext = gnome.GnomeExtension(mine.bus, edge=lambda *_: None, key=lambda *_: None, button=lambda *_: None,
+    ext = gnome.GnomeExtension(mine.bus, key=lambda *_: None, button=lambda *_: None,
                                chosen=heard["chosen"].append, changed=heard["changed"].append)
     yield ext, heard, program, mine.bus.get_unique_name()
     ext.close()

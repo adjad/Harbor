@@ -235,18 +235,16 @@ def test_tabs_keep_to_two_and_none_is_a_choice():
     assert control(part, "general_ideate") is None
 
 
-@pytest.mark.parametrize("rung, extension, there", [
-    ("layer-shell", False, True), ("x11", False, True), ("window", False, False), ("window", True, True)])
-def test_opening_from_the_edge_is_offered_only_where_harbor_can_feel_it(rung, extension, there):
+@pytest.mark.parametrize("rung, extension", [("layer-shell", False), ("x11", False), ("window", True)])
+def test_there_is_no_top_edge_to_open_from_and_an_old_choice_is_ignored(rung, extension):
     ctx = FakeContext()
+    ctx.settings["edgePush"] = True     # saved by an older Harbor
     ctx.shell.rung = {"rung": rung, "sentence": "How it opens."}
     ctx.shell.extension = lambda: {"offered": True, "installed": extension, "enabled": extension, "needs_logout": False}
     part = GeneralPart(ctx)
     part.load()
-    assert (control(part, "general_edge") is not None) == there
-    if there:
-        part.do_general_edge(False)
-        assert ctx.settings["edgePush"] is False and control(part, "general_edge").on is False
+    assert control(part, "general_edge") is None and not hasattr(part, "do_general_edge")
+    assert ctx.settings["edgePush"] is True, "left as it was, and read by nothing"
 
 
 def test_text_size_is_kept_as_a_number():

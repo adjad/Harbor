@@ -1,11 +1,11 @@
 """When the card stays open, which tab it opens on, and who has the keyboard. No display here.
 
-The rules are the Mac app's: NotchTabMemory, WildcardTabs, PanelKeyPolicy and the auto-collapse
-in AppDelegate."""
+The rules are the Mac app's WildcardTabs, PanelKeyPolicy and auto-collapse, less what only the notch
+needs: on Linux the card opens only when the person asks, so it always opens on Ask and takes the keyboard."""
 from __future__ import annotations
 
 from collections import deque
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Sequence
 
 from ..pages import SETTLE_SECONDS, Answer, ConfirmCard
 
@@ -14,7 +14,6 @@ COLLAPSE_SECONDS = 5.0
 READING_SECONDS = 30.0
 """After opening it on purpose or pressing a key, while the pointer has not been on it. The Mac waits
 for ever here; on Wayland the card has the keyboard meanwhile, so it must not stay forgotten."""
-MEMORY_SECONDS = 10 * 60.0
 ALWAYS_TABS = ("ask", "brief", "day")
 DEFAULT_OPTIONAL = ("meet", "study")
 MAX_OPTIONAL = 2
@@ -36,10 +35,7 @@ class CardState:
         self.pinned = False
         self.inside = False
         """The pointer is on the card."""
-        self.asked = True
-        """Somebody opened it. False while it shows by itself (an approval, a reminder)."""
         self.page = "ask"
-        self._closed_at: float | None = None
         self._left_at: float | None = None
         self._grace = COLLAPSE_SECONDS
         self._holds: set[str] = set()
@@ -48,22 +44,14 @@ class CardState:
 
     # ---- opening and closing
 
-    def tab_for(self, how: str, shown: Iterable[str]) -> str:
-        """`how`: "edge" reopens the last tab for ten minutes; a key or the icon always opens Ask."""
-        recent = self._closed_at is not None and self._now() - self._closed_at <= MEMORY_SECONDS
-        return self.page if how == "edge" and recent and self.page in shown else "ask"
-
-    def opened(self, how: str) -> None:
-        self.open, self.asked = True, how != "attention"
-        self._focused = False
-        self.inside = how == "edge"
-        self._left_at = None if self.inside else self._now()
-        self._grace = READING_SECONDS if self.asked else COLLAPSE_SECONDS
+    def opened(self) -> None:
+        """Somebody opened it: by its shortcut, a command or its icon. It waits to be read."""
+        self.open, self.inside, self._focused = True, False, False
+        self._left_at, self._grace = self._now(), READING_SECONDS
 
     def closed(self) -> None:
         self.open = self.inside = False
-        self.asked = True
-        self._closed_at, self._left_at = self._now(), None
+        self._left_at = None
 
     # ---- staying open
 
@@ -108,7 +96,6 @@ class CardState:
 
     def used(self) -> None:
         """A key or a press: the person is here."""
-        self.asked = True
         if not self.inside:
             self._left_at, self._grace = self._now(), READING_SECONDS
 
@@ -122,9 +109,9 @@ class CardState:
 
     @property
     def keyboard(self) -> str:
-        """Nobody loses their typing to a card they did not open. Once the pointer has gone and
-        only a hold keeps the card there, the keyboard goes where the person clicks."""
-        if not self.open or not self.asked:
+        """Once the pointer has gone and only a hold keeps the card there, the keyboard goes where
+        the person clicks."""
+        if not self.open:
             return NONE
         return ON_DEMAND if self.held and not self.inside else EXCLUSIVE
 

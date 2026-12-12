@@ -60,7 +60,10 @@ class Card:
         self.placement: Any = None
         self.auto_close = True
         self.closed: Callable[[], Any] = lambda: None
-        """Told when the card has gone, so the edge sensor can arm itself again."""
+        """Told when the card has gone."""
+        self.waiting: Callable[[str, str], Any] = lambda page, sentence: None
+        """Told when a page waits for the person while the card is closed: (page, its sentence)."""
+        self.waiting_over: Callable[[str], Any] = lambda page: None
         self.working: Callable[[bool], Any] = lambda busy: None
         """Told when an answer starts and when it is over."""
         self._badge = badge
@@ -258,19 +261,18 @@ class Card:
     # ---- opening and closing
 
     def open(self, how: str, page: str | None = None, args: dict[str, Any] | None = None, monitor: Any = None) -> None:
-        """`how`: "key", "icon", "edge" or "attention" (nobody asked: the keyboard stays where it is)."""
+        """`how`: "key" (the shortcut, a command, the launcher) or "icon" (the panel or tray icon, a
+        notification). Only the person opens the card on Linux: nothing opens it by itself."""
         if self._aside:
             return
         if self.state.open:
-            if how != "attention":
-                self._used()
+            self._used()
             self.show_page(page or self.state.page, args or {})
-            if how in ("key", "icon"):
-                self.window.present()
+            self.window.present()
             return
-        page = page or self.state.tab_for(how, self.shown)
+        page = page or "ask"
         self._monitor = monitor
-        self.state.opened(how)
+        self.state.opened()
         self.columns.set_active(self.wide)
         self.pin.set_active(self.state.pinned)
         self.show_page(page, args or {})
@@ -305,14 +307,22 @@ class Card:
         self.reveal.close(gone)
 
     def attention(self, page: str, sentence: str) -> None:
+        """A page waits for the person. A closed card stays closed: the desktop's notification and the
+        icon say so, and the page's line is there when the person opens Harbor."""
         self._waiting[page] = sentence
-        if not self.state.open:
-            self.open("attention", page)
+        if self.state.open:
+            self.say(sentence, urgent=True)
+        else:
+            self.waiting(page, sentence)
         self._show_waiting()
-        self.say(sentence, urgent=True)
+
+    @property
+    def waiting_pages(self) -> tuple[str, ...]:
+        return tuple(self._waiting)
 
     def attention_over(self, page: str) -> None:
         if self._waiting.pop(page, None) is not None:
+            self.waiting_over(page)
             self._show_waiting()
 
     def _show_waiting(self) -> None:

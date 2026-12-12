@@ -1,5 +1,8 @@
-"""How the card opens and closes: the Mac app's springs (NotchSpring and RevealMotion in
-OverlayPanel.swift), as plain arithmetic. Times are in seconds, sizes in logical pixels."""
+"""How the card moves, as plain arithmetic. Times are in seconds, sizes in logical pixels.
+
+On Linux there is no notch for the card to grow out of: it appears where it stands and fades away.
+The springs are the Mac app's (RevealMotion in OverlayPanel.swift); they carry a page that changes
+height while the card is open."""
 from __future__ import annotations
 
 import math
@@ -7,11 +10,10 @@ from dataclasses import dataclass
 
 STEP = 1.0 / 120
 OPEN_OVERSHOOT = 1.0
-CLOSE_SETTLE = 0.002
-START_WIDTH, START_HEIGHT, START_RADIUS = 240.0, 6.0, 3.0
-VEIL_DELAY, VEIL_FADE = 0.07, 0.16
-"""The content comes in just behind the shape."""
-CLOSE_FADE = 0.05
+APPEAR = 0.14
+"""How long the card takes to fade in."""
+VANISH = 0.1
+"""And to fade out."""
 SHRINK_WAIT = 0.4
 """The window follows a page that got shorter only after its own movement is over."""
 
@@ -63,7 +65,6 @@ class Spring:
 
 
 OPEN = Spring(0.5 / 1.2, 0.7)
-CLOSE = Spring(0.35, 1)
 
 
 def opening(reach: float) -> list[float]:
@@ -77,15 +78,6 @@ def opening(reach: float) -> list[float]:
         if along >= 1:
             break
         path.append(along)
-        t += STEP
-    return path + [1.0]
-
-
-def closing() -> list[float]:
-    end = CLOSE.settle_time(CLOSE_SETTLE)
-    path, t = [], 0.0
-    while t < end:
-        path.append(CLOSE.position(t))
         t += STEP
     return path + [1.0]
 
@@ -116,10 +108,12 @@ class Shape:
         return Shape(mix(self.width, other.width), mix(self.height, other.height), mix(self.radius, other.radius))
 
 
-def closed(width: float) -> Shape:
-    return Shape(min(START_WIDTH, width), START_HEIGHT, START_RADIUS)
+def appear(elapsed: float) -> float:
+    """How much of the card shows while it opens, 0 to 1: quick at first, easing in."""
+    along = min(max(elapsed / APPEAR, 0.0), 1.0)
+    return 1 - (1 - along) ** 2
 
 
-def veil(elapsed: float) -> float:
-    """How much of the content shows while the card opens, 0 to 1."""
-    return min(max((elapsed - VEIL_DELAY) / VEIL_FADE, 0.0), 1.0)
+def vanish(elapsed: float) -> float:
+    """How much of it still shows while it closes, 1 to 0."""
+    return 1 - min(max(elapsed / VANISH, 0.0), 1.0)

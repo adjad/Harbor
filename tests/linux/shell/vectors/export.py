@@ -1,5 +1,9 @@
 """Rewrites surface.json beside this file from the Mac app's own code. Run on a Mac after a change to
-NotchSpring, RevealMotion or HoverIntent:  python3 tests/linux/shell/vectors/export.py
+NotchSpring or RevealMotion:  python3 tests/linux/shell/vectors/export.py
+
+Only the springs that carry a page changing height are kept. Linux has no notch: its card opens and
+closes with a fade, and nothing opens it from the top edge, so HoverIntent and the closing shape stay
+on the Mac.
 
 The structs are cut out of the app's files as they are and compiled with the questions below, so
 the answers are the Mac's. tests/test_linux_shell_card.py holds the Linux port to them."""
@@ -16,7 +20,6 @@ ASK = r"""
     static func main() throws {
         var out: [String: Any] = [:]
         func told(_ m: RevealMotion) -> [String: Any] { ["progress": m.progress, "duration": m.duration] }
-        out["closing"] = told(.closing())
         out["opening"] = [1.0, 120, 248, 441, 900].map { r -> [String: Any] in
             var row = told(.opening(reach: CGFloat(r))); row["reach"] = r; return row }
         var springs: [[String: Any]] = []
@@ -30,23 +33,6 @@ ASK = r"""
             }
         }
         out["springs"] = springs
-        // Every reachable history of three pointer reports, with a close in between or not.
-        var hover: [[String: Any]] = []
-        for bits in 0..<512 {
-            var intent = HoverIntent()
-            var steps: [[String: Any]] = []
-            for n in 0..<3 {
-                let b = bits >> (n * 3)
-                let zone = b & 1 == 1, down = b & 2 == 2, collapsed = b & 4 == 4
-                let action = intent.pointerMoved(inZone: zone, buttonsDown: down, collapsed: collapsed)
-                let opens = intent.shouldOpen(inZone: zone, buttonsDown: down, collapsed: collapsed)
-                steps.append(["zone": zone, "down": down, "collapsed": collapsed, "opens": opens,
-                              "action": action == .none ? "none" : action == .beginDwell ? "begin" : "cancel"])
-                if n == 0 && !collapsed { intent.didCollapse(pointerInZone: zone) }
-            }
-            hover.append(["steps": steps])
-        }
-        out["hover"] = hover
         let data = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
         FileHandle.standardOutput.write(data)
     }
@@ -61,8 +47,7 @@ def cut(name: str, start: str, end: str) -> str:
 
 
 def main() -> None:
-    source = "import Foundation\n" + cut("OverlayPanel.swift", "struct NotchSpring", "final class OverlayPanel") \
-        + cut("DisplayGeometry.swift", "struct HoverIntent", "/// Live layout for the current displays") + ASK
+    source = "import Foundation\n" + cut("OverlayPanel.swift", "struct NotchSpring", "final class OverlayPanel") + ASK
     with tempfile.TemporaryDirectory() as folder:
         (Path(folder) / "export.swift").write_text(source)
         subprocess.run(["swiftc", "-j2", "-parse-as-library", "-swift-version", "5", "-module-cache-path",

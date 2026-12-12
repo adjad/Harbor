@@ -64,6 +64,15 @@ def test_every_bus_member_is_known_to_the_python_side():
     assert gnome.WINDOWS_IFACE in JS
 
 
+def test_the_extension_has_no_top_edge_and_puts_the_card_against_the_bar():
+    """Linux Harbor has no notch: nothing waits at the top of the screen to open the card."""
+    _methods, signals = _members("SHELL_XML")
+    assert "EdgeTriggered" not in {s.get("name") for s in signals}
+    for gone in ("EdgeTriggered", "EDGE_", "_buildSensors", "addTopChrome", "CARD_GAP"):
+        assert gone not in JS and gone not in PY, gone
+    assert re.search(r"const y = wa\.y;", JS), "the work area's top: right under the top bar"
+
+
 def test_every_method_in_the_xml_has_a_handler_that_checks_the_caller():
     names = re.findall(r'<method name="(\w+)"', JS)
     assert len(names) == 10

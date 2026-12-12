@@ -1,4 +1,4 @@
-"""Hotkeys, the edge dwell and the X11 layouts: the parts that need no display."""
+"""Hotkeys, screens and the X11 layouts: the parts that need no display."""
 from __future__ import annotations
 
 import ctypes
@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux"))
 
 from harbor_shell.surface import hotkeys as hk  # noqa: E402
 from harbor_shell.surface import xlib  # noqa: E402
-from harbor_shell.surface.dwell import Dwell, Rect, edge_zone, has_screen_above  # noqa: E402
+from harbor_shell.surface.screens import Rect  # noqa: E402
 from harbor_shell.surface.xlib import Event  # noqa: E402
 
 Keys = hk.Keys
@@ -91,92 +91,22 @@ def test_portal_paths_and_entries():
                                ("look", {"description": "x"})]) == {"ask": "Ctrl+Alt+Space", "look": ""}
 
 
-# ---- the dwell
+# ---- no notch
 
-def test_a_pointer_brushing_past_does_not_open():
-    d = Dwell()
-    assert d.moved(0.0, 0, False, True) == "begin"
-    assert d.moved(0.05, None, False, True) == "cancel"
-    assert d.due(1.0, None, False, True) is None
-    assert d.remaining(1.0) is None
+def test_nothing_opens_the_card_from_the_top_edge():
+    """Linux Harbor opens only from its shortcut, a command or its icon: there is no notch, so no
+    strip, sensor or dwell waits at the top of the screen."""
+    from harbor_shell.surface import layer
 
-
-def test_a_held_button_never_begins_or_opens():
-    d = Dwell()
-    assert d.moved(0.0, 0, True, True) == "none"
-    assert not d.should_open(0, True, True)
-    assert d.remaining(0.0) is None
-    d.moved(0.0, 0, False, True)
-    assert d.due(0.5, 0, True, True) is None, "a button went down during the dwell"
+    surface = Path(hk.__file__).parent
+    assert not (surface / "dwell.py").exists() and not (surface / "edge_x11.py").exists()
+    assert not hasattr(layer, "LayerEdge") and layer.GAP == 0, "the card meets the bar, or the screen's top"
+    assert "edge" not in hk.ACTIONS
 
 
-def test_an_open_card_ignores_the_zone():
-    d = Dwell()
-    assert d.moved(0.0, 0, False, False) == "none"
-    assert d.moved(0.0, None, False, False) == "cancel"
-
-
-def test_it_opens_after_the_dwell_and_only_once():
-    d = Dwell()
-    assert d.dwell == 0.2
-    assert d.moved(10.0, 1, False, True) == "begin"
-    assert d.moved(10.1, 1, False, True) == "begin"
-    assert abs(d.remaining(10.1) - 0.1) < 1e-9, "more motion does not restart the wait"
-    assert d.due(10.19, 1, False, True) is None
-    assert d.due(10.2, 1, False, True) == 1
-    assert d.due(10.3, 1, False, True) is None
-    assert d.moved(10.3, 1, False, False) == "none"
-
-
-def test_moving_to_another_screen_restarts_the_wait():
-    d = Dwell()
-    d.moved(0.0, 0, False, True)
-    d.moved(0.15, 1, False, True)
-    assert d.due(0.25, 1, False, True) is None
-    assert d.due(0.35, 1, False, True) == 1
-    d.moved(1.0, 0, False, True)
-    assert d.due(1.3, 1, False, True) is None, "the pointer is no longer where the wait began"
-
-
-def test_a_pointer_resting_after_a_close_must_leave_first():
-    d = Dwell()
-    d.did_collapse(True)
-    assert d.moved(0.0, 0, False, True) == "none"
-    assert not d.should_open(0, False, True)
-    d.moved(0.1, None, False, True)
-    assert d.moved(0.2, 0, False, True) == "begin"
-    assert d.should_open(0, False, True)
-    away = Dwell()
-    away.did_collapse(False)
-    assert away.moved(0.0, 0, False, True) == "begin"
-
-
-# ---- where the edge is
-
-TWO = [Rect(0, 0, 1920, 1080), Rect(1920, 0, 1280, 1024)]
-STACKED = [Rect(0, 0, 1920, 1080), Rect(0, 1080, 1920, 1080)]
-
-
-def test_the_zone_is_the_top_row_near_the_middle():
-    assert edge_zone(960, 0, TWO) == 0
-    assert edge_zone(960, 1, TWO) == 0
-    assert edge_zone(960, 2, TWO) is None
-    assert edge_zone(960 + 120, 0, TWO) == 0 and edge_zone(960 + 121, 0, TWO) is None
-    assert edge_zone(960 - 120, 0, TWO) == 0 and edge_zone(960 - 121, 0, TWO) is None
-    assert edge_zone(1920 + 640, 0, TWO) == 1
-    assert edge_zone(100, 0, TWO) is None
-
-
-def test_a_screen_with_another_above_has_no_zone():
-    assert has_screen_above(1, STACKED) and not has_screen_above(0, STACKED)
-    assert edge_zone(960, 1080, STACKED) is None
-    assert edge_zone(960, 0, STACKED) == 0
-    side = [Rect(0, 0, 1000, 800), Rect(1000, 0, 1000, 800)]
-    assert not has_screen_above(1, side)
-    offset = [Rect(0, 0, 1000, 800), Rect(1000, 800, 1000, 600)]
-    assert not has_screen_above(1, offset), "next to it, not above it"
-    shifted = [Rect(0, 0, 3000, 800), Rect(1200, 800, 1000, 600)]
-    assert has_screen_above(1, shifted)
+def test_a_screen_knows_its_sides():
+    r = Rect(1920, 0, 1280, 1024)
+    assert (r.left, r.top, r.right, r.bottom, r.centre) == (1920, 0, 3200, 1024, 2560)
 
 
 # ---- X layouts (64-bit)
@@ -193,7 +123,6 @@ def test_the_x_structs_have_the_c_layout():
     assert xlib.XGenericEventCookie.data.offset == 48
     assert ctypes.sizeof(xlib.XErrorEvent) == 40 and xlib.XErrorEvent.error_code.offset == 32
     assert ctypes.sizeof(xlib.XWMHints) == 56 and xlib.XWMHints.input.offset == 8
-    assert ctypes.sizeof(xlib.XIEventMask) == 16 and xlib.XIEventMask.mask.offset == 8
 
 
 def test_opening_without_a_server_says_so():

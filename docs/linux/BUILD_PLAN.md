@@ -12,7 +12,7 @@ Ask, Brief, Day, Emails, Ideate, Study, Meet, Settings, setup, voice, vision, ma
 reminders, notes, contacts, messages, system control, skills and the GPU engine.
 
 Left out, because it is Apple-only or has no Linux use: iMessage, AppleScript and Shortcuts, the
-Safari extension, the notch itself (Linux uses the notchless card), the MLX style adapter, the
+Safari extension, the notch itself (Linux opens only from its hotkey, command or icon: no edge push), the MLX style adapter, the
 Air and mini nodes, GPU watt caps, macOS privacy-permission screens, Apple Maps arrival times.
 Everything else ends in one of four states: works, works with a stated limit, hidden with a
 reason, dropped with a reason. Nothing is offered to the model and then fails.

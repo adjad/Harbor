@@ -1,4 +1,4 @@
-"""A small layer over libX11 and libXi with ctypes (64-bit layouts). Standard library only.
+"""A small layer over libX11 with ctypes (64-bit layouts). Standard library only.
 
 `XDisplay` is its own connection to the X server, separate from GDK's. Open it after GTK has
 started: GDK installs its own error handler, and ours passes on every error that is not ours.
@@ -12,7 +12,7 @@ from ctypes import (POINTER, Structure, Union, byref, c_char_p, c_int, c_long, c
 from dataclasses import dataclass
 from typing import Callable, Iterator, Sequence
 
-from .dwell import Rect
+from .screens import Rect
 
 KEY_PRESS, PROPERTY_NOTIFY, CLIENT_MESSAGE, GENERIC_EVENT = 2, 28, 33, 35
 SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT, PROPERTY_CHANGE = 1 << 19, 1 << 20, 1 << 22
@@ -22,7 +22,6 @@ BUTTONS = 0x1F00
 """Pointer buttons 1 to 5 in a `pointer()` mask."""
 BAD_ACCESS = 10
 XA_ATOM, XA_CARDINAL, XA_WINDOW = 4, 6, 33
-XI_RAW_MOTION, XI_ALL_MASTER_DEVICES = 17, 1
 _LOCK_VARIANTS = (0, LOCK, MOD2, LOCK | MOD2)
 _SOURCE_TOOL = 2
 _ROOT_MASK = SUBSTRUCTURE_REDIRECT | SUBSTRUCTURE_NOTIFY
@@ -70,10 +69,6 @@ class XWMHints(Structure):
                 ("window_group", c_ulong)]
 
 
-class XIEventMask(Structure):
-    _fields_ = [("deviceid", c_int), ("mask_len", c_int), ("mask", POINTER(c_ubyte))]
-
-
 _ErrorProto = ctypes.CFUNCTYPE(c_int, c_void_p, POINTER(XErrorEvent))
 _open: dict[int, "XDisplay"] = {}
 _previous = None
@@ -89,15 +84,11 @@ def _on_error(display, event) -> int:
 
 
 def _libs():
-    """The two libraries with every argument and result type declared."""
+    """libX11 with every argument and result type declared."""
     try:
         x = ctypes.CDLL("libX11.so.6")
     except OSError as error:
         raise XUnavailable("The X libraries are not installed.") from error
-    try:
-        xi = ctypes.CDLL("libXi.so.6")
-    except OSError:
-        xi = None
     D, W, A, I, P = c_void_p, c_ulong, c_ulong, c_int, POINTER
     sigs = {
         "XOpenDisplay": (D, [c_char_p]), "XCloseDisplay": (I, [D]), "XConnectionNumber": (I, [D]),
@@ -121,16 +112,13 @@ def _libs():
     for name, (res, args) in sigs.items():
         function = getattr(x, name)
         function.restype, function.argtypes = res, args
-    if xi is not None:
-        xi.XIQueryVersion.restype, xi.XIQueryVersion.argtypes = I, [D, P(I), P(I)]
-        xi.XISelectEvents.restype, xi.XISelectEvents.argtypes = I, [D, W, P(XIEventMask), I]
-    return x, xi
+    return x
 
 
 @dataclass
 class Event:
-    """kind: "key" (a grabbed key went down), "property" (a root property changed, `name` says which),
-    "raw_motion" (the pointer moved) or "other"."""
+    """kind: "key" (a grabbed key went down), "property" (a root property changed, `name` says which)
+    or "other"."""
 
     kind: str
     window: int = 0
@@ -147,11 +135,10 @@ def _long_name(prefix: str, name: str) -> str:
 class XDisplay:
     def __init__(self) -> None:
         self._dpy: c_void_p | None = None
-        self._x = self._xi = None
+        self._x = None
         self._atoms: dict[str, int] = {}
         self._names: dict[int, str] = {}
         self._listeners: list[Callable[[Event], None]] = []
-        self._xi_opcode = -1
         self.root = 0
         self.last_error: tuple[int, int] | None = None
         """(error code, request code) of the latest error on this connection."""
@@ -162,7 +149,7 @@ class XDisplay:
         global _handler, _previous
         if self._dpy:
             return self
-        self._x, self._xi = _libs()
+        self._x = _libs()
         dpy = self._x.XOpenDisplay(name.encode() if name else None)
         if not dpy:
             raise XUnavailable("There is no X display to connect to.")
@@ -215,8 +202,6 @@ class XDisplay:
         if kind == PROPERTY_NOTIFY:
             p = raw.property
             return Event("property", p.window, time=p.time, name=self.atom_name(p.atom))
-        if kind == GENERIC_EVENT and raw.cookie.extension == self._xi_opcode and raw.cookie.evtype == XI_RAW_MOTION:
-            return Event("raw_motion")
         return Event("other")
 
     def listen(self, fn: Callable[[Event], None]) -> Callable[[], None]:
@@ -399,21 +384,3 @@ class XDisplay:
             self._x.XUngrabKey(self._dpy, keycode, modifiers | extra, self.root)
         self.sync()
 
-    def select_raw_motion(self) -> bool:
-        """Raw pointer motion through XInput2. False when the server or libXi lacks version 2."""
-        if self._xi is None:
-            return False
-        opcode, first_event, first_error = c_int(), c_int(), c_int()
-        if not self._x.XQueryExtension(self._dpy, b"XInputExtension", byref(opcode), byref(first_event),
-                                       byref(first_error)):
-            return False
-        major, minor = c_int(2), c_int(0)
-        if self._xi.XIQueryVersion(self._dpy, byref(major), byref(minor)) != 0 or major.value < 2:
-            return False
-        bits = (c_ubyte * 4)()
-        bits[XI_RAW_MOTION >> 3] |= 1 << (XI_RAW_MOTION & 7)
-        mask = XIEventMask(XI_ALL_MASTER_DEVICES, 4, ctypes.cast(bits, POINTER(c_ubyte)))
-        if self._trap(lambda: self._xi.XISelectEvents(self._dpy, self.root, byref(mask), 1)):
-            return False
-        self._xi_opcode = opcode.value
-        return True

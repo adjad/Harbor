@@ -105,9 +105,9 @@ app.connect("activate", activate)
 app.register(None)
 app.activate()
 
-seen = {"edge": [], "key": [], "button": [], "chosen": [], "changed": []}
+seen = {"key": [], "button": [], "chosen": [], "changed": []}
 ext = gnome.GnomeExtension(
-    bus, edge=seen["edge"].append, key=seen["key"].append,
+    bus, key=seen["key"].append,
     button=lambda b, m: seen["button"].append((b, m)), chosen=seen["chosen"].append,
     changed=seen["changed"].append,
 )
@@ -150,11 +150,11 @@ if areas:
 
     def placed():
         c = my_card()
-        return bool(c) and c["y"] == y0 + 8 and abs(c["x"] - (x0 + (w0 - c["width"]) // 2)) <= 1
+        return bool(c) and c["y"] == y0 and abs(c["x"] - (x0 + (w0 - c["width"]) // 2)) <= 1
 
     ok = spin(placed, 10)
     c = my_card()
-    check("the card is top-centre, 8 px under the work area top", ok, f"frame {c} work area {areas[0][0]}")
+    check("the card is top-centre, against the work area top", ok, f"frame {c} work area {areas[0][0]}")
     first = Path(os.environ.get("HARBOR_SHOT_DIR", ".")) / "card.png"
     try:
         # The shell takes pictures only for the programs it knows, by their bus names.

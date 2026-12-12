@@ -4,6 +4,16 @@ This page covers everything the person sees and touches before any answer appear
 status icon, the keys and pointer gestures that open it, the other windows, notifications, and the
 shell process that owns them. The outcome: on Linux the shell is a GTK 4 program in Python that draws
 the notchless card on every desktop that allows it, and falls back to a plain window on the rest.
+
+> **No notch on Linux (the owner's decision, 2026-12-12).** Harbor opens only when the person asks:
+> the hotkey, the `harbor` command (`harbor ctl toggle` for a running copy), or a click on its icon in
+> the dock, app grid, panel or tray. There is no edge push, hot corner, strip or sensor at the top of
+> the screen, and nothing opens the card by itself: a page that waits for the person sends a desktop
+> notification and marks the icon. The card is a plain floating card at the very top middle of the
+> screen in use, right against the top bar (or the screen's top edge where there is no bar), its top
+> corners square and its bottom corners rounded. It fades in where it stands and fades out. What
+> follows about an edge sensor, `HoverIntent` or a card growing out of a seed is the earlier plan and
+> was not kept.
 Cross-cutting choices (processes, transport, toolkit, packaging) are in [../DESIGN.md](../DESIGN.md);
 this page does not repeat them.
 
@@ -58,16 +68,16 @@ Foundation-only logic and is ported to Python.
 
 The State column uses the four states from DESIGN section 12: works, works with a limit, hidden when
 unavailable, dropped. It gives the state on the best desktop for the feature. Where a feature is
-missing on a particular desktop (edge push on stock GNOME, the status icon with no tray host), the
+missing on a particular desktop (the status icon with no tray host, for example), the
 "By desktop" table below is the per-desktop answer.
 
 | Feature | macOS today | Linux | State |
 |---|---|---|---|
 | Collapsed state | Undrawn 64 by 12 seed, ignores mouse | Card surface unmapped; nothing drawn, nothing takes input | works |
-| Card geometry | 640 or 840 wide, 8 below the bar, 24 point corners | Same numbers, ported unchanged; compositor offsets the card below a top bar | works |
+| Card geometry | 640 or 840 wide, 8 below the bar, 24 point corners | Same widths; no gap under the top bar, square top corners, 24 point bottom corners | works |
 | Card placement | One `NSPanel` at floating level on one display | Layer-shell overlay surface (KDE, COSMIC, wlroots family and any compositor where `is_supported()` is true); EWMH window (X11); GNOME extension places a toplevel; stock GNOME and unknown compositors get a centred window | works with a limit |
-| Edge push | Global mouse monitor, 240 by 4 point strip, 0.2 s dwell | Per-output input-only strip, 240 by 2 px, `top` layer (layer-shell); XInput2 raw motion (X11); extension barrier (GNOME). None on stock GNOME | works with a limit |
-| Reveal animation | `CALayer` mask on spring samples | Fixed-size transparent surface; rounded clip and input region animated on the same samples | works with a limit |
+| Edge push | Global mouse monitor, 240 by 4 point strip, 0.2 s dwell | None: Linux has no notch and opens only on purpose | dropped |
+| Reveal animation | `CALayer` mask on spring samples | The card fades in at full size and fades out; the springs carry only a page changing height | works |
 | Keyboard focus | Make key, remember previous app, hand back | Layer-shell keyboard mode driven by `PanelKeyPolicy`; `_NET_ACTIVE_WINDOW` on X11; extension activates on GNOME | works with a limit |
 | Auto-collapse and holds | 5 s after pointer or focus leaves, holds | Same state machine, new event sources (GTK pointer and focus signals) | works |
 | Full-screen handling | Dead code for `.menuBar`; panel uses a high level | Sensor on `top`, card on `overlay`. The protocol only says full-screen windows are "typically" on `top`, with order inside a layer undefined, so the sensor may stay live over full-screen video on some compositors (see Not yet proven 4) | works with a limit |
@@ -78,7 +88,7 @@ missing on a particular desktop (edge push on stock GNOME, the status icon with 
 | Status icon | `NSStatusItem` with title text and pulse | Hand-written StatusNotifierItem and `dbusmenu`; state drawn into the icon | works with a limit |
 | Status icon, no tray host | Not applicable | Setup says the icon is unavailable and names the hotkey | hidden when unavailable |
 | Status icon menu | `NSMenu` with Edit and Window menus | `dbusmenu` with the Harbor items; Edit and Window menus not carried | works |
-| GNOME extension | Not applicable | Optional; placement, edge sensor, panel button with count, key for GNOME before 48 | works with a limit |
+| GNOME extension | Not applicable | Optional; placement, panel button with count, key for GNOME before 48 | works with a limit |
 | Tabs, pages, in-card keys | Ask, Brief, Day, wildcards; Command+1 to 5 | Same model; Ctrl replaces Command | works |
 | Settings in the card (5 sections: General, Brief, Models, Privacy, Advanced) | SwiftUI rows over service endpoints | Same sections and endpoints, Advanced as six closed groups, and the map from old saved section names; rows tied to Mac features replaced | works with a limit |
 | Brief email cards and the Emails board (Act now, This week, Whenever); Day's "emails and texts wait in the Brief" line | SwiftUI views over service data | GTK views over the same data; Send goes through the Linux mail provider and is hidden where none is connected | works |
@@ -191,14 +201,10 @@ The Python side reads JSON written by macOS CI from the Foundation-only checks:
 (`SingleInstance`). `NotchMotionChecks.swift` is not a source: it imports AppKit and QuartzCore and
 drives a real panel. `HarborRoute` has no checks file today, so `route` has no shared vectors until
 one is written. Several of these files import AppKit or SwiftUI and assert in place, so each needs
-the export step in "Changes to existing code". Two cases differ on purpose and are marked
-`linux_differs` in the export, not asserted equal: the edge zone (Swift centres it on the display,
-the card on the work area; Linux anchors both to the same edge) and style choice (only `.menuBar`
-exists).
-
-The 0.2 second dwell used below is `SurfaceLayout.hoverDwell` for `.menuBar`. `HoverIntent.dwell` is
-0.12 seconds, the value for a drawn bar, and is not used on Linux; the port reads the layout's
-value, not the constant.
+the export step in "Changes to existing code". The style choice differs on purpose (only
+`.menuBar` exists) and is marked `linux_differs` in the export, not asserted equal. The hover and
+edge-zone cases and the closing spring are not exported at all since 2026-12-12: Linux has no notch
+to open from (`tests/linux/shell/vectors/export.py`).
 
 ### Layer-shell backend (KDE Plasma, COSMIC, Sway, Hyprland, niri, labwc, river, Wayfire)
 
@@ -230,39 +236,10 @@ means `win.set_visible(False)` after the close animation, not an empty region. G
 `Gdk.Display.supports_input_shapes()` as always true on modern displays, so the old plan of mapping
 the surface only while open, when it is false, is a guard that should never run.
 
-**The edge sensor.** One `Gtk.Window` per output, 240 by 2 px, fully transparent, input only,
-anchored to the top edge only (centred), on the `top` layer with exclusive zone -1. It is 2 px, not
-the Mac's 4 points, on purpose.
-
-```python
-LayerShell.set_layer(w, LayerShell.Layer.TOP)
-LayerShell.set_anchor(w, LayerShell.Edge.TOP, True)
-LayerShell.set_exclusive_zone(w, -1)        # drawn at the true edge, over a bar
-LayerShell.set_keyboard_mode(w, LayerShell.KeyboardMode.NONE)
-LayerShell.set_namespace(w, "harbor-edge")
-```
-
-`Gtk.EventControllerMotion` `enter` starts the 0.2 second dwell (`HoverIntent.begin_dwell`); `leave`
-cancels it. The ported `HoverIntent` keeps its armed flag (a pointer that stayed in the zone after the
-card closed does not reopen it). The "no button held" rule needs no code: with a button down the
-pointer stays grabbed by the surface it started on and never enters the sensor (Wayland behaviour;
-not yet tested here). The Mac's "one point above the edge" workaround is not needed because the sensor
-is a real surface. The sensor list follows `Gdk.Display.get_monitors()` (`items-changed`), and a change
-cancels any dwell, as `displaysChanged` does today. If the compositor closes a layer surface when an
-output goes away, the shell recreates it on the next `items-changed`. A strip on an output that has
-another output above it is unreachable; the shell skips it.
-
-The layer-shell text says full-screen surfaces are "typically" drawn on the `top` layer, and that the
-order of surfaces inside one layer is undefined. That is the same layer the sensor is on, so the
-design cannot assume the sensor goes dead over full-screen video. Whether it does depends on the
-compositor (some hide `top` layer surfaces while a window is full-screen, some stack the full-screen
-window above them). Fullscreen ordering is confirmed only for Sway, KWin and niri; it is not proven
-for any other compositor. If the sensor stays live over full-screen
-video, an edge push can open the card on top of the video. The planned answer is to measure it per
-compositor (Not yet proven 4) and, where it stays live, to turn the sensor off when the compositor
-reports a full-screen window (for example through `wlr-foreign-toplevel-management`, which is
-unchecked here). The card, on `overlay`, is expected to show over full-screen windows when the person
-asked for it by key or icon; that is not proven on every compositor.
+**No edge sensor.** Nothing is put at the top of the screen besides the card itself, and only while
+it is open (2026-12-12, no notch on Linux). The card, on `overlay`, is expected to show over
+full-screen windows when the person asked for it by key, command or icon; that is not proven on
+every compositor.
 
 ### Keyboard focus
 
@@ -290,18 +267,17 @@ extension calls `Main.activateWindow` on open; Mutter restores focus on hide.
 
 ### Reveal animation
 
-Layer-shell and X11 can resize or clip a surface but not mask it, so the `CALayer` mask becomes a
-custom `Gtk.Widget` (`CardClip`). It holds the content at full measured height and, in
-`snapshot()`, calls `push_rounded_clip` with a rectangle `(width(t), height(t))` anchored top-centre
-and a corner radius going from 6 (the seed) to 24. Per frame it also updates the input region.
+Built (2026-12-12): with no notch, the card does not grow out of a seed. It appears at full size
+and fades in over 0.14 s, and fades out over 0.1 s (`surface/motion.py` `appear` and `vanish`),
+drawn by a custom `Gtk.Widget` (`card/reveal.py`) with a rounded clip whose top corners are square.
+The springs below remain only for a page that changes height while the card is open.
 
 The samples are the ones `RevealMotion` produces today, driven by `add_tick_callback` on the frame
 clock, sampled every 1/120 s. Open: `NotchSpring.open` is a response of 0.5 s played at speed 1.2, so
 its response is 0.5 / 1.2, about 0.417 s (the 1.2 is a speed, not a tail), damping 0.7, damped
 further so it overshoots by at most 1 point, ending when what is left is under 1 point of travel.
 Close: response 0.35 s, damping 1, settled to 0.002 of travel. Port `NotchSpring.position(at:)`,
-`capped(overshoot:)` and `settleTime(tolerance:)` as they are; the vectors cover them. Content veil: fade in from 0.07 s over 0.16 s;
-close fades in 0.05 s and hides layers at 0.08 s. A shrink waits 0.4 seconds and applies to the clip,
+`capped(overshoot:)` and `settleTime(tolerance:)` as they are; the vectors cover them. A shrink waits 0.4 seconds and applies to the clip,
 not the surface. Reduce Motion (portal key `org.freedesktop.appearance` `reduced-motion` = 1) applies
 every change at once. On X11 with no compositing manager the card opens at once with square corners.
 There is no compositor animation hint to use; the frame clock follows the display refresh and Harbor
@@ -345,16 +321,8 @@ against `libX11` and `libXi` (python-xlib is outside the standard library and is
 - **Corners.** Transparent corners need a compositing manager (`_NET_WM_CM_S<n>` has an owner).
   Without one the card is drawn square and opens without animation.
 - **Hotkeys.** `XGrabKey` on the root window, once per lock-mask variant (none, NumLock, CapsLock, both).
-- **Edge sensor.** Select `XI_RawMotion` on the root window through XInput2. A raw event carries only
-  device-native valuator data, with no root or window coordinates (the XI2 protocol puts those in
-  device events, not raw events), so each raw event is only a prompt: on it, call `XIQueryPointer`
-  (or `XQueryPointer`) and fire when `y <= monitor_top + 1` and `x` is within 120 px of the monitor
-  centre. Raw events keep arriving while the pointer is pinned at the edge, which is why they are
-  used. Fallback if XI2 is missing: poll `XQueryPointer` every 33 ms while armed (a fast flick can
-  skip a 2 px zone at that rate).
-- **Full screen.** Watch `_NET_ACTIVE_WINDOW` and the active window's `_NET_WM_STATE`; switch the
-  sensor off while it is full-screen. A key or icon open still raises the card with `ABOVE`; whether
-  that stacks over a full-screen window depends on the window manager.
+- **No edge sensor** and no XInput2 (2026-12-12). A key, command or icon open raises the card with
+  `ABOVE`; whether that stacks over a full-screen window depends on the window manager.
 
 ### GNOME Shell extension (`harbor-shell@<domain>`)
 
@@ -376,10 +344,6 @@ It contains no logic of its own and is optional.
   call `move_frame(true, x, y)` from the monitor work area, `make_above()`, `stick()`, and keep it
   out of the overview and Alt-Tab (not yet verified). On `PlaceCard` from the shell, position then
   `Main.activateWindow(window)`.
-- **Edge sensor.** Per monitor that has no monitor above it, a `Meta.Barrier` on the top edge or a
-  2 px reactive actor in `Main.layoutManager.addTopChrome` with fullscreen tracking, with the pressure
-  and timeout design Shell's own hot corner uses. Hidden while
-  `global.display.get_monitor_in_fullscreen(i)` is true.
 - **Key for GNOME 46 and 47.** These have no GlobalShortcuts portal. Either the extension's
   keybinding, `Main.wm.addKeybinding(name, settings, Meta.KeyBindingFlags.NONE,
   Shell.ActionMode.NORMAL, handler)`, or a Custom Shortcut (Settings > Keyboard) running
@@ -393,7 +357,6 @@ It contains no logic of its own and is optional.
 
 | Direction | Member | Data |
 |---|---|---|
-| extension to shell | `EdgeTriggered(i monitor)` | monitor index |
 | extension to shell | `HotkeyActivated(s id)` | `ask`, `ask-voice`, `look`, `search` |
 | shell to extension | `PlaceCard(i monitor)` | place and raise the card |
 | shell to extension | `SetStatus(s state, i count, d progress)` | drives the panel button |
@@ -426,8 +389,7 @@ stock GNOME, on Weston and Cage (no layer-shell), and on any compositor the shel
 ### Multi-monitor
 
 The macOS rule ("built-in display, else first") and the forced `.menuBar` override are replaced by:
-every output gets an edge sensor, and the card opens on the output that triggered it. The edge
-sensor knows its output. The tray reports click coordinates in `Activate(x, y)`, and the shell picks
+the card opens on the output in use. The tray reports click coordinates in `Activate(x, y)`, and the shell picks
 the output containing that point. A hotkey passes `set_monitor(None)`, which leaves the choice to the
 compositor (upstream: "let the compositor choose"; which output that is, is not specified and is
 usually the focused one); on GNOME the extension passes the focused monitor. Settings > General
@@ -654,7 +616,6 @@ backend.
 | Card above others, top-centre | With extension; otherwise centred window | Yes | Yes | Yes | Yes (EWMH); square corners with no compositing manager |
 | Nothing drawn at rest | Yes | Yes | Yes | Yes | Yes |
 | Keyboard on open, return on close | Extension activates; Mutter restores | Yes; handoff untested | Yes; handoff untested | Yes; niri behaviour unverified | `_NET_ACTIVE_WINDOW`; window manager focus rules may refuse |
-| Edge push | Extension only; none without it | Yes | Yes; z-order against the panel unverified | Yes; a top bar on the `top` layer may cover the strip | Yes on real X11 (XI2); none on Xwayland |
 | Hotkey | Portal (GNOME 48 and later); GNOME 46 and 47 have no portal: extension key, or a Custom Shortcut running `harbor ctl ask` | Portal (re-registration bugs reported on recent KDE) | Custom Spawn shortcut running `harbor ctl` (no portal) | Hyprland: portal (xdg-desktop-portal-hyprland), or a bind. niri: portal only on builds that include it (the change merged to its main branch on 2026-11-07 and goes through xdg-desktop-portal-gnome, which also needs `gnome-control-center`); otherwise a config binding. Sway, labwc, river, Wayfire: binding plus `harbor ctl` | `XGrabKey` |
 | Status icon | None without the AppIndicator extension; Harbor's extension adds its own panel button | Native | Reported to host SNI; unverified | The bar must host SNI (Waybar and swaybar do, from memory; others do not) | Xfce panel (SNI is built into its systray since 4.15); Cinnamon (from memory); MATE needs a plugin such as `mate-sntray-plugin` (MATE 1.28 native SNI not confirmed); i3bar has an XEmbed-only tray, so no icon unless `snixembed` runs |
 | Count beside the icon | Only in Harbor's panel button | Badge in pixmap | Badge | Badge | Badge |
@@ -693,7 +654,7 @@ edition comes after v1 and is a reduced one (DESIGN section 1).
 |---|---|---|
 | `.notch` and `.floating` styles, camera housing, debug style override | Linux is notchless by design (DESIGN section 1) | One style on every output |
 | Hybrid-notch full-screen probe (`FullScreenProbe`, `CGWindowList`) | Dead code for `.menuBar` even on the Mac (`watchesFullScreen` is true only for a notched display) | Layer choice may do the job on layer-shell (unproven, Not yet proven 4); extension and EWMH checks cover GNOME and X11 |
-| Undrawn 64 by 12 seed with click-through | A layer surface cannot be visible and click-through the same way; an unmapped surface is equivalent | Unmapped card plus the separate edge sensor |
+| Undrawn 64 by 12 seed with click-through | A layer surface cannot be visible and click-through the same way; an unmapped surface is equivalent | Unmapped card; nothing else on the screen |
 | `CALayer` mask reveal | No mask on a Wayland or X11 surface | Rounded clip and input region animated inside a fixed surface |
 | Edit and Window menus, `NSApp.mainMenu`, menu-tracking notifications | macOS plumbing | GTK text widgets bring copy and paste; `AboutToShow` is the only menu hint |
 | `stepAside` for System Settings, `lowerForQuestion` for permission dialogs | Linux has no permission dialogs of that kind | Portal dialogs; the card hides while one is open if the compositor stacks it below |
@@ -702,7 +663,7 @@ edition comes after v1 and is a reduced one (DESIGN section 1).
 | Automatic "leave the password manager out" in Look | Wayland gives no foreign window titles | The person picks in the portal dialog, then confirms a preview |
 | Apple GPU power limits (Models settings) | Apple silicon only | Engine settings on the Linux engine (DESIGN section 7) |
 | Command-based shortcuts (Command+Shift+F, Command+1 to 5) | No Command key | Ctrl in the card; portal keys outside it |
-| Hover or edge push on stock GNOME | Mutter gives a client no pointer position and no layer surface | Icon (with the AppIndicator extension), hotkey, launcher, `harbor ctl`; the extension adds the edge |
+| Hover or edge push | Linux has no notch (2026-12-12): Harbor opens only on purpose | Icon, hotkey, launcher, `harbor` and `harbor ctl` on every desktop |
 
 ## Changes to existing code
 
@@ -732,7 +693,7 @@ Mapped to the layers in DESIGN section 12.
 | 1. Shared vectors | Python ports of `surface_layout`, `hover_intent`, `menubar_status`, `collapsed`, `reveal_motion`, `overlay_transition`, `panel_key_policy`, `notch_tab` and `notch_command` reproduce every exported Swift case, except the ones marked `linux_differs`, which have their own Linux expectations. Includes 840 width at 800 usable, 24 point corners, 8 point gap, max height, hover re-arm after collapse, 0.2 s dwell |
 | 2. Service suite | The Unix-socket `Host` and app-key tests; hub reconnect inside 60 s; notification error mapping; the existing notch source checks classified in the manifest |
 | 3. Fakes | `python-dbusmock` for `org.kde.StatusNotifierWatcher` (item registers, re-registers when the watcher restarts, `Activate` toggles the card), the GlobalShortcuts portal (`CreateSession`, `ListShortcuts`, `BindShortcuts` once, empty `trigger_description` means not registered, `Activated` maps to actions), the Settings portal (colour scheme, reduced motion), `org.freedesktop.Notifications` and the Notification portal (actions, replace by id), `org.freedesktop.FileManager1` |
-| 4. Compositors, headless | **sway headless:** card maps top-centre under a bar, edge strip dwell opens it, collapse unmaps, input region passes clicks outside the card, keyboard modes change, `harbor ctl` opens it. **Xvfb with a window manager:** EWMH hints present, `XGrabKey` fires, raw-motion sensor fires, no-compositor card is square. **Nested GNOME Shell with the extension** (`--devkit` on GNOME 49 and later, `--nested` on 48): placement, barrier, panel button count, `harbor ctl` and portal key. **KWin virtual:** layer-shell card and sensor. **Weston headless:** the floor window opens and takes focus. Screenshot compare is loose (layout, not pixels). Per-release extension job for each GNOME release in `shell-version` |
+| 4. Compositors, headless | **sway headless:** card maps top-centre against the bar, resting at the top edge does not open it, collapse unmaps, input region passes clicks outside the card, keyboard modes change, `harbor ctl` opens it. **Xvfb with a window manager:** EWMH hints present, `XGrabKey` fires, no-compositor card is square. **Nested GNOME Shell with the extension** (`--devkit` on GNOME 49 and later, `--nested` on 48): placement, panel button count, `harbor ctl` and portal key. **KWin virtual:** layer-shell card. **Weston headless:** the floor window opens and takes focus. Screenshot compare is loose (layout, not pixels). Per-release extension job for each GNOME release in `shell-version` |
 | 5. Distro matrix | In each container, `harbor doctor` reports the backend chosen, the layer-shell library found, the tray host (or none), the hotkey route, and the notification path. A desktop session in the container opens the floor card |
 | 6. Engine | Not touched by this subsystem |
 | 7. Real hardware | The checks listed under "Not yet proven" below, one row per compositor in the manual matrix: KDE, GNOME with the extension, GNOME stock, COSMIC, one wlroots compositor, one X11 desktop |
@@ -744,16 +705,14 @@ Mapped to the layers in DESIGN section 12.
 1. Keyboard hand-off. Does a newly mapped `ON_DEMAND` surface get keyboard focus without a click on
    Sway, KWin, COSMIC, niri, Hyprland and labwc? After `EXCLUSIVE` to `ON_DEMAND`, does each keep or
    drop focus? niri's layer-shell behaviour could not be read.
-2. Edge sensor. Does a 2 px `top`-layer strip at exclusive zone -1 receive `wl_pointer.enter` when a
-   fast flick pins the pointer? How does it stack against a top Waybar, COSMIC panel or Plasma panel,
-   which share its layer (order is undefined by the protocol)? Whether a Plasma panel's exclusive zone
-   is honoured for the card's margin.
+2. Edge sensor: dropped with the notch (2026-12-12). Still open: whether a Plasma panel's exclusive
+   zone is honoured, so the card meets the panel rather than going under it.
 3. Pass-through. Is an empty or shrunk `Gdk` input region full pass-through on every compositor?
    (GDK documents `NULL` as the whole surface; the empty-region behaviour is inferred.)
 4. Full-screen stacking. The protocol text says full-screen is "typically" on `top` and orders
    surfaces inside a layer by nothing. So two questions, per compositor (KWin, COSMIC, Sway,
-   Hyprland, niri, including windows the compositor unredirects): is the edge sensor on `top` hidden
-   or covered while a window is full-screen, and is the `overlay` card drawn above it?
+   Hyprland, niri, including windows the compositor unredirects): is the `overlay` card drawn above a
+   full-screen window?
 5. GNOME extension. Placing a Wayland toplevel at `map` before its first frame, hiding it from Alt-Tab
    and the overview, activating it past focus-stealing prevention, appearing above a full-screen
    window (Mutter normally keeps full-screen above "above"), and whether the app can install and
@@ -788,7 +747,7 @@ Mapped to the layers in DESIGN section 12.
 12. Portal dialogs from a layer-shell card: whether they appear above it, and where a file dialog
     parents.
 13. The default keys (`Ctrl+Alt+Space` family) against real desktops and input methods.
-14. Pointer behaviour at the top edge under pointer constraints, per compositor.
+14. Dropped with the notch (2026-12-12): pointer behaviour at the top edge.
 15. Cinnamon's Wayland session (Linux Mint's June 2026 summary says it stops being experimental in
     the next Mint release): whether Muffin offers layer-shell. Nothing found says it does. If it does,
     it moves to the layer-shell backend; the probe decides at run time either way.

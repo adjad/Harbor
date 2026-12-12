@@ -47,7 +47,7 @@ from fake_service import FakeService  # noqa: E402
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from harbor_shell.card import ctl  # noqa: E402
-from harbor_shell.card.app import App  # noqa: E402
+from harbor_shell.card.app import APP_ID, App  # noqa: E402
 from harbor_shell.card.settings import Settings  # noqa: E402
 from harbor_shell.kit import widgets  # noqa: E402
 from harbor_shell.pages import Answer, ConfirmCard, PageSpec, discover  # noqa: E402
@@ -579,6 +579,20 @@ def steps():
     yield Until(lambda: not card.window.get_visible() and not card.window.is_active(), 5)
     check("harbor ctl closes it", not card.window.get_visible())
 
+    _launch()       # the dock or app grid icon, with Harbor already running
+    yield Until(lambda: state.open, 5)
+    check("launching Harbor again opens the running card", state.open and card.window.get_visible())
+    yield Until(lambda: not card.reveal.moving, 5)
+    card.close()
+    yield Until(lambda: not card.window.get_visible() and not card.window.is_active(), 5)
+
+    card.attention("ask", "Harbor needs your approval.")      # what Ask does for a question
+    yield Until(seconds=0.6)
+    check("a page that waits leaves the card closed", not state.open and not card.window.get_visible())
+    check("and marks the icon", app._status.ready, app._status)
+    card.attention_over("ask")
+    check("the mark goes when it waits no longer", not app._status.ready, app._status)
+
     service.publish({"type": "reminder", "event_id": "e1", "title": "Call the library", "commitment_id": "c",
                      "stage": "soon", "when_label": "at 2 PM"})
     if app.notifier is not None and _owned("org.freedesktop.Notifications"):
@@ -622,26 +636,15 @@ def steps():
 
 
 def push():
-    """The pointer rests at the top edge: the card opens there, and goes when the pointer does."""
+    """Harbor has no notch on Linux: resting the pointer at the top edge leaves the card closed."""
     card = app.card
     middle = Gtk.Widget.get_display(card.window).get_monitors().get_item(0).get_geometry().width // 2
     point(middle, 500)
     yield Until(seconds=0.3)
     point(middle, 0)
-    yield Until(seconds=0.1)
-    point(middle, 700)
-    yield Until(seconds=0.6)
-    check("brushing the edge does not open it", not card.state.open)
-    point(middle, 0)
-    yield Until(lambda: card.state.open, 3)
-    check("resting at the top edge opens it", card.state.open, strips())
-    yield from picture("pushed")
-    point(middle, 60)       # onto the card
-    yield Until(seconds=6)
-    check("it stays while the pointer is on it", card.state.open)
-    point(middle, 800)
-    yield Until(lambda: not card.window.get_visible(), 8)
-    check("it goes a moment after the pointer leaves", not card.window.get_visible())
+    yield Until(seconds=1.5)
+    check("resting at the top edge does not open it", not card.state.open, strips())
+    point(middle, 500)
 
 
 def _owned(name: str) -> bool:
@@ -655,6 +658,13 @@ def _ctl(command: str) -> bool:
            f"from harbor_shell.card import ctl; sys.exit(ctl.send({command!r}, ['false']))"
     subprocess.Popen([sys.executable, "-c", code])
     return True
+
+
+def _launch() -> None:
+    """What a launcher does when Harbor runs already: the same application id, activated. In its own process."""
+    code = ("import gi; gi.require_version('Gio', '2.0'); from gi.repository import Gio\n"
+            f"a = Gio.Application(application_id={APP_ID!r}); a.register(None); a.activate()")
+    subprocess.Popen([sys.executable, "-c", code])
 
 
 def drive() -> bool:

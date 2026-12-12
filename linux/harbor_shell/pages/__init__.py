@@ -196,9 +196,10 @@ class PageContext(Protocol):
     def can(self, what: str) -> bool:
         """Whether a page is here and usable ("ideate"), or an ability: "look", "voice"."""
     def attention(self, sentence: str) -> None:
-        """Harbor is waiting for the person on this page. Opens the card without taking the
-        keyboard when it is closed, and tells a screen reader. While another page is open, this
-        page's tab is marked and a line under that page leads here, until `attention_over`."""
+        """Harbor is waiting for the person on this page. A closed card stays closed: the desktop
+        shows a notification that opens this page, and the icon is marked. An open card tells a
+        screen reader. While another page is open, this page's tab is marked and a line under that
+        page leads here, until `attention_over`."""
     def attention_over(self) -> None:
         """It waits no longer. Harmless when it never did."""
     def resize(self) -> None: ...

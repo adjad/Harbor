@@ -278,7 +278,17 @@ If several Harbors start at once, only one downloads; the others wait for it.
 ### Opening Harbor
 
 The person opens **Harbor** from the applications menu, or runs `harbor`. With a screen and GTK 4 it
-opens the window, else `harbor chat`. A quick check from the shell:
+opens the window, else `harbor chat`. Harbor has no notch on Linux: nothing waits at the top of the
+screen, and it opens only when the person asks, in one of these ways:
+
+- its icon in the dock or app grid (with Harbor already running, this opens it rather than starting a
+  second copy), or Harbor's icon in the top bar or tray;
+- its shortcut, Ctrl+Alt+Space unless the person changed it;
+- `harbor` in a terminal, or `harbor ctl toggle` to open or close the one that is running
+  (`harbor ctl` also takes `open`, `ask`, `voice`, `look` and `search`, for the person's own shortcuts).
+
+It opens as a card at the very top middle of the screen in use, against the top bar, and closes on
+Esc, the shortcut again or a click elsewhere. A quick check from the shell:
 
 ```sh
 harbor version
@@ -311,6 +321,10 @@ If `glib-compile-schemas` is missing, skip that line: the extension still places
 without its settings. On Wayland, GNOME sees a new extension only after the person logs out and in
 again. If `gnome-extensions enable` says the extension does not exist, ask them to do that, then run
 the `enable` line once more. No sudo is needed: it is all in their home folder.
+
+To check it after the log-in: `gnome-extensions info harbor@adjad.github.io` says the extension is
+enabled and active; Harbor's icon is in the top bar, and a click on it opens the card right under the
+top bar, in the middle; resting the pointer at the top edge of the screen does nothing.
 
 ### Starting at login (optional)
 

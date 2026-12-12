@@ -8,7 +8,6 @@ from .model import Part
 
 # The shell's own settings (shell.json): card/card.py and card/app.py read these names.
 TEXT_SIZE_KEY = "textSize"
-EDGE_KEY = "edgePush"
 TABS_KEY = "harbor.wildcardTabs"
 IDEATE_KEY = "harbor.ideate.kind"
 
@@ -62,7 +61,6 @@ class GeneralPart(Part):
         super().__init__(ctx)
         self.login = False
         self.text_size = 1.0
-        self.edge: bool | None = None           # None: nothing here can feel the screen's edge
         self.hotkeys: list[dict] = []
         self.extension: dict = {}
         self.installing = False
@@ -86,8 +84,6 @@ class GeneralPart(Part):
         self.extension = shell.extension()
         surface = shell.surface()
         self.surface = surface.get("sentence", "")
-        feels = surface.get("rung") in ("layer-shell", "x11") or bool(self.extension.get("enabled"))
-        self.edge = self.ctx.setting(EDGE_KEY, True) is not False if feels else None
         self.text_size = self.ctx.setting(TEXT_SIZE_KEY, 1.0)
         self.tabs = chosen_tabs(self.ctx.setting(TABS_KEY))
         kind = self.ctx.setting(IDEATE_KEY)
@@ -101,7 +97,7 @@ class GeneralPart(Part):
 
     def blocks(self) -> tuple:
         return (spec.Card((*self._login_rows(), self._text_size_row(),
-                           spec.Row("How Harbor opens", self.surface), *self._edge_rows()), key="open"),
+                           spec.Row("How Harbor opens", self.surface)), key="open"),
                 spec.Group("Keys", (spec.Card((*self._key_rows(), *self._extension_rows()), key="keys"),)),
                 *self._voice_group(),
                 spec.Group("Tabs", (spec.Card(self._tab_rows(), key="tabs"),)),
@@ -120,17 +116,6 @@ class GeneralPart(Part):
             self.problems["login"] = problem
         else:
             self.login = on
-        self.changed()
-
-    def _edge_rows(self) -> tuple:
-        if self.edge is None:
-            return ()
-        return (spec.Row("Open from the top edge", "Push the pointer against the top of the screen.",
-                         controls=(spec.Switch("Open from the top edge", self.edge, ("general_edge",)),)),)
-
-    def do_general_edge(self, on: bool) -> None:
-        self.edge = on
-        self.ctx.save_setting(EDGE_KEY, on)
         self.changed()
 
     def _text_size_row(self) -> spec.Row:
