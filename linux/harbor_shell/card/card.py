@@ -406,8 +406,9 @@ class Card:
         self._watch()
 
     def _active(self, window: Gtk.Window, _what: Any) -> None:
-        if not window.is_active():
-            self.state.turned_away()
+        active = window.is_active()
+        self.state.focus(active)
+        if not active:
             self._watch()
 
     def _used(self) -> bool:

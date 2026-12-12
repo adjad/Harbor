@@ -43,6 +43,8 @@ class CardState:
         self._left_at: float | None = None
         self._grace = COLLAPSE_SECONDS
         self._holds: set[str] = set()
+        self._focused = False
+        """The card's window has had the keyboard since this opening."""
 
     # ---- opening and closing
 
@@ -53,6 +55,7 @@ class CardState:
 
     def opened(self, how: str) -> None:
         self.open, self.asked = True, how != "attention"
+        self._focused = False
         self.inside = how == "edge"
         self._left_at = None if self.inside else self._now()
         self._grace = READING_SECONDS if self.asked else COLLAPSE_SECONDS
@@ -89,6 +92,14 @@ class CardState:
             self.inside = inside
             self._left_at = None if inside else self._now()
             self._grace = COLLAPSE_SECONDS
+
+    def focus(self, active: bool) -> None:
+        """The window gained or lost the keyboard. Losing it is turning away only once it was had during this
+        opening: on X11 the focus-out of the opening before can arrive after the card is open again."""
+        if active:
+            self._focused = self.open
+        elif self._focused:
+            self.turned_away()
 
     def turned_away(self) -> None:
         """Another window has the keyboard now."""
