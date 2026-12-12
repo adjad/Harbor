@@ -1,0 +1,5 @@
+tests/linux/engine/test_live_engine.py
+tests/test_linux_engine_choice.py
+tests/test_linux_engine_downloads.py
+tests/test_linux_engine_runtime.py
+tests/test_linux_crash_seam.py

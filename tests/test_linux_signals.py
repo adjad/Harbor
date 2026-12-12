@@ -548,11 +548,85 @@ def test_a_bus_that_never_answers_gets_one_question_at_a_time(monkeypatch):
         assert fake.connects.count("session") == 1
     finally:
         hang.set()
-    for thread in list(signals._lock_probes.values()):
-        thread.join(5)
+    for probe in list(signals._lock_probes.values()):
+        probe.thread.join(5)
     signals.drop_caches()
     fake.answers[GNOME] = False
     assert signals.screen_locked() is False                 # asked again once it has answered
+
+
+def test_a_source_that_has_answered_is_not_still_out(monkeypatch):
+    """Its thread may still be ending when the next reading starts, on a slow computer."""
+    lock_bus(monkeypatch, False, {GNOME: False})
+    run = signals._Probe._run
+
+    def lingers(self):
+        run(self)
+        time.sleep(0.2)
+    monkeypatch.setattr(signals._Probe, "_run", lingers)
+    for _ in range(3):
+        signals.drop_caches()
+        assert signals.screen_locked() is False
+
+
+def slow_logind(monkeypatch):
+    logind = signals._lock_logind
+
+    def slow(mod, bus):
+        time.sleep(0.3)
+        return logind(mod, bus)
+    monkeypatch.setattr(signals, "_lock_logind", slow)
+
+
+def test_a_slow_source_left_behind_by_a_lock_is_waited_for(monkeypatch):
+    """A saver says "locked" at once, so the reading ends while logind is still being asked. The
+    next reading waits for that same question instead of calling the screen locked, or asking
+    again. On a busy computer this failed tests at random."""
+    fake = lock_bus(monkeypatch, False, {GNOME: True})
+    slow_logind(monkeypatch)
+    monkeypatch.setattr(signals, "LOCK_CACHE_S", 0.0)       # read again each time
+    assert signals.screen_locked() is True
+    fake.answers[GNOME] = False
+    assert signals.screen_locked() is False
+    assert fake.connects.count("system") == 1               # the same question, not a second one
+    assert signals.screen_locked() is False and fake.connects.count("system") == 2
+
+
+def test_an_answer_from_before_a_lock_is_asked_again(monkeypatch):
+    """A question still out when the screen locks may carry an answer from before; it is asked again."""
+    fake = lock_bus(monkeypatch, False, {GNOME: True})
+    slow_logind(monkeypatch)
+    assert signals.screen_locked() is True                  # logind's question is still out
+    fake.answers[GNOME], fake.answers[LOCKED_HINT] = False, True
+    signals._on_session(":1.2", "/s", "Lock", ())
+    assert signals.screen_locked() is True and fake.connects.count("system") == 2
+
+
+@pytest.mark.parametrize("dies", [SystemExit(3), GeneratorExit()])
+def test_a_question_that_dies_counts_as_locked_once_and_is_asked_again(monkeypatch, dies):
+    lock_bus(monkeypatch, False, {GNOME: False})
+    savers, failed = signals._lock_savers, []
+
+    def once(mod, bus):
+        if not failed:
+            failed.append(True)
+            raise dies
+        return savers(mod, bus)
+    monkeypatch.setattr(signals, "_lock_savers", once)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)     # the dying thread's report
+    began = time.monotonic()
+    assert signals.screen_locked() is True
+    assert time.monotonic() - began < signals.LOCK_PROBE_S / 2          # told at once, not waited out
+    signals.drop_caches()
+    assert signals.screen_locked() is False
+
+
+def test_a_dead_question_is_never_waited_for(monkeypatch):
+    """However it ended, a question whose thread is gone is asked again."""
+    fake = lock_bus(monkeypatch, False, {GNOME: False})
+    dead = signals._Probe("session", signals._lock_savers)
+    signals._lock_probes["screensaver"] = dead              # never started, never answered
+    assert signals.screen_locked() is False and fake.connects.count("session") == 1
 
 
 def test_no_thread_to_ask_with_counts_as_locked(monkeypatch):

@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import signal
 import sys
+import time
+import traceback
 from collections import deque
 from dataclasses import replace
 from typing import Any, Callable
@@ -19,6 +21,8 @@ from ..surface import layer, placement as places, portal_bus  # noqa: E402
 from ..surface.gnome import GnomeExtension, refresh_seen  # noqa: E402
 from ..surface.hotkeys import Hotkeys, own_connection  # noqa: E402
 from . import notices  # noqa: E402
+from ..kit import widgets  # noqa: E402
+from .aloud import Aloud  # noqa: E402
 from .backend import Service  # noqa: E402
 from .card import Card  # noqa: E402
 from .clipboard import READ, WRITE, Clipboard  # noqa: E402
@@ -66,6 +70,7 @@ class App:
         self._counts: dict[str, int] = {}
         self._status = Status()
         self._handled: deque[str] = deque(maxlen=400)
+        self._reset_trouble: list[str] = []
         self._started = False
         self.gtk.connect("startup", self._startup)
         self.gtk.connect("activate", self._activate)
@@ -108,6 +113,13 @@ class App:
         self._choose_place()
         self._listen_for_keys()
         if self.bus is not None:
+            try:
+                system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+                system.set_exit_on_close(False)
+            except GLib.Error:
+                system = None
+            aloud = Aloud(self.bus, system)
+            widgets.unlocked, widgets.heard = aloud.unlocked, aloud.heard
             self.notifier = Notifier(self.bus, act=self._pressed, remember=KeyStore(state_dir() / "notified.json"))
             self.tray = Tray(self.bus, activate=lambda x, y: self._icon(), secondary=lambda: self.act("voice"),
                              items=self._menu, chosen=self._chosen, menu_opening=lambda: None, hosted=self._hosted)
@@ -162,7 +174,8 @@ class App:
             chosen = self._window_place()
             if self.bus is not None and "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
                 self.extension = GnomeExtension(self.bus, edge=self._pushed_gnome, key=self._extension_key,
-                                                button=self._extension_button, changed=self._extension_changed)
+                                                button=self._extension_button, chosen=self._extension_chosen,
+                                                changed=self._extension_changed)
                 refresh_seen(self.bus)      # whether a log-out is still due after adding the extension
         self.card.place(chosen)
         self.card.closed = self._closed
@@ -222,8 +235,15 @@ class App:
         self.card.place(places.GnomePlacement(self.extension) if present else self._window_place())
         if was_open:
             self.card.placement.open(None, "exclusive")
+            self.card.came_back()       # GNOME does this at every unlock, with whatever was waiting
         self._share_keys()
+        self._one_icon(False)       # until the extension says that its button has the menu
         self._show_status()
+
+    def _one_icon(self, has_menu: bool) -> None:
+        """GNOME's own button stands in for the status icon, but only while it can do what the icon can."""
+        if self.tray:
+            self.tray.set_shown(not (has_menu and self.extension.present))
 
     def _share_keys(self) -> None:
         """The extension takes the keys only where the desktop has no other way to give them."""
@@ -241,6 +261,10 @@ class App:
             self.act("voice")
         else:
             self.card.toggle("icon", monitor)
+
+    def _extension_chosen(self, item: str) -> None:
+        if any(row.id == item and row.enabled and not row.separator for row in self._menu()):
+            self._chosen(item)
 
     # ---- keys, the icon and other programs
 
@@ -350,11 +374,18 @@ class App:
     def _show_status(self) -> None:
         if self.tray:
             self.tray.set_status(self._status)
-            self.tray.refresh_menu()
+        self._refresh_menus()
         if self.extension:
             status = self._status
             self.extension.set_status(status.kind, status.due, -1 if status.download is None else status.download,
                                       status.label)
+
+    def _refresh_menus(self) -> None:
+        if self.tray:
+            self.tray.refresh_menu()
+        if self.extension:
+            self.extension.set_menu([("", "") if row.separator else (row.id, row.title) for row in self._menu()],
+                                    self._one_icon)
 
     def _count(self, page: str, count: int) -> None:
         self._counts[page] = max(0, count)
@@ -375,6 +406,7 @@ class App:
         on("ui_notify", self._asked_to_notify)
         on("ui_notify_close", lambda event: self.notifier and isinstance(event.get("key"), str)
            and self.notifier.withdraw(f"asked:{event['key']}"))
+        self._clipboard = clipboard
         on(READ, clipboard.event)
         on(WRITE, clipboard.event)
         on("was_reset", self._was_reset)
@@ -383,15 +415,38 @@ class App:
         on("recording", lambda event: self._recording(isinstance(event.get("recording"), dict)))
 
     def _was_reset(self, event: dict) -> None:
-        """The service has deleted what it kept. The shell's own files go too, and setup starts over."""
-        left = list(event["left"])
+        """A reset has begun (`left` is None), or the service has deleted what it kept. Either way the shell's
+        own files and every page go; once it is over setup starts again and the card says what is left."""
+        first = "setup" if self.card.can("setup") else "ask"
+        if event.get("left") is None or not event.get("forgotten"):
+            self._reset_trouble = self._forget_everything(first)
+        if event.get("left") is None:
+            return      # nothing is said until it is over
+        left, self._reset_trouble = [*event["left"], *self._reset_trouble], []
+        self.card.unsay()
+        self.card.open("key", first)
+        now = time.localtime()
+        said = f"Harbor was reset on {now.tm_mday} {time.strftime('%B', now)}."
+        self.card.keep(" ".join([said, *left]) if left else "")     # nothing else says what is left
+        if not left:
+            self.card.notice(said)
+
+    def _forget_everything(self, first: str) -> list[str]:
+        """Whatever fails, the rest still goes. Returns what could not be deleted."""
+        trouble = []
+        self._clipboard.forget()
+        self._handled.clear()
         for clear in (self.settings.clear, *([self.notifier.forget] if self.notifier else [])):
             try:
                 clear()
             except OSError:
-                left.append("Harbor's window settings could not be deleted.")
-        self.card.open("key", "setup" if self.card.can("setup") else "ask")
-        self.card.notice(" ".join(["Harbor was reset.", *left]), bad=bool(left))
+                trouble.append("Harbor's window settings could not be deleted.")
+        self.card.keep("")
+        try:
+            self.card.forget_pages(first)       # they still hold what was deleted, and could save it again
+        except Exception:  # noqa: BLE001 - each page is thrown away on its own; this is only the rest
+            traceback.print_exc(file=sys.stderr)
+        return trouble
 
     @staticmethod
     def _paste(done: Callable[[Any], Any]) -> None:
@@ -411,8 +466,7 @@ class App:
             self._recording(False)
         else:
             self.card.start_pages()
-        if self.tray:
-            self.tray.refresh_menu()
+        self._refresh_menus()
 
     def _learn_abilities(self) -> None:
         """What this computer's service offers. Asked after each connection, since what was sent
@@ -433,8 +487,7 @@ class App:
         if there != (name in self.card.abilities):
             (self.card.abilities.add if there else self.card.abilities.discard)(name)
             self.service.events.emit({"type": "abilities"})
-            if self.tray:
-                self.tray.refresh_menu()
+            self._refresh_menus()
 
     def _recording(self, on: bool) -> None:
         self.card.set_recording(on)
@@ -508,8 +561,11 @@ class App:
         request = notices.pressed(action, info)
         token = info.get("activation_token") or ""
 
-        def go(status: int = 200, _answer: Any = None) -> None:
-            if status != 200:
+        def go(status: int = 200, answer: Any = None) -> None:
+            refused = notices.refusal(answer)
+            if status == 200 and refused:
+                self.notifier.send(f"refused:{info.get('notice')}", "Harbor", refused)
+            elif status != 200:
                 self.card.open("icon")
                 self.card.notice("Harbor could not do that. Try again from here.", bad=True)
             elif request.page:

@@ -452,7 +452,8 @@ async def lifespan(app: FastAPI):
         from service import parent_watch
         parent_watch.start()
     global client
-    if hostplatform.IS_LINUX and remote_only_profile() is None:
+    from service.engine.linux import managed as service_owns_engine
+    if hostplatform.IS_LINUX and remote_only_profile() is None and not service_owns_engine():
         # The launcher's engine address, model, context and key file, checked before
         # anything else runs: a missing or unsafe one stops the service with the reason.
         try:
@@ -1114,6 +1115,11 @@ async def ensure_omlx() -> None:
     if not getattr(client, "managed", True):
         raise ModelLoadError("Remote inference cannot invoke local lifecycle commands")
     from service import hostplatform
+    from service.engine.linux import managed as service_owns_engine
+    if service_owns_engine():
+        from service.engine.linux import runtime as linux_runtime
+        await linux_runtime.ensure_chat()
+        return
     if hostplatform.IS_LINUX:
         # The Linux launcher owns llama-server: Harbor never starts, restarts or stops it.
         if await _await_omlx(2):
@@ -3308,11 +3314,21 @@ async def agent(body: dict[str, Any]):
     }
     tool_names_by_id: dict[str, str] = {}
     persisted_user_idx: int | None = None
+    # forget's list from the last assistant turn, read before this turn's message is saved, which clears it.
+    forget_listed = None
+    turns_at_start = 0
+    if sess and not test_mode:
+        from service.memory.subject import awaiting_forget
+        forget_listed = awaiting_forget(store, sid, stored_prompt)
+        turns_at_start = store.turn_count(sid)
 
     def persist_user_turn() -> int:
         nonlocal persisted_user_idx
         if persisted_user_idx is None:
             persisted_user_idx = store.add_turn(sid, "user", stored_prompt)
+            if sess and not test_mode:
+                from service.memory.subject import clear_awaiting_forget
+                clear_awaiting_forget(store, sid)
         from service.memory.facts import store as fact_store
         fact_store.bind_source(req_id, sid, persisted_user_idx)
         return persisted_user_idx
@@ -3538,6 +3554,10 @@ async def agent(body: dict[str, Any]):
                 pass
             if assistant_reply_stored:
                 return   # the real reply is already stored; never follow it with a failure note
+            if forget_listed and sess and not test_mode:
+                # The turn failed: forget's list stays for this same message, retried, and no other.
+                from service.memory.subject import clear_awaiting_forget
+                clear_awaiting_forget(store, sid, retry_for=stored_prompt, listed=forget_listed)
             verified = [e["what"] for e in turn_sends if e["state"] == "sent"]
             if verified:
                 # A send the tool confirmed went out before the stop: say it was sent,
@@ -4483,8 +4503,10 @@ async def agent(body: dict[str, Any]):
                              + "".join("\n" + guidance for guidance in synthesis_guidance)
                              + (workflow_turn.plan.prompt_block()
                                 if workflow_turn and workflow_turn.decision else ""))
+                forget_choices = forget_listed
                 final = await run_agent(turn_client, decision.model, messages, agent_emit, approver,
                                         tools=decision.tool_subset,
+                                        forget_choices=forget_choices,
                                         active_skill=active_skill,
                                         allow_skill_context=(not test_mode and (remote_only_profile() is None or cloud_everything_active())
                                                              and not literal_envelope),
@@ -4715,6 +4737,11 @@ async def agent(body: dict[str, Any]):
                 if model_led_turn:
                     from service.memory.subject import record_turn
                     record_turn(store, sid, captured["tool_calls"], captured["tool_results"])
+                    if store.turn_count(sid) != turns_at_start + 2:
+                        # Another message in this chat was saved while this turn ran: a forget list
+                        # recorded now would serve a message after both, so it is not kept.
+                        from service.memory.subject import clear_awaiting_forget
+                        clear_awaiting_forget(store, sid)
                 # Rolling conversation summaries contain prior user turns and
                 # are a local memory operation even when this turn used cloud
                 # inference. Never reuse the remote turn client here.
@@ -5426,16 +5453,12 @@ async def gmail_connect(body: dict[str, Any]) -> dict[str, Any]:
     (gmail_source.resolve_client). `reconnect` names a connected account to
     sign in again (e.g. after its sign-in expired): it keeps that account's
     client and passes the account to Google as login_hint."""
-    from service import gmail_source, hostplatform
-    if hostplatform.IS_LINUX:
-        # gmail_source still writes the sign-in to a plain file before it moves it. Remove
-        # this with the change that stops that.
-        return {"ok": False, "error": "Harbor for Linux can't connect a Google account yet."}
+    from service import gmail_source
     reconnect = str(body.get("reconnect") or "").strip().lower()
     if reconnect:
         resolved = gmail_source.reconnect_client(reconnect)
         if resolved is None:
-            return {"ok": False, "error": "That Google account isn't connected"}
+            return {"ok": False, "error": gmail_source.not_connected(reconnect)}
         client_id, secret, source = resolved
     else:
         client_id, secret, source = gmail_source.resolve_client(
@@ -5470,7 +5493,10 @@ async def gmail_workspace(body: dict[str, Any]) -> dict[str, Any]:
 async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_native_google_removal(request)
     from service import gmail_source
-    result = await gmail_source.disconnect(str(body.get("account") or ""))
+    try:
+        result = await gmail_source.disconnect(str(body.get("account") or ""))
+    except gmail_source.StoreRefused as exc:      # Linux only: nothing was disconnected
+        return {"ok": False, "error": str(exc)}
     if not isinstance(result, dict):
         return {"ok": True}
     # Disconnect & erase reports exactly what was erased per account
@@ -5478,8 +5504,11 @@ async def gmail_disconnect(request: Request, body: dict[str, Any]) -> dict[str, 
     # "unavailable" (that part isn't in this build) or "failed: ...". The
     # account itself is always removed; `partial` means something remains.
     erased = result.get("erased") or {}
-    return {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
-            "removed": result.get("removed") or [], "erased": erased}
+    answer = {"ok": bool(result.get("complete")), "partial": not result.get("complete"),
+              "removed": result.get("removed") or [], "erased": erased}
+    if "detail" in result:      # Linux: what Google said about ending each sign-in, and what is left to do
+        answer |= {"revoked": result["revoked"], "detail": result["detail"]}
+    return answer
 
 
 def _require_native_google_removal(request: Request) -> None:

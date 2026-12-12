@@ -37,6 +37,10 @@ _MAX_VALUE = 120
 # Not a KIND on purpose: advance() ages out everything else over MAX_TURNS, and
 # drops this at the next assistant turn. Never part of the one-line hint.
 AWAITING_SEND = "awaiting_send"
+# The memories forget's own "Nothing was forgotten: N memories…" result listed, when it was the turn's
+# last tool result: {"id", "text"} each. Like AWAITING_SEND, dropped at the next assistant turn.
+AWAITING_FORGET = "awaiting_forget"
+_FORGET_LISTED = re.compile(r'^\[memory (\d+)\] ("(?:[^"\\]|\\.)*")$', re.M)
 _MAX_DRAFT_STORED = 8000  # a longer draft is not kept; the model writes it again
 _MAX_DRAFT_IN_HINT = 1500  # context is scarce; a bare address reply needs no body
 
@@ -140,6 +144,12 @@ def build(calls: Iterable[dict], results: Iterable[dict] = (), *,
         if name in {"reply_to_email", "forward_email"} and (mid := _arg(args, ("message_id",))):
             out["email"] = {"id": mid}
 
+    if results and str(results[-1].get("name") or "") == "forget":
+        said = str(results[-1].get("result") or "")
+        if re.match(r"Nothing was forgotten: \d+ memories have every word of ", said):
+            listed = [{"id": int(m[1]), "text": json.loads(m[2])} for m in _FORGET_LISTED.finditer(said)]
+            if len(listed) > 1:
+                out[AWAITING_FORGET] = listed
     for item in results:
         name, text = str(item.get("name") or ""), str(item.get("result") or "")
         if item.get("awaiting_recipient"):
@@ -195,7 +205,7 @@ def advance(previous: dict | None, fresh: dict, *, now: float | None = None) -> 
         if aged["turns"] < MAX_TURNS and now - float(entry.get("at", 0)) < MAX_AGE_S:
             entries[kind] = aged
     for kind, value in fresh.items():
-        if kind in KINDS or kind == AWAITING_SEND:
+        if kind in KINDS or kind in (AWAITING_SEND, AWAITING_FORGET):
             entries[kind] = {"value": value, "turns": 0, "at": now}
     if "emails" in fresh:
         entries.pop("email", None)
@@ -223,6 +233,39 @@ def awaiting_send(store, sid: str, *, now: float | None = None) -> dict | None:
         return None
     return value if fresh and isinstance(value, dict) and value.get("tool") in {
         "send_email", "send_message"} else None
+
+
+def awaiting_forget(store, sid: str, prompt: str, *, now: float | None = None) -> list[dict] | None:
+    """The memories forget listed in the last assistant turn, for "which one?" (never raises).
+    A list kept back after a failed turn counts only for that same message, retried."""
+    now = time.time() if now is None else now
+    try:
+        entry = ((store.session_subject(sid) or {}).get("entries") or {}).get(AWAITING_FORGET)
+        value = entry["value"]
+        fresh = now - float(entry.get("at", 0)) < MAX_AGE_S
+        if "retry_for" in entry and entry["retry_for"] != prompt:
+            return None
+    except Exception:  # noqa: BLE001 - no list only costs the pick
+        return None
+    ok = isinstance(value, list) and all(isinstance(v, dict) and isinstance(v.get("id"), int)
+                                         and isinstance(v.get("text"), str) for v in value)
+    return value if fresh and ok and len(value) > 1 else None
+
+
+def clear_awaiting_forget(store, sid: str, *, retry_for: str | None = None,
+                          listed: list[dict] | None = None, now: float | None = None) -> None:
+    """Called when a user turn is saved: the list is for the one message right after it. With
+    `retry_for` (a turn that failed or was cancelled), `listed` is kept for that same message only."""
+    now = time.time() if now is None else now
+    try:
+        record = store.session_subject(sid) or {}
+        entries = dict(record.get("entries") or {})
+        entries.pop(AWAITING_FORGET, None)
+        if retry_for is not None and listed:
+            entries[AWAITING_FORGET] = {"value": listed, "turns": 0, "at": now, "retry_for": retry_for}
+        store.set_session_subject(sid, {**record, "entries": entries})
+    except Exception:  # noqa: BLE001 - best effort, like the rest of the record
+        pass
 
 
 # Words around an address that change nothing: "use sam@x.com", "her email is

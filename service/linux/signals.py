@@ -20,7 +20,6 @@ import importlib
 import logging
 import math
 import os
-import queue
 import threading
 import time
 from pathlib import Path
@@ -83,7 +82,8 @@ PROFILE_DAEMONS = (
 _lock = threading.RLock()
 _cache: dict[str, tuple[float, object]] = {}
 _generation = 0                                 # drop_caches() adds one; older readings aren't kept
-_lock_probes: dict[str, threading.Thread] = {}  # the lock question still out, per source
+_lock_probes: dict[str, "_Probe"] = {}       # the last lock question, per source
+_lock_said = threading.Condition(_lock)        # a lock question was answered
 _idle_source: Callable[[], float | None] | None = None
 _critical_streak = 0
 _swapin: int | None = None
@@ -366,44 +366,73 @@ def _ask_lock(which: str, ask: Callable) -> bool | None:
         return None if isinstance(error.__context__, _NO_BUS) else True
 
 
-def _read_lock() -> tuple[bool | None, str]:
-    """logind and the screen savers at once, within LOCK_PROBE_S. No answer by then is "locked"."""
-    said: queue.SimpleQueue = queue.SimpleQueue()
+class _Probe:
+    """One lock question to one source. Every reading that comes while it is out waits for it."""
 
-    def ask(backend: str, which: str, probe: Callable) -> None:
+    def __init__(self, which: str, ask: Callable) -> None:
+        self.which, self.ask = which, ask
+        self.answered = False
+        self.locked: bool | None = True
+        self.generation = _generation          # asked before a later lock or wake: stale
+        self.thread = threading.Thread(target=self._run, name="harbor-signal-probe", daemon=True)
+
+    def _run(self) -> None:
         locked: bool | None = True
         try:
-            locked = _ask_lock(which, probe)
+            locked = _ask_lock(self.which, self.ask)
         except Exception:  # noqa: BLE001 - what went wrong may be hiding a lock
             log.debug("lock probe failed", exc_info=True)
-        said.put((backend, locked))
+        finally:                                # also when the thread dies: "locked", and ask again
+            with _lock_said:
+                self.locked, self.answered = locked, True
+                _lock_said.notify_all()
 
+
+def _read_lock() -> tuple[bool | None, str]:
+    """logind and the screen savers at once, within LOCK_PROBE_S. No answer by then is "locked".
+
+    One question out per source: a reading while one is still out waits for that one instead
+    of asking again, which would only pile up threads and sockets on a bus that never answers.
+    An answer to a question asked before a lock or a wake (drop_caches) is stale: once it is in,
+    the source is asked again, still within the same time."""
     asks = (("logind", "system", _lock_logind), ("screensaver", "session", _lock_savers))
-    with _lock:
-        # One question out per source. One still waiting from before is a source that hasn't
-        # answered, which counts as locked; asking again would only pile up threads and sockets.
-        if any(thread.is_alive() for thread in _lock_probes.values()):
-            return True, "no answer"
-        for backend, which, probe in asks:
-            thread = threading.Thread(target=ask, args=(backend, which, probe),
-                                      name="harbor-signal-probe", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:                # no more threads: nothing can say it's unlocked
-                return True, "no answer"
-            _lock_probes[backend] = thread
     until = time.monotonic() + LOCK_PROBE_S
-    found: tuple[bool | None, str] = (None, "none")
-    for _ in asks:
-        try:
-            backend, locked = said.get(timeout=max(until - time.monotonic(), 0.0))
-        except queue.Empty:
-            return True, "no answer"
-        if locked:
-            return True, backend
-        if locked is False:
-            found = (False, backend)
-    return found
+    with _lock_said:
+        probes: list[tuple[str, _Probe]] = []
+
+        def current(backend: str, which: str, ask: Callable) -> _Probe | None:
+            probe = _lock_probes.get(backend)
+            if probe is None or probe.answered or not probe.thread.is_alive():
+                probe = _Probe(which, ask)
+                try:
+                    probe.thread.start()
+                except RuntimeError:            # no more threads: nothing can say it's unlocked
+                    return None
+                _lock_probes[backend] = probe
+            return probe
+
+        for backend, which, ask in asks:
+            probe = current(backend, which, ask)
+            if probe is None:
+                return True, "no answer"
+            probes.append((backend, probe))
+        while True:
+            for index, ((backend, probe), (_, which, ask)) in enumerate(zip(probes, asks)):
+                if probe.answered and probe.generation != _generation:
+                    fresh = current(backend, which, ask)
+                    if fresh is None:
+                        return True, "no answer"
+                    probes[index] = (backend, fresh)
+            for backend, probe in probes:
+                if probe.answered and probe.locked:
+                    return True, backend
+            if all(probe.answered for _, probe in probes):
+                said = [backend for backend, probe in probes if probe.locked is False]
+                return (False, said[0]) if said else (None, "none")
+            left = until - time.monotonic()
+            if left <= 0:
+                return True, "no answer"
+            _lock_said.wait(left)
 
 
 def screen_locked() -> bool | None:

@@ -44,10 +44,11 @@ from harbor_shell.surface import layer  # noqa: E402
 layer.preload(options.library or None)
 
 from fake_service import FakeService  # noqa: E402
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from harbor_shell.card import ctl  # noqa: E402
 from harbor_shell.card.app import App  # noqa: E402
+from harbor_shell.card.settings import Settings  # noqa: E402
 from harbor_shell.kit import widgets  # noqa: E402
 from harbor_shell.pages import Answer, ConfirmCard, PageSpec, discover  # noqa: E402
 
@@ -152,6 +153,11 @@ def read_aloud(where: str, *expected: str, ready: tuple = (), waiting: tuple = (
         yield Until(lambda: reader.poll() is not None, 25)
         app.card.release("test")
         check(f"a screen reader can name every control: {where}", reader.poll() == 0)
+
+
+def told() -> list[str]:
+    """Everything a screen reader has been told to say so far."""
+    return [json.loads(line) for line in heard.read_text(encoding="utf-8").splitlines()] if heard.is_file() else []
 
 
 def by_keyboard():
@@ -268,9 +274,222 @@ def elsewhere(view):
     check("then a press counts again", view.model._settled(view.model.pending))
 
 
+def in_private():
+    """A locked screen and a closed card: the answer arrives, and a screen reader is told nothing."""
+    locked = [False]
+    saver = Gio.DBusNodeInfo.new_for_xml(
+        '<node><interface name="org.freedesktop.ScreenSaver"><method name="GetActive"><arg type="b" direction="out"/>'
+        "</method></interface></node>").lookup_interface("org.freedesktop.ScreenSaver")
+    app.bus.register_object("/ScreenSaver", saver, lambda *call: call[-1].return_value(GLib.Variant("(b)", (locked[0],))),
+                            None, None)
+    Gio.bus_own_name_on_connection(app.bus, "org.freedesktop.ScreenSaver", Gio.BusNameOwnerFlags.NONE, None, None)
+    yield Until(lambda: _owned("org.freedesktop.ScreenSaver"), 5)
+    model = app.card.widget("ask").model
+
+    def ask():
+        turns = len(model.turns)
+        model.box = "What's on today?"
+        model.submit()
+        yield Until(lambda: len(model.turns) == turns + 2 and not model.busy)
+        check("the answer came", len(model.turns) == turns + 2)
+        yield Until(seconds=1.5)
+
+    def card(shown: bool):
+        if shown:
+            app.card.open("key")
+        else:
+            app.card.close()
+        yield Until(lambda: app.card.window.get_mapped() == shown and not app.card.reveal.moving, 5)
+
+    before = len(told())
+    yield from card(False)
+    app.card.notice("Text to Priya: Sent")
+    yield Until(seconds=1.5)
+    check("a closed card reads out no notice", len(told()) == before, told()[before:])
+    for name, lock, shown in (("behind a locked screen", True, True), ("from a closed card", False, False)):
+        yield from card(shown)
+        locked[0], before = lock, len(told())
+        yield from ask()
+        check(f"nothing is read out {name}", len(told()) == before, told()[before:])
+    yield from card(True)
+    before = len(told())
+    yield from ask()
+    check("with the card open and unlocked it is read again",
+          len([x for x in told()[before:] if x.startswith("Harbor: ")]) == 1, told()[before:])
+    yield from card(False)
+
+
+def extensions(names: str) -> None:
+    subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", names], check=True, timeout=10)
+
+
+def through_a_lock(view):
+    """GNOME stops its extensions as the screen locks and starts them again after, with the card open."""
+    ready = lambda: view.model._settled(view.model.pending)     # noqa: E731
+    yield Until(ready, 5)
+    for what, names, present in (("goes", "[]", False), ("comes back", "['harbor@adjad.github.io']", True)):
+        yield Until(seconds=1)
+        check("the approval can be answered before", ready())
+        extensions(names)
+        yield Until(lambda: app.extension.present == present, 10)
+        allow = button(view, "Allow once")
+        check(f"the extension {what}, and the approval is still there", app.extension.present == present and allow)
+        allow.emit("clicked")
+        check("a press right after that allows nothing", view.model.pending and not service.sent("/agent/approve"))
+        yield Until(ready, 10)
+        check("a moment later a press counts again", ready())
+
+
+class Standing:
+    """GNOME's extension, as far as the icon and its menu see it."""
+
+    def __init__(self):
+        self.present, self.rows, self.told = True, [], lambda _ok: None
+
+    def set_status(self, *_status):
+        pass
+
+    def set_menu(self, rows, done):
+        self.rows, self.told = rows, done
+
+
+def one_icon_and_its_menu():
+    """The status icon makes way only for a button that has the menu, and only that menu's rows count."""
+    real, chosen, other = app.extension, app._chosen, Standing()
+    picked: list[str] = []
+    app.extension, app._chosen = other, picked.append
+    try:
+        app._one_icon(False)
+        app._refresh_menus()
+        check("the icon stays until the button says that it has the menu", app.tray._shown and ("quit", "Quit Harbor") in other.rows)
+        other.told(False)
+        check("and stays beside an extension without a menu", app.tray._shown)
+        other.told(True)
+        check("then it makes way", not app.tray._shown)
+        other.present = False
+        other.told(True)
+        check("a late word from an extension that is gone hides nothing", app.tray._shown)
+        for row in ("", "nonsense", "restart", "setup"):     # not a row, or one that is not in the menu now
+            app._extension_chosen(row)
+        check("a row that is not in the menu does nothing", picked == [], picked)
+        app._extension_chosen("quit")
+        check("one that is does", picked == ["quit"], picked)
+    finally:
+        app.extension, app._chosen = real, chosen
+        app._one_icon(False)
+        app._refresh_menus()
+
+
+def icon_comes_back():
+    """GNOME's button stands in for the status icon only while it is there."""
+    def rows() -> list[str]:
+        return [row.id for row in app._menu() if not row.separator]
+
+    for turn in ("first", "second"):
+        yield Until(lambda: app.extension.present and not app.tray._shown, 10)
+        check(f"with GNOME's button there is one icon ({turn} time)", app.extension.present and not app.tray._shown)
+        extensions("[]")
+        yield Until(lambda: not app.extension.present, 10)
+        check(f"without the extension the status icon is back, with Quit ({turn} time)",
+              not app.extension.present and app.tray._shown and "quit" in rows(), rows())
+        yield Until(seconds=1)
+        extensions("['harbor@adjad.github.io']")
+    yield Until(lambda: app.extension.present and not app.tray._shown, 10)
+    check("and steps aside again", not app.tray._shown)
+    check("a closed card stays closed through all that", not app.card.state.open and not app.card.window.get_visible())
+
+
+def after_a_reset():
+    """Nothing a page held is shown, kept or saved again, and the new pages work."""
+    card = app.card
+    old = card.widget("ask")
+    card.open("key")
+    yield Until(lambda: card.window.get_mapped() and not card.reveal.moving, 5)
+    check("there is a chat to forget", bool(old.model.turns) or bool(old.model.chats))
+    old.model.box = "half a question"
+    old.model.ctx.hold("test")
+    old.model.ctx.on_hide(lambda: 1 / 0)        # a page's mistake as it goes
+    shown, notify = [], app.notify
+    app.notify = lambda notice, done=lambda ok: None: (shown.append(notice.key), done(True))
+    reminder = {"type": "reminder", "event_id": "r-reset", "title": "Call the library", "commitment_id": "c",
+                "stage": "soon", "when_label": "at 2 PM"}
+    app._event(reminder)
+    app._event(reminder)
+    check("a reminder is shown once", len(shown) == 1, shown)
+    card.notice("Text to Priya: Sent")
+    app.service.events.emit({"type": "was_reset", "left": []})
+    check("a notice from before is gone", "Priya" not in card.line.get_text(), card.line.get_text())
+    app._event(reminder)
+    app.notify = notify
+    check("after a reset it is shown again, for the notification went too", len(shown) == 2, shown)
+    new = card.widget("ask")
+    check("every page is made anew", new is not old and card.widget("tall") is None and card.widget("day") is None)
+    check("the old page is gone from the card", old.get_parent() is None and not card.state.holding("ask:test"))
+    check("the new one holds nothing", not new.model.turns and new.model.box == "", (new.model.turns, new.model.box))
+    asked = len(service.calls)
+    old.model.submit()
+    yield Until(seconds=0.5)
+    check("the old page can't ask any more", not [c for c in service.calls[asked:] if c[1] == "/agent"], service.calls[asked:])
+    new.model.box = "What's on today?"
+    new.model.submit()
+    yield Until(lambda: len(new.model.turns) == 2 and not new.model.busy)
+    today = time.localtime()
+    check("the new page answers", len(new.model.turns) == 2, new.model.turns)
+    check("the card says when", card.line.get_text() == f"Harbor was reset on {today.tm_mday} {time.strftime('%B', today)}.",
+          card.line.get_text())
+    card.close()
+    yield Until(lambda: not card.window.get_visible(), 5)
+    yield from what_a_reset_left()
+
+
+def what_a_reset_left():
+    """Nothing else says it, so it stays until the person closes it."""
+    card, sentence = app.card, "Your passwords could not be deleted: the keyring is locked."
+    closer = lambda: button(card.window, "Close this message")      # noqa: E731
+    card.notice("Text to Priya: Sent")
+    app.service.events.emit({"type": "was_reset", "left": [sentence]})
+    yield Until(lambda: closer() and not card.reveal.moving, 5)
+    check("what a reset could not delete is said, and when", f"Harbor was reset on {time.localtime().tm_mday} " in words(card.window)
+          and f". {sentence}" in words(card.window), words(card.window))
+    check("and nothing from before", not card.line.get_visible() and "Text to Priya" not in words(card.window),
+          words(card.window))
+    yield from picture("left-behind")
+    check("the whole card is on the screen with it", *on_screen())
+    card.notice("Something else.")
+    card.show_page("day")
+    yield Until(seconds=10)         # longer than any other notice
+    card.open("key")
+    yield Until(lambda: closer() and not card.reveal.moving, 5)
+    check("the whole card is on the screen, also with a tall page", *on_screen())
+    check("it outlasts other notices and pages", sentence in words(card.window) and "Something else" not in words(card.window))
+    card.close()
+    yield Until(lambda: not card.window.get_visible(), 5)
+    card.open("key")
+    yield Until(lambda: closer() and not card.reveal.moving, 5)
+    check("and the card being closed", sentence in words(card.window))
+    check("and Harbor being quit", sentence in (Settings().get("resetLeft") or ""))
+    closer().grab_focus()
+    closer().emit("clicked")
+    yield Until(lambda: not card.reveal.moving, 5)
+    check("the person closes it, and it is gone for good", sentence not in words(card.window) and not Settings().get("resetLeft"))
+    check("the keyboard is still somewhere", card.window.get_focus() is not None and card.window.get_focus().get_mapped())
+    app.service.events.emit({"type": "was_reset", "left": [sentence]})
+    app.service.events.emit({"type": "was_reset", "left": None})
+    check("a reset that begins takes it away", not card.kept.get_visible() and not Settings().get("resetLeft"))
+    app.service.events.emit({"type": "was_reset", "left": [sentence]})
+    app.service.events.emit({"type": "was_reset", "left": []})
+    check("a later reset that deleted everything takes it away", not card.kept.get_visible() and not Settings().get("resetLeft"))
+    card.show_page("ask")
+    card.close()
+    yield Until(lambda: not card.window.get_visible(), 5)
+
+
 def steps():
     card, state = app.card, app.card.state
     yield Until(lambda: app.service.state()["state"] == "ready")
+    if options.aloud:
+        yield Until(lambda: "ready" in told(), 10)
+        check("something listens as a screen reader does", "ready" in told())
     yield Until(lambda: card.placement.rung == options.rung, 5)      # the GNOME extension answers later
     check(f"the card uses {options.rung}", card.placement.rung == options.rung, card.placement.rung)
     check("the card opens when Harbor is started", state.open)
@@ -298,14 +517,27 @@ def steps():
     check("it answers", "2:00 PM:" in words(view.talk), words(view.talk))
     check("the bold and the list are drawn, not typed", "**" not in words(view.talk))
     yield from picture("answer")
+    if options.aloud:
+        yield Until(lambda: any(x.startswith("Harbor: ") for x in told()), 5)
+        yield Until(seconds=0.3)
+        answers = [x for x in told() if x.startswith("Harbor: ")]
+        check("a screen reader says the answer once, without its marks", answers == [
+            "Harbor: You have two things today:\n2:00 PM: Call the library about the late book\n"
+            "5:30 PM: Pick up the boat from Priya"], told())
     check("the card grew for the answer", card.window.get_height() > height, card.window.get_height())
 
     yield from send("Move my boat notes to Archive")
     yield Until(lambda: view.model.pending is not None)
+    if options.aloud:
+        yield Until(lambda: any("needs your approval" in x for x in told()), 5)
+        check("and says that it needs an approval, with the choices",
+              [x for x in told() if "Choices: Deny, Always allow, Allow once." in x], told())
     check("it asks before it acts", button(view, "Allow once") and not service.sent("/agent/approve"))
     yield from picture("approval")
     check("the whole card is on the screen", *on_screen())
     yield from elsewhere(view)
+    if options.rung == "gnome":
+        yield from through_a_lock(view)
     yield Until(lambda: view.model._settled(view.model.pending), 5)
     yield Until(seconds=0.1)
     yield from read_aloud("a question", "Deny", "Always allow", "Allow once", ready=("Deny", "Always allow", "Allow once"))
@@ -369,6 +601,13 @@ def steps():
     check("the card shrinks when its page does", card.window.get_height() < tall, (tall, card.window.get_height()))
     yield from one_question()
     yield Until(lambda: not card.window.get_visible(), 5)
+    if options.aloud:
+        yield from in_private()
+    if app.tray:
+        one_icon_and_its_menu()
+    if options.rung == "gnome":
+        yield from icon_comes_back()
+    yield from after_a_reset()
 
     if options.point:
         yield from push()
@@ -450,11 +689,15 @@ app = App(lambda say, agreed: service, found=[*discover()[0], PageSpec("tall", "
     "day", "Day", 30, lambda _ctx: widgets.vbox(widgets.label("Nothing else today."), widgets.button("Plan my day")))])
 app.settings.set("setupFinished", True)
 script, waiting = steps(), None
+heard = Path(home) / "heard.jsonl"
+ear = subprocess.Popen([sys.executable, str(Path(__file__).with_name("hear.py")), str(heard)]) if options.aloud else None
 
 
 GLib.timeout_add(200, lambda: GLib.timeout_add(30, drive) and False)
 GLib.timeout_add_seconds(150, lambda: (failures.append("out of time"), app.gtk.quit()) and False)
 code = app.run()
+if ear is not None:
+    ear.terminate()
 check("Harbor ends cleanly", code == 0, code)
 check("GTK had nothing to complain about", not complaints, complaints)
 check("quitting is a no", at_quit == [Answer()], at_quit)

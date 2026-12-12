@@ -24,6 +24,12 @@ class Clipboard:
                  ask: Callable[[ConfirmCard, Callable[[Answer], Any]], Any], report: Callable[[dict], Any]):
         self._focused, self._copy, self._paste, self._ask, self._report = focused, copy, paste, ask, report
         self._reading = False
+        self._round = 0
+
+    def forget(self) -> None:
+        """After a reset: what is being read now is not handed on."""
+        self._round += 1
+        self._reading = False
 
     def event(self, event: dict) -> None:
         action = event.get("action_id")
@@ -49,7 +55,7 @@ class Clipboard:
         if self._reading:
             answer(False, "busy")
             return
-        self._reading = True
+        self._reading, now = True, self._round
 
         def decided(said: Answer) -> None:
             if not said:
@@ -59,6 +65,8 @@ class Clipboard:
                 self._paste(pasted)
 
         def pasted(text: str | None) -> None:
+            if now != self._round:
+                return
             self._reading = False
             if text is None:
                 answer(False, "not_text")

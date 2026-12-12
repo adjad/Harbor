@@ -376,6 +376,21 @@ def read_failed(email: str) -> bool:
         return email.strip().lower() in _read_failed
 
 
+def forget_failures() -> None:
+    """The store was just unlocked, or the person is waiting: the next read asks it."""
+    with _lock:
+        _read_failed.clear()
+
+
+def forget_item(name: str) -> None:
+    """The item called `name` (account_name) was deleted: drop what was held of it."""
+    with _lock:
+        for email in [held for held in {*_cache, *_verified, *_read_failed} if account_name(held) == name]:
+            _cache.pop(email, None)
+            _verified.discard(email)
+            _read_failed.pop(email, None)
+
+
 def forget_cache() -> None:
     """Drop everything held for this run (tests, and a reset)."""
     global _move_failed_at
