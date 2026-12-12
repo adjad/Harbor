@@ -117,12 +117,11 @@ refresh_icons() {
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f "$icons" 2>/dev/null || true
 }
 
-# Whether any menu entry besides those removed is left in the folder.
+# Whether any menu entry besides those removed is left in the folder, or in a folder in it (Wine
+# puts its entries in applications/wine/): the cache covers those too.
 other_menu_entries() {
-    for entry in "$data_dir/applications"/*.desktop; do
-        if [ -e "$entry" ] || [ -L "$entry" ]; then return 0; fi
-    done
-    return 1
+    [ -d "$data_dir/applications" ] || return 1
+    [ -n "$(find "$data_dir/applications" -name '*.desktop' -print 2>/dev/null | head -n 1)" ]
 }
 
 uninstall() {
@@ -162,10 +161,10 @@ uninstall() {
     if [ -f "$mime_mark" ]; then made_cache=yes; rm -f -- "$mime_mark"; fi
     rmdir -- "$versions" "$store" 2>/dev/null || true
     # The cache an install made goes when nothing else in the folder needs it; otherwise it is
-    # made again without Harbor's entry.
+    # made again without Harbor's entry. Where there is none, none is made.
     if [ "$made_cache" = yes ] && ! other_menu_entries; then
         rm -f -- "$mime_cache"
-    else
+    elif [ -f "$mime_cache" ]; then
         refresh_menu
     fi
     refresh_icons
@@ -228,7 +227,11 @@ mkdir -p -- "$bin_dir" "$data_dir/applications" "$data_dir/dbus-1/services" "$ve
 # Harbor's folder also holds the encrypted password file (secrets.v1). A desktop login's umask
 # (0002 on Ubuntu) would leave it open to the person's group, so it is closed to everyone else
 # here, on every install. ~/.local/bin and the shared folders beside it keep their mode.
-if [ ! -L "$store" ]; then chmod -- 700 "$store"; fi
+if [ -L "$store" ]; then
+    say "$store is a link, so its access is left as it is; make sure only you can open it" >&2
+else
+    chmod -- 700 "$store"
+fi
 place="$versions/$name"
 clear_leftovers
 if [ "$root" != "$(readlink -f -- "$place" 2>/dev/null || true)" ]; then

@@ -780,6 +780,17 @@ def test_harbors_folder_is_closed_to_other_accounts_whatever_the_umask(home, tmp
     assert stat.S_IMODE(home.link.parent.stat().st_mode) == bin_mode, "~/.local/bin is shared and keeps its mode"
 
 
+def test_a_linked_folder_is_left_as_it_is_and_said_so(home, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    home.data.mkdir(parents=True, exist_ok=True)
+    (home.data / "harbor").symlink_to(elsewhere)
+    result = home.run(_fake_package(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "is a link, so its access is left as it is" in result.stderr
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755
+
+
 def test_an_update_closes_a_folder_an_older_install_left_open(home, tmp_path):
     store = home.data / "harbor"
     store.mkdir(parents=True)
@@ -930,15 +941,25 @@ def test_uninstall_keeps_a_menu_cache_that_was_there_and_makes_it_again(home, tm
     assert home.left() == [".local/share/applications/mimeinfo.cache"]
 
 
-def test_uninstall_makes_the_cache_again_when_another_entry_came_since(home, tmp_path):
+@pytest.mark.parametrize("where", ["other.desktop", "wine/Programs/notepad.desktop"])
+def test_uninstall_makes_the_cache_again_when_another_entry_came_since(home, tmp_path, where):
     package = _fake_package(tmp_path)
     assert home.run(package).returncode == 0
-    other = home.data / "applications" / "other.desktop"
+    applications = home.data / "applications"
+    other = applications / where
+    other.parent.mkdir(parents=True, exist_ok=True)
     other.write_text("[Desktop Entry]\nName=Other\n")
     log = tmp_path / "menu.log"
     assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
-    assert (other.parent / "mimeinfo.cache").is_file() and log.read_text() == f"{other.parent}\n"
-    assert home.left() == [".local/share/applications/mimeinfo.cache", ".local/share/applications/other.desktop"]
+    assert (applications / "mimeinfo.cache").is_file() and log.read_text() == f"{applications}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache", f".local/share/applications/{where}"]
+
+
+def test_uninstall_with_nothing_installed_makes_no_cache(home, tmp_path):
+    log = tmp_path / "menu.log"
+    (home.data / "applications").mkdir(parents=True)
+    assert home.run(_fake_package(tmp_path), "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert not log.exists() and home.left() == []
 
 
 def _login_entry(home, command: str) -> Path:
