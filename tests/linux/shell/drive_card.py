@@ -576,7 +576,7 @@ def steps():
     check("harbor ctl opens it", state.open and card.window.get_visible())
     yield Until(lambda: not card.reveal.moving, 5)
     _ctl("toggle")
-    yield Until(lambda: not card.window.get_visible(), 5)
+    yield Until(lambda: not card.window.get_visible() and not card.window.is_active(), 5)
     check("harbor ctl closes it", not card.window.get_visible())
 
     service.publish({"type": "reminder", "event_id": "e1", "title": "Call the library", "commitment_id": "c",
@@ -587,9 +587,11 @@ def steps():
 
     card.open("key")
     yield Until(lambda: not card.reveal.moving, 5)
+    yield Until(lambda: card.window.is_active(), 2)     # where the desktop gives it the keyboard at all
     if card.auto_close:
         yield Until(seconds=6)
-        check("opened on purpose, it waits to be read", card.window.get_visible())
+        check("opened on purpose, it waits to be read", card.window.get_visible(),
+              {"active": card.window.is_active(), "wait": state.wait(), "inside": state.inside})
         state.pointer(True)
         state.pointer(False)
         card._watch()

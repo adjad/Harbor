@@ -68,6 +68,22 @@ def test_opened_on_purpose_it_waits_to_be_read_until_the_person_turns_away(clock
     assert card.wait() is None, "the pointer is still on it"
 
 
+def test_losing_the_keyboard_is_turning_away_only_once_this_opening_had_it(clock):
+    card = CardState(clock)
+    card.opened("key")
+    card.focus(False)       # late word from the opening before, or a window manager that gave it no focus
+    assert card.wait() == READING_SECONDS
+    card.focus(True)
+    clock.now += 10
+    card.focus(False)       # the person turned to another window
+    assert card.wait() == 5
+    card.closed()
+    card.focus(True)        # a closed card is never "had"
+    card.opened("key")
+    card.focus(False)
+    assert card.wait() == READING_SECONDS, "having the keyboard counts for one opening only"
+
+
 def test_a_card_nobody_asked_for_goes_after_five_seconds(clock):
     card = CardState(clock)
     card.opened("attention")
