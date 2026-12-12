@@ -39,6 +39,7 @@ import os
 import pwd
 import stat
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -85,7 +86,17 @@ KEYRING_GONE = ("Harbor kept passwords in a keyring on this computer, and that k
                 "there now. Start it, then try again.")
 LEAVES_KEYRING = ("Harbor kept passwords in a keyring on this computer, and that keyring isn't there "
                   "now. If you set a passphrase instead, Harbor no longer sees those passwords, and "
-                  "you will have to sign in and enter your keys again.")
+                  "you will have to sign in and enter your keys again. The old ones stay in that keyring, "
+                  "and Harbor would use them again if its password file were ever deleted. When the "
+                  "keyring is back, you can remove them in Settings.")
+OLD_IN_KEYRING = ("Passwords are kept in an encrypted file. Older ones that Harbor saved are still in your "
+                  "keyring, and Harbor would use them again if the file were deleted.")
+EMPTIED = ("Your keyring works, but the passwords Harbor saved in it are gone, perhaps because the keyring "
+           "was made anew. Sign in and enter your keys again.")
+NOT_ALL_REMOVED = ("Harbor couldn't remove all of the older passwords from your keyring this time. Nothing "
+                   "you need is gone: your passwords are in Harbor's encrypted file. Try again in a moment.")
+KEPT_OLD = ("Some older passwords stay in your keyring, because Harbor's password file has none to take their "
+            "place. If you don't need them, delete the entries that start with Harbor in your keyring app.")
 BUSY = "Harbor's saved passwords are in use by another program. Try again in a moment."
 FULL = "There is no room left for more passwords, so this one wasn't saved."
 WEAK = "Choose a passphrase of at least 10 characters, and not the same few repeated."
@@ -346,10 +357,21 @@ class _Keyring:
             if collection is not None:
                 for item in list(collection.search_items(self._attributes(service, account))):
                     item.delete()
+                if _keyring_used() and not self._any(collection):
+                    with contextlib.suppress(OSError):      # the last one, so nothing can go missing
+                        _used_mark().unlink(missing_ok=True)
 
-    def erase(self, keep: str, *, limit: float) -> bool:
-        """Delete every item Harbor saved except `keep`'s, and look again. True when nothing
-        at all is left. Never shows a dialog."""
+    @staticmethod
+    def _any(collection) -> bool:
+        return any(True for _ in collection.search_items({"xdg:schema": SCHEMA, "application": APP}))
+
+    def open(self, *, limit: float, prompt: bool) -> None:
+        with self._bus(limit) as bus:
+            self._collection(bus, prompt=prompt)
+
+    def erase(self, goes, *, limit: float) -> bool:
+        """Delete the items Harbor saved for which `goes(service, account)`, and look again.
+        True when nothing at all is left. Never shows a dialog."""
         with self._bus(limit) as bus:
             collection = self._collection(bus, prompt=False)
             if collection is None:
@@ -357,9 +379,11 @@ class _Keyring:
             ours = {"xdg:schema": SCHEMA, "application": APP}
 
             def found() -> tuple[list, list]:
-                items = list(collection.search_items(ours))
-                kept = [item for item in items if item.get_attributes().get("service") == keep]
-                return [item for item in items if item not in kept], kept
+                go, kept = [], []
+                for item in collection.search_items(ours):
+                    names = item.get_attributes()
+                    (go if goes(names.get("service"), names.get("account")) else kept).append(item)
+                return go, kept
             for item in found()[0]:
                 item.delete()
             left, kept = found()
@@ -392,8 +416,11 @@ class _Keyring:
         import secretstorage
         with self._bus(limit) as bus:
             try:
-                if secretstorage.Collection(bus).is_locked():
+                collection = secretstorage.Collection(bus)
+                if collection.is_locked():
                     return "locked", KEYRING_LOCKED
+                if _keyring_used() and not self._any(collection):
+                    return "ready", EMPTIED
             except secretstorage.ItemNotFoundException:
                 if _keyring_used():
                     return "locked", "Harbor can't see the keyring it saved your passwords in. Open it, or choose Unlock."
@@ -521,7 +548,7 @@ class _File:
             return {"salt": _unb64(data["salt"], 16), "wrap_nonce": _unb64(data["wrap_nonce"], 12),
                     "wrapped": _unb64(data["wrapped"], 48), "nonce": _unb64(data["nonce"], 12),
                     "box": _unb64(data["box"])}
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             raise SecretsUnavailable(DAMAGED) from None
 
     @staticmethod
@@ -538,7 +565,7 @@ class _File:
             if not isinstance(items, dict):
                 raise ValueError
             return items
-        except (InvalidTag, ValueError):
+        except (InvalidTag, ValueError, RecursionError):
             raise SecretsUnavailable(DAMAGED) from None
 
     def _write(self, data: dict, key: bytes, items: dict) -> None:
@@ -599,6 +626,12 @@ class _File:
         if self._key is None or self._salt != data["salt"]:
             raise SecretsLocked(FILE_LOCKED)
         return data, self._key, self._open_box(data, self._key)
+
+    def held(self) -> frozenset[tuple[str, str]]:
+        """(service, account) of every value in the file, read from the disk now."""
+        with self._held(CALL_S):
+            return frozenset((service, account) for service, values in self._unlocked()[2].items()
+                             for account, value in values.items() if value)
 
     def get(self, service, account, *, limit, prompt):
         with self._held(limit):
@@ -734,7 +767,9 @@ def status(*, fresh: bool = False) -> dict[str, str]:
     "unavailable", "detail": a sentence}. "setup": no keyring here, so the person can
     choose the encrypted file. With it, "leaves": "keyring" when Harbor kept passwords in a
     keyring here before: `detail` then says what the file would hide, and create_file wants
-    to be told the person agreed. Never raises and never shows a dialog."""
+    to be told the person agreed. With "file", "old": "keyring" when the keyring may still hold
+    what was saved before the file (forget_keyring removes it). With "keyring", "lost": "yes"
+    when what was saved in it is gone. Never raises and never shows a dialog."""
     global _status
     held = _status
     if not fresh and held is not None and time.monotonic() - held[0] < STATUS_CACHE_S:
@@ -745,6 +780,10 @@ def status(*, fresh: bool = False) -> dict[str, str]:
         name = store.name
         state, detail = store.state(limit=_limit(False)[0])
         answer = {"backend": name, "state": state, "detail": detail}
+        if detail == EMPTIED:
+            answer["lost"] = "yes"
+        if name == "file" and _keyring_used():
+            answer |= {"old": "keyring"} | ({"detail": OLD_IN_KEYRING} if state == "ready" else {})
     except NoKeyring as error:
         answer = {"backend": "none", "state": "setup", "detail": str(error)}
         if _keyring_used():
@@ -827,6 +866,47 @@ def create_file(passphrase: str, *, leave_keyring: bool = False) -> dict[str, st
     return status(fresh=True)
 
 
+def forget_keyring(*, prompt: bool = True) -> str:
+    """The person's own button, once the encrypted file is the store: delete from the keyring
+    each item the file has too, whichever value is newer. The file must open, and stays shut
+    to other writers meanwhile. Any other item is kept, so the only copy of something is never
+    deleted. Returns "", or a sentence when something was kept."""
+    if not _FILE.present():
+        raise SecretsError("Your keyring is where Harbor keeps your passwords, so they stay there.")
+    if not _keyring_used():
+        return ""
+    limit, prompt = _limit(prompt)
+    step = "reading the file"
+    try:
+        _FILE.held()                  # before any dialog: a locked file ends it here
+        step = "opening the keyring"
+        _KEYRING.open(limit=limit, prompt=prompt)
+        step = "waiting for the file"
+        with _FILE._exclusive(CALL_S):
+            step = "reading the file again"
+            held = _FILE.held()
+            step = "removing"
+            emptied = _KEYRING.erase(lambda *names: names in held, limit=ERASE_S)
+            step = "updating the mark"
+            if emptied:               # under the lock, with what the file held then
+                with contextlib.suppress(OSError):
+                    _used_mark().unlink(missing_ok=True)
+        step = ""
+    except NoKeyring:
+        raise SecretsUnavailable(KEYRING_GONE) from None
+    except SecretsUnavailable as error:
+        # The reset's sentence would ask the person to delete what was kept on purpose.
+        if str(error) == LEFT_IN_KEYRING:
+            raise SecretsUnavailable(NOT_ALL_REMOVED) from None
+        raise
+    finally:
+        if step:
+            log.warning("removing older keyring passwords stopped while %s (%s)", step,
+                        type(sys.exc_info()[1]).__name__)
+        _changed()                    # some may be gone even when it stopped
+    return "" if emptied else KEPT_OLD
+
+
 def lock() -> None:
     """Forget the file's key for this run. The desktop locks its own keyring."""
     _FILE.forget()
@@ -870,7 +950,7 @@ def erase_all() -> list[str]:
         left.append(LEFT_IN_FILE)
     if _keyring_used():
         try:
-            if _KEYRING.erase(VAULT_SERVICE if vault else "", limit=ERASE_S):
+            if _KEYRING.erase(lambda service, _: not (vault and service == VAULT_SERVICE), limit=ERASE_S):
                 _used_mark().unlink(missing_ok=True)
         except (SecretsError, OSError):
             left.append(LEFT_IN_KEYRING)

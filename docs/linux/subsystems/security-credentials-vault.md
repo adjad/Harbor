@@ -60,7 +60,7 @@ The Swift app starts the Python service as its child and is the only thing that 
 
 | Feature | macOS today | Linux | State |
 |---|---|---|---|
-| Per-launch app key and credential pipe | `HRBRCP1` frame on stdin | Same frame and checks, plus two new optional fields (`store_key`, `parent`) that need one edit to the key set in `credential_pipe.py`; new writer in the shell | works |
+| Per-launch app key and credential pipe | `HRBRCP1` frame on stdin | Same frame and checks, plus a new field (`parent`) that needs one edit to the key set in `credential_pipe.py`; new writer in the shell | works |
 | Local API guard (`AppKeyGuard`, Host/Origin rules, gateway key) | Pure ASGI | Unchanged. The shell sends `Host: 127.0.0.1:8765` over the Unix socket, which the guard already accepts | works |
 | Backend trust gate | `lsof` + `libproc` + `/identity` | Unix socket, listening fd passed to the child, `SO_PEERCRED`, launch receipt from `/proc` | works |
 | Single instance | Port check | `Gio.Application` name plus an `flock` on the runtime dir | works |
@@ -118,9 +118,8 @@ each. The pipe checks, the 4096-byte cap and the 64-hex rules for the app key an
 - The app key is 32 bytes from `os.urandom` (`getrandom(2)`), sent as 64 lower-case hex digits and
   held in memory only.
 - SIGPIPE is ignored in the shell (the Mac used `F_SETNOSIGPIPE`). Python already ignores it.
-- New optional frame field `store_key`: 32 bytes, base64 (about 44 bytes). It carries the key of the
-  encrypted-file secret store (see below), so the file store can be opened without the service
-  prompting. The frame stays under the cap.
+- The frame carries no key for the encrypted-file secret store. The person types its passphrase once
+  the service is up (see below).
 - New frame field `parent`, which is what frame version 2 carries: the shell's pid, start time and
   boot id (see "Parent watch"). The service refuses a version 1 frame on Linux.
 - Both processes call `prctl(PR_SET_DUMPABLE, 0)` at start-up in release builds. A process that is
@@ -276,16 +275,57 @@ SecretStorage against it is untested (see "Not yet proven").
 - Do not use the `keyring` package (it picks a backend implicitly and can select an insecure one;
   it has no attribute search for the origin-bound account). `secret-tool` is a diagnostic only.
 
-**Backend 2: encrypted file**, used when no Secret Service provider is on the bus, or the default
-collection is locked and nothing can prompt.
+**Backend 2: encrypted file** (`service/linux/secrets.py`). Offered only on proof that there is no
+keyring: no session bus, or a bus that says nobody provides one or can be started to. A keyring that
+is locked, silent or failing to start is "unavailable", and the file is not offered for it.
 
-- Path `$XDG_DATA_HOME/harbor/secrets.v1`, mode 0600. The file is encrypted: AES-256-GCM, one record per item.
-- Key: HKDF-SHA256 of one of (a) the 64-hex vault key when the vault is on, or (b) scrypt of a
-  passphrase typed in the card at launch and never stored. The shell derives the key and sends it
-  as `store_key`.
-- Harbor never falls back to a plain file silently. Setup says which backend is in use. This
-  replaces the plain `gmail.json` refresh-token fallback on Linux; the fingerprint stays in
-  `gmail.json`, the token does not.
+- Path `$XDG_DATA_HOME/harbor/secrets.v1`, mode 0600, in a folder only the person can open. One
+  AES-256-GCM box holds every item, so the file shows neither the names nor how many there are.
+- The box's key is random. It is wrapped, also with AES-256-GCM, by a key that scrypt (n 2^17, r 8,
+  p 1) makes from a passphrase the person types. Both are bound to the header. A file that names other
+  scrypt settings is refused. The vault's key plays no part.
+- The person types the passphrase into Harbor, which sends it to `POST /linux/secrets/file` (first
+  time) or `POST /linux/secrets/unlock`. It is never stored. The service holds the box's key in memory
+  until it stops or is told to lock.
+- While the file exists it is the only store. Harbor never falls back to a plain file, and
+  `GET /linux/secrets` says which store is in use.
+- An empty file, `keyring-used`, marks that Harbor has saved something in a keyring here. If that
+  keyring is gone, the person is told what the file would hide, and that the old values stay in the
+  keyring and would be used again if the file were deleted. `DELETE /linux/secrets/keyring` removes
+  an old item only when the file opens and holds one of the same name; any other is kept, so the
+  only copy of something is never deleted. It needs `agreed: true`, which Harbor's window sends after
+  asking. Only the card may call it (`harbor_reset.caller_is_shell`); a build that can't tell refuses everybody.
+- Before it sends `agreed: true`, the card shows, in words, without values:
+  - what goes: the older copies in the keyring of passwords and keys Harbor's encrypted file also
+    holds, which the file's copies replace;
+  - what stays: anything the file doesn't hold, because that copy is the only one, and every entry
+    of other apps;
+  - that the keyring's dialog may ask to be unlocked, and that saying no there removes nothing;
+  - buttons "Remove older copies" and "Not now". Only the first sends `agreed: true`.
+  Afterwards it shows the answer's `kept` sentence when something stayed. If the removal stops part
+  way, the answer says that nothing needed is gone and that trying again is fine; it never asks the
+  person to delete entries by hand. The status is announced again either way, and the log names the
+  step it stopped at and the error's type, never a name or value.
+- If the mark is there and an open keyring holds nothing of Harbor's, the person is told their
+  passwords are gone, not that none were ever saved.
+
+**Accepted gaps.** The first four are limits of the design:
+
+1. Any program running as the person can read any item in a Linux keyring. Harbor's own commands are
+   kept off the session bus by the sandbox.
+2. Where no keyring runs, a program of the same person can claim the keyring's name on the session
+   bus and be handed what Harbor saves. Harbor cannot tell it from a real one.
+3. The check on commands reads the names in them. A name that a command builds as it runs is not
+   worked out. The sandbox is what stops those.
+4. Putting back a whole older `secrets.v1` is not detected: each copy is sound by itself.
+
+The other four were accepted when this store was added, to be closed later:
+
+5. The passphrase can't be changed yet.
+6. Reset Harbor on Linux. `erase_all()` here clears both stores. This closes once the reset calls it
+   (`capabilities.forget()`).
+7. A `gmail.json` copied from a Mac that still holds a token is neither moved nor refused.
+8. A wildcard in a command is not worked out when `XDG_DATA_HOME` points somewhere else.
 
 What the user is told, in setup and on the permissions page: the Linux keyring has no per-program
 access rule and no prompt per read. Any program running as the user can ask for any item. That is
@@ -703,7 +743,7 @@ lists the same ones that cross subsystems; this list is the security part.
 | `service/config/keychain_legacy.py`, `provider_credentials.resolve_keychain` | Spawn `security` | Secret store module; `HARBOR_KEYCHAIN_LEGACY=off` |
 | `service/inference/local_peer.py`, `service/harbor_reset.py` | Parse Darwin `proc_bsdinfo` (136 bytes) and `socket_fdinfo` (792 bytes) through `/usr/lib/libproc.dylib` | `service/platform/linux/peers.py`: `SO_PEERCRED`, `/proc/<pid>/stat`, `boot_id`, pidfd |
 | `service/browser/host.py:56, 358-360` | `SOL_LOCAL=0`, `LOCAL_PEERCRED=1`, `LOCAL_PEERPID=2` and a 76-byte `xucred` | `SO_PEERCRED` with `struct 'iII'`; the module is also a client of an app-owned socket, which has no Linux counterpart (see "Browser bridge") |
-| `service/credential_pipe.py` | Accepts exactly `version, pid, uid, role, generation, credentials` (+ `app_key`); any other key refuses the frame | Frame version 2: require `parent` (pid, start time, boot id) and allow the optional `store_key`, with tests for present, absent and malformed |
+| `service/credential_pipe.py` | Accepts exactly `version, pid, uid, role, generation, credentials` (+ `app_key`); any other key refuses the frame | Frame version 2: require `parent` (pid, start time, boot id), with tests for present, absent and malformed |
 | `service/harbor_reset.py` (`require_app_caller`) | Refuses unless `client` and `server` are `127.0.0.1` TCP addresses; both are `None` on a Unix socket | Replace with the `SO_PEERCRED` proof, with a way to get the socket's credentials into the handler |
 | `service/parent_watch.py:30` | Accepts only a parent executable named `Harbor` or `HarborApp`; the exe lookup uses `libproc`, which raises on Linux, so the watch turns itself off | Compare pid, start time and boot id from the launch frame; the service sets `PR_SET_PDEATHSIG` itself, re-checks `getppid()`, keeps the one-second poll |
 | `service/config/credentials.py`, `quarantine.py` | A `~/.moe` made with umask 0002 (mode 0775) is quarantined; `quarantine` reads `Path.home()/.moe` even under `HARBOR_HOME`; the frame's `generation` must equal `HARBOR_CREDENTIAL_GENERATION` | The shell makes `~/.moe` 0700 and sets the variable before the first start; the real-home rule is revisited for the Flatpak flavour |
@@ -836,11 +876,6 @@ depends on one of them should be read with this list in mind.
 - SELinux `execmem` and `execheap` denials on JIT-style runtimes.
 - The compositor configuration syntax for sway, Hyprland, niri and COSMIC bindings and autostart.
 - That `rpm -V` and `dpkg --verify` give a usable extra check on the engine tree.
-
-**Decisions without a source**
-
-- Whether the key frame field `store_key` is the best way to open the file store; the alternative
-  is a service-side prompt, which fails on a headless install.
 
 ## Alternatives considered
 
