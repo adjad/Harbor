@@ -432,10 +432,8 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-      # Issue 165. Fails until the security part's fix for the packaged Python is in linux/full;
-      # then this continue-on-error goes, and the step is required.
+      # Issue 165: the packaged Python must seal the sandbox's hand-offs, and a sandbox form must work.
       - name: The sandbox seals its hand-offs on the packaged Python
-        continue-on-error: true
         run: bash candidate/tests/linux/packages/seal_smoke.sh "$HARBOR_PKG"
       - name: Check the model pin against the packaged lock
         run: |
