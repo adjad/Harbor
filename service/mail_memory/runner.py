@@ -587,6 +587,9 @@ async def tick(*, now: float | None = None) -> float:
         merged = await asyncio.to_thread(
             st.upsert_index, rows, lambda r: extract.tier(r, excluded, forums), now,
             prefilter=extract.PREFILTER, reconsider_since=now - RECONSIDER_DAYS * 86400 if known else None)
+        if hostplatform.IS_LINUX:
+            from service.providers.mail import memory as linux_memory
+            await asyncio.to_thread(linux_memory.erase_returned, st)
         # A tab list that arrives after the first index retires pending mail, except
         # mail whose subject carries an obligation (tier() keeps it, read last).
         retire = {r["rfc_message_id"] for r in rows
@@ -712,7 +715,7 @@ async def tick(*, now: float | None = None) -> float:
         # hold the queue (it used to escape tick() and be retried forever).
         st.fail(row["key"], f"validate:{type(exc).__name__}", now)
         return gap
-    added = st.add_items(row["key"], kept, extract.EXTRACTOR, now)
+    added = st.add_items(row["key"], kept, extract.EXTRACTOR, now, known_only=hostplatform.IS_LINUX)
     st.finish(row["key"], "done", f"model={len(items)} kept={len(kept)} added={added}", email.message_id)
     st.set_meta("last_tick", str(now))
     note_called()
