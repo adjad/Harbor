@@ -956,8 +956,9 @@ class DayPlanDiskCache:
     # Why the last write kept nothing; None after one that kept the plan.
     _last_failure: ClassVar[Optional[str]] = None
 
-    def __init__(self, folder: str | os.PathLike[str]) -> None:
-        self.folder = os.fspath(folder)
+    def __init__(self, folder: str | os.PathLike[str], keep: Callable[[], bool] = lambda: True) -> None:
+        """While `keep()` is false nothing is written."""
+        self.folder, self._keep = os.fspath(folder), keep
 
     @property
     def url(self) -> str:
@@ -988,6 +989,8 @@ class DayPlanDiskCache:
         """Keeps `data` (a plan reply that decoded) in place of the last one. Never creates Harbor's
         home; a failed write keeps nothing and says why (`last_failure_reason`). Written to a private
         temporary file and renamed over the last one, so a reader sees one whole plan or the other."""
+        if not self._keep():
+            return self._failed("not kept: Harbor was reset")
         raw = data.encode("utf-8") if isinstance(data, str) else data
         if len(raw) > self.max_bytes:
             return self._failed(f"not kept: a {len(raw)}-byte reply is over {self.max_bytes} bytes")

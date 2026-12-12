@@ -282,8 +282,9 @@ class IgnoredCaught:
     key: ClassVar[str] = "HarborIgnoredCaughtPlans"
     limit: ClassVar[int] = 200
 
-    def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path) if path is not None else None
+    def __init__(self, path: Optional[Path] = None, keep: Callable[[], bool] = lambda: True) -> None:
+        """While `keep()` is false the list changes in memory only."""
+        self.path, self._keep = (Path(path) if path is not None else None), keep
         self._ids: List[str] = []
         if self.path is not None:
             self._ids = self._read()
@@ -302,7 +303,7 @@ class IgnoredCaught:
         ids = [i for i in self._ids if i != id]
         ids.append(id)
         self._ids = ids[-IgnoredCaught.limit:]
-        if self.path is not None:
+        if self.path is not None and self._keep():
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps(self._ids), encoding="utf-8")

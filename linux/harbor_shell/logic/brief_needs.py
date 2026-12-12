@@ -238,9 +238,9 @@ class NeedsYouSnoozeStore:
         return NeedsYouSnoozeStore(load=load, save=save)
 
     @staticmethod
-    def file(path: str | os.PathLike[str]) -> NeedsYouSnoozeStore:
+    def file(path: str | os.PathLike[str], keep: Callable[[], bool] = lambda: True) -> NeedsYouSnoozeStore:
         """A JSON file at `path` (the caller chooses where). A missing or unreadable file is no snoozes; an
-        empty set removes the file."""
+        empty set removes the file. While `keep()` is false nothing is written or removed."""
         target = os.fspath(path)
 
         def load() -> dict[str, float]:
@@ -256,6 +256,8 @@ class NeedsYouSnoozeStore:
                     and math.isfinite(v)}
 
         def save(snoozed: dict[str, float]) -> None:
+            if not keep():
+                return
             try:
                 if not snoozed:
                     if os.path.exists(target):
