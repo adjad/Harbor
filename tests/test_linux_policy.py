@@ -652,6 +652,22 @@ def test_a_launcher_or_program_by_another_name_is_not_given_to_the_default_opene
     assert policy._linux_app_open_hit("", str(linux / "notes.txt"))
 
 
+@pytest.mark.parametrize("start", [b"[desktop entry]\nExec=x", b"[InternetShortCut]\nURL=file:///x",
+                                   b"[kde DESKTOP entry]\n", b"; a comment\n[InternetShortcut]\nURL=file:///x",
+                                   b"# a comment\n\n  ; another\n[Desktop Entry]\nExec=x",
+                                   b"\xef\xbb\xbf;x\r\n[desktop entry]\r\n", b"; only comments\n" * 400])
+def test_a_launcher_in_another_case_or_behind_comments_is_not_given_to_the_default_opener(linux, start):
+    (linux / "notes.txt").write_bytes(start)
+    assert policy._linux_app_open_hit("", str(linux / "notes.txt"))
+
+
+@pytest.mark.parametrize("text", ["; a comment\nOnly words, then [Desktop Entry].", "# notes\n\nA list:\n[x] done",
+                                  "[Desktop Entries of mine]\n"])
+def test_a_plain_file_with_comments_is_still_given_to_the_default_opener(linux, text):
+    (linux / "notes.txt").write_text(text)
+    assert policy._linux_app_open_hit("", str(linux / "notes.txt")) is None
+
+
 def test_a_plain_file_is_given_to_the_default_opener(linux):
     (linux / "notes.txt").write_text("Only a mention of [Desktop Entry], further in.")
     assert policy._linux_app_open_hit("", str(linux / "notes.txt")) is None
