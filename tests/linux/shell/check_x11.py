@@ -17,7 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "linux"))
 from gi.repository import GLib  # noqa: E402
 
 from harbor_shell.surface.hotkeys import DEFAULTS, X11Hotkeys  # noqa: E402
+from harbor_shell.surface.screens import Rect  # noqa: E402
 from harbor_shell.surface.xlib import BAD_ACCESS, CONTROL, MOD1, XDisplay  # noqa: E402
+
+SCREEN = Rect(0, 0, 1280, 800)
 
 CHILD = r'''
 import sys, gi
