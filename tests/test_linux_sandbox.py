@@ -1113,6 +1113,12 @@ def test_doctor_s_look_at_the_sandbox_has_a_time_limit(linux, told, monkeypatch)
 
 def test_a_trial_cut_short_leaves_no_process_behind(tmp_path, monkeypatch):
     import time
+    try:
+        runs = subprocess.run(["/bin/sleep", "0"], capture_output=True, timeout=5).returncode == 0
+    except OSError:
+        runs = False
+    if not runs:
+        pytest.skip("the sandbox does not allow running sleep")
     pid = tmp_path / "pid"
     monkeypatch.setattr(S, "_until", time.monotonic() + 0.5)
     started = time.monotonic()
