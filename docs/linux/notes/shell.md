@@ -2,13 +2,17 @@
 
 - Harbor on Linux opens as a card with Ask: answers appear as they are written, and you can stop them, copy them, go
   back to earlier chats, attach files and pictures, and see the details and sources behind an answer.
-- It opens from the app menu, the status icon, Ctrl+Alt+Space, or by resting the pointer at the top edge of the
-  screen, where the desktop allows that. GNOME needs the Harbor extension for the top edge.
+- Harbor has no notch on Linux: it opens only when you ask, from its icon in the dock, app grid, top bar or tray,
+  Ctrl+Alt+Space, or `harbor` in a terminal. `harbor ctl toggle` opens or closes the running one. The card sits at
+  the very top middle of the screen you are using, against the top bar, and nothing waits at the top edge.
+- Clicking Harbor's icon in the dock while it runs opens the card; it does not start a second Harbor.
 - Opened on purpose, the card stays for 30 seconds while nobody touches it, and closes 5 seconds after you leave it.
   Pin it to keep it open.
 - Before Harbor changes or sends anything that needs your approval, it shows what it is about to do. Closing Harbor,
   Escape or no answer never counts as a yes.
 - If that happens while you are on another page, Ask gets a mark and a line at the bottom of the card takes you there.
+  While the card is closed, it stays closed: a notification says Harbor needs you and opens Ask, and the icon is
+  marked.
 - A drafted text stays until you send it or throw it away, also when you ask something else meanwhile.
 - The status icon shows when Harbor is working, how much is due, and downloads. On GNOME the extension's button in the
   top bar replaces it: tap or click to open Harbor, right-click or hold for a menu with Settings and Quit.

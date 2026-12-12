@@ -1,5 +1,5 @@
-// Harbor's GNOME Shell extension. It holds no Harbor logic: it places the card, senses the top
-// edge, shows a panel button, carries the keys and lists windows, all for Harbor and nobody else.
+// Harbor's GNOME Shell extension. It holds no Harbor logic: it places the card, shows a panel
+// button, carries the keys and lists windows, all for Harbor and nobody else.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -19,10 +19,6 @@ const WINDOWS_PATH = '/com/harbor/assistant/Windows';
 const DENIED = 'org.freedesktop.DBus.Error.AccessDenied';
 
 const CARD_TITLE = 'Harbor card';
-const CARD_GAP = 8;
-const EDGE_WIDTH = 240;
-const EDGE_HEIGHT = 2;
-const EDGE_DWELL_MS = 200;
 const HOLD_MS = 500;
 const MAX_ROWS = 20;
 const MAX_WALK = 32;
@@ -48,7 +44,6 @@ const SHELL_XML = `
     <method name="FocusedMonitor"><arg type="i" direction="out" name="monitor"/></method>
     <method name="GrabKeys"><arg type="b" direction="in" name="on"/></method>
     <method name="Version"><arg type="i" direction="out" name="version"/></method>
-    <signal name="EdgeTriggered"><arg type="i" name="monitor"/></signal>
     <signal name="KeyActivated"><arg type="s" name="action"/></signal>
     <signal name="ButtonClicked"><arg type="i" name="button"/><arg type="i" name="monitor"/></signal>
     <signal name="MenuChosen"><arg type="s" name="id"/></signal>
@@ -96,7 +91,6 @@ class Core {
         this._card = null;
         this._target = null;
         this._wantFocus = false;
-        this._sensors = [];
         this._keyNames = [];
         this._settings = null;
         this._state = 'none';
@@ -127,7 +121,6 @@ class Core {
         this._buildButton();
         this._link(global.window_manager, 'map', (_wm, actor) => this._mapped(actor));
         this._link(global.display, 'window-created', (_d, win) => this._watchWindow(win));
-        this._link(Main.layoutManager, 'monitors-changed', () => this._buildSensors());
         for (const actor of global.get_window_actors())
             this._watchWindow(actor.meta_window);
         this._watchId = Gio.bus_watch_name(Gio.BusType.SESSION, HARBOR_NAME, Gio.BusNameWatcherFlags.NONE,
@@ -145,7 +138,6 @@ class Core {
             Gio.bus_unwatch_name(this._watchId);
         this._watchId = 0;
         this._dropKeys();
-        this._clearSensors();
         for (const [win, ids] of this._watched)
             ids.forEach(id => win.disconnect(id));
         this._watched.clear();
@@ -283,7 +275,6 @@ class Core {
         });
         if (this._button)
             this._button.visible = true;
-        this._buildSensors();
         this._ready();
     }
 
@@ -295,7 +286,6 @@ class Core {
         this._target = null;
         this._wantFocus = false;
         this._dropKeys();
-        this._clearSensors();
         this._applyStatus('none', 0, 0, '');
         this._setMenu([]);
         if (this._button)
@@ -523,74 +513,9 @@ class Core {
         const wa = this._workArea(this._target);
         const frame = win.get_frame_rect();
         const x = wa.x + Math.round((wa.width - frame.width) / 2);
-        const y = wa.y + CARD_GAP;
+        const y = wa.y;     // against the top bar: nothing between them
         if (frame.x !== x || frame.y !== y)
             win.move_frame(true, x, y);
-    }
-
-    // The top edge
-
-    _clearSensors() {
-        for (const sensor of this._sensors) {
-            this._cancel(sensor.timer);
-            Main.layoutManager.removeChrome(sensor.actor);
-            sensor.actor.destroy();
-        }
-        this._sensors = [];
-    }
-
-    _buildSensors() {
-        this._clearSensors();
-        if (!this._owner)
-            return;
-        const monitors = Main.layoutManager.monitors;
-        monitors.forEach((m, index) => {
-            const covered = monitors.some(o => o !== m && o.y + o.height <= m.y &&
-                o.x < m.x + m.width && o.x + o.width > m.x);
-            if (covered)
-                return;
-            const width = Math.min(EDGE_WIDTH, m.width);
-            const actor = new Clutter.Actor({
-                reactive: true, width, height: EDGE_HEIGHT,
-                x: m.x + Math.round((m.width - width) / 2), y: m.y,
-            });
-            const sensor = {actor, index, armed: true, timer: 0};
-            actor.connect('enter-event', () => {
-                if (sensor.armed && !sensor.timer) {
-                    sensor.timer = this._later(EDGE_DWELL_MS, () => {
-                        sensor.timer = 0;
-                        if (this._edgeAllowed(sensor)) {
-                            sensor.armed = false;
-                            this._emit('EdgeTriggered', '(i)', [index]);
-                        }
-                    });
-                }
-                return Clutter.EVENT_PROPAGATE;
-            });
-            actor.connect('leave-event', () => {
-                this._cancel(sensor.timer);
-                sensor.timer = 0;
-                sensor.armed = true;
-                return Clutter.EVENT_PROPAGATE;
-            });
-            Main.layoutManager.addTopChrome(actor, {trackFullscreen: true});
-            this._sensors.push(sensor);
-        });
-    }
-
-    _edgeAllowed(sensor) {
-        if (!this._owner || Main.overview.visible)
-            return false;
-        const monitor = Main.layoutManager.monitors[sensor.index];
-        if (!monitor || monitor.inFullscreen || global.display.get_monitor_in_fullscreen?.(sensor.index))
-            return false;
-        const [x, y, mods] = global.get_pointer();
-        const buttons = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MASK |
-            Clutter.ModifierType.BUTTON3_MASK;
-        if (mods & buttons)
-            return false;
-        const a = sensor.actor;
-        return x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height;
     }
 
     // The panel button

@@ -1,5 +1,6 @@
-"""The black shape that holds the card: it grows out of the top edge, follows its page's height,
-and shrinks back. The content never moves or scales; only how much of it shows changes."""
+"""The black card: it fades in where it stands against the top of the screen, follows its page's
+height and fades away. There is no notch on Linux for it to grow out of. The content never moves or
+scales; only how much of it shows changes."""
 from __future__ import annotations
 
 from typing import Any, Callable
@@ -41,9 +42,10 @@ class Reveal(Gtk.Box):
         self.set_layout_manager(_Layout())
         self.set_overflow(Gtk.Overflow.HIDDEN)
         self.target = self.window = (tokens.CARD_WIDTH, 120)
-        self.shape = motion.closed(tokens.CARD_WIDTH)
+        self.shape = motion.Shape(tokens.CARD_WIDTH, 120, tokens.CARD_RADIUS)
         self.square = False
-        """No rounded corners: an X11 desktop without a compositor would show black ones."""
+        """No rounded corners: an X11 desktop without a compositor would show black ones. The top
+        corners are square anyway, for the card meets the top of the screen."""
         self.resized: Callable[[int, int], Any] = lambda w, h: None
         self._from = self._to = self.shape
         self._path: list[float] = [1.0]
@@ -59,11 +61,10 @@ class Reveal(Gtk.Box):
 
     def open(self, size: tuple[int, int]) -> None:
         self._cancel_shrink()
-        if self._mode != "closing":
-            self.shape = motion.closed(size[0])
+        self.shape = self._full(size)
         self._set_window(size)
         self.target = size
-        self._run("opening", self._full(size), motion.opening(size[1]))
+        self._run("opening", self.shape, [1.0])
 
     def fit(self, size: tuple[int, int]) -> None:
         """The page has another size. Growing happens at once; the window shrinks afterwards."""
@@ -80,7 +81,7 @@ class Reveal(Gtk.Box):
 
     def close(self, done: Callable[[], Any]) -> None:
         self._cancel_shrink()
-        self._run("closing", motion.closed(self.target[0]), motion.closing(), done)
+        self._run("closing", self.shape, [1.0], done)
 
     @property
     def readable(self) -> bool:
@@ -114,6 +115,7 @@ class Reveal(Gtk.Box):
         return GLib.SOURCE_REMOVE
 
     def _run(self, mode: str, to: motion.Shape, path: list[float], done: Callable[[], Any] | None = None) -> None:
+        was = self._mode
         self._mode, self._from, self._to, self._path, self._done = mode, self.shape, to, path, done
         self._began = 0
         if theme.current().reduced_motion or not self.get_mapped() and mode == "closing":
@@ -121,7 +123,7 @@ class Reveal(Gtk.Box):
         elif not self._tick:
             self._tick = self.add_tick_callback(self._step)
         if mode == "opening" and not theme.current().reduced_motion:
-            self._content = 0.0
+            self._content = self._content if was == "closing" else 0.0     # back up from where it was
         self.queue_draw()
 
     def _step(self, _widget, clock) -> bool:
@@ -130,11 +132,10 @@ class Reveal(Gtk.Box):
         elapsed = (now - self._began) / 1e6
         self.shape = self._from.toward(self._to, motion.at(self._path, elapsed))
         if self._mode == "opening":
-            self._content = motion.veil(elapsed)
+            self._content = max(self._content, motion.appear(elapsed))
         elif self._mode == "closing":
-            self._content = max(1 - elapsed / motion.CLOSE_FADE, 0.0)
-        if elapsed >= max(motion.duration(self._path),
-                          motion.VEIL_DELAY + motion.VEIL_FADE if self._mode == "opening" else 0):
+            self._content = min(self._content, motion.vanish(elapsed))
+        if elapsed >= max(motion.duration(self._path), {"opening": motion.APPEAR, "closing": motion.VANISH}.get(self._mode, 0)):
             self._tick = 0
             self._finish()
             return GLib.SOURCE_REMOVE
@@ -169,20 +170,27 @@ class Reveal(Gtk.Box):
 
     def do_snapshot(self, snapshot):
         shape, t = self.shape, theme.current()
+        if self._content <= 0:
+            return
         left = (self.get_width() - shape.width) / 2
         rect = Graphene.Rect().init(left, 0, shape.width, shape.height)
         rounded = Gsk.RoundedRect()
-        rounded.init_from_rect(rect, 0 if self.square else shape.radius)
+        corner = Graphene.Size().init(*[0 if self.square else shape.radius] * 2)
+        square = Graphene.Size().init(0, 0)
+        rounded.init(rect, square, square, corner, corner)     # flat against the top, round below
+        fading = self._content < 1
+        if fading:
+            snapshot.push_opacity(self._content)
         snapshot.push_rounded_clip(rounded)
         black = Gdk.RGBA()
         black.parse(t.surface)
         snapshot.append_color(black, rect)
         child = self.get_first_child()
-        if child is not None and self._content > 0:
-            snapshot.push_opacity(self._content)
+        if child is not None:
             self.snapshot_child(child, snapshot)
-            snapshot.pop()
         snapshot.pop()
         line = Gdk.RGBA()
         line.parse(t.hairline)
-        snapshot.append_border(rounded, [1, 1, 1, 1], [line] * 4)
+        snapshot.append_border(rounded, [0, 1, 1, 1], [line] * 4)
+        if fading:
+            snapshot.pop()

@@ -26,10 +26,12 @@ per-feature detail (every tool, endpoint and Swift file, with the Linux mechanis
 Harbor on Linux is the same assistant: Ask, Brief, Day, Meet, Study and Ideate in one card, the
 same Python service, the same safety rules, local-first. Three things change.
 
-- **The surface.** Linux uses Harbor's notchless design only (`SurfaceLayout.Style.menuBar`).
-  Nothing is drawn at rest. A status icon is the anchor and carries status. Pushing the pointer
-  against the top-centre screen edge, pressing the hotkey, or clicking the icon opens the card
-  just under the top bar. The notch and floating-capsule styles are not ported.
+- **The surface.** Linux has no notch (the owner's decision, 2026-12-12). Nothing is drawn at rest
+  and nothing waits at the top of the screen: no edge push, hot corner or strip. Harbor opens only
+  when the person asks, with the hotkey, the `harbor` command (or `harbor ctl toggle`), or a click
+  on its icon in the dock, app grid, panel or tray. The card is a plain floating card at the very
+  top middle of the screen in use, right against the top bar, or the screen's top edge where there
+  is no bar. A status icon carries status. The notch and floating-capsule styles are not ported.
 - **The apps behind it.** Apple Mail, Messages, Calendar, Reminders, Notes, Contacts, Safari and
   Keychain do not exist. Each is replaced by an account provider Harbor talks to directly, a
   freedesktop service, or a file format (section 6).
@@ -83,7 +85,7 @@ Measured on `1b8499a`:
   files. These are ported to Python and pinned to the Swift originals by test vectors exported
   from the existing Swift checks (section 12), each in the milestone that first needs it. M1: the
   service client (`HarborClient.swift`). M2: the surface types (`PanelKeyPolicy`,
-  `OverlayTransition`, the reveal motion), plus `HoverIntent` and `SurfaceLayout`, which sit in
+  `OverlayTransition`, the reveal springs), plus `SurfaceLayout`, which sits in
   `DisplayGeometry.swift`, an AppKit file, and are extracted first; about 600 lines. M4: the Brief
   and Day client logic (`NotchDay.swift`, `BriefSummary.swift`, `ProactiveModels.swift`,
   `KnowYouFlow.swift`, about 5,900 lines), with vectors from `NotchDayChecks`,
@@ -109,7 +111,7 @@ service itself.
 flowchart LR
   subgraph session[User session]
     ext[GNOME Shell extension<br/>GNOME only, optional]
-    shell[harbor-shell<br/>GTK 4 + Python<br/>card, tray, hotkey, edge sensor,<br/>notifications, portals, clipboard]
+    shell[harbor-shell<br/>GTK 4 + Python<br/>card, tray, hotkey,<br/>notifications, portals, clipboard]
     cli[harbor ctl]
   end
   subgraph svc[harbor-service  Python, bundled interpreter]
@@ -136,13 +138,13 @@ flowchart LR
 
 | Process | Language and runtime | Owns |
 |---|---|---|
-| `harbor-shell` | Python on the distro's `python3` with PyGObject, pycairo, GTK 4, libadwaita 1.4+ and gtk4-layer-shell. Standard library, `gi` and pycairo only. | The card and every tab, the status icon, the hotkey, the edge sensor, desktop notifications, what only a GUI client may do (clipboard on GNOME, portal dialogs, AT-SPI reading, microphone capture), and the life of the service. |
+| `harbor-shell` | Python on the distro's `python3` with PyGObject, pycairo, GTK 4, libadwaita 1.4+ and gtk4-layer-shell. Standard library, `gi` and pycairo only. | The card and every tab, the status icon, the hotkey, desktop notifications, what only a GUI client may do (clipboard on GNOME, portal dialogs, AT-SPI reading, microphone capture), and the life of the service. |
 | `harbor-service` | The existing service on a bundled, relocatable CPython (python-build-standalone) with a hash-locked environment. | Everything else: agent loop, tools, memory, providers, proactive cycle, engine management, sandboxing. |
 | `llama-server` | Pinned llama.cpp build shipped in the tree. | One loaded model per process. Loading is spawning; unloading is terminating. |
 | `harbor-jail` | Small static C or Rust helper. **As built:** standard-library Python, `linux/jail/harbor_jail.py`. | Applies one of two sandbox forms (section 8) and then `execve`s the shell command, skill tool or document reader. |
 | `harbor-wl-helper` | Small native Wayland client (Rust proposed). | Idle time, frontmost app and idle inhibit on Wayland compositors other than GNOME. Spawned by the service. |
 | EDS helper | System `python3` with `gi`. | Evolution Data Server calendars, tasks and address books, only when the person turns that source on. |
-| GNOME extension | Plain JavaScript (GJS), GNOME 46 and newer. | Card placement, edge sensor, panel status button, hotkey where GNOME has no portal, fullscreen awareness; later a window list (M6). |
+| GNOME extension | Plain JavaScript (GJS), GNOME 46 and newer. | Card placement, panel status button, hotkey where GNOME has no portal; later a window list (M6). |
 | `harbor ctl` | Tiny CLI. | `harbor ctl ask\|voice\|look\|search\|toggle\|quit` over the session bus, so any compositor keybinding can open Harbor. |
 
 Two interpreters is deliberate. PyGObject has to match the distro's GTK, so the shell runs on the
@@ -250,28 +252,31 @@ From `DisplayGeometry.swift`, `OverlayPanel.swift` and `AppDelegate.swift`:
 
 - At rest nothing is drawn and nothing takes clicks. The status icon shows working, ready, a due
   count, "not set up", and a download ring.
-- Three ways to open: the top-centre edge push, the icon, the hotkey. The edge zone is 240 points
-  wide and 4 points deep (plus one point past the edge); the pointer must dwell 0.2 seconds, no
-  mouse button may be held, and a pointer that stayed in the zone after the card closed does not
-  reopen it.
-- The card is 640 points wide, 8 points under the top bar, all corners rounded at 24 points. It
+- On the Mac: three ways to open, the top-centre edge push, the icon, the hotkey. Linux keeps only
+  the ones the person asks for: the icon (dock, app grid, panel or tray), the hotkey and the
+  `harbor` command. There is no edge push on Linux.
+- The card is 640 points wide. On the Mac it hangs 8 points under the top bar with every corner
+  rounded at 24 points; on Linux it meets the top bar (or the screen's top edge) with no gap, its
+  top corners square and its bottom corners rounded. It
   is wide (up to 840) only when the person chose that layout, the tab is Brief (with a Brief to lay
   out) or Day, and the work area less 12-point side margins is at least 800 wide; the wide card is
   840 or that width, whichever is smaller. It reaches down to 12 points above the screen's bottom
   edge (a bottom Dock is not subtracted); Settings and Permissions stop at 60% of the screen
   height, Study at 50%.
-- It takes the keyboard on open and gives it back on close. It closes 5 seconds after the pointer
-  leaves or focus moves away, unless something holds it open.
-- Edge push opens the last tab if Harbor closed within ten minutes; icon and hotkey open Ask.
+- It takes the keyboard on open and gives it back on close. It closes on Esc, the hotkey again or
+  a click away, and 30 seconds after opening while untouched; 5 seconds after the pointer leaves or
+  focus moves away, unless something holds it open.
+- It always opens on Ask, or the page a command or notification names. Nothing opens it by itself:
+  a page that waits for the person (an approval) sends a desktop notification and marks the icon,
+  and its line is there when the person opens Harbor.
 
-`PanelKeyPolicy`, `OverlayTransition`, the reveal motion, and `HoverIntent` and `SurfaceLayout`
-(once extracted from the AppKit file) are ported to Python and checked against vectors exported
-from the Swift checks.
+`PanelKeyPolicy`, `OverlayTransition`, the springs that carry a page changing height and
+`SurfaceLayout` (once extracted from the AppKit file) are ported to Python and checked against
+vectors exported from the Swift checks. `HoverIntent` and the notch-shaped opening are not ported:
+the Linux card fades in where it stands and fades out.
 
-Deliberate differences from the Mac. Every monitor gets an edge sensor and the card opens on the
-monitor that triggered it; "one display hosts Harbor" feels wrong on Linux multi-monitor desks.
-The sensor is 2 px deep, not 4 points: a thinner strip takes fewer clicks from a top panel, and a
-pointer pushed against the edge reaches row 0 either way. The card's height is measured to the
+Deliberate differences from the Mac. The card opens on the monitor in use; "one display hosts
+Harbor" feels wrong on Linux multi-monitor desks. The card's height is measured to the
 bottom of the monitor's work area, so a bottom panel is not covered. The hotkey is rebindable,
 because `Alt+Space` and `Super+Space` are taken on most Linux desktops; the suggested default is
 `Ctrl+Alt+Space`. With no tray host, closing the Harbor window does not quit Harbor.
@@ -293,17 +298,9 @@ Cinnamon on Wayland is not promised: the run-time probe decides. Through gtk4-la
   the shell only) before `gi.require_version("Gtk4LayerShell", "1.0")`. If the loaded library
   fails its probe, the shell drops to the floor rung and says so.
 - **The card** is one fixed-size transparent surface on the `overlay` layer, anchored to the top,
-  8 px margin, exclusive zone 0 (so it sits below a top bar), input region shrunk to the visible
-  card. The open animation is drawn inside the surface; collapsed means unmapped.
-- **The edge sensor** is a 240 by 2 px transparent surface per monitor, anchored to the top only
-  (the compositor centres it), on the `top` layer, with exclusive zone -1 so it is not pushed
-  below a panel. Pointer-enter starts the dwell. Order inside a layer is undefined, so whether the
-  sensor or a top-layer bar gets the pointer is measured per compositor. No sensor on an output
-  with another output above it; surfaces are recreated when an output goes away.
-- **Fullscreen.** On Sway, KWin and niri, fullscreen windows are drawn above the `top` layer and
-  below `overlay`, so the sensor is covered and the card still shows. The protocol only says
-  fullscreen windows are "typically" there, so other compositors are unproven, and the shell also
-  drops the sensor whenever it can tell a fullscreen window is active.
+  0 px margin, exclusive zone 0 (so it sits right against a top bar, or the screen's top edge with
+  none), input region shrunk to the visible card. The fade is drawn inside the surface; collapsed
+  means unmapped. Nothing else is put on the screen.
 - **Keyboard:** `exclusive` for as long as the card is meant to hold typing, `on_demand` while a
   hold keeps it open, `none` for a reveal that should not steal typing. `on_demand` needs
   layer-shell protocol version 4; on version 3 the shell uses `exclusive` while focused and `none`
@@ -311,17 +308,15 @@ Cinnamon on Wayland is not promised: the run-time probe decides. Through gtk4-la
 
 **Rung 2: X11 (Xfce, MATE, Cinnamon, i3, Plasma X11).** A GTK 4 window with EWMH hints set
 through Xlib (`_NET_WM_WINDOW_TYPE_UTILITY`, `_NET_WM_STATE_ABOVE`, sticky, skip taskbar and
-pager; GTK 4.18 deprecates its own setters), positioned from `_NET_WORKAREA` and RandR. Focus is
-saved and restored through `_NET_ACTIVE_WINDOW`. The edge sensor selects `XI_RawMotion` on the
-root window only as a wake-up, then reads position and button mask with `XIQueryPointer`; a held
-button cancels the dwell. The X11 calls go through ctypes to libX11 and libXi. The hotkey is
-`XGrabKey`. Without a compositing manager the card is drawn with square corners.
+pager; GTK 4.18 deprecates its own setters), positioned from `_NET_WORKAREA` and RandR. The card's top is the work area's top on the screen
+in use, with no gap. Focus is saved and restored through `_NET_ACTIVE_WINDOW`. The X11 calls go
+through ctypes to libX11. The hotkey is `XGrabKey`. Without a compositing manager the card is drawn with square corners.
 
 **Rung 3: GNOME with the Harbor extension.** Mutter does not implement layer-shell and gives a
 normal Wayland client no control over where its window goes, no pointer position, and no tray.
 A small GNOME Shell extension supplies exactly those: it positions and raises the card window
-(found by a fixed window title, since every window of the app shares one app id), provides the
-top-edge sensor (a pointer barrier per monitor, suppressed in fullscreen), adds a panel button
+(found by a fixed window title, since every window of the app shares one app id) right under
+the top bar, adds a panel button
 with Harbor's status and count, and carries the hotkey where GNOME has no portal. It talks to the
 shell over the session bus and holds no Harbor logic. It is plain JavaScript with no binaries,
 and its metadata lists only the GNOME releases it was tested on, so each new GNOME release needs
@@ -333,18 +328,17 @@ exports a window list and window actions for the window tools.
 
 **Floor: every desktop, no extension, no layer-shell.** The card is an ordinary undecorated
 window that the compositor places. It opens from the hotkey, the app launcher, the status icon
-where one exists, or `harbor ctl`. No edge push. This is stock GNOME without the extension, and it
+where one exists, or `harbor ctl`. This is stock GNOME without the extension, and it
 is also what any unknown compositor gets.
 
 | | GNOME + extension | GNOME, stock | KDE Plasma (Wayland) | COSMIC | Sway, Hyprland, niri, labwc… | X11 desktops |
 |---|---|---|---|---|---|---|
 | Card top-centre under the bar | Yes | Centred window | Yes | Yes | Yes | Yes |
 | Nothing drawn at rest | Yes | Yes | Yes | Yes | Yes | Yes |
-| Edge push | Yes | No | Yes | Yes | Yes | Yes |
 | Hotkey | Portal on 48+; extension keybinding on 46 and 47 | Portal on 48+; a Custom Shortcut on 46 and 47 | Portal | Compositor shortcut running `harbor ctl` | Portal on Hyprland and some niri builds; a config line elsewhere | `XGrabKey` |
 | Status icon | Harbor's panel button | Only with the AppIndicator extension (Ubuntu ships it on) | Native | Reported; unverified | If the bar has a tray (Waybar) | Panel tray |
 | Count beside the icon | Yes | Yes (`XAyatanaLabel`) | Badge in the icon | Badge | Badge | Badge |
-| Over fullscreen windows | Sensor off; card may not show | Same | Sensor covered; card shows | Unproven | Covered on Sway and niri; others unproven | Sensor off when detected; card depends on the window manager |
+| Over fullscreen windows | Card may not show | Same | Card shows | Unproven | Shows on Sway and niri; others unproven | Depends on the window manager |
 | Follows the active monitor | Yes | Compositor decides | Yes | Yes | Yes | Yes |
 
 niri has the GlobalShortcuts portal only on builds that include that support (it needs
@@ -875,7 +869,7 @@ nested GNOME job is unproven until its first green run. The real-hardware layer 
 one AMD and one Intel GPU machine, a CPU-only x86-64 machine, a hybrid-graphics laptop and an
 aarch64 machine; GNOME 46 and the newest GNOME with and without the extension, KDE, COSMIC, one
 wlroots compositor and one X11 desktop. There it also checks Orca reading the card, keyboard-only
-use, IBus and Fcitx5 candidate windows in the card, and HiDPI placement and edge sensing
+use, IBus and Fcitx5 candidate windows in the card, and HiDPI placement
 (fractional scaling on Wayland, `GDK_SCALE=2` on X11).
 
 `harbor doctor` is part of the product: it prints the capability probe (surface rung, tray,
@@ -892,7 +886,7 @@ which shared-service fixes land where.
 |---|---|---|
 | **M0 Service on Linux, cloud mode** | Platform layer skeleton; the section 10 rows marked M0, including the provider-key store and save route and fail-closed sandboxing; Linux CI running the service suite. `harbor-service` plus a terminal Ask over the developer listener. | Service suite green on Ubuntu 24.04; a cloud Ask round-trips (fake server in CI, a real provider by hand) with its key saved through the new route; no plain-text secret on disk |
 | **M1 The card, everywhere** | `harbor-shell` on the floor rung: plain window, tray, hotkey, `harbor ctl`, Ask tab. Unix-socket transport, version 2 frame, new parent check. `harbor-jail` form A and its probe. | Opens and answers under sway, weston and KWin headless and Xvfb; a skill runs under form A where bubblewrap works and is refused where no form passes; security review of the transport |
-| **M2 Notchless** | Layer-shell backend (with Harbor's own library where needed), edge sensor, focus policy, reveal animation; X11 backend; surface logic ports. | Geometry and hover vectors match Swift; edge push works under sway and Xvfb in CI and on KDE by hand |
+| **M2 Notchless** | Layer-shell backend (with Harbor's own library where needed), focus policy, the fade; X11 backend; surface logic ports. | Geometry vectors match Swift; the card opens from the hotkey and `harbor ctl` under sway and Xvfb in CI and on KDE by hand |
 | **M3 GNOME** | The extension: placement, edge, panel button, keybinding. | One code base works on GNOME 46 and the newest release, or the releases it misses are named and get the floor; stock GNOME still passes M1's test |
 | **M4 Your data** | Providers: Gmail read and send, Graph, IMAP and SMTP, Google Calendar write, CalDAV, Google Tasks (the existing reader and writer), Markdown notes, contacts. In-service executors. Brief, Day and Ideate tabs, with the Brief and Day client logic ports. Notifications with actions. Attachment reading through `harbor-jail`. `harbor-wl-helper`. | Brief and Day logic matches the Swift vectors and renders from a fixture account; a send and a calendar write complete against test servers with confirmation. Graph may slip without blocking Gmail and IMAP. |
 | **M5 Local engine** | First, record the merged checkpoint (or rerun the merge). Then llama-server packs, process manager, engine socket trust, device self-test, model download, GGUF of the tuned model, embeddings, vision. | Engine smoke, qualification and tool bench pass for each quant on one NVIDIA, one AMD, one Intel and one CPU-only machine, within the agreed margin of a recorded Mac baseline, and the tuned quant is compared with the base model |

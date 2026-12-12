@@ -233,7 +233,6 @@ class GnomeExtension:
         self,
         connection: Any,
         *,
-        edge: Callable[[int], Any],
         key: Callable[[str], Any],
         button: Callable[[int, int], Any],
         chosen: Callable[[str], Any],
@@ -242,7 +241,7 @@ class GnomeExtension:
         from gi.repository import Gio
 
         self._conn = connection
-        self._edge, self._key, self._button, self._chosen, self._changed = edge, key, button, chosen, changed
+        self._key, self._button, self._chosen, self._changed = key, button, chosen, changed
         self.present = False
         self._owner = ""
         self._keys_wanted = False
@@ -287,9 +286,7 @@ class GnomeExtension:
             return
         args = params.unpack()
         try:
-            if name == "EdgeTriggered":
-                self._edge(int(args[0]))
-            elif name == "KeyActivated":
+            if name == "KeyActivated":
                 self._key(str(args[0]))
             elif name == "ButtonClicked":
                 self._button(int(args[0]), int(args[1]))

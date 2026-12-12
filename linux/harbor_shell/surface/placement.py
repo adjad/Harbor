@@ -71,7 +71,7 @@ class GnomePlacement(WindowPlacement):
 
 class X11Placement(WindowPlacement):
     rung = "x11"
-    sentence = "Harbor opens at the top of the screen. Rest the pointer at the top edge, or use the shortcut."
+    sentence = "Harbor opens at the top of the screen, from its shortcut, the harbor command or its icon."
 
     def __init__(self, xdisplay: Any):
         super().__init__()

@@ -71,7 +71,7 @@ acknowledged and replays on every stream rotation.
 | Scheduler loop and autostart | Child of the app, `SMAppService` | Unchanged loop; XDG autostart or Background portal | works with a limit |
 | Keep awake (demo mode, downloads) | `ProcessInfo.beginActivity` | logind inhibitor plus ScreenSaver inhibit; Inhibit portal when sandboxed | works with a limit |
 | Mail resync after wake or network return | `NWPathMonitor`, wake notification | Wake event; NetworkMonitor portal or NetworkManager | works with a limit |
-| Edge sensor and fullscreen | `CGWindowListCopyWindowInfo` | Owned by [surface-ui](surface-ui.md); this file only supplies the active-window state it shares | works with a limit |
+| Edge sensor and fullscreen | `CGWindowListCopyWindowInfo` | None: Linux has no notch or edge sensor ([surface-ui](surface-ui.md), 2026-12-12) | dropped |
 | Orb animation on low power | `isLowPowerModeEnabled` | Tray icon stops animating on power-saver, screen off or reduced motion | works |
 | Wake the machine for an alarm or Brief | not done | Not possible without privileges | dropped |
 | Provisional authorization and "Get alerts" chip | `requestAuthorization` | No such state; capability readout and a test button | dropped |

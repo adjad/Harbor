@@ -42,8 +42,9 @@ def clock():
 def test_the_card_closes_five_seconds_after_the_pointer_leaves(clock):
     card = CardState(clock)
     assert card.wait() is None
-    card.opened("edge")
-    assert card.wait() is None, "the pointer opened it, so it is on it"
+    card.opened()
+    card.pointer(True)
+    assert card.wait() is None, "the pointer is on it"
     card.pointer(False)
     assert card.wait() == 5
     clock.now += 3
@@ -56,7 +57,7 @@ def test_the_card_closes_five_seconds_after_the_pointer_leaves(clock):
 
 def test_opened_on_purpose_it_waits_to_be_read_until_the_person_turns_away(clock):
     card = CardState(clock)
-    card.opened("icon")
+    card.opened()
     assert card.wait() == READING_SECONDS
     clock.now += 20
     card.used()             # the keyboard alone is enough to stay
@@ -70,7 +71,7 @@ def test_opened_on_purpose_it_waits_to_be_read_until_the_person_turns_away(clock
 
 def test_losing_the_keyboard_is_turning_away_only_once_this_opening_had_it(clock):
     card = CardState(clock)
-    card.opened("key")
+    card.opened()
     card.focus(False)       # late word from the opening before, or a window manager that gave it no focus
     assert card.wait() == READING_SECONDS
     card.focus(True)
@@ -79,22 +80,14 @@ def test_losing_the_keyboard_is_turning_away_only_once_this_opening_had_it(clock
     assert card.wait() == 5
     card.closed()
     card.focus(True)        # a closed card is never "had"
-    card.opened("key")
+    card.opened()
     card.focus(False)
     assert card.wait() == READING_SECONDS, "having the keyboard counts for one opening only"
 
 
-def test_a_card_nobody_asked_for_goes_after_five_seconds(clock):
-    card = CardState(clock)
-    card.opened("attention")
-    assert card.wait() == 5
-    card.used()
-    assert card.wait() == READING_SECONDS
-
-
 def test_a_hold_or_a_pin_keeps_it_open_and_the_wait_starts_when_the_last_one_goes(clock):
     card = CardState(clock)
-    card.opened("key")
+    card.opened()
     card.hold("ask:typed")
     card.hold("ask:answer")
     clock.now += 60
@@ -107,34 +100,18 @@ def test_a_hold_or_a_pin_keeps_it_open_and_the_wait_starts_when_the_last_one_goe
     assert card.wait() is None
 
 
-def test_the_edge_reopens_the_last_tab_for_ten_minutes_and_a_key_always_opens_ask(clock):
-    card = CardState(clock)
-    shown = ["ask", "brief", "day"]
-    assert card.tab_for("edge", shown) == "ask"
-    card.opened("edge")
-    card.page = "day"
-    card.closed()
-    clock.now += 599
-    assert card.tab_for("edge", shown) == "day"
-    assert card.tab_for("key", shown) == card.tab_for("icon", shown) == "ask"
-    assert card.tab_for("edge", ["ask"]) == "ask", "a tab that was taken out of the strip"
-    clock.now += 2
-    assert card.tab_for("edge", shown) == "ask"
-
-
-def test_nobody_loses_the_keyboard_to_a_card_they_did_not_open(clock):
+def test_whoever_opens_it_it_waits_to_be_read_and_has_the_keyboard(clock):
     card = CardState(clock)
     assert card.keyboard == "none"
-    card.opened("attention")
-    assert card.keyboard == "none"
-    card.used()
-    assert card.keyboard == "exclusive"
+    card.opened()
+    assert card.wait() == READING_SECONDS and card.keyboard == "exclusive" and not card.inside
     card.hold("ask:typed")
     assert card.keyboard == "on-demand", "only a hold keeps it there, so a click elsewhere is free to type"
     card.pointer(True)
     assert card.keyboard == "exclusive"
     card.closed()
-    assert card.keyboard == "none" and card.asked
+    assert card.keyboard == "none"
+    assert not hasattr(card, "tab_for"), "no edge to remember a tab for: Linux opens on Ask"
 
 
 def test_the_strip_has_the_three_fixed_tabs_and_at_most_two_others():
@@ -155,8 +132,6 @@ def test_the_springs_settle_and_never_jump():
     assert all(b >= a for a, b in zip(opening, opening[1:]))
     assert max(b - a for a, b in zip(opening, opening[1:])) < 0.08
     assert 0.2 < motion.duration(opening) < 0.6
-    closing = motion.closing()
-    assert closing[0] == 0 and closing[-1] == 1 and 0.2 < motion.duration(closing) < 0.7
 
 
 def test_a_spring_is_damped_to_the_overshoot_it_is_allowed():
@@ -167,14 +142,16 @@ def test_a_spring_is_damped_to_the_overshoot_it_is_allowed():
     assert math.isclose(motion.Spring(0.4, 1).position(5), 1, abs_tol=1e-6)
 
 
-def test_a_path_is_read_between_its_steps_and_the_content_follows_the_shape():
+def test_a_path_is_read_between_its_steps_and_the_card_fades_where_it_stands():
     path = [0.0, 0.5, 1.0]
     assert motion.at(path, -1) == 0 and motion.at(path, 9) == 1
     assert math.isclose(motion.at(path, motion.STEP / 2), 0.25)
-    assert motion.veil(0.05) == 0 and motion.veil(1) == 1 and 0 < motion.veil(0.15) < 1
-    small, full = motion.closed(640), motion.Shape(640, 400, 24)
+    assert motion.appear(0) == 0 and motion.appear(motion.APPEAR) == 1 and 0.5 < motion.appear(motion.APPEAR / 2) < 1
+    assert all(motion.appear(t) <= motion.appear(t + 0.01) for t in [i / 100 for i in range(20)])
+    assert motion.vanish(0) == 1 and motion.vanish(motion.VANISH) == 0 and motion.APPEAR + motion.VANISH < 0.3
+    small, full = motion.Shape(640, 200, 24), motion.Shape(640, 400, 24)
     assert small.toward(full, 0) == small and small.toward(full, 1) == full
-    assert motion.closed(100).width == 100
+    assert not hasattr(motion, "closed"), "there is no notch-sized shape to grow out of"
 
 
 # ---- what hub events say
@@ -981,7 +958,6 @@ def test_the_card_moves_exactly_as_on_the_mac():
         assert path == pytest.approx(told["progress"], abs=1e-9) and len(path) == len(told["progress"])
         assert motion.duration(path) == pytest.approx(told["duration"])
 
-    same(motion.closing(), MAC["closing"])
     for row in MAC["opening"]:
         same(motion.opening(row["reach"]), row)
     for row in MAC["springs"]:
@@ -989,20 +965,6 @@ def test_the_card_moves_exactly_as_on_the_mac():
         assert spring.damping == pytest.approx(row["capped"], abs=1e-12)
         assert spring.settle_time(0.002) == pytest.approx(row["settle"], abs=1e-9)
         assert [spring.position(t) for t in (0, 0.01, 0.1, 0.3, 1.0)] == pytest.approx(row["position"], abs=1e-9)
-
-
-def test_the_edge_arms_and_opens_exactly_as_on_the_mac():
-    from harbor_shell.surface.dwell import Dwell
-
-    assert len(MAC["hover"]) == 512
-    for history in MAC["hover"]:
-        edge = Dwell()
-        for n, s in enumerate(history["steps"]):
-            zone = 0 if s["zone"] else None
-            assert edge.moved(float(n), zone, s["down"], s["collapsed"]) == s["action"], history
-            assert edge.should_open(zone, s["down"], s["collapsed"]) == s["opens"], history
-            if n == 0 and not s["collapsed"]:
-                edge.did_collapse(s["zone"])
 
 
 # ---- what may be said aloud

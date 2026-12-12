@@ -64,7 +64,6 @@ class App:
         self.tray: Tray | None = None
         self.notifier: Notifier | None = None
         self.extension: GnomeExtension | None = None
-        self._edge: Any = None
         self._xd: Any = None
         self._tray_hosted = False
         self._counts: dict[str, int] = {}
@@ -150,7 +149,7 @@ class App:
     def _shutdown(self, _app: Any) -> None:
         if self.card:
             self.card.close()
-        for part in (self.tray, self.notifier, self.extension, self.hotkeys, self._edge):
+        for part in (self.tray, self.notifier, self.extension, self.hotkeys):
             if part is not None:
                 (getattr(part, "close", None) or part.stop)()
         if self._xd is not None:
@@ -163,29 +162,31 @@ class App:
         lib = layer.library()
         if lib is not None:
             chosen: Any = layer.LayerPlacement(lib)
-            self._edge = layer.LayerEdge(lib, lambda monitor: self._pushed(monitor), self._may_push)
         elif places.is_x11_session() and (xd := self._x()) is not None:
-            from ..surface.edge_x11 import EdgeSensorX11
-
             chosen = places.X11Placement(xd)
             self.card.reveal.square = not xd.has_compositor()
-            self._edge = EdgeSensorX11(xd, self._screens, self._pushed, self._may_push)
         else:
             chosen = self._window_place()
             if self.bus is not None and "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
-                self.extension = GnomeExtension(self.bus, edge=self._pushed_gnome, key=self._extension_key,
+                self.extension = GnomeExtension(self.bus, key=self._extension_key,
                                                 button=self._extension_button, chosen=self._extension_chosen,
                                                 changed=self._extension_changed)
                 refresh_seen(self.bus)      # whether a log-out is still due after adding the extension
         self.card.place(chosen)
-        self.card.closed = self._closed
-        if self._edge is not None:
-            self._edge.start()
+        self.card.closed = self._setup_shown
+        self.card.waiting, self.card.waiting_over = self._page_waits, self._page_waits_no_more
 
-    def _closed(self) -> None:
-        if self._edge is not None:
-            self._edge.card_closed()
-        self._setup_shown()
+    def _page_waits(self, page: str, sentence: str) -> None:
+        """The card stays closed: the desktop's notification opens it on that page, and the icon is marked."""
+        self._change_status(ready=True)
+        if self.notifier:
+            self.notifier.send(f"waiting:{page}", "Harbor", sentence, info={"page": page}, urgent=True)
+
+    def _page_waits_no_more(self, page: str) -> None:
+        if self.notifier:
+            self.notifier.withdraw(f"waiting:{page}")
+        if not self.card.waiting_pages:
+            self._change_status(ready=False)
 
     def _setup_shown(self) -> None:
         """Setup left unfinished shows on the icon, with a way back to it in the menu."""
@@ -207,24 +208,6 @@ class App:
         GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, self._xd.fd, GLib.IOCondition.IN,
                               lambda *_: self._xd.dispatch() or True)
         return self._xd
-
-    def _screens(self) -> list:
-        from ..surface.dwell import Rect
-
-        monitors = Gdk.Display.get_default().get_monitors()
-        scale = self.card.window.get_scale_factor()
-        boxes = [monitors.get_item(i).get_geometry() for i in range(monitors.get_n_items())]
-        return [Rect(b.x * scale, b.y * scale, b.width * scale, b.height * scale) for b in boxes]
-
-    def _may_push(self) -> bool:
-        return not self.card.state.open and self.settings.get("edgePush", True) is not False
-
-    def _pushed(self, monitor: Any) -> None:
-        self.card.open("edge", monitor=monitor)
-
-    def _pushed_gnome(self, monitor: int) -> None:
-        if self._may_push():
-            self.card.open("edge", monitor=monitor)
 
     # ---- the GNOME extension
 
@@ -393,7 +376,7 @@ class App:
 
     def _working(self, working: bool) -> None:
         finished = self._status.working and not working
-        self._change_status(working=working, ready=finished and not self.card.state.open)
+        self._change_status(working=working, ready=(finished and not self.card.state.open) or bool(self.card.waiting_pages))
 
     # ---- hub events
 
