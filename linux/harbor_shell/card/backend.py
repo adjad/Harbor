@@ -275,8 +275,10 @@ class Service:
 
     def _run(self) -> None:
         while not self._closing:
-            problem = self._once()
+            # Taken before the start: a restart asked once the card has heard "ready", even before this
+            # thread got back here, is a new start, never told the answer to this one.
             again, self._again = self._again, None
+            problem = self._once()
             if again:
                 self._post(again, problem)
             if not problem:
