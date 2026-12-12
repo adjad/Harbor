@@ -490,10 +490,13 @@ def for_outbox(handler):
     return run
 
 
-def register() -> None:
+def register(checks: dict | None = None) -> None:
+    """Make these the Linux executors. `checks` gives a kind its can_run, which says whether an
+    account could do it now (service/linux/features/mail.py)."""
     from service.linux import executors
+    checks = checks or {}
     for kind, handler in HANDLERS.items():
         if kind in SENDS:                 # each one's provider calls commit.begin(), which asks begin()
-            executors.register(kind, for_outbox(handler), calls_begin=True)
+            executors.register(kind, for_outbox(handler), calls_begin=True, can_run=checks.get(kind))
         else:
-            executors.register(kind, handler)
+            executors.register(kind, handler, can_run=checks.get(kind))

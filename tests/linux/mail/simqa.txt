@@ -23,3 +23,4 @@ tests/test_linux_graph_send.py
 tests/test_linux_contacts_microsoft.py
 tests/test_linux_mail_scheduled.py
 tests/test_linux_mail_send_paths.py
+tests/test_linux_mail_can_run.py

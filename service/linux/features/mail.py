@@ -6,6 +6,7 @@ connected in Settings: Google, or any address over IMAP and SMTP.
 from __future__ import annotations
 
 import logging
+import threading
 
 AREA = "mail"
 # The executor kinds each tool needs. Read as text by service/linux/capabilities.py, so written out.
@@ -33,6 +34,17 @@ READS = ("view_emails", "summarize_emails", "triage_inbox", "scan_subscriptions"
          "save_email_attachment")
 SENDS = ("send_email", "reply_to_email", "forward_email")
 
+# Each executor kind -> the tool whose answer says whether it could work now (its can_run).
+RUNS_AS = {"send_email": "send_email", "prepare_email_reply": "reply_to_email", "reply_to_email": "reply_to_email",
+           "forward_email": "forward_email", "archive_email": "email_triage", "mark_email_read": "email_triage",
+           "flag_email": "email_triage"}
+# What tools() last found: tool -> whether an account could do it now. executors.ready() reads
+# it on the event loop, so a check opens no store, file or network itself. Empty until tools()
+# has answered, and after it failed: "not now".
+_could: dict[str, bool] = {}
+_known = threading.Lock()
+_turns = [0, 0]                 # tools() calls begun, and the newest whose answer is kept
+
 
 def _accounts() -> list:
     from service.providers.mail import accounts
@@ -45,7 +57,40 @@ def _none() -> str:
     return next(iter(reader.locked().values()), _CONNECT)
 
 
+def _check(tool: str):
+    def can_run() -> bool:
+        return _could.get(tool) is True
+    can_run.__name__ = f"can_run_{tool}"
+    return can_run
+
+
+# One function per kind, made once: registering again with the same check is allowed.
+CHECKS = {kind: _check(tool) for kind, tool in RUNS_AS.items()}
+
+
+def _keep(turn: int, could: dict[str, bool]) -> None:
+    """Keep this tools() answer for the checks, unless a later call's answer is already kept."""
+    global _could
+    with _known:
+        if turn > _turns[1]:
+            _turns[1] = turn
+            _could = could
+
+
 def tools() -> dict[str, str]:
+    with _known:
+        _turns[0] += 1
+        turn = _turns[0]
+    try:
+        answer = _answer()
+    except BaseException:
+        _keep(turn, {})           # it couldn't tell, so nothing could run
+        raise
+    _keep(turn, {tool: not answer[tool] for tool in set(RUNS_AS.values())})
+    return answer
+
+
+def _answer() -> dict[str, str]:
     from service.providers.mail.base import MODIFY, SEND
     found = _accounts()
     working = [a for a in found if not a.auth_expired]
@@ -79,7 +124,7 @@ def start(app) -> None:
     from service.linux import capabilities
     from service.providers.mail import draft, executor, reader, wording
     wording.apply()
-    executor.register()
+    executor.register(CHECKS)
     if "messages" in capabilities.features():
         capabilities.changed("messages")        # its scheduled sends can go by email from now on
     capabilities.background(reader.run(), "mail sync")

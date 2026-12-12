@@ -105,7 +105,7 @@ def test_messages_are_asked_again_once_email_can_be_sent(monkeypatch, there):
     monkeypatch.setattr(capabilities, "features", lambda: {"messages": SimpleNamespace()} if there else {})
     monkeypatch.setattr(capabilities, "changed", lambda area=None: order.append(area))
     monkeypatch.setattr(capabilities, "background", lambda coro, name: coro.close())
-    monkeypatch.setattr(executor, "register", lambda: order.append("registered"))
+    monkeypatch.setattr(executor, "register", lambda checks=None: order.append("registered"))
     monkeypatch.setattr(connect, "register", lambda: None)
     mail.start(None)
     assert order == (["registered", "messages"] if there else ["registered"])
