@@ -610,7 +610,7 @@ def test_a_send_that_breaks_is_unknown_only_after_it_began(box, monkeypatch, beg
 
 def test_every_send_declares_that_it_begins_and_nothing_else_does(monkeypatch):
     said = {}
-    monkeypatch.setattr(executors, "register", lambda kind, _handler, calls_begin=False: said.update({kind: calls_begin}))
+    monkeypatch.setattr(executors, "register", lambda kind, _handler, calls_begin=False, can_run=None: said.update({kind: calls_begin}))
     executor.register()
     assert {kind for kind, begins in said.items() if begins} == {"send_email", "reply_to_email", "forward_email"}
 
