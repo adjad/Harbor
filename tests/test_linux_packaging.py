@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -714,6 +715,12 @@ class _Home:
         tools.mkdir()
         (tools / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo ${FAKE_MACHINE:-x86_64}\n')
         (tools / "uname").chmod(0o755)
+        # What a desktop's update-desktop-database does: it writes the cache into the folder it is
+        # given. Here on every machine, so a computer's own copy never decides what a test sees.
+        (tools / "update-desktop-database").write_text(
+            '#!/bin/sh\nfor folder; do :; done\n[ -z "${MENU_LOG:-}" ] || echo "$folder" >> "$MENU_LOG"\n'
+            'printf \'[MIME Cache]\\n\' > "$folder/mimeinfo.cache"\n')
+        (tools / "update-desktop-database").chmod(0o755)
         if shutil.which("flock") is None:       # a Mac has none; the same lock on the same open folder
             (tools / "flock").write_text(f"""#!{sys.executable}
 import fcntl, sys, time
@@ -730,9 +737,10 @@ while True:
         self.env = {"PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
                     "HOME": str(self.path)}
 
-    def run(self, package: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["sh", str(package / "install.sh"), *args], capture_output=True, text=True,
-                              env={**self.env, **env}, timeout=60)
+    def run(self, package: Path, *args: str, umask: str = "0002", **env: str) -> subprocess.CompletedProcess:
+        # Under a desktop login's umask, 0002 on Ubuntu, unless a test asks for another.
+        return subprocess.run(["sh", "-c", f'umask {umask} && exec sh "$0" "$@"', str(package / "install.sh"), *args],
+                              capture_output=True, text=True, env={**self.env, **env}, timeout=60)
 
     def versions(self) -> list[str]:
         folder = self.data / "harbor" / "versions"
@@ -761,6 +769,34 @@ def test_install_copies_harbor_and_the_unpacked_folder_can_go(home, tmp_path):
     assert (home.data / "icons" / "hicolor" / "48x48" / "apps" / f"{APP}.png").is_file()
     # It ends with what this computer still needs.
     assert "ran doctor --brief" in result.stdout
+
+
+@pytest.mark.parametrize("umask", ["0002", "0022", "0077"])
+def test_harbors_folder_is_closed_to_other_accounts_whatever_the_umask(home, tmp_path, umask):
+    store = home.data / "harbor"
+    bin_mode = stat.S_IMODE(home.link.parent.stat().st_mode)
+    assert home.run(_fake_package(tmp_path), umask=umask).returncode == 0
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+    assert stat.S_IMODE(home.link.parent.stat().st_mode) == bin_mode, "~/.local/bin is shared and keeps its mode"
+
+
+def test_a_linked_folder_is_left_as_it_is_and_said_so(home, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    home.data.mkdir(parents=True, exist_ok=True)
+    (home.data / "harbor").symlink_to(elsewhere)
+    result = home.run(_fake_package(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "is a link, so its access is left as it is" in result.stderr
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755
+
+
+def test_an_update_closes_a_folder_an_older_install_left_open(home, tmp_path):
+    store = home.data / "harbor"
+    store.mkdir(parents=True)
+    store.chmod(0o775)
+    assert home.run(_fake_package(tmp_path)).returncode == 0
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
 
 
 def test_an_update_keeps_one_version_to_go_back_to(home, tmp_path):
@@ -880,6 +916,50 @@ def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
     result = home.run(package, "--uninstall")
     assert result.returncode == 0, result.stderr
     assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe/kept.db"]
+
+
+def test_uninstall_takes_away_the_menu_cache_the_install_made(home, tmp_path):
+    package = _fake_package(tmp_path)
+    cache = home.data / "applications" / "mimeinfo.cache"
+    assert home.run(package).returncode == 0 and cache.is_file()
+    assert home.run(package).returncode == 0, "an update keeps the record"
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert not cache.exists() and not log.exists()
+    assert home.left() == []
+
+
+def test_uninstall_keeps_a_menu_cache_that_was_there_and_makes_it_again(home, tmp_path):
+    package = _fake_package(tmp_path)
+    cache = home.data / "applications" / "mimeinfo.cache"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("the desktop's own\n")
+    assert home.run(package).returncode == 0
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert cache.is_file() and log.read_text() == f"{cache.parent}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache"]
+
+
+@pytest.mark.parametrize("where", ["other.desktop", "wine/Programs/notepad.desktop"])
+def test_uninstall_makes_the_cache_again_when_another_entry_came_since(home, tmp_path, where):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    applications = home.data / "applications"
+    other = applications / where
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text("[Desktop Entry]\nName=Other\n")
+    log = tmp_path / "menu.log"
+    assert home.run(package, "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert (applications / "mimeinfo.cache").is_file() and log.read_text() == f"{applications}\n"
+    assert home.left() == [".local/share/applications/mimeinfo.cache", f".local/share/applications/{where}"]
+
+
+def test_uninstall_with_nothing_installed_makes_no_cache(home, tmp_path):
+    log = tmp_path / "menu.log"
+    (home.data / "applications").mkdir(parents=True)
+    assert home.run(_fake_package(tmp_path), "--uninstall", MENU_LOG=str(log)).returncode == 0
+    assert not log.exists() and home.left() == []
 
 
 def _login_entry(home, command: str) -> Path:
