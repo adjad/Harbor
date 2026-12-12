@@ -13,10 +13,22 @@
 - Ask can sum up your day, read your day plan, say what is new across your accounts, and say how far back it can search
   each one. A source you haven't connected is named with what it needs.
 - With "Learn my routines" on, Ask can say what Harbor has learned about your habits, and you can correct it.
+- The Day: your week, today's events and tasks by the hour, what is still to fit, your reminders at their own times,
+  and a short check-in in the evening.
+- **Plan your day**, at the foot of the Day: your tasks (add, change, pin to a time, check off, remove with Undo), the
+  working hours for one day, and any of the next four weeks. The Mac has these in its Harbor window.
+- **Email my day plan**, in the same place: Harbor emails you a plan each day. You see an example, with the account it
+  goes out from, before you can turn it on, and you can pause it there.
+- **Make flash cards**, on school work in the Day, starts Study on the slides that cover it. The Mac calls it
+  "Review (15 min)".
+- The number of things due today shows beside Day and on the tray icon, also before you open the Day.
+- Turning on the daily email and deleting a reminder take a press only after they have been in sight for a moment, so
+  a double click on the button before them does nothing.
+- Different from the Mac: an event or reminder can't be opened in another app from the Day, an event can't be declined
+  there, and a day plan can't be reported as a problem yet. Moving an event opens Ask with the request filled in.
 - Every email account you connected counts when Harbor looks for things to do, not only Google's.
 - Harbor's Brief sentences name your calendar, reminders, mail and messages on Linux, not Apple's apps.
-- The Brief, Day and Emails pages come in a later change. This one holds the rules they follow, checked against the
-  Mac app's own answers.
+- The Brief and Emails pages come in a later change.
 
 ## Privacy
 
@@ -29,6 +41,11 @@
   it in `_render_sections`). Other background work on Linux starts Harbor's own engine only when nothing is running in
   it, and never stops one that is answering (service/engine/linux/runtime.py, `ensure_chat` and `Runtime._clear`).
   It doesn't rely on `idle.foreground_busy`, which only sees Harbor's own questions.
+- **Stored on this computer:** the last day plan, your tasks, what you put off or ignored, your check-in answers, in
+  Harbor's own folder, like the Mac version.
+- **The daily plan email** is off until you turn it on. It goes from your own account to your own address, and holds that
+  day's calendar, reminders, tasks and what Harbor found in your mail and texts.
+- **Make flash cards:** the slides go to Study, which uses the AI provider and key you set up there.
 - **Leaves this computer:** nothing with a model on this computer. If you chose a cloud model for everything, the Brief's
   material goes to that provider, as on the Mac, and now also while the window is closed: the background summary of your
   inbox sends your recent emails to it with no window open, as the owner decided for Everything. With a cloud model for
