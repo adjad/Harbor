@@ -53,7 +53,13 @@
         "size": 986833664,
         "sha256": "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
       },
-      "context": 16384
+      "context": 16384,
+      "shape": {
+        "layers": 35,
+        "context_max": 131072,
+        "kv_mb_per_1k": 6,
+        "lookup_mb": 1260
+      }
     },
     {
       "id": "gemma-4-E4B-it-qat-q4_0",
@@ -69,7 +75,13 @@
         "size": 991552256,
         "sha256": "7498a37cb619e55f2fcf87eb931f56e99389ed6d432e4c5c66110694c0d65578"
       },
-      "context": 16384
+      "context": 16384,
+      "shape": {
+        "layers": 42,
+        "context_max": 131072,
+        "kv_mb_per_1k": 16,
+        "lookup_mb": 1512
+      }
     }
   ],
   "embedding": {

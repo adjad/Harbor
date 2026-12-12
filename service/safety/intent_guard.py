@@ -531,7 +531,8 @@ def _answers_own_question(prompt: str, last_assistant: str) -> bool:
     return bool(_OPEN_QUESTION.match(question))
 
 
-def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assistant: str = "") -> str | None:
+def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assistant: str = "",
+            reply_before: str | None = None, forget_picked: dict | None = None) -> str | None:
     """Why this model-led call must not run, as a tool result, or None."""
     from service.router.model_led import effectful_call
     args = args if isinstance(args, dict) else {}
@@ -569,15 +570,34 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         return stop("the user asked to schedule it for later",
                     "Use schedule_send with the time they gave, or ask what time they meant.")
     if name == "forget":
+        # The loop offers forget only on this same rule (service/router/menu.forget_request);
+        # asked again here, at the call, so no other way in can skip it. `reply_before` is
+        # Harbor's reply right before this message, the only one a yes can answer.
+        from service.router.menu import FORGET_NOT_ASKED, forget_query_problem, forget_request
+        if forget_picked is not None:
+            return None     # bound to the one id the person picked from forget's own list (the loop)
+        named = forget_request(prompt, last_assistant if reply_before is None else reply_before)
+        if named is None:
+            return stop(FORGET_NOT_ASKED,
+                        "Answer what they said, and tell them how to ask if they seem to want something forgotten.")
         query = str(args.get("query") or "")
-        if _BROAD_FORGET.search(query) or _BROAD_FORGET.search(prompt):
-            return stop("forget removes one fact the user names; it cannot forget a whole source, topic "
-                        "or everything",
-                        "Tell the user that broad scope is not supported here, and offer to forget "
-                        "specific facts one by one (they can review memories with /memory).")
-        if not _words(query) & _words(said):
-            return stop("its query does not match what the user asked to forget",
-                        "Call forget with the user's own words for the fact, or ask which fact they mean.")
+        from service.utterance_shape import mask_quoted, quoted_spans
+        # "all" in quoted words ('forget the note "all hands at 9"') names the fact, not its scope.
+        reply = last_assistant if reply_before is None else reply_before
+        # Whole words, so "really" in a quote never makes "all" look quoted. The message and the object
+        # are checked with their quotes masked; only the model's query needs this.
+        quoted = set(re.findall(r"\w+", " ".join(t[a:b] for t in (prompt, reply) for a, b in quoted_spans(t)).casefold()))
+        broad = [m.group(0) for m in _BROAD_FORGET.finditer(query)
+                 if not set(re.findall(r"\w+", m.group(0).casefold())) <= quoted]
+        broad += [m.group(0) for t in (mask_quoted(named), mask_quoted(prompt)) for m in _BROAD_FORGET.finditer(t)]
+        if broad:
+            return stop("forget removes one fact at a time; it cannot forget a whole source, topic or everything",
+                        "Tell the user Harbor can forget one fact at a time, and offer to forget specific "
+                        "facts one by one (they can review memories with /memory).")
+        if why := forget_query_problem(query, named):
+            return stop(why, f"Call forget again with the words that name the fact in {named!r}, leaving out "
+                             "words like my, old or appointment and adding nothing, or ask which fact they mean.")
+        return None         # asked for in so many words: the checks below are for other deletions
     if name == "clear_memory" and not re.search(r"\b(?:clear|erase|wipe|delete)\s+(?:all\s+)?(?:of\s+)?"
                                                  r"(?:my\s+|your\s+)?memor", prompt, re.I):
         return stop("the user did not ask to erase all memory", "Ask the user what they want removed.")
