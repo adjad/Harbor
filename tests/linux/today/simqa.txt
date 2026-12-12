@@ -1,5 +1,7 @@
 tests/test_linux_brief_content.py
 tests/test_linux_brief_needs.py
+tests/test_linux_brief_page.py
+tests/test_linux_brief_ready.py
 tests/test_linux_brief_summary.py
 tests/test_linux_day_actions.py
 tests/test_linux_day_checkin.py
@@ -19,9 +21,10 @@ tests/test_linux_proactive_found.py
 tests/test_linux_proactive_host.py
 tests/test_linux_proactive_models.py
 tests/test_linux_proactive_wording.py
+tests/test_linux_today_shared.py
 tests/test_linux_unasked_runs.py
 tests/test_linux_today_tools.py
 tests/test_linux_quit_stops_background.py
 tests/test_linux_unasked_summary_outbound.py
 tests/test_linux_reset_writers.py
-tests/test_linux_today_shared.py
+tests/test_linux_settle.py
