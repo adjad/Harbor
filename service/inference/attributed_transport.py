@@ -1205,6 +1205,10 @@ def bundled_transport(base_url, api_key):
         # rule holds for these clients as for the main one. Anything aimed at its port
         # goes through the transport that checks who is listening and sends only the
         # launcher's key; a loopback address that is not exactly the engine's is refused there.
+        from service.engine.linux import managed
+        if managed():
+            from .linux_transport import OwnedEngineTransport, engine_for
+            return OwnedEngineTransport(base_url, quiet=True) if engine_for(url) else None
         try:
             port = httpx.URL(linux.engine_url()).port
         except linux.EngineSettingsError:

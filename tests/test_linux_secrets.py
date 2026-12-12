@@ -686,25 +686,6 @@ def test_half_a_character_in_a_passphrase_is_a_refusal_not_a_crash(client, ring,
         assert answer.status_code == 409
 
 
-def test_google_sign_in_is_refused_on_linux(monkeypatch):
-    from service import gmail_source, main
-    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
-
-    async def never(*args, **kwargs):
-        raise AssertionError("a sign-in was started")
-    monkeypatch.setattr(gmail_source, "begin_authorization", never)
-    for body in ({}, {"client_id": "invented"}, {"reconnect": "ann.fixture@example.test"}):
-        answer = asyncio.run(main.gmail_connect(body))
-        assert answer["ok"] is False and "Google" in answer["error"]
-
-
-def test_only_that_route_starts_a_google_sign_in():
-    """Another caller would need the same refusal."""
-    root = Path(S.__file__).resolve().parents[1]
-    callers = {str(p.relative_to(root)) for p in root.rglob("*.py") if "begin_authorization(" in p.read_text()}
-    assert callers == {"gmail_source.py", "main.py"}
-
-
 def test_the_file_routes(client, ring, crypto):
     ring.present = False
     assert client.get("/linux/secrets").json()["state"] == "setup"

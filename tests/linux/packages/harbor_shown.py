@@ -13,7 +13,7 @@ import sys
 from typing import NamedTuple
 
 TOP_BAR = 34                # a desktop's own clock may change between the two pictures
-LEAST = (300, 150)          # pixels; the card is 640 wide
+LEAST = (300, 100)          # pixels; the card is 640 wide, and its Search page 156 high, of which the top bar hides 26
 EDGE = 28                   # shadows, rounded corners and a title bar's buttons are left out
 COLOURS = 16                # smoothed text alone has more
 

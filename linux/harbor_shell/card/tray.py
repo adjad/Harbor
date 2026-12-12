@@ -171,6 +171,7 @@ class Tray:
         self._owned = self._present = self._registered = False
         self._timer = 0
         self._closed = False
+        self._shown = True
         self._model = MenuModel()
         self._model.update(self._items())
         self._name = f"{ITEM_IFACE}-{os.getpid()}-1"
@@ -205,6 +206,16 @@ class Tray:
             self._reduced = reduced
             self._sync_pulse()
             self._icon_changed()
+
+    def set_shown(self, shown: bool) -> None:
+        """Out of sight while GNOME's own button for Harbor is in the same bar."""
+        if shown != self._shown:
+            self._shown = shown
+            self._emit(ITEM_PATH, ITEM_IFACE, "NewStatus", ("(s)", (self._visible(),)))
+            self._properties_changed(["Status"])
+
+    def _visible(self) -> str:
+        return "Active" if self._shown else "Passive"
 
     def refresh_menu(self) -> None:
         if self._model.update(self._items()):
@@ -264,7 +275,7 @@ class Tray:
                 self._set_hosted(False)
                 return
             self._set_hosted(True)
-            self._emit(ITEM_PATH, ITEM_IFACE, "NewStatus", ("(s)", ("Active",)))
+            self._emit(ITEM_PATH, ITEM_IFACE, "NewStatus", ("(s)", (self._visible(),)))
 
         self._conn.call(WATCHER, WATCHER_PATH, WATCHER, "RegisterStatusNotifierItem",
                         GLib.Variant("(s)", (self._name,)), None, Gio.DBusCallFlags.NONE, -1, None, done)
@@ -334,7 +345,7 @@ class Tray:
 
         return {
             "Category": lambda: V("s", "ApplicationStatus"), "Id": lambda: V("s", "harbor"),
-            "Title": lambda: V("s", "Harbor"), "Status": lambda: V("s", "Active"),
+            "Title": lambda: V("s", "Harbor"), "Status": lambda: V("s", self._visible()),
             "WindowId": lambda: V("i", 0), "IconName": lambda: V("s", ""),
             "IconPixmap": lambda: pixels(self._pixmaps()),
             "OverlayIconName": lambda: V("s", ""), "OverlayIconPixmap": lambda: pixels([]),

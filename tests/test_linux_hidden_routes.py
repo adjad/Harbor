@@ -788,8 +788,23 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
         "POST /linux/local_port": "Only the card may open the port (peers.is_shell). Anything with the app key may "
                                   "close it, which is always safe.",
     },
-    # calendar, reminders, notes and timers
-    "calendar": set(),
+    # calendar, reminders, notes and timers. "The person's own choice": only Harbor's own
+    # windows can call it, with this launch's app key, and no tool does the same.
+    "calendar": {
+        "POST /providers/calendar/caldav": "The person's own choice: signs in to the server they typed, and saves the password only in the secrets store.",
+        "POST /providers/calendar/address": "The person's own choice: a calendar link Harbor only reads; https only, and never shown again.",
+        "POST /providers/calendar/folder": "The person's own choice: a folder of calendar files Harbor only reads.",
+        "POST /providers/calendar/evolution": "The person's own choice: this computer's calendars, which Harbor only reads.",
+        "DELETE /providers/calendar/accounts/{key}": "The person's own choice: forgets the account here; nothing on the server changes.",
+        "POST /providers/calendar/default": "The person's own choice of where new events go; adding one still needs the tool.",
+        "POST /providers/calendar/shown": "The person's own choice of which calendars Harbor reads.",
+        "POST /providers/calendar/day": "The person's own choice: Day's blocks in a calendar, off until then; it changes only events Harbor made.",
+        "POST /providers/reminders/sync": "The person's own choice: the to-do list to keep reminders the same as, off until then.",
+        "POST /providers/reminders/{reminder_id}/snooze": "Refused with update_reminder's reason while that tool is hidden.",
+        "POST /providers/reminders/{reminder_id}/repeat": "Refused with update_reminder's reason while that tool is hidden.",
+        "POST /providers/notes": "The person's own choice of a notes folder; it can make one empty folder and writes no note.",
+        "DELETE /providers/notes": "The person's own choice: forgets the folder and never touches a file in it.",
+    },
     # mail and contacts
     "mail": set(),
     # messages, browser and phone
@@ -812,8 +827,22 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "pages": set(),
     # Brief, Day and Emails
     "today": set(),
-    # service/engine/linux
-    "engine": set(),
+    # service/engine/linux. None does a tool's work: no hidden tool loads, downloads or removes a
+    # model. Each needs this launch's app key, like every route.
+    "engine": {
+        "POST /engine/linux/choice":
+            "Saves which pinned model and which device to use.",
+        "POST /engine/linux/download":
+            "Fetches a pinned model the person picked, by its id only.",
+        "POST /engine/linux/download/stop":
+            "Stops that download; what arrived is kept for later.",
+        "POST /engine/linux/test":
+            "Forgets the speed results, so the devices are tested again.",
+        "POST /engine/linux/unload":
+            "Stops the engine; the next question starts it again.",
+        "DELETE /engine/linux/models/{model_id}":
+            "Deletes a downloaded pinned model, by its id only.",
+    },
     # the card
     "shell": set(),
 }
@@ -839,7 +868,9 @@ def _linux_only_changes(before: str = "") -> set[str]:
     def changes(routes) -> set[str]:
         return {f"{method} {path}" for path, methods in routes for method in methods
                 if method not in {"GET", "HEAD", "OPTIONS"}}
+    # Started as the launcher starts it: the engine's routes exist only when the service owns the engine.
     done = subprocess.run([sys.executable, "-c", _AS_LINUX % before], cwd=Path(__file__).resolve().parent.parent,
+                          env={**os.environ, "HARBOR_ENGINE_OWNER": "service"},
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     return changes(json.loads(done.stdout.splitlines()[-1])) - changes(

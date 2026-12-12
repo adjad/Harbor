@@ -16,10 +16,12 @@ these need no new permission prompt.
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import time
 
+from service import hostplatform
 from service.tools.registry import not_done, register
 
 _TIMEOUT = 25
@@ -181,6 +183,8 @@ def create_note(title: str, body: str = "", folder: str = "",
                         question="What should the note be called?")
 
     body = _split_one_list_line(body)
+    if hostplatform.IS_LINUX:
+        return _linux_create(title, body, folder, checklist)
     if checklist and body.strip():
         items = "".join(f"<li>{_html(_item_text(ln))}</li>"
                         for ln in body.splitlines() if ln.strip())
@@ -256,6 +260,8 @@ def append_note(title: str, text: str, bullet: bool = False) -> str:
     if not text:
         return not_done("(error: append_note needs `text` to add.)",
                         question="What should I add to the note?")
+    if hostplatform.IS_LINUX:
+        return _linux_append(title, text)
 
     # Matching happens INSIDE AppleScript rather than by listing every note and
     # filtering here: the note bodies are the user's personal content and there
@@ -332,6 +338,10 @@ def delete_note_reason(title: str, folder: str = "") -> str:
     title = " ".join(str(title or "").split())[:120]
     folder = " ".join(str(folder or "").split())[:80]
     where = f"from the “{folder}” folder" if folder else "from Notes"
+    if hostplatform.IS_LINUX:
+        where = f"from the “{folder}” folder" if folder else "from your notes folder"
+        return (f"deletes the note “{title}” {where}. It goes to the Trash, "
+                "where you can restore it — always confirmed")
     return (f"deletes the note “{title}” {where}. Notes keeps it in Recently "
             "Deleted for 30 days — always confirmed")
 
@@ -340,6 +350,8 @@ def _find_notes(title: str, folder: str):
     """Notes whose title is exactly `title` (case-insensitive), outside
     Recently Deleted: a list of (note id, folder id, folder name, title), or
     "NOFOLDER", or an error string."""
+    if hostplatform.IS_LINUX:
+        return _linux_find(title, folder)
     row = ('    set out to out & (id of n) & tab & (id of f) & tab & (name of f) '
            '& tab & (name of n) & linefeed\n')
     if folder:
@@ -468,6 +480,8 @@ def delete_note(title: str, folder: str = "") -> str:
                                  f"Which folder is the one to delete in?\n{listed}")
 
     note_id, folder_id, folder_name, name = hits[0]
+    if hostplatform.IS_LINUX:
+        return _linux_delete(note_id, folder_name, name)
     p = _osa(f'tell application "Notes"\n'
              f'  delete note id "{_esc(note_id)}"\n'
              f'  return "OK"\n'
@@ -520,3 +534,117 @@ def delete_note(title: str, folder: str = "") -> str:
                 "Check Notes before trying again.)")
     return (f"Deleted the note “{name}” from {folder_name}. "
             "Notes keeps it in Recently Deleted for 30 days.")
+
+
+# --- Linux: the same tools over a folder of Markdown files -------------------
+
+def _md_body(text: str) -> str:
+    """Plain Markdown: list markers become "- " or "N. ", other lines stay."""
+    out = []
+    for line in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m_b, m_n = _BULLET.match(line), _NUMBERED.match(line)
+        if m_b:
+            out.append(f"- {m_b.group(1).strip()}")
+        elif m_n:
+            number = re.match(r"\s*(\d+)", line).group(1)
+            out.append(f"{number}. {m_n.group(1).strip()}")
+        else:
+            out.append(line.rstrip())
+    return "\n".join(out)
+
+
+def _linux_unavailable() -> str:
+    from service.providers.notes import folder as nf
+    state, _kind, sentence = nf.quick_state()
+    return sentence if state != "ok" else ""
+
+
+def _linux_create(title: str, body: str, folder: str, checklist: bool) -> str:
+    from service.providers.notes import folder as nf
+    if (why := _linux_unavailable()):
+        return not_done(why)
+    if checklist and body.strip():
+        text = "\n".join(f"- [ ] {nf.item_text(ln)}" for ln in body.splitlines() if ln.strip())
+    else:
+        text = _md_body(body)
+    folder = folder.strip()
+    try:
+        made = nf.create(folder, title, nf.render_note(title, text))
+    except nf.FolderMissing:
+        return not_done(f"(There's no notes folder called {folder!r}. "
+                        f"Leave `folder` out to use the default folder.)",
+                        question=f"There's no notes folder called “{folder}”, so I didn't create the note. "
+                                 "Should I use the default folder?")
+    except nf.WriteUnknown as e:
+        _changed()
+        return f"({e})"
+    except nf.NotesFolderError as e:
+        return not_done(str(e))
+    _changed()
+    kind = "checklist" if checklist else "note"
+    where = f" in the “{made.folder}” folder" if made.folder else " in your notes folder"
+    return f"Created the {kind} \"{title}\"{where}."
+
+
+def _linux_append(title: str, text: str) -> str:
+    from service.providers.notes import folder as nf
+    if (why := _linux_unavailable()):
+        return not_done(why)
+    hits = nf.find_by_title(title)
+    if len(hits) > 1:
+        exact = [h for h in hits if h.title.casefold() == title.casefold()]
+        if len(exact) == 1:
+            hits = exact
+    if not hits:
+        return not_done(f"No note has {title!r} in its title. Use create_note to start one.",
+                        question=f"I couldn't find a note called “{title}”, so nothing was added. "
+                                 "Should I start a new one?")
+    if len(hits) > 1:
+        listed = "\n".join(f"  - {h.title}" + (f" ({h.folder})" if h.folder else "") for h in hits[:8])
+        return not_done(f"Several notes match {title!r} — which one?\n{listed}",
+                        question=f"Several notes match “{title}”, so nothing was added. Which one?\n{listed}")
+    note = hits[0]
+    try:
+        nf.append(note, _md_body(text))
+    except nf.WriteUnknown as e:
+        _changed()
+        return f"({e})"
+    except nf.NotesFolderError as e:
+        return not_done(str(e))
+    _changed()
+    return f"Added it to \"{note.title}\"."
+
+
+def _linux_find(title: str, folder: str):
+    """The same answer _find_notes gives: (id, folder id, folder, title) rows,
+    "NOFOLDER", or an error string."""
+    from service.providers.notes import folder as nf
+    if (why := _linux_unavailable()):
+        return why
+    label = ""
+    if folder:
+        try:
+            label = nf.resolve_folder(folder)[2]
+        except nf.FolderMissing:
+            return "NOFOLDER"
+        except nf.NotesFolderError as e:
+            return str(e)
+    hits = nf.find_by_title(title, folder=label, exact=True)
+    return [(json.dumps([h.root, list(h.parts), h.name]), h.folder, h.folder, h.title) for h in hits]
+
+
+def _linux_delete(note_id: str, folder_name: str, name: str) -> str:
+    from service.providers.notes import folder as nf
+    from service.providers.notes.trash import TrashRefused
+    root, parts, file_name = json.loads(note_id)
+    ref = nf.NoteRef(root, tuple(parts), file_name, name, folder_name, 0.0)
+    try:
+        nf.trash_note(ref)
+    except (TrashRefused, nf.NotesFolderError) as e:
+        # Both stop before anything is moved.
+        return not_done(f"{e} Nothing was deleted.")
+    _changed()
+    if nf.note_exists(ref):
+        return (f"(couldn't confirm the delete: “{name}” is still in its folder. "
+                "Look in your notes folder and the Trash before trying again.)")
+    return f"Moved the note “{name}” to the Trash."
