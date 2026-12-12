@@ -10,6 +10,14 @@ It keeps no results, changes no setting, and reports no names, paths or addresse
 
 `--memory` instead measures what each model takes on the processor with its 16k context full,
 beside what Harbor counts on before it loads one (choose.system_need_mb).
+
+`--paste` is for someone sending the result back by hand. It downloads nothing and sends nothing
+(the engine runs with --offline): it tests the models Harbor already has, refuses while Harbor's
+own engine is running, and ends with one block to paste, with the home folder shown as "~".
+On an installed Harbor, one command runs it from wherever `harbor` is:
+
+    cd "$(dirname "$(readlink -f "$(command -v harbor)")")/../lib/harbor/backend" && \
+      PYTHONPATH=../site-packages ../python/bin/python3 -B -m service.engine.linux.report --paste
 """
 from __future__ import annotations
 
@@ -216,6 +224,41 @@ def _measure_memory(pinned, now, options, report: dict) -> int:
     return 0 if report["memory"] and all(row["ok"] for row in report["memory"]) else 1
 
 
+PASTE_START = "----- Harbor hardware report: paste everything from this line -----"
+PASTE_END = "----- to this line -----"
+
+
+def paste_block(report: dict, home: str = str(Path.home())) -> str:
+    """The report as one block to copy, with the home folder written "~"."""
+    text = json.dumps(report, separators=(",", ":"), sort_keys=True)
+    if home and home != "/":
+        text = text.replace(json.dumps(home)[1:-1], "~")
+    return f"{PASTE_START}\n{text}\n{PASTE_END}"
+
+
+def engines_running(run: Path | None = None) -> list[str]:
+    """Harbor's own engines that are running now, from the records the service keeps beside
+    their sockets. Only read: nothing is stopped or removed."""
+    found = []
+    try:
+        folder = run or layout.shell("paths").runtime_dir() / "engine"
+        records = sorted(folder.glob("*.pid"))
+    except OSError:
+        return found
+    for record in records:
+        try:
+            pid_record = json.loads(record.read_text())
+            pid, started = int(pid_record["pid"]), str(pid_record["started"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        try:
+            if started and process.start_time(pid) == started:
+                found.append(record.stem)
+        except OSError:
+            continue
+    return found
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="measure.sh", description=__doc__.split("\n\n")[0])
     parser.add_argument("--models", choices=("small", "all"), default="small",
@@ -224,9 +267,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--memory", action="store_true",
                         help="measure only what both models take on the processor (9 GB of downloads)")
     parser.add_argument("--json", type=Path, help="also write the report as JSON")
+    parser.add_argument("--paste", action="store_true",
+                        help="download nothing, test the models already here, and end with a block to paste back")
     options = parser.parse_args(argv)
+    if options.paste:
+        options.no_download, options.models = True, "all"
+        if running := engines_running():
+            _say("Harbor's engine is running (" + ", ".join(running) + "). Quit Harbor first, then run this again: "
+                 "two engines at once would measure each other and could run out of memory.")
+            return 2
+    report: dict = {}
+    try:
+        return _measure(options, report)
+    finally:
+        if options.paste and report:
+            _say("\n" + paste_block(report))
+
+
+def _measure(options, report: dict) -> int:
     pinned, now = layout.lock(), memory.read()
-    report: dict = {"engine": pinned.engine_tag, "when": time.strftime("%Y-%m-%d"), "computer": _computer()}
+    report.update({"engine": pinned.engine_tag, "when": time.strftime("%Y-%m-%d"), "computer": _computer()})
     _say("Close Harbor and other heavy programs first. This takes a few minutes.\n")
     for name, value in report["computer"].items():
         _say(f"{name.replace('_', ' '):>16}: {value}")
@@ -250,6 +310,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not options.no_download:
         _fetch([pinned.selftest.file, *(model.file for model in models)])
+    missing = [model.label for model in models if not layout.installed(model.file)]
+    if missing:
+        report["not_downloaded"] = missing
+        _say("\nNot downloaded yet, so not tested: " + ", ".join(missing) + ". Open Harbor once and let it "
+             "download its model, then run this again.")
     speeds, refused, report["results"] = {}, set(), []
     with tempfile.TemporaryDirectory(prefix="hb", dir=layout.run_dir()) as name:  # sockets: a short, private folder
         folder = Path(name)
