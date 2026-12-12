@@ -214,7 +214,7 @@ def test_the_distributions_images_are_pinned_and_the_nightly_run_takes_the_newes
     script = (folder / "try_all.sh").read_text()
     pins = dict(line.split() for line in (folder / "images.txt").read_text().splitlines() if line and line[0] != "#")
     used = re.search(r"set -- (.+)", script)[1].split()
-    assert set(used) == set(pins) and len(used) == 5
+    assert set(used) == set(pins) and len(used) == 6
     for tag, pin in pins.items():
         assert re.fullmatch(re.escape(tag.split(":")[0]) + r"@sha256:[0-9a-f]{64}", pin), pin
     function = re.search(r"^pinned\(\) \{.*?^\}", script, re.M | re.S)[0]
