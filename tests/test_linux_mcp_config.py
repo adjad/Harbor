@@ -7,11 +7,12 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from service import hostplatform, mcp
+from service import hostplatform, mcp, mcp_file
 from service.linux.features import mcp as area
 
 CONFIG = {"servers": {"invented": {"command": "synthetic-never-started", "trusted_read_only": ["search"]}}}
@@ -22,6 +23,7 @@ ME, OTHER = "pat", "sam"
 def config(tmp_path, monkeypatch):
     path = tmp_path / "mcp.json"
     monkeypatch.setattr(mcp, "CONFIG_PATH", path)
+    monkeypatch.setattr(mcp_file, "CONFIG_PATH", path)
     monkeypatch.setattr(mcp, "manager", mcp.MCPManager())
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
     return path
@@ -111,8 +113,8 @@ def test_group_write_is_refused_unless_the_group_is_the_persons_own(config, monk
         accounts(monkeypatch)
         monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     assert mcp._read_owned_config(config) is None and mcp.MCPManager()._read_config() == {}
-    assert mcp.config_problem() == (f"Other accounts can change {mcp._shown(config)}, so Harbor doesn't use it. "
-                                    f"Run: chmod 600 {mcp._shown(config)}")
+    assert mcp.config_problem() == (f"Other accounts can change {mcp_file.shown(config)}, so Harbor doesn't use it. "
+                                    f"Run: chmod 600 {mcp_file.shown(config)}")
     assert started() == []
 
 
@@ -131,7 +133,7 @@ def test_a_file_of_another_account_is_refused(config, monkeypatch):
     real = os.getuid()
     monkeypatch.setattr(os, "getuid", lambda: real + 1)
     assert mcp._read_owned_config(config) is None
-    assert mcp.config_problem() == f"{mcp._shown(config)} belongs to another account, so Harbor doesn't use it."
+    assert mcp.config_problem() == f"{mcp_file.shown(config)} belongs to another account, so Harbor doesn't use it."
 
 
 def test_a_link_is_refused_and_a_missing_file_is_no_problem(config, tmp_path, monkeypatch):
@@ -141,12 +143,12 @@ def test_a_link_is_refused_and_a_missing_file_is_no_problem(config, tmp_path, mo
     accounts(monkeypatch)
     config.symlink_to(target)
     assert mcp._read_owned_config(config) is None
-    assert mcp.config_problem() == f"{mcp._shown(config)} is a link to another file, so Harbor doesn't use it. Put the file itself there."
+    assert mcp.config_problem() == f"{mcp_file.shown(config)} is a link to another file, so Harbor doesn't use it. Put the file itself there."
 
 
 def test_the_path_is_shown_as_typed_under_home(monkeypatch, tmp_path):
-    monkeypatch.setattr(mcp.Path, "home", classmethod(lambda cls: tmp_path))
-    assert mcp._shown(tmp_path / ".moe" / "mcp.json") == "~/.moe/mcp.json"
+    monkeypatch.setattr(mcp_file.Path, "home", classmethod(lambda cls: tmp_path))
+    assert mcp_file.shown(tmp_path / ".moe" / "mcp.json") == "~/.moe/mcp.json"
 
 
 @pytest.mark.parametrize("text, said", [("{", "isn't valid JSON"), ('{"servers": []}', 'has no "servers" list')])
@@ -158,6 +160,27 @@ def test_a_broken_file_is_named(config, monkeypatch, text, said):
 
 # --- harbor doctor --------------------------------------------------------------------------------
 
+def test_doctor_only_looks_a_fresh_home_keeps_no_data_folder(tmp_path):
+    """Doctor runs the area in a new process. Asking it must not create ~/.moe, open a
+    store, or import the MCP manager (whose imports do both)."""
+    import subprocess
+    home = tmp_path / "home"
+    home.mkdir()
+    probe = ("import json, sys; from service.linux.features import mcp as area; rows = area.doctor(); "
+             "print(json.dumps([rows, sorted(m for m in sys.modules if m in ('service.mcp', 'service.tools.registry'))]))")
+    env = {key: value for key, value in os.environ.items() if key not in ("HARBOR_HOME", "MOE_DIR")}
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
+               XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"))
+    done = subprocess.run([sys.executable, "-c", probe], cwd=Path(area.__file__).parents[3],
+                          env=env, capture_output=True, text=True, timeout=60)
+    if done.returncode and "Operation not permitted" in done.stderr:
+        pytest.skip("this run allows no new process")
+    assert done.returncode == 0, done.stderr[-2000:]
+    rows, imported = json.loads(done.stdout.strip().splitlines()[-1])
+    assert rows == [["MCP servers", "ok", "None are set up. Harbor starts the servers listed in ~/.moe/mcp.json."]]
+    assert imported == [] and os.listdir(home) == []
+
+
 def test_the_area_is_found_and_declares_no_tools():
     from service.linux import capabilities
     assert capabilities.declared_in(open(area.__file__).read()) == {}
@@ -165,14 +188,14 @@ def test_the_area_is_found_and_declares_no_tools():
 
 
 def test_doctor_with_no_file(config):
-    assert area.doctor() == [("MCP servers", "ok", f"None are set up. Harbor starts the servers listed in {mcp._shown(config)}.")]
+    assert area.doctor() == [("MCP servers", "ok", f"None are set up. Harbor starts the servers listed in {mcp_file.shown(config)}.")]
 
 
 def test_doctor_names_a_refused_file(config, monkeypatch):
     written(config, 0o664)
     accounts(monkeypatch, group="users")
     name, state, said = area.doctor()[0]
-    assert (name, state) == ("MCP servers", "missing") and said.endswith(f"Run: chmod 600 {mcp._shown(config)}")
+    assert (name, state) == ("MCP servers", "missing") and said.endswith(f"Run: chmod 600 {mcp_file.shown(config)}")
 
 
 def own(config, servers):
@@ -197,9 +220,9 @@ def test_doctor_says_only_what_the_file_says(config):
 @pytest.mark.parametrize("entry", ["npx notion", ["npx"], None, 5])
 def test_an_entry_that_isnt_a_server_is_named(config, entry):
     own(config, {"good": {"command": "x"}, "broken": entry})
-    said = f"Harbor can't read “broken” in {mcp._shown(config)}, so it doesn't start it."
+    said = f"Harbor can't read “broken” in {mcp_file.shown(config)}, so it doesn't start it."
     assert mcp.config_problem() == said
     assert area.doctor() == [("MCP servers", "limited", f"1 server set up. {said}")]
     own(config, {"broken": entry, "also": 1})
-    assert mcp.config_problem() == f"Harbor can't read “broken”, “also” in {mcp._shown(config)}, so it doesn't start them."
+    assert mcp.config_problem() == f"Harbor can't read “broken”, “also” in {mcp_file.shown(config)}, so it doesn't start them."
     assert area.doctor()[0][1] == "missing"
