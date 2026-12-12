@@ -79,7 +79,10 @@ def test_the_mode_route_says_why_and_saves_nothing(linux, monkeypatch):
 
     from service import main
     monkeypatch.setattr(main, "_require_harbor_app", lambda *a: None)
-    assert "full_access_unavailable" not in asyncio.run(main.get_mode())
+    assert asyncio.run(main.get_mode())["full_access_unavailable"] == ""
+    with monkeypatch.context() as patch:
+        patch.setattr(hostplatform, "IS_LINUX", False)
+        assert set(asyncio.run(main.get_mode())) == {"read_only", "full_access"}
     fake_sandbox(monkeypatch, False)
     assert asyncio.run(main.get_mode())["full_access_unavailable"].endswith(".")
     with pytest.raises(HTTPException) as caught:

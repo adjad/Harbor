@@ -7,6 +7,7 @@ through a small interpreter, and the command lines are read.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import os
@@ -713,6 +714,41 @@ def test_only_files_for_an_office_program_get_a_folder_to_write(ready, monkeypat
     assert not Path(seen[0]).exists() and not Path(seen[1]).exists()
 
 
+def test_a_reader_works_inside_harbor_s_own_folder(ready, monkeypatch, tmp_path):
+    """When the vault is on, that is the only folder encrypted: pictures and sound cut from a
+    private document must not wait for the reader in ~/.cache."""
+    from service import paths
+    monkeypatch.setattr(paths, "MOE_DIR", tmp_path / "moe")
+    root = S.work_root()
+    assert root == tmp_path / "moe" / "reader-work" and root.stat().st_mode & 0o777 == 0o700
+    assert any(root.is_relative_to(hidden) for hidden in S.data_roots())     # no command sees it
+
+
+
+def test_what_readers_left_behind_goes_at_the_start_and_nothing_else(linux, monkeypatch, tmp_path):
+    from service import paths
+    monkeypatch.setattr(paths, "MOE_DIR", tmp_path / "moe")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    old = tmp_path / "cache" / "harbor" / "work" / "harbor-document-x"
+    old.mkdir(parents=True)
+    (old / "page-1.png").write_text("invented")
+    (tmp_path / "cache" / "harbor" / "other").mkdir()
+    left = S.work_root() / "harbor-document-y"
+    left.mkdir()
+    (left / "sound.wav").write_text("invented")
+    elsewhere = tmp_path / "theirs"
+    elsewhere.mkdir()
+    (elsewhere / "keep").write_text("invented")
+    (S.work_root() / "a link").symlink_to(elsewhere)
+    S.forget_old_work()
+    assert not (tmp_path / "cache" / "harbor" / "work").exists() and (tmp_path / "cache" / "harbor" / "other").exists()
+    assert list(S.work_root().iterdir()) == [] and (elsewhere / "keep").exists()
+    S.forget_old_work()                                 # nothing there is no error
+    (tmp_path / "cache" / "harbor" / "work").symlink_to(elsewhere)
+    S.forget_old_work()
+    assert not (tmp_path / "cache" / "harbor" / "work").is_symlink() and (elsewhere / "keep").exists()
+
+
 def _skill_run(home):
     from service.skills import tools
     folder = home / "skill"
@@ -768,11 +804,11 @@ def test_skills_held_back_are_read_again_once_the_sandbox_is_proven(linux, monke
         await asyncio.to_thread(S.check)                    # proven, on another thread
         await asyncio.sleep(0)
     asyncio.run(scenario())
-    assert started == ["sandbox check", "skills after the sandbox"]
+    assert started == ["old reader folders", "sandbox check", "skills after the sandbox"]
     monkeypatch.setattr(tools, "held_back", False)
     monkeypatch.setattr(S, "_found", None)
     S.check()
-    assert started == ["sandbox check", "skills after the sandbox"]       # nothing was held back
+    assert started == ["old reader folders", "sandbox check", "skills after the sandbox"]       # nothing was held back
 
 
 def test_full_access_never_waits_for_the_sandbox_to_be_proven(linux, monkeypatch):
@@ -1188,6 +1224,27 @@ def test_a_trial_cut_short_leaves_no_process_behind(tmp_path, monkeypatch):
         time.sleep(0.05)
     else:
         pytest.fail("the trial's own child outlived it")
+
+
+def test_a_trial_cut_short_is_not_held_by_a_process_outside_its_group(tmp_path, monkeypatch):
+    """Something in another session that keeps the trial's output open can't make the check wait."""
+    import signal
+    import time
+    pid = tmp_path / "pid"
+    outside = ("import subprocess, sys, time; "
+               "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True); "
+               f"open({str(pid)!r}, 'w').write(str(p.pid)); time.sleep(30)")
+    monkeypatch.setattr(S, "_until", time.monotonic() + 1.5)
+    monkeypatch.setattr(S, "_REAP_S", 0.3)
+    started = time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            S._run_child([sys.executable, "-c", outside])
+        assert time.monotonic() - started < 5        # the output still open didn't keep it waiting
+    finally:
+        if pid.exists():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 def test_a_trial_cut_short_leaves_no_folder_behind(ready, tmp_path, monkeypatch):

@@ -1146,6 +1146,9 @@ ADDITIONAL_FULL_TESTS = {
     # The Linux safety policy: what asks, what is refused, and when Full access is offered.
     "tests/test_linux_policy.py",
     "tests/test_linux_policy_choices.py",
+    # The Linux vault, against a stand-in gocryptfs and a stand-in password store.
+    "tests/test_linux_vault.py",
+    "tests/test_linux_vault_crashes.py",
     # Linux Interface 1: fake feature files, executors over a tmp store and hub; no D-Bus or socket.
     "tests/test_linux_capabilities.py",
     "tests/test_linux_dirs.py",

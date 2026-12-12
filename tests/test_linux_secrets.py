@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -28,7 +29,7 @@ class FakeRing:
 
     def __init__(self):
         self.items, self.locked, self.has_default, self.present = [], False, True, True
-        self.dismiss = self.corrupt = False
+        self.dismiss = self.corrupt = self.stuck = False
         self.prompts = 0
         self.hang: threading.Event | None = None
         ring = self
@@ -60,7 +61,14 @@ class FakeRing:
             def get_modified(self):
                 return self.modified
 
+            def get_attributes(self):
+                return dict(self.attributes)
+
             def delete(self):
+                if ring.stuck:
+                    return
+                if ring.locked:
+                    raise Locked("locked")
                 ring.items.remove(self)
 
         class Collection:
@@ -688,3 +696,168 @@ def test_the_file_routes(client, ring, crypto):
     assert client.post("/linux/secrets/unlock", json={"passphrase": PASSPHRASE}).json()["state"] == "ready"
     assert client.post("/linux/secrets/unlock", content=b"{" * 9).status_code == 400
     assert client.post("/linux/secrets/unlock", content=b"x" * 20000).status_code == 413
+
+
+# --- Reset Harbor -----------------------------------------------------------------------
+
+def _save_three():
+    S.set("com.harbor.assistant.mail", "a", "invented-mail", "Harbor mail password")
+    S.set("com.harbor.assistant.calendar", "b", "invented-calendar", "CalDAV")
+    S.set(S.VAULT_SERVICE, "vault-key-v1", "invented-vault", "Harbor vault key")
+
+
+def _vault_folder(*inside: str) -> Path:
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True)
+    for name in inside or ("vault.json",):
+        (folder / name).mkdir() if name.startswith("cipher") else (folder / name).write_text("{}")
+    return folder
+
+
+def test_reset_deletes_what_every_part_saved_and_nobody_elses(ring):
+    _save_three()
+    other = ring.Item({"xdg:schema": "org.example.Other", "application": "other"}, b"theirs", "Other", 9)
+    ring.items.append(other)
+    assert all(item.label.startswith("Harbor") for item in ring.items if item is not other)
+    assert S.erase_all() == []
+    assert ring.items == [other]
+    assert not S._keyring_used() and ring.prompts == 0
+    assert S.erase_all() == []                                  # nothing left to do
+
+
+@pytest.mark.parametrize("inside", ["vault.json", "cipher", "cipher-being-deleted"])
+def test_reset_keeps_the_key_of_an_encrypted_folder_that_stays(ring, inside):
+    _vault_folder(inside)
+    _save_three()
+    assert S.erase_all() == []
+    assert [item.attributes["service"] for item in ring.items] == [S.VAULT_SERVICE]
+    assert S._keyring_used()
+    assert S.get(S.VAULT_SERVICE, "vault-key-v1") == "invented-vault"
+
+
+@pytest.mark.parametrize("state", ["locked", "stuck", "absent", "no default"])
+def test_reset_says_what_it_could_not_delete(ring, state):
+    _save_three()
+    if state == "absent":
+        ring.present = False
+    elif state == "no default":
+        ring.has_default = False
+    else:
+        setattr(ring, state, True)
+    assert S.erase_all() == [S.LEFT_IN_KEYRING]
+    assert len(ring.items) == 3 and S._keyring_used() and ring.prompts == 0
+
+
+@pytest.mark.parametrize("left", [(), ("new-key-required",), ("new-key-required", "last-problem.txt", "lock")])
+def test_reset_deletes_a_key_a_turned_off_vault_left(ring, left):
+    """A turn-off keeps the folder, with a note when it couldn't delete the key: nothing uses it."""
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True)
+    for name in left:
+        (folder / name).write_text("")
+    _save_three()
+    assert S.erase_all() == [] and ring.items == [] and not S._keyring_used()
+
+
+@pytest.mark.parametrize("left", [(), ("new-key-required",)])
+def test_with_the_vault_off_a_locked_file_goes_and_no_key_is_said_to_be_in_it(no_ring, crypto, left):
+    folder = Path.home() / ".local" / "share" / "harbor" / "vault"
+    folder.mkdir(parents=True)
+    for name in left:
+        (folder / name).write_text("")
+    S.create_file("an invented passphrase")
+    _save_three()
+    S.lock()
+    assert S.erase_all() == [] and not S.file_path().exists()
+
+
+def test_reset_never_asks_a_keyring_harbor_did_not_use(ring):
+    ring.locked = True
+    assert S.erase_all() == []
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_reset_removes_the_encrypted_file_even_when_it_is_locked(no_ring, crypto, locked):
+    S.create_file("an invented passphrase")
+    _save_three()
+    if locked:
+        S.lock()
+    assert S.erase_all() == []
+    assert not S.file_path().exists() and S.status(fresh=True)["state"] == "setup"
+
+
+def test_reset_removes_a_damaged_file(no_ring, crypto):
+    S.create_file("an invented passphrase")
+    S.file_path().write_bytes(b"not a box")
+    assert S.erase_all() == [] and not S.file_path().exists()
+
+
+def test_reset_leaves_only_the_folders_key_in_the_file(no_ring, crypto):
+    _vault_folder()
+    S.create_file("an invented passphrase")
+    _save_three()
+    S.lock()
+    before = S.file_path().read_bytes()
+    assert S.erase_all() == [S.LEFT_FOR_VAULT]
+    assert S.file_path().read_bytes() == before
+    S.unlock("an invented passphrase")
+    assert S.erase_all() == []
+    assert S.get(S.VAULT_SERVICE, "vault-key-v1") == "invented-vault"
+    assert S.get("com.harbor.assistant.mail", "a") is None
+    S.delete(S.VAULT_SERVICE, "vault-key-v1")
+    assert S.erase_all() == [] and not S.file_path().exists()
+
+
+def test_reset_reaches_the_keyring_behind_the_file(ring, crypto):
+    _save_three()
+    ring.present = False
+    S.create_file("an invented passphrase", leave_keyring=True)
+    ring.present = True
+    assert S.erase_all() == []
+    assert not ring.items and not S.file_path().exists()
+
+
+def test_the_feature_hands_reset_the_whole_store(ring):
+    from service.linux.features import security
+    _save_three()
+    assert security.forget() == [] and not ring.items
+
+
+def test_reset_works_before_the_service_has_started(no_ring, crypto):
+    """harbor_reset calls it from service.main's first lines when a reset was cut off: the real
+    function and libraries, in a process with no feature, no store of Harbor's and no event loop."""
+    S._mark_used()
+    S.create_file("an invented passphrase", leave_keyring=True)
+    _save_three()
+    kept = S.data_dir() / "somebody-elses"
+    kept.write_text("stays")
+    code = ("import json, sys, time\n"
+            "from service import hostplatform as h\nh.IS_LINUX, h.IS_MACOS = True, False\n"
+            "began = time.monotonic()\nfrom service.linux import secrets\nleft = secrets.erase_all()\n"
+            "print(json.dumps([left, time.monotonic() - began, sorted(m for m in sys.modules if\n"
+            "    m.startswith('service.') or m in ('sqlite3', 'fastapi', 'httpx', 'gi'))]))")
+    env = {**{k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"},
+           "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-600:]
+    left, took, loaded = json.loads(done.stdout)
+    # The file went, locked as it was; the keyring that isn't there is named, and keeps its mark.
+    assert left == [S.LEFT_IN_KEYRING] and took < 2 * S.ERASE_S
+    assert not S.file_path().exists() and S._keyring_used() and kept.exists()
+    assert loaded == ["service.hostplatform", "service.linux", "service.linux.secrets", "service.paths"]
+
+
+def test_with_this_store_a_reset_no_longer_says_it_could_not_check(monkeypatch):
+    """foundation-3's reset said so while no store could erase everything; this one can."""
+    from service import harbor_reset, hostplatform
+    from service.linux import capabilities
+
+    async def forgotten():
+        return []
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(capabilities, "forget", forgotten)
+    assert harbor_reset._password_store() is S
+    problems = []
+    asyncio.run(harbor_reset._remove_legacy_keys(None, problems))
+    assert problems == []

@@ -399,6 +399,26 @@ def reader_checks(home: Path) -> None:
             "print(json.dumps({'out':out}))")
     out = asyncio.run(documents.run_child(code, [str(os.getpid())], b"", timeout=30))["out"]
     check("a reader has no network and none of the person's files", not any(out.values()), out)
+    # Pictures, sound and old office files are worked on in a folder: inside Harbor's own (the vault,
+    # when it is on). The reader may write there, and still sees nothing else of Harbor's.
+    from service.linux import sandbox
+    from service.paths import MOE_DIR
+    work = ("import os,json\nout={}\nw=os.environ['TMPDIR']\n"
+            "def t(n,f):\n  try: f(); out[n]=True\n  except Exception: out[n]=False\n"
+            "t('writes its folder',lambda:open(w+'/page.png','w').write('x'))\n"
+            "t('NOT Harbor data',lambda:open(" + repr(str(Path(MOE_DIR) / "act_for_me.json")) + ").read())\n"
+            "t('NOT the work beside it',lambda:open(os.path.dirname(w)+'/harbor-other/page.png').read())\n"
+            "print(json.dumps({'out':out,'w':w}))")
+    other = sandbox.work_root() / "harbor-other"
+    other.mkdir(mode=0o700, exist_ok=True)
+    (other / "page.png").write_text(CANARY)              # another reader's, at the same time
+    with documents._private_folder() as folder:
+        got = asyncio.run(documents.run_child(work, [], b"", timeout=30))
+    wrong = {name: value for name, value in got["out"].items() if value == name.startswith("NOT")}
+    check("a reader's work folder is in Harbor's own folder, and nothing else of it", not wrong
+          and Path(folder).parent == sandbox.work_root() and sandbox.work_root().is_relative_to(Path(MOE_DIR))
+          and got["w"] == folder and not Path(folder).exists(), (wrong, got, folder))
+    shutil.rmtree(other)
     big = "x=bytearray(6<<30); print('{}')"
     try:
         asyncio.run(documents.run_child(big, [], b"", timeout=30))

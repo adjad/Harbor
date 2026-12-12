@@ -154,10 +154,36 @@ def _xdg(name: str, default: str) -> Path:
 
 
 def work_root() -> Path:
-    """Where a reader's private work folder goes: not /tmp, which every command can see."""
-    root = _xdg("XDG_CACHE_HOME", ".cache") / "harbor" / "work"
+    """Where a reader's private work folder goes: in Harbor's own folder, so a document's pages
+    and sound are inside the vault when it is on. Not /tmp, which every command can see; no
+    command sees this folder either (data_roots), and a reader is given only its own."""
+    from service.paths import MOE_DIR
+    root = Path(MOE_DIR) / "reader-work"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root
+
+
+def forget_old_work() -> None:
+    """At the service's start, before any reader runs: what readers left behind goes. That is
+    each folder in work_root(), and the whole folder earlier builds used, ~/.cache/harbor/work,
+    which a vault never covered. A link is removed, never followed."""
+    import shutil
+    from service.paths import MOE_DIR
+    for root, whole in ((_xdg("XDG_CACHE_HOME", ".cache") / "harbor" / "work", True),
+                        (Path(MOE_DIR) / "reader-work", False)):
+        try:
+            if root.is_symlink():
+                root.unlink()
+                continue
+            if not root.is_dir():
+                continue
+            for each in ([root] if whole else list(root.iterdir())):
+                if each.is_symlink() or not each.is_dir():
+                    each.unlink()
+                else:
+                    shutil.rmtree(each)
+        except OSError as error:
+            log.warning("couldn't remove a reader's old work folder (%s)", type(error).__name__)
 
 
 def data_roots() -> list[Path]:
@@ -499,13 +525,18 @@ def _time_left() -> float:
     return _CHECK_S if _until is None else max(0.1, min(_CHECK_S, _until - time.monotonic()))
 
 
+_REAP_S = 2.0                           # how long a killed trial's output is waited for
+
+
 def _out_of_time() -> bool:
     return _until is not None and time.monotonic() >= _until
 
 
 def _run_child(argv, **given) -> subprocess.CompletedProcess:
     """A trial command in a process group of its own. When it takes too long, the whole group
-    is killed and waited for, so no helper, bubblewrap or systemd-run outlives the check."""
+    is killed and waited for, so no helper, bubblewrap or systemd-run outlives the check. That
+    wait is bounded too: something outside the group may still hold the output open, and then
+    the pipes are closed rather than read, and the trial still counts as failed."""
     child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True, **given)
     try:
@@ -513,7 +544,14 @@ def _run_child(argv, **given) -> subprocess.CompletedProcess:
     except BaseException:
         with contextlib.suppress(OSError):
             os.killpg(child.pid, signal.SIGKILL)
-        child.communicate()
+        try:
+            child.communicate(timeout=_REAP_S)
+        except subprocess.TimeoutExpired:
+            for pipe in (child.stdout, child.stderr):
+                with contextlib.suppress(OSError):
+                    pipe.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=_REAP_S)
         raise
     return subprocess.CompletedProcess(argv, child.returncode, out, err)
 
