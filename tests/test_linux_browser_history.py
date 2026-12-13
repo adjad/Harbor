@@ -56,7 +56,7 @@ def box(tmp_path, monkeypatch):
         monkeypatch.setattr(R, name, value)
     monkeypatch.setattr(R, "_last", {})
     monkeypatch.setattr(R, "_listeners", [])
-    # Harbor's own window, and a model on this computer: set by hand, as the card's socket and
+    # Harbor's own window, and a model on the person's own devices: set by hand, as the card's socket and
     # the agent loop would. Tests of the refusals change these.
     window = {"proven": True}
     monkeypatch.setattr("service.harbor_reset.caller_is_shell", lambda request: window["proven"])
@@ -727,6 +727,8 @@ def test_leftover_copies_are_swept_when_the_schedule_starts(box):
     for parent in (root, box.tmp / "tmp"):
         (parent / "harbor-history-left1").mkdir()
         (parent / "harbor-history-left1" / "history.db").write_bytes(b"x")
+    old = time.time() - R.OLD_COPY_S - 60
+    os.utime(box.tmp / "tmp" / "harbor-history-left1", (old, old))
     (box.tmp / "tmp" / "someone-elses").mkdir()
     (box.tmp / "tmp" / "harbor-history-a-file").write_bytes(b"not a folder")
 
@@ -783,7 +785,7 @@ def test_results_never_reach_a_cloud_model(box, monkeypatch, setting):
     chromium_db(box.config / "chromium" / "Default" / "History", [page("secret-page")])
     R.set_enabled(True)
     sync()
-    assert "secret-page" in search(box)                   # answered on this computer
+    assert "secret-page" in search(box)                   # answered on their own devices
     from service.memory.retrieval import mail_facts_allowed
     from service.inference import remote_policy
     if setting == "cloud model":
@@ -817,3 +819,18 @@ def test_the_mac_is_unchanged_by_the_cloud_rule(box, monkeypatch):
         assert search(box) != box.tools.LOCAL_ONLY
     finally:
         mail_facts_allowed.reset(token)
+
+
+def test_a_fresh_copy_in_the_old_temp_folder_is_left_alone(box):
+    """Another Harbor (an older build) may be copying there right now."""
+    tmp = box.tmp / "tmp"
+    for name in ("harbor-history-fresh", "harbor-history-stale"):
+        (tmp / name).mkdir()
+        (tmp / name / "history.db").write_bytes(b"x")
+    now = time.time()
+    os.utime(tmp / "harbor-history-fresh", (now - R.PASS_LIMIT_S, now - R.PASS_LIMIT_S))
+    os.utime(tmp / "harbor-history-stale", (now - R.OLD_COPY_S - 1, now - R.OLD_COPY_S - 1))
+    assert R.sweep_copies(now) == 1
+    assert (tmp / "harbor-history-fresh" / "history.db").exists()
+    assert not (tmp / "harbor-history-stale").exists()
+    assert R.OLD_COPY_S >= R.PASS_LIMIT_S + 600

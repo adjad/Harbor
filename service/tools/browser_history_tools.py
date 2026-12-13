@@ -262,12 +262,13 @@ def _matches(query: str, host: str, path: str, title: str) -> bool:
     return q in host.lower() or q in path.lower() or q in title.lower()
 
 
-LOCAL_ONLY = ("Browser history stays on this computer, so Harbor doesn't search it while a cloud "
-              "model is answering. Nothing was read.")
+LOCAL_ONLY = ("Browser history stays on your own devices and is never sent to a cloud model, so "
+              "Harbor doesn't search it while one is answering. Nothing was read.")
 
 
 def _answered_on_this_computer() -> bool:
-    """Linux: whether the model reading this result runs here or on the person's own machine.
+    """Linux: whether the model reading this result runs on the person's own devices: this
+    computer, or their own verified machine on their tailnet.
     The agent loop says so for each turn (the rule mail facts follow); anything else, Cloud
     "Everything" and an optional cloud model included, counts as a cloud model."""
     try:
@@ -280,7 +281,8 @@ def _answered_on_this_computer() -> bool:
 
 async def search_browser_history_impl(query: str | None = None, count: int | None = None,
                                       period: str | None = None, day: str | None = None) -> str:
-    # Personal data: on Linux it never reaches a cloud model, under any setting.
+    # Personal data: on Linux it stays on the person's own devices and never reaches a cloud
+    # model, under any setting.
     if hostplatform.IS_LINUX and not _answered_on_this_computer():
         return LOCAL_ONLY
     from service.assistant.sync_status import ensure_sources

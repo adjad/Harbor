@@ -53,6 +53,7 @@ DAYS = 30
 ROW_LIMIT = 5000
 INTERVAL_S = 1800
 PASS_LIMIT_S = 300.0            # one whole pass: every copy and every query
+OLD_COPY_S = PASS_LIMIT_S + 900  # older than any pass that could still be running
 COPY_PREFIX = "harbor-history-"
 SWITCH_FILE = "browser_history_enabled.json"
 
@@ -343,11 +344,15 @@ def copy_root() -> str:
     return str(root)
 
 
-def sweep_copies() -> int:
+def sweep_copies(now: float | None = None) -> int:
     """Remove copies a crash left behind, here and in the temporary folder older builds
-    used. Only folders this module names, owned by this user. Returns how many."""
+    used. Only folders this module names, owned by this user. In the temporary folder only
+    those older than OLD_COPY_S, so another Harbor's copy in progress is never removed.
+    Returns how many."""
     removed = 0
-    for parent in (copy_root(), tempfile.gettempdir()):
+    now = time.time() if now is None else now
+    temp = tempfile.gettempdir()
+    for parent in (copy_root(), temp):
         try:
             names = os.listdir(parent)
         except OSError:
@@ -357,6 +362,8 @@ def sweep_copies() -> int:
             try:
                 info = os.lstat(path)
             except OSError:
+                continue
+            if parent == temp and now - info.st_mtime < OLD_COPY_S:
                 continue
             if (name.startswith(COPY_PREFIX) and stat.S_ISDIR(info.st_mode)
                     and info.st_uid == os.getuid()):
