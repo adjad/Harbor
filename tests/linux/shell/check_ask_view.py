@@ -413,10 +413,19 @@ def test_a_click_meant_for_retry_never_answers_the_question_that_replaces_it(vie
 def test_the_same_question_asked_again_gets_buttons_that_wait_again(view):
     vault_asks(view)
     assert counts(view, view.model.vault)
+    old, = buttons(view.vault_slot, "Turn off")
     vault_asks(view)
-    press_at_once(view.vault_slot, "Turn off")
+    old.emit("clicked")                     # before the card is drawn again: meant for the last question
+    end = time.monotonic() + 10
+    while buttons(view.vault_slot, "Turn off") == [old] and time.monotonic() < end:
+        GLib.MainContext.default().iteration(False)
+    new, = buttons(view.vault_slot, "Turn off")
+    assert new is not old
+    new.emit("clicked")                     # as soon as it is there
     assert view.ctx.shell.vault_answers == []
-    assert becomes_ready(view, buttons(view.vault_slot, "Turn off")[0], view.model.vault)
+    assert becomes_ready(view, new, view.model.vault)
+    press(view.vault_slot, "Turn off")
+    assert view.ctx.shell.vault_answers == [("yes", "off")]
 
 
 def test_return_never_reaches_the_vaults_yes(view):
@@ -428,7 +437,6 @@ def test_return_never_reaches_the_vaults_yes(view):
     window = view.get_root()
     assert window.get_default_widget() is None
     window.activate_default()                   # what Return does where nothing takes it
-    window.activate_focus()
     shot.settle(150)
     assert not any(b.has_focus() for b in buttons(view.vault_slot, "Turn off") + buttons(view.vault_slot, "Not now"))
     assert view.ctx.shell.vault_answers == []
