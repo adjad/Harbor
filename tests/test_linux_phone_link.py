@@ -325,8 +325,9 @@ def test_no_phone_is_paired_when_no_code_can_be_drawn(screens, monkeypatch):
 
 
 @needs_screens
-def test_the_code_is_a_real_qr_code():
+def test_the_code_is_a_real_qr_code(monkeypatch):
     pytest.importorskip("segno")
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)          # a Mac draws it with CoreImage instead
     rows = qr.matrix_text(SECRET).split("\n")
     assert len(rows) >= 21 and {len(r) for r in rows} == {len(rows)} and rows[0].startswith("1111111")
 
