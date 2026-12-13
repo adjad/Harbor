@@ -10,3 +10,5 @@ tests/linux/foundation/test_begin_before_texts.py
 tests/test_linux_part_lists.py
 # The phone gateway's own Unix socket: where it is, who may connect, what it serves.
 tests/linux/foundation/test_phone_socket.py
+# The screen lock reading over desktop's real bus code and stand-in buses on Unix sockets.
+tests/linux/foundation/test_lock_real_bus.py
