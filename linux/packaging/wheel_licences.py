@@ -20,6 +20,11 @@ REFUSED = re.compile(r"(?<![A-Za-z])A?GPL|General Public License|non-?commercial
 # The shared libraries each wheel bundles, and the line that names each in the wheel's licence
 # files (or in wheel-licenses/<package>/). Read from the files themselves, not from memory.
 NATIVE = {
+    # The Apache text is sherpa-onnx-core's own licence file. What is built into its libraries has
+    # its text in wheel-licenses/sherpa-onnx-core/, as NOTICE-built-in.txt there says.
+    "sherpa-onnx": {"libasound": "ALSA-LIB"},
+    "sherpa-onnx-core": {"libonnxruntime": "ONNXRUNTIME", "libsherpa-onnx-c-api": "Apache License",
+                         "libsherpa-onnx-cxx-api": "Apache License"},
     "pillow": {
         "libXau": "XAU", "libavif": "LIBAVIF", "libbrotlicommon": "BROTLI", "libbrotlidec": "BROTLI",
         "libfreetype": "FREETYPE2", "libharfbuzz": "HARFBUZZ", "libjpeg": "LIBJPEG", "liblcms2": "LCMS2",
@@ -41,6 +46,11 @@ COMPILED = {
     "pillow": {},           # each library is a file of its own: NATIVE
     "pydantic-core": {},    # Rust: its own list of packages is checked against RUST-PACKAGES.txt
     "pyyaml": {"libyaml": "Copyright (c) 2017-2020 Ingy döt Net"},
+    "sherpa-onnx": {"pybind11": "PYBIND11", "eigen": "EIGEN", "hclust-cpp": "HCLUST-CPP", "kaldi-decoder": "KALDI-DECODER",
+                    "kaldi-hmm-gmm": "KALDI-HMM-GMM", "kaldi-native-fbank": "KALDI-NATIVE-FBANK",
+                    "kaldi-native-io": "KALDI-NATIVE-IO", "kaldifst": "KALDIFST", "kissfft": "KISSFFT",
+                    "nlohmann-json": "NLOHMANN-JSON", "openfst": "OPENFST", "simple-sentencepiece": "SIMPLE-SENTENCEPIECE",
+                    "utf8proc": "UTF8PROC"},
     "uvloop": {"libuv": "Copyright (c) 2015-present libuv project contributors."},
     "watchfiles": {},       # Rust, as above
     "websockets": {},
@@ -49,7 +59,8 @@ COMPILED = {
 # The version of each wheel whose contents were looked up for the entries above and for
 # wheel-licenses/<package>/. Another version stops the build until that is done again.
 CHECKED = {"cffi": "2.1.1", "cryptography": "51.0.1", "httptools": "0.8.0", "lxml": "6.1.3", "pillow": "13.0.0",
-           "pydantic-core": "2.46.4", "pyyaml": "6.0.3", "uvloop": "0.22.1", "watchfiles": "1.2.0", "websockets": "17.1"}
+           "pydantic-core": "2.46.4", "pyyaml": "6.0.3",
+           "sherpa-onnx": "2.0.4", "sherpa-onnx-core": "2.0.4", "uvloop": "0.22.1", "watchfiles": "1.2.0", "websockets": "17.1"}
 
 # Wheels whose own list of parts names more than is in the wheel: for each part the line of the
 # licence files that covers it, or None and why it has none. A part that is not here stops the build.

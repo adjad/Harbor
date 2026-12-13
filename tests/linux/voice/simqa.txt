@@ -2,3 +2,10 @@
 tests/test_linux_readers.py
 tests/test_linux_voice_ocr.py
 tests/test_linux_voice_packs.py
+# Ask by voice and read aloud: numbers and names as words, how words sound, the end of a question, sound
+# files, a stand-in speech process, microphone, player and speech service; tmp_path as the home folder.
+tests/test_linux_voice_spoken.py
+tests/test_linux_voice_g2p.py
+tests/test_linux_voice_audio.py
+tests/test_linux_voice_engine.py
+tests/test_linux_voice_talk.py
