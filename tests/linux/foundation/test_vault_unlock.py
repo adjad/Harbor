@@ -30,19 +30,21 @@ KEY = "-".join(("0f1e2d3c4b5a6978" * 4).upper()[i:i + 4] for i in range(0, 64, 4
 OPEN = {"ok": True, "state": "active", "open": True}
 
 # The vault helper as the launcher sees it. record/plan.json answers each call by its arguments
-# without --prompt, else by its command; record/calls gets the arguments and whether a typed
+# without --prompt, else by its command ("no_read": it answers without reading stdin); record/calls gets the arguments and whether a typed
 # line is in the environment, record/typed (read only by the tests) what reached stdin.
 FAKE_VAULT = r'''
 import json, os, sys
 record, args = sys.argv[1], sys.argv[2:]
-typed = [line.rstrip("\n") for line in sys.stdin]
+plan = json.load(open(os.path.join(record, "plan.json")))
+key = " ".join(a for a in args if a != "--prompt")
+if plan.get("no_read"):
+    sys.stdin.close()
+typed = [] if plan.get("no_read") else [line.rstrip("\n") for line in sys.stdin]
 with open(os.path.join(record, "typed"), "a") as out:
     out.write(json.dumps(typed) + "\n")
 with open(os.path.join(record, "calls"), "a") as out:
     out.write(json.dumps({"args": args, "env_has_typed": any(
         line and line in value for line in typed for value in os.environ.values())}) + "\n")
-plan = json.load(open(os.path.join(record, "plan.json")))
-key = " ".join(a for a in args if a != "--prompt")
 print(json.dumps(plan.get(key) or plan.get(args[0]) or {"ok": True, "state": "off", "open": False}), flush=True)
 sys.stderr.write("the stand-in helper ran " + args[0] + "\n")
 '''
@@ -76,7 +78,8 @@ def vault(tmp_path):
                    "XDG_DATA_HOME": str(home / ".local/share"), "XDG_RUNTIME_DIR": short,
                    "HARBOR_KEYCHAIN_LEGACY": "off"}
 
-        def run(plan: dict, *, unlock=None, harbor_home: Path | None = None, **kwargs):
+        def run(plan: dict, *, unlock=None, harbor_home: Path | None = None, helper: Path | None = None,
+                **kwargs):
             (record / "plan.json").write_text(json.dumps(plan))
             said: list[str] = []
             settings = Settings(
@@ -84,7 +87,7 @@ def vault(tmp_path):
                 python=Path(sys.executable), backend_root=ROOT, site_packages=None,
                 runtime=Path(short) / "run", logs=home / ".moe" / "logs",
                 environ={**environ, **({"HARBOR_HOME": str(harbor_home)} if harbor_home else {})},
-                vault_command=lambda python, *arguments: [str(python), str(tmp_path / "fake_vault.py"),
+                vault_command=lambda python, *arguments: [str(helper or python), str(tmp_path / "fake_vault.py"),
                                                           str(record), *arguments])
             os.makedirs(settings.runtime, mode=0o700, exist_ok=True)
 
@@ -168,7 +171,7 @@ def test_what_was_typed_reaches_the_helper_on_stdin_and_nowhere_else(vault, unlo
     assert [call["args"] for call in calls(record)] == [command, ["unmount"]]
     assert typed(record) == [stdin, []]
     assert not any(call["env_has_typed"] for call in calls(record))
-    nowhere(where, record, *everything(error, one, said, caplog))
+    nowhere(where, record, *everything(error, one, said, caplog), *frames(error))
 
 
 @pytest.mark.parametrize("answer, unlock, locked, said", [
@@ -213,6 +216,41 @@ def test_a_locked_vault_says_what_it_needs_and_starts_nothing(vault, answer, unl
     assert error.vault_locked == locked and str(error) == said
     assert len(calls(record)) == 1 and not one.service and not one.engine
     nowhere(where, record, *everything(error, one, heard, caplog), *frames(error))
+
+
+@pytest.mark.parametrize("unlock", [("passphrase", PASSPHRASE), ("recovery", KEY, None), ("recovery", KEY, PASSPHRASE)])
+def test_after_an_unlock_a_failure_is_said_in_harbors_words(vault, unlock, caplog):
+    """Neither needs nor recovery: an ordinary failure. Its message may quote what was typed."""
+    run, record, where = vault
+    echo = {"ok": False, "code": "unavailable", "message": f"Failed on {PASSPHRASE} and {KEY}.", "recovery": False}
+    error, one, said = run({"mount": echo, "recover": echo}, unlock=unlock)
+    assert type(error) is LaunchError and str(error) == launcher.VAULT_FAILED
+    nowhere(where, record, *everything(error, one, said, caplog), *frames(error))
+
+
+def test_without_an_unlock_a_failure_keeps_the_helpers_words(vault):
+    run, _, _ = vault
+    error, _, _ = run({"mount": {"ok": False, "code": "unavailable", "message": "Invented plain words.",
+                                 "recovery": False}})
+    assert type(error) is LaunchError and str(error) == "Invented plain words."
+
+
+def test_a_helper_that_cannot_start_keeps_nothing_typed(vault, tmp_path, caplog):
+    run, record, where = vault
+    error, one, said = run({}, unlock=("recovery", KEY, PASSPHRASE), helper=tmp_path / "no-such-python")
+    assert type(error) is LaunchError and str(error).startswith(launcher.VAULT_FAILED)
+    assert calls(record) == []
+    nowhere(where, record, *everything(error, one, said, caplog), *frames(error))
+
+
+def test_a_helper_that_never_reads_what_was_typed_keeps_nothing_either(vault, caplog):
+    run, record, where = vault
+    error, one, said = run({"no_read": True, "mount": {"ok": False, "code": "unavailable",
+                                                        "message": f"Echo {PASSPHRASE}.", "recovery": False}},
+                           unlock=("passphrase", PASSPHRASE))
+    assert type(error) is LaunchError and str(error) == launcher.VAULT_FAILED
+    assert typed(record) == [[]]
+    nowhere(where, record, *everything(error, one, said, caplog), *frames(error))
 
 
 def test_a_turn_on_gets_the_passphrase_again_for_its_own_run(vault, caplog):
