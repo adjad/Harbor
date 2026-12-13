@@ -96,21 +96,32 @@ def test_a_path_too_long_for_a_socket_is_said_plainly(tmp_path):
     assert phone_socket.problem({"XDG_STATE_HOME": str(deep)}).startswith("The path ")
 
 
+def _names(where: Path) -> list[Path]:
+    """The two socket names, in the order they are checked: the socket's own, then the spare
+    (.<pid>.sock), which may be longer, shorter or the same length, by the pid's digits."""
+    return [where, phone_socket.spare(where)]
+
+
 def _state_of_length(folder: Path, length: int) -> Path:
-    """An XDG_STATE_HOME whose spare socket name (the longer one) is exactly `length` bytes."""
-    tail = len(os.fsencode(phone_socket.spare(Path("/x/harbor/phone/phone.sock")))) - len("/x")
+    """An XDG_STATE_HOME whose longer socket name is exactly `length` bytes."""
+    tail = max(len(os.fsencode(name)) for name in _names(Path("/x/harbor/phone/phone.sock"))) - len("/x")
     return folder / ("s" * (length - tail - len(os.fsencode(folder)) - 1))
 
 
-def test_a_path_right_at_the_limit_works_and_one_more_byte_does_not(folder):
+@pytest.mark.parametrize("pid", [None, 7, 2425, 4194304])
+def test_a_path_right_at_the_limit_works_and_one_more_byte_does_not(folder, monkeypatch, pid):
+    if pid is not None:                         # 1, 4 and 7 digits: shorter, same, longer than phone.sock
+        monkeypatch.setattr(phone_socket.os, "getpid", lambda: pid)
     at = _state_of_length(folder, phone_socket.PATH_LIMIT)
     environ = {"HOME": str(folder), "XDG_STATE_HOME": str(at)}
     where = phone_socket.make_folder(environ)
-    assert len(os.fsencode(phone_socket.spare(where))) == phone_socket.PATH_LIMIT
+    assert max(len(os.fsencode(name)) for name in _names(where)) == phone_socket.PATH_LIMIT
     over = _state_of_length(folder, phone_socket.PATH_LIMIT + 1)
     with pytest.raises(OSError) as refused:
         phone_socket.make_folder({"HOME": str(folder), "XDG_STATE_HOME": str(over)})
-    assert str(refused.value) == f"The path {phone_socket.spare(over / 'harbor' / 'phone' / 'phone.sock')} is too long for a socket."
+    first = next(name for name in _names(over / "harbor" / "phone" / "phone.sock")
+                 if len(os.fsencode(name)) > phone_socket.PATH_LIMIT)
+    assert str(refused.value) == f"The path {first} is too long for a socket."
     assert not over.exists()                    # refused before anything was made
 
 
