@@ -743,6 +743,25 @@ def test_the_tool_speaks_and_saves(computer, tmp_path):
     assert len(data) == 44 + 9600 and struct.unpack_from("<I", data, 24)[0] == models.VOICE_RATE
 
 
+
+def test_the_tool_saves_where_the_safety_card_said(computer, tmp_path, monkeypatch):
+    """The card that asks names policy.speech_output_path's file, so the tool writes exactly there."""
+    from service.safety import policy
+    folder, other = tmp_path / "Recordings", tmp_path / "Other"
+    folder.mkdir()
+    other.mkdir()
+    monkeypatch.chdir(tmp_path)
+    asked = [str(folder) + "/", str(other), "Recordings/reply.mp3"]
+
+    async def work():
+        tool.loop = asyncio.get_running_loop()
+        return [await asyncio.to_thread(tool.text_to_speech, "Hello.", "", where) for where in asked]
+    said = run(work())
+    assert said == ["Saved speech to Speech.wav."] * 2 + ["Saved speech to reply.wav."]
+    assert sorted(path.name for path in folder.iterdir()) == ["Speech.wav", "reply.wav"]
+    assert [path.name for path in other.iterdir()] == ["Speech.wav"]
+    assert [policy.speech_output_path(where) for where in asked[1:]] == [other / "Speech.wav", folder / "reply.wav"]
+
 # --- the sign ---------------------------------------------------------------------------------
 
 
