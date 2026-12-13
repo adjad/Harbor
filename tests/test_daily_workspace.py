@@ -230,6 +230,7 @@ def cached_sources(monkeypatch):
     import sqlite3
     import json
     from service.tools import email_tools as email, imessage_tools as messages, notes_tools as notes
+    monkeypatch.setattr(email, "_linux_no_mailbox", lambda: False)   # the mail below comes from an account
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("CREATE TABLE today_source_sync(source TEXT,payload TEXT); CREATE TABLE commitments(id TEXT,source TEXT,source_id TEXT,title TEXT,when_ts REAL,kind TEXT,status TEXT);")
