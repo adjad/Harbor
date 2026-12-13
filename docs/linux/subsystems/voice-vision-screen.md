@@ -568,8 +568,9 @@ and need checking on that distro.
 - **HEIC**: the `pillow-heif` wheel bundles its decoder; distro-built `libheif` on Fedora has no HEVC
   (RPM Fusion's `libheif-freeworld` adds it).
 - **Sandbox**: `bubblewrap` (Form A) where unprivileged user namespaces work. Ubuntu 24.04 and later restrict them
-  through AppArmor; the `.deb` installs Harbor's own profile for `harbor-jail`, which the per-user
-  archive cannot, so there the reader uses Form B. Form B (Landlock plus a seccomp filter) first appeared in
+  through AppArmor, and no package installs a profile for `harbor-jail` yet (`SHIP_APPARMOR_PROFILE = False`
+  until the AppArmor review). Where the system's own profile does not let bubblewrap start (as on the
+  ubuntu-24.04 CI runner), the reader uses Form B. Form B (Landlock plus a seccomp filter) first appeared in
   kernel 5.13 and also needs `landlock` in the kernel's active security-module list, which a distro
   chooses. Kernel 5.13 or later is necessary, not sufficient: treat every distro as "probe at run
   time" (RHEL 8's 4.18 kernel has none). TCP rules arrived in Landlock ABI 4; the kernel documentation
