@@ -827,6 +827,7 @@ def test_the_state_and_the_choices(client):
     state = client.get("/voice/state").json()
     assert state["mic"] == {"ok": True, "name": "Webcam", "detail": "", "fix": ""}
     assert state["recording"] is None and state["speech"]["state"] == "ready"
+    assert state["unsealed"] == {"hearing": "", "speaking": ""}
     changed = client.post("/voice/settings", json={"voice": "kokoro-emma", "rate": 1.25}).json()
     assert (changed["using"], changed["rate"], changed["replies"]) == ("kokoro-emma", 1.25, "afterVoice")
     assert client.get("/voice/voices").json() == changed | {"lock": ""}

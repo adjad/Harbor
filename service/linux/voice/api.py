@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from service.linux.voice import capture, hearing, listening, lock, models, prefs, sign, speaking
+from service.linux.voice import capture, engine, hearing, listening, lock, models, prefs, sign, speaking
 
 
 def app_only(request: Request) -> None:
@@ -132,7 +132,10 @@ async def state() -> dict:
     return {"recording": sign.recording, "speaking": sign.speaking,
             "mic": {"ok": trouble is None, "name": found.microphone, "detail": str(trouble or ""),
                     "fix": trouble.fix if trouble else ""},
-            "speech": _speech()}
+            "speech": _speech(),
+            # For each speech process, a sentence when it runs without Harbor's sandbox, else "":
+            # the listening sign says so while the microphone is open.
+            "unsealed": engine.unsealed()}
 
 
 def _voices() -> dict:

@@ -9,9 +9,10 @@ Nothing that was said or heard is logged.
 
 On Linux each process runs in Harbor's sandbox (service/linux/sandbox.py, in whichever form
 works here): it can read Python, Harbor's program and the model's own folder, write nothing
-and reach no network. Where no form works it runs as it is, and `harbor doctor` says so
-(UNSANDBOXED): the person chose to use their voice, and the process is given only sound and
-model files, never a key, a file of theirs or a socket.
+and reach no network. Where no form works it runs as it is, and `harbor doctor`, GET
+/voice/state and the listening sign say so (NOT_SEALED, for each process): the person chose
+to use their voice, and the process is given only sound and model files, never a key, a file
+of theirs or a socket.
 """
 from __future__ import annotations
 
@@ -48,9 +49,12 @@ def threads() -> int:
     return max(min(2, count), min(4, count // 2))
 
 
-UNSANDBOXED = ("Harbor's speech models run without its sandbox on this computer, because no form of the "
-               "sandbox works here. Installing the bubblewrap package may fix it.")
-running_bare = ""           # UNSANDBOXED once a speech process was started without the sandbox, else ""
+NOT_SEALED = {
+    "hearing": ("The speech model that hears you runs without Harbor's sandbox on this computer, so it "
+                "isn't sealed off from your files or the network. Installing the bubblewrap package may fix it."),
+    "speaking": ("The voice that reads aloud runs without Harbor's sandbox on this computer, so it isn't "
+                 "sealed off from your files or the network. Installing the bubblewrap package may fix it."),
+}
 
 
 def _model_folders(model: dict) -> list[str]:
@@ -67,25 +71,22 @@ def _model_folders(model: dict) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _launch(argv: list[str], model: dict) -> tuple[list[str], dict]:
-    """(the command line, what to hand it): on Linux `argv` in the sandbox, with no network
-    and nothing to write; elsewhere, or where no sandbox works, `argv` itself."""
-    global running_bare
+def _launch(argv: list[str], model: dict) -> tuple[list[str], dict, bool]:
+    """(the command line, what to hand it, whether it runs without the sandbox): on Linux
+    `argv` in the sandbox, with no network and nothing to write; elsewhere, or where no
+    sandbox works, `argv` itself. Proving the sandbox may take seconds: call it in a thread."""
     from service import hostplatform
     if not hostplatform.IS_LINUX:
-        return argv, {}
+        return argv, {}, False
     from service.linux import sandbox
     try:
         # Not sandbox.reader(): its 300 s of processor time would end a meeting's hearing.
         command = sandbox._command(sandbox._form(), argv, give=[*sandbox._runtime(), *_model_folders(model)],
                                    memory=sandbox._memory(0.5, 4096), tasks=64)
     except sandbox.Unavailable:
-        if not running_bare:
-            log.warning("voice: no sandbox works here, so the speech models run without one")
-        running_bare = UNSANDBOXED
-        return argv, {}
-    running_bare = ""
-    return command, command.given
+        log.warning("voice: no sandbox works here, so a speech process runs without one")
+        return argv, {}, True
+    return command, command.given, False
 
 
 def _environment() -> dict[str, str]:
@@ -138,6 +139,7 @@ class Engine:
     def __init__(self, name: str, *, command: list[str] | None = None, idle_s: float = IDLE_S) -> None:
         self.name, self.idle_s = name, idle_s
         self._given_command = command is not None      # a test's stand-in runs as it is
+        self.bare = False           # the process now running, or the last one, runs without the sandbox
         self._command = command or [sys.executable, "-I", "-B", "-c", _BOOT]
         self._process: asyncio.subprocess.Process | None = None
         self._model: dict | None = None
@@ -147,6 +149,15 @@ class Engine:
         self._timer: asyncio.TimerHandle | None = None
         self._stopping: asyncio.Task | None = None
         self._closing: set[asyncio.Task] = set()
+
+    def unsealed(self) -> str:
+        """NOT_SEALED's sentence for this process when it runs, or would run, without the
+        sandbox, else "". From what is already known: it never waits."""
+        from service import hostplatform
+        if not hostplatform.IS_LINUX:
+            return ""
+        from service.linux import sandbox
+        return NOT_SEALED.get(self.name, "") if self.bare or sandbox.known()[0] == "missing" else ""
 
     @property
     def loaded(self) -> bool:
@@ -221,7 +232,10 @@ class Engine:
         if self.loaded and self._model == model:
             return
         await self._end()
-        command, given = (self._command, {}) if self._given_command else _launch(self._command, model)
+        if self._given_command:
+            command, given = self._command, {}
+        else:
+            command, given, self.bare = await asyncio.to_thread(_launch, self._command, model)
         try:
             self._process = await asyncio.create_subprocess_exec(
                 *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -264,3 +278,8 @@ class Engine:
 
 ears = Engine("hearing")
 mouth = Engine("speaking")
+
+
+def unsealed() -> dict[str, str]:
+    """For each process, NOT_SEALED's sentence when it isn't in the sandbox, else ""."""
+    return {"hearing": ears.unsealed(), "speaking": mouth.unsealed()}
