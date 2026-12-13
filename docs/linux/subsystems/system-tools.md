@@ -137,8 +137,9 @@ backend exists and otherwise returns the typed unavailable result.
 ### harbor-jail: form A (bubblewrap), form B (Landlock and seccomp)
 
 `harbor-jail` is the one sandbox helper's name everywhere (DESIGN section 3). Form A is bubblewrap
-where unprivileged user namespaces work (Ubuntu 24.04 and later need an AppArmor profile, which the
-`.deb` installs and the per-user archive cannot). Form B is for hosts where bubblewrap cannot start:
+where unprivileged user namespaces work (Ubuntu 24.04 and later need an AppArmor profile; no package
+installs one yet, `SHIP_APPARMOR_PROFILE = False`, so it runs where the system's own profile allows
+it). Form B is for hosts where bubblewrap cannot start:
 Landlock for files, plus a seccomp filter, with `no_new_privs`. Input is a JSON policy plus an argv:
 
 ```
@@ -708,8 +709,10 @@ is proven. The open questions are in [Not yet proven](#not-yet-proven).
 - **Sandbox.** Package `bubblewrap` on Debian, Ubuntu, Fedora, RHEL family, Arch and openSUSE
   (Recommends or optdepends, not a hard dependency). Ubuntu 24.04 and later restrict unprivileged
   user namespaces by AppArmor: capabilities inside the namespace are denied unless a profile grants
-  `userns`. The `.deb` installs an AppArmor profile for `bwrap` and `harbor-jail`; the per-user archive cannot
-  install one. Where bubblewrap fails the probe, form B is used. Debian and RHEL-family kernels can disable user namespaces by sysctl;
+  `userns`. No package installs an AppArmor profile for `bwrap` or `harbor-jail` yet
+  (`SHIP_APPARMOR_PROFILE = False` until the AppArmor review). On Ubuntu 26.04 the system's own profile
+  let bubblewrap run on real hardware; on the ubuntu-24.04 CI runner it fails the probe. Where
+  bubblewrap fails the probe, form B is used. Debian and RHEL-family kernels can disable user namespaces by sysctl;
   the probe checks. Landlock needs kernel 5.13 or newer with `landlock` in the LSM list.
 - **Clipboard.** `wl-clipboard` on all four families, not preinstalled on minimal Ubuntu or
   Silverblue. `xclip` or `xsel` on X11.
