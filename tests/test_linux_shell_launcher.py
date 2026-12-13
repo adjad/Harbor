@@ -1160,7 +1160,7 @@ def test_yes_carries_out_only_the_waiting_change_and_says_how_far_it_is(setup):
     settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "state": "off", "open": False, "pending": "on"}]},
                                          "mount --progress --agreed-on": moved})
     heard = []
-    with Launcher(settings, vault="yes", progress=lambda line, part: heard.append((line, part))):
+    with Launcher(settings, vault="yes", vault_pending="on", progress=lambda line, part: heard.append((line, part))):
         assert (record / "service.json").exists()
     assert [call["args"] for call in _calls(record)] == [
         ["mount", "--prompt"], ["mount", "--prompt", "--progress", "--agreed-on"], ["unmount"]]
@@ -1170,7 +1170,7 @@ def test_yes_carries_out_only_the_waiting_change_and_says_how_far_it_is(setup):
 
 def test_not_now_declines_and_starts_as_it_was(setup):
     settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "off"}]}})
-    with Launcher(settings, vault="no"):
+    with Launcher(settings, vault="no", vault_pending="off"):
         pass
     assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"], ["decline"], ["unmount"]]
 
@@ -1196,7 +1196,7 @@ def test_a_closing_window_leaves_a_move_to_finish_by_itself(setup):
         raise Closing
 
     with pytest.raises(Closing):
-        Launcher(settings, vault="yes", progress=progress).start()
+        Launcher(settings, vault="yes", vault_pending="off", progress=progress).start()
     assert not (record / "service.json").exists()
     deadline = time.monotonic() + 30
     while "vault-mount-done" not in _events(record)[2:] and time.monotonic() < deadline:
@@ -1218,7 +1218,7 @@ def test_a_closing_window_leaves_a_move_to_finish_by_itself(setup):
 def test_a_vault_that_cannot_open_stops_the_start_in_plain_words(setup, answer, said):
     settings, record, _ = _vault(setup, {"mount": {"lines": [answer] if answer else [], "exit": 76}})
     with pytest.raises(LaunchError) as refused:
-        Launcher(settings, vault="yes").start()
+        Launcher(settings, vault="yes", vault_pending="on").start()
     assert str(refused.value) == said
     assert not (record / "service.json").exists() and not settings.logs.exists()
     assert [call["args"][0] for call in _calls(record)] == ["mount"]
@@ -1228,7 +1228,7 @@ def test_a_turn_on_that_needs_the_passphrase_is_not_tried(setup):
     settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "state": "off", "open": False,
                                                               "pending": "on", "needs": "passphrase"}]}})
     with pytest.raises(LaunchError, match="passphrase"):
-        Launcher(settings, vault="yes").start()
+        Launcher(settings, vault="yes", vault_pending="on").start()
     assert [call["args"][0] for call in _calls(record)] == ["mount"]
 
 
@@ -1256,6 +1256,86 @@ def test_settings_make_nothing_in_the_data_folder(tmp_path):
     assert settings.logs == tmp_path / ".moe" / "logs" and not (tmp_path / ".moe").exists()
 
 
-def test_only_the_windows_answers_are_taken():
+@pytest.mark.parametrize("how", [{"vault": "always"}, {"vault": "yes"}, {"vault": "no", "vault_pending": "maybe"},
+                                 {"vault": "later", "vault_pending": "on"}, {"vault_pending": "on"}])
+def test_only_the_windows_answers_are_taken_and_each_names_its_change(how):
     with pytest.raises(ValueError):
-        Launcher(None, vault="always")
+        Launcher(None, **how)
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_an_answer_to_another_change_asks_again_and_does_nothing(setup, answer):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "off"}]}})
+    with pytest.raises(launcher.VaultQuestion) as asked:
+        Launcher(settings, vault=answer, vault_pending="on").start()
+    assert asked.value.vault_question["pending"] == "off"
+    assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"], ["unmount"]]
+    assert not (record / "service.json").exists()
+
+
+@pytest.mark.parametrize("state", ["active", "migrating", "disabling"])
+def test_a_vault_that_is_on_but_not_open_starts_nothing(setup, state):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{"ok": True, "state": state, "open": False}]}})
+    with pytest.raises(LaunchError) as refused:
+        Launcher(settings).start()
+    assert str(refused.value) == launcher.VAULT_FAILED
+    assert not (record / "service.json").exists() and not settings.logs.exists()
+    assert [call["args"][0] for call in _calls(record)] == ["mount"]          # not opened here: not closed
+
+
+def test_the_vault_is_closed_while_the_locks_are_still_held(setup, monkeypatch):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    held = []
+    real = launcher.Launcher._run_vault
+
+    def run(self, *arguments, **kw):
+        if arguments[0] == "unmount":
+            held.append((self._lock_fd, self._data_lock_fd))
+        return real(self, *arguments, **kw)
+    monkeypatch.setattr(launcher.Launcher, "_run_vault", run)
+    with Launcher(settings):
+        pass
+    ((lock, data_lock),) = held
+    assert lock is not None and data_lock is not None
+
+
+def test_a_failure_after_the_vault_opened_closes_it_again(setup):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}}, service_mode="fail")
+    with pytest.raises(LaunchError):
+        Launcher(settings).start()
+    assert [call["args"][0] for call in _calls(record)] == ["mount", "unmount"]
+    events = _events(record)
+    assert events.index("vault-unmount") > events.index("engine-stopped")
+
+
+def test_a_stop_during_a_move_leaves_the_vault_alone_and_starts_nothing(setup):
+    moved = {"lines": [{"step": "copying", "done": 1, "total": 2}, OPEN], "pause": 0.5}
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "on"}]},
+                                         "mount --progress --agreed-on": moved})
+    running = Launcher(settings, vault="yes", vault_pending="on")
+    stopper = []
+
+    def progress(line, part):
+        if not stopper:
+            stopper.append(threading.Thread(target=running.stop))
+            stopper[0].start()
+            stopper[0].join()
+    running._progress = progress
+    with pytest.raises(LaunchError) as refused:
+        running.start()
+    assert str(refused.value) == launcher.STOPPED
+    assert not (record / "service.json").exists() and not (record / "engine.json").exists()
+    assert "vault-unmount" not in _events(record)
+
+
+def test_a_launcher_run_engine_reads_and_fetches_its_model_only_once_the_vault_is_open(setup):
+    settings, record, tmp = _vault(setup, {"mount": {"lines": [{**OPEN, "models": str(setup[2] / "vaulted")}]}})
+    (tmp / "vaulted").mkdir()
+    seen = []
+
+    def prepare(dest):
+        seen.append((dest, [call["args"] for call in _calls(record)]))
+        dest.write_bytes(b"GGUF")
+    with Launcher(settings, prepare_model=prepare):
+        pass
+    assert seen == [(tmp / "vaulted" / "model.gguf", [["mount", "--prompt"]])]

@@ -376,10 +376,6 @@ def vault_environment(environ, site_packages: Path | None) -> dict:
     return env
 
 
-def _private_umask() -> None:
-    os.umask(PRIVATE_UMASK)
-
-
 # The vault (docs/linux/vault.md). A request to turn it on or off waits for the person's yes,
 # which only Harbor's window may give: these are the window's question and the move's words.
 VAULT_STEP = "HARBOR_VAULT_STEP"
@@ -399,6 +395,7 @@ VAULT_LOCKED = {
     "recovery": "Harbor's vault needs its recovery key, which this version can't take yet.",
 }
 VAULT_FAILED = "Harbor couldn't open its vault."
+STOPPED = "Harbor was closed while it was starting."
 _MOVING = {"on": "Moving your data into the vault", "off": "Moving your data out of the vault"}
 
 
@@ -566,20 +563,31 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
 
 class Launcher:
     """`vault` answers a waiting turn-on or turn-off: None raises VaultQuestion for the window
-    to ask; "yes" and "no" are the person's answer, from the window's own buttons only; "later"
-    leaves it waiting and says so (a terminal, which has no window to ask in). `progress(line,
-    part)` hears how far a move is, part 0 to 1; without it the lines go to `say`."""
+    to ask; "yes" and "no" are the person's answer, from the window's own buttons only, and come
+    with `vault_pending`, the change the question that was shown named ("on" or "off"): when the
+    change waiting now is another one, it is asked again. "later" leaves it waiting and says so
+    (a terminal, which has no window to ask in). `progress(line, part)` hears how far a move is,
+    part 0 to 1; without it the lines go to `say`. `prepare_model(path)`, where this launcher runs
+    the engine, makes sure the model is at `path` once the vault is open (cli: the download)."""
 
     def __init__(self, settings: Settings, *, say: Callable[[str], None] = lambda _: None,
-                 vault: str | None = None, progress: Callable[[str, float], None] | None = None):
+                 vault: str | None = None, vault_pending: str | None = None,
+                 progress: Callable[[str, float], None] | None = None,
+                 prepare_model: Callable[[Path], None] | None = None):
         if vault not in (None, "yes", "no", "later"):
             raise ValueError(vault)
+        if (vault in ("yes", "no")) != (vault_pending in VAULT_QUESTIONS):
+            raise ValueError("an answer about the vault names the change it answers, and only an answer does")
         self.s = settings
         self.say = say
         self.vault = vault
+        self.vault_pending = vault_pending
         self._progress = progress or (lambda line, part: say(line))
+        self._prepare_model = prepare_model
+        # Read and written under _stop_lock: stop() may run on another thread during a move.
+        self._stopped = False
         self._vault_open = False            # this launcher opened it, so it closes it
-        self._vault_moving = False          # a move was left to finish by itself
+        self._vault_moving = False          # the helper may be opening or moving: never closed under it
         self.engine: subprocess.Popen | None = None
         self.service: subprocess.Popen | None = None
         self.engine_port = 0
@@ -627,8 +635,14 @@ class Launcher:
             self._take_data_lock()
             self._take_runtime_lock()
             self._open_vault()                  # before anything reads or writes ~/.moe
-            if not self.s.service_owns_engine and not self.s.model.is_file():
-                raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
+            if not self.s.service_owns_engine:
+                if self._prepare_model is not None:
+                    self._prepare_model(self.s.model)
+                if not self.s.model.is_file():
+                    raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
+            with self._stop_lock:
+                if self._stopped:
+                    raise LaunchError(STOPPED)
             paths.private_dir(self.s.logs)      # Reset Harbor deletes it
             if not self.s.service_owns_engine:
                 self._start_engine()
@@ -645,12 +659,11 @@ class Launcher:
     def _open_vault(self) -> None:
         if not self._vault_applies():
             return
-        answer = self._check(self._run_vault("mount", "--prompt"))
-        self._vault_open = bool(answer.get("open"))
+        answer = self._mounted(self._run_vault("mount", "--prompt"))
         pending = answer.get("pending")
         if pending in VAULT_QUESTIONS:
-            if self.vault is None:
-                raise VaultQuestion(pending)
+            if self.vault is None or (self.vault != "later" and self.vault_pending != pending):
+                raise VaultQuestion(pending)        # nothing asked, or the answer was to another change
             if self.vault == "later":
                 self.say(VAULT_WAITING)
             elif self.vault == "no":
@@ -658,13 +671,23 @@ class Launcher:
             elif answer.get("needs") == "passphrase":
                 raise LaunchError(VAULT_LOCKED["passphrase"])
             else:
-                answer = self._check(self._run_vault("mount", "--prompt", "--progress", f"--agreed-{pending}",
-                                                     moving=pending))
-                self._vault_open = bool(answer.get("open"))
+                answer = self._mounted(self._run_vault("mount", "--prompt", "--progress", f"--agreed-{pending}",
+                                                       moving=pending))
         models = answer.get("models")
         if (isinstance(models, str) and os.path.isabs(models) and answer.get("state") not in ("migrating", "disabling")
                 and not self.s.environ.get("HARBOR_MODEL_DIR")):
             self.s.model = Path(models) / self.s.model.name
+
+    def _mounted(self, answer: dict) -> dict:
+        """A mount's answer, checked. Fails closed: a vault that is on but not open (a move cut
+        short that wasn't finished, say) starts nothing."""
+        self._check(answer)
+        opened = answer.get("open") is True
+        with self._stop_lock:
+            self._vault_open = self._vault_open or opened
+        if answer.get("state") not in ("off", None) and not opened:
+            raise LaunchError(VAULT_FAILED)
+        return answer
 
     @staticmethod
     def _check(answer: dict) -> dict:
@@ -683,16 +706,24 @@ class Launcher:
 
     def _run_vault(self, *arguments: str, moving: str | None = None) -> dict:
         """Run the helper and return its last answer. It runs in a session of its own, with no
-        signal when Harbor ends: a move is never cut off, and if `progress` raises (the window
-        is closing) the helper is left to finish and nothing else is done."""
+        signal when Harbor ends: a move is never cut off. While a mount runs (it may open the
+        vault or move data) stop() leaves the vault alone; if `progress` raises (the window is
+        closing) or stop() came meanwhile, it stays left alone and nothing else is done."""
         log = self.s.runtime / "vault.log"     # not in ~/.moe, which may not be open yet
+        mounting = arguments[0] == "mount"
+        if arguments[0] != "unmount":           # unmount runs from stop(), under _stop_lock already
+            with self._stop_lock:
+                if self._stopped:
+                    raise LaunchError(STOPPED)
+                self._vault_moving = self._vault_moving or mounting
         try:
             with _open_log(log) as sink:
                 child = subprocess.Popen(self.s.vault_command(self.s.python, *arguments), stdin=subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=sink, cwd=self.s.backend_root,
                                          env=vault_environment(self.s.environ, self.s.site_packages),
-                                         close_fds=True, start_new_session=True, preexec_fn=_private_umask)
+                                         close_fds=True, start_new_session=True, umask=PRIVATE_UMASK)
         except OSError as error:
+            self._settled(mounting)
             raise LaunchError(f"{VAULT_FAILED} ({error.strerror or error})") from None
         lines: queue.Queue = queue.Queue()
 
@@ -714,18 +745,23 @@ class Launcher:
                 answer = doc
             elif moving and isinstance(doc.get("done"), int) and isinstance(doc.get("total"), int):
                 part = min(1.0, doc["done"] / doc["total"]) if doc["total"] > 0 else 0.0
-                try:
-                    self._progress(f"{_MOVING[moving]}, {int(part * 100)}%", part)
-                except BaseException:
-                    self._vault_moving = True
-                    raise
+                self._progress(f"{_MOVING[moving]}, {int(part * 100)}%", part)    # raising: left moving
         child.wait()
+        self._settled(mounting)
         return answer
 
+    def _settled(self, mounting: bool) -> None:
+        """The helper has ended: stop() may close the vault again, unless it already ran."""
+        if mounting:
+            with self._stop_lock:
+                if not self._stopped:
+                    self._vault_moving = False
+
     def _close_vault(self) -> None:
-        """After the service and the engine have stopped, by the launcher that opened it. A move
-        left to finish by itself is not touched; "busy" and any other answer are left as they are."""
-        if not self._vault_open or self._vault_moving:
+        """After the service and the engine have stopped, by the launcher that opened it and only
+        while it still holds the locks (called under _stop_lock). A mount or move still running is
+        not touched; "busy" and any other answer are left as they are."""
+        if not self._vault_open or self._vault_moving or self._data_lock_fd is None:
             return
         self._vault_open = False
         try:
@@ -924,6 +960,7 @@ class Launcher:
     def stop(self) -> None:
         """Service first (it may still be talking to the engine), then the engine."""
         with self._stop_lock:
+            self._stopped = True
             self._stop()
 
     def _stop(self) -> None:

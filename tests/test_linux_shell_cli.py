@@ -276,7 +276,9 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
     assert masks == [0o077]
     # A terminal has no window for the vault's question: a waiting change keeps waiting.
-    assert seen == {"service_umask": 0o002, "settings": made, "how": {"vault": "later"}}
+    how = seen.pop("how")
+    assert seen == {"service_umask": 0o002, "settings": made}
+    assert how["vault"] == "later" and set(how) == {"vault", "prepare_model"}
     # A second main() in the same process reads back its own 077; the first mask stays.
     monkeypatch.setattr(os, "umask", lambda mask: 0o077)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
@@ -302,8 +304,12 @@ def window_start(monkeypatch, tmp_path):
     class _Launcher:
         def __init__(self, _settings, say, **how):
             given.append(how)
+            self.how = how
 
         def start(self):
+            # As Launcher.start: the model is made ready only once the vault is open.
+            if not settings.service_owns_engine:
+                self.how["prepare_model"](tmp_path / "m.gguf")
             happened.append("started")
 
     def fetched(_asset, _dest, *, allowed, progress, waiting):
@@ -325,11 +331,13 @@ def window_start(monkeypatch, tmp_path):
     return types.SimpleNamespace(start=start, happened=happened, said=said, settings=settings, say=say, given=given)
 
 
-@pytest.mark.parametrize("vault", [None, "yes", "no"])
-def test_the_window_passes_on_only_its_own_answer_about_the_vault(window_start, vault):
+@pytest.mark.parametrize("vault, pending", [(None, None), ("yes", "on"), ("no", "off")])
+def test_the_window_passes_on_only_its_own_answer_about_the_vault(window_start, vault, pending):
     window_start.settings.service_owns_engine = True
-    window_start.start(False, **({"vault": vault} if vault else {}))
-    assert window_start.given == [{"vault": vault, "progress": window_start.say}]
+    window_start.start(False, **({"vault": vault, "vault_pending": pending} if vault else {}))
+    (how,) = window_start.given
+    assert how.pop("prepare_model") is not None
+    assert how == {"vault": vault, "vault_pending": pending, "progress": window_start.say}
 
 
 def test_opening_the_window_never_starts_the_download_by_itself(window_start):
