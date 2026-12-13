@@ -7,11 +7,11 @@ import time
 from service.linux import bus
 from service.linux.bus import BusError
 
-# Locking and sleeping may only happen when the person asks for it in that very turn. The
-# safety policy that enforces this is not merged yet. Until it is, each action stays hidden
-# and is refused here, so a model cannot do either unasked. Turn one to True only with it.
-LOCK_NEEDS_ASKING = False
-SLEEP_ASKS = False
+# Locking and sleeping may only happen when the person asks for it in that very turn, and sleep
+# also asks on a card. service/safety/policy.py enforces both (_lock_not_asked and
+# linux_always_asks). False hides that action again and refuses it here.
+LOCK_NEEDS_ASKING = True
+SLEEP_ASKS = True
 
 _LOCK_WAIT = 2.0
 _LOGIND = "org.freedesktop.login1"

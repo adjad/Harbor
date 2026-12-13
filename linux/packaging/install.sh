@@ -124,6 +124,27 @@ other_menu_entries() {
     [ -n "$(find "$data_dir/applications" -name '*.desktop' -print 2>/dev/null | head -n 1)" ]
 }
 
+# GNOME's copy of Harbor's extension, where the shell put it. The shell turns it off in GNOME's
+# lists and deletes the copy; where the installed shell cannot run, the copy is deleted here (a
+# link someone made themself goes, but not what it points at).
+remove_extension() {
+    copy="$HOME/.local/share/gnome-shell/extensions/$extension"
+    [ -e "$copy" ] || [ -L "$copy" ] || return 0
+    shell="$current/lib/harbor/shell"
+    python=/usr/bin/python3
+    [ -x "$python" ] || python=$(command -v python3 || true)
+    if [ -n "$python" ] && [ -f "$shell/harbor_shell/surface/gnome.py" ]; then
+        if why=$(unset PYTHONHOME PYTHONSTARTUP; "$python" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("harbor_shell.surface.gnome", run_name="__main__", alter_sys=True)' "$shell" --remove 2>&1); then
+            say "Removed Harbor's GNOME extension"
+            return 0
+        fi
+        say "$why" >&2
+        return 0
+    fi
+    if [ -L "$copy" ]; then rm -f -- "$copy"; else rm -rf -- "$copy"; fi
+    say "Removed $copy"
+}
+
 uninstall() {
     if [ -d "$data_dir" ]; then lock; fi
     autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app.desktop"
@@ -149,6 +170,7 @@ uninstall() {
     for icon in "$icons"/*/apps/"$app".png "$icons"/*/apps/"$app".svg "$icons"/*/apps/"$app"-symbolic.svg; do
         if [ -f "$icon" ]; then rm -f -- "$icon"; fi
     done
+    remove_extension
     clear_leftovers all
     for version in "$versions"/*; do
         if is_version_dir "$version"; then
