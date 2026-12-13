@@ -1,7 +1,10 @@
 """Phone numbers: canonical() for matching people, dialable() for sending.
 
 IMPORTANT: dialable() only removes spacing and punctuation. It never adds or guesses a
-country code, so a text goes to the number the person approved or to nobody.
+country code, so a text goes to the number the person approved or to nobody. It refuses
+short codes and emergency numbers (fewer than MIN_DIGITS digits), and premium-rate and short
+numbers where the phonenumbers library knows them: a text there can cost money or reach a
+service, not a person.
 """
 from __future__ import annotations
 
@@ -12,6 +15,10 @@ _SPACING = re.compile(r"[\s().\-/‐-― ‎‏‪-‮⁦-⁩]")
 
 
 _ONE_NUMBER = "Write the number as one full phone number, such as +15550100199."
+_SHORT = "Harbor doesn't text short codes or emergency numbers. Use a full phone number."
+_PREMIUM = "That is a premium-rate number, which can cost money to text. Harbor doesn't text those."
+
+MIN_DIGITS = 7      # shorter is a short code (22821) or an emergency number (112, 911)
 
 
 def region() -> str:
@@ -65,7 +72,30 @@ def dialable(raw: str) -> str:
         raise ValueError(_ONE_NUMBER)
     if _undialled_zero(raw, compact):
         raise ValueError(_ONE_NUMBER)
+    if len(compact.lstrip("+")) < MIN_DIGITS:
+        raise ValueError(_SHORT)
+    if why := _not_a_person(compact):
+        raise ValueError(why)
     return compact
+
+
+def _not_a_person(compact: str) -> str:
+    """Why the phonenumbers library says this number is a service rather than a person's
+    phone, or "". Without the library, or for a number it can't place, nothing is said."""
+    number = "+" + compact[2:] if compact.startswith("00") else compact
+    country = None if number.startswith("+") else (region() or None)
+    if country is None and not number.startswith("+"):
+        return ""
+    try:
+        import phonenumbers
+        parsed = phonenumbers.parse(number, country)
+        if phonenumbers.number_type(parsed) == phonenumbers.PhoneNumberType.PREMIUM_RATE:
+            return _PREMIUM
+        if phonenumbers.is_valid_short_number(parsed):
+            return _SHORT
+    except Exception:  # noqa: BLE001 - no library, or it doesn't know the number: as written
+        return ""
+    return ""
 
 
 def _undialled_zero(raw: str, compact: str) -> bool:

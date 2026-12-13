@@ -92,14 +92,17 @@ class Phone:
         for t in rows[:count]:
             self.say("conversationUpdated", wire(t))
 
-    def send(self, device, number, body, may_leave):
+    def send(self, device, number, body, may_leave, to=kdeconnect.SERVICE):
         if not may_leave():
             raise Unavailable(kdeconnect.STOPPED)
+        if to != self.name:                 # D-Bus: that program is gone, nothing took it
+            raise kdeconnect.NeverTaken(OFFLINE)
         self.sent.append((number, body))
         for make in self.after_send:
             self.say("conversationUpdated", wire(make(number, body)))
 
-    def fetch(self, device, part):
+    def fetch(self, device, part, to=kdeconnect.SERVICE):
+        assert to == self.name
         self.asked.append(("file", part.id, part.key))
 
 
@@ -146,11 +149,38 @@ def test_a_text_goes_only_to_something_that_is_a_phone_number(bad):
         numbers.dialable(bad)
 
 
-def test_a_full_number_and_a_short_code_are_dialable():
+def test_a_full_number_is_dialable():
     assert numbers.dialable("+1 (202) 555-0123") == ANA
-    assert numbers.dialable("22821") == "22821"
     assert numbers.dialable("(0044) 7700 900123") == "00447700900123"
     assert numbers.dialable("(07700) 900123") == "07700900123"
+
+
+@pytest.mark.parametrize("short", ["22821", "112", "911", "999", "123456"])
+def test_short_codes_and_emergency_numbers_are_refused(short):
+    with pytest.raises(ValueError, match="short codes or emergency numbers"):
+        numbers.dialable(short)
+
+
+@pytest.mark.parametrize("premium", ["+1 900 234 5678", "+44 909 879 0879", "0044 909 879 0879"])
+def test_premium_rate_numbers_are_refused_where_the_library_knows_them(premium):
+    pytest.importorskip("phonenumbers")
+    with pytest.raises(ValueError, match="premium-rate"):
+        numbers.dialable(premium)
+
+
+def test_a_premium_number_written_locally_is_refused_in_the_computers_country(monkeypatch):
+    pytest.importorskip("phonenumbers")
+    monkeypatch.setenv("LC_ALL", "en_GB.UTF-8")
+    with pytest.raises(ValueError, match="premium-rate"):
+        numbers.dialable("0909 879 0879")
+    assert numbers.dialable("07700 900123") == "07700900123"
+
+
+def test_a_short_code_is_never_handed_to_the_phone(phone):
+    asyncio.run(ready(phone))
+    with pytest.raises(executors.NotAttempted, match="short codes"):
+        asyncio.run(carry_out(event("22821", "STOP")))
+    assert phone.sent == []
 
 
 def test_a_zero_that_is_not_dialled_is_refused_without_brackets_but_italy_keeps_its_own():
@@ -379,7 +409,7 @@ def test_a_disconnected_phone_sends_nothing(phone):
 
 
 def test_a_failure_after_the_handover_is_unknown_to_the_caller(phone):
-    def broken(device, number, body, may_leave):
+    def broken(device, number, body, may_leave, to=None):
         assert may_leave()
         phone.sent.append((number, body))
         raise bus.BusError("org.freedesktop.DBus.Error.NoReply", "no answer")
@@ -403,7 +433,7 @@ def test_a_text_never_leaves_after_the_person_was_answered(phone, stop):
     waiting, carry_on, refused = threading.Event(), threading.Event(), []
     real = phone.send
 
-    def slow(device, number, body, may_leave):
+    def slow(device, number, body, may_leave, to=None):
         waiting.set()
         assert carry_on.wait(5)
         try:
@@ -618,7 +648,7 @@ def test_disconnecting_stops_a_send_that_has_not_left(phone):
         loop = asyncio.get_running_loop()
         real = phone.send
 
-        def slow(device, number, body, may_leave):
+        def slow(device, number, body, may_leave, to=None):
             asyncio.run_coroutine_threadsafe(source.SOURCE.disconnect(), loop).result(5)
             real(device, number, body, may_leave)
         phone.send = slow
@@ -635,7 +665,7 @@ def test_disconnecting_ends_the_wait_for_a_copy(phone, monkeypatch):
     async def go():
         await ready(phone)
         task = asyncio.create_task(carry_out(event()))
-        while not phone.sent:
+        while not phone.sent and not task.done():
             await asyncio.sleep(0.01)
         await source.SOURCE.disconnect()
         phone.asked.clear()
@@ -790,7 +820,7 @@ def test_a_file_is_listed_without_being_fetched_then_read_when_asked(phone, cach
         rows = attachments.index([], [], 0, 0, 10)["rows"]
         assert [(r["id"], r["name"]) for r in rows] == [("7", "PART_1 2.jpg")]
         assert not [a for a in phone.asked if a[0] == "file"]
-        phone.fetch = lambda device, part: phone.say("attachmentReceived", str(cache / "PART_1 2.jpg"), "PART_1 2.jpg")
+        phone.fetch = lambda device, part, to=None: phone.say("attachmentReceived", str(cache / "PART_1 2.jpg"), "PART_1 2.jpg")
         return await attachments.fetch("7")
     assert asyncio.run(go()) == (b"jpeg", "PART_1 2.jpg", "")
 
@@ -957,3 +987,85 @@ def test_no_wording_here_mentions_a_mac():
     words = " ".join([*kdeconnect.WHY.values(), source.OFF, source.STARTING, source.FAILED, setup.HOW])
     for word in ("Mac", "iMessage", "Apple", "notch", "System Settings"):
         assert word not in words
+
+
+# -- the daemon the texts were read from -----------------------------------------------
+
+def test_a_name_taken_by_another_program_is_refused_and_given_nothing(phone):
+    asyncio.run(ready(phone))
+    source.SOURCE._stop_listening = phone.listen(DEVICE, lambda *a: None)
+    phone.name = ":1.99"                    # KDE Connect stopped; another program took its name
+    with pytest.raises(executors.NotAttempted, match="KDE Connect changed"):
+        asyncio.run(carry_out(event(BEN)))
+    assert phone.sent == []
+
+
+def test_the_text_is_addressed_to_the_daemon_that_was_read(phone, monkeypatch):
+    asyncio.run(ready(phone))
+    source.SOURCE._stop_listening = phone.listen(DEVICE, lambda *a: None)
+    given = []
+    real = phone.send
+
+    def send_and_note(device, number, body, may_leave, to=kdeconnect.SERVICE):
+        given.append(to)
+        phone.name = ":1.99"                # the name changes hands during the hand-over
+        return real(device, number, body, may_leave, to)
+    phone.send = send_and_note
+    with pytest.raises(executors.HandOverFailed):
+        asyncio.run(carry_out(event(BEN)))
+    assert given == [":1.7"] and phone.sent == []
+
+
+def test_a_file_is_not_asked_of_a_squatted_name(phone, monkeypatch):
+    asyncio.run(ready(phone))
+    part = Part(id=9, mime="image/jpeg", key="photo.jpg")
+    monkeypatch.setattr(attachments, "_files", lambda: [(text(uid=9), part)])
+    asked = []
+    phone.fetch = lambda device, part, to=kdeconnect.SERVICE: asked.append((part.id, to))
+    phone.name = ":1.99"
+    assert asyncio.run(attachments.fetch("9")) == (None, "", "unreadable")
+    assert asked == []
+
+
+# -- the card -----------------------------------------------------------------------------
+
+def test_the_card_shows_the_number_the_phone_is_given_for_a_contact_name(monkeypatch):
+    from service.tools import action_tools
+    from service.tools.registry import host_bound_arg
+    saved = "+1 (202) 555-0188"
+    monkeypatch.setattr(action_tools, "_resolve_recipient", lambda to, **k: (saved, ""))
+    monkeypatch.setattr(action_tools, "_saved_name", lambda handle: "Ben Ito" if handle == saved else "")
+    for args in ({"to": "Ben", "text": "hi"}, {"to": "Ben", "text": "hi", "resolved_to": host_bound_arg(saved)}):
+        card = action_tools.confirm_preview("send_message", args)
+        assert card.startswith(f"To: Ben Ito ({numbers.dialable(saved)})") and numbers.dialable(saved) == BEN
+    asked = {}
+
+    async def request(kind, fields):
+        asked.update(fields)
+        return {"ok": True, "status": "succeeded"}
+    monkeypatch.setattr(action_tools, "app_request", request)
+    asyncio.run(action_tools.send_message(to="Ben", text="hi", resolved_to=host_bound_arg(saved)))
+    assert numbers.dialable(asked["to"]) == BEN             # the number on the card
+
+
+def test_the_card_says_a_short_code_will_not_be_sent(monkeypatch):
+    from service.tools import action_tools
+    monkeypatch.setattr(action_tools, "_saved_name", lambda handle: "")
+    card = action_tools.confirm_preview("send_message", {"to": "22821", "text": "STOP"})
+    assert "short codes" in card and "Nothing will be sent." in card
+
+
+# -- text in pictures goes to the reader on this computer --------------------------------
+
+def test_text_in_a_picture_is_read_on_this_computer_and_never_asked_of_the_app(monkeypatch):
+    from service.mail_memory import bridge
+    from service.providers.mail import memory
+
+    async def read(jpeg, timeout):
+        return "invented words", 0.9
+
+    async def app(*a, **k):
+        raise AssertionError("the Mac app was asked on Linux")
+    monkeypatch.setattr(memory, "recognize_text", read)
+    monkeypatch.setattr(bridge, "_ask", app)
+    assert asyncio.run(bridge.recognize_text(b"\xff\xd8\xff\xe0" + b"0" * 32)) == ("invented words", 0.9)

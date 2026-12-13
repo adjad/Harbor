@@ -12,6 +12,8 @@ IMPORTANT rules:
   text still goes, and its outcome is left open.
 - "delivered" is never said. KDE Connect has no delivery reports.
 - The event's number is used as it was approved. Nothing is looked up or guessed here.
+- The text goes only to the KDE Connect whose texts were read (its unique bus name). Another
+  program holding the name now is refused, and nothing is sent.
 """
 from __future__ import annotations
 
@@ -118,6 +120,14 @@ async def send_message(event: dict) -> dict:
         log.info("phone texts: could not read before a send (%s)", type(error).__name__)
         certain = False
 
+    daemon = texts.owner
+    try:
+        same = await asyncio.to_thread(texts.same_daemon)
+    except Exception:  # noqa: BLE001 - only a question was asked
+        same = False
+    if not same:
+        raise NotAttempted(source.NOT_THE_DAEMON)
+
     def wanted() -> bool:
         return source.chosen() == phone and time.monotonic() - began <= START_WITHIN_S
     if not wanted():
@@ -131,7 +141,7 @@ async def send_message(event: dict) -> dict:
     proof = _Proof(number, body, texts.texts(), certain)
     _open.append(proof)
     try:
-        await asyncio.to_thread(texts.link.send, phone["device"], number, body, may_leave)
+        await asyncio.to_thread(texts.link.send, phone["device"], number, body, may_leave, daemon)
     except (Unavailable, NotAttempted) as why:
         if proof in _open:
             _open.remove(proof)

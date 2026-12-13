@@ -311,6 +311,8 @@ async def recognize_text(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float
         raise BridgeError("bad_image")
     if len(jpeg) > RECOGNIZE_MAX_BYTES:
         raise BridgeError("too_large")
+    if (linux := _linux()) is not None:
+        return await linux.recognize_text(bytes(jpeg), timeout)
     # `wait` tells the app how long we will wait, so it skips a request that sat in its queue
     # past that. An app from before this field drops a request carrying it (strict keys) and
     # the call then times out; that is acceptable because app and backend ship in one bundle.

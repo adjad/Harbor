@@ -203,7 +203,9 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
 
 1. Resolve the channel for the recipient. SMS goes to KDE Connect. (After v1, a Signal recipient goes to
    `signal-cli` when that is set up.)
-2. Normalise the number with `phonenumbers`.
+2. Normalise the number with `phonenumbers`. `numbers.dialable()` refuses anything under seven
+   digits (short codes and emergency numbers) and, where `phonenumbers` knows them, premium-rate
+   and short numbers. The card shows the number exactly as `dialable()` returns it.
 3. Check, before calling anything that sends: the device is paired, `isReachable` is true and the
    SMS plugin is loaded. If not, return `not_attempted` with refusal `phone_unavailable`.
 4. Call `org.kde.kdeconnect.device.sms.sendSms(addresses, text, attachmentUrls, subID)` with
@@ -214,7 +216,9 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
    signature by introspection before first use; the method is on the `sms` interface, not on
    `conversations`.
    Right before this call, read that person's newest texts again, so that what is already on the
-   phone is known and cannot be taken for the new one.
+   phone is known and cannot be taken for the new one. The call goes to the unique bus name of the
+   daemon whose texts were read, and is refused when `org.kde.kdeconnect` now belongs to another
+   program: after the daemon stops, any program of the user could take the name.
 5. Watch `conversationUpdated` and `conversationCreated` for about 22 seconds for a new outgoing
    message with the same text to that number, dated no earlier than the sending. That is the closest thing to the `chat.db`
    read-back. Whether the phone pushes its own sent message back to the desktop is not proven.
@@ -412,6 +416,11 @@ only then asks the phone; `sms.requestAttachment` always asks the phone), wait u
 Whether `attachmentReceived` also fires for a cache hit was not checked. The no-symlink-inside-root
 rule applies to the cache root Harbor chooses. Attachments are not fetched ahead of time (battery,
 Wi-Fi, privacy).
+
+KDE Connect saves each fetched file in its own cache folder and sets no size limit there, so a large
+video someone texted is downloaded whole, and kept, when it is asked for. Harbor limits only what it
+reads: it refuses a file over `attachments.MAX_BYTES` and never copies one out of that folder. The
+folder belongs to KDE Connect; Harbor neither caps nor clears it.
 
 OCR: Tesseract inside the sandboxed reader, per [DESIGN.md](../DESIGN.md) section 6, or the local
 vision model. Attachments in RCS threads are not visible.

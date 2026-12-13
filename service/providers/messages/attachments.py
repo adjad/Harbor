@@ -112,7 +112,9 @@ async def fetch(attachment_id: str) -> tuple[bytes | None, str, str]:
     unwatch = texts.watch_files(seen)
     try:
         await asyncio.to_thread(texts.link.check, phone["device"])
-        await asyncio.to_thread(texts.link.fetch, phone["device"], part)
+        if not await asyncio.to_thread(texts.same_daemon):
+            return None, "", "unreadable"
+        await asyncio.to_thread(texts.link.fetch, phone["device"], part, texts.owner)
         path = await asyncio.wait_for(arrived, FETCH_S)
     except (Unavailable, asyncio.TimeoutError):
         return None, "", "not_on_disk"

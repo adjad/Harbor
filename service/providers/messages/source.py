@@ -36,6 +36,8 @@ SILENT = 3                  # conversations in a row without an answer end a rou
 REFRESH_S = 4.0
 
 OFF = "No phone is connected for texts. Connect one in Harbor's Settings."
+NOT_THE_DAEMON = ("KDE Connect changed since Harbor last read your texts, so nothing was sent. "
+                  "Try again in a minute.")
 STARTING = "Harbor is still reading the texts on your phone."
 FAILED = "Harbor couldn't read the texts on your phone. It will try again in a few minutes."
 
@@ -145,6 +147,16 @@ class Source:
     def listening(self) -> bool:
         """Whether what the phone held was read, and its copy of a new text would be heard."""
         return self._read_once and bool(self._owner) and self._stop_listening is not None
+
+    @property
+    def owner(self) -> str:
+        """The bus name of the KDE Connect whose texts were read, or "" before that."""
+        return self._owner
+
+    def same_daemon(self) -> bool:
+        """Whether KDE Connect's name still belongs to the program whose texts were read.
+        After the daemon stops, any program of this user could take the name. Blocking."""
+        return bool(self._owner) and self.link.owner() == self._owner
 
     def texts(self) -> list[Text]:
         with self._lock:
@@ -384,4 +396,4 @@ def why_not() -> str:
     return "" if chosen() else OFF
 
 
-__all__ = ["OFF", "SOURCE", "Source", "WHY", "can_text_now", "choose", "chosen", "could_send", "why_not"]
+__all__ = ["NOT_THE_DAEMON", "OFF", "SOURCE", "Source", "WHY", "can_text_now", "choose", "chosen", "could_send", "why_not"]

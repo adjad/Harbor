@@ -145,13 +145,16 @@ class KdeConnect:
             link.call(SERVICE, self._conversations(link, device), CONVERSATIONS, "requestConversation",
                       "xii", (thread, 0, count))
 
-    def fetch(self, device: str, part: Part) -> None:
-        """Ask for one attached file; the attachmentReceived signal says where it is."""
-        self._sms(device, "getAttachment", "xs", (part.id, part.key))
+    def fetch(self, device: str, part: Part, to: str = SERVICE) -> None:
+        """Ask for one attached file; the attachmentReceived signal says where it is. `to` is
+        the bus name of the daemon whose texts were read, so no other program is asked."""
+        self._sms(device, "getAttachment", "xs", (part.id, part.key), to)
 
-    def send(self, device: str, number: str, text: str, may_leave: Callable[[], bool]) -> None:
+    def send(self, device: str, number: str, text: str, may_leave: Callable[[], bool], to: str = SERVICE) -> None:
         """Hand one text to the phone, if `may_leave()` says so. It is asked once, right before
-        the text goes; what it raises comes out, with nothing handed over.
+        the text goes; what it raises comes out, with nothing handed over. The text goes to `to`,
+        the bus name of the daemon whose texts were read: if that program has gone, D-Bus says
+        so and nothing else is given the text.
         Unavailable proves nothing was handed over; NeverTaken, that the hand-over was tried
         and refused. Any other exception, and a plain return, leave open whether it goes out."""
         handed_over = False
@@ -164,7 +167,7 @@ class KdeConnect:
                 if not may_leave():
                     raise Unavailable(STOPPED)
                 handed_over = True
-                link.call(SERVICE, path, SMS, "sendSms", "avsavx",
+                link.call(to, path, SMS, "sendSms", "avsavx",
                           ([("(s)", (number,))], text, [], -1), timeout=10.0)
         except (bus.BusError, ElementTree.ParseError) as error:
             if not handed_over:
@@ -207,9 +210,9 @@ class KdeConnect:
             wanted = link.call(SERVICE, path, DEVICE, "isPluginEnabled", "s", (PLUGIN,))[0]
             raise Unavailable(NO_PERMISSION if wanted else PLUGIN_OFF)
 
-    def _sms(self, device: str, method: str, sig: str = "", args: tuple = ()) -> None:
+    def _sms(self, device: str, method: str, sig: str = "", args: tuple = (), to: str = SERVICE) -> None:
         with self._connect() as link:
-            link.call(SERVICE, device_path(device) + "/sms", SMS, method, sig, args)
+            link.call(to, device_path(device) + "/sms", SMS, method, sig, args)
 
     @staticmethod
     def _conversations(link, device: str) -> str:

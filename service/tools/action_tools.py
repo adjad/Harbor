@@ -292,6 +292,10 @@ def confirm_preview(tool: str, args: dict) -> str | None:
                 + f"To: {to}"
                 + (f"\n\nNote:\n{_clip_preview(note)}\n\n{_forward_note_line()}" if note
                    else "\n\n(no note: the original goes with its formatting and attachments)"))
+    if tool == "send_message" and hostplatform.IS_LINUX:
+        to = _linux_text_recipient(str(args.get("to", "")), _bound_handle(args)) or "(no recipient given)"
+        text = str(args.get("text", "")).strip() or "(empty)"
+        return f"To: {to}\n\n{text}"
     if tool in ("send_message", "draft_message"):
         to = _card_recipient(str(args.get("to", "")),
                              bound=_bound_handle(args) if tool == "send_message" else "",
@@ -1027,6 +1031,36 @@ def _card_recipient(to: str, *, want_email: bool = False, bound: str = "") -> st
         return label
     except Exception:  # noqa: BLE001 - a lookup problem leaves the card as it was
         return to
+
+
+def _linux_text_recipient(to: str, bound: str = "") -> str:
+    """Linux: a text's recipient with the number exactly as the phone is given it
+    (numbers.dialable), so what the card shows is where the text goes. A name shows the
+    contact it matched; a number the phone won't be given says why, and that nothing is sent."""
+    from service.providers.messages.numbers import dialable
+    typed = (to or "").strip()
+    if not typed:
+        return typed
+    try:
+        if _is_handle(typed) or not re.search(r"[^\W\d_]", typed):     # a number, however written
+            handle = typed
+        elif bound:
+            handle = bound
+        else:
+            handle, problem = _resolve_recipient(typed)
+            if problem or not handle:
+                return typed
+        try:
+            number = dialable(handle)
+        except ValueError as why:
+            return f"{handle} ({why} Nothing will be sent.)"
+        who = _saved_name(handle) or ("" if _is_handle(typed) else typed)
+        label = f"{who} ({number})" if who else number
+        if who and not _is_handle(typed) and who.casefold() != typed.casefold():
+            label += f' - matched from "{typed}"'
+        return label
+    except Exception:  # noqa: BLE001 - a lookup problem leaves the card as it was
+        return typed
 
 
 def _cc_addresses(cc: str) -> tuple[list[str], str]:
