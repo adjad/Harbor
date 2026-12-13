@@ -168,7 +168,9 @@ if [ -d /previous ]; then
         upgrade >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         [ "$(installed)" = "$wanted" ] || { echo "upgraded to $(installed), not $wanted" >&2; exit 1; }
         echo "upgraded $before -> $wanted"
-        data | cmp -s - /tmp/data-before || { echo "the upgrade changed ~/.moe" >&2; data | diff /tmp/data-before - >&2; exit 1; }
+        # Plain shell: a Fedora container has no cmp or diff.
+        [ "$(data)" = "$(cat /tmp/data-before)" ] || {
+            echo "the upgrade changed ~/.moe; before, then after:" >&2; cat /tmp/data-before >&2; data >&2; exit 1; }
         as_person harbor version
         stand_in_model
         as_person "timeout 240 harbor ask 'Say something.'" >/out/answer-upgraded.txt 2>/out/ask-upgraded.log || true
