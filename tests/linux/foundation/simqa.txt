@@ -12,3 +12,5 @@ tests/test_linux_part_lists.py
 tests/linux/foundation/test_phone_socket.py
 # The screen lock reading over desktop's real bus code and stand-in buses on Unix sockets.
 tests/linux/foundation/test_lock_real_bus.py
+# Unlocking the vault: what was typed reaches the helper on stdin only, against a stand-in helper.
+tests/linux/foundation/test_vault_unlock.py
