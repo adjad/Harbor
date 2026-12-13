@@ -981,6 +981,140 @@ def test_what_was_typed_is_forgotten_once_nothing_of_that_start_can_be_said(serv
     assert service._typed == ()
 
 
+def test_an_unlock_after_a_yes_that_found_the_vault_locked_goes_with_that_yes(server):
+    """Turning the vault on needs the password file's passphrase too: the person said yes, Harbor asked for
+    the passphrase, and the two go together, or the next start would only ask the question again."""
+    calls = []
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        if not more:
+            raise Waiting(VAULT_ON["title"])
+        if "unlock" not in more:
+            raise Locked("Enter your password file's passphrase to turn on the vault.")
+        return FakeLauncher(server.server_port)
+
+    class Waiting(Exception):
+        vault_question = VAULT_ON
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    loop.until(lambda: answers)
+    assert service.state()["vault_locked"]["needs"] == "passphrase"
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 2)
+    assert answers[1] == ""
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 3)
+    assert calls == [{}, {"vault": "yes", "vault_pending": "on"},
+                     {"vault": "yes", "vault_pending": "on", "unlock": ("passphrase", PASSPHRASE)}, {}], \
+        "the yes went again with the unlock, and with nothing after"
+    service.close()
+
+
+def scripted(server, plan):
+    """A launcher that does what `plan` says, one step for each start, and records what each start was given."""
+    calls = []
+
+    class Waiting(Exception):
+        vault_question = VAULT_ON
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        step = plan.pop(0)
+        if step == "question":
+            raise Waiting(VAULT_ON["title"])
+        if step == "locked":
+            raise Locked("Enter the passphrase.")
+        if step == "error":
+            raise RuntimeError("the engine exited")
+        return FakeLauncher(server.server_port)
+
+    return calls, start
+
+
+def test_a_wrong_unlock_after_a_yes_keeps_the_yes_for_the_next_one(server):
+    calls, start = scripted(server, ["question", "locked", "locked", "ok"])
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    loop.until(lambda: answers)
+    service.restart(answers.append, unlock=("passphrase", "wrong-" + PASSPHRASE))
+    loop.until(lambda: len(answers) == 2)
+    assert service.state()["vault_locked"]["needs"] == "passphrase"
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 3)
+    yes = {"vault": "yes", "vault_pending": "on"}
+    assert calls == [{}, yes, {**yes, "unlock": ("passphrase", "wrong-" + PASSPHRASE)},
+                     {**yes, "unlock": ("passphrase", PASSPHRASE)}] and answers[2] == ""
+    service.close()
+
+
+def test_a_start_that_fails_otherwise_forgets_the_yes(server):
+    calls, start = scripted(server, ["question", "locked", "error", "locked", "ok"])
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    loop.until(lambda: answers)
+    service.restart(answers.append)                     # the tray's Start Harbor again
+    loop.until(lambda: len(answers) == 2)
+    assert "vault_locked" not in service.state()
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 3)
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 4)
+    assert calls[-1] == {"unlock": ("passphrase", PASSPHRASE)}, "the old yes went nowhere"
+    service.close()
+
+
+def test_closing_forgets_what_was_typed_and_the_answer_it_was_for(server):
+    calls, start = scripted(server, ["question", "locked"])
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    loop.until(lambda: answers)
+    assert service._locked_answer == ("yes", "on")
+    service._typed = ("left over",)
+    service.close()
+    assert service._locked_answer is None and service._typed == ()
+
+
+def test_a_lock_found_without_an_answer_carries_none_and_an_old_answer_is_not_kept(server):
+    calls, plan = [], ["question", "locked", "ok", "locked", "ok"]     # one step for each start, in order
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        step = plan.pop(0)
+        if step == "question":
+            raise Waiting(VAULT_ON["title"])
+        if step == "locked":
+            raise Locked("Enter the passphrase.")
+        return FakeLauncher(server.server_port)
+
+    class Waiting(Exception):
+        vault_question = VAULT_ON
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, vault="no", question=dict(VAULT_ON))
+    loop.until(lambda: answers)
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 2)
+    assert calls[-1] == {"vault": "no", "vault_pending": "on", "unlock": ("passphrase", PASSPHRASE)}
+    # Up and running, then a lock found by a plain start: no answer of the person's goes with it.
+    service.launcher.dead = Exited("The service exited", "")
+    service._wake.set()
+    loop.until(lambda: service.state()["state"] == "down")
+    service.restart(answers.append)
+    loop.until(lambda: len(answers) == 3)
+    assert service.state()["vault_locked"]["needs"] == "passphrase" and calls[-1] == {}
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 4)
+    assert calls[-1] == {"unlock": ("passphrase", PASSPHRASE)}
+    service.close()
+
+
 @pytest.mark.parametrize("unlock", [
     ("passphrase",), ("passphrase", ""), ("passphrase", "  "), ("passphrase", PASSPHRASE, None), ("recovery", RECOVERY),
     ("recovery", "", None), ("recovery", RECOVERY, ""), ("keyring", PASSPHRASE), ["passphrase", PASSPHRASE], PASSPHRASE])

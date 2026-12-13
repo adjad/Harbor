@@ -316,7 +316,9 @@ class Service:
     CalledProcessError text). The card still scrubs every line it shows or keeps, as a backstop.
 
     A locked vault raises an error with `vault_locked` (see `vault_locked`), and the state is "down"
-    with it. Only the card's unlock box answers, as `start(say, agreed, unlock=...)` for that one start;
+    with it. Only the card's unlock box answers, as `start(say, agreed, unlock=...)` for that one start,
+    with the person's yes or no again when the start that found the vault locked carried one (Harbor's
+    password file is locked again for every run of the vault helper);
     what was typed is never kept in the state, an event, a log tail or a sentence."""
 
     def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None],
@@ -331,6 +333,9 @@ class Service:
         self._agreed = False
         self._vault: tuple[str, str] | None = None     # the answer, and the change it answers
         self._unlock: tuple | None = None               # for the next start only, then dropped
+        # The person's own answer to the vault question, when the start it went with found the vault locked:
+        # it goes again with the unlock, as Harbor's password file is locked again for every run of the helper.
+        self._locked_answer: tuple[str, str] | None = None
         self._typed: tuple = ()                         # what the last start was given, to scrub, never said
         self._asking = threading.Lock()                 # restart's check and set, as one step
         self._listening: Stream | None = None
@@ -383,7 +388,7 @@ class Service:
 
     def close(self, timeout: float = 15) -> None:
         self._closing = True
-        self._typed = ()
+        self._typed, self._locked_answer = (), None
         self._wake.set()
         if self._listening:
             self._listening.cancel()
@@ -409,7 +414,9 @@ class Service:
             with self._asking:
                 again, self._again = self._again, None
                 job = (self._agreed, self._vault, self._unlock)
-                self._agreed, self._vault, self._unlock = False, None, None
+                if job[2] and not job[1]:
+                    job = (job[0], self._locked_answer, job[2])     # the answer this unlock is for, if any
+                self._agreed, self._vault, self._unlock, self._locked_answer = False, None, None, None
             problem = self._once(*job)
             job = None
             if again:
@@ -450,16 +457,18 @@ class Service:
         try:
             # Only an answer is passed on, so a launcher that has no vault question keeps working.
             # The launcher checks the change again against the one that is waiting when it acts.
-            # The same for an unlock: one typed for this start alone.
-            self.launcher = (self._start(say, agreed, vault=vault[0], vault_pending=vault[1]) if vault
-                             else self._start(say, agreed, unlock=unlock) if unlock
-                             else self._start(say, agreed))
+            # The same for an unlock: one typed for this start alone, with the answer it unlocks for, if any.
+            more = {**({"vault": vault[0], "vault_pending": vault[1]} if vault else {}),
+                    **({"unlock": unlock} if unlock else {})}
+            self.launcher = self._start(say, agreed, **more)
+            more = {}
         except Closing:
             return "Harbor is closing."
         except Exception as error:  # noqa: BLE001 - said on the card, not lost on a thread
             tail, size = getattr(error, "tail", None), getattr(error, "download_gb", None)
             question = vault_question(getattr(error, "vault_question", None))
             locked = vault_locked(getattr(error, "vault_locked", None))
+            self._locked_answer = vault if locked and locked["needs"] in ("passphrase", "recovery") else None
             self.log_tail = _without(tail() if callable(tail) else "", typed)
             problem = _without(str(error) if size or question or locked else f"Harbor could not start: {error}",
                                typed)
@@ -468,7 +477,8 @@ class Service:
                        **({"vault_locked": locked} if locked else {}))
             return problem
         finally:
-            unlock = None
+            unlock = more = None
+        self._locked_answer = None
         if self._closing:
             return ""
         left = getattr(self.launcher, "reset_problems", None)
