@@ -112,7 +112,13 @@ def _parse_iso(value: Any) -> float | None:
 def idle_expired(device: dict[str, Any], now: float | None = None) -> bool:
     """Whether the device's token has gone unused for IDLE_EXPIRY_S: judged on
     last_seen, or created_at for a phone never used. A record with neither
-    readable counts as used now, so no phone is signed out by a file it predates."""
+    readable counts as used now, so no phone is signed out by a file it predates.
+    A phone paired from a settings screen also has `claim_by`: one that never connected
+    by then is refused, whether or not anything came to remove it."""
+    claim_by = device.get("claim_by")
+    if (device.get("last_seen") is None and isinstance(claim_by, (int, float))
+            and not isinstance(claim_by, bool) and (_wall() if now is None else now) > claim_by):
+        return True
     seen = _parse_iso(device.get("last_seen"))
     if seen is None:
         seen = _parse_iso(device.get("created_at"))
@@ -219,7 +225,7 @@ class DeviceStore:
             finally:
                 os.close(fd)
 
-    def add(self, name: str, token: str) -> dict[str, Any]:
+    def add(self, name: str, token: str, *, claim_by: float | None = None) -> dict[str, Any]:
         name = clean_name(name)
         with self._exclusive():
             devices = self._read_file()
@@ -229,6 +235,8 @@ class DeviceStore:
                 device_id = secrets.token_hex(4)
             device = {"id": device_id, "name": name, "token_sha256": hash_token(token),
                       "created_at": now_iso(), "last_seen": None}
+            if claim_by is not None:
+                device["claim_by"] = claim_by
             devices.append(device)
             self._save(devices)
             return dict(device)
