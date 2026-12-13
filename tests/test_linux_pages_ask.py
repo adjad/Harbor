@@ -249,11 +249,29 @@ def test_a_press_on_a_question_that_was_replaced_answers_nothing():
     model.answer_vault(True, of=old)
     model.answer_vault(True, of=model.vault)
     assert ctx.shell.vault_answers == [], "the new question has not been seen"
+
+
+
+def test_the_same_question_asked_again_waits_again():
+    """After Not now or a failed answer the launcher may ask the very same thing again."""
+    clock = Clock()
+    ctx, model = vault_waits(clock)
+    first = model.vault
+    model.drawn(first)
+    clock.t += 1
     model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
-    model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
-    same = model.vault
-    model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
-    assert model.vault is same, "the same question said again is the one already on the screen"
+    again = model.vault
+    assert again is not first and again.question == first.question and again.drawn is None
+    model.answer_vault(True, of=first)
+    model.answer_vault(True, of=again)
+    assert ctx.shell.vault_answers == [], "neither the old question nor the new one, unseen, is answered"
+    model.drawn(again)
+    clock.t += 0.1
+    model.answer_vault(True, of=again)
+    assert ctx.shell.vault_answers == []
+    clock.t += 0.3
+    model.answer_vault(True, of=again)
+    assert ctx.shell.vault_answers == [("yes", "on")]
 
 
 def test_while_harbor_answers_a_second_press_counts_for_nothing():

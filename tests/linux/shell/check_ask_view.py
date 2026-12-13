@@ -410,6 +410,15 @@ def test_a_click_meant_for_retry_never_answers_the_question_that_replaces_it(vie
     assert buttons(view.vault_slot, "Turn off")[0] is not retry
 
 
+def test_the_same_question_asked_again_gets_buttons_that_wait_again(view):
+    vault_asks(view)
+    assert counts(view, view.model.vault)
+    vault_asks(view)
+    press_at_once(view.vault_slot, "Turn off")
+    assert view.ctx.shell.vault_answers == []
+    assert becomes_ready(view, buttons(view.vault_slot, "Turn off")[0], view.model.vault)
+
+
 def test_return_never_reaches_the_vaults_yes(view):
     vault_asks(view)
     assert counts(view, view.model.vault)

@@ -274,10 +274,9 @@ class AskModel:
     def service_changed(self, state: str, detail: str = "", download_gb: float | None = None,
                         vault_question: dict | None = None) -> None:
         self.download_gb = download_gb
-        if not vault_question:
-            self.vault = None
-        elif self.vault is None or self.vault.question != vault_question:
-            self.vault = VaultAsk(dict(vault_question))
+        # Each time Harbor asks, even the same question again after Not now or a failed answer, is a new
+        # question: its buttons wait again, so a press meant for the last one never answers it.
+        self.vault = VaultAsk(dict(vault_question)) if vault_question and state == "down" else None
         was, self.service, self.service_detail = self.service, state, detail
         if state == "ready" and was != "ready":
             self.refresh()
