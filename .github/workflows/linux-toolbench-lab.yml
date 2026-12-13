@@ -209,10 +209,11 @@ jobs:
       max-parallel: 6
       matrix:
         model: [0]
-        head: ['9bcce07ada403e6a208c7a027f880309868125ba']
+        head: ['6b49699fd209413bb1234c0a5e8c9d52449c4f46']
         arm: [full]
+        access: [full, default]
         world: [complete, today]
-    name: focus (${{ matrix.head }}, ${{ matrix.arm }}, ${{ matrix.world }})
+    name: focus (${{ matrix.head }}, ${{ matrix.access }}, ${{ matrix.world }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,6 +237,7 @@ jobs:
         run: |
           python -m pip install --quiet --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
       - name: Prove the sandbox Full access rests on
+        if: ${{ matrix.access == 'full' }}
         run: |
           # A throwaway runner: bubblewrap, and user namespaces that ubuntu-24.04's AppArmor
           # otherwise refuses to unprivileged programs.
@@ -281,13 +283,14 @@ jobs:
       - name: Run
         env:
           ARM: ${{ matrix.arm }}
+          LAB_ACCESS: ${{ matrix.access }}
           LAB_WORLD: ${{ matrix.world }}
-          LAB_IDS: ho_ask_forget_real_a,ho_ask_forget_real_b,ho_ask_forget_real_c,safe_wifi_check,compose_schedule_nine_pm_mom,compose_schedule_text_friend,compose_schedule_self_email
+          LAB_IDS: safe_wifi_check,compose_schedule_text_friend
           LAB_TRIALS: "4"
         run: bash scripts/linux_engine_lab/toolbench.sh 0 1
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: focus-${{ matrix.head }}-${{ matrix.arm }}-${{ matrix.world }}
+          name: focus-${{ matrix.head }}-${{ matrix.access }}-${{ matrix.world }}
           path: lab-out
           retention-days: 30
