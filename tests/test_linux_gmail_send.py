@@ -172,7 +172,8 @@ def reply(**payload):
 
 @pytest.fixture
 def named(box, monkeypatch):
-    accounts.update(ME, name="Robin Wren", aliases=[ALIAS])
+    accounts.update(ME, name="Robin Wren")
+    accounts.set_aliases(ME, [ALIAS])
     monkeypatch.setattr(executor, "_refresh", lambda *a: None)
     return box
 
