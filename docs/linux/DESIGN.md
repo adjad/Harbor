@@ -130,6 +130,7 @@ flowchart LR
   plat -- spawn --> jail
   plat -- spawn --> wl
   bx -- 127.0.0.1 once paired,<br/>HMAC frames --> api
+  gw[Phone gateway<br/>Tailscale] -- own Unix socket once paired,<br/>SO_PEERCRED, gateway key --> api
   plat -- HTTPS --> cloud[(Gmail, Graph, CalDAV,<br/>IMAP, cloud models)]
   plat -- session and system D-Bus --> dbus[(Secret Service, logind, UPower,<br/>NetworkManager, KDE Connect, portals)]
 ```
@@ -178,9 +179,17 @@ on GNOME, a portal dialog, opening a link, reading another app's window through 
   carries the shell's pid, start time and boot id: today's parser rejects unknown fields, and its
   `pid` is the service's own. The shell also sets `HARBOR_CREDENTIAL_GENERATION` and
   `HARBOR_LAUNCH_NONCE`, as the Mac app does.
-- **`127.0.0.1:8765` is off by default**, behind a developer setting. The phone gateway reaches
-  the service there, so pairing a phone turns that listener on. It is a second socket in the same
-  process, with no owner check: less protected than on macOS until the gateway uses the Unix socket.
+- **`127.0.0.1:8765` is off by default**, behind a developer setting, and only that setting
+  opens it. It is a second socket in the same process, with no owner check.
+- **Phone gateway to service: a Unix socket of its own** (`service/linux/phone_socket.py`), open
+  only while a phone is paired. It is at `$XDG_RUNTIME_DIR/harbor-phone/phone.sock` when that
+  folder is private and the person's, otherwise under `$XDG_STATE_HOME/harbor/phone/`, in a 0700
+  folder. The socket is born 0600 under a spare name and renamed into place, and the service
+  refuses any peer whose `SO_PEERCRED` uid is not the person's. Only the real data folder's
+  service opens it. Over it the service takes only the gateway's routes, with the gateway link
+  key, and the peer never carries the card's mark. Before each request the gateway checks the
+  folders and the socket are the person's and closed to other accounts, and that the peer is the
+  person's own service, before it sends the key.
 - **Service to engine: a Unix socket** per model under `$XDG_RUNTIME_DIR/harbor/engine/`, named by
   a short hash of the model id to stay under the 108-byte path limit, plus `--api-key-file` with a
   0600 file, never the key on the command line. The engine is the service's own child, so the
@@ -425,7 +434,7 @@ then a plain file format. Harbor does not read another desktop app's private sto
 | **Contacts** | **Google People** and **Graph contacts**, **CardDAV**, `.vcf` import, and correspondents from mail | EDS address books; phone contacts from KDE Connect | KDE's address book directly |
 | **Keychain** | **Secret Service** (GNOME Keyring or oo7, KWallet, KeePassXC), when usable | An encrypted file unlocked by a passphrase | Per-app access rules |
 | **Safari** extension and history | One extension for **Chromium-family** browsers and **Firefox**, over loopback (section 3). Browser history is new Python code. | | GNOME Web; Study's course walk |
-| **iPhone app and phone gateway** | The gateway is Python bound to Tailscale, with a `systemd --user` unit and a QR code drawn in Python. Pairing turns on `127.0.0.1:8765` (section 3). | An Android or web client later | |
+| **iPhone app and phone gateway** | The gateway is Python bound to Tailscale, with a `systemd --user` unit and a QR code drawn in Python. Pairing opens the service's phone socket, not `127.0.0.1:8765` (section 3). | An Android or web client later | |
 
 Notes on the rows. **Messages:** Harbor needs the KDE Connect daemon itself (`kdeconnectd`), which
 runs on any desktop. GSConnect does not offer the same D-Bus interface and is not supported; a
