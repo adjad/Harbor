@@ -554,9 +554,10 @@ def test_off_routes_refuse_whatsapp(off):
 
 def test_off_tools_say_whatsapp_is_not_in_this_build(off):
     out, _ = off
-    # Linux says why instead: WhatsApp works only through its Mac app.
-    absent = (base.NO_WHATSAPP if out["is_linux"]
-              else "WhatsApp isn't part of this build of Harbor")
+    # Linux says why instead: WhatsApp works only through its Mac app. Both sentences are
+    # written out: this process may be pinned to the Mac while the child runs as the host.
+    absent = ("Harbor can't use WhatsApp on Linux, because it works through WhatsApp's Mac app"
+              if out["is_linux"] else "WhatsApp isn't part of this build of Harbor")
     assert out["send"].startswith(f"(NOT sent — {absent}")
     assert "Nothing was sent." in out["send"]
     assert out["view"].startswith(f"({absent}")
