@@ -1,0 +1,2 @@
+# Threads the voice part starts by name, and why the teardown guard leaves them alone.
+harbor-ocr-feed: hands a picture to Tesseract in the reader child; writes no file
