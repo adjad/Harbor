@@ -247,12 +247,18 @@ def test_the_european_model_is_credited_where_it_is_offered(monkeypatch):
 # --- what the speech process gets --------------------------------------------------------------
 
 def test_the_speech_process_gets_no_keys_proxies_or_python_settings(monkeypatch):
+    """The locale passes (LANG, LC_ALL), and nothing else of the service's. Every locale
+    variable is set here, because a runner may set any of them (the Mac's sets LC_ALL)."""
     for name, value in {"HARBOR_API_KEY": "invented-key", "HTTPS_PROXY": "http://proxy.invalid:1",
                         "PYTHONPATH": "/somewhere/else", "PYTHONSTARTUP": "/somewhere/start.py",
-                        "LD_PRELOAD": "/somewhere/lib.so", "LANG": "en_GB.UTF-8"}.items():
+                        "LD_PRELOAD": "/somewhere/lib.so", "LANG": "en_GB.UTF-8", "LC_ALL": "en_GB.UTF-8",
+                        "LC_CTYPE": "de_DE.UTF-8", "LANGUAGE": "de", "TMPDIR": "/tmp/somewhere"}.items():
         monkeypatch.setenv(name, value)
     assert engine._environment() == {"PATH": "/usr/bin:/bin", "OMP_WAIT_POLICY": "PASSIVE", "LANG": "en_GB.UTF-8",
-                                     **({"TMPDIR": os.environ["TMPDIR"]} if os.environ.get("TMPDIR") else {})}
+                                     "LC_ALL": "en_GB.UTF-8", "TMPDIR": "/tmp/somewhere"}
+    for name in ("LANG", "LC_ALL", "TMPDIR"):
+        monkeypatch.delenv(name)
+    assert engine._environment() == {"PATH": "/usr/bin:/bin", "OMP_WAIT_POLICY": "PASSIVE"}
     command = Engine("hearing")._command
     assert command[0] == sys.executable and "-I" in command and command.index("-I") < command.index("-c")
 
