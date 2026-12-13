@@ -743,7 +743,10 @@ Shell and KWin on virtual screens in `ubuntu:24.04` and `fedora:latest` only
 (`try_desktop.sh`), on pushes to `linux/full`, nightly, and pull requests that change the surface.
 Headless sway and Xvfb run on every change to the shell (`linux-shell.yml`), with two headless
 GNOME Shells: Ubuntu 24.04's GNOME 46 on the runner, and GNOME 50 in a pinned Ubuntu 26.04
-container (the `gnome-50` job). No job runs Weston.
+container (the `gnome-50` job). No job runs Weston. The keyring, command sandbox and vault run
+for real in `linux-security.yml` ("Linux security"): on the Ubuntu 24.04 runner in the sandbox's
+Landlock and bubblewrap forms and with none, and with systemd 258 or later in pinned Arch and
+Fedora images.
 
 ## Dropped
 
