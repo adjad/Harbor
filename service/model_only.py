@@ -1871,9 +1871,11 @@ _DIRECT_LEADS = (
     # "schedule a text to mom at 9pm", typos too (service/safety/intent_guard._SCHEDULE_ASK): the
     # scheduled send leads. Without it, a request with no other sign of writing put five reads
     # ahead of it, and one more read left it out of the head start.
-    (re.compile(r"\b(?:schedule|scedule|shedule)\s+(?:a|an|the|this|that|my|it|me)?\s*"
-                r"(?:text|e-?mail|message|send|it|this)\b", re.I),
-     ("schedule_send",), "instruction"),
+    # Only when it names a message: "schedule this meeting" or "schedule it for 3pm" stays the
+    # calendar's. Matched on the request with quotes masked, and never after a negation.
+    (re.compile(r"\b(?:schedule|scedule|shedule)\s+(?:a|an|the|this|that|my|me)?\s*"
+                r"(?:texts?|e-?mails?|messages?|send)\b", re.I),
+     ("schedule_send",), "scheduled_send"),
     (re.compile(r"\b(?:do\s+i\s+have|any|show|list|what\s+are)\b.*\breminders?\b|\bwhat(?:'s|\s+is)\s+overdue\b", re.I),
      ("search_reminders",)),
     # An index by name. The price tool only: a web search leads through
@@ -1887,6 +1889,10 @@ _ASKS = re.compile(r"^(?:did|do|does|is|are|was|were|has|have|had|how|what|when|
                    r"can\s+i|could\s+i|should\s+i|will)\b|\?\s*$", re.I)
 
 
+# "don't schedule a text", "never schedule an email": a negation in the words before the ask.
+_SEND_NEGATED = re.compile(r"\b(?:don'?t|do\s+not|never|not|no\s+need\s+to|stop)\b(?:\s+\w+){0,3}\s*$", re.I)
+
+
 def direct_leads(prompt: str) -> list[str]:
     """Tools that lead the Ask head start for an everyday wording (see
     _DIRECT_LEADS), most wanted first. Empty for anything else."""
@@ -1896,7 +1902,12 @@ def direct_leads(prompt: str) -> list[str]:
     asks = bool(_ASKS.search(text))
     out: list[str] = []
     for pattern, tools, *kind in _DIRECT_LEADS:
-        if not pattern.search(text):
+        if kind == ["scheduled_send"]:
+            from service.utterance_shape import mask_quoted
+            found = None if asks else pattern.search(mask_quoted(text))
+            if found is None or _SEND_NEGATED.search(mask_quoted(text)[:found.start()]):
+                continue                        # a question, quoted words or "don't schedule"
+        elif not pattern.search(text):
             continue
         if kind == ["instruction"] and asks:
             continue                            # a question never leads with a send
