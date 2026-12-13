@@ -92,12 +92,21 @@ async def _run_link(link) -> None:
 
 
 def routers() -> list:
+    """History's route, and the link's own only in a build that has the link."""
     from service.browser import history_api
+    from service.browser.link import turn
+    if not turn.available():
+        return [history_api.router]
     from service.browser.link import canvas
     return [history_api.router, canvas.router]
 
 
 def _install() -> None:
+    """Register the link's tools only in a build that has the link. Off, they don't exist:
+    no model sees them and nothing can call them."""
+    from service.browser.link import turn
+    if not turn.available():
+        return
     from service.browser.link import tools as link_tools
     link_tools.install()
 

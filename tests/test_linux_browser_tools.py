@@ -735,3 +735,42 @@ def test_a_mac_never_has_these_tools():
     done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.splitlines()[-1] == "[] []"
+
+
+# -- off means absent: no tool and no route -------------------------------------------------------
+
+_SERVICE_AS_LINUX = """
+import json, sys
+sys.path.insert(0, ".")
+from service import hostplatform
+hostplatform.IS_LINUX, hostplatform.IS_MACOS, hostplatform.IS_INTEL_MAC = True, False, False
+from service import main
+from service.browser.link import turn
+from service.linux import capabilities
+from service.tools.registry import REGISTRY
+from fastapi.routing import iter_route_contexts
+capabilities.features()
+routes = sorted(f"{m} {r.path}" for r in iter_route_contexts(main.app.router.routes) for m in (r.methods or ())
+                if r.path.startswith("/browser/link"))
+print(json.dumps({"available": turn.available(), "tools": sorted(set(turn.TOOLS) & set(REGISTRY)),
+                  "routes": routes}))
+"""
+
+
+@pytest.mark.parametrize("switch", ["", "1"])
+def test_off_the_link_has_no_tool_and_no_route_and_on_it_has_both(switch):
+    """The service as Linux starts it, in a child of its own: this process has the tools from the
+    other tests. A source checkout's switch is HARBOR_BROWSER_LINK (service/build_features.py)."""
+    import os
+    import subprocess
+    from pathlib import Path
+    env = {**os.environ, "HARBOR_ENGINE_OWNER": "service", "HARBOR_BROWSER_LINK": switch}
+    done = subprocess.run([sys.executable, "-c", _SERVICE_AS_LINUX], cwd=Path(__file__).resolve().parent.parent,
+                          env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    seen = json.loads(done.stdout.splitlines()[-1])
+    if switch:
+        assert seen == {"available": True, "tools": ["browser_action", "read_browser_page"],
+                        "routes": ["POST /browser/link/study"]}
+    else:
+        assert seen == {"available": False, "tools": [], "routes": []}
