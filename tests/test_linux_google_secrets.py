@@ -760,8 +760,8 @@ def test_googles_own_words_never_reach_the_sign_in_page_or_the_log(world, google
     google.profile = (403, GOOGLE_SAID)
     page = asyncio.run(_listener_page(google))
     shown = page + capsys.readouterr().out.encode()
-    assert html.escape(G.NOT_FINISHED).encode() in page and b"invented-code" not in shown and b"quoted" not in shown
-    assert G._authorization["error"].startswith(G.NOT_FINISHED) and not G.connected_accounts()
+    assert html.escape(G.PROFILE_REFUSED).encode() in page and b"invented-code" not in shown and b"quoted" not in shown
+    assert G._authorization["error"].startswith(G.PROFILE_REFUSED) and not G.connected_accounts()
 
 
 def test_googles_own_words_never_reach_the_pasted_answer_either(world, google, capsys):
@@ -772,7 +772,13 @@ def test_googles_own_words_never_reach_the_pasted_answer_either(world, google, c
         await G.complete_from_pasted_url(good)
     with pytest.raises(G.GmailError) as raised:
         asyncio.run(go())
-    assert str(raised.value).startswith(G.NOT_FINISHED) and "invented-code" not in capsys.readouterr().out
+    assert str(raised.value).startswith(G.PROFILE_REFUSED) and "invented-code" not in capsys.readouterr().out
+
+
+def test_googles_token_words_are_replaced_too(capsys):
+    """The Linux exchange already refuses in Harbor's words; anything still in Google's is replaced."""
+    said = G._harbors_words(G.GmailError("token exchange failed: invalid_grant invented-code"))
+    assert said == G.NOT_FINISHED and "invented-code" not in capsys.readouterr().out
 
 
 def test_an_unexpected_failure_on_the_sign_in_page_shows_a_fixed_sentence(world, google, monkeypatch, capsys):

@@ -3240,6 +3240,8 @@ GOOGLE_UNREACHABLE = "Harbor couldn't reach Google to finish the sign-in. Check 
 # Linux: a failed exchange is said in Harbor's words. Google's own (its error text, a profile
 # answer) can quote what was sent, the one-time code included, so they are never shown or logged.
 NOT_FINISHED = "Google didn't finish the sign-in. Start it again."
+PROFILE_REFUSED = ("Google wouldn't let Harbor read this mailbox. If you sign in through your own Google Cloud "
+                   "project, check that the Gmail API is turned on in it, then try again.")
 _GOOGLES_WORDS = ("token exchange failed", "Google refused the Gmail profile request")
 
 
@@ -3392,6 +3394,9 @@ async def _finish(client_id, client_secret, code, verifier, redirect, *,
                   or not re.fullmatch(r"[^\s/\\@\x00-\x1f\x7f]{1,64}@[^\s/\\@\x00-\x1f\x7f]{1,255}", email.strip())):
         raise GmailError("Google wouldn't let Harbor open that mailbox. Check that the account has Gmail, "
                          "then try again.")
+    if linux and (profile.status_code != 200 or not email):
+        print(f"[gmail] the profile request was refused (HTTP {profile.status_code})", flush=True)
+        raise GmailError(PROFILE_REFUSED)
     if profile.status_code != 200 or not email:
         detail = (data.get("error") or {}) if isinstance(data.get("error"), dict) else {}
         reason = detail.get("message") or f"HTTP {profile.status_code}"
