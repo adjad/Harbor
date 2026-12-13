@@ -320,6 +320,10 @@ jobs:
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.distros == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # actions: read fetches the archive an earlier green run of linux/full made, to upgrade from it.
+    permissions:
+      contents: read
+      actions: read
     env:
       NEWEST: ${{ github.event_name == 'schedule' && 'yes' || 'no' }}
     steps:
@@ -341,9 +345,24 @@ jobs:
         run: |
           python3 linux/packaging/build_packages.py --tarball dist/harbor-linux-*-x86_64.tar.xz --out packages
           ls -l packages
+      # The build before: the archive of linux/full's latest green push run, packaged as release 0 so
+      # that the candidate's release 1 is newer. try_package.sh installs it, then upgrades to the candidate.
+      - name: Fetch and package the build before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          run=$(gh run list --repo "$REPO" --branch linux/full --workflow "Linux build" --event push --status success \
+                  --limit 1 --json databaseId --jq '.[0].databaseId')
+          test -n "$run" || { echo "no green run of linux/full to upgrade from"; exit 1; }
+          echo "upgrading from run $run"
+          gh run download "$run" --repo "$REPO" --name harbor-linux-x86_64 --dir previous-dist
+          python3 linux/packaging/build_packages.py --tarball previous-dist/harbor-linux-*-x86_64.tar.xz --release 0 \
+            --format deb --format rpm --out previous
+          ls -l previous
       - name: Install, use and remove them on each distribution
         run: |
-          tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros"
+          PREVIOUS="$PWD/previous" tests/linux/packages/try_all.sh packages "$RUNNER_TEMP/distros"
       # GNOME Shell and KWin on virtual screens, with the oldest and the newest desktop supported.
       - name: Open the window on GNOME and on KDE's compositor
         if: always() && needs.plan.outputs.desktops == 'true'
