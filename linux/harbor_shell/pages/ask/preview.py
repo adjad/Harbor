@@ -137,5 +137,13 @@ def no_model(ctx):
                        "detail": "Harbor has no model yet, so it can't answer. The download is 3.3 GB."}
 
 
+def vault_question(ctx):
+    _ready(ctx)
+    ctx.shell.state = {"state": "down", "detail": "Turn on the vault?", "vault_question": {
+        "pending": "on", "title": "Turn on the vault?", "yes": "Turn on", "no": "Not now",
+        "text": "This moves your data into an encrypted vault and can take minutes. Harbor starts when it's done."}}
+
+
 SCENES = {"home": home, "commands": commands, "answer": answer, "writing": writing, "working": working,
-          "approval": approval, "draft": draft, "attached": attached, "failed": failed, "report": report, "down": down, "no_model": no_model}
+          "approval": approval, "draft": draft, "attached": attached, "failed": failed, "report": report, "down": down, "no_model": no_model,
+          "vault_question": vault_question}
