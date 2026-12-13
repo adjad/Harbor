@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import time
 from datetime import datetime, timedelta
@@ -126,6 +127,14 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(google, "providers", lambda: [])
     monkeypatch.setattr(feature, "_found", None)
     monkeypatch.setattr(feature, "_announced", None)
+    # A read posts its status through record_sync into the scheduler; later files (the daily
+    # summary's) read it, so each test here works on a copy and leaves the scheduler as it was.
+    monkeypatch.setattr(scheduler, "_sync_status", copy.deepcopy(scheduler._sync_status))
+    monkeypatch.setattr(scheduler, "_behavior_calendar_metadata", scheduler._behavior_calendar_metadata)
+    monkeypatch.setattr(scheduler, "_behavior_calendar_expires_monotonic",
+                        scheduler._behavior_calendar_expires_monotonic)
+    monkeypatch.setattr(scheduler._behavior_calendar_authority, "_head",
+                        scheduler._behavior_calendar_authority._head)
     with assistant_store.transaction() as db:
         db.execute("DELETE FROM commitments WHERE source='calendar'")
     for kind in executor.KINDS:

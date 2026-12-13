@@ -17,6 +17,7 @@ full schema, parameter prose included. Keep each line at 90 characters or fewer.
 """
 from __future__ import annotations
 
+from service import hostplatform
 from service.platforms.base import chat_app_labels
 
 MAX_LEN = 90
@@ -107,7 +108,9 @@ SHORT: dict[str, str] = {
     "find_place": "Find nearby places around a named location; ask if it is unknown.",
     "travel_time": "Driving distance and free-flow time between two places; no live traffic.",
     "route_to_arrive": "When to leave to arrive by a deadline (traffic ETA); never invent an origin.",
-    "search_browser_history": "Safari/Chrome history, last 30 days (site and title only); keyword or date.",
+    "search_browser_history": ("Browser history, last 30 days (site and title only); keyword or date."
+                               if hostplatform.IS_LINUX else
+                               "Safari/Chrome history, last 30 days (site and title only); keyword or date."),
     # system and apps
     "clipboard_read": "Read the clipboard text.",
     "clipboard_write": "Replace the clipboard text.",

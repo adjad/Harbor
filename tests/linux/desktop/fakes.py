@@ -32,8 +32,9 @@ class Programs:
         known = self.installed | {prefix[0] for prefix in self.answers}
         return f"/usr/bin/{program}" if program in known else ""
 
-    def _run(self, argv, *, stdin=None, timeout=0, env=None):
+    def _run(self, argv, *, stdin=None, timeout=0, env=None, clean_env=None):
         assert isinstance(argv, list) and all(type(a) is str for a in argv), argv
+        assert env is None or clean_env is None, argv
         self.calls.append(list(argv))
         self.stdin.append(stdin)
         plain = [argv[0].rsplit("/", 1)[-1], *argv[1:]]
