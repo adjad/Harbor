@@ -1,7 +1,9 @@
 """The voice routes Harbor's window uses on Linux (linux-voice-interface.md in the plan's notes).
 
 Every one opens the microphone, makes sound or changes a setting, so each refuses a web
-page: a request with an Origin header, or a write that isn't JSON.
+page: a request with an Origin header, or a write that isn't JSON. Those that open the
+microphone, make sound or change a setting also need the kernel's proof that the card itself
+asked (`from_the_card`), on top of the app key the service checks for every route.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from service.linux.voice import capture, hearing, listening, models, prefs, sign, speaking
+from service.linux.voice import capture, hearing, listening, lock, models, prefs, sign, speaking
 
 
 def app_only(request: Request) -> None:
@@ -26,7 +28,23 @@ def app_only(request: Request) -> None:
             raise HTTPException(415, "Content-Type must be application/json.")
 
 
+NOT_THE_CARD = "Use Harbor's own window for this."
+
+
+def from_the_card(request: Request) -> None:
+    """Proven by the kernel, on a connection the card itself opened (service/linux/peers.py).
+    Not being able to tell is a refusal."""
+    try:
+        from service.harbor_reset import caller_is_shell
+        proven = caller_is_shell(request) is True
+    except Exception:  # noqa: BLE001 - unproven is refused
+        proven = False
+    if not proven or "origin" in request.headers:
+        raise HTTPException(403, NOT_THE_CARD)
+
+
 router = APIRouter(prefix="/voice", dependencies=[Depends(app_only)])
+_CARD = [Depends(from_the_card)]
 
 
 class Body(BaseModel):
@@ -60,7 +78,7 @@ class Events(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-@router.post("/listen")
+@router.post("/listen", dependencies=_CARD)
 async def listen(_body: Body) -> StreamingResponse:
     async def lines():
         async with aclosing(listening.listen()) as events:
@@ -85,7 +103,7 @@ async def warm(_body: Body) -> dict:
     return {"warming": models.ears_ready()}
 
 
-@router.post("/speak")
+@router.post("/speak", dependencies=_CARD)
 async def speak(body: Speak) -> dict:
     return await speaking.start(body.text, asked_by_voice=body.asked_by_voice, force=body.force)
 
@@ -123,10 +141,13 @@ def _voices() -> dict:
 
 @router.get("/voices")
 async def voices() -> dict:
-    return _voices()
+    """With `lock`: lock.UNSEEN when Harbor can't see this computer's lock screen, for Settings
+    to say so beside the voice choices, else ""."""
+    unseen = await asyncio.to_thread(lock.look)
+    return _voices() | {"lock": lock.UNSEEN if unseen else ""}
 
 
-@router.post("/settings")
+@router.post("/settings", dependencies=_CARD)
 async def settings(body: Choices) -> dict:
     if body.voice is not None and body.voice not in {"auto", "system", *(v["id"] for v in models.VOICES)}:
         raise HTTPException(400, "Harbor doesn't have that voice.")
@@ -134,6 +155,6 @@ async def settings(body: Choices) -> dict:
     return _voices()
 
 
-@router.post("/sample")
+@router.post("/sample", dependencies=_CARD)
 async def sample(body: Sample) -> dict:
     return await speaking.sample(body.voice)

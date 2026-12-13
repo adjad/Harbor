@@ -6,6 +6,12 @@ only while it is being used. One job at a time per process; the next waits.
 
 A process that fails or stops answering is killed and the job ends with VoiceFailed.
 Nothing that was said or heard is logged.
+
+On Linux each process runs in Harbor's sandbox (service/linux/sandbox.py, in whichever form
+works here): it can read Python, Harbor's program and the model's own folder, write nothing
+and reach no network. Where no form works it runs as it is, and `harbor doctor` says so
+(UNSANDBOXED): the person chose to use their voice, and the process is given only sound and
+model files, never a key, a file of theirs or a socket.
 """
 from __future__ import annotations
 
@@ -40,6 +46,46 @@ def threads() -> int:
     (measured: docs/linux/voice.md), and the chat model is using the same cores."""
     count = os.cpu_count() or 2
     return max(min(2, count), min(4, count // 2))
+
+
+UNSANDBOXED = ("Harbor's speech models run without its sandbox on this computer, because no form of the "
+               "sandbox works here. Installing the bubblewrap package may fix it.")
+running_bare = ""           # UNSANDBOXED once a speech process was started without the sandbox, else ""
+
+
+def _model_folders(model: dict) -> list[str]:
+    """The folders of every file the model names, which is all the process may read of Harbor's data."""
+    found: list[str] = []
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            for each in value.values():
+                walk(each)
+        elif isinstance(value, str) and os.path.isabs(value):
+            found.append(os.path.realpath(os.path.dirname(value)))
+    walk(model)
+    return list(dict.fromkeys(found))
+
+
+def _launch(argv: list[str], model: dict) -> tuple[list[str], dict]:
+    """(the command line, what to hand it): on Linux `argv` in the sandbox, with no network
+    and nothing to write; elsewhere, or where no sandbox works, `argv` itself."""
+    global running_bare
+    from service import hostplatform
+    if not hostplatform.IS_LINUX:
+        return argv, {}
+    from service.linux import sandbox
+    try:
+        # Not sandbox.reader(): its 300 s of processor time would end a meeting's hearing.
+        command = sandbox._command(sandbox._form(), argv, give=[*sandbox._runtime(), *_model_folders(model)],
+                                   memory=sandbox._memory(0.5, 4096), tasks=64)
+    except sandbox.Unavailable:
+        if not running_bare:
+            log.warning("voice: no sandbox works here, so the speech models run without one")
+        running_bare = UNSANDBOXED
+        return argv, {}
+    running_bare = ""
+    return command, command.given
 
 
 def _environment() -> dict[str, str]:
@@ -91,6 +137,7 @@ class Job:
 class Engine:
     def __init__(self, name: str, *, command: list[str] | None = None, idle_s: float = IDLE_S) -> None:
         self.name, self.idle_s = name, idle_s
+        self._given_command = command is not None      # a test's stand-in runs as it is
         self._command = command or [sys.executable, "-I", "-B", "-c", _BOOT]
         self._process: asyncio.subprocess.Process | None = None
         self._model: dict | None = None
@@ -174,10 +221,11 @@ class Engine:
         if self.loaded and self._model == model:
             return
         await self._end()
+        command, given = (self._command, {}) if self._given_command else _launch(self._command, model)
         try:
             self._process = await asyncio.create_subprocess_exec(
-                *self._command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=_environment(), cwd="/")
+                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env=_environment(), cwd="/", **given)
         except OSError as error:
             raise VoiceFailed(type(error).__name__) from None
         job = Job(self._process, 0)
@@ -186,6 +234,9 @@ class Engine:
             answer = await job.read(_LOAD_S)
         except BaseException:
             await self._end()
+            if given:
+                from service.linux import sandbox
+                sandbox.settle(command)     # a sandbox that ran nothing is proven again
             raise
         self._rate, self._model = int(answer.get("rate") or 16000), model
         log.info("voice: %s model loaded", self.name)

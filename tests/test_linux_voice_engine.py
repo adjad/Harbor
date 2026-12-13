@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
 
 import pytest
@@ -239,3 +241,74 @@ def test_the_european_model_is_credited_where_it_is_offered(monkeypatch):
         monkeypatch.setattr(models, "ears_pack", lambda: pack)
         downloads.register()
         assert ("NVIDIA" in offered["speech"]["detail"] and "CC BY 4.0" in offered["speech"]["detail"]) is credited
+
+
+# --- what the speech process gets --------------------------------------------------------------
+
+def test_the_speech_process_gets_no_keys_proxies_or_python_settings(monkeypatch):
+    for name, value in {"HARBOR_API_KEY": "invented-key", "HTTPS_PROXY": "http://proxy.invalid:1",
+                        "PYTHONPATH": "/somewhere/else", "PYTHONSTARTUP": "/somewhere/start.py",
+                        "LD_PRELOAD": "/somewhere/lib.so", "LANG": "en_GB.UTF-8"}.items():
+        monkeypatch.setenv(name, value)
+    assert engine._environment() == {"PATH": "/usr/bin:/bin", "OMP_WAIT_POLICY": "PASSIVE", "LANG": "en_GB.UTF-8",
+                                     **({"TMPDIR": os.environ["TMPDIR"]} if os.environ.get("TMPDIR") else {})}
+    command = Engine("hearing")._command
+    assert command[0] == sys.executable and "-I" in command and command.index("-I") < command.index("-c")
+
+
+def _order(command) -> dict:
+    """What the sandbox's helper is handed: the rules and the command."""
+    return json.loads(os.pread(command.order.fileno(), 1 << 20, 0))
+
+
+def test_the_speech_process_runs_in_the_sandbox_with_no_network(monkeypatch, tmp_path):
+    from service import hostplatform
+    from service.linux import sandbox
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(engine, "running_bare", "")
+    monkeypatch.setattr(sandbox, "_found", sandbox.Form("landlock", "/usr/bin/bwrap", True, False))
+    pack = tmp_path / "home" / "models" / "kokoro-v1"
+    model = {"kind": "kokoro", "model": str(pack / "model.onnx"), "lexicons": {"us": str(pack / "lexicon-us-en.txt")}}
+    argv = [sys.executable, "-I", "-B", "-c", "pass"]
+    command, given = engine._launch(argv, model)
+    assert isinstance(command, sandbox.Command) and given == command.given
+    policy = _order(command)["policy"]
+    assert policy["net"] == "none" and policy["write"] == [] and policy["work"] == [] and policy["view"] == "empty"
+    assert os.path.realpath(pack) in policy["give"] and str(tmp_path / "home") not in policy["give"]
+    assert policy["cpu"] == 0 and policy["memory"] > 0
+    assert _order(command)["argv"] == argv and engine.running_bare == ""
+
+
+def test_without_a_sandbox_it_runs_as_it_is_and_doctor_says_so(monkeypatch):
+    from service import hostplatform
+    from service.linux import sandbox
+    from service.linux.features import voice as feature
+    monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(engine, "running_bare", "")
+
+    def none_here():
+        raise sandbox.Unavailable(sandbox.NOT_HERE)
+    monkeypatch.setattr(sandbox, "_form", none_here)
+    argv = [sys.executable, "-I", "-c", "pass"]
+    assert engine._launch(argv, {}) == (argv, {}) and engine.running_bare == engine.UNSANDBOXED
+    rows = {name: (state, text) for name, state, text in feature.doctor()}
+    assert rows["speech sandbox"] == ("limited", engine.UNSANDBOXED)
+
+
+def test_a_speech_process_is_started_the_way_launch_says(monkeypatch):
+    """The engine starts what _launch gives it, with what it hands over, for its model."""
+    asked = []
+
+    def launch(argv, model):
+        asked.append((argv[:3], model))
+        return [sys.executable, "-I", "-B", "-c", STANDIN], {}
+    monkeypatch.setattr(engine, "_launch", launch)
+
+    async def work():
+        made = Engine("speaking")
+        try:
+            await made.warm(MOUTH)
+            return made.loaded
+        finally:
+            await made.close()
+    assert asyncio.run(work()) and asked == [([sys.executable, "-I", "-B"], MOUTH)]
