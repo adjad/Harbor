@@ -51,6 +51,7 @@ _LINUX_HOW = {
     "eds_unavailable": "Harbor's Settings show what this computer's calendars need.",
     "notes_folder_not_set": "Choose a notes folder in Harbor's Settings.",
     "notes_folder_unreadable": "Check that your notes folder still exists, or choose it again in Harbor's Settings.",
+    "mail_not_configured": "Connect an email account in Harbor's Settings, under Accounts.",
 }
 
 _noted: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar("_access_needed", default=None)
