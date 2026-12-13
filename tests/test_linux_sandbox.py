@@ -826,6 +826,7 @@ def test_full_access_never_waits_for_the_sandbox_to_be_proven(linux, monkeypatch
 
 def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
     from service.skills import scopes
+    monkeypatch.setattr(S, "_found", BWRAP)                          # the internet only with port rules
     for given in (([], []), ([linux / "In"], [])):
         said = scopes.describe(*given)
         assert "on this computer" in said and "53, 80 or 443" in said and "nothing else" not in said

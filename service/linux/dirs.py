@@ -93,10 +93,17 @@ def _localised(path: str) -> str | None:
     name = _BY_ENGLISH.get(first)
     if name is None or (_home() / first).is_dir():
         return None
+    rest = path[2 + len(first):]
+    if ".." in rest.split("/"):
+        return None             # "~/Downloads/.." means home; after the swap it would mean the folder above
     configured = user_dir(name)
     if configured == _home() / first or not configured.is_dir():
         return None
-    return str(configured) + path[2 + len(first):]
+    moved = str(configured) + rest
+    inside = os.path.realpath(configured)
+    if not os.path.realpath(moved).startswith(inside.rstrip("/") + "/") and os.path.realpath(moved) != inside:
+        return None             # a link on the way leads out of it: left as written, for the usual checks
+    return moved
 
 
 def resolve(path: str) -> Path:
