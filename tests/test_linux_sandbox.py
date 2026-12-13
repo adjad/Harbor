@@ -875,8 +875,7 @@ def test_the_feature_says_what_works(linux, monkeypatch):
     assert set(security.tools()) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
     assert set(security.tools().values()) == {S.NOT_YET}
     monkeypatch.setattr(S, "_found", BWRAP)
-    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "",
-                                "create_tool": security.NO_NEW_TOOLS}         # its folder lists come later
+    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "", "create_tool": ""}
     assert security.doctor()[1][1] == "ok"
     monkeypatch.setattr(S, "_found", LANDLOCK)
     assert security.doctor()[1][1] == "limited" and "home folder" in security.doctor()[1][2]

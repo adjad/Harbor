@@ -481,8 +481,7 @@ def offered_tools(base: Path, data: Path):
             check("a command called anyway is not run", answer == why, answer)
             check("and no skill's tool is on the list", made["ok"] and "live_skill_tool" not in REGISTRY, made)
             return
-        check("what is offered once it is proven", offered == ours - {"create_tool"}
-              and said["create_tool"] == security.NO_NEW_TOOLS, said)
+        check("what is offered once it is proven", offered == ours and said["create_tool"] == "", said)
         check("a command called through the list runs", "INVENTED" in answer, answer)
         check("an installed skill's tool is on the list", made["ok"] and "live_skill_tool" in routable_tool_names(), made)
         answer = str(asyncio.run(run_tool(REGISTRY["live_skill_tool"], {})))
