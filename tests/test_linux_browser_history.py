@@ -56,7 +56,14 @@ def box(tmp_path, monkeypatch):
         monkeypatch.setattr(R, name, value)
     monkeypatch.setattr(R, "_last", {})
     monkeypatch.setattr(R, "_listeners", [])
-    return types.SimpleNamespace(home=home, tmp=tmp_path, tools=tools, config=home / ".config")
+    # Harbor's own window, and a model on this computer: set by hand, as the card's socket and
+    # the agent loop would. Tests of the refusals change these.
+    window = {"proven": True}
+    monkeypatch.setattr("service.harbor_reset.caller_is_shell", lambda request: window["proven"])
+    from service.memory.retrieval import mail_facts_allowed
+    token = mail_facts_allowed.set(True)
+    yield types.SimpleNamespace(home=home, tmp=tmp_path, tools=tools, config=home / ".config", window=window)
+    mail_facts_allowed.reset(token)
 
 
 def chromium_time(epoch):
@@ -243,7 +250,7 @@ def test_wal_with_uncheckpointed_rows(box):
         assert os.path.getsize(str(path) + "-wal") > 0
         read = R.read_browser(browser("chromium"))
         assert hosts(read.lines) == ["inwal.example.test", "inwal2.example.test"]
-        assert os.listdir(box.tmp / "tmp") == []
+        assert os.listdir(R.copy_root()) == []
     finally:
         live.close()
 
@@ -256,7 +263,7 @@ def test_original_is_never_opened_by_sqlite(box, monkeypatch):
     monkeypatch.setattr(R.sqlite3, "connect", lambda p, *a, **k: opened.append(str(p)) or real(p, *a, **k))
     before = path.read_bytes()
     R.read_browser(browser("chromium"))
-    assert opened and all(str(path) not in p and str(box.tmp / "tmp") in p for p in opened)
+    assert opened and all(str(path) not in p and R.copy_root() in p for p in opened)
     assert path.read_bytes() == before
 
 
@@ -276,7 +283,7 @@ def test_torn_copy_is_retried_once(box, monkeypatch):
     monkeypatch.setattr(R, "_signature", lambda p: [calls.__setitem__("n", calls["n"] + 1), calls["n"]])
     read = R.read_browser(browser("chromium"))
     assert read.found and not read.read
-    assert os.listdir(box.tmp / "tmp") == []
+    assert os.listdir(R.copy_root()) == []
 
 
 def test_corrupt_file_is_unavailable_and_copy_is_deleted(box):
@@ -284,7 +291,7 @@ def test_corrupt_file_is_unavailable_and_copy_is_deleted(box):
     (box.config / "chromium" / "Default" / "History").write_bytes(b"this is not a database" * 50)
     chromium_db(box.config / "vivaldi" / "Default" / "History", [page("ok")])
     assert R.read_browser(browser("chromium")).__dict__ == {"lines": [], "found": True, "read": False}
-    assert os.listdir(box.tmp / "tmp") == []
+    assert os.listdir(R.copy_root()) == []
     assert R.read_browser(browser("vivaldi")).read
 
 
@@ -645,3 +652,168 @@ def test_feature_start_and_routers(box, feature):
     module.start(object())
     assert ("background", "browser-history") in calls
     assert module.routers() == [history_api.router]
+
+
+
+# -- only Harbor's own window moves the switch ------------------------------------------------
+
+@pytest.mark.parametrize("proof", ["no", "raises"])
+def test_an_unproven_caller_cannot_move_the_switch(box, client, monkeypatch, proof):
+    def unknown(request):
+        raise OSError("the kernel could not say")
+    for start in (False, True):
+        R.set_enabled(start)
+        box.window["proven"] = False
+        if proof == "raises":
+            monkeypatch.setattr("service.harbor_reset.caller_is_shell", unknown)
+        reply = client.put("/browser-history", json={"enabled": not start})
+        assert reply.status_code == 403 and "Harbor's own window" in reply.text
+        assert R.is_enabled() is start and R._load_switch(R.switch_path()) is start
+        box.window["proven"] = True
+        monkeypatch.setattr("service.harbor_reset.caller_is_shell", lambda request: box.window["proven"])
+
+
+# -- turning it off ---------------------------------------------------------------------------
+
+def test_turning_off_writes_false_before_anything_is_cleared(box, monkeypatch):
+    chromium_db(box.config / "chromium" / "Default" / "History", [page("gone")])
+    R.set_enabled(True)
+    sync()
+    order = []
+    import service.paths as paths
+    real_write, real_publish = paths.private_write_bytes, R._publish
+    monkeypatch.setattr(paths, "private_write_bytes", lambda p, data: (order.append(("write", data)), real_write(p, data)))
+    monkeypatch.setattr(R, "_publish", lambda body: (order.append(("clear", R.is_enabled())), real_publish(body))[1])
+    R.set_enabled(False)
+    assert order == [("write", b"false\n"), ("clear", False)]
+    assert R._load_switch(R.switch_path()) is False and box.tools._all_rows() == []
+
+
+def test_a_failed_write_still_stops_and_clears_and_says_so(box, monkeypatch):
+    chromium_db(box.config / "chromium" / "Default" / "History", [page("gone")])
+    R.set_enabled(True)
+    sync()
+    import service.paths as paths
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(paths, "private_write_bytes", full)
+    with pytest.raises(OSError):
+        R.set_enabled(False)
+    assert R.is_enabled() is False and box.tools._all_rows() == []
+    assert box.tools.browser_history_sync_state() == "disabled"
+
+
+# -- copies, leftovers and the time limit ------------------------------------------------------
+
+def test_copies_go_under_harbors_own_cache_folder(box, monkeypatch):
+    chromium_db(box.config / "chromium" / "Default" / "History", [page("here")])
+    made = []
+    real = R.tempfile.mkdtemp
+
+    def mkdtemp(**kw):
+        made.append(kw.get("dir"))
+        return real(**kw)
+    monkeypatch.setattr(R.tempfile, "mkdtemp", mkdtemp)
+    R.set_enabled(True)
+    assert sync() is True
+    root = R.copy_root()
+    assert made and set(made) == {root} and str(box.tmp / "moe") in root
+    assert os.stat(root).st_mode & 0o777 == 0o700 and os.listdir(root) == []
+
+
+def test_leftover_copies_are_swept_when_the_schedule_starts(box):
+    root = Path(R.copy_root())
+    for parent in (root, box.tmp / "tmp"):
+        (parent / "harbor-history-left1").mkdir()
+        (parent / "harbor-history-left1" / "history.db").write_bytes(b"x")
+    (box.tmp / "tmp" / "someone-elses").mkdir()
+    (box.tmp / "tmp" / "harbor-history-a-file").write_bytes(b"not a folder")
+
+    async def go():
+        task = asyncio.create_task(R.run_forever(interval=60))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(go())
+    assert not (root / "harbor-history-left1").exists() and not (box.tmp / "tmp" / "harbor-history-left1").exists()
+    assert (box.tmp / "tmp" / "someone-elses").exists() and (box.tmp / "tmp" / "harbor-history-a-file").exists()
+
+
+def test_a_pass_that_runs_out_of_time_publishes_nothing(box, monkeypatch):
+    chromium_db(box.config / "chromium" / "Default" / "History", [page("slow")])
+    R.set_enabled(True)
+    monkeypatch.setattr(R, "PASS_LIMIT_S", 0.0)
+    assert sync() is False and box.tools._all_rows() == []
+    assert os.listdir(R.copy_root()) == []
+
+
+def test_the_first_query_is_stopped_too(box, monkeypatch):
+    path = box.config / "chromium" / "Default" / "History"
+    chromium_db(path, [page(f"p{i}") for i in range(50)])
+    seen = {"started": False, "stopped_inside": False}
+    real = sqlite3.connect
+
+    def connect(*a, **k):
+        db = real(*a, **k)
+
+        def set_progress_handler(fn, n):
+            db.set_progress_handler(fn, 1)               # ask at every step, so 50 rows are enough
+
+        def execute(sql, *args):
+            if not sql.startswith("PRAGMA"):
+                seen["started"] = True                   # time runs out once the query starts
+            try:
+                return db.execute(sql, *args)
+            except sqlite3.OperationalError:
+                seen["stopped_inside"] = seen["started"]
+                raise
+        return types.SimpleNamespace(set_progress_handler=set_progress_handler, execute=execute,
+                                     close=db.close)
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    with pytest.raises(R.ReadCancelled):
+        R._query(str(path), "chromium", NOW, lambda: not seen["started"])
+    assert seen["stopped_inside"]
+
+
+# -- never to a cloud model --------------------------------------------------------------------
+
+@pytest.mark.parametrize("setting", ["cloud model", "everything", "everything with parity"])
+def test_results_never_reach_a_cloud_model(box, monkeypatch, setting):
+    chromium_db(box.config / "chromium" / "Default" / "History", [page("secret-page")])
+    R.set_enabled(True)
+    sync()
+    assert "secret-page" in search(box)                   # answered on this computer
+    from service.memory.retrieval import mail_facts_allowed
+    from service.inference import remote_policy
+    if setting == "cloud model":
+        token = mail_facts_allowed.set(False)             # the loop's answer for a cloud endpoint
+    else:
+        token = mail_facts_allowed.set(True)
+        monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: object())
+        if setting == "everything with parity":
+            monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    try:
+        said = search(box)
+    finally:
+        mail_facts_allowed.reset(token)
+    assert said == box.tools.LOCAL_ONLY and "secret-page" not in said
+
+
+def test_outside_an_agent_turn_nothing_is_read(box):
+    from service.memory.retrieval import mail_facts_allowed
+    token = mail_facts_allowed.set(False)
+    try:
+        assert search(box) == box.tools.LOCAL_ONLY
+    finally:
+        mail_facts_allowed.reset(token)
+
+
+def test_the_mac_is_unchanged_by_the_cloud_rule(box, monkeypatch):
+    from service.memory.retrieval import mail_facts_allowed
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    token = mail_facts_allowed.set(False)
+    try:
+        assert search(box) != box.tools.LOCAL_ONLY
+    finally:
+        mail_facts_allowed.reset(token)

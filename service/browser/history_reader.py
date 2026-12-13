@@ -8,16 +8,22 @@ IMPORTANT rules:
 - Off by default. The switch is a private file under moe_dir(); anything but a JSON true is
   off. While it is off nothing is opened, not even a browser folder to see what exists.
 - Never open a browser's own file with SQLite: the browser holds locks, and a read in place
-  could change it. The file and its -wal/-journal go into a fresh 0700 temporary folder
-  and the copy is read, then deleted, on every path out.
+  could change it. The file and its -wal/-journal go into a fresh 0700 folder under
+  Harbor's own cache folder (copy_root(), not a temporary folder that may be in memory), and
+  the copy is read, then deleted, on every path out. Copies a crash left behind are removed
+  when the schedule starts.
+- One pass, copies and queries included, stops after PASS_LIMIT_S and publishes nothing.
 - Folder and profile names come from files a browser (or anyone) can write. A name that
   would leave the browser's own root is refused, and a link is followed only while it stays
   inside that root.
 - Only host, path, title and time leave a history file. The query string, fragment, user
   name, password and port are dropped, only http and https pages are kept, and line breaks
   and separators are flattened so a page title cannot forge another row.
-- Turning it off clears what was stored at once, and a read already running never publishes
-  after that.
+- Turning it off writes "false" to the switch file first, then clears what was stored, and a
+  read already running never publishes after that. If the write fails it still stops and
+  clears, and says so.
+- Private windows and Guest sessions are never read: the browsers don't write them to a
+  history file, and the Guest profile is not one of the profiles listed.
 - Files are read in a worker thread, but the switch, the revision and every change to the
   tool state happen on the event loop, never in that thread.
 
@@ -46,6 +52,8 @@ log = logging.getLogger(__name__)
 DAYS = 30
 ROW_LIMIT = 5000
 INTERVAL_S = 1800
+PASS_LIMIT_S = 300.0            # one whole pass: every copy and every query
+COPY_PREFIX = "harbor-history-"
 SWITCH_FILE = "browser_history_enabled.json"
 
 # Chromium visit times are microseconds since 1601-01-01 (the same constant the Mac reader
@@ -309,7 +317,7 @@ def _signature(real: str) -> list[tuple[int, int] | None]:
     return out
 
 
-def _copy_in(real: str, dest: str) -> None:
+def _copy_in(real: str, dest: str, alive: Callable[[], bool] = lambda: True) -> None:
     """Copy one regular file by descriptor, never through a link, into a new 0600 file."""
     src = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -318,22 +326,56 @@ def _copy_in(real: str, dest: str) -> None:
             raise OSError("not a history file Harbor can copy")
         with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             while chunk := os.read(src, 1 << 20):
+                if not alive():
+                    raise ReadCancelled()
                 out.write(chunk)
     finally:
         os.close(src)
 
 
-def _copy_database(real: str, folder: str) -> str:
+def copy_root() -> str:
+    """Harbor's own folder for the copies, 0700: on disk with Harbor's data, never a
+    temporary folder that may be kept in memory."""
+    from service.paths import moe_dir
+    root = moe_dir() / "cache" / "browser-history"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(root, 0o700)
+    return str(root)
+
+
+def sweep_copies() -> int:
+    """Remove copies a crash left behind, here and in the temporary folder older builds
+    used. Only folders this module names, owned by this user. Returns how many."""
+    removed = 0
+    for parent in (copy_root(), tempfile.gettempdir()):
+        try:
+            names = os.listdir(parent)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(parent, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if (name.startswith(COPY_PREFIX) and stat.S_ISDIR(info.st_mode)
+                    and info.st_uid == os.getuid()):
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+    return removed
+
+
+def _copy_database(real: str, folder: str, alive: Callable[[], bool] = lambda: True) -> str:
     """Copy the database and whichever of -wal and -journal exist; returns the copy."""
     before = _signature(real)
     copy = os.path.join(folder, "history.db")
-    _copy_in(real, copy)
+    _copy_in(real, copy, alive)
     for suffix in _SIDECARS:
         if os.path.lexists(real + suffix):
             side = _inside(os.path.dirname(real), real + suffix)
             if side is None or not _regular_file(side):
                 continue
-            _copy_in(side, copy + suffix)
+            _copy_in(side, copy + suffix, alive)
     if _signature(real) != before:
         raise _Torn()
     return copy
@@ -355,6 +397,9 @@ def _query(copy: str, kind: str, now: float, alive: Callable[[], bool]) -> list[
     # Read-write on the private copy only, so SQLite can finish a journal or WAL copied with
     # it; nothing here writes.
     db = sqlite3.connect(copy, timeout=2, isolation_level=None)
+    # SQLite asks this every few thousand steps, so a slow first query stops too: it then
+    # fails with "interrupted", read here as cancelled.
+    db.set_progress_handler(lambda: 0 if alive() else 1, 10_000)
     try:
         db.execute("PRAGMA query_only = ON")
         cursor = db.execute(sql, (cutoff, ROW_LIMIT))
@@ -372,6 +417,10 @@ def _query(copy: str, kind: str, now: float, alive: Callable[[], bool]) -> list[
                 if line is not None:
                     rows.append((epoch, line))
         return rows
+    except sqlite3.OperationalError:
+        if not alive():
+            raise ReadCancelled() from None
+        raise
     finally:
         db.close()
 
@@ -382,9 +431,9 @@ def read_database(real: str, kind: str, now: float, alive: Callable[[], bool]):
     for _ in range(2):
         if not alive():
             raise ReadCancelled()
-        folder = tempfile.mkdtemp(prefix="harbor-history-")      # 0700
+        folder = tempfile.mkdtemp(prefix=COPY_PREFIX, dir=copy_root())      # 0700
         try:
-            return _query(_copy_database(real, folder), kind, now, alive)
+            return _query(_copy_database(real, folder, alive), kind, now, alive)
         except (_Torn, sqlite3.DatabaseError):
             continue
         except OSError:
@@ -513,15 +562,17 @@ def set_enabled(value: bool) -> None:
         _generation += 1
         _last.clear()
     else:
-        _enabled = (str(path), False)       # first: a running read stops at its next check
+        # On disk first, so a crash after the clear can't come back on; then, whatever the
+        # write did, stop and clear here: a running read stops at its next check.
+        try:
+            private_write_bytes(path, b"false\n")
+        except OSError as exc:
+            problem = exc
+        _enabled = (str(path), False)
         _generation += 1
         _last.clear()
         try:
             _publish({"enabled": False})
-        except OSError as exc:
-            problem = exc
-        try:
-            private_write_bytes(path, b"false\n")
         except OSError as exc:
             problem = problem or exc
     for listener in list(_listeners):
@@ -543,11 +594,15 @@ def publish_off() -> None:
 
 
 def _read_in_thread(generation: int, now: float | None):
+    ends = time.monotonic() + PASS_LIMIT_S
+
     def alive() -> bool:
-        return _generation == generation and bool(_enabled and _enabled[1])
+        return _generation == generation and bool(_enabled and _enabled[1]) and time.monotonic() < ends
     try:
         return read_all(alive, now)
     except ReadCancelled:
+        if time.monotonic() >= ends:
+            log.warning("browser history: a read took longer than %.0f s and was stopped", PASS_LIMIT_S)
         return None
 
 
@@ -622,6 +677,7 @@ async def run_forever(interval: float = INTERVAL_S) -> None:
     global _wake
     _wake = asyncio.Event()
     try:
+        await _guarded(lambda: asyncio.to_thread(sweep_copies))
         await _guarded(publish_off)
         while True:
             if is_enabled():

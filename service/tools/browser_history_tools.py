@@ -262,8 +262,27 @@ def _matches(query: str, host: str, path: str, title: str) -> bool:
     return q in host.lower() or q in path.lower() or q in title.lower()
 
 
+LOCAL_ONLY = ("Browser history stays on this computer, so Harbor doesn't search it while a cloud "
+              "model is answering. Nothing was read.")
+
+
+def _answered_on_this_computer() -> bool:
+    """Linux: whether the model reading this result runs here or on the person's own machine.
+    The agent loop says so for each turn (the rule mail facts follow); anything else, Cloud
+    "Everything" and an optional cloud model included, counts as a cloud model."""
+    try:
+        from service.inference.remote_policy import remote_only_profile
+        from service.memory.retrieval import mail_facts_allowed
+        return remote_only_profile() is None and mail_facts_allowed.get() is True
+    except Exception:  # noqa: BLE001 - unknown is not here
+        return False
+
+
 async def search_browser_history_impl(query: str | None = None, count: int | None = None,
                                       period: str | None = None, day: str | None = None) -> str:
+    # Personal data: on Linux it never reaches a cloud model, under any setting.
+    if hostplatform.IS_LINUX and not _answered_on_this_computer():
+        return LOCAL_ONLY
     from service.assistant.sync_status import ensure_sources
     await ensure_sources(("browser_history",))
     state = browser_history_sync_state()
