@@ -3286,6 +3286,10 @@ async def run_agent(
     from service.router.menu import forget_pick
     forget_picked = forget_pick(guard_prompt, forget_choices)
     forget_pick_used = [False]      # the pick runs on the turn's first forget call only
+    from service.router.menu import forget_request, forget_words
+    forget_named = forget_request(guard_prompt, guard_reply_before)
+    # The words that name the fact, courtesies and fillers dropped: "forget it thanks" names none.
+    forget_named_words = forget_words(forget_named) if forget_named is not None else frozenset()
     forget_held = forget_picked is None and not asks_to_forget(guard_prompt, guard_reply_before)
     if forget_held:
         forbidden_tools = frozenset(forbidden_tools) | {"forget"}
@@ -3518,6 +3522,18 @@ async def run_agent(
         discovery = DiscoveryState()
         capability_catalog = fresh_capability_catalog()
         tools = list(discovery.preload(model_led_preload, capability_catalog))
+        if forget_named_words and "forget" in capability_catalog.tools and "forget" not in tools:
+            # The person named a fact to forget in this very message (menu.forget_request): offer
+            # forget itself, with its query, not a name-only stub whose first call only loads it.
+            # It stays selected through later discovery, and counts against the same schema
+            # budget; past it, forget stays a stub as before. No other tool's offer changes.
+            from service.router import model_led as _model_led
+            picked = (*discovery.selected, "forget")
+            if (len(picked) <= _model_led.max_schemas() and len(json.dumps(
+                    [capability_catalog.tools[n].schema() for n in picked]).encode("utf-8"))
+                    <= _model_led.max_schema_bytes()):
+                tools.append("forget")
+                discovery.selected = picked
         schemas, stub_names = model_led_offer(capability_catalog, tools)
     else:
         schemas = [s for s in _admit(tool_schemas(tools))
