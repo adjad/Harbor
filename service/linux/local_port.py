@@ -1,13 +1,11 @@
-"""The service's port on 127.0.0.1: closed unless the person needs it.
+"""What the service listens on besides the card's socket: closed unless the person needs it.
 
-Harbor's card uses the Unix socket. The port is for the phone gateway, a separate program
-that can't use that socket, and for developers. Any program of any account on this computer
-can connect to it, so it is off by default. Everything it serves still needs the app key,
-or the gateway's own key on the few routes it forwards (service/local_http.AppKeyGuard), and
-it never serves what only the card may ask for (peers.is_shell).
-
-Two reasons may each want it open: "developer" (the setting) and "phone" (pairing one; the
-phone feature calls set_wanted). It closes when neither does.
+"developer" (the setting) opens 127.0.0.1's port. Any program of any account on this
+computer can connect to it, so it is off by default. "phone" (pairing one; the phone feature
+calls set_wanted) opens the phone gateway's own Unix socket instead (service/linux/phone_socket.py),
+which only this person's programs can reach. Both still need the app key, or the gateway's
+own key on the few routes it forwards (service/local_http.AppKeyGuard), and neither ever serves
+what only the card may ask for (peers.is_shell).
 """
 from __future__ import annotations
 
@@ -25,6 +23,8 @@ _RESERVED = frozenset({8000, 8765, 8791})
 
 NOT_AVAILABLE = "Harbor can't open its local port in this session."
 TAKEN = "Another program is using port {port}, so Harbor can't open it."
+NO_PHONE = "Harbor can't reach a phone in this session."
+NO_PHONE_HERE = "Only your own Harbor can reach a phone, not one with another data folder."
 
 
 class Listener(Protocol):
@@ -32,6 +32,9 @@ class Listener(Protocol):
     def port_open(self) -> int | None: ...
     async def open_port(self, port: int) -> None: ...
     async def close_port(self) -> None: ...
+    def phone_open(self) -> bool: ...
+    async def open_phone(self) -> None: ...         # OSError with a sentence when it can't
+    async def close_phone(self) -> None: ...
 
 
 _listener: Listener | None = None
@@ -66,8 +69,9 @@ def port_number() -> int | None:
 
 
 def status() -> dict:
+    """"listening": the port is open; "phone_socket": the phone's socket is."""
     return {**wanted(), "port": port_number(), "listening": bool(_listener and _listener.port_open()),
-            "problem": _problem}
+            "phone_socket": bool(_listener and _listener.phone_open()), "problem": _problem}
 
 
 def _guard() -> asyncio.Lock:
@@ -88,26 +92,47 @@ async def bind(listener: Listener | None) -> None:
 
 async def _apply() -> None:
     global _problem
-    _problem = ""
-    want = any(wanted().values())
+    want = wanted()
     if _listener is None:
-        _problem = NOT_AVAILABLE if want else ""
+        _problem = " ".join(filter(None, (NOT_AVAILABLE if want["developer"] else "",
+                                          NO_PHONE if want["phone"] else "")))
         return
+    _problem = " ".join(filter(None, (await _apply_port(want["developer"]), await _apply_phone(want["phone"]))))
+
+
+async def _apply_port(want: bool) -> str:
     if not want:
         await _listener.close_port()
-        return
+        return ""
     port = port_number()
     if port is None:
-        _problem = NOT_AVAILABLE
-        return
+        return NOT_AVAILABLE
     try:
         await _listener.open_port(port)
     except OSError as error:
-        _problem = TAKEN.format(port=port) if error.errno == errno.EADDRINUSE else NOT_AVAILABLE
+        return TAKEN.format(port=port) if error.errno == errno.EADDRINUSE else NOT_AVAILABLE
+    return ""
+
+
+async def _apply_phone(want: bool) -> str:
+    from service.identity import is_sandbox
+    if not want:
+        await _listener.close_phone()
+        return ""
+    if is_sandbox():                    # the socket's place is per person, not per data folder
+        await _listener.close_phone()
+        return NO_PHONE_HERE
+    try:
+        await _listener.open_phone()
+    except OSError as error:
+        said = error.args[0] if len(error.args) == 1 and isinstance(error.args[0], str) else ""
+        return said if said.endswith(".") or "chmod" in said else NO_PHONE
+    return ""
 
 
 async def set_wanted(reason: str, on: bool) -> dict:
-    """Save the choice, then open or close the port to match. Returns status()."""
+    """Save the choice, then open or close the port or the phone's socket to match, before
+    returning. Returns status()."""
     if reason not in REASONS:
         raise ValueError(reason)
     from service.paths import private_write_bytes

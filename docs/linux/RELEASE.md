@@ -89,3 +89,4 @@ vulnerability checks cover the Linux locks as they do the macOS ones.
 | 6 | The contact address in the packages. Debian requires one; it now holds the public GitHub no-reply address | Keep it, or give a support address |
 | 7 | An AUR recipe, which needs an AUR account and a public download address | After the first public release |
 | 8 | arm64 packages. They are built, but no desktop has been tried | Publish x86-64 only at first |
+| 9 | GNU libiconv, which lxml's published wheel links in (LGPL 2.1 or later). The packages carry its notice and licence text (`site-packages/lxml/NOTICE-built-in.txt`) and point to the upstream sources, which may not be enough for the LGPL | Put one source archive on each release page (libiconv 1.18, lxml 6.1.3 and what it was built with, and how to swap it), for macOS and Linux together; it needs row 2's kind of exception |
