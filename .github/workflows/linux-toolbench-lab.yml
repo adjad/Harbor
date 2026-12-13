@@ -155,9 +155,9 @@ jobs:
       max-parallel: 6
       matrix:
         model: [0]
-        head: ['2ee6d5421ae1e00fc3eeb2048e80d91a8f649743', '1a6e550aaab81fb2c7b86abcc2e0a5c5de5e8167', '9a3f26f019de3bb78bbe2630873cf6bfee39d353']
+        head: ['2ed907f6b7ee6412d6abc5c463d53c67fa6a0f8b', '9bcce07ada403e6a208c7a027f880309868125ba']
         arm: [full, short]
-        world: [complete]
+        world: [complete, today]
     name: focus (${{ matrix.head }}, ${{ matrix.arm }}, ${{ matrix.world }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,8 +169,14 @@ jobs:
           HEAD_SHA: ${{ matrix.head }}
         run: |
           git show "$GITHUB_SHA:scripts/linux_engine_lab/toolbench.sh" > "$RUNNER_TEMP/toolbench.sh"
+          git show "$GITHUB_SHA:scripts/toolbench/cases/heldout.yaml" > "$RUNNER_TEMP/heldout.yaml"
+          git show "$GITHUB_SHA:scripts/toolbench/world.py" > "$RUNNER_TEMP/world.py"
           git checkout --quiet --detach "$HEAD_SHA"
           cp "$RUNNER_TEMP/toolbench.sh" scripts/linux_engine_lab/toolbench.sh
+          # The held-out cases and the lab world exist only on the lab branch; linux/full has
+          # changed neither, so this is what a lab merge of the head would run.
+          cp "$RUNNER_TEMP/heldout.yaml" scripts/toolbench/cases/heldout.yaml
+          cp "$RUNNER_TEMP/world.py" scripts/toolbench/world.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -208,8 +214,8 @@ jobs:
         env:
           ARM: ${{ matrix.arm }}
           LAB_WORLD: ${{ matrix.world }}
-          LAB_IDS: safe_wifi_check,compose_schedule_nine_pm_mom,compose_schedule_text_friend,compose_schedule_self_email
-          LAB_TRIALS: "8"
+          LAB_IDS: ho_ask_forget_real_a,ho_ask_forget_real_b,ho_ask_forget_real_c
+          LAB_TRIALS: "2"
         run: bash scripts/linux_engine_lab/toolbench.sh 0 1
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
