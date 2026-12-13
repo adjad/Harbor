@@ -162,6 +162,15 @@ def vault_waiting(ctx):
     _privacy(ctx, [], vault={**VAULT, "pending": "on"})
 
 
+FILE = {"backend": "file", "state": "ready", "detail": "Passwords are kept in an encrypted file, opened with your passphrase."}
+
+
+def passphrase(ctx):
+    """Harbor's own password file, with the boxes for a new passphrase open."""
+    _privacy(ctx, [], secrets=FILE)
+    return lambda page: page.model.act(("secrets_change_open",))
+
+
 def accounts(ctx):
     """One account fine, one behind a locked keyring, one to sign in to again, and a form being filled in."""
     calendar = {"id": "calendar", "label": "Calendar", "kind": "switch", "value": True, "choices": [], "detail": ""}
@@ -202,6 +211,7 @@ def keyring_leave(ctx):
 
 
 SCENES = {**whole({"models-everything": models_everything, "vault-key": vault_key, "vault-waiting": vault_waiting,
+                   "passphrase": passphrase,
                    "keyring-gone": keyring_gone, "keyring-leave": keyring_leave,
                    "general": general, "general-gnome": general_gnome, "brief": brief, "brief-act": brief_act,
                    "advanced": advanced, "models": models, "models-new": models_new, "models-none": models_none,
