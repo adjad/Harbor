@@ -781,6 +781,16 @@ Anyone can check a download with `gh attestation verify <zip> -R adjad/Harbor`.
   `python3 -I -B linux/packaging/check_python_licences.py`; it needs Python 3.14 or the `zstd`
   command. It is not a required check. If a source address is gone for good, record another
   address that serves the same file in `PYTHON_SOURCES`.
+- `linux-security.yml`: **Linux security** checks the Linux build's security boundaries on a
+  real Ubuntu 24.04 runner, with invented data in temporary folders. The `live-checks` job runs
+  the keyring, sandbox, policy, vault and doctor tests, then uses a real GNOME keyring on a test
+  bus, starts the command sandbox in its Landlock form (as Ubuntu ships, with unprivileged user
+  namespaces restricted), with bubblewrap (restriction lifted) and with no sandbox, and opens a
+  real gocryptfs vault. The `newer-systemd` job runs both sandbox forms with systemd 258 or later
+  in Arch and Fedora images pinned by digest. It runs when a pull request to `linux/full`, or a
+  push to it, changes `service/`, `linux/`, `tests/`, the Linux test lock or the workflow.
+  It has `contents: read` only, uses no secrets, signs and publishes nothing, and installs no
+  AppArmor profile. It is not a required check.
 
 ### Info.plist purpose strings
 
