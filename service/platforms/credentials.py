@@ -128,6 +128,31 @@ def save(account: str, value: str) -> None:
     forget(account)
 
 
+def save_all(tokens: dict[str, str]) -> None:
+    """Linux only: save several tokens, all or none. If one can't be saved, the ones this call
+    already wrote are put back as they were (removed, or their old value saved again) before
+    the error comes out. BLOCKING."""
+    before = {}
+    for account in tokens:
+        forget(account)
+        before[account] = read_token(account)
+    done: list[str] = []
+    try:
+        for account, token in tokens.items():
+            save(account, token)
+            done.append(account)
+    except BaseException:
+        for account in reversed(done):
+            try:
+                if before[account] is None:
+                    delete(account)
+                else:
+                    save(account, before[account])
+            except Exception:  # noqa: BLE001 - the first error is the one to report
+                forget(account)
+        raise
+
+
 def delete(account: str) -> bool:
     """Remove a saved token from the Keychain (disconnect & erase; the notch
     deletes it too). True when it is gone afterwards."""

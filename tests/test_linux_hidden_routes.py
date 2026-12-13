@@ -739,8 +739,6 @@ UNGATED_CHANGES = {
     "POST /platforms/{platform}/channels", "POST /platforms/{platform}/channels/refresh",
     "POST /platforms/{platform}/connect", "POST /platforms/{platform}/disconnect",
     "POST /platforms/{platform}/sync",
-    # Linux only (404 on a Mac): the person's own tokens, into the keyring.
-    "POST /platforms/{platform}/tokens",
     # service/power_api.py
     "POST /power",
     # service/proactive/api.py. Analyze adds nothing itself; adding on its own needs Act on,
@@ -810,7 +808,11 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # mail and contacts
     "mail": set(),
     # messages, browser and phone
-    "connect": set(),
+    "connect": {
+        "POST /platforms/{platform}/tokens": "Only Harbor's own window, proven by the kernel on its own socket "
+                                              "(caller_is_shell); the app key alone is refused. It saves the "
+                                              "person's own tokens for that app, all or none.",
+    },
     # system, files and screen
     "desktop": {
         "POST /desktop/look": "The card asks for it, with this launch's app key, and it is refused with "

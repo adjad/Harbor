@@ -2,7 +2,8 @@
 
   GET  /platforms                      every platform: setup, status, store state, counts
   POST /platforms/{id}/connect         "the token is now in the Keychain: go read it"
-  POST /platforms/{id}/tokens          Linux only: save tokens in the keyring, then connect
+  POST /platforms/{id}/tokens          Linux only (linux_router): Harbor's window saves tokens
+                                       in the keyring, then connects
   POST /platforms/{id}/disconnect      disconnect & erase: messages, selection, Keychain items
   GET  /platforms/{id}/channels        discovered channels + selection + not-found ids (read only)
   POST /platforms/{id}/channels        {"selected": [ids], "revision": n}
@@ -34,11 +35,14 @@ from service.platforms import credentials, registry, selection, store
 from service.platforms.base import Channel, Discovery, words
 
 router = APIRouter()
+# Linux only, served by the "chats" area (service/linux/features/chats.py), so a Mac never has it.
+linux_router = APIRouter()
 
 MAX_SYNC_RECORDS = 20_000
 _TOKENS_REFUSED = ("Tokens are saved in your Keychain from Harbor's notch. They are never "
                    "sent to Harbor's service.")
 _LINUX_TOKENS_REFUSED = "Add tokens in Harbor's Settings. Nothing was changed."
+_NOT_HARBORS_WINDOW = "Only Harbor's own window can save tokens. Nothing was changed."
 MAX_TOKENS_BODY = 32 * 1024
 
 
@@ -151,25 +155,35 @@ async def _tokens_body(request: Request, adapter) -> dict[str, str]:
     return checked
 
 
-@router.post("/platforms/{platform}/tokens")
+def _from_harbors_window(request: Request) -> bool:
+    """The kernel proves the connection was opened by Harbor's own window (the card), over
+    its socket. Not being able to tell counts as no: the app key alone is not enough, since
+    the optional 127.0.0.1 port lets any program holding it ask."""
+    try:
+        from service.harbor_reset import caller_is_shell
+        return caller_is_shell(request) is True
+    except Exception:  # noqa: BLE001 - unproven is refused
+        return False
+
+
+@linux_router.post("/platforms/{platform}/tokens")
 async def save_tokens(platform: str, request: Request) -> dict[str, Any]:
     """Linux only: keep the typed tokens in the keyring, then connect. The same answer as
-    /connect. A token the app then refuses stays saved, as on a Mac."""
+    /connect. Only Harbor's own window may ask: a token here decides whose account the
+    person's messages go to. Several tokens are saved all or none. A token the app then
+    refuses stays saved, as on a Mac."""
     if not hostplatform.IS_LINUX:
         raise HTTPException(404, "Not Found")
-    if "origin" in request.headers:
-        raise HTTPException(403, words("Change this from Harbor's notch."))
+    if "origin" in request.headers or not _from_harbors_window(request):
+        raise HTTPException(403, _NOT_HARBORS_WINDOW)
     media = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if media != "application/json":
         raise HTTPException(415, "Content-Type must be application/json.")
     tokens = await _tokens_body(request, _adapter(platform))
     from service.linux import secrets
 
-    def save() -> None:
-        for account, token in tokens.items():
-            credentials.save(account, token)
     try:
-        await asyncio.to_thread(save)
+        await asyncio.to_thread(credentials.save_all, tokens)
     except secrets.SecretsError as error:
         raise HTTPException(409, str(error)) from None
     return await connect(platform)

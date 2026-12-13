@@ -50,8 +50,25 @@ class Keyring:
         self.saved[service, account] = value
 
 
+def tokens_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    app = FastAPI()
+    app.include_router(api.router)
+    app.include_router(api.linux_router)
+    return TestClient(app)
+
+
 @pytest.fixture
-def linux(monkeypatch):
+def harbors_window(monkeypatch):
+    """The kernel's answer, set by hand: the request came from Harbor's own window."""
+    proven = {"yes": True}
+    monkeypatch.setattr("service.harbor_reset.caller_is_shell", lambda request: proven["yes"])
+    return proven
+
+
+@pytest.fixture
+def linux(monkeypatch, harbors_window):
     ring = Keyring()
     module = types.ModuleType("service.linux.secrets")
     module.SecretsError = SecretsError
@@ -65,8 +82,8 @@ def linux(monkeypatch):
     return ring
 
 
-def save(tokens, **more):
-    return client().post("/platforms/slack/tokens", json={"tokens": tokens}, **more)
+def save(tokens, platform="slack", **more):
+    return tokens_client().post(f"/platforms/{platform}/tokens", json={"tokens": tokens}, **more)
 
 
 def test_tokens_go_to_the_keyring_and_connect_without_being_shown(linux, monkeypatch, caplog):
@@ -99,14 +116,14 @@ def test_the_token_route_refuses_pages_other_bodies_and_long_ones(linux, monkeyp
     connect_fake(monkeypatch)
     good = {"slack-user": FAKE_SLACK_USER}
     assert save(good, headers={"Origin": "https://example.com"}).status_code == 403
-    assert client().post("/platforms/slack/tokens", content=b"{}",
+    assert tokens_client().post("/platforms/slack/tokens", content=b"{}",
                          headers={"Content-Type": "text/plain"}).status_code == 415
-    assert client().post("/platforms/slack/tokens", content=b"not json",
+    assert tokens_client().post("/platforms/slack/tokens", content=b"not json",
                          headers={"Content-Type": "application/json"}).status_code == 422
-    assert client().post("/platforms/slack/tokens", json={"tokens": good, "extra": 1}).status_code == 422
+    assert tokens_client().post("/platforms/slack/tokens", json={"tokens": good, "extra": 1}).status_code == 422
     assert save({"slack-user": "x" * 40_000}).status_code == 413
     # 404 in a build without WhatsApp, 422 in one that has it: it takes no token either way.
-    assert client().post("/platforms/whatsapp/tokens", json={"tokens": good}).status_code in (404, 422)
+    assert tokens_client().post("/platforms/whatsapp/tokens", json={"tokens": good}).status_code in (404, 422)
     assert not linux.saved
 
 
@@ -117,11 +134,14 @@ def test_a_locked_keyring_says_so_and_saves_nothing(linux, monkeypatch):
     assert reply.status_code == 409 and reply.json()["detail"] == "Your keyring is locked."
 
 
-def test_the_token_route_does_not_exist_on_a_mac(monkeypatch):
+def test_the_token_route_does_not_exist_on_a_mac(monkeypatch, harbors_window):
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
     connect_fake(monkeypatch)
     ran = []
     monkeypatch.setattr(credentials, "_security", lambda args: ran.append(args))
+    # Not on the router every system serves; only the Linux "chats" area serves linux_router.
+    assert all(getattr(route, "path", "") != "/platforms/{platform}/tokens" for route in api.router.routes)
+    assert client().post("/platforms/slack/tokens", json={"tokens": {"slack-user": FAKE_SLACK_USER}}).status_code == 404
     assert save({"slack-user": FAKE_SLACK_USER}).status_code == 404 and not ran
     with pytest.raises(RuntimeError):
         credentials.save("slack-user", FAKE_SLACK_USER)
@@ -202,6 +222,8 @@ from service import build_features, hostplatform
 from service.paths import MOE_DIR
 assert MOE_DIR.resolve().is_relative_to(Path(os.environ["HARBOR_HOME"]).resolve())
 linux = sys.argv[1] == "linux"
+# PLATFORM_IDS is fixed when service.platforms.base is imported: it must not be yet.
+loaded_early = sorted(name for name in sys.modules if name.startswith("service.platforms"))
 hostplatform.IS_LINUX, hostplatform.IS_MACOS = linux, not linux
 build_features.whatsapp_enabled = lambda: True
 chat = "15550100200@s.whatsapp.net"
@@ -221,7 +243,8 @@ from service.platforms.slack import ADAPTER as slack
 from service.tools import action_tools
 from service.tools.registry import REGISTRY
 tool = REGISTRY["send_chat"]
-out = {"turned_on": whatsapp.ADAPTER.enabled(), "connected": registry.connected_ids(),
+out = {"loaded_early": loaded_early, "ids": list(base.PLATFORM_IDS),
+       "turned_on": whatsapp.ADAPTER.enabled(), "connected": registry.connected_ids(),
        "reason": registry.sync_tool_availability(), "hidden": tool.unavailable_reason,
        "apps": tool.parameters["properties"]["app"]["enum"]}
 def send(**more):
@@ -251,10 +274,12 @@ def test_a_connected_whatsapp_can_neither_offer_send_chat_nor_be_sent_through_on
     """send_chat reaches WhatsApp's sender through its adapter, where a check that follows the
     tool's own code can't see it."""
     mac = whatsapp_connected_on("mac", tmp_path)            # the same set-up does send on a Mac
+    assert mac["loaded_early"] == [] and mac["ids"] == ["whatsapp", "slack", "discord"]
     assert mac["turned_on"] and mac["connected"] == ["whatsapp"] and mac["hidden"] == ""
     assert ["send_whatsapp", "15550100200@s.whatsapp.net"] in mac["asked"]
 
     linux = whatsapp_connected_on("linux", tmp_path)
+    assert linux["loaded_early"] == [] and linux["ids"] == ["slack", "discord"]
     assert linux["turned_on"]                               # the same saved connection
     assert linux["connected"] == [] and linux["reason"] and linux["hidden"] == linux["reason"]
     assert linux["apps"] == ["slack", "discord"]
@@ -299,3 +324,61 @@ def test_a_saved_token_reads_back_from_the_real_password_file(monkeypatch, tmp_p
         assert credentials.delete("slack-user") and not credentials.has_token("slack-user")
     finally:
         credentials.forget()
+
+
+
+# -- who may save a token ----------------------------------------------------------------
+
+@pytest.mark.parametrize("proof", [False, "raises"])
+def test_only_harbors_own_window_may_save_a_token(linux, monkeypatch, harbors_window, proof):
+    connect_fake(monkeypatch)
+    if proof == "raises":
+        def unknown(request):
+            raise OSError("the kernel could not say")
+        monkeypatch.setattr("service.harbor_reset.caller_is_shell", unknown)
+    else:
+        harbors_window["yes"] = False
+    linux.saved[credentials.SERVICE, "slack-user"] = "xoxp-the-persons-own-0000"
+    reply = save({"slack-user": FAKE_SLACK_USER})
+    assert reply.status_code == 403 and "Harbor's own window" in reply.text
+    assert linux.saved == {(credentials.SERVICE, "slack-user"): "xoxp-the-persons-own-0000"}
+
+
+def test_the_chats_area_serves_the_route_and_says_whatsapp_is_missing(linux):
+    from service.linux.features import chats
+    assert chats.TOOLS == {} and chats.tools() == {}
+    assert chats.routers() == [api.linux_router]
+    [(name, state, text)] = chats.doctor()
+    assert (name, state, text) == ("WhatsApp", "missing", base.NO_WHATSAPP + ".")    # its Linux words: above
+
+
+# -- several tokens, all or none --------------------------------------------------------
+
+def test_a_second_token_that_cannot_be_saved_puts_the_first_back(linux, monkeypatch):
+    connect_fake(monkeypatch)
+    ring = linux
+    real = ring.set
+    ring.saved[credentials.SERVICE, "slack-user"] = "xoxp-was-there-before-0000"
+
+    def set_until_the_second(service, account, value, label=""):
+        if account == "slack-app":
+            raise SecretsError("Your keyring is locked.")
+        real(service, account, value, label)
+    monkeypatch.setattr(sys.modules["service.linux.secrets"], "set", set_until_the_second)
+    reply = save({"slack-user": FAKE_SLACK_USER, "slack-app": FAKE_SLACK_APP})
+    assert reply.status_code == 409
+    assert ring.saved == {(credentials.SERVICE, "slack-user"): "xoxp-was-there-before-0000"}
+
+
+def test_a_token_that_was_not_there_before_is_removed_again(linux, monkeypatch):
+    connect_fake(monkeypatch)
+    ring = linux
+    real = ring.set
+
+    def set_until_the_second(service, account, value, label=""):
+        if account == "slack-app":
+            raise SecretsError("Your keyring is locked.")
+        real(service, account, value, label)
+    monkeypatch.setattr(sys.modules["service.linux.secrets"], "set", set_until_the_second)
+    assert save({"slack-user": FAKE_SLACK_USER, "slack-app": FAKE_SLACK_APP}).status_code == 409
+    assert ring.saved == {}
