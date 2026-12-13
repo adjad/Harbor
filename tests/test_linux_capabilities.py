@@ -163,7 +163,27 @@ def test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one():
     assert set(hostplatform.MAC_ONLY_TOOLS) - set(owned) == hostplatform.DROPPED_TOOLS
     assert hostplatform.LINUX_ONLY_TOOLS <= set(owned)
     capabilities.features()                 # a file may register its own tools when it loads
-    assert set(owned) - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS == set(), "no such tool"
+    assert set(owned) - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS - capabilities.BUILD_SWITCHED == set(), \
+        "no such tool"
+
+
+def test_with_the_browser_link_on_its_tools_have_a_state_too(monkeypatch):
+    """The build turns the browser link on: its tools are registered (connect's browser.py).
+    Stand-ins, copied from a tool that is there either way."""
+    import copy
+    for name in capabilities.BUILD_SWITCHED:
+        monkeypatch.setitem(REGISTRY, name, copy.copy(REGISTRY["search_browser_history"]))
+    test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one()
+    test_every_registered_tool_is_in_one_of_the_four_states()
+
+
+def test_a_tool_a_build_may_leave_out_is_owned_and_nothing_else():
+    """capabilities.BUILD_SWITCHED: registered only when the build turns it on. Each has an
+    area, so it has a state whenever it is there, and it is no other kind of exception."""
+    owned = {tool for tools in capabilities.OWNERS.values() for tool in tools}
+    assert capabilities.BUILD_SWITCHED <= owned
+    assert not capabilities.BUILD_SWITCHED & (set(capabilities.EVERYWHERE) | set(hostplatform.DROPPED_TOOLS)
+                                               | set(hostplatform.LINUX_ONLY_TOOLS) | set(hostplatform.MAC_ONLY_TOOLS))
 
 
 def test_every_registered_tool_is_in_one_of_the_four_states():
@@ -178,7 +198,7 @@ def test_every_registered_tool_is_in_one_of_the_four_states():
     placed = set().union(*groups.values())
     assert set(REGISTRY) - placed == set(), (
         "no state on Linux: put it in an area's OWNERS, capabilities.EVERYWHERE or hostplatform.DROPPED_TOOLS")
-    assert placed - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS == set(), "no such tool"
+    assert placed - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS - capabilities.BUILD_SWITCHED == set(), "no such tool"
     assert not capabilities.EVERYWHERE & set(hostplatform.MAC_ONLY_TOOLS)
     capabilities.use_features(None)                  # the real feature files, on this machine
     hostplatform.hide_mac_only_tools()
@@ -402,8 +422,10 @@ def test_every_real_feature_file_keeps_to_the_interface():
         answers = module.tools()
         assert set(answers) == set(module.TOOLS), f"{area}: tools() and TOOLS differ"
         for tool, why in answers.items():
-            # This suite runs pinned as a Mac, where the Linux-only tools aren't registered.
-            assert tool in REGISTRY or tool in hostplatform.LINUX_ONLY_TOOLS, f"{area} names {tool}, which is not a tool"
+            # This suite runs pinned as a Mac, where the Linux-only tools aren't registered; a
+            # build-switched tool is registered only when its build turns it on.
+            assert (tool in REGISTRY or tool in hostplatform.LINUX_ONLY_TOOLS
+                    or tool in capabilities.BUILD_SWITCHED), f"{area} names {tool}, which is not a tool"
             assert why == "" or (why[0].isupper() and why.endswith(".")), f"{area}: {tool}: {why!r}"
         for name, state, text in module.doctor():
             assert name and state in {"ok", "limited", "missing"} and text.strip(), area

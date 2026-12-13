@@ -639,7 +639,8 @@ def test_a_failed_sign_in_is_never_ended_at_google_and_says_so(world):
     """Ending it would also end this person's sign-in on a Mac, which Harbor can't see."""
     world.google.profile = declined
     shown = sign_in(world)
-    assert "Gmail API is off" in shown and G.GRANT_LEFT in shown and "other computers" in shown
+    assert G.PROFILE_REFUSED in shown and "is off." not in shown          # Harbor's words, not Google's
+    assert G.GRANT_LEFT in shown and "other computers" in shown
     assert world.google.asked_to_end == [] and not G.CONFIG_PATH.exists()
     assert G.status()["last_error"] == G.GRANT_LEFT
     world.google.profile = lambda: httpx.Response(200, json={"emailAddress": ME})

@@ -20,7 +20,8 @@ _MAX_WINDOWS = 500
 
 
 def _helper(*args: str, timeout: float = 10.0) -> dict:
-    res = proc.run([sys.executable, "-I", str(HELPER), *args], timeout=timeout)
+    res = proc.run([sys.executable, "-I", str(HELPER), *args], timeout=timeout,
+                   clean_env=proc.helper_env())
     try:
         doc = json.loads(res.out)
     except ValueError:

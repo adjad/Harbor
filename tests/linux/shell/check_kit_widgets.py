@@ -129,6 +129,20 @@ def test_text_from_outside_is_never_read_as_markup():
                 assert not part.get_use_markup()
 
 
+def test_other_peoples_text_shows_exactly_as_written_unless_the_caller_escapes_it_for_markup():
+    """A subject, quote or sender from someone's email goes in as plain text: what it says is what shows."""
+    sly = '<b>x</b> & <a href="http://example.test">y</a>'
+    label = w.label(sly)
+    assert label.get_text() == sly and label.get_label() == sly and not label.get_use_markup()
+    label.set_text(sly)
+    assert label.get_text() == sly and not label.get_use_markup()
+    for widget in (w.row(sly, sly), w.button(sly), w.empty_state(sly, sly), w.heading(sly)):
+        shown = [part for part in walk(widget) if isinstance(part, Gtk.Label) and part.get_text()]
+        assert shown and all(not part.get_use_markup() for part in shown)
+        assert any(part.get_text() == sly for part in shown)
+    opted = w.label(GLib.markup_escape_text(sly), markup=True)
+    assert opted.get_use_markup() and opted.get_text() == sly, "markup only when asked for, and escaped first"
+
 def test_a_growing_answer_keeps_the_blocks_it_has():
     view = Markdown("First.\n\n- one")
     before = [widget for _, widget in view._blocks]

@@ -26,6 +26,49 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests into the Linux integration branch that change only Linux files skip the
+  # macOS build, Simulation QA, engine GPU and signature jobs: none of those files is in the
+  # Mac app. The Mac Python suite (regression-gate.yml) and the Linux workflows still run, and
+  # the pull request that brings linux/full into main runs every macOS gate in full. Fails
+  # closed: any other base, any file outside the Linux paths, or a diff that can't be listed
+  # needs the macOS gates.
+  scope:
+    name: macOS scope (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.scope.outputs.sha }}
+      mac: ${{ steps.scope.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether this pull request needs the macOS gates
+        id: scope
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          echo "sha=$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
+          mac=true
+          if [ "$BASE_REF" = "linux/full" ]; then
+            linux_only='^(linux/|service/linux/|tests/linux/|docs/linux/|browser-extension/linux/|tests/test_linux_[^/]*\.py$|tests/linux_[^/]*\.py$|\.github/workflows/linux-[^/]*\.yml$)'
+            if base=$(git merge-base "$BASE_SHA" "$CANDIDATE_SHA") && files=$(git diff --no-renames --name-only "$base" "$CANDIDATE_SHA") && [ -n "$files" ]; then
+              echo "$files"
+              if ! printf '%s\n' "$files" | grep -qvE "$linux_only"; then mac=false; fi
+            fi
+          fi
+          echo "mac=$mac"
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
   # Pull requests take the fast path: two isolated macOS jobs run in parallel on
   # the same exact head, and the required "Verified macOS artifact" check below
   # passes only when both pass for that head. Neither job hands files to the
@@ -37,7 +80,8 @@ jobs:
   # (releases still rebuild from source).
   preview:
     name: Preview build (PR)
-    if: github.event_name == 'pull_request'
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.mac == 'true'
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -152,7 +196,8 @@ jobs:
   # request a missing Metal device is a warning.
   engine-gpu:
     name: Engine Metal threadgroup check (PR)
-    if: github.event_name == 'pull_request'
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 30
     outputs:
@@ -229,7 +274,8 @@ jobs:
   # See docs/post-quantum-crypto.md.
   pq-signatures:
     name: Post-quantum signatures and encrypted vault (macOS 26)
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'pull_request' && needs.scope.outputs.mac == 'true')) }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -249,7 +295,8 @@ jobs:
 
   simulation-qa:
     name: Simulation QA (PR)
-    if: github.event_name == 'pull_request'
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.mac == 'true'
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -438,7 +485,7 @@ jobs:
   # and runs nothing from the candidate, it only binds the gate results.
   verify:
     name: Verified macOS artifact
-    needs: [preview, simulation-qa, push-build, full, engine-gpu]
+    needs: [scope, preview, simulation-qa, push-build, full, engine-gpu]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -449,6 +496,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SHA: ${{ needs.scope.outputs.sha }}
+          MAC_NEEDED: ${{ needs.scope.outputs.mac }}
           PREVIEW_RESULT: ${{ needs.preview.result }}
           PREVIEW_SHA: ${{ needs.preview.outputs.sha }}
           QA_RESULT: ${{ needs.simulation-qa.result }}
@@ -461,6 +511,15 @@ jobs:
           ENGINE_GPU_REQUIRED: ${{ needs.engine-gpu.outputs.required }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
+            echo "scope=$SCOPE_RESULT ($SCOPE_SHA) mac=${MAC_NEEDED:-unknown}"
+            if [ "$SCOPE_RESULT@$SCOPE_SHA" != "success@$CANDIDATE_SHA" ]; then
+              echo "::error::The macOS scope check must pass on $CANDIDATE_SHA"
+              exit 1
+            fi
+            if [ "$MAC_NEEDED" = "false" ]; then
+              echo "Only Linux files change, into linux/full: the macOS gates are not needed for $CANDIDATE_SHA"
+              exit 0
+            fi
             echo "preview=$PREVIEW_RESULT ($PREVIEW_SHA) simulation-qa=$QA_RESULT ($QA_SHA) candidate=$CANDIDATE_SHA"
             for gate in "$PREVIEW_RESULT@$PREVIEW_SHA" "$QA_RESULT@$QA_SHA"; do
               if [ "$gate" != "success@$CANDIDATE_SHA" ]; then

@@ -12,7 +12,7 @@ import contextlib
 import time
 
 from service import gmail_source as G
-from service.providers.mail import accounts, publish, wording
+from service.providers.mail import accounts, identity, publish, wording
 from service.providers.mail.base import PARTS, Account, AuthError, MailError, Provider
 
 SYNC_TIMEOUT_S = 60.0
@@ -144,6 +144,7 @@ async def run() -> None:
             try:
                 async with email_tools.persistence_off_loop():
                     email_tools.configure_external_accounts(G.connected_accounts())
+                identity.publish()          # the Day plan email's own addresses, kept fresh
                 for address in _mine():
                     for part in PARTS:
                         running = busy.get((address, part))

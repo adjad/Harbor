@@ -289,9 +289,12 @@ def confirm_preview(tool: str, args: dict) -> str | None:
         about = _sealed_forward_lines(sealed) if sealed else _forwarded_email_lines(args.get("message_id"))
         if hostplatform.IS_LINUX and sealed is None:
             about = ["(this forward was not set up; nothing will be sent)"]
+        # What goes out: as an alias of the account, that address is the forward's From.
+        sent_as = sealed["from"] if sealed and sealed["from"].casefold() != sealed["account"].casefold() else ""
         return ("".join(f"{line}\n" for line in about)
                 + f"Forward message {args.get('message_id', '?')}\n"
                 + ("" if about else _FORWARD_NOT_FOUND + "\n")
+                + (f"From: {_one_line(sent_as, 200)}\n" if sent_as else "")
                 + f"To: {to}"
                 + (f"\n\nNote:\n{_clip_preview(note)}\n\n{_forward_note_line()}" if note
                    else "\n\n(no note: the original goes with its formatting and attachments)"))

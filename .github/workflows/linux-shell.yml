@@ -233,13 +233,11 @@ jobs:
           if-no-files-found: warn
 
   # The card on KDE's compositor, KWin 5.27 from Ubuntu 24.04, at the top of the screen with layer-shell.
-  # Not required until it has passed twice on linux/full.
   # The test drives the card from inside: KWin 5.27 gives no keyboard to a program like wtype, so keys
   # typed into the card are tested under sway and X11 only.
   kwin:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    continue-on-error: true
     env:
       GSK_RENDERER: cairo
       LIBGL_ALWAYS_SOFTWARE: "1"
