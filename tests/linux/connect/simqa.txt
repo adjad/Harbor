@@ -1,2 +1,6 @@
 # MCP servers: the mcp.json rules and the doctor row.
 tests/test_linux_mcp_config.py
+# The phone gateway on Linux: only Harbor's phone socket, checked before a byte is sent; its unit and pairing.
+tests/test_linux_phone_gateway.py
+# The gateway against the real service's socket, and the phone area: Settings, doctor, Reset Harbor.
+tests/test_linux_phone_link.py

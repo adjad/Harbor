@@ -32,3 +32,6 @@ cryptography==51.0.1
 # resolve on distributions that moved them to a separate package (Ubuntu 26.04's
 # tzdata-legacy). A Mac reads its own zone files.
 tzdata==2026.6
+# Linux only: the pairing code for the phone app (service/phone_gateway/qr.py), which a Mac draws
+# with CoreImage. Pure Python, BSD.
+segno==1.6.6

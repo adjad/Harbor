@@ -75,7 +75,7 @@ and uses the data but never touches Apple's stores.
 | Permission setup (FDA, Contacts, Automation) | TCC screens | "Phone link and sources" page | works |
 | Text tools with no paired phone | n/a | Hidden with a reason | hidden with a reason |
 | Text me (own-phone texts for reminders and deadlines) | Messages through the Swift app, to a number or iMessage address | KDE Connect SMS to the person's own number, when a phone is paired and the person turned it on; phone numbers only. With no paired phone the setting is shown as unavailable with the reason | works with a limit |
-| Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and the loopback `127.0.0.1:8765` listener, which is off by default and turned on by pairing a phone (or a developer setting) | works with a limit |
+| Phone gateway | Python, by hand | Same code, `systemd --user` unit, Python QR. Needs Tailscale and the service's own phone socket (`service/linux/phone_socket.py`), open only while a phone is paired; never a port | works with a limit |
 | iPhone app against a Linux host | n/a | Same app and gateway routes; the hello field `mac_name` and the pair link keep their names | works with a limit |
 | Android client of the gateway | None | None in this repository | dropped |
 | Accuracy check tool | Reads `chat.db` | Not built | dropped |
@@ -457,13 +457,27 @@ The code runs on Linux with three swaps and a service unit.
   link key is a per-launch token: each `serve` run creates it in
   `$XDG_RUNTIME_DIR/harbor/phone_gateway/gateway-link.key` (mode 0600, directory 0700) and removes
   it when it stops, so the file exists only while the gateway runs.
-- The gateway reaches the service over `http://127.0.0.1:8765` (`DEFAULT_BACKEND`), with the
-  `X-Harbor-Gateway-Key` header. [DESIGN.md](../DESIGN.md) section 3 turns that TCP listener off by
-  default; pairing a phone turns it on (so does a developer setting). The gateway therefore works
-  once a phone is paired, or when the gateway is changed to speak to the service's Unix socket
-  (`$XDG_RUNTIME_DIR/harbor/backend.sock`; not designed here). The
-  service must also be running: the unit does not start it, and without it the gateway's hello
-  answers `backend.reachable: false`.
+- On a Mac the gateway reaches the service over `http://127.0.0.1:8765` (`DEFAULT_BACKEND`), with
+  the `X-Harbor-Gateway-Key` header. On Linux it never uses a port. [DESIGN.md](../DESIGN.md)
+  section 3 keeps that port for developers, so a program of another account could listen there
+  and be handed the link key and the phone's questions. It uses the service's own phone socket,
+  apart from the card's (foundation, `service/linux/phone_socket.py`): `phone_socket.path()`, which
+  is `$XDG_RUNTIME_DIR/harbor-phone/phone.sock`, or `$XDG_STATE_HOME/harbor/phone/phone.sock` when
+  the first folder isn't private or isn't there. The service opens it only while
+  `local_port.set_wanted("phone", True)` holds, which the phone area asks for exactly while a phone
+  is paired (`connection.keep_port`, checked at start and every minute). The service makes the
+  folders 0700 and the socket 0600, refuses another account's program, and never treats a
+  connection on it as the card's.
+- `backend.default_backend()` is that path on Linux, and any other `--backend` is refused there.
+  Before every request the gateway checks the folders and the socket with `phone_socket.problem()`
+  and takes a missing folder or socket for "Harbor isn't running". After connecting, before a byte
+  is sent, it asks the kernel who is at the other end (`phone_socket.peer_uid`, `SO_PEERCRED`) and
+  hangs up unless it is this person, so a socket swapped in between the check and the connection
+  is never handed the link key. The unit carries `XDG_RUNTIME_DIR` and `XDG_STATE_HOME` as the
+  service saw them, so both look in the same place. The service must also be running: the unit
+  does not start it, and without it the gateway's hello answers `backend.reachable: false`.
+- Reset Harbor stops and removes the unit (the `phone` area's `forget()`); the paired phones go
+  with Harbor's own folder. `harbor doctor` has a "phone app" row saying how many phones are paired.
 - The gateway still refuses any bind address outside Tailscale's `100.64.0.0/10`. The pairing URL
   `harbor-pair://v1?host&ip&port&token&mac` and the rule that an approval answers once are
   unchanged. In the URL, `host` is already the MagicDNS name and `mac` is the computer name. The
@@ -573,7 +587,7 @@ These are the places where current behaviour is wrong or unsafe on Linux.
 | `service/attention/detectors.py:100` `local_timezone` | Acts only if `$TZ` or `/etc/localtime` points into a zoneinfo directory and agrees with the clock; otherwise silently does nothing | Add `timedatectl show -p Timezone --value` and `/etc/timezone` as fallbacks, validated against the clock. Keep the refusal to guess UTC. Say why it refused. (Also listed in DESIGN.md section 10.) |
 | `service/phone_gateway/qr.py`, `__main__.py`, `tailscale.py` | `xcrun swift`, `scutil`, Mac binary paths | As in "Phone gateway". |
 | `service/phone_gateway/app.py` hello payload | Field named `mac_name` (the pair link has `mac`) | Add `host_name`; keep `mac_name` and `mac`. |
-| `service/phone_gateway/app.py` `DEFAULT_BACKEND` | `http://127.0.0.1:8765` over TCP | Needs the loopback listener on (turned on by pairing a phone; DESIGN.md section 3), or a Unix-socket client. |
+| `service/phone_gateway/app.py` `DEFAULT_BACKEND` | `http://127.0.0.1:8765` over TCP | Never a port on Linux: the service's own phone socket (`backend.default_backend()`), with the other end's uid checked before anything is sent. |
 | `service/proactive/accuracy_check.py` | Opens `chat.db` and Mail's index; not gated | Gate on `sys.platform == "darwin"`. |
 | `app/Sources/HarborApp/CaughtForYou.swift`, `MessagesReader.swift`, `ContactsReader.swift`, `OutboundSender.swift` | Mac-only | Not ported. Behaviour is rebuilt in Python and GTK. Pure logic that overlaps (handle disambiguation, delivery outcomes) is covered by shared vectors. |
 
