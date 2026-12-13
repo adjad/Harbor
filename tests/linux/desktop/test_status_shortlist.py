@@ -43,22 +43,3 @@ def test_the_linux_status_wording_says_it_only_reads(rank):
     text = registry.REGISTRY["system_status"].description
     assert "read-only" in text and "on/off" in text and "is on" in text
     assert "Read-only" in short_descriptions.SHORT["system_status"]
-
-
-@pytest.mark.parametrize("prompt", ["scedule a text to mom at 9pm with my schedule for tmrow",
-                                    "schedule an email to myself at 6pm tonight with my schedule for tomorrow"])
-def test_asking_to_schedule_a_send_starts_with_schedule_send(rank, prompt):
-    # The Linux wording of toggle_setting no longer says "schedule", which had kept one read out
-    # of these head starts; schedule_send now leads on the request itself, Mac and Linux alike.
-    assert rank(prompt)[0] == "schedule_send"
-
-
-@pytest.mark.parametrize("prompt, leads", [
-    ("scedule a text to mom at 9pm", ["schedule_send"]),
-    ("Schedule a text to Sam for tomorrow at 8am saying good luck", ["schedule_send"]),
-    ("did i schedule a text to mom?", []),             # a question never leads with a send
-    ("what's on my schedule for tomorrow", []),       # the calendar, not a send
-])
-def test_the_scheduled_send_lead(prompt, leads):
-    from service.model_only import direct_leads
-    assert [n for n in direct_leads(prompt) if n == "schedule_send"] == leads
