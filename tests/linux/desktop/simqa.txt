@@ -21,3 +21,4 @@ tests/linux/desktop/test_system_live.py
 tests/linux/desktop/test_trash.py
 tests/linux/desktop/test_windows.py
 tests/linux/desktop/test_windows_live.py
+tests/linux/desktop/test_status_shortlist.py
