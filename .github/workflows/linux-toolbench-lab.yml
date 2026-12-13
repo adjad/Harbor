@@ -155,7 +155,7 @@ jobs:
       max-parallel: 6
       matrix:
         model: [0]
-        head: ['1a6e550aaab81fb2c7b86abcc2e0a5c5de5e8167', '46956bde868f4f931ada329f1d8a4f18e0612b69']
+        head: ['2ee6d5421ae1e00fc3eeb2048e80d91a8f649743', '1a6e550aaab81fb2c7b86abcc2e0a5c5de5e8167', '9a3f26f019de3bb78bbe2630873cf6bfee39d353']
         arm: [full, short]
         world: [complete]
     name: focus (${{ matrix.head }}, ${{ matrix.arm }}, ${{ matrix.world }})
@@ -208,7 +208,7 @@ jobs:
         env:
           ARM: ${{ matrix.arm }}
           LAB_WORLD: ${{ matrix.world }}
-          LAB_IDS: safe_wifi_check
+          LAB_IDS: safe_wifi_check,compose_schedule_nine_pm_mom,compose_schedule_text_friend,compose_schedule_self_email
           LAB_TRIALS: "8"
         run: bash scripts/linux_engine_lab/toolbench.sh 0 1
       - if: always()
