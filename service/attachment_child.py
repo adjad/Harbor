@@ -1335,7 +1335,7 @@ def _tesseract(argv: list[str], pixels: bytes, env: dict) -> bytes:
             pass
     late = threading.Timer(_OCR_TIMEOUT_S, stop)
     late.start()
-    threading.Thread(target=feed, daemon=True).start()
+    threading.Thread(target=feed, name="harbor-ocr-feed", daemon=True).start()
     out = bytearray()
     try:
         while chunk := child.stdout.read1(1 << 16):
