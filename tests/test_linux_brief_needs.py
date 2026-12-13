@@ -4,6 +4,7 @@ that check program for the stateful model, against a fake service and fake timer
 from __future__ import annotations
 
 import json as jsonlib
+import stat
 import sys
 from pathlib import Path
 
@@ -527,11 +528,16 @@ def test_the_top_three_leaves_out_what_is_put_off():
 
 def test_the_file_store_keeps_snoozes_between_launches(tmp_path):
     path = tmp_path / "state" / "later.json"
+    gone = NeedsYouSnoozeStore.file(path, lambda: True)
+    gone.save({"a": 1.0})
+    assert not path.parent.exists(), "a missing folder is never created (it may be Harbor's erased home)"
+    path.parent.mkdir()
     store = NeedsYouSnoozeStore.file(path, lambda: True)
     assert store.load() == {}
     store.save({"a": 1_788_000_000.0, "b": 5})
     assert NeedsYouSnoozeStore.file(path, lambda: True).load() == {"a": 1_788_000_000.0, "b": 5.0}
     assert [p.name for p in path.parent.iterdir()] == ["later.json"]
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600, "owner-only"
     store.save({})
     assert not path.exists() and store.load() == {}
     store.save({})  # nothing to remove is no error

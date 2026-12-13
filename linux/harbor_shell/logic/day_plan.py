@@ -28,7 +28,7 @@ from .day_sources import HarborClock, SourceAccess, UncheckedMail
 from .day_study import (DecodeError, SchoolReview, SchoolSlides, StudyBlock, StudyDaySummary)
 from .day_types import DayCalendarState, DayNeedInput, DayTitle
 from .proactive_models import ProactiveState
-from .reset_guard import may_write
+from .reset_guard import may_write, replace_privately
 
 
 # ---- reading JSON the way Swift's Decodable does ----------------------------------------------------
@@ -998,26 +998,10 @@ class DayPlanDiskCache:
             return self._failed(f"not kept: a {len(raw)}-byte reply is over {self.max_bytes} bytes")
         if not os.path.isdir(self.folder):
             return self._failed(f"not kept: its folder {os.path.basename(self.folder)} is missing")
-        temporary = os.path.join(self.folder, "." + self.file_name + ".tmp")
         try:
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            replace_privately(self.url, raw)
         except OSError as error:
-            return self._failed(f"not kept: cannot create {os.path.basename(temporary)} ({os.strerror(error.errno or 0)})")
-        try:
-            os.fchmod(fd, 0o600)
-            view = memoryview(raw)
-            while view:
-                view = view[os.write(fd, view):]
-        except OSError as error:
-            os.close(fd)
-            self._remove(temporary)
-            return self._failed(f"not kept: cannot create {os.path.basename(temporary)} ({os.strerror(error.errno or 0)})")
-        os.close(fd)
-        try:
-            os.rename(temporary, self.url)
-        except OSError as error:
-            self._remove(temporary)
-            return self._failed(f"not kept: rename to {self.file_name} failed ({os.strerror(error.errno or 0)})")
+            return self._failed(f"not kept: cannot create {self.file_name} ({os.strerror(error.errno or 0)})")
         DayPlanDiskCache._last_failure = None
 
     @staticmethod

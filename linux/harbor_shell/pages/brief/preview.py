@@ -427,6 +427,7 @@ class FixtureApi(FakeApi):
 
     def __init__(self, day: dict[str, Any], **others: Any) -> None:
         super().__init__()
+        self.over = False       # as the card's context api says while its page is in use (card/context.py)
         answers = {
             "/assistant/today": day, "/assistant/upcoming": UPCOMING, "/assistant/attention": CAUGHT,
             "/assistant/stale_reminders": {"asks": []}, "/assistant/proactive/act": ACTING, "/assistant/mail_memory": FOUND,

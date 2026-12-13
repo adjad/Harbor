@@ -18,7 +18,7 @@ from typing import Any, Callable, ClassVar, Dict, FrozenSet, List, NamedTuple, O
 from urllib.parse import quote
 
 from .day_study import SchoolPage, StudyBlockLedger, StudyBriefCard, StudyBriefCardOpen, StudyBriefCardReview, SchoolSlidesText
-from .reset_guard import may_write
+from .reset_guard import may_write, replace_privately
 
 Plan = TypeVar("Plan")
 
@@ -308,10 +308,10 @@ class IgnoredCaught:
         ids.append(id)
         self._ids = ids[-IgnoredCaught.limit:]
         if self.path is not None and self._keep is not None and may_write(self._keep):
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(json.dumps(self._ids), encoding="utf-8")
-            os.replace(tmp, self.path)
+            try:
+                replace_privately(self.path, json.dumps(self._ids).encode("utf-8"))
+            except OSError:
+                pass                    # its folder is gone, or can't be written: kept in memory only
 
 
 @dataclass(frozen=True)

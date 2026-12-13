@@ -73,3 +73,21 @@ def test_every_file_writer_has_to_be_told():
     with pytest.raises(TypeError):
         IgnoredCaught(Path("/nowhere/x.json"))
     assert IgnoredCaught().load() == set()              # one in memory needs nothing
+
+
+@pytest.mark.parametrize("answer", [1, "yes", None, 0, [], object()])
+def test_only_true_itself_lets_a_writer_write(answer):
+    from harbor_shell.logic.reset_guard import may_write
+    assert may_write(lambda: answer) is False
+    assert may_write(lambda: True) is True
+
+
+def test_a_write_never_makes_its_folder_and_is_owner_only(tmp_path):
+    import stat
+    from harbor_shell.logic.reset_guard import replace_privately
+    with pytest.raises(OSError):
+        replace_privately(tmp_path / "home" / "x.json", b"{}")
+    assert not (tmp_path / "home").exists()
+    replace_privately(tmp_path / "x.json", b"{}")
+    assert stat.S_IMODE((tmp_path / "x.json").stat().st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["x.json"]

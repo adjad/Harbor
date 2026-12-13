@@ -129,8 +129,9 @@ def live(ctx: Any) -> Live:
 
 def ended(ctx: Any) -> bool:
     """Whether the card threw away the page `ctx` belongs to (card/context.py `end`): it sends and hears
-    nothing more. An `over` that can't be read counts as thrown away (fail closed)."""
+    nothing more. Only an `over` that is exactly False means the page is still in use: one that is missing,
+    any other value, or one that can't be read counts as thrown away (fail closed)."""
     try:
-        return getattr(ctx.api, "over", False) is not False
+        return getattr(ctx.api, "over", None) is not False
     except Exception:  # noqa: BLE001
         return True

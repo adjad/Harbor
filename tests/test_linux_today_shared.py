@@ -3,6 +3,7 @@ them, and 'Let Harbor act for me' (logic/proactive_acting.py)."""
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -326,3 +327,45 @@ def test_a_context_whose_end_cant_be_read_writes_nothing(tmp_path):
     for _seconds, fn in list(timers):
         fn()
     assert list(tmp_path.iterdir()) == [] and ran == [] and live_module.ended(ctx)
+
+
+def test_a_context_with_no_over_at_all_counts_as_ended(tmp_path):
+    """Only an `over` that is exactly False means the page is in use: shell's FakeApi has none."""
+    assert live_module.ended(SimpleNamespace(api=SimpleNamespace()))
+    assert live_module.ended(SimpleNamespace(api=SimpleNamespace(over=None)))
+    assert not live_module.ended(SimpleNamespace(api=SimpleNamespace(over=False)))
+    ctx = FakeContext()
+    assert not hasattr(ctx.api, "over")
+    timers = Timers()
+    store = live_module.Live(ctx, home=tmp_path, later=timers).store
+    store.needs._store.save({"later:mail:t-1": NOW + 3600})
+    store.ignored.add("plan-1")
+    store.today._plan_cache.save('{"day": "2026-03-04"}')
+    ran = []
+    store.later(60, lambda: ran.append("timer"))
+    for _seconds, fn in list(timers):
+        fn()
+    assert list(tmp_path.iterdir()) == [] and ran == []
+
+
+def test_nothing_waits_on_a_read_the_reset_cut_off(monkeypatch, tmp_path):
+    """A read is out when Harbor is reset, and its answer never comes (the card drops it). Only the thrown-away
+    page was waiting on it: the next page gets its own models, and their reads finish."""
+    monkeypatch.setattr(live_module.paths, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(live_module, "Timer", Timers())     # no display here: timers wait, unrun
+    first = FakeContext()
+    preview.use(first, preview.plan(preview.proactive_state(), study=True))
+    del first.fixture_now                           # the app's shared models, not a preview's
+    first.api.hold = True                           # nothing answers
+    monkeypatch.setattr(live_module, "_live", None)
+    old = live_module.live(first)
+    finished = []
+    old.store.cards.refresh(force=True, done=lambda: finished.append("old"))
+    first.api.over = True                           # the reset; the held answer is dropped
+    second = FakeContext()
+    preview.use(second, preview.plan(preview.proactive_state(), study=True))
+    del second.fixture_now
+    new = live_module.live(second)
+    assert new is not old
+    new.store.cards.refresh(force=True, done=lambda: finished.append("new"))
+    assert finished == ["new"]
