@@ -6,7 +6,9 @@ Each provider's own server stand-in records the writes, and executors.begin() is
 them: a write with no begin() before it fails the test. Nothing here changes the providers."""
 from __future__ import annotations
 
+import ast
 import asyncio
+from pathlib import Path
 
 import httpx
 import pytest
@@ -19,6 +21,8 @@ from service.providers.tasks.store import ReminderStore, source_id
 from tests.linux.fake_caldav import FakeCalDAV, unread
 from tests.test_linux_caldav import LUNCH, SINGLE, at, vevent
 from tests.test_linux_google_calendar import ME, TEN, accounts, cloud, new, timed  # noqa: F401 - fixtures
+
+ROOT = Path(__file__).resolve().parents[3]
 
 DAV_READS = {"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"}
 
@@ -145,3 +149,68 @@ def test_reminders_begin_before_they_write(tmp_path, seen, kind):
     result = reminder_executor.run(event, Recording(store, seen))
     assert result["ok"] is True, result
     assert began_before_every_write(seen), seen
+
+
+# -- every executor that says it calls begin() first is checked ---------------------------------
+
+# kind -> the tests above (or "file::test" elsewhere) that check its writes. Calendar's are
+# checked where they write, the provider: deleting and cancelling both remove the event.
+COVERED = {
+    "create_calendar_event": ["test_google_calendar_begins_before_it_writes", "test_caldav_begins_before_it_writes"],
+    "move_calendar_event": ["test_google_calendar_begins_before_it_writes", "test_caldav_begins_before_it_writes"],
+    "delete_calendar_event": ["test_google_calendar_begins_before_it_writes", "test_caldav_begins_before_it_writes"],
+    "cancel_calendar_event": ["test_google_calendar_begins_before_it_writes", "test_caldav_begins_before_it_writes"],
+    **{kind: ["test_reminders_begin_before_they_write"] for kind in reminder_executor.KINDS},
+    **{kind: ["tests/test_linux_mail_send_paths.py::test_begin_comes_right_before_the_email"]
+       for kind in ("send_email", "reply_to_email", "forward_email")},
+    "send_message": ["tests/linux/foundation/test_begin_before_texts.py::test_texts_begin_before_the_phone_is_given_the_text"],
+}
+
+
+def _kinds_of(where: str) -> set[str]:
+    """The kinds a register() call whose kind is not written out takes, by its file."""
+    if where == "service/linux/features/calendar.py":
+        from service.providers.calendar import executor
+        return set(executor.KINDS)
+    if where == "service/linux/features/reminders.py":
+        return set(reminder_executor.KINDS)
+    if where == "service/providers/mail/executor.py":
+        from service.providers.mail import executor
+        return set(executor.SENDS)
+    raise AssertionError(f"{where} registers an executor with calls_begin=True for kinds not written out: "
+                         "say here where they come from")
+
+
+def registered_with_begin() -> set[str]:
+    """Every kind Harbor's own code registers with calls_begin=True, read from the source."""
+    kinds: set[str] = set()
+    for path in sorted((ROOT / "service").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "register" and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "executors"):
+                continue
+            begins = [k for k in node.keywords if k.arg == "calls_begin"]
+            if not begins or not (isinstance(begins[0].value, ast.Constant) and begins[0].value.value is True):
+                continue
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                kinds.add(first.value)
+            else:
+                kinds |= _kinds_of(path.relative_to(ROOT).as_posix())
+    return kinds
+
+
+def test_every_executor_that_begins_first_has_a_test_that_says_so():
+    """A new executor registered with calls_begin=True fails here until a test above (or one
+    named in COVERED) shows that it begins before it writes."""
+    found = registered_with_begin()
+    assert {"send_message", "send_email", "create_reminder", "create_calendar_event"} <= found   # the scan works
+    assert found - set(COVERED) == set(), "add a begin-before-write test and name it in COVERED"
+    assert set(COVERED) - found == set(), "COVERED names a kind nothing registers with calls_begin=True"
+    for tests in COVERED.values():
+        for test in tests:
+            file, _, name = test.rpartition("::")
+            module = (ROOT / file).read_text(encoding="utf-8") if file else Path(__file__).read_text(encoding="utf-8")
+            assert f"def {name}(" in module, f"{test} isn't there"
