@@ -380,8 +380,7 @@ class Service:
         if unlock is not None and not unlock_fits(unlock, locked):
             return "That isn't what Harbor's vault is waiting for. Look at it again."
         self._agreed = download
-        self._vault = ((vault, waiting["pending"]) if vault is not None else
-                       self._locked_answer if unlock is not None else None)
+        self._vault = (vault, waiting["pending"]) if vault is not None else None
         self._unlock = unlock
         self._again = done
         self._wake.set()
@@ -389,7 +388,7 @@ class Service:
 
     def close(self, timeout: float = 15) -> None:
         self._closing = True
-        self._typed = ()
+        self._typed, self._locked_answer = (), None
         self._wake.set()
         if self._listening:
             self._listening.cancel()
@@ -415,7 +414,9 @@ class Service:
             with self._asking:
                 again, self._again = self._again, None
                 job = (self._agreed, self._vault, self._unlock)
-                self._agreed, self._vault, self._unlock = False, None, None
+                if job[2] and not job[1]:
+                    job = (job[0], self._locked_answer, job[2])     # the answer this unlock is for, if any
+                self._agreed, self._vault, self._unlock, self._locked_answer = False, None, None, None
             problem = self._once(*job)
             job = None
             if again:
