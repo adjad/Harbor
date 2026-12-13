@@ -39,8 +39,8 @@ def lists(monkeypatch):
     return found
 
 
-def own(address, *aliases):
-    return SimpleNamespace(address=address, aliases=aliases)
+def own(address, *aliases, username="", kind="imap"):
+    return SimpleNamespace(address=address, aliases=aliases, kind=kind, detail={"username": username})
 
 
 def test_every_connected_account_is_published_and_no_alias(lists):
@@ -51,6 +51,18 @@ def test_every_connected_account_is_published_and_no_alias(lists):
     now, me = time.time(), api.self_identity()
     assert me.complete and me.addresses == ("sam.lee@example.com", "sam.work@example.net", "sam@example.org")
     assert all(me.verified(a, now) for a in me.addresses) and not me.verified("boss@example.org", now)
+
+
+def test_an_imap_login_that_is_not_its_address_is_not_published(lists):
+    # The server accepted login "sam", which proves nothing about the typed address.
+    lists["own"]["sam@example.org"] = own("sam@example.org", username="sam")
+    lists["own"]["kim@example.org"] = own("kim@example.org", username="Kim@Example.org ")
+    lists["own"]["lee@example.org"] = own("lee@example.org")
+    lists["own"]["pat@example.org"] = own("pat@example.org", username="sam", kind="graph")
+    identity.publish()
+    now, me = time.time(), api.self_identity()
+    assert me.complete and me.addresses == ("kim@example.org", "lee@example.org", "pat@example.org")
+    assert not me.verified("sam@example.org", now)
 
 
 def test_the_same_list_again_keeps_the_consent(lists):
@@ -148,6 +160,7 @@ def test_an_account_change_and_every_reader_pass_publish(lists, monkeypatch):
 
 def test_a_published_address_can_be_reviewed_and_turned_on(lists, tmp_path):
     lists["own"]["sam@example.org"] = own("sam@example.org")
+    lists["own"]["bob@example.org"] = own("bob@example.org", username="alice")
     identity.publish()
     store = EmailStore(tmp_path / "private" / "email.sqlite3", process="test-process")
     try:
@@ -156,9 +169,10 @@ def test_a_published_address_can_be_reviewed_and_turned_on(lists, tmp_path):
                                 "My day plan", "A complete preview", api.self_identity(), now=now,
                                 account="sam@example.org")
         assert store.enable(preview["token"], api.self_identity(), confirmed=True, now=now)["enabled"] is True
-        with pytest.raises(ValueError):
-            store.preview(dict(recipient="boss@example.org", timezone=ZONE, minute=480),
-                          "My day plan", "A complete preview", api.self_identity(), now=now,
-                          account="sam@example.org")
+        for other in ("boss@example.org", "bob@example.org"):    # an alias; a login that isn't it
+            with pytest.raises(ValueError):
+                store.preview(dict(recipient=other, timezone=ZONE, minute=480),
+                              "My day plan", "A complete preview", api.self_identity(), now=now,
+                              account="sam@example.org")
     finally:
         store.close()

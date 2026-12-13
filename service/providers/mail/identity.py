@@ -7,8 +7,9 @@ minutes, and an unreadable list revokes it at once. It is published again on eve
 reader (once a minute) and whenever an account is added, removed or signed in again, so a removed
 address stops being the person's within that call.
 
-Only account addresses count: the ones Harbor signed in to. Aliases are left out; they are words
-the person typed, and the daily email must only ever go to a mailbox that is theirs. A Google
+Only account addresses count: the ones Harbor signed in to. An IMAP address is typed, so it counts
+only when the account signs in with that same address as its user name. Aliases are left out; they
+are words the person typed, and the daily email must only ever go to a mailbox that is theirs. A Google
 account whose sign-in is only locked is still listed (it is still theirs), so a locked keyring
 neither revokes the person's consent nor makes up an address.
 """
@@ -27,12 +28,23 @@ _MOST = 100
 _lock = threading.Lock()
 
 
+def _proven(address: str, account) -> bool:
+    """An IMAP account counts only when it signs in as its own address: the address is typed, and
+    a server that accepted login `alice` has proven nothing about `bob@example.org`. One with a
+    different user name is left out, so the Day plan email refuses it as not the person's."""
+    if account.kind != "imap":
+        return True
+    login = str((account.detail or {}).get("username") or address)
+    return login.strip().casefold() == address.strip().casefold()
+
+
 def addresses() -> list[str] | None:
     """Every connected account's address, sorted, or None when the lists couldn't be read."""
     try:
         from service import gmail_source as G
         from service.providers.mail import accounts
-        found = {*accounts.own(), *G.connected_accounts(), *G.locked_accounts()}
+        own = [address for address, account in accounts.own().items() if _proven(address, account)]
+        found = {*own, *G.connected_accounts(), *G.locked_accounts()}
         found = {accounts.clean_address(value) for value in found}
     except Exception:  # noqa: BLE001 - unreadable is not "no accounts": revoke instead
         log.warning("the connected accounts couldn't be read for the Day plan email")
