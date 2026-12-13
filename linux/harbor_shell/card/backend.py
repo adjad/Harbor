@@ -226,6 +226,39 @@ def vault_question(question: Any) -> dict | None:
     return None
 
 
+LOCK_NEEDS = ("passphrase", "recovery", "keyring")
+
+
+def vault_locked(locked: Any) -> dict | None:
+    """What a locked vault needs, from the launcher's error, or None for anything else: {"needs":
+    "passphrase" | "recovery" | "keyring"}, with "recovery": True when the recovery key may be offered."""
+    if (isinstance(locked, dict) and locked.get("needs") in LOCK_NEEDS and set(locked) <= {"needs", "recovery"}
+            and isinstance(locked.get("recovery", False), bool)):
+        return {"needs": locked["needs"], **({"recovery": True} if locked.get("recovery") else {})}
+    return None
+
+
+def unlock_shape(unlock: Any) -> bool:
+    """("passphrase", text) or ("recovery", key, passphrase or None), with something typed."""
+    if not isinstance(unlock, tuple) or not unlock:
+        return False
+    typed = lambda value: isinstance(value, str) and bool(value.strip())  # noqa: E731
+    if unlock[0] == "passphrase":
+        return len(unlock) == 2 and typed(unlock[1])
+    if unlock[0] == "recovery":
+        return len(unlock) == 3 and typed(unlock[1]) and (unlock[2] is None or typed(unlock[2]))
+    return False
+
+
+def _without(text: str, unlock: tuple | None) -> str:
+    """Nothing the person typed to unlock the vault is said or kept, even if a launcher put it there."""
+    if not unlock or not text:
+        return text
+    if any(isinstance(part, str) and part.strip() and part.strip() in text for part in unlock[1:]):
+        return "Harbor could not open the vault."
+    return text
+
+
 class Service:
     """Starts Harbor's service, watches it, and starts it again when asked.
 
@@ -239,7 +272,11 @@ class Service:
     raises an error with `vault_question` (docs/linux/vault.md), and the state is "down" with it. Only
     Yes or Not now on the card answers, as
     `start(say, agreed, vault="yes" | "no", vault_pending="on" | "off")`; every other start
-    passes nothing, so the question only comes back."""
+    passes nothing, so the question only comes back.
+
+    A locked vault raises an error with `vault_locked` (see `vault_locked`), and the state is "down"
+    with it. Only the card's unlock box answers, as `start(say, agreed, unlock=...)` for that one start;
+    what was typed is never kept in the state, an event, a log tail or a sentence."""
 
     def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None],
                  reset_due: Callable[[], bool] | None = None):
@@ -252,6 +289,7 @@ class Service:
         self._again: Callable[[str], Any] | None = None
         self._agreed = False
         self._vault: tuple[str, str] | None = None     # the answer, and the change it answers
+        self._unlock: tuple | None = None               # for the next start only, then dropped
         self._listening: Stream | None = None
         self.launcher: Any = None
         self.log_tail = ""
@@ -264,12 +302,15 @@ class Service:
         self.thread.start()
 
     def restart(self, done: Callable[[str], Any], *, download: bool = False, vault: str | None = None,
-                question: dict | None = None) -> None:
-        """`download` and `vault` only when the person has just pressed a button that says so: `vault` is
+                question: dict | None = None, unlock: tuple | None = None) -> None:
+        """`unlock` only from the card's unlock box, while the vault is locked: it goes with this one start
+        and is then dropped, never retried. `download` and `vault` only when the person has just pressed a button that says so: `vault` is
         "yes" or "no" to `question`, the vault question as the card showed it, and goes with this one
         start only. An answer to any other question than the one Harbor is waiting on is refused."""
         if vault not in (None, "yes", "no"):
             raise ValueError(f"vault is yes or no, not {vault!r}")
+        if unlock is not None and (vault is not None or not unlock_shape(unlock)):
+            raise ValueError("unlock is (\"passphrase\", text) or (\"recovery\", key, passphrase or None), alone")
         if self._again is not None or self._state["state"] == "starting":
             done("Harbor is already starting.")
             return
@@ -280,8 +321,12 @@ class Service:
         if vault is not None and question != waiting:
             done("The vault question changed. Look at it again before you answer.")
             return
+        if unlock is not None and (self._state.get("vault_locked") or {}).get("needs") not in ("passphrase", "recovery"):
+            done("Harbor's vault isn't waiting to be unlocked.")
+            return
         self._agreed = download
         self._vault = (vault, waiting["pending"]) if vault is not None else None
+        self._unlock = unlock
         self._again = done
         self._wake.set()
 
@@ -324,10 +369,12 @@ class Service:
         self._tell("starting")
         agreed, self._agreed, last = self._agreed, False, [("", None)]
         vault, self._vault = self._vault, None
+        unlock, self._unlock = self._unlock, None
 
         def say(line: str, part: float | None = None) -> None:
             if self._closing:
                 raise Closing       # a download stops here, and goes on from there next time
+            line = _without(line, unlock)
             if (line, part) != last[0]:
                 last[0] = (line, part)
                 self._tell("starting", line, **({} if part is None else {"download": part}))
@@ -343,18 +390,25 @@ class Service:
         try:
             # Only an answer is passed on, so a launcher that has no vault question keeps working.
             # The launcher checks the change again against the one that is waiting when it acts.
+            # The same for an unlock: one typed for this start alone.
             self.launcher = (self._start(say, agreed, vault=vault[0], vault_pending=vault[1]) if vault
+                             else self._start(say, agreed, unlock=unlock) if unlock
                              else self._start(say, agreed))
         except Closing:
             return "Harbor is closing."
         except Exception as error:  # noqa: BLE001 - said on the card, not lost on a thread
             tail, size = getattr(error, "tail", None), getattr(error, "download_gb", None)
             question = vault_question(getattr(error, "vault_question", None))
-            self.log_tail = tail() if callable(tail) else ""
-            problem = str(error) if size or question else f"Harbor could not start: {error}"
+            locked = vault_locked(getattr(error, "vault_locked", None))
+            self.log_tail = _without(tail() if callable(tail) else "", unlock)
+            problem = _without(str(error) if size or question or locked else f"Harbor could not start: {error}",
+                               unlock)
             self._tell("down", problem, **({"download_gb": size} if size else {}),
-                       **({"vault_question": question} if question else {}))
+                       **({"vault_question": question} if question else {}),
+                       **({"vault_locked": locked} if locked else {}))
             return problem
+        finally:
+            unlock = None
         if self._closing:
             return ""
         left = getattr(self.launcher, "reset_problems", None)

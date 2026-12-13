@@ -144,6 +144,13 @@ def vault_question(ctx):
         "text": "This moves your data into an encrypted vault and can take minutes. Harbor starts when it's done."}}
 
 
+def vault_locked(ctx):
+    _ready(ctx)
+    ctx.shell.state = {"state": "down", "detail": "Enter your password file's passphrase to open Harbor's vault.",
+                       "vault_locked": {"needs": "passphrase", "recovery": True}}
+
+
+
 SCENES = {"home": home, "commands": commands, "answer": answer, "writing": writing, "working": working,
           "approval": approval, "draft": draft, "attached": attached, "failed": failed, "report": report, "down": down, "no_model": no_model,
-          "vault_question": vault_question}
+          "vault_question": vault_question, "vault_locked": vault_locked}

@@ -289,6 +289,118 @@ def test_while_harbor_answers_a_second_press_counts_for_nothing():
     assert "already starting" in str(ctx.notices[-1])
 
 
+PASSPHRASE = "invented-pass 7"
+RECOVERY = "ABCD-EFGH-invented"
+
+
+def vault_locked(clock, recovery=True):
+    ctx = FakeContext()
+    ctx.show()
+    model = AskModel(ctx, now=clock)
+    model.service_changed("down", "Enter your password file's passphrase to open Harbor's vault.", None, None,
+                          {"needs": "passphrase", **({"recovery": True} if recovery else {})})
+    return ctx, model
+
+
+def test_a_locked_vault_opens_only_from_its_box_once_it_has_been_in_sight():
+    clock = Clock()
+    ctx, model = vault_locked(clock)
+    box = model.lock
+    assert box.needs == "passphrase" and box.recovery
+    assert not model.unlock(PASSPHRASE, of=box) and ctx.shell.unlocks == [], "nobody has seen it yet"
+    model.drawn(box)
+    clock.t += 0.1
+    assert not model.unlock(PASSPHRASE, of=box) and ctx.shell.unlocks == []
+    clock.t += 0.3
+    assert not model.unlock("   ", of=box), "nothing typed is nothing to send"
+    assert model.unlock(PASSPHRASE, of=box)
+    assert ctx.shell.unlocks == [("passphrase", PASSPHRASE)]
+
+
+def test_a_box_asked_again_after_a_wrong_passphrase_waits_again_and_the_old_one_sends_nothing():
+    clock = Clock()
+    ctx, model = vault_locked(clock)
+    first = model.lock
+    model.drawn(first)
+    clock.t += 1
+    model.service_changed("down", "That passphrase didn't open the vault.", None, None, {"needs": "passphrase"})
+    again = model.lock
+    assert again is not first and again.drawn is None and not again.recovery
+    assert not model.unlock(PASSPHRASE, of=first) and not model.unlock(PASSPHRASE, of=again)
+    assert ctx.shell.unlocks == []
+
+
+def test_one_unlock_at_a_time_and_none_tried_again_by_itself():
+    clock = Clock()
+    ctx, model = vault_locked(clock)
+    held = []
+    ctx.shell.restart_service = lambda done, **more: held.append((done, more))
+    model.drawn(model.lock)
+    clock.t += 1
+    assert model.unlock(PASSPHRASE, of=model.lock)
+    assert not model.unlock(PASSPHRASE, of=model.lock), "Harbor is still answering the first"
+    held[0][0]("Harbor is already starting.")
+    assert len(held) == 1, "a failed unlock is not sent again"
+    assert PASSPHRASE not in str(ctx.notices)
+
+
+def test_the_recovery_key_is_offered_only_when_harbor_says_so_and_its_box_waits_again():
+    clock = Clock()
+    ctx, model = vault_locked(clock, recovery=False)
+    plain = model.lock
+    model.use_recovery_key(of=plain)
+    assert model.lock is plain, "Harbor didn't offer the recovery key"
+    ctx, model = vault_locked(clock)
+    offered = model.lock
+    model.drawn(offered)
+    clock.t += 1
+    model.use_recovery_key(of=offered)
+    key = model.lock
+    assert key is not offered and key.needs == "recovery" and key.drawn is None
+    model.drawn(key)
+    clock.t += 1
+    assert not model.unlock(RECOVERY, of=offered), "the passphrase box is gone"
+    assert model.unlock(RECOVERY, "  ", of=key)
+    assert ctx.shell.unlocks == [("recovery", RECOVERY, None)]
+
+
+def test_the_recovery_key_goes_with_a_passphrase_when_one_was_typed():
+    clock = Clock()
+    ctx = FakeContext()
+    ctx.show()
+    model = AskModel(ctx, now=clock)
+    model.service_changed("down", "Enter your recovery key.", None, None, {"needs": "recovery"})
+    model.drawn(model.lock)
+    clock.t += 1
+    assert model.unlock(RECOVERY, PASSPHRASE, of=model.lock)
+    assert ctx.shell.unlocks == [("recovery", RECOVERY, PASSPHRASE)]
+
+
+def test_while_the_vault_is_locked_a_question_waits_and_nothing_typed_is_kept():
+    clock = Clock()
+    ctx, model = vault_locked(clock)
+    model.box = "What is due?"
+    model.submit()
+    assert not ctx.api.streams and str(ctx.notices[-1]).startswith("Harbor's vault is locked")
+    model.drawn(model.lock)
+    clock.t += 1
+    model.unlock(PASSPHRASE, of=model.lock)
+    model.service_changed("starting", "Opening the vault")
+    assert model.lock is None
+    model.service_changed("ready")
+    assert asked(model) == ["What is due?"]
+    assert PASSPHRASE not in repr(vars(model)) and PASSPHRASE not in repr(vars(model.lock or model))
+
+
+@pytest.mark.parametrize("locked", [None, {"needs": "keyring"}, {"needs": "anything"}])
+def test_a_keyring_lock_or_anything_else_is_a_plain_retry(locked):
+    ctx = FakeContext()
+    ctx.show()
+    model = AskModel(ctx, now=Clock())
+    model.service_changed("down", "Harbor could not start.", None, None, locked)
+    assert model.lock is None
+
+
 def test_another_pages_words_never_replace_the_persons_own(ask):
     ask.offer("About “Dentist”: ")
     assert ask.box == "About “Dentist”: " and not ask.ctx.api.streams and not ask.ctx.notices
