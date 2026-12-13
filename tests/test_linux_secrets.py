@@ -149,6 +149,10 @@ def ring(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "_FILE", S._File())
     monkeypatch.setattr(S, "_status", None)
     monkeypatch.setattr(S, "_listeners", [])
+    # The wait after a wrong passphrase is recorded here, not slept (see test_a_wrong_passphrase_waits_longer).
+    fake.pauses = []
+    monkeypatch.setattr(S, "_pause", fake.pauses.append)
+    monkeypatch.setattr(S, "_wrong_count", 0)
     return fake
 
 
@@ -739,7 +743,7 @@ def test_a_change_that_cannot_be_checked_says_to_try_the_new_passphrase(no_ring,
 
     def read():
         reads.append(1)
-        if len(reads) == 2:                               # the check after the write
+        if len(reads) == 3:                               # before the lock, under it, then the check
             raise S.SecretsUnavailable(S.DAMAGED)
         return real()
     monkeypatch.setattr(S._File, "_read", staticmethod(read))
@@ -750,6 +754,89 @@ def test_a_change_that_cannot_be_checked_says_to_try_the_new_passphrase(no_ring,
     assert S.status(fresh=True)["state"] == "locked"      # nothing half-known is kept open
     S.unlock(NEW_PASSPHRASE)
     _both_there()
+
+
+def test_a_check_that_finds_other_passwords_says_to_try_the_new_passphrase(no_ring, crypto, monkeypatch):
+    _file_with_two(monkeypatch)
+    real, opened = S._File._open_box, []
+
+    def open_box(self, data, key):
+        opened.append(1)
+        return {} if len(opened) == 2 else real(self, data, key)    # the old box, then the check
+    monkeypatch.setattr(S._File, "_open_box", open_box)
+    with pytest.raises(S.SecretsUnavailable) as caught:
+        S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert str(caught.value) == S.CHANGE_UNCHECKED
+    monkeypatch.setattr(S._File, "_open_box", real)
+    assert S.status(fresh=True)["state"] == "locked"
+    S.unlock(NEW_PASSPHRASE)
+    _both_there()
+
+
+def test_a_failure_after_the_file_is_replaced_never_says_nothing_changed(no_ring, crypto, monkeypatch):
+    """The folder's fsync comes after the rename: the file is already the new one."""
+    _file_with_two(monkeypatch)
+
+    def fails():
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(S._File, "_sync_folder", staticmethod(fails))
+    with pytest.raises(S.SecretsUnavailable) as caught:
+        S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert str(caught.value) == S.CHANGE_UNCHECKED != S.NOT_SAVED
+    assert S.status(fresh=True)["state"] == "locked"
+    monkeypatch.setattr(S, "_FILE", S._File())
+    with pytest.raises(S.SecretsLocked):
+        S.unlock(PASSPHRASE)
+    S.unlock(NEW_PASSPHRASE)
+    _both_there()
+
+
+def test_a_wrong_passphrase_waits_longer_each_time(no_ring, crypto, monkeypatch):
+    _file_with_two(monkeypatch)
+    for _ in range(5):
+        with pytest.raises(S.SecretsLocked):
+            S.unlock("not the passphrase at all")
+    assert no_ring.pauses == [0.5, 1.0, 2.0, 4.0, 4.0]
+    S.unlock(PASSPHRASE)                                   # a right one starts again
+    with pytest.raises(S.SecretsLocked):
+        S.change_passphrase("not the passphrase at all", NEW_PASSPHRASE)
+    with pytest.raises(S.SecretsLocked):
+        S.unlock("still not the passphrase")
+    assert no_ring.pauses[5:] == [0.5, 1.0]
+    S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    with pytest.raises(S.SecretsLocked):
+        S.unlock("not the passphrase at all")
+    assert no_ring.pauses[7:] == [0.5]
+
+
+def test_the_wait_holds_no_lock(no_ring, crypto, monkeypatch):
+    import threading
+    _file_with_two(monkeypatch)
+    free = []
+
+    def pause(wait):
+        other = threading.Thread(target=lambda: free.append(S._FILE._lock.acquire(timeout=0)
+                                                            and (S._FILE._lock.release() or True)))
+        other.start()
+        other.join()
+    monkeypatch.setattr(S, "_pause", pause)
+    for call in (lambda: S.unlock("not the passphrase at all"),
+                 lambda: S.change_passphrase("not the passphrase at all", NEW_PASSPHRASE)):
+        with pytest.raises(S.SecretsLocked):
+            call()
+    assert free == [True, True]
+
+
+def test_the_slow_part_runs_before_the_file_is_locked(no_ring, crypto, monkeypatch):
+    _file_with_two(monkeypatch)
+    real, held = S._passphrase_key, []
+
+    def derive(passphrase, salt):
+        held.append(S._FILE._lock._is_owned())
+        return real(passphrase, salt)
+    monkeypatch.setattr(S, "_passphrase_key", derive)
+    S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert held == [False, False]                          # the old one and the new one, and no third
 
 
 def test_a_keyring_has_no_passphrase_of_harbor_s_to_change(ring):
