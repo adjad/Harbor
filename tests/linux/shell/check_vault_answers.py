@@ -1,4 +1,5 @@
-"""Nothing but the vault question's own two buttons answers it: not the tray, not `harbor ctl`.
+"""Nothing but the vault question's own two buttons answers it, and nothing but the unlock box unlocks
+the vault: not the tray, not `harbor ctl`.
 
 Needs GTK, so it runs on Linux CI with the other check_*.py files."""
 from __future__ import annotations
@@ -20,14 +21,15 @@ from harbor_shell.card.app import ACTIONS, App  # noqa: E402
 
 
 def answered(app) -> list:
-    return [c for c in app.service.restart.call_args_list if c.kwargs.get("vault") is not None]
+    return [c for c in app.service.restart.call_args_list
+            if c.kwargs.get("vault") is not None or c.kwargs.get("unlock") is not None]
 
 
 def test_the_trays_start_harbor_again_passes_no_answer():
     app = mock.MagicMock()
     App._chosen(app, "restart")
     assert app.service.restart.call_count == 1 and answered(app) == []
-    assert set(app.service.restart.call_args.kwargs) == set(), "no download and no vault answer"
+    assert set(app.service.restart.call_args.kwargs) == set(), "no download, no vault answer, no unlock"
 
 
 @pytest.mark.parametrize("what", ACTIONS)

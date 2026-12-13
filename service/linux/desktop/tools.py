@@ -117,12 +117,14 @@ _REPLACED = {
          "enable screen reader", "switch to dark mode", "switch to light mode",
          "mute my computer", "unmute the sound"]),
     "system_status": (system_status,
-        "Report how this computer is doing. section='overview' (default): battery, system version, "
-        "memory, free disk, CPU load and uptime. section='battery': charge %, charging state, time "
-        "remaining, cycle count and battery health. section='network': local and public IP, Wi-Fi "
-        "network name, Wi-Fi or Ethernet. section='bluetooth': connected devices and whether "
-        "Bluetooth is on. section='focus': whether Do Not Disturb is on. section='sound': output "
-        "volume, mute and microphone volume. Read-only; use it instead of run_shell.", {},
+        "Report how this computer is doing (read-only). section='overview' "
+        "(default): battery, system version, memory, free disk, CPU load and uptime. section='battery': "
+        "charge %, charging state, time remaining, cycle count and battery health. section='network': "
+        "local/public IP, Wi-Fi network name, Wi-Fi vs Ethernet, whether the internet works "
+        "(read-only; toggle_setting turns Wi-Fi on/off). section='bluetooth': connected devices and "
+        "whether Bluetooth is on (read-only). section='focus': whether Do Not Disturb is on "
+        "(read-only). section='sound': output volume, mute and microphone volume (read-only). Use it "
+        "instead of run_shell.", {},
         ["am I running out of space", "why is my computer so slow",
          "how much storage do I have left", "what's eating my memory",
          "how long has this thing been on", "check my disk space", "what's my ip address",
@@ -170,7 +172,7 @@ _ADDED = {
 _SHORT = {
     "find_files": "Find files by name or content; use instead of shell find.",
     "toggle_setting": "Turn a setting on or off (wifi, dark_mode, mute...); levels use set_level.",
-    "system_status": "Battery, system, memory, disk, CPU, network, Bluetooth, focus or volume status.",
+    "system_status": "Read-only status: battery, disk, CPU, Wi-Fi, network, Bluetooth, focus, volume.",
     "list_running_apps": "List open apps and, where known, which is in front.",
     "open_app": "Open or focus an app, optionally with a file or URL.",
     "quit_app": "Quit an app by name.",

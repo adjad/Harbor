@@ -142,7 +142,11 @@ checks.
 - The Mac build must not change. Linux branches are taken only when `hostplatform.IS_LINUX`.
 - Tests use fakes: `python-dbusmock`, Dovecot, Radicale, a local OpenAI-style server. No real
   accounts, no real sends, invented test data only.
-- New tests are added to the Simulation QA manifest and, if Mac-only, to `tests/linux_skips.py`.
+- Each part lists its new tests in its own `tests/linux/<part>/simqa.txt`, which
+  `scripts/run_simulation_qa.py` reads. Tests whose real branches skip in Simulation QA's sandbox,
+  and threads or timers a test's teardown need not wait for, go in the same folder's
+  `sockets.txt`, `threads.txt` and `timers.txt` (format in `scripts/linux_part_lists.py`).
+  Mac-only modules go in `tests/linux_skips.py`.
 - Secrets never reach a log, a command line, a test or a plain file.
 - Say what was not tested. A headless compositor in CI is not a real desktop.
 - User-facing words are short and plain. No unfinished-sounding labels in the interface.

@@ -474,6 +474,21 @@ _wrong_count = 0
 _pause = time.sleep
 
 
+# Changes of the passphrase derive their two keys one change at a time, before the file's
+# lock: two at once would each hold scrypt's 128 MiB and guess the old passphrase in parallel.
+_DERIVING = threading.BoundedSemaphore(1)
+
+
+@contextlib.contextmanager
+def _deriving():
+    if not _DERIVING.acquire(timeout=CALL_S):
+        raise SecretsUnavailable(BUSY)
+    try:
+        yield
+    finally:
+        _DERIVING.release()
+
+
 def _after_wrong() -> None:
     global _wrong_count
     with _wrong_lock:
@@ -686,14 +701,16 @@ class _File:
         if hmac.compare_digest(old_raw, new_raw):
             raise SecretsError(SAME_PASSPHRASE)
         seen = self._read()["salt"]
-        old_wrap = _passphrase_key(old_raw, seen)
         salt, key, wrap_nonce = os.urandom(16), os.urandom(32), os.urandom(12)
-        new_wrap = _passphrase_key(new_raw, salt)
+        with _deriving():                   # one change's pair at a time: 128 MiB each, and no parallel guesses
+            old_wrap = _passphrase_key(old_raw, seen)
+            new_wrap = _passphrase_key(new_raw, salt)
         wrapped = AESGCM(new_wrap).encrypt(wrap_nonce, key, self._header(salt))
         with self._exclusive(CALL_S):
             data = self._read()
             if data["salt"] != seen:       # changed meanwhile by another process
-                old_wrap = _passphrase_key(old_raw, data["salt"])
+                with _deriving():          # never waits for the file's lock while held, so no deadlock
+                    old_wrap = _passphrase_key(old_raw, data["salt"])
             try:
                 old_key = AESGCM(old_wrap).decrypt(data["wrap_nonce"], data["wrapped"],
                                                    self._header(data["salt"]))

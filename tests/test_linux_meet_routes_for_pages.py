@@ -29,10 +29,11 @@ def goes(monkeypatch):
 def meet(goes, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from service import hostplatform, meetings_api
+    from service import harbor_reset, hostplatform, meetings_api
     from service.linux.voice import capture, meeting, meeting_api
     opened = []
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", lambda _request: True)   # the card asks
 
     class NoMicrophone:
         def __init__(self):

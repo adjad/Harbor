@@ -68,6 +68,8 @@ FAKE_ENGINE = r'''
 import json, os, signal, stat, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 record, argv = sys.argv[1], sys.argv[2:]
+with open(os.path.join(record, "pids"), "a") as out:
+    out.write(f"{os.getpid()}\n")
 port = int(argv[argv.index("--port") + 1])
 key_file = argv[argv.index("--api-key-file") + 1]
 info = os.stat(key_file)
@@ -106,6 +108,8 @@ FAKE_SERVICE = r'''
 import http.client, json, os, signal, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 record, fd, locks, mode = sys.argv[1], int(sys.argv[2]), [int(n) for n in sys.argv[3:5]], sys.argv[5]
+with open(os.path.join(record, "pids"), "a") as out:
+    out.write(f"{os.getpid()}\n")
 if mode == "fail":
     print("boom: invented start-up failure", file=sys.stderr, flush=True)
     sys.exit(3)
@@ -153,6 +157,36 @@ server.serve_forever()
 '''
 
 
+# The vault helper (service/linux/vault.py) as the launcher sees it: JSON lines, the answer
+# last. record/vault-plan.json says what each call answers, by its arguments without --prompt;
+# every call is written to record/events and record/vault-calls.
+FAKE_VAULT = r'''
+import json, os, sys, time
+record, args = sys.argv[1], sys.argv[2:]
+with open(os.path.join(record, "pids"), "a") as out:
+    out.write(f"{os.getpid()} vault\n")
+key = " ".join(a for a in args if a != "--prompt")
+try:
+    plan = json.load(open(os.path.join(record, "vault-plan.json")))
+except FileNotFoundError:
+    plan = {}
+step = plan.get(key) or plan.get(args[0]) or {"lines": [{"ok": True, "state": "off", "open": False}]}
+logs = os.environ.get("FAKE_VAULT_WATCH", "")
+with open(os.path.join(record, "vault-calls"), "a") as out:
+    out.write(json.dumps({"args": args, "own_session": os.getsid(0) == os.getpid(),
+                          "watched_exists": bool(logs) and os.path.exists(logs),
+                          "env_step": os.environ.get("HARBOR_VAULT_STEP")}) + "\n")
+with open(os.path.join(record, "events"), "a") as out:
+    out.write("vault-" + args[0] + "\n")
+for line in step.get("lines", []):
+    time.sleep(step.get("pause", 0))
+    print(json.dumps(line), flush=True)
+time.sleep(step.get("after", 0))
+with open(os.path.join(record, "events"), "a") as out:
+    out.write("vault-" + args[0] + "-done\n")
+sys.exit(step.get("exit", 0))
+'''
+
 SHELL_START, SHELL_BOOT = 4242, "00000000-1111-2222-3333-444444444444"
 
 
@@ -180,6 +214,7 @@ def setup(tmp_path, runtime, monkeypatch):
     record.mkdir()
     (tmp_path / "fake_engine.py").write_text(FAKE_ENGINE)
     (tmp_path / "fake_service.py").write_text(FAKE_SERVICE)
+    (tmp_path / "fake_vault.py").write_text(FAKE_VAULT)
     server = tmp_path / "engine" / "llama-server"
     server.parent.mkdir()
     server.write_text("not run: the fake engine stands in\n")
@@ -210,16 +245,90 @@ def setup(tmp_path, runtime, monkeypatch):
             return [str(python), str(tmp_path / "fake_service.py"), str(record), str(socket_fd),
                     *map(str, locks), service_mode]
 
+        def vault_command(python, *arguments):
+            return [str(python), str(tmp_path / "fake_vault.py"), str(record), *arguments]
+
         values = dict(
             engine_server=server, model=model, model_id="invented-model-id", context=16384,
             python=Path(sys.executable), backend_root=ROOT, site_packages=None,
             runtime=runtime, logs=paths.private_dir(tmp_path / "logs"),
             environ=environ, threads=2, engine_timeout=60, service_timeout=60,
-            engine_command=engine_command, service_command=service_command)
+            engine_command=engine_command, service_command=service_command, vault_command=vault_command)
         values.update(overrides)
         return Settings(**values)
 
-    return make, record, tmp_path
+    # Every launcher a test starts is stopped afterwards, even when the test failed or start()
+    # didn't raise as it should; then anything still running from this test's folder is ended.
+    # On a Mac nothing ends a child with its parent (PDEATHSIG is Linux's), and the stand-ins
+    # run in sessions of their own.
+    started: list[Launcher] = []
+    real_start = Launcher.start
+
+    def start(self):
+        started.append(self)
+        return real_start(self)
+    monkeypatch.setattr(Launcher, "start", start)
+    yield make, record, tmp_path
+    for running in started:
+        running.stop()
+    survivors = _reap(record)
+    # The vault helper may be left to finish a move by design; an engine or a service never.
+    assert not [kind for kind in survivors.values() if kind != "vault"], survivors
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:         # someone else's now: the pid was used again
+        return False
+    try:
+        finished, _ = os.waitpid(pid, os.WNOHANG)       # a child of this test process, not reaped yet
+        return finished == 0
+    except ChildProcessError:
+        return True
+
+
+def _reap(record: Path) -> dict[int, str]:
+    """End every stand-in that wrote its pid to record/pids and still runs: {pid: kind}. Each runs
+    in a session of its own (the launcher starts them so), which is ended with it."""
+    try:
+        lines = (record / "pids").read_text().split("\n")
+    except FileNotFoundError:
+        return {}
+    running = {}
+    for line in filter(None, lines):
+        pid, *kind = line.split()
+        if _alive(int(pid)):
+            running[int(pid)] = kind[0] if kind else "child"
+    for pid in running:
+        try:
+            if os.getpgid(pid) == pid and pid != os.getpgid(0):
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 10
+    while any(_alive(pid) for pid in running) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not [pid for pid in running if _alive(pid)]
+    return running
+
+
+def test_the_reaper_ends_what_a_test_left_running(tmp_path):
+    script = "import os, sys, time\nopen(sys.argv[1], 'a').write(f'{os.getpid()}\\n')\ntime.sleep(60)\n"
+    left = subprocess.Popen([sys.executable, "-c", script, str(tmp_path / "pids")], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while not (tmp_path / "pids").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _reap(tmp_path) == {left.pid: "child"}
+        assert left.wait(10) is not None and not _alive(left.pid)
+    finally:
+        if left.poll() is None:
+            left.kill()
 
 
 def _json(path: Path) -> dict:
@@ -1052,3 +1161,347 @@ def test_the_service_owns_the_engine_unless_the_environment_says_otherwise(tmp_p
     environ = {"HARBOR_HOME": str(tmp_path / "home"), "HOME": str(tmp_path)}
     assert launcher.settings_from_layout(place, environ).service_owns_engine
     assert not launcher.settings_from_layout(place, {**environ, "HARBOR_ENGINE_OWNER": "launcher"}).service_owns_engine
+
+
+# -- the vault (docs/linux/vault.md) -----------------------------------------------------------
+
+OPEN = {"ok": True, "state": "active", "open": True}
+
+
+def _vault(setup, plan: dict | None = None, **overrides) -> tuple[Settings, Path, Path]:
+    """Settings for the real data folder of an invented home, where the vault applies."""
+    make, record, tmp = setup
+    if plan is not None:
+        (record / "vault-plan.json").write_text(json.dumps(plan))
+    settings = make(**overrides)
+    settings.environ = {name: value for name, value in settings.environ.items() if name != "HARBOR_HOME"}
+    settings.logs = tmp / "home" / ".moe" / "logs"
+    settings.environ["FAKE_VAULT_WATCH"] = str(settings.logs)
+    return settings, record, tmp
+
+
+def _calls(record: Path) -> list[dict]:
+    path = record / "vault-calls"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _events(record: Path) -> list[str]:
+    path = record / "events"
+    return path.read_text().split() if path.exists() else []
+
+
+def test_the_vault_opens_before_harbor_touches_its_folder_and_closes_after_both_stop(setup):
+    settings, record, tmp = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    with Launcher(settings) as running:
+        assert _json(record / "service.json")["env"]["HARBOR_VAULT_STEP"] == "1"
+        assert settings.logs.is_dir()
+        assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"]]
+    calls = _calls(record)
+    assert [call["args"] for call in calls] == [["mount", "--prompt"], ["unmount"]]
+    assert not calls[0]["watched_exists"]               # nothing in ~/.moe before the vault is open
+    assert all(call["own_session"] for call in calls)   # a move is never cut off with Harbor
+    events = _events(record)
+    assert events.index("vault-unmount") > max(events.index("service-stopped"), events.index("engine-stopped"))
+    assert running.service is not None
+
+
+def test_another_data_folder_has_no_vault(setup):
+    make, record, _ = setup
+    with Launcher(make()):
+        pass
+    assert _calls(record) == []
+
+
+def test_a_vault_that_is_off_or_was_not_opened_here_is_not_closed(setup):
+    settings, record, _ = _vault(setup)                  # the default answer: off
+    with Launcher(settings):
+        pass
+    assert [call["args"][0] for call in _calls(record)] == ["mount"]
+
+
+@pytest.mark.parametrize("pending", ["on", "off"])
+def test_a_waiting_change_asks_the_window_and_starts_nothing(setup, pending):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": pending}]}})
+    with pytest.raises(launcher.VaultQuestion) as asked:
+        Launcher(settings).start()
+    assert asked.value.vault_question == launcher.VAULT_QUESTIONS[pending]
+    assert str(asked.value) == launcher.VAULT_QUESTIONS[pending]["title"]
+    assert set(asked.value.vault_question) == {"pending", "title", "text", "yes", "no"}
+    assert not (record / "service.json").exists() and not settings.logs.exists()
+    assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"], ["unmount"]]
+
+
+def test_yes_carries_out_only_the_waiting_change_and_says_how_far_it_is(setup):
+    moved = {"lines": [{"step": "copying", "done": 1, "total": 4}, {"step": "copying", "done": 4, "total": 4},
+                       {"step": "saving", "done": 0, "total": 0}, OPEN]}
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "state": "off", "open": False, "pending": "on"}]},
+                                         "mount --progress --agreed-on": moved})
+    heard = []
+    with Launcher(settings, vault="yes", vault_pending="on", progress=lambda line, part: heard.append((line, part))):
+        assert (record / "service.json").exists()
+    assert [call["args"] for call in _calls(record)] == [
+        ["mount", "--prompt"], ["mount", "--prompt", "--progress", "--agreed-on"], ["unmount"]]
+    assert heard == [("Moving your data into the vault, 25%", 0.25), ("Moving your data into the vault, 100%", 1.0),
+                     ("Moving your data into the vault, 0%", 0.0)]
+
+
+def test_not_now_declines_and_starts_as_it_was(setup):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "off"}]}})
+    with Launcher(settings, vault="no", vault_pending="off"):
+        pass
+    assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"], ["decline"], ["unmount"]]
+
+
+def test_a_terminal_leaves_it_waiting_and_says_where_to_answer(setup):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "on"}]}})
+    said = []
+    with Launcher(settings, vault="later", say=said.append):
+        assert (record / "service.json").exists()
+    assert launcher.VAULT_WAITING in said
+    assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"], ["unmount"]]
+
+
+def test_a_closing_window_leaves_a_move_to_finish_by_itself(setup):
+    class Closing(Exception):
+        pass
+
+    moved = {"lines": [{"step": "copying", "done": 1, "total": 2}, OPEN], "after": 1.5}
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "off"}]},
+                                         "mount --progress --agreed-off": moved})
+
+    def progress(line, part):
+        raise Closing
+
+    with pytest.raises(Closing):
+        Launcher(settings, vault="yes", vault_pending="off", progress=progress).start()
+    assert not (record / "service.json").exists()
+    deadline = time.monotonic() + 30
+    while "vault-mount-done" not in _events(record)[2:] and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert _events(record).count("vault-mount-done") == 2          # the move ran to its end
+    assert "vault-unmount" not in _events(record)
+
+
+@pytest.mark.parametrize("answer, said", [
+    ({"ok": False, "code": "busy", "message": "invented", "recovery": False}, launcher.VAULT_BUSY),
+    ({"ok": False, "code": "key_unreadable", "message": "invented", "recovery": False, "needs": "keyring"},
+     launcher.VAULT_LOCKED["keyring"]),
+    ({"ok": False, "code": "key_unreadable", "message": "invented", "recovery": False, "needs": "passphrase"},
+     launcher.VAULT_LOCKED["passphrase"]),
+    ({"ok": False, "code": "key_lost", "message": "invented", "recovery": True}, launcher.VAULT_LOCKED["recovery"]),
+    ({"ok": False, "code": "unavailable", "message": "Invented plain words.", "recovery": False}, "Invented plain words."),
+    (None, launcher.VAULT_FAILED),
+])
+def test_a_vault_that_cannot_open_stops_the_start_in_plain_words(setup, answer, said):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [answer] if answer else [], "exit": 76}})
+    with pytest.raises(LaunchError) as refused:
+        Launcher(settings, vault="yes", vault_pending="on").start()
+    assert str(refused.value) == said
+    assert not (record / "service.json").exists() and not settings.logs.exists()
+    assert [call["args"][0] for call in _calls(record)] == ["mount"]
+
+
+def test_a_turn_on_that_needs_the_passphrase_is_not_tried(setup):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "state": "off", "open": False,
+                                                              "pending": "on", "needs": "passphrase"}]}})
+    with pytest.raises(LaunchError, match="passphrase"):
+        Launcher(settings, vault="yes", vault_pending="on").start()
+    assert [call["args"][0] for call in _calls(record)] == ["mount"]
+
+
+def test_the_engine_reads_its_model_where_the_vault_keeps_models(setup):
+    _, _, tmp = setup
+    outside = tmp / "outside" / "models"
+    outside.mkdir(parents=True)
+    (outside / "model.gguf").write_bytes(b"GGUF")
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "models": str(outside)}]}})
+    with Launcher(settings):
+        argv = _json(record / "engine.json")["argv"]
+    assert argv[argv.index("--model") + 1] == str(outside / "model.gguf")
+
+
+def test_settings_make_nothing_in_the_data_folder(tmp_path):
+    class Place:
+        engine_server, python, backend_root, site_packages = tmp_path / "s", Path(sys.executable), ROOT, None
+
+        @staticmethod
+        def lock():
+            return paths.layout({}).lock()
+
+    environ = {"HOME": str(tmp_path), "XDG_RUNTIME_DIR": "", "XDG_STATE_HOME": str(tmp_path / "state")}
+    settings = launcher.settings_from_layout(Place(), environ)
+    assert settings.logs == tmp_path / ".moe" / "logs" and not (tmp_path / ".moe").exists()
+
+
+@pytest.mark.parametrize("how", [{"vault": "always"}, {"vault": "yes"}, {"vault": "no", "vault_pending": "maybe"},
+                                 {"vault": "later", "vault_pending": "on"}, {"vault_pending": "on"}])
+def test_only_the_windows_answers_are_taken_and_each_names_its_change(how):
+    with pytest.raises(ValueError):
+        Launcher(None, **how)
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_an_answer_to_another_change_asks_again_and_does_nothing(setup, answer):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "off"}]}})
+    with pytest.raises(launcher.VaultQuestion) as asked:
+        Launcher(settings, vault=answer, vault_pending="on").start()
+    assert asked.value.vault_question["pending"] == "off"
+    assert [call["args"] for call in _calls(record)] == [["mount", "--prompt"], ["unmount"]]
+    assert not (record / "service.json").exists()
+
+
+@pytest.mark.parametrize("state", ["active", "migrating", "disabling"])
+def test_a_vault_that_is_on_but_not_open_starts_nothing(setup, state):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{"ok": True, "state": state, "open": False}]}})
+    with pytest.raises(LaunchError) as refused:
+        Launcher(settings).start()
+    assert str(refused.value) == launcher.VAULT_FAILED
+    assert not (record / "service.json").exists() and not settings.logs.exists()
+    assert [call["args"][0] for call in _calls(record)] == ["mount"]          # not opened here: not closed
+
+
+def test_the_vault_is_closed_while_the_locks_are_still_held(setup, monkeypatch):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    held = []
+    real = launcher.Launcher._run_vault
+
+    def run(self, *arguments, **kw):
+        if arguments[0] == "unmount":
+            held.append((self._lock_fd, self._data_lock_fd))
+        return real(self, *arguments, **kw)
+    monkeypatch.setattr(launcher.Launcher, "_run_vault", run)
+    with Launcher(settings):
+        pass
+    ((lock, data_lock),) = held
+    assert lock is not None and data_lock is not None
+
+
+def test_a_failure_after_the_vault_opened_closes_it_again(setup):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}}, service_mode="fail")
+    with pytest.raises(LaunchError):
+        Launcher(settings).start()
+    assert [call["args"][0] for call in _calls(record)] == ["mount", "unmount"]
+    events = _events(record)
+    assert events.index("vault-unmount") > events.index("engine-stopped")
+
+
+def test_a_stop_during_a_move_leaves_the_vault_alone_and_starts_nothing(setup):
+    moved = {"lines": [{"step": "copying", "done": 1, "total": 2}, OPEN], "pause": 0.5}
+    settings, record, _ = _vault(setup, {"mount": {"lines": [{**OPEN, "pending": "on"}]},
+                                         "mount --progress --agreed-on": moved})
+    running = Launcher(settings, vault="yes", vault_pending="on")
+    stopper = []
+
+    def progress(line, part):
+        if not stopper:
+            stopper.append(threading.Thread(target=running.stop))
+            stopper[0].start()
+            stopper[0].join()
+    running._progress = progress
+    with pytest.raises(LaunchError) as refused:
+        running.start()
+    assert str(refused.value) == launcher.STOPPED
+    assert not (record / "service.json").exists() and not (record / "engine.json").exists()
+    assert "vault-unmount" not in _events(record)
+
+
+def test_a_launcher_run_engine_reads_and_fetches_its_model_only_once_the_vault_is_open(setup):
+    settings, record, tmp = _vault(setup, {"mount": {"lines": [{**OPEN, "models": str(setup[2] / "vaulted")}]}})
+    (tmp / "vaulted").mkdir()
+    seen = []
+
+    def prepare(dest):
+        seen.append((dest, [call["args"] for call in _calls(record)]))
+        dest.write_bytes(b"GGUF")
+    with Launcher(settings, prepare_model=prepare):
+        pass
+    assert seen == [(tmp / "vaulted" / "model.gguf", [["mount", "--prompt"]])]
+
+
+def test_a_stop_just_before_the_engine_starts_means_no_engine_starts(setup, monkeypatch):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    running = Launcher(settings)
+    made = paths.private_dir
+
+    def logs_then_stopped(folder):              # the last step before the engine: a stop comes now
+        made(folder)
+        stopper = threading.Thread(target=running.stop)
+        stopper.start()
+        stopper.join()
+        return folder
+    monkeypatch.setattr(launcher.paths, "private_dir", logs_then_stopped)
+    with pytest.raises(LaunchError) as refused:
+        running.start()
+    assert str(refused.value) == launcher.STOPPED
+    assert not (record / "engine.json").exists() and not (record / "service.json").exists()
+    assert running.engine is None and running.service is None
+    assert [call["args"][0] for call in _calls(record)] == ["mount", "unmount"]     # closed once, by the stop
+
+
+@pytest.mark.parametrize("answer", [{"ok": True, "open": False}, {"ok": True}])
+def test_an_answer_with_no_state_is_not_taken_as_off(setup, answer):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [answer]}})
+    with pytest.raises(LaunchError) as refused:
+        Launcher(settings).start()
+    assert str(refused.value) == launcher.VAULT_FAILED
+    assert not (record / "service.json").exists()
+
+
+def test_a_hung_unmount_does_not_hold_up_stop(setup, monkeypatch):
+    monkeypatch.setattr(launcher, "UNMOUNT_TIMEOUT", 1.0)
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [], "after": 20}})
+    running = Launcher(settings)
+    running.start()
+    began = time.monotonic()
+    running.stop()
+    assert time.monotonic() - began < 10
+    assert running._lock_fd is None and running._data_lock_fd is None
+    assert "vault-unmount" in _events(record) and "vault-unmount-done" not in _events(record)
+
+
+def test_no_download_starts_after_a_stop(setup, monkeypatch):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    fetched = []
+    running = Launcher(settings, prepare_model=fetched.append)
+    real = launcher.Launcher._open_vault
+
+    def opened_then_stopped(self):
+        real(self)
+        stopper = threading.Thread(target=self.stop)
+        stopper.start()
+        stopper.join()
+    monkeypatch.setattr(launcher.Launcher, "_open_vault", opened_then_stopped)
+    with pytest.raises(LaunchError, match="closed while it was starting"):
+        running.start()
+    assert fetched == []
+
+
+def test_stop_is_not_held_up_while_the_engine_is_still_loading(setup):
+    """Only the spawn runs under the stop lock, never the wait for the engine to be ready."""
+    settings, record, tmp = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    (tmp / "slow_engine.py").write_text(                                   # a model that takes long to load
+        "import os, sys, time\nopen(os.path.join(sys.argv[1], 'pids'), 'a').write(f'{os.getpid()}\\n')\ntime.sleep(60)\n")
+    settings.engine_command = lambda *a, **kw: [sys.executable, str(tmp / "slow_engine.py"), str(record)]
+    settings.engine_timeout = 60
+    running = Launcher(settings)
+    failed = []
+
+    def start():
+        try:
+            running.start()
+        except LaunchError as error:
+            failed.append(error)
+    starter = threading.Thread(target=start)
+    starter.start()
+    deadline = time.monotonic() + 30
+    while running.engine is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert running.engine is not None
+    time.sleep(0.5)                             # well inside the wait for /health
+    began = time.monotonic()
+    running.stop()
+    assert time.monotonic() - began < 5
+    starter.join(15)
+    assert not starter.is_alive() and failed
+    assert running.engine.poll() is not None
+    assert not (record / "service.json").exists()

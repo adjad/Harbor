@@ -6,6 +6,9 @@ nothing here knows a provider by name. First-run setup uses the same part.
 IMPORTANT rules:
 - A password or token is read with `take` as it is sent: afterwards it is in no draft, no
   state and no message. The box it was typed in is emptied by raising `reset`.
+- A Google sign-in address pasted by hand holds Google's one-time code. It is read with `take`
+  as it is sent and dropped whenever the wait ends or the page is hidden. What comes back is
+  shown only as one of PASTE_SAYS, never in the service's words, which could quote it.
 - A QR code can hold a secret that is shown once. It is drawn, never logged, and dropped when
   the page is hidden.
 """
@@ -123,6 +126,17 @@ def confirm(title: str, message: str, yes: str, *action: Any, danger: bool = Tru
 
 GOOGLE = "google"                   # the kind mail registers for Google accounts
 GOOGLE_STATUS = "/assistant/gmail/status"
+PASTE = "account_paste"             # the draft of a Google sign-in address pasted by hand
+PASTED = "/providers/mail/google/pasted"
+PASTE_SAYS = {
+    400: "That isn't the address from this sign-in. Paste the address the browser shows after you sign in.",
+    403: "Only Harbor's own window can change this.",
+    409: "This sign-in is over. Connect again to start a new one.",
+    502: "Google didn't connect this account. Try connecting again.",
+}
+PASTE_OTHER = "That didn't work. Try again."
+PASTE_HOW = ("If the browser can't open Harbor's page after you sign in, copy the whole address from its "
+             "address bar and paste it here.")
 ELSEWHERE_CHECKING = "Harbor is checking whether this also signs it out on your other computers."
 ELSEWHERE_UNKNOWN = "Harbor couldn't check whether this also signs it out of Google on your other computers."
 
@@ -465,6 +479,8 @@ class AccountsPart(Part):
         self.unlocking = ""                             # the locked account whose passphrase is being typed
         self.store_needed = False                       # a connection failed because of the password store
         self.resets = 0
+        self.pasting, self.paste_problem = False, ""    # a Google address pasted by hand
+        self.listed: Callable[[], None] = lambda: None  # told when an account comes or goes
         self.keyring = self.adopt(KeyringPart(ctx, "account_store"))
         self.keyring.opened = self._unlocked
         self.target = self.adopt(EventTargetPart(ctx))
@@ -482,6 +498,7 @@ class AccountsPart(Part):
         if self.wait and self.wait["state"] == "pair" and self.wait["qr"]:
             self.wait = None
         self.ctx.release("pairing")
+        self._forget_paste()
         for kind in self.kinds or ():
             self._forget_passwords(kind)
 
@@ -499,6 +516,7 @@ class AccountsPart(Part):
             self._check_wait()
             if before is not None and before != self._ids():
                 self.target.look()
+                self.listed()
 
     def _ids(self) -> set[tuple[str, str]] | None:
         return None if self.kinds is None else {(k["id"], a["id"]) for k in self.kinds for a in k["accounts"]}
@@ -660,6 +678,41 @@ class AccountsPart(Part):
             self.problems[self.wait["kind"]] = problem
         self.wait = None
         self.ctx.release("pairing")
+        self._forget_paste()
+
+    # --- a Google sign-in address pasted by hand, when the browser couldn't reach Harbor
+
+    def _forget_paste(self) -> None:
+        if self.take(PASTE):
+            self.resets += 1
+        self.paste_problem = ""
+
+    def do_account_paste(self) -> None:
+        address = self.take(PASTE).strip()
+        self.resets += 1
+        wait = self.wait
+        if self.pasting or not wait or wait["kind"] != GOOGLE or wait["state"] != "open":
+            return self.changed()
+        if not address:
+            self.paste_problem = "Paste the address first."
+            return self.changed()
+        self.pasting, self.paste_problem = True, ""
+
+        def done(_data: dict) -> None:
+            self.pasting = False
+            self._end_wait()
+            self.look()
+
+        def failed(_why: str) -> None:
+            self.pasting = False
+            status = self.refusal
+            why = spec.OFFLINE if status in (0, 503, 504) else PASTE_SAYS.get(status, PASTE_OTHER)
+            if status in (409, 502):                    # the sign-in is over: Connect starts it again
+                self._end_wait(why)
+            else:                                       # 400: not this sign-in's address; it still waits
+                self.paste_problem = why
+        self.change("post", PASTED, {"url": address}, done, failed)
+        self.changed()
 
     def _run_out(self) -> None:
         wait = self.wait
@@ -838,6 +891,17 @@ class AccountsPart(Part):
                            submit=("account_send", kind["id"]), reset=self.resets, wide=True, show_label=True,
                            help=field["help"])]
 
+    def _paste_rows(self) -> list[Any]:
+        name = "account_paste_open"
+        send = spec.Spinner("Connecting…") if self.pasting else button("Connect", "account_paste", style="primary")
+        inside = (spec.Text(PASTE_HOW),
+                  spec.Field(PASTE, "The page's address", secret=True, submit=("account_paste",),
+                             reset=self.resets, wide=True, show_label=True),
+                  spec.Controls((send,)),
+                  *((spec.Note(self.paste_problem, "bad"),) if self.paste_problem else ()))
+        return [spec.More("Paste the address instead", name in self.open or bool(self.paste_problem),
+                          ("more", name), inside)]
+
     def _waiting(self) -> list[Any]:
         wait = self.wait or {}
         again = button("Get a new code", "account_connect", wait["kind"], wait["account"], style="primary")
@@ -845,9 +909,10 @@ class AccountsPart(Part):
         if wait["over"]:
             return [spec.Row("That code has run out", "Ask for a new one to go on.", "warn", (again, stop))]
         if wait["state"] == "open":
-            return [spec.Row("Finish in your browser", wait["detail"] or "Harbor is waiting for you to sign in.",
+            rows = [spec.Row("Finish in your browser", wait["detail"] or "Harbor is waiting for you to sign in.",
                              controls=(spec.Spinner("Waiting"), button("Open the page again", "account_page"), stop),
                              under=True)]
+            return rows + self._paste_rows() if wait["kind"] == GOOGLE else rows
         rows: list[Any] = []
         if wait["detail"]:
             rows.append(spec.Text(wait["detail"]))

@@ -192,6 +192,7 @@ uninstall() {
     refresh_icons
     say "Harbor is uninstalled. Your data was not touched. To remove it too, delete what is there of:"
     say "  $HOME/.moe"
+    say "  $HOME/.moe.harbor-lock (empty; it lets one Harbor at a time use that data)"
     for folder in "${XDG_CONFIG_HOME:-$HOME/.config}/harbor" "${XDG_STATE_HOME:-$HOME/.local/state}/harbor" "$store"; do
         if [ -d "$folder" ]; then say "  $folder"; fi
     done

@@ -147,4 +147,44 @@ for left in /usr/lib/harbor /usr/bin/harbor /usr/share/applications/com.harbor.a
     if [ -e "$left" ] || [ -L "$left" ]; then echo "still here after removing: $left" >&2; exit 1; fi
 done
 test -d /home/person/.moe       # the person's data is theirs
+
+# From the build before (/previous, when try_all.sh is given one) to this one, as an update would:
+# the package manager upgrades it, the person's data is not touched, and the new Harbor still answers.
+if [ -d /previous ]; then
+    case "$ID" in
+        ubuntu | debian)
+            first() { apt-get -y -qq install --no-install-recommends /previous/*.deb; }
+            upgrade() { apt-get -y -qq install --no-install-recommends /dist/*.deb; }
+            wanted=$(dpkg-deb -f /dist/*.deb Version)
+            installed() { dpkg-query -W -f '${Version}' harbor; } ;;
+        fedora)
+            first() { dnf -y -q install --setopt=install_weak_deps=False /previous/*.rpm; }
+            upgrade() { dnf -y -q upgrade --setopt=install_weak_deps=False /dist/*.rpm; }
+            wanted=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' /dist/*.rpm)
+            installed() { rpm -q --qf '%{VERSION}-%{RELEASE}' harbor; } ;;
+        *) wanted= ;;
+    esac
+    if [ -n "$wanted" ]; then
+        step "upgrade from the build before"
+        first >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
+        before=$(installed)
+        [ "$before" != "$wanted" ] || { echo "the build before is already $wanted" >&2; exit 1; }
+        as_person harbor version
+        data() { find /home/person/.moe -type f -exec sha256sum {} + | sort; }
+        data >/tmp/data-before
+        upgrade >>/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
+        [ "$(installed)" = "$wanted" ] || { echo "upgraded to $(installed), not $wanted" >&2; exit 1; }
+        echo "upgraded $before -> $wanted"
+        # Plain shell: a Fedora container has no cmp or diff.
+        [ "$(data)" = "$(cat /tmp/data-before)" ] || {
+            echo "the upgrade changed ~/.moe; before, then after:" >&2; cat /tmp/data-before >&2; data >&2; exit 1; }
+        as_person harbor version
+        stand_in_model
+        as_person "timeout 240 harbor ask 'Say something.'" >/out/answer-upgraded.txt 2>/out/ask-upgraded.log || true
+        grep -q "test answer from the stand-in model" /out/answer-upgraded.txt || {
+            cat /out/ask-upgraded.log; echo "the upgraded Harbor did not answer" >&2; exit 1; }
+        remove
+        test -d /home/person/.moe
+    fi
+fi
 step "passed"
