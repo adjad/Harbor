@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from service import hostplatform, meetings, meetings_api, voice
+from service import harbor_reset, hostplatform, meetings, meetings_api, voice
 from service.assistant.hub import hub
 from service.linux.voice import (api, audio, capture, engine, hearing, listening, lock, meeting, meeting_api, models, sign,
                                  speaking, tool)
@@ -79,6 +79,7 @@ class Microphone:
 def computer(tmp_path, monkeypatch):
     monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", lambda _request: True)      # the card asks
     monkeypatch.setattr(models, "ears_ready", lambda: True)
     monkeypatch.setattr(models, "voices_ready", lambda: True)
     monkeypatch.setattr(capture, "Recorder", Microphone)
@@ -104,6 +105,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(lock, "_locked_at", None)
     monkeypatch.setattr(lock, "_announced_at", None)
     monkeypatch.setattr(lock, "since", None)
+    monkeypatch.setattr(lock, "unseen", None)
     monkeypatch.setattr(lock, "EVERY_S", 0.02)
     monkeypatch.setattr(speaking, "_changing", asyncio.Lock())
     monkeypatch.setattr(meetings, "_lock", asyncio.Lock())
@@ -745,3 +747,20 @@ def test_what_is_wrong_with_meetings_is_never_about_a_mac(monkeypatch):
         rows = meeting_feature.doctor()
         assert all(state in ("ok", "limited", "missing") and text.endswith(".") for _, state, text in rows)
         assert not any(word in text for _, _, text in rows for word in ("Mac", "notch", "System Settings"))
+
+
+@pytest.mark.parametrize("check", ["unproven", "fails"])
+def test_only_the_card_may_start_a_meeting(client, monkeypatch, check):
+    """The app key is not enough: the kernel must show the card itself asked. A check that
+    can't tell is a refusal. Stopping needs no proof."""
+    def proof(_request):
+        if check == "fails":
+            raise OSError("the socket table could not be read")
+        return False
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", proof)
+    opened = []
+    monkeypatch.setattr(capture, "Recorder", lambda *_, **__: opened.append(1))
+    refused = client.post("/meetings/record", json={})
+    assert refused.status_code == 403 and refused.json()["detail"] == api.NOT_THE_CARD
+    assert not opened and not sign.claimed and sign.recording is None
+    assert client.post("/meetings/record/stop", json={}).status_code == 200
