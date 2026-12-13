@@ -120,6 +120,12 @@ def doctor() -> list[tuple[str, str, str]]:
     return [("Mail", "ok", f"{count}.")]
 
 
+def routers() -> list:
+    """Settings' mail routes: a pasted Google sign-in address, and each account's other addresses."""
+    from service.providers.mail.routes import router
+    return [router]
+
+
 def start(app) -> None:
     from service.linux import capabilities
     from service.providers.mail import draft, executor, reader, wording
