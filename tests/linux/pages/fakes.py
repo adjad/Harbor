@@ -91,6 +91,12 @@ class FakeShell:
             self.gnome = {**self.gnome, "installed": True, "needs_logout": True}
         done(self.problem)
 
+    def remove_extension(self):
+        if not self.problem:
+            self.gnome = {**self.gnome, "installed": False, "enabled": False, "needs_logout": False}
+            self.rung = {"rung": "window", "sentence": "Harbor opens in a window of its own."}
+        return self.problem
+
     def autostart(self): return self.starts_at_login
 
     def set_autostart(self, on):

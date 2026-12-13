@@ -768,8 +768,23 @@ def reading_mail() -> bool:
 
 
 def email_reason_kind() -> str:
-    """The MailReader's last reason_kind, or ""."""
+    """The MailReader's last reason_kind, or "". On Linux, which has no MailReader (none has
+    reported): "mail_not_configured" while no mailbox is connected (_linux_no_mailbox)."""
+    if _on_linux() and _email_available is None and not _email_reason_kind and _linux_no_mailbox():
+        return "mail_not_configured"
     return _email_reason_kind
+
+
+def _linux_no_mailbox() -> bool:
+    """No mailbox is connected on Linux: none listed in Harbor's Settings and no Google account,
+    not even one whose sign-in can't be opened now. Reads the saved lists, never a keyring.
+    A look that fails counts as a mailbox, so a fault never says "connect an account"."""
+    try:
+        from service import gmail_source
+        from service.providers.mail import accounts
+        return not (accounts.own() or gmail_source.connected_accounts() or gmail_source.locked_accounts())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 @mutating
@@ -810,6 +825,10 @@ def _no_inbox_message() -> str:
     permission when the sync actually failed."""
     linux = _on_linux()
     if linux and not _external_accounts:
+        if _linux_no_mailbox():
+            # Noted for Ask's fix button; NO_ACCOUNT already says where.
+            from service.tools import access_needed
+            access_needed.need("email", "mail_not_configured")
         return _wording().NO_ACCOUNT
     if _external_accounts and not any(item.get("headers") is not None for item in _external_accounts.values()):
         return (("I couldn’t refresh your email. No verified mail snapshot is available. " if linux else
