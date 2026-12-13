@@ -256,9 +256,12 @@ def test_search_names_google_when_it_fails(world, problem, why):
 @pytest.mark.parametrize("slow", ["box", "google"])
 def test_a_slow_account_costs_only_its_own_results(world, slow, monkeypatch):
     world.have("both")
-    getattr(world, slow).slow = True
-    for module in (G, reader):
-        monkeypatch.setattr(module, "SEARCH_TIMEOUT_S", 0.05)
+    getattr(world, slow).slow = True        # its answer never comes (an Event that is never set)
+    # Each side has its own limit: only the slow one's is short, so the other never runs out of
+    # time however busy the machine is.
+    short, long = (reader, G) if slow == "box" else (G, reader)
+    monkeypatch.setattr(short, "SEARCH_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(long, "SEARCH_TIMEOUT_S", 60.0)
     missing: dict = {}
     kept, lost = (GOOGLE, OTHER) if slow == "box" else (OTHER, GOOGLE)
     assert [r["account"] for r in ask(missing=missing)] == [kept]
