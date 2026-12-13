@@ -956,8 +956,9 @@ class DayPlanDiskCache:
     # Why the last write kept nothing; None after one that kept the plan.
     _last_failure: ClassVar[Optional[str]] = None
 
-    def __init__(self, folder: str | os.PathLike[str], keep: Callable[[], bool] = lambda: True) -> None:
-        """While `keep()` is false nothing is written."""
+    def __init__(self, folder: str | os.PathLike[str], keep: Callable[[], bool]) -> None:
+        """While `keep()` is anything but True nothing is written: the page's `not ended(ctx)`, so a plan
+        that arrives after a reset never goes back into the erased home. No default: every caller says."""
         self.folder, self._keep = os.fspath(folder), keep
 
     @property
@@ -965,11 +966,11 @@ class DayPlanDiskCache:
         return os.path.join(self.folder, self.file_name)
 
     @staticmethod
-    def app(environ: Optional[dict[str, str]] = None) -> DayPlanDiskCache:
+    def app(keep: Callable[[], bool], environ: Optional[dict[str, str]] = None) -> DayPlanDiskCache:
         """Harbor's home (HARBOR_HOME, else ~/.moe), as the service and the ledgers use it."""
         env = os.environ if environ is None else environ
         home = env.get("HARBOR_HOME") or os.path.join(os.path.expanduser("~"), ".moe")
-        return DayPlanDiskCache(home)
+        return DayPlanDiskCache(home, keep)
 
     def load(self, day: str, zone: str) -> Optional[TodayPlan]:
         """The kept plan when it is for `day` in `zone`; None otherwise, or when it is missing, too
@@ -989,7 +990,7 @@ class DayPlanDiskCache:
         """Keeps `data` (a plan reply that decoded) in place of the last one. Never creates Harbor's
         home; a failed write keeps nothing and says why (`last_failure_reason`). Written to a private
         temporary file and renamed over the last one, so a reader sees one whole plan or the other."""
-        if not self._keep():
+        if not _may_write(self._keep):
             return self._failed("not kept: Harbor was reset")
         raw = data.encode("utf-8") if isinstance(data, str) else data
         if len(raw) > self.max_bytes:
@@ -1549,3 +1550,11 @@ def _finished(done: Optional[Callable[[Any], None]] = None, result: Any = None) 
     if done:
         done(result)
     return job
+
+def _may_write(keep: Callable[[], bool]) -> bool:
+    """Whether `keep()` allows a write. Anything but True, or an error, means no: after a reset that
+    can't be told apart, nothing is written (fail closed)."""
+    try:
+        return keep() is True
+    except Exception:  # noqa: BLE001 - an answer that can't be read is "don't write"
+        return False

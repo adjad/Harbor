@@ -22,3 +22,4 @@ tests/test_linux_unasked_runs.py
 tests/test_linux_today_tools.py
 tests/test_linux_quit_stops_background.py
 tests/test_linux_unasked_summary_outbound.py
+tests/test_linux_reset_writers.py

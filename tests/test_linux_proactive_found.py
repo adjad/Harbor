@@ -66,6 +66,7 @@ class World:
         self._call("POST", path, body, done)
 
     def model(self, **kw):
+        kw.setdefault("over", lambda: False)
         return FoundModel(self, self.now, self.later, lambda: setattr(self, "changes", self.changes + 1),
                           lambda: ZONE, **kw)
 
@@ -259,3 +260,84 @@ def test_open_email_only_with_a_link():
     assert not world.model().open_email(item)
     found = world.model(mail_link=lambda i: "https://mail.example/x", open_url=opened.append)
     assert found.can_open(item) and found.open_email(item) and opened == ["https://mail.example/x"]
+
+
+# ---- after a reset (the page's ctx.api.over)
+
+def _state(found):
+    return (found.mode, found.known, [s.id for s in found.suggestions], found.held_load, found.answering,
+            dict(found.failures), found.confirmation, found.fetch_failed)
+
+
+def _broken():
+    raise RuntimeError("can't tell")
+
+
+def test_after_a_reset_nothing_is_asked_timed_or_changed():
+    for over in (lambda: True, _broken):                         # an `over` that raises counts as over
+        world = World(lambda m, p, b: (200, reply(row(1))))
+        found = world.model(over=over)
+        found.mode = "live"
+        before = _state(found)
+        item = FoundSuggestion.items([row(1)])[0]
+        for act in (found.refresh, found.load_held, lambda: found.accept(item), lambda: found.dismiss(item)):
+            act()
+        assert world.sent == [] and world.timers == [] and world.changes == 0 and _state(found) == before
+
+
+def test_what_was_under_way_at_a_reset_changes_nothing():
+    """A read, an Add and its confirmation's timer, all out when Harbor is reset: their answers and timers
+    land on a page that has ended, and do nothing."""
+    ended = [False]
+    world = World(lambda m, p, b: None)                          # every request waits
+    found = world.model(over=lambda: ended[0])
+    found.mode = "live"
+    found.suggestions = FoundSuggestion.items([row(1), row(2)])
+    found.refresh()
+    found.accept(found.suggestions[0])
+    sent, timers = list(world.sent), len(world.timers)
+    ended[0] = True
+    before, changes = _state(found), world.changes
+    for done in world.waiting:
+        done(200, {"decision": "accepted"} if done is world.waiting[-1] else reply(row(2)))
+    for index in range(len(world.timers)):
+        world.fire(index)
+    assert world.sent == sent and len(world.timers) == timers
+    assert _state(found) == before and world.changes == changes
+
+
+def test_a_confirmation_timer_set_before_a_reset_does_nothing_after_it():
+    ended = [False]
+    world = World(lambda m, p, b: (200, {}) if m == "POST" else (200, reply()))
+    found = world.model(over=lambda: ended[0])
+    found.mode = "live"
+    found.accept(FoundSuggestion.items([row(1)])[0])
+    assert found.confirmation is not None
+    ended[0], changes = True, world.changes
+    world.t += 9
+    for index in range(len(world.timers)):
+        world.fire(index)
+    assert found.confirmation is not None and world.changes == changes        # left as it was
+
+
+def test_a_timer_of_this_model_runs_nothing_once_over():
+    """`later` itself isn't wrapped by the page, so the model's own timers check first."""
+    ended, ran = [False], []
+    world = World(lambda m, p, b: None)
+    found = world.model(over=lambda: ended[0])
+    found._later(1, lambda: ran.append("before"))
+    found._later(1, lambda: ran.append("after"))
+    world.fire(0)
+    ended[0] = True
+    world.fire(1)
+    assert ran == ["before"]
+
+
+def test_once_over_the_page_hears_of_no_change():
+    ended = [False]
+    world = World(lambda m, p, b: None)
+    found = world.model(over=lambda: ended[0])
+    found._changed()
+    ended[0] = True
+    found._changed()
+    assert world.changes == 1

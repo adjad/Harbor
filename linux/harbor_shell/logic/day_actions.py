@@ -282,8 +282,11 @@ class IgnoredCaught:
     key: ClassVar[str] = "HarborIgnoredCaughtPlans"
     limit: ClassVar[int] = 200
 
-    def __init__(self, path: Optional[Path] = None, keep: Callable[[], bool] = lambda: True) -> None:
-        """While `keep()` is false the list changes in memory only."""
+    def __init__(self, path: Optional[Path] = None, keep: Optional[Callable[[], bool]] = None) -> None:
+        """While `keep()` is anything but True, an error included, the list changes in memory only. A file
+        needs a `keep`; one in memory only needs none."""
+        if path is not None and keep is None:
+            raise TypeError("IgnoredCaught: a file needs keep")
         self.path, self._keep = (Path(path) if path is not None else None), keep
         self._ids: List[str] = []
         if self.path is not None:
@@ -303,7 +306,7 @@ class IgnoredCaught:
         ids = [i for i in self._ids if i != id]
         ids.append(id)
         self._ids = ids[-IgnoredCaught.limit:]
-        if self.path is not None and self._keep():
+        if self.path is not None and self._keep is not None and _may_write(self._keep):
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps(self._ids), encoding="utf-8")
@@ -391,3 +394,11 @@ class StudyBlockAdds:
         for observer in list(self.observers):
             observer(self.ledger)
         return result
+
+def _may_write(keep: Callable[[], bool]) -> bool:
+    """Whether `keep()` allows a write. Anything but True, or an error, means no: after a reset that
+    can't be told apart, nothing is written (fail closed)."""
+    try:
+        return keep() is True
+    except Exception:  # noqa: BLE001 - an answer that can't be read is "don't write"
+        return False

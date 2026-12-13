@@ -238,9 +238,10 @@ class NeedsYouSnoozeStore:
         return NeedsYouSnoozeStore(load=load, save=save)
 
     @staticmethod
-    def file(path: str | os.PathLike[str], keep: Callable[[], bool] = lambda: True) -> NeedsYouSnoozeStore:
+    def file(path: str | os.PathLike[str], keep: Callable[[], bool]) -> NeedsYouSnoozeStore:
         """A JSON file at `path` (the caller chooses where). A missing or unreadable file is no snoozes; an
-        empty set removes the file. While `keep()` is false nothing is written or removed."""
+        empty set removes the file. While `keep()` is anything but True, an error included, nothing is
+        written or removed. No default: every caller says."""
         target = os.fspath(path)
 
         def load() -> dict[str, float]:
@@ -256,7 +257,7 @@ class NeedsYouSnoozeStore:
                     and math.isfinite(v)}
 
         def save(snoozed: dict[str, float]) -> None:
-            if not keep():
+            if not _may_write(keep):
                 return
             try:
                 if not snoozed:
@@ -501,3 +502,11 @@ class NeedsYouActionsModel:
         if action is NeedsYouRowAction.CLEAR:
             return "Couldn't clear it. Try again."
         return "Harbor couldn't confirm it was marked done. Check your reminders."
+
+def _may_write(keep: Callable[[], bool]) -> bool:
+    """Whether `keep()` allows a write. Anything but True, or an error, means no: after a reset that
+    can't be told apart, nothing is written (fail closed)."""
+    try:
+        return keep() is True
+    except Exception:  # noqa: BLE001 - an answer that can't be read is "don't write"
+        return False

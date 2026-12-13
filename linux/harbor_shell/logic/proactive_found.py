@@ -216,8 +216,14 @@ class FoundModel:
     def __init__(self, api: Any, now: Callable[[], float], later: Callable[[float, Callable[[], None]], Any],
                  changed: Callable[[], None] = _ignore, zone: Callable[[], str] = lambda: "UTC",
                  mail_link: Callable[[FoundSuggestion], str | None] | None = None,
-                 open_url: Callable[[str], None] | None = None) -> None:
-        self._api, self._now, self._later, self._changed, self._zone = api, now, later, changed, zone
+                 open_url: Callable[[str], None] | None = None, *, over: Callable[[], bool]) -> None:
+        """`over()` True: Harbor was reset and this page's context is ended (the page passes ctx.api.over).
+        From then on nothing here asks the service, runs a timer's work or changes. No default: every caller
+        says, and an `over` that raises counts as over."""
+        self._over = over
+        self._api, self._now, self._zone = api, now, zone
+        self._later = lambda seconds, fn: later(seconds, lambda: None if self.over else fn())
+        self._changed = lambda: None if self.over else changed()
         self._mail_link, self._open_url = mail_link, open_url
         self.suggestions: list[FoundSuggestion] = []
         self.mode = "shadow"
@@ -236,6 +242,14 @@ class FoundModel:
         self.mail_read_failed = False
         self._confirmed_at: float | None = None
         self._reads = 0
+
+    @property
+    def over(self) -> bool:
+        """Whether the page this belongs to has ended (a reset). An answer that can't be read counts as ended."""
+        try:
+            return self._over() is not False
+        except Exception:  # noqa: BLE001 - fail closed: nothing more is asked or changed
+            return True
 
     # -- What is shown
 
@@ -279,12 +293,16 @@ class FoundModel:
     # -- Reading
 
     def refresh(self, done: Callable[[], None] = _ignore) -> None:
+        if self.over:
+            return
         if self._confirmed_at is not None and self._now() - self._confirmed_at > CONFIRMATION_LIFETIME:
             self._confirm(None)
         self._reads += 1
         mine = self._reads
 
         def got(status: int, reply: Any) -> None:
+            if self.over:
+                return
             if mine == self._reads:
                 self._apply(status, reply)
                 self._changed()
@@ -314,6 +332,8 @@ class FoundModel:
 
     def load_held(self, done: Callable[[], None] = _ignore) -> None:
         """The possible deadlines held back, for the Show line."""
+        if self.over:
+            return
         if self.held_load == "loading":
             done()
             return
@@ -321,6 +341,8 @@ class FoundModel:
         self._changed()
 
         def got(status: int, reply: Any) -> None:
+            if self.over:
+                return
             rows = reply.get("held") if status == 200 and isinstance(reply, dict) else None
             if isinstance(rows, list):
                 self.held, self.held_load = FoundSuggestion.items([r for r in rows if isinstance(r, dict)]), "loaded"
@@ -340,6 +362,8 @@ class FoundModel:
         self._answer(item, "dismiss", done)
 
     def _confirm(self, text: str | None) -> None:
+        if self.over:
+            return
         self.confirmation = text
         self._confirmed_at = None if text is None else self._now()
         if text is not None:
@@ -351,6 +375,8 @@ class FoundModel:
             self._later(CONFIRMATION_LIFETIME + 0.5, expire)
 
     def _answer(self, item: FoundSuggestion, action: str, done: Callable[[], None]) -> None:
+        if self.over:
+            return
         if self.answering is not None:
             done()
             return
@@ -365,6 +391,8 @@ class FoundModel:
             done()
 
         def got(status: int, body: Any) -> None:
+            if self.over:
+                return
             if status == 0:
                 # No reply: an Add may or may not have happened, so no second one is invited blindly.
                 self.failures[item.id] = (FoundText.NO_REPLY_ADD if action == "accept"
