@@ -15,7 +15,7 @@ from ...logic import proactive_models as pm
 from ...logic.brief_summary import BriefReady
 from ...logic.day_types import NeedsYouRowAction
 from ...logic.proactive_found import FoundModel
-from ..day.live import make_cards
+from ..day.live import ended, make_cards
 from . import emails_present, ready_build as rb, ready_rows as rr
 from .ready_shapes import (Btn, Found, Panel, ReadyBody, ReplyView, Tabs)
 
@@ -30,8 +30,9 @@ class ReadyPresenter:
 
     def __init__(self, ctx: Any, live: Any) -> None:
         self.ctx, self.live, self.store = ctx, live, live.store
+        # Once the card throws this page away (a reset), found in your mail asks, times and changes nothing more.
         self.found = FoundModel(ctx.api, self.store.now, self.store.later, self.store.changed, self.store.timezone,
-                                open_url=live.open_url)
+                                open_url=live.open_url, over=lambda: ended(ctx))
         self.held_open = False
         self.retrying = False
         self.board_expanded: set[str] = set()

@@ -240,3 +240,26 @@ def test_the_cloud_footnote_is_there_only_with_everything_on_a_cloud_model(brief
     from harbor_shell.logic.cloud_words import in_background
     assert in_background("OpenRouter") in brief("cloud").words()
     assert in_background("OpenRouter") not in brief("ready").words()
+
+
+def test_what_an_email_said_is_drawn_as_plain_text():
+    """Words from someone's email in Found in your mail are shown exactly as written: no label reads them
+    as markup, so a tag or a link in them is only text (the shell's label uses set_text)."""
+    tricky = '<b>Rent</b> & <a href="http://example.test">pay</a>'
+    found = {"mode": "live", "suggestions": [
+        {"id": 7, "what": "Pay " + tricky, "due": "2026-10-23", "precision": "day", "quote": tricky,
+         "from": "Ola <i>Brandt</i>", "subject": "Re: " + tricky, "message_id": "<x@example.test>",
+         "actions": ["accept", "dismiss"]}]}
+    page = Opened(PAGE, lambda ctx: preview.use(ctx, preview.plan(study=True), **{"assistant/mail_memory": found})
+                  and None)
+    try:
+        page.ctx.run_timers()
+        page.settle()
+        labels = [x for x in page.walk() if isinstance(x, Gtk.Label)]
+        for raw in ("Pay " + tricky, "Ola <i>Brandt</i>", "Re: " + tricky):
+            showing = [x for x in labels if raw in x.get_text()]
+            assert showing, raw
+            assert not any(x.get_use_markup() for x in showing), raw
+        assert not any(x.get_use_markup() and "Rent" in x.get_label() for x in labels)
+    finally:
+        page.close()

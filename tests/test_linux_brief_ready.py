@@ -654,3 +654,39 @@ def test_found_in_your_mail_stands_alone_without_the_engines_cards():
     assert [i.label for i in found.rows[0].items if isinstance(i, Btn)][0] == "Add?"
     world.presenter.found.mode = "shadow"
     assert world.presenter.found_alone("day") is None
+
+
+def test_once_the_page_is_thrown_away_found_in_your_mail_does_nothing():
+    """A reset (the card's ctx.api.over): Add, Dismiss, Try again and Show ask the service nothing more,
+    nothing that was waiting runs, and the rows stay as they were."""
+    world = World()
+    world.do("show_all")
+    rows = [r for r in world.view.ready.rows if r.tag == "FOUND"]
+    ref = rows[0].items[0].ref
+    found = world.presenter.found
+    before = ([s.id for s in found.suggestions], found.confirmation, found.answering, found.held_load)
+    world.ctx.api.over = True
+    calls = len(world.api.calls)
+    for name in ("found_add", "found_dismiss", "found_retry", "held_toggle", "held_retry"):
+        world.presenter.do(name, ref)
+    world.settle()
+    world.settle()
+    assert [c.path for c in world.api.calls[calls:] if "mail_memory" in c.path] == []
+    assert ([s.id for s in found.suggestions], found.confirmation, found.answering, found.held_load) == before
+
+
+def test_found_in_your_mail_keeps_what_the_email_said_as_it_was():
+    """Words from someone's email reach the row unchanged: the page shows them as plain text, never as
+    markup (tests/linux/today/check_brief.py draws them)."""
+    tricky = '<b>Rent</b> & <a href="http://example.test">pay</a>'
+    world = World()
+    world.replace("GET", "/assistant/mail_memory", {"mode": "live", "suggestions": [
+        {"id": 7, "what": "Pay " + tricky, "due": "2026-10-23", "precision": "day", "quote": tricky,
+         "from": "Ola <i>Brandt</i>", "subject": "Re: " + tricky, "message_id": "<x@example.test>",
+         "actions": ["accept", "dismiss"]}]})
+    world.presenter.found.refresh()
+    world.settle()
+    world.do("show_all")
+    [row] = [r for r in world.view.ready.rows if r.key == "found:7"]
+    assert row.title == "Pay " + tricky
+    assert "Ola <i>Brandt</i>" in row.detail and "Re: " + tricky in row.detail
