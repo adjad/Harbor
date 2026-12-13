@@ -1001,12 +1001,83 @@ def test_uninstall_says_what_stays_and_how_to_remove_it(home, tmp_path):
     package = _fake_package(tmp_path)
     assert home.run(package).returncode == 0
     assert "extension" not in home.run(package, "--uninstall").stdout
-    assert home.run(package).returncode == 0
-    (home.data / "gnome-shell" / "extensions" / gnome.UUID).mkdir(parents=True)
+    # A copy where the shell does not put it, under another data folder, is named, not deleted.
+    other = tmp_path / "other-data"
+    assert home.run(package, XDG_DATA_HOME=str(other)).returncode == 0
+    (other / "gnome-shell" / "extensions" / gnome.UUID).mkdir(parents=True)
     (home.path / ".config" / "harbor").mkdir(parents=True)
-    said = home.run(package, "--uninstall").stdout
+    said = home.run(package, "--uninstall", XDG_DATA_HOME=str(other)).stdout
     assert f"gnome-extensions uninstall {gnome.UUID}" in said
+    assert (other / "gnome-shell" / "extensions" / gnome.UUID).is_dir()
     assert f"  {home.path}/.moe\n" in said and f"  {home.path}/.config/harbor\n" in said
+
+
+def _extension_copy(home) -> Path:
+    copy = home.data / "gnome-shell" / "extensions" / gnome.UUID
+    copy.mkdir(parents=True)
+    (copy / "metadata.json").write_text(json.dumps({"uuid": gnome.UUID}))
+    return copy
+
+
+def _with_gnome_module(package: Path, text: "str | None" = None) -> Path:
+    surface = package / "lib" / "harbor" / "shell" / "harbor_shell" / "surface"
+    surface.mkdir(parents=True)
+    (surface.parent / "__init__.py").write_text("")
+    (surface / "__init__.py").write_text("")
+    if text is None:
+        shutil.copy(ROOT / "linux" / "harbor_shell" / "surface" / "gnome.py", surface / "gnome.py")
+    else:
+        (surface / "gnome.py").write_text(text)
+    return package
+
+
+def test_uninstall_has_the_shell_remove_the_gnome_extension(home, tmp_path):
+    package = _with_gnome_module(_fake_package(tmp_path))
+    assert home.run(package).returncode == 0
+    copy = _extension_copy(home)
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not copy.exists()
+    assert "Removed Harbor's GNOME extension" in result.stdout
+    assert "gnome-extensions uninstall" not in result.stdout
+    assert (home.data / "gnome-shell" / "extensions").is_dir(), "other extensions' folder stays"
+
+
+def test_uninstall_removes_the_gnome_extension_itself_where_the_shell_cannot(home, tmp_path):
+    package = _fake_package(tmp_path)       # its shell has no GNOME module to ask
+    assert home.run(package).returncode == 0
+    copy = _extension_copy(home)
+    neighbour = copy.parent / "other@example.com"
+    neighbour.mkdir()
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not copy.exists() and neighbour.is_dir()
+    assert f"Removed {copy}" in result.stdout
+
+
+def test_uninstall_takes_a_linked_extension_away_but_not_what_it_points_at(home, tmp_path):
+    package = _fake_package(tmp_path)
+    assert home.run(package).returncode == 0
+    mine = tmp_path / "my-own-checkout"
+    mine.mkdir()
+    (mine / "metadata.json").write_text("{}")
+    copy = home.data / "gnome-shell" / "extensions" / gnome.UUID
+    copy.parent.mkdir(parents=True)
+    copy.symlink_to(mine)
+    assert home.run(package, "--uninstall").returncode == 0
+    assert not copy.is_symlink() and (mine / "metadata.json").is_file()
+
+
+def test_uninstall_passes_on_what_the_shell_says_when_it_cannot_remove_the_extension(home, tmp_path):
+    package = _with_gnome_module(_fake_package(tmp_path),
+                                 'import sys\nsys.exit("Harbor could not delete its GNOME extension.")\n')
+    assert home.run(package).returncode == 0
+    copy = _extension_copy(home)
+    result = home.run(package, "--uninstall")
+    assert result.returncode == 0
+    assert "Harbor could not delete its GNOME extension." in result.stderr
+    assert copy.is_dir(), "the installer does not force what the shell refused"
+    assert home.versions() == []
 
 
 def test_root_is_refused_for_installing_and_for_removing(home, tmp_path):
