@@ -1,5 +1,6 @@
 """Settings › Privacy: accounts, what Harbor may do without asking, what it reads and learns,
-the passphrase of Harbor's own password file, and deleting what it keeps.
+the addresses each mail account sends as, the passphrase of
+Harbor's own password file, and deleting what it keeps.
 
 IMPORTANT rules:
 - A setting that couldn't be read is never shown as off. It says so, and where the setting lets
@@ -16,6 +17,7 @@ from urllib.parse import quote
 
 from . import spec
 from .accounts import AccountsPart, Nest, button, confirm
+from .aliases import AliasesPart
 from .model import CHECKING, Part
 from .passphrase import PassphrasePart
 from .vault import VaultPart
@@ -62,6 +64,8 @@ class PrivacyPart(Nest, Part):
     def __init__(self, ctx: Any):
         super().__init__(ctx)
         self.accounts = self.adopt(AccountsPart(ctx))
+        self.aliases = self.adopt(AliasesPart(ctx))
+        self.accounts.listed = self.aliases.look
         self.secrets = self.adopt(PassphrasePart(ctx))
         self.vault = self.adopt(VaultPart(ctx))
         self._looks = 0
@@ -273,7 +277,7 @@ class PrivacyPart(Nest, Part):
 
     def blocks(self) -> tuple:
         secrets, vault = self.secrets.blocks(), self.vault.blocks()
-        return (spec.Group("Accounts", self.accounts.blocks()),
+        return (spec.Group("Accounts", self.accounts.blocks() + self.aliases.blocks()),
                 spec.Group("What Harbor may do", (spec.Card(self._may_rows(), key="may"), *self._rules())),
                 spec.Group("What Harbor reads", (spec.Card(self._read_rows(), key="reads"),)),
                 spec.Group("What Harbor learns", (spec.Card(self._learn_rows(), key="learns"),)),
