@@ -170,3 +170,43 @@ def test_the_first_forget_call_can_carry_its_query(tools):
 def test_a_question_still_gets_no_forget(tools):
     client, _, _ = run(["Synthetic answer."], prompt="can you forget my birthday?")
     assert "forget" not in names(client.requests[0])
+
+
+# -- audit notes ---------------------------------------------------------------------------------
+
+def test_an_extra_word_from_a_different_memory_still_refuses(memories):
+    memories.add("My birthday is June 9")
+    memories.add("Is allergic to penicillin")
+    assert _guard("birthday penicillin", ASKED) is not None
+    assert _guard("birthday allergic", ASKED) is not None
+
+
+@pytest.mark.parametrize("prompt", ['reply to Dana with "forget it"', 'my note just says "forget my birthday"'])
+def test_quoted_words_never_preload_forget(tools, prompt):
+    client, _, _ = run(["Synthetic answer."], prompt=prompt)
+    assert "forget" not in real_names(client.requests[0])
+
+
+def test_forget_it_thanks_names_no_fact(tools, memories):
+    client, _, _ = run(["Synthetic answer."], prompt="forget it thanks")
+    assert "forget" not in real_names(client.requests[0])
+    memories.add("My birthday is June 9")
+    assert _guard("birthday", "forget it thanks") is not None
+    assert _guard("it thanks", "forget it thanks") is not None
+
+
+@pytest.mark.parametrize("limit", ["max_schemas", "max_schema_bytes"])
+def test_past_the_schema_budget_forget_stays_a_stub(tools, monkeypatch, limit):
+    from service.router import model_led
+    monkeypatch.setattr(model_led, limit, lambda: 0)
+    request = run(["Synthetic answer."], prompt="forget my birthday pls")[0].requests[0]
+    assert "forget" not in real_names(request)
+    assert "forget" in names(request)      # still within reach, as today: a name-only stub
+
+
+def test_within_the_budget_forget_counts_against_it(tools, monkeypatch):
+    from service.router import model_led
+    real = model_led.max_schemas()
+    monkeypatch.setattr(model_led, "max_schemas", lambda: 1)
+    assert "forget" in real_names(run(["Synthetic answer."], prompt="forget my birthday pls")[0].requests[0])
+    assert real >= 1
