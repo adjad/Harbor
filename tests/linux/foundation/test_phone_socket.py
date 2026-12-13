@@ -96,6 +96,53 @@ def test_a_path_too_long_for_a_socket_is_said_plainly(tmp_path):
     assert phone_socket.problem({"XDG_STATE_HOME": str(deep)}).startswith("The path ")
 
 
+def _state_of_length(folder: Path, length: int) -> Path:
+    """An XDG_STATE_HOME whose spare socket name (the longer one) is exactly `length` bytes."""
+    tail = len(os.fsencode(phone_socket.spare(Path("/x/harbor/phone/phone.sock")))) - len("/x")
+    return folder / ("s" * (length - tail - len(os.fsencode(folder)) - 1))
+
+
+def test_a_path_right_at_the_limit_works_and_one_more_byte_does_not(folder):
+    at = _state_of_length(folder, phone_socket.PATH_LIMIT)
+    environ = {"HOME": str(folder), "XDG_STATE_HOME": str(at)}
+    where = phone_socket.make_folder(environ)
+    assert len(os.fsencode(phone_socket.spare(where))) == phone_socket.PATH_LIMIT
+    over = _state_of_length(folder, phone_socket.PATH_LIMIT + 1)
+    with pytest.raises(OSError) as refused:
+        phone_socket.make_folder({"HOME": str(folder), "XDG_STATE_HOME": str(over)})
+    assert str(refused.value) == f"The path {phone_socket.spare(over / 'harbor' / 'phone' / 'phone.sock')} is too long for a socket."
+    assert not over.exists()                    # refused before anything was made
+
+
+@pytest.mark.parametrize("which", ["base", "middle"])
+def test_a_link_in_place_of_the_base_or_a_middle_folder_is_refused(folder, which):
+    elsewhere = folder / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    state = folder / "state"
+    environ = {"HOME": str(folder), "XDG_STATE_HOME": str(state)}
+    if which == "base":
+        state.symlink_to(elsewhere)
+        link = state
+    else:
+        state.mkdir(mode=0o700)
+        (state / "harbor").symlink_to(elsewhere)
+        link = state / "harbor"
+    with pytest.raises(OSError) as refused:
+        phone_socket.make_folder(environ)
+    assert str(refused.value) == f"{link} must be a folder of yours."
+    assert phone_socket.problem(environ) == str(refused.value)
+    assert os.listdir(elsewhere) == []          # nothing was made through the link
+
+
+def test_a_base_others_can_change_is_refused_before_anything_is_made_in_it(folder):
+    state = folder / "state"
+    state.mkdir()
+    state.chmod(0o777)
+    with pytest.raises(OSError, match="can be changed by other accounts"):
+        phone_socket.make_folder({"HOME": str(folder), "XDG_STATE_HOME": str(state)})
+    assert os.listdir(state) == []
+
+
 # -- who may connect ---------------------------------------------------------------------------
 
 def test_a_connection_from_another_account_is_refused(monkeypatch):
@@ -110,6 +157,87 @@ def test_a_connection_from_another_account_is_refused(monkeypatch):
             raise OSError("invented")
         monkeypatch.setattr(serve.peers, "peer_credentials", unreadable)
         assert not serve._same_person(left)
+
+
+class _Transport:
+    def __init__(self, sock):
+        self.sock, self.aborted = sock, False
+
+    def get_extra_info(self, name):
+        return self.sock if name == "socket" else None
+
+    def abort(self):
+        self.aborted = True
+
+
+def test_the_phone_protocol_itself_turns_away_another_account(monkeypatch):
+    protocol = serve._server_classes().phone_protocol
+    left, right = socket.socketpair(socket.AF_UNIX)
+    with left, right:
+        monkeypatch.setattr(serve.peers, "peer_credentials", lambda sock: (4321, os.getuid() + 1))
+        made = protocol.__new__(protocol)       # turned away before anything of its own is set up
+        transport = _Transport(left)
+        made.connection_made(transport)
+        assert transport.aborted and made._refused
+        made.data_received(b"GET /mode HTTP/1.1\r\n\r\n")       # ignored, not parsed
+        made.connection_lost(None)
+
+
+# -- what it removes ---------------------------------------------------------------------------
+
+def _socket_file(where: Path) -> Path:
+    made = socket.socket(socket.AF_UNIX)
+    made.bind(os.fspath(where))
+    made.close()
+    return where
+
+
+def test_closing_leaves_a_socket_that_is_not_the_one_it_made(folder):
+    where = _socket_file(folder / "phone.sock")
+    info = os.lstat(where)
+    serve._remove_ours(where, (os.fspath(where), info.st_dev, info.st_ino + 1))
+    assert os.path.lexists(where)
+    serve._remove_ours(where, (os.fspath(where), info.st_dev, info.st_ino))
+    assert not os.path.lexists(where)
+
+
+def test_a_socket_of_another_account_or_still_answering_is_left_alone(folder, monkeypatch):
+    where = _socket_file(folder / "phone.sock")
+    real = os.lstat
+
+    def foreign(name, *a, **kw):
+        info = real(name, *a, **kw)
+        if os.fspath(name) == os.fspath(where):
+            return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, os.getuid() + 1,
+                                   info.st_gid, info.st_size, info.st_atime, info.st_mtime, info.st_ctime))
+        return info
+    monkeypatch.setattr(serve.os, "lstat", foreign)
+    with pytest.raises(OSError, match="isn't Harbor's"):
+        serve._remove_stale(where)
+    monkeypatch.setattr(serve.os, "lstat", real)
+    assert os.path.lexists(where)
+    where.unlink()
+    live = socket.socket(socket.AF_UNIX)
+    live.bind(os.fspath(where))
+    live.listen(1)
+    with live:
+        with pytest.raises(OSError, match="Another Harbor is answering"):
+            serve._remove_stale(where)
+        assert os.path.lexists(where)
+    serve._remove_stale(where)                  # nobody answers now: left behind, removed
+    assert not os.path.lexists(where)
+
+
+def test_the_spare_is_born_private_whatever_the_umask(folder):
+    old = os.umask(0o000)
+    try:
+        made = socket.socket(socket.AF_UNIX)
+        with made:
+            serve._bind_private(made, folder / ".1.sock")
+        assert stat.S_IMODE(os.lstat(folder / ".1.sock").st_mode) & 0o177 == 0
+    finally:
+        os.umask(old)
+    assert os.umask(old) == old                 # the process's own umask is put back
 
 
 # -- the local port's switch -------------------------------------------------------------------
@@ -176,10 +304,10 @@ class Over(http.client.HTTPConnection):
         self.sock.connect(self.where)
 
 
-def ask(where: Path, method: str, url: str, headers: dict | None = None) -> tuple[int, str]:
+def ask(where: Path, method: str, url: str, headers: dict | None = None, body: bytes = b"{}") -> tuple[int, str]:
     conn = Over(where)
     try:
-        conn.request(method, url, body=b"{}" if method == "POST" else None,
+        conn.request(method, url, body=body if method == "POST" else None,
                      headers={"Content-Type": "application/json", **(headers or {})})
         answer = conn.getresponse()
         return answer.status, answer.read().decode()
@@ -237,7 +365,10 @@ def test_the_gateway_gets_its_routes_and_nothing_the_card_may_do(phone_service):
     status, body = ask(where, "GET", "/who", {"X-Harbor-App-Key": phone_service.key})
     assert status == 200 and '"shell":false' in body.replace(" ", "")              # never the card's mark
     assert ask(where, "POST", "/assistant/reset_harbor", {"X-Harbor-App-Key": phone_service.key})[0] == 403
-    assert ask(where, "POST", "/linux/local_port", {"X-Harbor-App-Key": phone_service.key})[0] in (403, 422)
+    # A well-formed request to open the port: only the card may, so it is refused for what it is.
+    assert ask(where, "POST", "/linux/local_port", {"X-Harbor-App-Key": phone_service.key},
+               b'{"on": true}')[0] == 403
+    assert not card.request("GET", "/linux/local_port")[1]["listening"]
 
 
 def test_a_socket_left_behind_is_replaced_and_anything_else_is_left_alone(phone_service):

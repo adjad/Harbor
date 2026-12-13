@@ -74,19 +74,13 @@ def problem(environ: Mapping[str, str] | None = None, *, socket_too: bool = True
     could move it aside and put its own socket there, and the gateway would hand that one its
     key. With `socket_too` the socket must also be there, a socket, and this person's."""
     base, where = location(environ)
-    if len(os.fsencode(where)) > PATH_LIMIT:
-        return f"The path {where} is too long for a socket."
+    long = _too_long(where)
+    if long:
+        return long
     for folder in _folders(base, where):
-        try:
-            info = os.lstat(folder)
-        except FileNotFoundError:
-            return f"{folder} isn't there."
-        except OSError:
-            return f"{folder} can't be read."
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            return f"{folder} must be a folder of yours."
-        if info.st_mode & (0o077 if folder == where.parent else 0o022):
-            return f"{folder} can be changed by other accounts. Close it with: chmod 700 {folder}"
+        why = _folder_problem(folder, folder == where.parent)
+        if why:
+            return why
     if socket_too:
         try:
             info = os.lstat(where)
@@ -99,28 +93,61 @@ def problem(environ: Mapping[str, str] | None = None, *, socket_too: bool = True
     return None
 
 
+def _folder_problem(folder: Path, own: bool) -> str | None:
+    """Why one folder of the chain can't be trusted, or None. `own`: the socket's own folder,
+    which must be private; the others must only be closed to other accounts' changes."""
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        return f"{folder} isn't there."
+    except OSError:
+        return f"{folder} can't be read."
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        return f"{folder} must be a folder of yours."
+    if info.st_mode & (0o077 if own else 0o022):
+        return f"{folder} can be changed by other accounts. Close it with: chmod 700 {folder}"
+    return None
+
+
 def make_folder(environ: Mapping[str, str] | None = None) -> Path:
-    """The service's side: make the missing folders below the base 0700, then check the whole
-    chain. Returns the socket's path; OSError with a sentence when it can't be trusted. Never
-    changes a folder that is already there."""
+    """The service's side: walk down from the base, checking each folder that is there before
+    anything is made in it, and make each missing one 0700. Returns the socket's path; OSError
+    with a sentence when it can't be trusted. Never changes a folder that is already there.
+    The folders above the base are not checked: they are the person's own home and system."""
     base, where = location(environ)
     if not base.is_absolute():
         raise OSError(f"{base} isn't a full path.")
+    long = _too_long(where)
+    if long:
+        raise OSError(long)
     try:
-        os.makedirs(base, mode=0o700, exist_ok=True)
+        os.makedirs(base.parent, mode=0o700, exist_ok=True)     # ~/.local, say: above the base
     except OSError:
-        raise OSError(f"Harbor can't make {base}.") from None
-    for folder in _folders(base, where)[1:]:
+        raise OSError(f"Harbor can't make {base.parent}.") from None
+    for folder in _folders(base, where):
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:
             pass
         except OSError:
             raise OSError(f"Harbor can't make {folder}.") from None
-    why = problem(environ, socket_too=False)
-    if why:
-        raise OSError(why)
+        why = _folder_problem(folder, folder == where.parent)
+        if why:
+            raise OSError(why)
     return where
+
+
+def spare(where: Path) -> Path:
+    """The name a new socket is bound to before it is moved into place: in the same private
+    folder, so the move is atomic and nobody else can reach it meanwhile."""
+    return where.with_name(f".{os.getpid()}.sock")
+
+
+def _too_long(where: Path) -> str | None:
+    for name in (where, spare(where)):
+        if len(os.fsencode(name)) > PATH_LIMIT:
+            return f"The path {name} is too long for a socket."
+    return None
 
 
 def peer_uid(sock: socket.socket) -> int:

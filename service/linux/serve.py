@@ -199,15 +199,14 @@ def _server_classes():
                 return
             where = phone_socket.make_folder()
             _remove_stale(where)
-            spare = where.with_name(f".{where.name}.{os.getpid()}")
+            spare = phone_socket.spare(where)
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 try:
                     os.unlink(spare)
                 except FileNotFoundError:
                     pass
-                sock.bind(os.fspath(spare))
-                os.chmod(spare, 0o600)
+                _bind_private(sock, spare)
                 sock.listen(self.config.backlog)
                 os.rename(spare, where)
                 info = os.lstat(where)
@@ -236,6 +235,7 @@ def _server_classes():
             if made is not None:
                 _remove_ours(made[0], made)
 
+    HarborServer.phone_protocol = PhoneProtocol      # for tests of who it refuses
     return HarborServer
 
 
@@ -246,16 +246,42 @@ def _same_person(sock) -> bool:
         return False
 
 
+def _bind_private(sock: socket.socket, name) -> None:
+    """Bind with the socket's file born 0600: a chmod afterwards would follow a link put in its
+    place. The umask is the process's own, so it is changed only around the one call; a file
+    another thread makes in that moment comes out more private, never less. Checked after."""
+    previous = os.umask(0o177)
+    try:
+        sock.bind(os.fspath(name))
+    finally:
+        os.umask(previous)
+    info = os.lstat(name)
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o177:
+        raise OSError(f"{name} didn't come out private.")
+
+
 def _remove_stale(where) -> None:
-    """A socket of this person's left by a Harbor that ended without closing it. Only the real
-    data folder's service opens this socket, and its data lock is held, so none is live. Any
-    other kind of file there is left alone and refused."""
+    """A socket of this person's left by a Harbor that ended without closing it, removed. The
+    service holds its data folder's lock from before the app loads (main), and only the real
+    data folder's service opens this socket; but two homes can share one runtime folder, so a
+    socket that still answers is another Harbor's and is left alone. Any other kind of file, or
+    one of another account's, is left alone too, and refused."""
     try:
         info = os.lstat(where)
     except FileNotFoundError:
         return
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         raise OSError(f"Something that isn't Harbor's is at {where}.")
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(1)
+    try:
+        probe.connect(os.fspath(where))
+    except OSError:
+        pass                                # nobody answers: left behind
+    else:
+        raise OSError(f"Another Harbor is answering phones at {where}.")
+    finally:
+        probe.close()
     os.unlink(where)
 
 
