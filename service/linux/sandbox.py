@@ -792,6 +792,13 @@ def works() -> bool:
     return (_found or check()) is not None
 
 
+def skill_online() -> bool:
+    """Whether a skill's tool gets the internet (ports 53, 80 and 443): only where the proven
+    form can keep it off single ports (skill). Never waits."""
+    form = known()[1]
+    return form is not None and form.ports
+
+
 def full_access_allowed() -> bool:
     """Whether Full access may be offered: only over a sandbox already proven. Never waits:
     it is asked on the service's event loop, and proving is the background check's job."""

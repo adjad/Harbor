@@ -818,6 +818,9 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "connect": {
         "PUT /browser-history": "Only Harbor's own app: its key, as JSON and with no Origin, so no web page can let "
                                 "Harbor read the browsers' history files. search_browser_history stays hidden until then.",
+        "POST /platforms/{platform}/tokens": "Only Harbor's own window, proven by the kernel on its own socket "
+                                              "(caller_is_shell); the app key alone is refused. It saves the "
+                                              "person's own tokens for that app, all or none.",
     },
     # system, files and screen
     "desktop": {

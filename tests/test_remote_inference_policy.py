@@ -14,6 +14,7 @@ from unittest.mock import patch
 if not os.environ.get('HARBOR_HOME') or Path(os.environ['HARBOR_HOME']).resolve() == Path.home()/'.moe':
     raise RuntimeError('Use a fresh disposable HARBOR_HOME for remote-inference synthetic tests')
 
+from tests.platform_test_home import no_keychain
 from service import config
 from service.config import quarantine
 from service.config.endpoints import EndpointConfigurationError
@@ -37,6 +38,7 @@ class RemoteFixture(unittest.TestCase):
         for p in self.patches:
             p.start()
         self.addCleanup(self.cleanup_profile)
+        self.enterContext(no_keychain())    # a start asks whether chat app tokens are saved
 
     def cleanup_profile(self):
         for p in reversed(self.patches):

@@ -16,6 +16,7 @@ import pytest
 # Nothing here touches Harbor's data folder in this process: the child below gets
 # its own scratch HARBOR_HOME.
 from service import build_features
+from service.platforms import base
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -223,6 +224,7 @@ OFF_CHILD = textwrap.dedent('''
             return 0
     proactive_store_module.store = lambda: FakeProactive()
 
+    from service import hostplatform
     from service.assistant import sync_status
     from service.proactive import acting
     from service.tools import action_tools, chat_tools, short_descriptions
@@ -230,7 +232,7 @@ OFF_CHILD = textwrap.dedent('''
     out = {"ids": list(base.PLATFORM_IDS), "or": base.chat_app_names(), "and": base.chat_app_names("and"),
            "whatsapp_source": sync_status.source_status("whatsapp")["state"],
            "shown": list(sync_status.shown_source_ids()), "reason": registry.NOT_CONNECTED_REASON,
-           "adapters": sorted(registry.adapters())}
+           "adapters": sorted(registry.adapters()), "is_linux": hostplatform.IS_LINUX}
     text = [registry.NOT_CONNECTED_REASON, acting.ACTIONS["add_chats"],
             short_descriptions.SHORT["view_chats"], short_descriptions.SHORT["send_chat"]]
     for name in ("view_chats", "send_chat"):
@@ -542,8 +544,9 @@ def test_off_lists_and_offers_only_slack_and_discord(off):
     assert out["adapters"] == ["discord", "slack"]
     assert out["or"] == "Slack or Discord" and out["and"] == "Slack and Discord"
     assert out["view_chats_enum"] == ["slack", "discord"] == out["send_chat_enum"]
-    assert out["reason"] == ("No chat app is connected. Connect Slack or Discord in "
-                             "Harbor's notch › Settings › Apps.")
+    # The child's own platform: the suite may pin this process to the Mac while the child runs as the host.
+    settings = "Harbor's Settings" if out["is_linux"] else "Harbor's notch › Settings › Apps"
+    assert out["reason"] == f"No chat app is connected. Connect Slack or Discord in {settings}."
     for line in out["text"]:
         assert "whatsapp" not in line.casefold(), line
 
@@ -575,9 +578,13 @@ def test_off_routes_refuse_whatsapp(off):
 
 def test_off_tools_say_whatsapp_is_not_in_this_build(off):
     out, _ = off
-    assert out["send"].startswith("(NOT sent — WhatsApp isn't part of this build of Harbor")
+    # Linux says why instead: WhatsApp works only through its Mac app. Both sentences are
+    # written out: this process may be pinned to the Mac while the child runs as the host.
+    absent = ("Harbor can't use WhatsApp on Linux, because it works through WhatsApp's Mac app"
+              if out["is_linux"] else "WhatsApp isn't part of this build of Harbor")
+    assert out["send"].startswith(f"(NOT sent — {absent}")
     assert "Nothing was sent." in out["send"]
-    assert out["view"].startswith("(WhatsApp isn't part of this build of Harbor")
+    assert out["view"].startswith(f"({absent}")
     assert out["unknown_send"] == "(NOT sent — unknown app 'telegram': use slack or discord.)"
 
 
