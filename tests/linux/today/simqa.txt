@@ -28,3 +28,4 @@ tests/test_linux_quit_stops_background.py
 tests/test_linux_unasked_summary_outbound.py
 tests/test_linux_reset_writers.py
 tests/test_linux_settle.py
+tests/test_linux_cloud_words.py
