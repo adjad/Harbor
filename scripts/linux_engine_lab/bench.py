@@ -18,6 +18,9 @@ isolate = runner.isolate
 
 
 def linux(*args, **kwargs):
+    import asyncio
+    import subprocess
+    real = (subprocess.Popen.__init__, asyncio.create_subprocess_exec)
     result = isolate(*args, **kwargs)           # first: nothing may open the real data folder
     from service import hostplatform
     if os.environ.get("LAB_PRETEND_LINUX"):     # to try this file on another computer
@@ -33,7 +36,14 @@ def linux(*args, **kwargs):
     # it lapses and every write asks, so "full" would really measure the default mode.
     from service.linux import sandbox
     from service.safety import policy
-    form = sandbox.check()
+    # The benchmark refuses subprocesses, and proving the sandbox starts bubblewrap: lift that
+    # for the check alone, then put the benchmark's guard back before any case runs.
+    guarded = (subprocess.Popen.__init__, asyncio.create_subprocess_exec)
+    subprocess.Popen.__init__, asyncio.create_subprocess_exec = real
+    try:
+        form = sandbox.check()
+    finally:
+        subprocess.Popen.__init__, asyncio.create_subprocess_exec = guarded
     print(f"sandbox: {sandbox.known()[0]} {form}; {sandbox.why_not() or 'no failures'}", flush=True)
     if form is None or not policy.full_access_offer()[0]:
         raise SystemExit("no proven sandbox here, so Full access would not take effect")
