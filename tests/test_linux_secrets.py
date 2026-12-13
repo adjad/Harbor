@@ -839,6 +839,55 @@ def test_the_slow_part_runs_before_the_file_is_locked(no_ring, crypto, monkeypat
     assert held == [False, False]                          # the old one and the new one, and no third
 
 
+def test_changes_at_the_same_time_derive_their_keys_one_at_a_time(no_ring, crypto, monkeypatch):
+    """Each derivation holds scrypt's memory; two changes must not run theirs side by side."""
+    import threading
+    _file_with_two(monkeypatch)
+    real, lock, now, most = S._passphrase_key, threading.Lock(), [0], [0]
+
+    def derive(passphrase, salt):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.02)
+        try:
+            return real(passphrase, salt)
+        finally:
+            with lock:
+                now[0] -= 1
+    monkeypatch.setattr(S, "_passphrase_key", derive)
+    results = []
+
+    def change(old, new):
+        try:
+            S.change_passphrase(old, new)
+            results.append("changed")
+        except S.SecretsError as e:
+            results.append(type(e).__name__)
+    threads = [threading.Thread(target=change, args=(PASSPHRASE, NEW_PASSPHRASE)),
+               threading.Thread(target=change, args=("not the passphrase at all", NEW_PASSPHRASE + " two")),
+               threading.Thread(target=change, args=(PASSPHRASE, NEW_PASSPHRASE + " three"))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most[0] == 1
+    assert results.count("changed") == 1 and results.count("SecretsLocked") == 2, results
+
+
+def test_a_change_waiting_too_long_to_derive_says_busy(no_ring, crypto, monkeypatch):
+    _file_with_two(monkeypatch)
+    monkeypatch.setattr(S, "CALL_S", 0.05)
+    assert S._DERIVING.acquire(timeout=1)
+    try:
+        with pytest.raises(S.SecretsUnavailable) as caught:
+            S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+        assert str(caught.value) == S.BUSY
+    finally:
+        S._DERIVING.release()
+    S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)                 # nothing was changed or held
+
+
 def test_a_keyring_has_no_passphrase_of_harbor_s_to_change(ring):
     with pytest.raises(S.SecretsError) as caught:
         S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
