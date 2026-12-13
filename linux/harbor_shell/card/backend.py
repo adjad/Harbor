@@ -237,7 +237,8 @@ class Service:
 
     A vault change asked for in Settings waits for the person's yes at the next start: `start` then
     raises an error with `vault_question` (docs/linux/vault.md), and the state is "down" with it. Only
-    Yes or Not now on the card answers, as `start(say, agreed, vault="yes" | "no")`; every other start
+    Yes or Not now on the card answers, as
+    `start(say, agreed, vault="yes" | "no", vault_pending="on" | "off")`; every other start
     passes nothing, so the question only comes back."""
 
     def __init__(self, start: Callable[[Callable[..., None], bool], Any], post: Callable[..., None],
@@ -250,7 +251,7 @@ class Service:
         self._closing = False
         self._again: Callable[[str], Any] | None = None
         self._agreed = False
-        self._vault: str | None = None
+        self._vault: tuple[str, str] | None = None     # the answer, and the change it answers
         self._listening: Stream | None = None
         self.launcher: Any = None
         self.log_tail = ""
@@ -279,7 +280,8 @@ class Service:
         if vault is not None and question != waiting:
             done("The vault question changed. Look at it again before you answer.")
             return
-        self._agreed, self._vault = download, vault
+        self._agreed = download
+        self._vault = (vault, waiting["pending"]) if vault is not None else None
         self._again = done
         self._wake.set()
 
@@ -340,7 +342,9 @@ class Service:
             begun = True
         try:
             # Only an answer is passed on, so a launcher that has no vault question keeps working.
-            self.launcher = self._start(say, agreed, vault=vault) if vault else self._start(say, agreed)
+            # The launcher checks the change again against the one that is waiting when it acts.
+            self.launcher = (self._start(say, agreed, vault=vault[0], vault_pending=vault[1]) if vault
+                             else self._start(say, agreed))
         except Closing:
             return "Harbor is closing."
         except Exception as error:  # noqa: BLE001 - said on the card, not lost on a thread

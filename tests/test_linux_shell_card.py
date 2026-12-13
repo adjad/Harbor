@@ -673,7 +673,7 @@ def test_a_vault_change_waits_for_the_cards_own_yes_and_one_answer_is_for_one_st
     assert answers[1] == "" and service.state() == {"state": "ready", "detail": ""}
     service.restart(answers.append)
     loop.until(lambda: len(answers) == 3)
-    assert calls == [{}, {}, {"vault": "yes"}, {}], "the yes went with one start only"
+    assert calls == [{}, {}, {"vault": "yes", "vault_pending": "on"}, {}], "the yes went with one start only"
     service.close()
 
 
