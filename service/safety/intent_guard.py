@@ -652,7 +652,7 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
             return stop("forget removes one fact at a time; it cannot forget a whole source, topic or everything",
                         "Tell the user Harbor can forget one fact at a time, and offer to forget specific "
                         "facts one by one (they can review memories with /memory).")
-        if why := forget_query_problem(query, named):
+        if why := forget_query_problem(query, named, memories=_memories_with_all):
             return stop(why, f"Call forget again with the words that name the fact in {named!r}, leaving out "
                              "words like my, old or appointment and adding nothing, or ask which fact they mean.")
         return None         # asked for in so many words: the checks below are for other deletions
@@ -686,3 +686,12 @@ def problem(tool, args: dict, prompt: str, *, previous_user: str = "", last_assi
         return stop("the user did not ask for anything to be moved or rescheduled",
                     "Ask before moving anything.")
     return None
+
+
+def _memories_with_all(words) -> list[str]:
+    """The texts of the active memories that have every one of `words` as whole words: the rule
+    forget itself deletes by (service/memory/facts.names_all_terms)."""
+    from service.memory.facts import names_all_terms
+    from service.tools.memory_tools import store
+    query = " ".join(sorted(words))
+    return [row["text"] for row in store.search(query, 1000) if names_all_terms(query, row["text"])]
