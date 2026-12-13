@@ -668,7 +668,23 @@ Provider keys, Google and Microsoft refresh tokens, IMAP and CalDAV passwords an
 to the Secret Service through SecretStorage in the service: `jeepney` for D-Bus plus the compiled
 `cryptography` wheel, both new in the Linux lock. Facts stated to the person instead of hidden:
 
-- The Linux keyring has no per-app access rule: any program running as the person can ask it.
+- **Same-account trust.** The Linux keyring has nothing like the Mac Keychain's per-app access
+  list. Any program running unjailed as the person can ask the Secret Service for every Harbor
+  secret, and can read Harbor's password file once it is unlocked. Harbor does not try to hide
+  its keys from the person's own programs; it keeps them from code it runs for the model:
+  - Keys are read only inside the service (`config/provider_credentials.py` through
+    `linux/secrets.py`). No child gets one on its command line or in its environment, because
+    `credential_pipe.py` removes every key name.
+  - Model-run code (`run_shell`, skills, document readers) runs in harbor-jail, which has no
+    session bus and no keyring socket ("Sandboxing commands, skills and document readers" below).
+  - Harbor's own Python helpers get no session bus either, except two that need it: the portal
+    child (desktop dialogs) and the vault helper (the vault key is in the keyring, which it reads
+    through the Secret Service on the session bus, and its `--prompt` lets the desktop ask the
+    person to unlock a locked keyring, a prompt that also comes over the session bus).
+    `tests/linux/foundation/test_helper_environment.py` fails for any other helper that inherits
+    `DBUS_SESSION_BUS_ADDRESS`.
+  - Desktop programs the service runs on the person's behalf (`gsettings`, `gio launch`, `wpctl`,
+    apps opened by `open_app`) keep the session bus: they are the desktop, not Harbor's code.
 - A provider being present is not the same as usable. The keyring can be locked under autologin, a
   prompt can need a window that does not exist, and KeePassXC and KWallet serve the interface only
   when that option is on. Harbor checks first, waits or prompts, and never fails silently.
