@@ -16,6 +16,10 @@ defaults:
   run:
     shell: bash
 
+env:
+  # The head canary and toolbench measure, with this commit's lab-only files.
+  BENCH_HEAD: 195e2f766a8c5dfa6aa8b88e244a11bfff8d42e9
+
 jobs:
   canary:
     # A commit whose message holds "[focus]" runs only the focused job below.
@@ -26,14 +30,21 @@ jobs:
       fail-fast: false
       matrix:
         model: [0]
-        arm: [full, short]
+        access: [full, default]
         world: [complete]
         shard: [0]
-    name: canary (${{ matrix.arm }}, ${{ matrix.world }}, ${{ matrix.shard }})
+    name: canary (${{ matrix.access }}, ${{ matrix.world }}, ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Use that head's code with this commit's lab files
+        if: ${{ env.BENCH_HEAD != '' }}
+        run: |
+          git checkout --quiet --detach "$BENCH_HEAD"
+          git checkout --quiet "$GITHUB_SHA" -- scripts/linux_engine_lab \
+            scripts/toolbench/cases/heldout.yaml scripts/toolbench/world.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -42,6 +53,23 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --quiet --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Prove the sandbox Full access rests on
+        if: ${{ matrix.access == 'full' }}
+        run: |
+          sudo apt-get install -y -qq bubblewrap > /dev/null
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          home="$(mktemp -d)"
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
+          XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" HARBOR_HOME="$home/.moe" \
+          python3 - <<'PY'
+          from service.linux import sandbox
+          form = sandbox.check()
+          print("sandbox:", sandbox.known()[0], form)
+          print("failures:", sandbox.why_not() or "none")
+          raise SystemExit(0 if form is not None else "the sandbox is not ready, so Full access would not take effect")
+          PY
       - name: Fetch the pinned engine
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"
@@ -71,13 +99,14 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           CANARY: 1
-          ARM: ${{ matrix.arm }}
+          ARM: full
+          LAB_ACCESS: ${{ matrix.access }}
           LAB_WORLD: ${{ matrix.world }}
         run: bash scripts/linux_engine_lab/toolbench.sh "$SHARD" 4
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: canary-${{ matrix.arm }}-${{ matrix.world }}-${{ matrix.shard }}
+          name: canary-${{ matrix.access }}-${{ matrix.world }}-${{ matrix.shard }}
           path: lab-out
           retention-days: 30
 
@@ -90,14 +119,21 @@ jobs:
       max-parallel: 6
       matrix:
         model: [0]
-        arm: [full, short]
+        access: [full, default]
         world: [today, complete]
         shard: [0, 1, 2, 3]
-    name: toolbench (${{ matrix.arm }}, ${{ matrix.world }}, ${{ matrix.shard }})
+    name: toolbench (${{ matrix.access }}, ${{ matrix.world }}, ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Use that head's code with this commit's lab files
+        if: ${{ env.BENCH_HEAD != '' }}
+        run: |
+          git checkout --quiet --detach "$BENCH_HEAD"
+          git checkout --quiet "$GITHUB_SHA" -- scripts/linux_engine_lab \
+            scripts/toolbench/cases/heldout.yaml scripts/toolbench/world.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -106,6 +142,23 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --quiet --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Prove the sandbox Full access rests on
+        if: ${{ matrix.access == 'full' }}
+        run: |
+          sudo apt-get install -y -qq bubblewrap > /dev/null
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          home="$(mktemp -d)"
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
+          XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" HARBOR_HOME="$home/.moe" \
+          python3 - <<'PY'
+          from service.linux import sandbox
+          form = sandbox.check()
+          print("sandbox:", sandbox.known()[0], form)
+          print("failures:", sandbox.why_not() or "none")
+          raise SystemExit(0 if form is not None else "the sandbox is not ready, so Full access would not take effect")
+          PY
       - name: Fetch the pinned engine
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"
@@ -134,13 +187,14 @@ jobs:
       - name: Run
         env:
           SHARD: ${{ matrix.shard }}
-          ARM: ${{ matrix.arm }}
+          ARM: full
+          LAB_ACCESS: ${{ matrix.access }}
           LAB_WORLD: ${{ matrix.world }}
         run: bash scripts/linux_engine_lab/toolbench.sh "$SHARD" 4
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: toolbench-${{ matrix.arm }}-${{ matrix.world }}-${{ matrix.shard }}
+          name: toolbench-${{ matrix.access }}-${{ matrix.world }}-${{ matrix.shard }}
           path: lab-out
           retention-days: 30
 

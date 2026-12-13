@@ -38,15 +38,21 @@ def linux(*args, **kwargs):
     from service.safety import policy
     # The benchmark refuses subprocesses, and proving the sandbox starts bubblewrap: lift that
     # for the check alone, then put the benchmark's guard back before any case runs.
-    guarded = (subprocess.Popen.__init__, asyncio.create_subprocess_exec)
-    subprocess.Popen.__init__, asyncio.create_subprocess_exec = real
-    try:
-        form = sandbox.check()
-    finally:
-        subprocess.Popen.__init__, asyncio.create_subprocess_exec = guarded
-    print(f"sandbox: {sandbox.known()[0]} {form}; {sandbox.why_not() or 'no failures'}", flush=True)
-    if form is None or not policy.full_access_offer()[0]:
-        raise SystemExit("no proven sandbox here, so Full access would not take effect")
+    # LAB_ACCESS=default skips the proof on purpose: the same head in the default mode, to compare.
+    if os.environ.get("LAB_ACCESS", "full") == "full":
+        guarded = (subprocess.Popen.__init__, asyncio.create_subprocess_exec)
+        subprocess.Popen.__init__, asyncio.create_subprocess_exec = real
+        try:
+            form = sandbox.check()
+        finally:
+            subprocess.Popen.__init__, asyncio.create_subprocess_exec = guarded
+        print(f"sandbox: {sandbox.known()[0]} {form}; {sandbox.why_not() or 'no failures'}", flush=True)
+        if form is None or not policy.full_access_offer()[0]:
+            raise SystemExit("no proven sandbox here, so Full access would not take effect")
+    elif policy.full_access_offer()[0]:
+        raise SystemExit("the default-mode arm has Full access in force")
+    else:
+        print("access: default mode (no sandbox proven, on purpose)", flush=True)
     from service.tools.registry import routable_tool_names
     print(f"world {WORLD}: {len(routable_tool_names())} tools; {wording.index_note()}", flush=True)
     return result
