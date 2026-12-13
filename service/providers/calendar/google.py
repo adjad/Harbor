@@ -96,6 +96,14 @@ def providers() -> list["GoogleCalendarProvider"]:
     return [_providers.setdefault(a, GoogleCalendarProvider(a)) for a in accounts]
 
 
+def says_read_only(source_id: str) -> bool:
+    """True when the account this Google event came from had the write scope at its newest
+    calendar list, so the event's stored "not writable" means its calendar (or the event)
+    is someone else's. Without that scope every event is stored "not writable", which says
+    nothing. Reads only what is in memory: no file, keyring or network."""
+    return any(p.could_write and p.owns(source_id) for p in list(_providers.values()))
+
+
 def forget(account: str) -> bool:
     """Drop everything held in memory for an account. True when there was something."""
     provider = _providers.pop(account.strip().lower(), None)
@@ -171,6 +179,7 @@ class GoogleCalendarProvider(CalendarProvider):
         self.key = account_key(self.kind, self.label)
         self._held: _Held | None = None
         self._where: dict[str, str] = {}      # source_id -> the calendar it was read from
+        self.could_write = False              # whether its newest calendar list had the write scope
 
     def owns(self, source_id: str) -> bool:
         return str(source_id).startswith(C._prefix(self.label))
@@ -194,6 +203,7 @@ class GoogleCalendarProvider(CalendarProvider):
 
     async def _calendars(self, http: httpx.AsyncClient) -> list[CalendarInfo]:
         allowed = can_write(self.label)
+        self.could_write = allowed
         out = []
         for c in await C.list_calendars(http, self.label):
             holidays = C.is_holiday_calendar_id(c["id"])

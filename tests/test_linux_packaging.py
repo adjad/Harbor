@@ -903,6 +903,7 @@ def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
     package = _fake_package(tmp_path)
     (home.path / ".moe").mkdir()
     (home.path / ".moe" / "kept.db").write_text("data")
+    (home.path / ".moe.harbor-lock").write_text("")      # One Harbor per data folder; kept too.
     other = home.data / "icons" / "hicolor" / "48x48" / "apps" / "other.png"
     other.parent.mkdir(parents=True)
     other.write_text("someone else's")
@@ -915,7 +916,7 @@ def test_uninstall_removes_everything_but_the_persons_data(home, tmp_path):
     assert (home.path / ".config" / "autostart" / f"{APP}.desktop").is_file()
     result = home.run(package, "--uninstall")
     assert result.returncode == 0, result.stderr
-    assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe/kept.db"]
+    assert home.left() == [".local/share/icons/hicolor/48x48/apps/other.png", ".moe.harbor-lock", ".moe/kept.db"]
 
 
 def test_uninstall_takes_away_the_menu_cache_the_install_made(home, tmp_path):
@@ -1010,6 +1011,7 @@ def test_uninstall_says_what_stays_and_how_to_remove_it(home, tmp_path):
     assert f"gnome-extensions uninstall {gnome.UUID}" in said
     assert (other / "gnome-shell" / "extensions" / gnome.UUID).is_dir()
     assert f"  {home.path}/.moe\n" in said and f"  {home.path}/.config/harbor\n" in said
+    assert f"  {home.path}/.moe.harbor-lock (empty;" in said
 
 
 def _extension_copy(home) -> Path:

@@ -806,9 +806,19 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
         "DELETE /providers/notes": "The person's own choice: forgets the folder and never touches a file in it.",
     },
     # mail and contacts
-    "mail": set(),
+    "mail": {
+        "POST /providers/mail/google/pasted":
+            "Only the card, with this launch's app key and its own JSON, may finish the Google sign-in the "
+            "person started; the address must carry that sign-in's own secret state, and it works once.",
+        "PUT /providers/mail/aliases/{account}":
+            "Only the card, with this launch's app key and its own JSON, may set a connected account's other "
+            "addresses; each email still needs its own approval, and no address can belong to two accounts.",
+    },
     # messages, browser and phone
-    "connect": set(),
+    "connect": {
+        "PUT /browser-history": "Only Harbor's own app: its key, as JSON and with no Origin, so no web page can let "
+                                "Harbor read the browsers' history files. search_browser_history stays hidden until then.",
+    },
     # system, files and screen
     "desktop": {
         "POST /desktop/look": "The card asks for it, with this launch's app key, and it is refused with "

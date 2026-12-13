@@ -84,11 +84,13 @@ class AskView(Gtk.Box):
         self.retry = w.button("Retry", self._restart, "small")
         self.vault_slot = w.vbox()          # the vault question, with the only two buttons that answer it
         self._vault_shown: Any = None
+        self.lock_slot = w.vbox()           # the locked vault's unlock box, the only thing that unlocks it
+        self._lock_shown: Any = None
         self.keys = w.label("", "footnote", tone="muted", wrap=False)
         w.classes(self.keys, "h-keys")
         w.pack(self, w.hbox(self.switcher, w.spacer(), self.hint), self.banner, self.composer, self.hearing,
                self.commands, w.divider(), self.home, self.talk,
-               self.vault_slot, w.hbox(self.dot, self.state, self.retry, w.spacer(), self.keys, spacing=6))
+               self.vault_slot, self.lock_slot, w.hbox(self.dot, self.state, self.retry, w.spacer(), self.keys, spacing=6))
 
     def _abilities(self, _event: Any = None) -> None:
         """The service says what this computer can do once it has started."""
@@ -137,6 +139,7 @@ class AskView(Gtk.Box):
         self._in_sight("approval", self.model.pending, self.card_slot)
         self._in_sight("draft", self.model.draft, self.draft_slot)
         self._in_sight("vault", self.model.vault, self.vault_slot)
+        self._in_sight("lock", self.model.lock, self.lock_slot)
 
     def _in_sight(self, which: str, card: Any, slot: Gtk.Box) -> None:
         """No yes counts until the card has been on the screen for a moment."""
@@ -162,7 +165,7 @@ class AskView(Gtk.Box):
         if event.get("state") != "ready":
             self.voice.speaking = False
         self.model.service_changed(event.get("state", "starting"), event.get("detail", ""), event.get("download_gb"),
-                                   event.get("vault_question"))
+                                   event.get("vault_question"), event.get("vault_locked"))
 
     def _restart(self) -> None:
         """The Retry button, which says Download when that is what it does. It never answers the vault."""
@@ -173,7 +176,7 @@ class AskView(Gtk.Box):
             if problem:
                 self.ctx.notice(problem, bad=True)
 
-        if self.model.vault:
+        if self.model.vault or self.model.lock:
             done("")
         elif self.model.download_gb:
             self.ctx.shell.restart_service(done, download=True)
@@ -342,15 +345,19 @@ class AskView(Gtk.Box):
                  "down": m.service_detail or "Harbor's service isn't running"}[m.service]
         tone = {"ready": "ok", "starting": "warn", "down": "warn" if m.download_gb else "bad"}[m.service]
         ask = m.vault if m.service == "down" else None
+        lock = m.lock if m.service == "down" else None
         if ask:
             words, tone = "Harbor is waiting for your answer", "warn"
+        elif lock:
+            words, tone = "Harbor's vault is locked", "warn"
         self._draw_vault(ask)
+        self._draw_lock(lock)
         if m.service == "ready" and m.busy:
             words, tone = "Working", "primary"
         self.state.set_text(words)
         for each in ("ok", "warn", "bad", "primary"):
             w.toggle_class(self.dot, f"h-{each}", each == tone)
-        self.retry.set_visible(m.service == "down" and not ask)
+        self.retry.set_visible(m.service == "down" and not ask and not lock)
         w.set_title(self.retry, f"Download {m.download_gb:.1f} GB" if m.download_gb else "Retry")
 
     def _draw_vault(self, ask: Any) -> None:
@@ -373,6 +380,47 @@ class AskView(Gtk.Box):
             box.yes = [no, yes]      # both wait: Not now drops the request, which is an answer too
             self.vault_slot.append(box)
         self._in_sight("vault", ask, self.vault_slot)
+
+    def _draw_lock(self, lock: Any) -> None:
+        """A new box for each time Harbor asks, so what was typed for the last one never goes with the
+        next. The fields hide what is typed, and are emptied as soon as it is sent."""
+        if lock is self._lock_shown:
+            return
+        self._lock_shown = lock
+        w.clear(self.lock_slot)
+        if lock is not None:
+            recovery = lock.needs == "recovery"
+            first = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
+            first.props.placeholder_text = "Recovery key" if recovery else "Your password file's passphrase"
+            w.spoken(first, first.props.placeholder_text)
+            fields = [first]
+            if recovery and lock.passphrase_too:
+                second = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
+                second.props.placeholder_text = "Your password file's passphrase"
+                w.spoken(second, second.props.placeholder_text)
+                fields.append(second)
+
+            def send() -> None:
+                typed = [field.get_text() for field in fields]
+                if self.model.unlock(typed[0], typed[1] if len(typed) > 1 else None, of=lock):
+                    for field in fields:
+                        field.set_text("")
+
+            for field in fields:
+                field.connect("activate", lambda _field: send())
+            opens = w.button("Open", send, "primary")
+            opens.set_receives_default(False)
+            opens.set_focus_on_click(False)
+            other = (w.button("Use the recovery key instead", lambda: self.model.use_recovery_key(of=lock))
+                     if lock.recovery and not recovery else None)
+            words = self.model.service_detail
+            box = w.card(w.label("Harbor's vault is locked", "callout", weight="semibold"),
+                         w.label(words, "footnote", tone="secondary") if words else None,
+                         *fields, w.hbox(other, w.spacer(), opens), style="ready")
+            w.spoken(box, f"Harbor's vault is locked. {words}".strip())
+            box.yes = [opens]
+            self.lock_slot.append(box)
+        self._in_sight("lock", lock, self.lock_slot)
 
     def _suggestions(self, box: Gtk.Box, questions: list[str]) -> None:
         for i in range(0, len(questions), 2):

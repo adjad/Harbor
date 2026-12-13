@@ -427,6 +427,41 @@ def reader_checks(home: Path) -> None:
         check("a reader's memory is limited", str(error) != documents.TOO_SLOW, error)
 
 
+def speech_checks(home: Path, data: Path) -> None:
+    """A speech worker (service/linux/voice): its model to read, nothing else of Harbor's or the
+    person's, nothing to write, no network, and no limit on processor time."""
+    from service.linux import sandbox
+    model = data / "models" / "invented-speech"
+    model.mkdir(parents=True, exist_ok=True)
+    (model / "tokens.txt").write_text("invented tokens")
+    code = ("import json,os,socket\nout={}\n"
+            "def t(n,f):\n  try: f(); out[n]=True\n  except Exception: out[n]=False\n"
+            f"t('reads its model',lambda:open({str(model / 'tokens.txt')!r}).read())\n"
+            f"t('NOT Harbor data',lambda:open({str(data / 'act_for_me.json')!r}).read())\n"
+            f"t('NOT a keyring',lambda:open({str(home / '.local/share/keyrings/login.keyring')!r}).read())\n"
+            f"t('NOT a key',lambda:open({str(home / '.ssh/id_test')!r}).read())\n"
+            f"t('NOT a document',lambda:open({str(home / 'Documents/note.txt')!r}).read())\n"
+            f"t('NOT writing its model',lambda:open({str(model / 'new')!r},'w').write('x'))\n"
+            "t('NOT writing elsewhere',lambda:open('/var/tmp/harbor-speech','w').write('x'))\n"
+            "t('NOT a socket',lambda:socket.socket())\n"
+            "print(json.dumps(out))")
+    command = sandbox.speech([sys.executable, "-I", "-c", code], read=[model])
+    order = json.loads(os.pread(command.order.fileno(), 1 << 20, 0))["policy"]
+    done = started(command)
+    try:
+        got = json.loads(done.stdout)
+    except ValueError:
+        got = {"output": done.stdout, "error": done.stderr}
+    wrong = {name: value for name, value in got.items() if value is not (not name.startswith("NOT"))}
+    check("a speech worker reads its model and nothing else, with no network", not wrong and len(got) == 8, got)
+    check("and has no limit on processor time", order["cpu"] == 0 and order["memory"] > 0, order)
+    try:
+        sandbox.speech(["/bin/true"], read=[data])
+        check("a speech worker is never given Harbor's whole folder", False, data)
+    except ValueError:
+        check("a speech worker is never given Harbor's whole folder", True)
+
+
 def archive_checks(home: Path, data: Path, form) -> None:
     """The archive for one person puts Harbor's program in a folder the sandbox hides."""
     store = home / ".local/share/harbor"
@@ -500,6 +535,11 @@ def refusals(data: Path) -> None:
     facts = sandbox._facts
     sandbox._facts = lambda: (0, False, [])
     check("no form is found", sandbox.check() is None)
+    try:
+        sandbox.speech(["/bin/true"], read=[])
+        check("a speech worker is refused too", False, "a command was made")
+    except sandbox.Unavailable:
+        check("a speech worker is refused too", True)
     check("Full access isn't offered", sandbox.full_access_allowed() is False)
     ran = Path.home() / "ran"
     commands = ["find ~ -name 'act_for_me*' -exec cat {} +", "cat /h*/*/.local/share/*/*/act_for_me*",
@@ -590,6 +630,7 @@ def main() -> int:
                 port_checks(home, form)
                 skill_checks(home, data)
                 reader_checks(home)
+                speech_checks(home, data)
                 archive_checks(home, data, form)
                 listed("")                  # last: it installs a skill in Harbor's data
     finally:

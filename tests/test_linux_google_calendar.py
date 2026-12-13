@@ -883,6 +883,51 @@ def test_the_mac_never_reaches_the_provider(cloud, accounts, linux, monkeypatch)
     assert linux.hub.asked == 0
 
 
+def prep_marks(store):
+    with store.transaction(write=False) as db:
+        rows = [dict(r) for r in db.execute("SELECT id, source, source_id FROM commitments")]
+    return {r["source_id"].rsplit(":", 1)[1]: bool(r.get("calendar_read_only"))
+            for r in store.mark_read_only_calendars(rows)}
+
+
+def read_into(store, provider):
+    store.sync_source("calendar", run(provider.read(START, END)).items)
+
+
+def test_prep_keeps_to_calendars_the_person_can_change(cloud, linux, mine):
+    cloud.calendar(TEAM, accessRole="reader")
+    cloud.add(timed("solo", "Dentist", TEN))
+    cloud.add(timed("sync", "Team sync", TEN + 7200), TEAM)
+    read_into(linux.store, mine)
+    assert prep_marks(linux.store) == {"solo": False, "sync": True}
+
+
+def test_without_the_write_scope_prep_marks_no_google_event(cloud, accounts, linux, mine):
+    accounts[ME]["scopes"].remove(google.WRITE_SCOPE)
+    cloud.calendar(TEAM, accessRole="reader")
+    cloud.add(timed("solo", "Dentist", TEN))
+    cloud.add(timed("sync", "Team sync", TEN + 7200), TEAM)
+    read_into(linux.store, mine)
+    assert prep_marks(linux.store) == {"solo": False, "sync": False}, "every one says not writable"
+
+
+def test_prep_marks_on_a_mac_are_unchanged(cloud, linux, mine, monkeypatch):
+    cloud.calendar(TEAM, accessRole="reader")
+    cloud.add(timed("sync", "Team sync", TEN + 7200), TEAM)
+    read_into(linux.store, mine)
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(google, "says_read_only", lambda _sid: pytest.fail("Linux only"))
+    assert prep_marks(linux.store) == {"sync": False}
+
+
+def test_says_read_only_asks_nothing_slow(cloud, mine, monkeypatch):
+    run(mine.read(START, END))
+    monkeypatch.setattr(google, "can_write", lambda *_: pytest.fail("read the accounts"))
+    monkeypatch.setattr(G, "connected_accounts", lambda *_a, **_k: pytest.fail("read the accounts"))
+    assert google.says_read_only(sid("x")) and not google.says_read_only(f"gcal:{OTHER}:x")
+    assert not google.says_read_only("caldav:x")
+
+
 def test_a_block_harbor_wrote_on_a_mac_is_day_s_not_a_meeting(cloud, mine):
     event = timed("solo", "Study: graphs", TEN)
     event["description"] = "Added by Harbor: harbor-day://block/mac-1/study-block:9\nmore"

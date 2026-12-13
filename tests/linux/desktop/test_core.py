@@ -1,6 +1,7 @@
 """Session detection, D-Bus values, window choice and the Linux tool wording."""
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
@@ -49,6 +50,39 @@ def test_a_program_gets_its_arguments_as_they_are_and_never_raises():
     assert proc.run(["harbor-no-such-program"]).code == 127
     assert proc.run([sys.executable, "a\0b"]).code == 127
     assert proc.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.1).code == 124
+
+
+# Names only: an environment is never printed or compared by value, even when a test fails.
+_NAMES = "import os, sys; sys.stdout.write(' '.join(sorted(os.environ)))"
+_INVENTED = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/invented/bus", "HARBOR_INVENTED_TOKEN": "invented",
+             "DISPLAY": ":7", "XAUTHORITY": "/invented/Xauthority"}
+
+
+def test_a_clean_environment_replaces_the_services_own(monkeypatch):
+    for name, value in _INVENTED.items():
+        monkeypatch.setenv(name, value)
+    names = set(proc.run([sys.executable, "-c", _NAMES], clean_env=proc.helper_env()).out.split())
+    assert "DBUS_SESSION_BUS_ADDRESS" not in names
+    assert "HARBOR_INVENTED_TOKEN" not in names
+    assert {"DISPLAY", "XAUTHORITY"} <= names
+    # The operating system may add its own (macOS adds a text-encoding one), and the Mac's test
+    # guard puts itself back into every child Python it starts; nothing else of the service's.
+    guard = {"PYTHONPATH"} if "HGUARD_REAL_HOME" in os.environ else set()
+    assert not {n for n in names - set(proc.HELPER_ENV_NAMES) - guard
+                if not n.startswith(("__CF", "HGUARD_"))}
+    # env= still lays a few names over the whole environment.
+    names = set(proc.run([sys.executable, "-c", _NAMES], env={"HARBOR_EXTRA": "1"}).out.split())
+    assert {"DBUS_SESSION_BUS_ADDRESS", "HARBOR_EXTRA"} <= names
+
+
+def test_the_helper_environment_keeps_only_what_x11_needs(monkeypatch):
+    for name, value in _INVENTED.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("LC_ALL", raising=False)
+    kept = proc.helper_env()
+    assert set(kept) <= set(proc.HELPER_ENV_NAMES)
+    assert {"DISPLAY", "XAUTHORITY"} <= set(kept) and "LC_ALL" not in kept
+    assert kept["DISPLAY"] == ":7"
 
 
 class Desk(windows.Backend):
@@ -179,7 +213,7 @@ def test_harbor_doctor_only_looks(area, tmp_path):
         "print('service.tools' in sys.modules)\n")
     home = tmp_path / "home"
     home.mkdir()
-    kept = {name: os.environ[name] for name in ("PYTHONPATH", "HARBOR_GUARD_REAL_HOME") if name in os.environ}
+    kept = {name: os.environ[name] for name in ("PYTHONPATH", "HGUARD_REAL_HOME") if name in os.environ}
     done = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, timeout=60,
                           cwd=Path(__file__).parents[3],
                           env={**kept, "PATH": str(tmp_path / "none"), "HOME": str(home),

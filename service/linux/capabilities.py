@@ -70,7 +70,7 @@ OWNERS: dict[str, tuple[str, ...]] = {
     "contacts": ("lookup_contact", "list_contacts", "contact_dates", "manage_contacts"),
     "messages": ("view_messages", "summarize_messages", "draft_message", "send_message", "read_message_attachments",
                  "schedule_send", "cancel_scheduled_send", "list_scheduled_sends"),
-    "browser": ("search_browser_history",),
+    "browser": ("search_browser_history", "read_browser_page", "browser_action"),
     "today": ("daily_brief", "get_my_day_plan", "get_recent_activity", "collect_task_evidence", "search_coverage",
               "predict_my_day", "my_patterns", "correct_pattern", "describe_me"),
     "study": ("study_make", "study_slides"),
@@ -81,6 +81,12 @@ OWNERS: dict[str, tuple[str, ...]] = {
     "screen": ("screen_capture",),
     "security": ("run_shell", "use_skill", "create_tool", "harbor_skills"),
 }
+
+# Owned tools that a build may leave out of the registry altogether, rather than hide: they
+# are registered only when the build turns them on (the browser link,
+# service.build_features.browser_link_enabled()). A file may still declare them; with the
+# switch off there is simply no such tool to offer or hide.
+BUILD_SWITCHED: frozenset[str] = frozenset({"read_browser_page", "browser_action"})
 
 # The tools no area owns. They need only the network, files where Harbor already reads,
 # or Harbor's own stores, so they work on Linux as on a Mac, each with any limit it states
