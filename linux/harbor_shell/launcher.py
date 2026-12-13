@@ -395,12 +395,14 @@ VAULT_LOCKED = {
     "passphrase": "Enter your password file's passphrase to open Harbor's vault.",
     "recovery": "Enter Harbor's recovery key to open its vault.",
 }
-# After an unlock that didn't open it; the helper's own sentence is used instead when it is plain.
+# After an unlock that didn't open it. Always these: the helper's own sentence could quote it.
 VAULT_WRONG = {
     "passphrase": "That passphrase didn't open your password file.",
     "recovery": "That recovery key didn't open Harbor's vault.",
 }
 VAULT_UNLOCK_SHAPE = "That can't be used to open Harbor's vault. Type it again."
+# Far above any passphrase or key, and small enough that writing it to the helper never waits.
+UNLOCK_MAX_BYTES = 4096
 VAULT_FAILED = "Harbor couldn't open its vault."
 STOPPED = "Harbor was closed while it was starting."
 # How long stop() waits for `unmount`, which it runs holding _stop_lock. Past it the helper is
@@ -436,16 +438,17 @@ def _unlock_lines(unlock) -> tuple[str, tuple[str, ...]]:
     `recover` reads the key and then, with --passphrase, the passphrase; `mount` the passphrase
     alone. Raises VaultLocked, never with what was typed, for anything else."""
     def typed(value) -> bool:
-        return isinstance(value, str) and bool(value.strip()) and "\n" not in value and "\r" not in value
+        return (isinstance(value, str) and bool(value.strip()) and "\n" not in value and "\r" not in value
+                and len(value.encode("utf-8", "replace")) <= UNLOCK_MAX_BYTES)
     if isinstance(unlock, tuple) and len(unlock) == 2 and unlock[0] == "passphrase" and typed(unlock[1]):
         return "mount", (unlock[1],)
     if (isinstance(unlock, tuple) and len(unlock) == 3 and unlock[0] == "recovery" and typed(unlock[1])
             and (unlock[2] is None or typed(unlock[2]))):
         return "recover", tuple(value for value in unlock[1:] if value is not None)
     kind = unlock[0] if isinstance(unlock, tuple) and unlock and unlock[0] in VAULT_WRONG else "passphrase"
-    raise VaultLocked(VAULT_UNLOCK_SHAPE, kind, recovery=kind == "recovery",
-                      passphrase_too=kind == "recovery" and isinstance(unlock, tuple) and len(unlock) == 3
-                      and unlock[2] is not None)
+    too = kind == "recovery" and isinstance(unlock, tuple) and len(unlock) == 3 and unlock[2] is not None
+    unlock = None                           # not left in this frame, which the error's traceback keeps
+    raise VaultLocked(VAULT_UNLOCK_SHAPE, kind, recovery=kind == "recovery", passphrase_too=too)
 
 
 INNER_LOCK = ".harbor-lock"     # Reset Harbor keeps it (service/linux/data_lock.py)
@@ -697,6 +700,8 @@ class Launcher:
         except BaseException:
             self.stop()
             raise
+        finally:
+            unlock = None                       # not left in this frame, which an error's traceback keeps
 
     def _refuse_if_stopped(self) -> None:
         """Called under _stop_lock, right before anything is made or started."""
@@ -711,8 +716,10 @@ class Launcher:
     def _open_vault(self, unlock: tuple | None = None) -> None:
         if not self._vault_applies():
             return                                  # nothing to unlock either
-        command, typed = ("mount", ()) if unlock is None else _unlock_lines(unlock)
-        unlock = None
+        try:
+            command, typed = ("mount", ()) if unlock is None else _unlock_lines(unlock)
+        finally:
+            unlock = None
         # The passphrase, kept only for this call: every run of the helper is a new process, and
         # Harbor's password file is locked again in each.
         passphrase = typed[-1] if command == "mount" and typed else typed[1] if len(typed) == 2 else None
@@ -746,7 +753,11 @@ class Launcher:
     def _mounted(self, answer: dict, sent: tuple[str, bool] = ("mount", False)) -> dict:
         """A mount's answer, checked. Fails closed: a vault that is on but not open (a move cut
         short that wasn't finished, say) starts nothing."""
-        self._check(answer, sent)
+        try:
+            self._check(answer, sent)
+        except LaunchError:
+            answer = None                       # the helper's text may quote what was typed
+            raise
         opened = answer.get("open") is True
         with self._stop_lock:
             self._vault_open = self._vault_open or opened
@@ -772,9 +783,8 @@ class Launcher:
             # or a recovery key that was. A recovery key after a passphrase lock needs the
             # passphrase with it again, since the next helper is a new process.
             wrong = (needs == "passphrase" and with_passphrase) or (needs == "recovery" and command == "recover")
-            message = answer.get("message") if wrong else None
-            plain = isinstance(message, str) and 0 < len(message.strip()) <= 200 and message.strip()[-1] in ".!?"
-            raise VaultLocked(message.strip() if plain else VAULT_WRONG[needs] if wrong else VAULT_LOCKED[needs],
+            answer = None                       # not kept in the error's traceback: it may quote what was typed
+            raise VaultLocked(VAULT_WRONG[needs] if wrong else VAULT_LOCKED[needs],
                               needs, recovery=recovery or needs == "recovery",
                               passphrase_too=needs == "recovery" and with_passphrase)
         message = answer.get("message")
@@ -801,6 +811,7 @@ class Launcher:
                                          close_fds=True, start_new_session=True, umask=PRIVATE_UMASK)
         except OSError as error:
             self._settled(mounting)
+            lines = ()
             # strerror only: str(error) may name the command it ran.
             raise LaunchError(f"{VAULT_FAILED} ({error.strerror})" if error.strerror else VAULT_FAILED) from None
         if lines:

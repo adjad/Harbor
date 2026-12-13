@@ -21,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "linux"))
 
 from harbor_shell import cli, launcher  # noqa: E402
-from harbor_shell.launcher import (LaunchError, Launcher, Settings, VAULT_LOCKED, VAULT_UNLOCK_SHAPE,  # noqa: E402
-                                   VAULT_WRONG, VaultLocked)
+from harbor_shell.launcher import (LaunchError, Launcher, Settings, UNLOCK_MAX_BYTES, VAULT_LOCKED,  # noqa: E402
+                                   VAULT_UNLOCK_SHAPE, VAULT_WRONG, VaultLocked)
 
 # Invented. The quote, backslash and accents make the JSON and repr spellings differ from it.
 PASSPHRASE = 'Invented "harbor" phrase\\42 Ünï'
@@ -122,17 +122,30 @@ def spellings(value: str) -> set[str]:
 
 
 def nowhere(where: Folders, record: Path, *texts: str) -> None:
-    """No typed value in any file under the test's folders (record/typed aside: the test's own
-    note of stdin) or in the texts. Says which file or text, never the value."""
+    """No typed value in any file under the test's folders or in the texts. record/typed (the
+    note of stdin) and record/plan.json (the stand-in's answers, which may quote it on purpose)
+    are the test's own. Says which file or text, never the value."""
     forms = spellings(PASSPHRASE) | spellings(KEY)
     files = [path for folder in where for path in sorted(folder.rglob("*")) if path.is_file()]
     assert any(path.name == "vault.log" for path in files) or not (record / "calls").exists()
     for path in files:
-        if path != record / "typed":
+        if path not in (record / "typed", record / "plan.json"):
             content = path.read_bytes().decode("utf-8", "replace")
             assert not any(form in content for form in forms), f"a typed value is in {path.name}"
     for number, text in enumerate(texts):
         assert not any(form in text for form in forms), f"a typed value is in text {number}"
+
+
+def frames(error: BaseException) -> list[str]:
+    """What Harbor's frames in the error's traceback still hold: they live as long as the
+    error. The test's own frames, like the card's, hold what they passed and are not looked at."""
+    held, trace, ours = [], error.__traceback__, str(ROOT / "linux" / "harbor_shell")
+    while trace is not None:
+        if trace.tb_frame.f_code.co_filename.startswith(ours):
+            held.append(repr(dict(trace.tb_frame.f_locals)))
+        trace = trace.tb_next
+    assert held, "no frame of Harbor's in the traceback"
+    return held
 
 
 def everything(error, one: Launcher, said: list[str], caplog) -> tuple[str, ...]:
@@ -166,10 +179,13 @@ def test_what_was_typed_reaches_the_helper_on_stdin_and_nowhere_else(vault, unlo
      {"needs": "keyring", "recovery": False, "passphrase_too": False}, VAULT_LOCKED["keyring"]),
     ({"ok": False, "code": "key_missing", "message": "Invented.", "recovery": True}, None,
      {"needs": "recovery", "recovery": True, "passphrase_too": False}, VAULT_LOCKED["recovery"]),
-    # A wrong passphrase: the helper's own sentence when it is plain, else the launcher's.
+    # A wrong passphrase: the launcher's own sentence, never the helper's, which could quote it.
     ({"ok": False, "code": "key_unreadable", "message": "That passphrase didn't open the invented file.",
       "recovery": True, "needs": "passphrase"}, ("passphrase", PASSPHRASE),
-     {"needs": "passphrase", "recovery": True, "passphrase_too": False}, "That passphrase didn't open the invented file."),
+     {"needs": "passphrase", "recovery": True, "passphrase_too": False}, VAULT_WRONG["passphrase"]),
+    ({"ok": False, "code": "key_unreadable", "message": f"Wrong: {PASSPHRASE}.", "recovery": True,
+      "needs": "passphrase"}, ("passphrase", PASSPHRASE),
+     {"needs": "passphrase", "recovery": True, "passphrase_too": False}, VAULT_WRONG["passphrase"]),
     ({"ok": False, "code": "key_unreadable", "message": "errno 5 at /invented/path", "recovery": False,
       "needs": "passphrase"}, ("passphrase", PASSPHRASE),
      {"needs": "passphrase", "recovery": False, "passphrase_too": False}, VAULT_WRONG["passphrase"]),
@@ -179,13 +195,16 @@ def test_what_was_typed_reaches_the_helper_on_stdin_and_nowhere_else(vault, unlo
     # A wrong recovery key, with and without the passphrase.
     ({"ok": False, "code": "wrong_key", "message": "That key doesn't open the invented vault.", "recovery": True},
      ("recovery", KEY, None),
-     {"needs": "recovery", "recovery": True, "passphrase_too": False}, "That key doesn't open the invented vault."),
+     {"needs": "recovery", "recovery": True, "passphrase_too": False}, VAULT_WRONG["recovery"]),
+    ({"ok": False, "code": "wrong_key", "message": f"No such key {KEY}.", "recovery": True},
+     ("recovery", KEY, PASSPHRASE),
+     {"needs": "recovery", "recovery": True, "passphrase_too": True}, VAULT_WRONG["recovery"]),
     ({"ok": False, "code": "wrong_key", "message": "", "recovery": True}, ("recovery", KEY, PASSPHRASE),
      {"needs": "recovery", "recovery": True, "passphrase_too": True}, VAULT_WRONG["recovery"]),
     # A wrong passphrase given with the key: the passphrase is asked for.
     ({"ok": False, "code": "key_unreadable", "message": "Invented, wrong.", "recovery": True, "needs": "passphrase"},
      ("recovery", KEY, PASSPHRASE),
-     {"needs": "passphrase", "recovery": True, "passphrase_too": False}, "Invented, wrong."),
+     {"needs": "passphrase", "recovery": True, "passphrase_too": False}, VAULT_WRONG["passphrase"]),
 ])
 def test_a_locked_vault_says_what_it_needs_and_starts_nothing(vault, answer, unlock, locked, said, caplog):
     run, record, where = vault
@@ -193,7 +212,7 @@ def test_a_locked_vault_says_what_it_needs_and_starts_nothing(vault, answer, unl
     assert isinstance(error, VaultLocked)
     assert error.vault_locked == locked and str(error) == said
     assert len(calls(record)) == 1 and not one.service and not one.engine
-    nowhere(where, record, *everything(error, one, heard, caplog))
+    nowhere(where, record, *everything(error, one, heard, caplog), *frames(error))
 
 
 def test_a_turn_on_gets_the_passphrase_again_for_its_own_run(vault, caplog):
@@ -224,6 +243,8 @@ def test_a_turn_on_that_needs_the_passphrase_asks_for_it(vault):
     (("recovery", KEY), "recovery"), (("recovery", "", PASSPHRASE), "recovery"),
     (("recovery", KEY, PASSPHRASE + "\r"), "recovery"), (("keyring", PASSPHRASE), "passphrase"),
     ([PASSPHRASE], "passphrase"), (PASSPHRASE, "passphrase"),
+    (("passphrase", PASSPHRASE + "x" * UNLOCK_MAX_BYTES), "passphrase"),
+    (("recovery", KEY, "é" * (UNLOCK_MAX_BYTES // 2 + 1)), "recovery"),
 ])
 def test_an_unlock_of_the_wrong_shape_runs_nothing_and_never_echoes(vault, unlock, needs, caplog):
     run, record, where = vault
@@ -231,7 +252,7 @@ def test_an_unlock_of_the_wrong_shape_runs_nothing_and_never_echoes(vault, unloc
     assert isinstance(error, VaultLocked) and str(error) == VAULT_UNLOCK_SHAPE
     assert error.vault_locked["needs"] == needs
     assert calls(record) == []
-    nowhere(where, record, *everything(error, one, said, caplog))
+    nowhere(where, record, *everything(error, one, said, caplog), *frames(error))
 
 
 def test_another_data_folder_has_no_vault_to_unlock(vault, tmp_path):
@@ -284,6 +305,47 @@ def test_a_terminal_asks_nothing_for_the_keyring_or_without_a_terminal(terminal,
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
     assert cli._typed_unlock(_locked("passphrase")) is None
     assert asked == []
+
+
+def test_a_terminal_tries_each_of_its_three_answers(terminal, monkeypatch):
+    asked, answers = terminal
+    answers.extend(["first invented", "second invented", "third invented", "never asked"])
+    tried: list[object] = []
+
+    class Locked:
+        def __init__(self, settings, **kwargs):
+            pass
+
+        def start(self, **kwargs):
+            tried.append(kwargs.get("unlock"))
+            raise VaultLocked(VAULT_WRONG["passphrase"], "passphrase", recovery=False)
+    monkeypatch.setattr(cli, "Launcher", Locked)
+    monkeypatch.setattr(cli, "settings_from_layout", lambda *a, **k: object())
+    with pytest.raises(LaunchError) as refused:
+        cli._start(object(), {}, say=lambda _line: None)
+    assert str(refused.value) == cli.TOO_MANY_TRIES
+    assert tried == [None, ("passphrase", "first invented"), ("passphrase", "second invented"),
+                     ("passphrase", "third invented")]
+    assert len(asked) == cli.UNLOCK_TRIES == 3
+
+
+def test_a_terminal_stops_asking_once_it_opens(terminal, monkeypatch):
+    asked, answers = terminal
+    answers.extend(["first invented", "second invented"])
+    tried: list[object] = []
+
+    class OpensSecond:
+        def __init__(self, settings, **kwargs):
+            pass
+
+        def start(self, **kwargs):
+            tried.append(kwargs.get("unlock"))
+            if len(tried) < 3:
+                raise VaultLocked(VAULT_LOCKED["passphrase"], "passphrase", recovery=False)
+    monkeypatch.setattr(cli, "Launcher", OpensSecond)
+    monkeypatch.setattr(cli, "settings_from_layout", lambda *a, **k: object())
+    assert isinstance(cli._start(object(), {}, say=lambda _line: None), OpensSecond)
+    assert len(tried) == 3 and len(asked) == 2
 
 
 def test_the_window_passes_its_unlock_to_that_one_start(monkeypatch, tmp_path):

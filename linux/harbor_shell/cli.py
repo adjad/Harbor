@@ -117,18 +117,24 @@ def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
             raise ModelMissing(asset.size / 1e9)
         ensure_model(layout, environ, say, dest=dest)
     # A terminal has no window to ask the vault's question in: it keeps waiting (VAULT_WAITING).
-    # A locked vault is asked about here, in the terminal, a few times at most.
-    unlock = None
-    for _ in range(UNLOCK_TRIES):
-        launcher = Launcher(settings, say=say, vault="later", prepare_model=prepare_model)
-        try:
-            launcher.start(**({} if unlock is None else {"unlock": unlock}))
-            return launcher
-        except VaultLocked as locked:
-            unlock = _typed_unlock(locked, say)
-            if unlock is None:
-                raise
-    raise LaunchError(TOO_MANY_TRIES)
+    # A locked vault is asked about here, in the terminal: UNLOCK_TRIES times, each one tried.
+    unlock, tries = None, 0
+    try:
+        while True:
+            launcher = Launcher(settings, say=say, vault="later", prepare_model=prepare_model)
+            try:
+                launcher.start(**({} if unlock is None else {"unlock": unlock}))
+                return launcher
+            except VaultLocked as locked:
+                unlock = None
+                if tries == UNLOCK_TRIES:
+                    raise LaunchError(TOO_MANY_TRIES) from None
+                unlock = _typed_unlock(locked, say)
+                if unlock is None:
+                    raise
+                tries += 1
+    finally:
+        unlock = None
 
 
 UNLOCK_TRIES = 3
