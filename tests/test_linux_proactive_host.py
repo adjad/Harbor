@@ -468,3 +468,25 @@ def test_the_mac_still_asks_id_for_your_name(mac, monkeypatch):
     monkeypatch.setattr(identity, "_full_name", None)
     monkeypatch.setattr(subprocess, "run", lambda args, **k: types.SimpleNamespace(stdout="Ada Lovelace\n" if args == ["id", "-F"] else ""))
     assert identity.user_name() == "Ada Lovelace"
+
+
+def test_the_host_imports_no_writer_and_only_asks_the_executors():
+    """host.py names the calendar kinds only to choose a sentence (test_proactive_auto_add lists it): it imports
+    nothing that writes, and of the shell's executors it only asks whether a kind is there and ready."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(host.__file__).read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported |= {f"{node.module}.{a.name}" for a in node.names} | {node.module or ""}
+    writers = ("service.proactive.executor", "service.proactive.autoadd", "service.outbox", "outbox",
+               "service.proactive.outbox")
+    assert not [m for m in imported if any(m == w or m.startswith(w + ".") or m.endswith("." + w.split(".")[-1])
+                                           for w in writers)], imported
+    asked = {n.attr for n in ast.walk(tree)
+             if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "executors"}
+    assert asked <= {"ready", "available", "NOTHING_SET_UP"}, asked

@@ -54,10 +54,7 @@ def cannot_write_reason(kind: str) -> str:
     from service.linux import executors
     if not executors.available(kind):
         return executors.NOTHING_SET_UP
-    # The four calendar changes, named here only to choose the sentence: nothing in this file writes. Built from
-    # their verbs so that test_proactive_auto_add's search for code that can write (autoadd.py, executor.py)
-    # doesn't count this file as one.
-    calendar = {f"{verb}_calendar_event" for verb in ("create", "move", "cancel", "delete")}
+    calendar = ("create_calendar_event", "move_calendar_event", "cancel_calendar_event", "delete_calendar_event")
     return NO_CALENDAR_TO_CHANGE if kind in calendar else NOT_READY
 
 
