@@ -101,18 +101,29 @@ def everyone() -> dict[str, Account]:
     return _owned({**own(), **google()})
 
 
+def _unowned(found: dict[str, Account]) -> set[str]:
+    """Aliases that can't be told apart: another account's own address, or saved on two accounts
+    (a list written before set_aliases checked). Neither is ever chosen to send from."""
+    seen: dict[str, int] = {}
+    for account in found.values():
+        for alias in set(account.aliases):
+            seen[alias] = seen.get(alias, 0) + 1
+    return set(found) | {alias for alias, count in seen.items() if count > 1}
+
+
 def _owned(found: dict[str, Account]) -> dict[str, Account]:
-    taken = set(found)
+    taken = _unowned(found)
     return {address: dataclasses.replace(account, aliases=tuple(a for a in account.aliases if a not in taken))
             if any(a in taken for a in account.aliases) else account for address, account in found.items()}
 
 
 def hidden_aliases() -> dict[str, tuple[str, ...]]:
-    """Aliases saved on an account that are left out because another account was connected with
-    that address since. The person sees them, so they know why they no longer count."""
+    """Aliases saved on an account that are left out: another account was connected with that
+    address since, or it is saved on two accounts. The person sees them, so they know why."""
     found = {**own(), **google()}
+    taken = _unowned(found)
     return {address: hidden for address, account in found.items()
-            if (hidden := tuple(a for a in account.aliases if a in found))}
+            if (hidden := tuple(a for a in account.aliases if a in taken))}
 
 
 MOST_ALIASES = 20
@@ -246,8 +257,9 @@ def mark_expired(address: str, expected_generation: int) -> None:
         _write(data)
 
 
-def update(address: str, *, name: str | None = None, aliases: list[str] | None = None) -> None:
-    """The person's name and their other addresses on an account, Google ones included."""
+def update(address: str, *, name: str | None = None) -> None:
+    """The person's name on an account, Google ones included. Aliases change only through
+    set_aliases, which keeps every address to one account."""
     with _lock:
         data = _read()
         item = data["accounts"].get(address)
@@ -257,11 +269,6 @@ def update(address: str, *, name: str | None = None, aliases: list[str] | None =
             item = data["google"].setdefault(address, {})
         if name is not None:
             item["name"] = re.sub(r"[\x00-\x1f\x7f]+", " ", name).strip()[:120]
-        if aliases is not None:
-            cleaned = [clean_address(a) for a in aliases]
-            if not all(cleaned):
-                raise MailError("One of those isn't an email address.", "invalid")
-            item["aliases"] = list(dict.fromkeys(a for a in cleaned if a != address))[:20]
         _write(data)
         _providers.pop(address, None)
 

@@ -282,3 +282,20 @@ def test_an_account_connected_with_anothers_alias_owns_it_and_the_alias_is_shown
     assert row == {"account": ME, "aliases": [], "hidden": ["later@example.test"], "can_send": True}
     answer = client.put(f"/providers/mail/aliases/{WORK}", headers=JSON, json={"aliases": ["later@example.test"]})
     assert answer.status_code == 409
+
+
+def test_an_alias_saved_on_two_accounts_is_never_chosen(client, mailboxes):
+    """A list written before set_aliases checked may hold one alias on two accounts."""
+    import json as _json
+    data = _json.loads(accounts.PATH.read_text())
+    for address in (ME, WORK):
+        data["accounts"][address]["aliases"] = ["both@example.test", f"only.{address}"]
+    accounts.PATH.write_text(_json.dumps(data))
+    accounts._providers.clear()
+    found = accounts.everyone()
+    assert found[ME].aliases == (f"only.{ME}",) and found[WORK].aliases == (f"only.{WORK}",)
+    assert isinstance(executor._sender({"account": "both@example.test"}), dict)        # refused, not guessed
+    rows = {r["account"]: r for r in client.get("/providers/mail/aliases").json()["accounts"]}
+    assert rows[ME]["hidden"] == ["both@example.test"] and rows[WORK]["hidden"] == ["both@example.test"]
+    answer = client.put(f"/providers/mail/aliases/{ME}", headers=JSON, json={"aliases": ["both@example.test"]})
+    assert answer.status_code == 409
