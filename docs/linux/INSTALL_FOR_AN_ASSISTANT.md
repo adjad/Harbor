@@ -440,9 +440,9 @@ after a clear yes for exactly what will go.**
   Then it lists what it left: `~/.moe` and, where present, `~/.config/harbor`,
   `~/.local/state/harbor` and `~/.local/share/harbor`.
 
-- **The GNOME extension**, if it was added: `gnome-extensions uninstall harbor@adjad.github.io`.
-  It is in the person's home folder, so neither way above removes it. `install.sh --uninstall`
-  reminds you of this when the extension is there.
+- **The GNOME extension**, if it was added. `install.sh --uninstall` turns it off and deletes it
+  from `~/.local/share/gnome-shell/extensions`. A system package cannot, since the extension is in
+  the person's home folder: there, run `gnome-extensions uninstall harbor@adjad.github.io`.
 - **Start at login**: after a system package is removed, a `~/.config/autostart/com.harbor.assistant.desktop`
   file may stay. The desktop skips it once Harbor is gone. Ask before deleting it.
 - **Data:** `~/.moe` holds the person's memory, chats, settings and the downloaded models (several

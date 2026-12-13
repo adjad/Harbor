@@ -31,8 +31,11 @@ def run(layout, *, self_test: str | None = None, timeout: float = 1800, hidden: 
         return EXIT_START_FAILED
     from .cli import start_for_window
 
-    def start(say: Callable[..., None], agreed: bool):
-        # The self-test is a command somebody typed, like `harbor ask`: it may download.
+    def start(say: Callable[..., None], agreed: bool, vault: str | None = None, vault_pending: str | None = None):
+        # The self-test is a command somebody typed, like `harbor ask`: it may download, but it never
+        # answers the vault, which only the card's own two buttons do.
+        if vault is not None and self_test is None:
+            return start_for_window(layout, say, agreed, vault=vault, vault_pending=vault_pending)
         return start_for_window(layout, say, agreed or self_test is not None)
 
     if self_test is not None:

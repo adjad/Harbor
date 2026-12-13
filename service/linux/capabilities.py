@@ -82,6 +82,20 @@ OWNERS: dict[str, tuple[str, ...]] = {
     "security": ("run_shell", "use_skill", "create_tool", "harbor_skills"),
 }
 
+# The tools no area owns. They need only the network, files where Harbor already reads,
+# or Harbor's own stores, so they work on Linux as on a Mac, each with any limit it states
+# itself (send_chat waits for a connected chat app). Every registered tool is in one of an
+# area's OWNERS, this list or hostplatform.DROPPED_TOOLS, so none reaches Linux without a
+# state: tests/test_linux_capabilities.py fails until a new tool is placed.
+EVERYWHERE: frozenset[str] = frozenset({
+    "calculate", "convert_units", "world_time", "get_weather", "get_stock_price", "wikipedia_summary",
+    "web_search", "web_fetch", "find_place", "travel_time",
+    "read_file", "write_file", "list_dir", "move_path", "write_document", "spreadsheet_ops",
+    "remember", "recall", "forget", "save_knowledge", "read_knowledge", "edit_knowledge", "delete_knowledge",
+    "search_conversations", "view_chats", "send_chat",
+    "harbor_capabilities", "harbor_status", "harbor_mcp",
+})
+
 _lock = threading.RLock()               # guards the dicts below; never held while a feature runs
 _features: dict[str, Any] | None = None     # area -> module
 _owners: Mapping[str, tuple[str, ...]] = OWNERS

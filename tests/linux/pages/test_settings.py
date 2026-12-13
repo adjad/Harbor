@@ -218,6 +218,30 @@ def test_extension_is_offered_then_asks_to_log_out():
     assert control(part, "general_extension") is None
 
 
+@pytest.mark.parametrize("state", [dict(enabled=True), dict(needs_logout=True), dict(enabled=False)])
+def test_an_installed_extension_can_be_removed_and_added_again(state):
+    ctx, part = shown(GeneralPart, set_up=lambda c: c.shell.gnome.update(offered=True, installed=True, **state))
+    ctx.shell.problem = "GNOME didn't let it go. Log out and back in, then try again."
+    press(part, "general_extension_remove")
+    assert ctx.shell.problem in said(part) and control(part, "general_extension_remove") is not None
+    ctx.shell.problem = ""
+    press(part, "general_extension_remove")
+    assert ctx.shell.gnome["installed"] is False and control(part, "general_extension_remove") is None
+    assert "didn't let it go" not in said(part) and "Log out" not in said(part)
+    assert control(part, "general_extension") is not None          # Install, to add it again
+    seconds, reread = ctx.timers[-1]
+    assert seconds >= 1.0 and "in a window of its own" not in said(part)
+    reread()
+    assert "Harbor opens in a window of its own." in said(part)
+    press(part, "general_extension")
+    assert "Log out and back in" in said(part)
+
+
+def test_an_extension_that_is_not_installed_has_nothing_to_remove():
+    _ctx, part = shown(GeneralPart, set_up=lambda c: c.shell.gnome.update(offered=True))
+    assert control(part, "general_extension") is not None and control(part, "general_extension_remove") is None
+
+
 def test_tabs_keep_to_two_and_none_is_a_choice():
     assert chosen_tabs(None) == ("meet", "study") and chosen_tabs([]) == ()
     assert chosen_tabs(["ideate", "gone", "ideate", "study", "meet"]) == ("ideate", "study")

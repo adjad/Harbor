@@ -25,7 +25,14 @@ case "$ID" in
         again() { dnf -y -q reinstall /dist/*.rpm; }
         remove() { dnf -y -q remove harbor; } ;;
     opensuse*)
-        zypper --non-interactive --quiet refresh
+        # The mirrors are often mid-sync ("not found on medium", timeouts): try the metadata again with
+        # a clean cache before giving up. Installing Harbor's package below gets no second try.
+        for try in 1 2 3 4 5; do
+            zypper --non-interactive --quiet refresh && break
+            [ "$try" = 5 ] && { echo "the openSUSE mirrors gave no metadata in 5 tries" >&2; exit 1; }
+            zypper --non-interactive --quiet clean --all || true
+            sleep $((try * 15))
+        done
         zypper --non-interactive --quiet --no-gpg-checks install --no-recommends --allow-unsigned-rpm /dist/*.rpm >/out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
         more() { zypper --non-interactive --quiet install --no-recommends "$@" >>/out/install.log 2>&1; }
         screen="xorg-x11-server-Xvfb ImageMagick dejavu-fonts adwaita-icon-theme dbus-1-daemon glib2-tools"

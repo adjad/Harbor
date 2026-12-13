@@ -25,7 +25,7 @@ TOOLS = {"open_app", "quit_app", "list_running_apps", "window_control", "clipboa
          "clipboard_write", "media_control", "toggle_setting", "set_level", "lock_or_sleep",
          "system_status", "screen_capture", "find_files", "organize_files"}
 # Off everywhere until the safety rules that make Harbor ask first are merged.
-WAITING = {"clipboard_read", "lock_or_sleep"}
+WAITING = {"clipboard_read", "lock_or_sleep"}     # hidden when their switch is off
 NOT_LINUX = re.compile(r"\b(Mac|macOS|Apple|notch|Spotlight|Finder)\b")
 FEATURES = (system, files, screen, document)
 
@@ -116,21 +116,21 @@ def _equipped(name, monkeypatch, tmp_path):
     monkeypatch.setattr(shell, "available", lambda: True)
 
 
-def test_an_equipped_desktop_offers_everything_but_what_waits_for_its_rule(desktop, monkeypatch, tmp_path):
+def test_an_equipped_desktop_offers_everything(desktop, monkeypatch, tmp_path):
     _equipped(desktop, monkeypatch, tmp_path)
-    found = states()
-    check(found)
-    assert {name for name, reason in found.items() if reason} == WAITING
-
-
-def test_with_the_rules_in_nothing_is_hidden(desktop, monkeypatch, tmp_path):
-    _equipped(desktop, monkeypatch, tmp_path)
-    monkeypatch.setattr(clipboard, "READ_ASKS", True)
-    monkeypatch.setattr(power, "LOCK_NEEDS_ASKING", True)
-    monkeypatch.setattr(power, "SLEEP_ASKS", True)
     found = states()
     check(found)
     assert not {name: reason for name, reason in found.items() if reason}
+
+
+def test_with_a_rule_switched_off_its_tool_is_hidden(desktop, monkeypatch, tmp_path):
+    _equipped(desktop, monkeypatch, tmp_path)
+    monkeypatch.setattr(clipboard, "READ_ASKS", False)
+    monkeypatch.setattr(power, "LOCK_NEEDS_ASKING", False)
+    monkeypatch.setattr(power, "SLEEP_ASKS", False)
+    found = states()
+    check(found)
+    assert {name for name, reason in found.items() if reason} == WAITING
 
 
 def test_a_probe_that_breaks_hides_its_tool_and_nothing_else(desktop, monkeypatch, tmp_path):
@@ -142,7 +142,7 @@ def test_a_probe_that_breaks_hides_its_tool_and_nothing_else(desktop, monkeypatc
     monkeypatch.setattr(levels, "available", broken)
     found = states()
     check(found)
-    assert {name for name, reason in found.items() if reason} == WAITING | {"clipboard_write", "set_level"}
+    assert {name for name, reason in found.items() if reason} == {"clipboard_read", "clipboard_write", "set_level"}
 
 
 def test_this_list_is_every_tool_the_desktop_part_installs():

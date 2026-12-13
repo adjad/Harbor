@@ -44,8 +44,7 @@ cd harbor-linux-<version>-x86_64
 That copies Harbor to `~/.local/share/harbor`, adds the `harbor` command and a menu entry, and
 says what your system still needs. You can delete the unpacked folder afterwards. To update, run
 the new version's `install.sh`; the version before is kept in `~/.local/share/harbor/versions`.
-`./install.sh --uninstall` removes all of it but the GNOME extension, if you added that:
-`gnome-extensions uninstall harbor@adjad.github.io` does.
+`./install.sh --uninstall` removes all of it, the GNOME extension too if you added that.
 
 Your data in `~/.moe` stays when Harbor is updated or removed, whichever way you installed it.
 
