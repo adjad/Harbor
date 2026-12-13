@@ -12,3 +12,5 @@ tests/test_linux_part_lists.py
 tests/linux/foundation/test_phone_socket.py
 # The screen lock reading over desktop's real bus code and stand-in buses on Unix sockets.
 tests/linux/foundation/test_lock_real_bus.py
+# Harbor's own helpers get no session bus, except the portal child and the vault helper.
+tests/linux/foundation/test_helper_environment.py

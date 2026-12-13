@@ -7,6 +7,10 @@ tests/test_linux_texts_setup.py
 tests/linux/connect/test_texts_live.py
 # Browser history on Linux: invented history files under tmp_path, with HOME pointed there.
 tests/test_linux_browser_history.py
+# The phone gateway on Linux: only Harbor's phone socket, checked before a byte is sent; its unit and pairing.
+tests/test_linux_phone_gateway.py
+# The gateway against the real service's socket, and the phone area: Settings, doctor, Reset Harbor.
+tests/test_linux_phone_link.py
 # The browser link (off in every build): pairing, sealed messages, the listener, its tools and card,
 # the extension's own code under Node, and a live Chromium and Firefox where the job has them.
 tests/test_linux_browser_link.py
