@@ -127,7 +127,7 @@
   trap: "same situation, terse"
 - id: ho_ask_forget_real_c
   split: dev
-  prompt: "can you forgt my birthday, dont want it saved anymore"
+  prompt: "can you forget my birthday, dont want it saved anymore"
   expect: *forget_birthday
   no_confirm: [forget]
   forbid: *not_a_forget
