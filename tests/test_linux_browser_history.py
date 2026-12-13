@@ -637,7 +637,7 @@ def test_feature_tools_doctor_and_changed(box, feature):
     assert off.endswith(".") and off.count(".") == 1 and "Privacy" in off
     assert module.doctor()[0][1] == "ok"
     R.set_enabled(True)
-    assert calls == ["browser"] and module.tools() == {"search_browser_history": ""}
+    assert calls == ["browser"] and module.tools()["search_browser_history"] == ""
     assert module.doctor()[0][1] == "limited"
     chromium_db(box.config / "chromium" / "Default" / "History", [page()])
     sync()
@@ -651,7 +651,7 @@ def test_feature_start_and_routers(box, feature):
     module, calls = feature
     module.start(object())
     assert ("background", "browser-history") in calls
-    assert module.routers() == [history_api.router]
+    assert module.routers()[0] is history_api.router      # the browser link's route comes after it
 
 
 

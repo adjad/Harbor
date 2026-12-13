@@ -811,6 +811,8 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     "connect": {
         "PUT /browser-history": "Only Harbor's own app: its key, as JSON and with no Origin, so no web page can let "
                                 "Harbor read the browsers' history files. search_browser_history stays hidden until then.",
+        "POST /browser/link/study": "Only the card's own connection, with the app key, because it reads the person's open "
+                                    "Canvas pages into Study. The key alone, or another program, is refused.",
     },
     # system, files and screen
     "desktop": {

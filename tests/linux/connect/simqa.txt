@@ -2,3 +2,10 @@
 tests/test_linux_mcp_config.py
 # Browser history on Linux: invented history files under tmp_path, with HOME pointed there.
 tests/test_linux_browser_history.py
+# The browser link (off in every build): pairing, sealed messages, the listener, its tools and card,
+# the extension's own code under Node, and a live Chromium and Firefox where the job has them.
+tests/test_linux_browser_link.py
+tests/test_linux_browser_tools.py
+tests/test_linux_browser_card.py
+tests/browser_linux/test_extension.py
+tests/linux/connect/test_browser_live.py

@@ -20,6 +20,13 @@ agree).
   a packaged Harbor with a variable cannot turn WhatsApp on.
 - A source checkout and the tests: on, unless HARBOR_WHATSAPP=0.
 
+browser_link_enabled(): whether the link to the paired browser (service/browser/link,
+Linux only) is part of this build. Off unless whoever built it asked for it, everywhere:
+
+- Packaged: on only when build_features.json says "browser_link": true. The environment
+  is ignored there too.
+- A source checkout and the tests: on only with HARBOR_BROWSER_LINK=1.
+
 Read once and kept; reset_for_tests() forgets the answer. Imports nothing from
 the rest of Harbor (service/platforms/base.py imports this module).
 """
@@ -30,9 +37,11 @@ import os
 from pathlib import Path
 
 ENV_WHATSAPP = "HARBOR_WHATSAPP"
+ENV_BROWSER_LINK = "HARBOR_BROWSER_LINK"
 FEATURES_FILE = "build_features.json"   # beside this module in a packaged build (pipeline.py writes it)
 
 _whatsapp: bool | None = None
+_browser_link: bool | None = None
 
 
 def _service_dir() -> Path:
@@ -65,18 +74,44 @@ def decide_whatsapp(service_dir: Path | None = None, environ=None) -> bool:
     with a scratch tree). Only a clean "neither marker is there" reaches the
     environment: a layout that cannot be probed counts as a packaged build with
     an unreadable build_features.json, so off."""
-    root = service_dir or _service_dir()
+    built = _built_with("whatsapp", service_dir or _service_dir())
+    if built is not None:
+        return built
+    env = os.environ if environ is None else environ
+    return str(env.get(ENV_WHATSAPP, "")).strip() != "0"
+
+
+def _built_with(name: str, root: Path) -> bool | None:
+    """What a packaged build's build_features.json says about `name`; None in a source checkout."""
     found = _packaged(root)
     if found is None:
         return False
-    if found:
-        try:
-            info = json.loads((root / FEATURES_FILE).read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 - missing or unreadable: not in this build
-            return False
-        return isinstance(info, dict) and info.get("whatsapp") is True
+    if not found:
+        return None
+    try:
+        info = json.loads((root / FEATURES_FILE).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - missing or unreadable: not in this build
+        return False
+    return isinstance(info, dict) and info.get(name) is True
+
+
+def decide_browser_link(service_dir: Path | None = None, environ=None) -> bool:
+    """The answer browser_link_enabled() keeps, worked out afresh. Off unless asked for."""
+    built = _built_with("browser_link", service_dir or _service_dir())
+    if built is not None:
+        return built
     env = os.environ if environ is None else environ
-    return str(env.get(ENV_WHATSAPP, "")).strip() != "0"
+    return str(env.get(ENV_BROWSER_LINK, "")).strip() == "1"
+
+
+def browser_link_enabled() -> bool:
+    global _browser_link
+    if _browser_link is None:
+        try:
+            _browser_link = decide_browser_link()
+        except Exception:  # noqa: BLE001 - fail closed
+            _browser_link = False
+    return _browser_link
 
 
 def whatsapp_enabled() -> bool:
@@ -90,5 +125,5 @@ def whatsapp_enabled() -> bool:
 
 
 def reset_for_tests() -> None:
-    global _whatsapp
-    _whatsapp = None
+    global _whatsapp, _browser_link
+    _whatsapp = _browser_link = None
