@@ -27,14 +27,37 @@ class Timer:
         pass
 
 
+class CardCalls:
+    """The service as the card gives it to a page (card/context.py `_Calls`, which needs a display to import):
+    `over` False until `end`, and from then on it sends nothing and drops answers still out."""
+
+    def __init__(self, api) -> None:
+        self._api, self.over = api, False
+
+    def _send(self, verb, path, *args, done=None):
+        if not self.over:
+            getattr(self._api, verb)(path, *args, done and (lambda *answer: None if self.over else done(*answer)))
+
+    def get(self, path, body=None, done=None):
+        self._send("get", path, body, done=done)
+
+    def post(self, path, body=None, done=None):
+        self._send("post", path, body, done=done)
+
+    def end(self) -> None:
+        self.over = True
+
+
 class World:
     """One invented day with a presenter on it; timers wait until `settle`."""
 
-    def __init__(self, wide: bool = False, **state: bool) -> None:
+    def __init__(self, wide: bool = False, day: dict | None = None, card: bool = False, **state: bool) -> None:
         self.ctx = FakeContext()
         self.waiting: list = []
         self.ctx.fixture_options = {"later": self._later}
-        self.api = pv.use(self.ctx, pv.plan(pv.proactive_state(**state), study=True))
+        self.api = pv.use(self.ctx, day or pv.plan(pv.proactive_state(**state), study=True))
+        if card:
+            self.ctx.api = CardCalls(self.api)
         self.live = live(self.ctx)
         self.store, self.wide = self.live.store, wide
         self.opened_apps: list[str] = []
@@ -366,8 +389,8 @@ def test_todo_later_and_clear():
 
 # ---- Emails ----------------------------------------------------------------------------------------
 
-def email_world(**state) -> World:
-    world = World(**state)
+def email_world(card: bool = False, **state) -> World:
+    world = World(card=card, **state)
     world.do("tab", arg="emails")
     world.do("section", arg="thisWeek")
     sam = next(r for r in world.view.board.sections[1].rows if r.sender == "Sam Rivera")
@@ -690,3 +713,49 @@ def test_found_in_your_mail_keeps_what_the_email_said_as_it_was():
     [row] = [r for r in world.view.ready.rows if r.key == "found:7"]
     assert row.title == "Pay " + tricky
     assert "Ola <i>Brandt</i>" in row.detail and "Re: " + tricky in row.detail
+
+
+TRICKY = '<b>Rent</b> & <a href="http://example.test">pay</a>'
+
+
+def hostile_world() -> World:
+    """Sam's email, with markup in who wrote it, its subject and its one line, and in the reply's header."""
+    state = pv.proactive_state()
+    state["threads"] = [{**t, "who": "Sam <i>Rivera</i>", "title": "Re: " + TRICKY, "gist": TRICKY}
+                        if t["id"] == "t-sam" else t for t in state["threads"]]
+    world = World(day=pv.plan(state, study=True))
+    world.replace("POST", "/assistant/email_reply/draft",
+                  {**pv.REPLY, "to": ['"Sam <b>R</b>" <sam@example.com>'], "subject": "Re: " + TRICKY})
+    return world
+
+
+def test_what_an_email_said_reaches_the_board_and_the_reply_unchanged():
+    """Who wrote, the subject and the line on the Emails board, and the reply's recipients and subject, come
+    through exactly as written: the page draws them as plain text (tests/linux/today/check_brief.py)."""
+    world = hostile_world()
+    world.do("tab", arg="emails")
+    world.do("section", arg="thisWeek")
+    rows = [r for section in world.view.board.sections for r in section.rows if r.id == "mail:t-sam"]
+    assert rows and rows[0].sender == "Sam <i>Rivera</i>" and TRICKY in rows[0].gist
+    world.do("toggle_email", rows[0].id)
+    page = world.view.board.opened
+    assert "Re: " + TRICKY in " ".join(words(page))
+    reply = next(b for b in page.actions if b.do == "reply")
+    world.do(reply.do, reply.ref)
+    world.settle()
+    composer = world.presenter.reply_view(reply.ref)
+    assert ("To", '"Sam <b>R</b>" <sam@example.com>') in composer.recipients
+    assert composer.subject == "Re: " + TRICKY
+
+
+def test_a_reply_send_after_a_reset_sends_nothing():
+    """The page's service is the card's (_Calls): once the card ends it, Send in an open reply goes nowhere."""
+    world = email_world(card=True)
+    ref = next(b.ref for b in world.view.board.opened.actions if b.do == "reply")
+    world.do("reply", ref)
+    world.settle()
+    world.presenter.edit_reply(ref, "Thursday works.")
+    world.ctx.api.end()
+    world.do("reply_send", ref)
+    world.settle()
+    assert world.api.sent("POST", "/assistant/email_reply/send") == []

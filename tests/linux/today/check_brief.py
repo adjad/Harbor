@@ -269,3 +269,37 @@ def test_what_an_email_said_is_drawn_as_plain_text():
         assert not any(x.get_use_markup() and "Rent" in x.get_label() for x in labels)
     finally:
         page.close()
+
+
+def test_an_emails_sender_subject_and_line_and_the_reply_header_are_plain_text():
+    """The Emails board's row (who wrote, its line), the opened email's subject, and the reply's recipients
+    and subject, with markup in all of them: drawn exactly as written, never read as markup."""
+    tricky = '<b>Rent</b> & <a href="http://example.test">pay</a>'
+    to = '"Sam <b>R</b>" <sam@example.com>'
+
+    def scene(ctx):
+        state = preview.proactive_state()
+        state["threads"] = [{**t, "who": "Sam <i>Rivera</i>", "title": "Re: " + tricky, "gist": tricky}
+                            if t["id"] == "t-sam" else t for t in state["threads"]]
+        preview.use(ctx, preview.plan(state, study=True))
+        ctx.api.answer_instead("POST", "/assistant/email_reply/draft",
+                               {**preview.REPLY, "to": [to], "subject": "Re: " + tricky})
+
+        def go(page):
+            for name, ref, arg in (("tab", "", "emails"), ("section", "", "thisWeek"),
+                                   ("toggle_email", "mail:t-sam", ""), ("reply", "t-sam", "")):
+                page.ready.presenter.do(name, ref, arg)
+        return go
+
+    page = Opened(PAGE, scene)
+    try:
+        page.ctx.run_timers()
+        page.settle()
+        labels = [x for x in page.walk() if isinstance(x, Gtk.Label)]
+        for raw in ("Sam <i>Rivera</i>", tricky, "Re: " + tricky, to):
+            showing = [x for x in labels if raw in x.get_text()]
+            assert showing, raw
+            assert not any(x.get_use_markup() for x in showing), raw
+        assert not any(x.get_use_markup() and ("Rent" in x.get_label() or "Rivera" in x.get_label()) for x in labels)
+    finally:
+        page.close()
