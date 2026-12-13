@@ -168,15 +168,11 @@ jobs:
         env:
           HEAD_SHA: ${{ matrix.head }}
         run: |
-          git show "$GITHUB_SHA:scripts/linux_engine_lab/toolbench.sh" > "$RUNNER_TEMP/toolbench.sh"
-          git show "$GITHUB_SHA:scripts/toolbench/cases/heldout.yaml" > "$RUNNER_TEMP/heldout.yaml"
-          git show "$GITHUB_SHA:scripts/toolbench/world.py" > "$RUNNER_TEMP/world.py"
           git checkout --quiet --detach "$HEAD_SHA"
-          cp "$RUNNER_TEMP/toolbench.sh" scripts/linux_engine_lab/toolbench.sh
-          # The held-out cases and the lab world exist only on the lab branch; linux/full has
-          # changed neither, so this is what a lab merge of the head would run.
-          cp "$RUNNER_TEMP/heldout.yaml" scripts/toolbench/cases/heldout.yaml
-          cp "$RUNNER_TEMP/world.py" scripts/toolbench/world.py
+          # The lab's own files (its scripts, held-out cases and world) exist only on the lab
+          # branch, and linux/full changes none of them: this is what a lab merge of the head runs.
+          git checkout --quiet "$GITHUB_SHA" -- scripts/linux_engine_lab \
+            scripts/toolbench/cases/heldout.yaml scripts/toolbench/world.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
