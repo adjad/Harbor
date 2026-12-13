@@ -188,9 +188,13 @@ def describe(read_scopes: list[Path], write_scopes: list[Path],
         return ", ".join(one(p) for p in paths)
 
     from service import hostplatform
+    online = False
+    if hostplatform.IS_LINUX:
+        from service.linux import sandbox as linux_sandbox
+        online = linux_sandbox.skill_online()   # without single-port rules a tool gets no network at all
     # The Linux sandbox can't tell this computer from the internet (service/linux/sandbox.py skill).
     web = (" It can use the internet, and reach programs on this computer that answer on ports 53, 80 or 443 or "
-           "over UDP." if hostplatform.IS_LINUX else "")
+           "over UDP." if online else "")
     if not read_scopes and not write_scopes:
         return "Sandboxed: cannot read or write any of your files." + web
     # A path granted for writing is implicitly readable, so listing it under
