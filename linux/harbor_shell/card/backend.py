@@ -254,12 +254,43 @@ def unlock_shape(unlock: Any) -> bool:
     return False
 
 
-def _without(text: str, unlock: tuple | None) -> str:
-    """Nothing the person typed to unlock the vault is said or kept, even if a launcher put it there."""
-    if not unlock or not text:
+def unlock_fits(unlock: tuple, locked: dict | None) -> bool:
+    """The unlock is the kind the lock waits for: a passphrase for needs "passphrase"; a recovery key for
+    needs "recovery", or for "passphrase" when the key is offered, which needs the password file's
+    passphrase too (that file is locked). The passphrase goes with a key exactly when it is needed."""
+    if not locked:
+        return False
+    needs = locked["needs"]
+    if unlock[0] == "passphrase":
+        return needs == "passphrase"
+    if needs == "recovery":
+        return (unlock[2] is not None) == locked["passphrase_too"]
+    return needs == "passphrase" and locked["recovery"] and unlock[2] is not None
+
+
+SCRUBBED = "Harbor could not open the vault."
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def _without(text: str, typed: tuple) -> str:
+    """Nothing the person typed to unlock the vault is said or kept, even if a launcher put it there: as
+    typed, JSON-escaped, quoted with repr, in another case, or for a long value with its spaces, dashes
+    and other marks taken out (as a recovery key is read). A backstop only: the launcher never echoes it."""
+    if not typed or not text:
         return text
-    if any(isinstance(part, str) and part.strip() and part.strip() in text for part in unlock[1:]):
-        return "Harbor could not open the vault."
+    folded, plain = text.casefold(), _plain(text)
+    for value in typed:
+        value = value.strip() if isinstance(value, str) else ""
+        if not value:
+            continue
+        forms = {value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], repr(value)[1:-1]}
+        if any(form.casefold() in folded for form in forms):
+            return SCRUBBED
+        if len(_plain(value)) >= 8 and _plain(value) in plain:
+            return SCRUBBED
     return text
 
 
@@ -278,6 +309,12 @@ class Service:
     `start(say, agreed, vault="yes" | "no", vault_pending="on" | "off")`; every other start
     passes nothing, so the question only comes back.
 
+    The unlock hand-over, which the launcher keeps to: what was typed goes from the unlock box through
+    Python calls only, to `start(..., unlock=)`, and from the launcher to the vault helper only on its
+    stdin or an inherited pipe: never argv, the environment, a temporary file, vault.log or any log. The
+    launcher's errors and `say` lines never carry it, nor the helper's command or arguments (no
+    CalledProcessError text). The card still scrubs every line it shows or keeps, as a backstop.
+
     A locked vault raises an error with `vault_locked` (see `vault_locked`), and the state is "down"
     with it. Only the card's unlock box answers, as `start(say, agreed, unlock=...)` for that one start;
     what was typed is never kept in the state, an event, a log tail or a sentence."""
@@ -294,6 +331,8 @@ class Service:
         self._agreed = False
         self._vault: tuple[str, str] | None = None     # the answer, and the change it answers
         self._unlock: tuple | None = None               # for the next start only, then dropped
+        self._typed: tuple = ()                         # what the last start was given, to scrub, never said
+        self._asking = threading.Lock()                 # restart's check and set, as one step
         self._listening: Stream | None = None
         self.launcher: Any = None
         self.log_tail = ""
@@ -315,6 +354,11 @@ class Service:
             raise ValueError(f"vault is yes or no, not {vault!r}")
         if unlock is not None and (vault is not None or not unlock_shape(unlock)):
             raise ValueError("unlock is (\"passphrase\", text) or (\"recovery\", key, passphrase or None), alone")
+        with self._asking:
+            self._restart(done, download, vault, question, unlock)
+
+    def _restart(self, done: Callable[[str], Any], download: bool, vault: str | None, question: dict | None,
+                 unlock: tuple | None) -> None:
         if self._again is not None or self._state["state"] == "starting":
             done("Harbor is already starting.")
             return
@@ -325,8 +369,12 @@ class Service:
         if vault is not None and question != waiting:
             done("The vault question changed. Look at it again before you answer.")
             return
-        if unlock is not None and (self._state.get("vault_locked") or {}).get("needs") not in ("passphrase", "recovery"):
+        locked = self._state.get("vault_locked")
+        if unlock is not None and (locked or {}).get("needs") not in ("passphrase", "recovery"):
             done("Harbor's vault isn't waiting to be unlocked.")
+            return
+        if unlock is not None and not unlock_fits(unlock, locked):
+            done("That isn't what Harbor's vault is waiting for. Look at it again.")
             return
         self._agreed = download
         self._vault = (vault, waiting["pending"]) if vault is not None else None
@@ -357,8 +405,13 @@ class Service:
         while not self._closing:
             # Taken before the start: a restart asked once the card has heard "ready", even before this
             # thread got back here, is a new start, never told the answer to this one.
-            again, self._again = self._again, None
-            problem = self._once()
+            # With what that restart asked for, in one step: a second restart can't swap its unlock in.
+            with self._asking:
+                again, self._again = self._again, None
+                job = (self._agreed, self._vault, self._unlock)
+                self._agreed, self._vault, self._unlock = False, None, None
+            problem = self._once(*job)
+            job = None
             if again:
                 self._post(again, problem)
             if not problem:
@@ -368,17 +421,18 @@ class Service:
                 self._wake.clear()
             self._stop()
 
-    def _once(self) -> str:
+    def _once(self, agreed: bool = False, vault: tuple | None = None, unlock: tuple | None = None) -> str:
         """"" when the service is up, else why not."""
         self._tell("starting")
-        agreed, self._agreed, last = self._agreed, False, [("", None)]
-        vault, self._vault = self._vault, None
-        unlock, self._unlock = self._unlock, None
+        last = [("", None)]
+        # Kept, privately, until the next start: a line said late, or when this run of the service ends,
+        # is scrubbed against it too.
+        typed = self._typed = tuple(unlock[1:]) if unlock else ()
 
         def say(line: str, part: float | None = None) -> None:
             if self._closing:
                 raise Closing       # a download stops here, and goes on from there next time
-            line = _without(line, unlock)
+            line = _without(line, typed)
             if (line, part) != last[0]:
                 last[0] = (line, part)
                 self._tell("starting", line, **({} if part is None else {"download": part}))
@@ -404,9 +458,9 @@ class Service:
             tail, size = getattr(error, "tail", None), getattr(error, "download_gb", None)
             question = vault_question(getattr(error, "vault_question", None))
             locked = vault_locked(getattr(error, "vault_locked", None))
-            self.log_tail = _without(tail() if callable(tail) else "", unlock)
+            self.log_tail = _without(tail() if callable(tail) else "", typed)
             problem = _without(str(error) if size or question or locked else f"Harbor could not start: {error}",
-                               unlock)
+                               typed)
             self._tell("down", problem, **({"download_gb": size} if size else {}),
                        **({"vault_question": question} if question else {}),
                        **({"vault_locked": locked} if locked else {}))
@@ -446,9 +500,9 @@ class Service:
         while not self._closing and self._again is None:
             exited = self.launcher.exited()
             if exited is not None:
-                self.log_tail = exited.tail()
+                self.log_tail = _without(exited.tail(), self._typed)
                 self._stop()        # the other child too, so the model's memory is freed
-                self._tell("down", f"{exited}.")
+                self._tell("down", _without(f"{exited}.", self._typed))
                 return
             self._wake.wait(1)
             self._wake.clear()
