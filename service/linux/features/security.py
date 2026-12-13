@@ -176,6 +176,15 @@ def _from_the_card(request: Request) -> None:
         raise HTTPException(status_code=403, detail=_NOT_THE_CARD)
 
 
+@router.post("/passphrase")
+async def change_passphrase(request: Request) -> dict[str, str]:
+    """The encrypted file's passphrase, from `old` to `new`. The old one is needed even while
+    the file is open, so a window left open can't lock the person out. Only the card may ask."""
+    _from_the_card(request)
+    body = await _body(request)
+    return await _run(secrets.change_passphrase, _text(body, "old"), _text(body, "new"))
+
+
 @router.delete("/keyring")
 async def forget_keyring(request: Request) -> dict[str, str]:
     """With the encrypted file in use: remove from the keyring what the file holds too.
