@@ -79,6 +79,10 @@ is still 2 or 3, and a line says which one stopped and why.
 ## Where things are kept
 
 - Data: `~/.moe`, or the folder named by `HARBOR_HOME`. Logs are in its `logs/` folder.
+- One Harbor per data folder: an empty lock file beside it, `~/.moe.harbor-lock` (or
+  `<data>.harbor-lock`), is held while Harbor runs. A second start with the same data finds it
+  and says Harbor is already running. Reset Harbor keeps it; delete it only while Harbor isn't
+  running.
 - The model: `<data>/engine/models/`, or the folder named by `HARBOR_MODEL_DIR`. Only one
   `harbor` downloads it at a time; a second one started meanwhile waits for the first.
 - Per-launch keys: `$XDG_RUNTIME_DIR/harbor` (or `<data>/run`), mode 0700, removed on exit.
