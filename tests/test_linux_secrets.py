@@ -626,6 +626,146 @@ def test_google_tokens_use_the_store_on_linux(ring, monkeypatch):
         T.forget_cache()
 
 
+# --- changing the file's passphrase -------------------------------------------------------
+
+NEW_PASSPHRASE = "another invented passphrase, longer"
+
+
+def _file_with_two(monkeypatch) -> bytes:
+    S.create_file(PASSPHRASE)
+    S.set("com.harbor.assistant.mail", "imap:a", VALUE)
+    S.set("com.harbor.assistant.calendar", "caldav:b", "invented-calendar")
+    return S.file_path().read_bytes()
+
+
+def _both_there():
+    assert S.get("com.harbor.assistant.mail", "imap:a") == VALUE
+    assert S.get("com.harbor.assistant.calendar", "caldav:b") == "invented-calendar"
+
+
+def test_a_new_passphrase_keeps_every_password(no_ring, crypto, monkeypatch):
+    before = _file_with_two(monkeypatch)
+    answer = S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert answer["backend"] == "file" and answer["state"] == "ready"
+    _both_there()                                          # still open in this run
+    after = S.file_path().read_bytes()
+    assert after != before and S.file_path().stat().st_mode & 0o777 == 0o600
+    monkeypatch.setattr(S, "_FILE", S._File())             # a restart
+    assert S.status(fresh=True)["state"] == "locked"
+    with pytest.raises(S.SecretsLocked) as caught:
+        S.unlock(PASSPHRASE)
+    assert str(caught.value) == S.WRONG_PASSPHRASE
+    assert S.unlock(NEW_PASSPHRASE)["state"] == "ready"
+    _both_there()
+
+
+def test_what_opened_the_old_file_opens_nothing_after(no_ring, crypto, monkeypatch):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    _file_with_two(monkeypatch)
+    old = S._File._read()
+    old_key = S._FILE._key
+    S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    new = S._File._read()
+    assert new["salt"] != old["salt"] and S._FILE._key != old_key
+    with pytest.raises(S.SecretsUnavailable):              # the box key someone may have learned
+        S._File()._open_box(new, old_key)
+    with pytest.raises(InvalidTag):                        # the old passphrase, with the new salt
+        AESGCM(S._passphrase_key(PASSPHRASE.encode(), new["salt"])).decrypt(
+            new["wrap_nonce"], new["wrapped"], S._File._header(new["salt"]))
+
+
+def test_another_process_with_the_file_open_must_unlock_again(no_ring, crypto, monkeypatch):
+    _file_with_two(monkeypatch)
+    other = S._File()                                      # the command line, say
+    other.unlock(PASSPHRASE)
+    S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    with pytest.raises(S.SecretsLocked):
+        other.get("com.harbor.assistant.mail", "imap:a", limit=1.0, prompt=False)
+    with pytest.raises(S.SecretsLocked):
+        other.set("com.harbor.assistant.mail", "imap:a", b"x", "", limit=1.0, prompt=False)
+
+
+@pytest.mark.parametrize("old, new, said", [
+    ("not the passphrase at all", NEW_PASSPHRASE, S.WRONG_PASSPHRASE),
+    (PASSPHRASE, "short", S.WEAK),
+    (PASSPHRASE, "ab" * 10, S.WEAK),
+    (PASSPHRASE, PASSPHRASE, S.SAME_PASSPHRASE),
+    ("", NEW_PASSPHRASE, S.WRONG_PASSPHRASE),
+    (None, NEW_PASSPHRASE, S.WRONG_PASSPHRASE),
+    (PASSPHRASE, None, S.WRONG_PASSPHRASE),
+    (PASSPHRASE, "x" * 1025, S.WRONG_PASSPHRASE),
+])
+def test_a_refused_change_changes_nothing(no_ring, crypto, monkeypatch, caplog, old, new, said):
+    before = _file_with_two(monkeypatch)
+    with pytest.raises(S.SecretsError) as caught:
+        S.change_passphrase(old, new)
+    assert str(caught.value) == said
+    assert S.file_path().read_bytes() == before
+    _both_there()                                          # the file stayed open
+    shown = str(caught.value) + repr(caught.value) + caplog.text
+    for secret in (PASSPHRASE, NEW_PASSPHRASE, VALUE):
+        assert secret not in shown
+    monkeypatch.setattr(S, "_FILE", S._File())
+    S.unlock(PASSPHRASE)
+    _both_there()
+
+
+def test_the_old_passphrase_is_needed_while_the_file_is_open(no_ring, crypto, monkeypatch):
+    before = _file_with_two(monkeypatch)
+    assert S.status()["state"] == "ready"
+    with pytest.raises(S.SecretsLocked):
+        S.change_passphrase("anything but the right one", NEW_PASSPHRASE)
+    assert S.file_path().read_bytes() == before
+
+
+def test_a_write_that_fails_leaves_the_old_file_and_passphrase(no_ring, crypto, monkeypatch):
+    from service import paths
+    before = _file_with_two(monkeypatch)
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(paths, "private_write_bytes", full)
+    with pytest.raises(S.SecretsUnavailable) as caught:
+        S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert str(caught.value) == S.NOT_SAVED
+    assert S.file_path().read_bytes() == before
+    _both_there()
+
+
+def test_a_change_that_cannot_be_checked_says_to_try_the_new_passphrase(no_ring, crypto, monkeypatch):
+    _file_with_two(monkeypatch)
+    real, reads = S._File._read, []
+
+    def read():
+        reads.append(1)
+        if len(reads) == 2:                               # the check after the write
+            raise S.SecretsUnavailable(S.DAMAGED)
+        return real()
+    monkeypatch.setattr(S._File, "_read", staticmethod(read))
+    with pytest.raises(S.SecretsUnavailable) as caught:
+        S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert str(caught.value) == S.CHANGE_UNCHECKED
+    monkeypatch.setattr(S._File, "_read", staticmethod(real))
+    assert S.status(fresh=True)["state"] == "locked"      # nothing half-known is kept open
+    S.unlock(NEW_PASSPHRASE)
+    _both_there()
+
+
+def test_a_keyring_has_no_passphrase_of_harbor_s_to_change(ring):
+    with pytest.raises(S.SecretsError) as caught:
+        S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert str(caught.value) == S.NO_PASSPHRASE and not S.file_path().exists()
+
+
+def test_the_change_is_not_made_from_the_event_loop(no_ring, crypto, monkeypatch):
+    before = _file_with_two(monkeypatch)
+    monkeypatch.setattr(S, "_on_loop", lambda: True)
+    with pytest.raises(S.SecretsError):
+        S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
+    assert S.file_path().read_bytes() == before
+
+
 # --- the routes --------------------------------------------------------------------------
 
 @pytest.fixture
@@ -709,7 +849,7 @@ from service import credential_pipe, gateway_link, main
 from service.linux import secrets
 from starlette.testclient import TestClient
 reached = []
-for name in ("status", "unlock", "create_file", "set", "delete", "forget_keyring"):
+for name in ("status", "unlock", "create_file", "set", "delete", "forget_keyring", "change_passphrase"):
     setattr(secrets, name, lambda *a, _name=name, **k: reached.append(_name) or {})
 credential_pipe._app_key, credential_pipe._app_launch = "k" * 64, True
 phone = gateway_link.start_secret()
@@ -744,7 +884,8 @@ def test_only_harbor_s_own_window_reaches_these_routes(tmp_path):
     said = json.loads(done.stdout.splitlines()[-1])
     assert {name.split(",")[0] for name in said["asked"]} == {
         "GET /linux/secrets", "POST /linux/secrets/unlock", "POST /linux/secrets/file",
-        "POST /linux/secrets/key", "DELETE /linux/secrets/key", "DELETE /linux/secrets/keyring"}
+        "POST /linux/secrets/key", "DELETE /linux/secrets/key", "DELETE /linux/secrets/keyring",
+        "POST /linux/secrets/passphrase"}
     # A page never has the key; given it here, reading the state is all it can do.
     read = said["asked"].pop("GET /linux/secrets, a web page")
     assert read == 200 and set(said["asked"].values()) == {403}, said["asked"]
@@ -921,6 +1062,37 @@ def test_only_the_card_may_remove_old_values(ring, crypto, client, card, monkeyp
     assert _forget(client).status_code == 403
     monkeypatch.delattr("service.harbor_reset.caller_is_shell")          # a build that can't tell
     assert _forget(client).status_code == 403 and len(ring.items) == 3
+
+
+def test_only_the_card_may_change_the_passphrase(no_ring, crypto, client, card, monkeypatch):
+    before = _file_with_two(monkeypatch)
+    body = {"old": PASSPHRASE, "new": NEW_PASSPHRASE}
+    page = client.post("/linux/secrets/passphrase", json=body, headers={"Origin": "https://page.example"})
+    assert page.status_code == 403
+    for answer in (False, None, "yes", 1):
+        card.answer = answer
+        assert client.post("/linux/secrets/passphrase", json=body).status_code == 403
+    monkeypatch.delattr("service.harbor_reset.caller_is_shell")          # a build that can't tell
+    assert client.post("/linux/secrets/passphrase", json=body).status_code == 403
+    assert S.file_path().read_bytes() == before
+
+
+def test_the_card_changes_the_passphrase(no_ring, crypto, client, card, monkeypatch):
+    before = _file_with_two(monkeypatch)
+    for body, code in (({"old": PASSPHRASE}, 400), ({"new": NEW_PASSPHRASE}, 400),
+                       ({"old": PASSPHRASE, "new": 7}, 400),
+                       ({"old": "not the passphrase at all", "new": NEW_PASSPHRASE}, 423),
+                       ({"old": PASSPHRASE, "new": "short"}, 409)):
+        answer = client.post("/linux/secrets/passphrase", json=body)
+        assert answer.status_code == code, body
+        assert PASSPHRASE not in answer.text and NEW_PASSPHRASE not in answer.text
+    assert S.file_path().read_bytes() == before
+    answer = client.post("/linux/secrets/passphrase", json={"old": PASSPHRASE, "new": NEW_PASSPHRASE})
+    assert answer.status_code == 200 and answer.json()["state"] == "ready"
+    assert PASSPHRASE not in answer.text and NEW_PASSPHRASE not in answer.text
+    monkeypatch.setattr(S, "_FILE", S._File())
+    S.unlock(NEW_PASSPHRASE)
+    _both_there()
 
 
 def _forget(client, **body):

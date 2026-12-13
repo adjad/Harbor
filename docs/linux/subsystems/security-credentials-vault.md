@@ -287,6 +287,14 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
 - The person types the passphrase into Harbor, which sends it to `POST /linux/secrets/file` (first
   time) or `POST /linux/secrets/unlock`. It is never stored. The service holds the box's key in memory
   until it stops or is told to lock.
+- The person can change the passphrase: `POST /linux/secrets/passphrase` with `old` and `new`. Only
+  the card may call it (`harbor_reset.caller_is_shell`), and the old passphrase is needed even while
+  the file is open, so a window left open can't lock the person out. Every item is kept, under a new
+  random box key and a new salt, so neither the old passphrase nor a box key learned before opens the
+  new file. The file is replaced in one atomic write under its lock and read back before the answer
+  says so; a write that fails leaves the old file and passphrase as they were. Another process that
+  had the file open must unlock it again. The card is to ask for the current passphrase and the new one
+  twice, and says that a forgotten passphrase can't be recovered.
 - While the file exists it is the only store. Harbor never falls back to a plain file, and
   `GET /linux/secrets` says which store is in use.
 - An empty file, `keyring-used`, marks that Harbor has saved something in a keyring here. If that

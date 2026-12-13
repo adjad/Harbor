@@ -111,6 +111,10 @@ LEFT_IN_FILE = "The encrypted file with Harbor's saved passwords could not be re
 LEFT_FOR_VAULT = ("Harbor's saved passwords are locked, and the key to its encrypted folder may be among "
                   "them, so they were kept. Enter your passphrase in Settings, then reset Harbor again.")
 BAD_VALUE = "That password is empty or too long to save."
+SAME_PASSPHRASE = "That is the passphrase Harbor's saved passwords already use. Choose a new one."
+NO_PASSPHRASE = "Your passwords are in your keyring, which has no passphrase of Harbor's to change."
+CHANGE_UNCHECKED = ("Harbor changed the passphrase but couldn't check the file afterwards. Unlock it with the "
+                    "new passphrase; if that fails, try the old one.")
 
 
 # --- names ----------------------------------------------------------------------------
@@ -460,6 +464,14 @@ def _passphrase(value) -> bytes:
     return raw
 
 
+def _new_passphrase(value) -> bytes:
+    """A passphrase the person is choosing: long enough and not the same few characters."""
+    raw = _passphrase(value)
+    if len(value.strip()) < MIN_PASSPHRASE or len(frozenset(value)) < MIN_DISTINCT:
+        raise SecretsError(WEAK)
+    return raw
+
+
 def _passphrase_key(passphrase: bytes, salt: bytes) -> bytes:
     return hashlib.scrypt(passphrase, salt=salt, n=_SCRYPT["n"], r=_SCRYPT["r"], p=_SCRYPT["p"],
                           maxmem=192 * 1024 * 1024, dklen=32)
@@ -592,9 +604,7 @@ class _File:
 
     def create(self, passphrase: str) -> None:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        raw = _passphrase(passphrase)
-        if len(passphrase.strip()) < MIN_PASSPHRASE or len(frozenset(passphrase)) < MIN_DISTINCT:
-            raise SecretsError(WEAK)
+        raw = _new_passphrase(passphrase)
         with self._exclusive(CALL_S):
             if self.present():
                 raise SecretsError("Harbor already has an encrypted password file here.")
@@ -620,6 +630,39 @@ class _File:
     def forget(self) -> None:
         with self._held(CALL_S):
             self._key = self._salt = None
+
+    def change(self, old: str, new: str) -> None:
+        """The same items under a new passphrase and a new random key, in one atomic replace
+        of the file: a passphrase or key learned before opens nothing written after. The old
+        passphrase is asked for even while the file is open, and is checked against the file
+        on the disk, not against what this run holds."""
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        old_raw, new_raw = _passphrase(old), _new_passphrase(new)
+        if hmac.compare_digest(old_raw, new_raw):
+            raise SecretsError(SAME_PASSPHRASE)
+        with self._exclusive(CALL_S):
+            data = self._read()
+            try:
+                key = AESGCM(_passphrase_key(old_raw, data["salt"])).decrypt(
+                    data["wrap_nonce"], data["wrapped"], self._header(data["salt"]))
+            except InvalidTag:
+                raise SecretsLocked(WRONG_PASSPHRASE) from None
+            items = self._open_box(data, key)
+            salt, key, wrap_nonce = os.urandom(16), os.urandom(32), os.urandom(12)
+            wrapped = AESGCM(_passphrase_key(new_raw, salt)).encrypt(wrap_nonce, key, self._header(salt))
+            self._write({"salt": salt, "wrap_nonce": wrap_nonce, "wrapped": wrapped}, key, items)
+            self._key, self._salt = key, salt      # the file on the disk is the new one now
+            try:
+                written = self._read()
+                unchanged = (written["salt"] == salt and self._open_box(written, key) == items
+                             and AESGCM(_passphrase_key(new_raw, salt)).decrypt(
+                                 written["wrap_nonce"], written["wrapped"], self._header(salt)) == key)
+            except (InvalidTag, SecretsError):
+                unchanged = False
+            if not unchanged:
+                self._key = self._salt = None
+                raise SecretsUnavailable(CHANGE_UNCHECKED)
 
     def _unlocked(self) -> tuple[dict, bytes, dict]:
         data = self._read()
@@ -863,6 +906,21 @@ def create_file(passphrase: str, *, leave_keyring: bool = False) -> dict[str, st
             raise SecretsError(LEAVES_KEYRING)
     _FILE.create(passphrase)
     _changed()
+    return status(fresh=True)
+
+
+def change_passphrase(old: str, new: str) -> dict[str, str]:
+    """The person's own button: the encrypted file's passphrase from `old` to `new`. Every
+    saved password stays; the file stays open in this run. Only for the file: a keyring's
+    password is the desktop's."""
+    if _on_loop():
+        raise SecretsError("The passphrase can't be changed from here.")
+    if not _FILE.present():
+        raise SecretsError(NO_PASSPHRASE)
+    try:
+        _FILE.change(old, new)
+    finally:
+        _changed()
     return status(fresh=True)
 
 
