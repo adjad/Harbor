@@ -136,7 +136,9 @@ class Shell(Protocol):
     def service(self) -> dict:
         """{"state": "starting" | "ready" | "down", "detail": one line for the person}. While the
         model downloads there is also "download", 0 to 1. "download_gb" comes with "down" when
-        Harbor only waits for a yes to that download."""
+        Harbor only waits for a yes to that download. "vault_question" comes with "down" when Harbor
+        waits for the person's answer to a vault change: {"pending": "on" | "off", "title", "text",
+        "yes", "no"}, the words to show and the two buttons' names."""
 
     def surface(self) -> dict:
         """{"rung": "layer-shell" | "x11" | "gnome" | "window", "sentence": why, in plain words}"""
@@ -162,8 +164,11 @@ class Shell(Protocol):
     def set_autostart(self, on: bool) -> str:
         """"" when it worked, else one sentence, with the config line where the desktop needs one."""
 
-    def restart_service(self, done: Callable[[str], Any], download: bool = False) -> None:
-        """`download=True` only from a button that names the download and its size."""
+    def restart_service(self, done: Callable[[str], Any], download: bool = False, vault: str | None = None,
+                        question: dict | None = None) -> None:
+        """`download=True` only from a button that names the download and its size; `vault="yes"` or
+        `"no"` only from the vault question's own two buttons, with `question`, the question they were
+        shown with. No command, setting or timer answers it."""
 
     def look(self, region: str, done: Callable[[dict], Any]) -> None:
         """A picture of the screen without Harbor's card on it, which closes for the moment.
