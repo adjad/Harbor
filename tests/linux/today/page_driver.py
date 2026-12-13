@@ -77,13 +77,15 @@ class Opened:
             getattr(b, "text_label", None) and b.text_label.get_label() == title or b.get_tooltip_text() == title)]
 
     def ready(self, title: str, number: int = 0) -> Gtk.Button:
-        """The button with that title, once it no longer looks dimmed, as a person would wait for it."""
+        """The button with that title, once it is drawn and no longer looks dimmed, as a person would wait for it.
+        Pages redraw on an idle callback, so a button a press just asked for may not be there yet."""
+        found: list[Gtk.Button] = []
         for _ in range(60):
             found = self.buttons(title)
-            assert len(found) > number, f"{title!r}: {len(found)} buttons on the page"
-            if not found[number].has_css_class("waiting"):
+            if len(found) > number and not found[number].has_css_class("waiting"):
                 return found[number]
             shot.settle(50)
+        assert len(found) > number, f"{title!r}: {len(found)} buttons on the page"
         raise AssertionError(f"{title!r} still waits")
 
     def press(self, title: str, number: int = 0) -> None:
