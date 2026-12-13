@@ -68,6 +68,8 @@ FAKE_ENGINE = r'''
 import json, os, signal, stat, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 record, argv = sys.argv[1], sys.argv[2:]
+with open(os.path.join(record, "pids"), "a") as out:
+    out.write(f"{os.getpid()}\n")
 port = int(argv[argv.index("--port") + 1])
 key_file = argv[argv.index("--api-key-file") + 1]
 info = os.stat(key_file)
@@ -106,6 +108,8 @@ FAKE_SERVICE = r'''
 import http.client, json, os, signal, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 record, fd, locks, mode = sys.argv[1], int(sys.argv[2]), [int(n) for n in sys.argv[3:5]], sys.argv[5]
+with open(os.path.join(record, "pids"), "a") as out:
+    out.write(f"{os.getpid()}\n")
 if mode == "fail":
     print("boom: invented start-up failure", file=sys.stderr, flush=True)
     sys.exit(3)
@@ -159,6 +163,8 @@ server.serve_forever()
 FAKE_VAULT = r'''
 import json, os, sys, time
 record, args = sys.argv[1], sys.argv[2:]
+with open(os.path.join(record, "pids"), "a") as out:
+    out.write(f"{os.getpid()} vault\n")
 key = " ".join(a for a in args if a != "--prompt")
 try:
     plan = json.load(open(os.path.join(record, "vault-plan.json")))
@@ -251,7 +257,78 @@ def setup(tmp_path, runtime, monkeypatch):
         values.update(overrides)
         return Settings(**values)
 
-    return make, record, tmp_path
+    # Every launcher a test starts is stopped afterwards, even when the test failed or start()
+    # didn't raise as it should; then anything still running from this test's folder is ended.
+    # On a Mac nothing ends a child with its parent (PDEATHSIG is Linux's), and the stand-ins
+    # run in sessions of their own.
+    started: list[Launcher] = []
+    real_start = Launcher.start
+
+    def start(self):
+        started.append(self)
+        return real_start(self)
+    monkeypatch.setattr(Launcher, "start", start)
+    yield make, record, tmp_path
+    for running in started:
+        running.stop()
+    survivors = _reap(record)
+    # The vault helper may be left to finish a move by design; an engine or a service never.
+    assert not [kind for kind in survivors.values() if kind != "vault"], survivors
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:         # someone else's now: the pid was used again
+        return False
+    try:
+        finished, _ = os.waitpid(pid, os.WNOHANG)       # a child of this test process, not reaped yet
+        return finished == 0
+    except ChildProcessError:
+        return True
+
+
+def _reap(record: Path) -> dict[int, str]:
+    """End every stand-in that wrote its pid to record/pids and still runs: {pid: kind}. Each runs
+    in a session of its own (the launcher starts them so), which is ended with it."""
+    try:
+        lines = (record / "pids").read_text().split("\n")
+    except FileNotFoundError:
+        return {}
+    running = {}
+    for line in filter(None, lines):
+        pid, *kind = line.split()
+        if _alive(int(pid)):
+            running[int(pid)] = kind[0] if kind else "child"
+    for pid in running:
+        try:
+            if os.getpgid(pid) == pid and pid != os.getpgid(0):
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 10
+    while any(_alive(pid) for pid in running) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not [pid for pid in running if _alive(pid)]
+    return running
+
+
+def test_the_reaper_ends_what_a_test_left_running(tmp_path):
+    script = "import os, sys, time\nopen(sys.argv[1], 'a').write(f'{os.getpid()}\\n')\ntime.sleep(60)\n"
+    left = subprocess.Popen([sys.executable, "-c", script, str(tmp_path / "pids")], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while not (tmp_path / "pids").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _reap(tmp_path) == {left.pid: "child"}
+        assert left.wait(10) is not None and not _alive(left.pid)
+    finally:
+        if left.poll() is None:
+            left.kill()
 
 
 def _json(path: Path) -> dict:
@@ -1402,8 +1479,9 @@ def test_no_download_starts_after_a_stop(setup, monkeypatch):
 def test_stop_is_not_held_up_while_the_engine_is_still_loading(setup):
     """Only the spawn runs under the stop lock, never the wait for the engine to be ready."""
     settings, record, tmp = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
-    (tmp / "slow_engine.py").write_text("import time\ntime.sleep(60)\n")      # a model that takes long to load
-    settings.engine_command = lambda *a, **kw: [sys.executable, str(tmp / "slow_engine.py")]
+    (tmp / "slow_engine.py").write_text(                                   # a model that takes long to load
+        "import os, sys, time\nopen(os.path.join(sys.argv[1], 'pids'), 'a').write(f'{os.getpid()}\\n')\ntime.sleep(60)\n")
+    settings.engine_command = lambda *a, **kw: [sys.executable, str(tmp / "slow_engine.py"), str(record)]
     settings.engine_timeout = 60
     running = Launcher(settings)
     failed = []
