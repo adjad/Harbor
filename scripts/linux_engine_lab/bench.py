@@ -29,6 +29,14 @@ def linux(*args, **kwargs):
         works = {name: "" for name in hostplatform.MAC_ONLY_TOOLS if name not in NEVER}
         capabilities.states = lambda: works
     capabilities.apply()
+    # Full access needs a sandbox this process has proven (service/linux/sandbox.py); without one
+    # it lapses and every write asks, so "full" would really measure the default mode.
+    from service.linux import sandbox
+    from service.safety import policy
+    form = sandbox.check()
+    print(f"sandbox: {sandbox.known()[0]} {form}; {sandbox.why_not() or 'no failures'}", flush=True)
+    if form is None or not policy.full_access_offer()[0]:
+        raise SystemExit("no proven sandbox here, so Full access would not take effect")
     from service.tools.registry import routable_tool_names
     print(f"world {WORLD}: {len(routable_tool_names())} tools; {wording.index_note()}", flush=True)
     return result

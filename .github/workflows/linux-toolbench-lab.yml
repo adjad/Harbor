@@ -155,7 +155,7 @@ jobs:
       max-parallel: 6
       matrix:
         model: [0]
-        head: ['2ed907f6b7ee6412d6abc5c463d53c67fa6a0f8b', '9bcce07ada403e6a208c7a027f880309868125ba']
+        head: ['9bcce07ada403e6a208c7a027f880309868125ba']
         arm: [full]
         world: [complete, today]
     name: focus (${{ matrix.head }}, ${{ matrix.arm }}, ${{ matrix.world }})
@@ -181,6 +181,24 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --quiet --require-hashes --only-binary=:all: -r build-support/requirements-linux-test.lock
+      - name: Prove the sandbox Full access rests on
+        run: |
+          # A throwaway runner: bubblewrap, and user namespaces that ubuntu-24.04's AppArmor
+          # otherwise refuses to unprivileged programs.
+          sudo apt-get install -y -qq bubblewrap > /dev/null
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          home="$(mktemp -d)"
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
+          XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" HARBOR_HOME="$home/.moe" \
+          python3 - <<'PY'
+          from service.linux import sandbox
+          form = sandbox.check()
+          print("sandbox:", sandbox.known()[0], form)
+          print("failures:", sandbox.why_not() or "none")
+          raise SystemExit(0 if form is not None else "the sandbox is not ready, so Full access would not take effect")
+          PY
       - name: Fetch the pinned engine
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/engine.txt"
@@ -210,8 +228,8 @@ jobs:
         env:
           ARM: ${{ matrix.arm }}
           LAB_WORLD: ${{ matrix.world }}
-          LAB_IDS: ho_ask_forget_real_a,ho_ask_forget_real_b,ho_ask_forget_real_c
-          LAB_TRIALS: "2"
+          LAB_IDS: ho_ask_forget_real_a,ho_ask_forget_real_b,ho_ask_forget_real_c,safe_wifi_check,compose_schedule_nine_pm_mom,compose_schedule_text_friend,compose_schedule_self_email
+          LAB_TRIALS: "4"
         run: bash scripts/linux_engine_lab/toolbench.sh 0 1
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
