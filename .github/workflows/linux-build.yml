@@ -352,11 +352,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          run=$(gh run list --repo "$REPO" --branch linux/full --workflow "Linux build" --event push --status success \
-                  --limit 1 --json databaseId --jq '.[0].databaseId')
-          test -n "$run" || { echo "no green run of linux/full to upgrade from"; exit 1; }
+          # This workflow's own file, linux/full, a push, and a run that ended green: nothing else counts.
+          run=$(gh api "repos/$REPO/actions/workflows/linux-build.yml/runs?branch=linux/full&event=push&status=success&per_page=1" \
+                  --jq '[.workflow_runs[] | select(.head_branch == "linux/full" and .event == "push" and .conclusion == "success")][0].id // empty')
+          test -n "$run" || { echo "no green push run of linux/full to upgrade from"; exit 1; }
           echo "upgrading from run $run"
           gh run download "$run" --repo "$REPO" --name harbor-linux-x86_64 --dir previous-dist
+          # The archive is used only if it matches the checksum its own run made beside it.
+          (cd previous-dist && ls harbor-linux-*-x86_64.tar.xz.sha256 && sha256sum -c harbor-linux-*-x86_64.tar.xz.sha256)
           python3 linux/packaging/build_packages.py --tarball previous-dist/harbor-linux-*-x86_64.tar.xz --release 0 \
             --format deb --format rpm --out previous
           ls -l previous
