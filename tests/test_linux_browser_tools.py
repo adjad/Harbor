@@ -753,7 +753,7 @@ capabilities.features()
 routes = sorted(f"{m} {r.path}" for r in iter_route_contexts(main.app.router.routes) for m in (r.methods or ())
                 if r.path.startswith("/browser/link"))
 print(json.dumps({"available": turn.available(), "tools": sorted(set(turn.TOOLS) & set(REGISTRY)),
-                  "routes": routes}))
+                  "switched": sorted(set(REGISTRY) & capabilities.BUILD_SWITCHED), "routes": routes}))
 """
 
 
@@ -769,8 +769,9 @@ def test_off_the_link_has_no_tool_and_no_route_and_on_it_has_both(switch):
                           env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     seen = json.loads(done.stdout.splitlines()[-1])
+    # "switched": what the registry holds of the tools a build may leave out (capabilities.BUILD_SWITCHED).
     if switch:
         assert seen == {"available": True, "tools": ["browser_action", "read_browser_page"],
-                        "routes": ["POST /browser/link/study"]}
+                        "switched": ["browser_action", "read_browser_page"], "routes": ["POST /browser/link/study"]}
     else:
-        assert seen == {"available": False, "tools": [], "routes": []}
+        assert seen == {"available": False, "tools": [], "switched": [], "routes": []}
