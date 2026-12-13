@@ -808,7 +808,10 @@ LINUX_ONLY_CHANGES: dict[str, dict[str, str] | set] = {
     # mail and contacts
     "mail": set(),
     # messages, browser and phone
-    "connect": set(),
+    "connect": {
+        "PUT /browser-history": "Only Harbor's own app: its key, as JSON and with no Origin, so no web page can let "
+                                "Harbor read the browsers' history files. search_browser_history stays hidden until then.",
+    },
     # system, files and screen
     "desktop": {
         "POST /desktop/look": "The card asks for it, with this launch's app key, and it is refused with "
