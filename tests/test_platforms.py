@@ -11,12 +11,13 @@ import os
 import shutil
 import stat
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.platform_test_home import require_isolated_harbor_home
+from tests.platform_test_home import no_keychain, require_isolated_harbor_home
 
 # Refuses to run, before anything is created or deleted, unless Harbor's data
 # folder is a temporary one (never the real ~/.moe).
@@ -65,7 +66,7 @@ class ConnectedSlack(SlackAdapter):
 
 
 @pytest.fixture(autouse=True)
-def clean_state(monkeypatch):
+def clean_state():
     shutil.rmtree(MOE_DIR / "platforms", ignore_errors=True)
     store._reset_for_tests()
     selection._reset_for_tests()
@@ -73,7 +74,8 @@ def clean_state(monkeypatch):
     registry.adapters()
     original = dict(registry._adapters)
     registry._reconnect_problems.clear()
-    yield
+    with no_keychain():
+        yield
     registry._reconnect_problems.clear()
     registry._adapters.clear()
     registry._adapters.update(original)

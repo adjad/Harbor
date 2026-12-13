@@ -1,2 +1,4 @@
 # MCP servers: the mcp.json rules and the doctor row.
 tests/test_linux_mcp_config.py
+# Slack and Discord on Linux: the platform switched by hand and an in-memory keyring; no network.
+tests/test_linux_platforms.py

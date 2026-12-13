@@ -6,6 +6,9 @@ stdout, the same way service/study/connector.py reads Study keys. A token never
 travels over the local HTTP API (the API refuses any body that carries one),
 and is never logged, cached on disk, put in config, audit or a debug export.
 
+On Linux the same calls go to the keyring (service/linux/secrets.py), and save() writes
+there: no app writes tokens for the service, so POST /platforms/{id}/tokens does.
+
 Reading is BLOCKING (macOS may ask the person first): async callers use
 read_token_async, which runs it on a worker thread.
 """
@@ -14,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import time
+
+from service import hostplatform
 
 SERVICE = "com.harbor.platforms"
 # Every Keychain account Harbor may hold for a platform.
@@ -32,6 +37,9 @@ _exists: dict[str, tuple[bool, float]] = {}
 
 
 def _security(args: list[str]) -> subprocess.CompletedProcess:
+    if hostplatform.IS_LINUX:
+        from service.linux import secrets
+        return secrets.security_command(args)
     return subprocess.run(["/usr/bin/security", *args], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=10,
                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
@@ -103,6 +111,21 @@ def forget(account: str | None = None) -> None:
     else:
         _cache.pop(account, None)
         _exists.pop(account, None)
+
+
+def save(account: str, value: str) -> None:
+    """Linux only: keep a token in the keyring. BLOCKING. Raises ValueError for a value that
+    is no token, or secrets.SecretsError, whose text is safe to show. On a Mac the app
+    writes tokens and the service never does."""
+    if not hostplatform.IS_LINUX:
+        raise RuntimeError("Harbor's app saves tokens on a Mac")
+    token = clean(value)
+    if account not in ACCOUNTS or token is None:
+        raise ValueError("not a token")
+    from service.linux import secrets
+    forget(account)
+    secrets.set(SERVICE, account, token, label=f"Harbor: {account}")
+    forget(account)
 
 
 def delete(account: str) -> bool:
