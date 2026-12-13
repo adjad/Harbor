@@ -58,6 +58,17 @@ def test_the_browser_link_is_off_unless_a_build_asked_for_it(tmp_path):
         assert decide(mac_bundle(tmp_path / str(number), info), on) is wanted, info
 
 
+def test_the_browser_link_stays_off_when_deciding_fails(monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("synthetic")
+    monkeypatch.setattr(build_features, "decide_browser_link", broken)
+    build_features.reset_for_tests()
+    try:
+        assert build_features.browser_link_enabled() is False
+    finally:
+        build_features.reset_for_tests()
+
+
 def test_the_source_tree_carries_no_features_file():
     # Only a build writes it. A tracked copy would be packaged as it stands by a build that
     # copies the sources and does not write its own (the Linux package).
