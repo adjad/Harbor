@@ -125,14 +125,19 @@ Rules every source follows, taken from how the consumers parse the feed:
 
 ### KDE Connect SMS: read
 
-Library: `dbus-fast` (MIT, Python 3.11 or newer) on the session bus. Bus name
+Library: `jeepney` through `service/linux/bus.py`, on the session bus. Bus name
 `org.kde.kdeconnect`. The daemon object is `/modules/kdeconnect`
 (`org.kde.kdeconnect.daemon.devices(onlyReachable, onlyPaired)` lists device ids). A device is
 `/modules/kdeconnect/devices/<id>` (`org.kde.kdeconnect.device`: `isPaired()`, `loadedPlugins()`,
 `setPluginEnabled(name, enabled)`, `requestPairing()`; `isReachable` is a property). The SMS
-interfaces are on the plugin object `/modules/kdeconnect/devices/<id>/sms`
-(`org.kde.kdeconnect.device.sms`). The `org.kde.kdeconnect.device.conversations` interface is
-believed to be on the same object; check by introspection.
+interface is on the plugin object `/modules/kdeconnect/devices/<id>/sms`
+(`org.kde.kdeconnect.device.sms`). The `org.kde.kdeconnect.device.conversations` interface is on
+the device object itself (read in the upstream source; the code looks at both).
+
+The daemon announces only the newest text of a conversation. It keeps the older ones silently and
+says how many with `conversationLoaded`, after which `conversations.requestConversation(id, 0, n)`
+has it announce them. Asking for more than it holds makes a daemon thread wait without limit. It
+never announces a known text again when its state changes.
 
 1. List devices. Pick the one that is paired, reachable, and has the SMS plugin loaded (its plugin
    id is expected to be `kdeconnect_sms`; read it from `loadedPlugins()`).
@@ -203,12 +208,15 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
    SMS plugin is loaded. If not, return `not_attempted` with refusal `phone_unavailable`.
 4. Call `org.kde.kdeconnect.device.sms.sendSms(addresses, text, attachmentUrls, subID)` with
    `[to]`, the text, `[]` and `-1`. Upstream declares it as `QVariantList, QString, QVariantList,
-   qint64`, so the D-Bus signature is expected to be `avsavx`, with each address a string variant.
+   qint64`, so the D-Bus signature is `avsavx`. Each address is a variant holding the
+   struct `(s)`: a plain string is accepted and arrives as an empty address.
    `subID` is set only when the phone has several SIMs and the user chose a default. Check the
    signature by introspection before first use; the method is on the `sms` interface, not on
    `conversations`.
-5. Watch `conversationUpdated` and `conversationCreated` for up to 30 seconds for a new outgoing
-   message with the same text in that thread. That is the closest thing to the `chat.db`
+   Right before this call, read that person's newest texts again, so that what is already on the
+   phone is known and cannot be taken for the new one.
+5. Watch `conversationUpdated` and `conversationCreated` for about 22 seconds for a new outgoing
+   message with the same text to that number, dated no earlier than the sending. That is the closest thing to the `chat.db`
    read-back. Whether the phone pushes its own sent message back to the desktop is not proven.
 
 `sendSms` returns nothing. KDE Connect raises no D-Bus error when the phone is unreachable or the
@@ -604,8 +612,8 @@ Open questions:
   signature was not read. Needs introspection on 23.08, 25.04, 25.12 and 26.08 with a real phone.
 - Whether the phone pushes the sent message back after `sendSms` (the read-back in "send" depends
   on it), whether a newer release reports send failures to the desktop (bug 509132 was fixed by
-  merge requests in an unnamed release), and whether `conversations` shares the `.../sms` object
-  path with `sms`.
+  merge requests in an unnamed release). If a phone announces its copy first as waiting to go out,
+  the daemon never announces that it was sent, and Harbor reports the outcome as not confirmed.
 - Whether an SMS the phone sends to its own number arrives and alerts the person (Text me depends
   on it), on the phones and carriers tried.
 - The plugin id string (`kdeconnect_sms`) and whether Android's vCard export is version 2.1 or 3.0

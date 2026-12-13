@@ -12,7 +12,7 @@ PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", r
 APPLE_ONLY = {"laya-coreml", "coremltools"}
 # The Linux keyring and encrypted password file (service/linux/secrets.py), where a Mac uses
 # Keychain, and the time zones zoneinfo reads, where a Mac has its own.
-LINUX_ONLY = {"secretstorage", "jeepney", "cryptography", "tzdata"}
+LINUX_ONLY = {"secretstorage", "jeepney", "cryptography", "tzdata", "phonenumbers"}
 PAIRS = [("requirements-linux-runtime.lock", "requirements-runtime.lock"),
          ("requirements-linux-test.lock", "requirements-test.lock")]
 

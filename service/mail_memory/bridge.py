@@ -23,6 +23,8 @@ import re
 import secrets
 import time
 
+from service import hostplatform
+
 _pending: dict[str, tuple[str, asyncio.Future]] = {}
 
 
@@ -309,8 +311,6 @@ async def recognize_text(jpeg: bytes, timeout: float = 20.0) -> tuple[str, float
         raise BridgeError("bad_image")
     if len(jpeg) > RECOGNIZE_MAX_BYTES:
         raise BridgeError("too_large")
-    if (linux := _linux()) is not None:
-        return await linux.recognize_text(bytes(jpeg), timeout)
     # `wait` tells the app how long we will wait, so it skips a request that sat in its queue
     # past that. An app from before this field drops a request carrying it (strict keys) and
     # the call then times out; that is acceptable because app and backend ship in one bundle.
@@ -417,8 +417,12 @@ async def read_message_attachment_index(terms: list[str], handles: list[str], si
     wanted = list(dict.fromkeys(
         h for h in (x.strip()[:_MESSAGE_HANDLE_CHARS] for x in _strings(handles)) if h and not _has_control(h)
     ))[:MESSAGE_HANDLES_MAX]
-    reply = await _ask("message_attachments", timeout, terms=cleaned, handles=wanted,
-                       since=_clean_seconds(since), until=_clean_seconds(until), limit=_clean_limit(limit))
+    if hostplatform.IS_LINUX:
+        from service.providers.messages import attachments
+        reply = attachments.index(cleaned, wanted, _clean_seconds(since), _clean_seconds(until), _clean_limit(limit))
+    else:
+        reply = await _ask("message_attachments", timeout, terms=cleaned, handles=wanted,
+                           since=_clean_seconds(since), until=_clean_seconds(until), limit=_clean_limit(limit))
     if reply.get("ok") is not True:
         raise BridgeError(str(reply.get("error") or "message_attachments_failed")[:40])
     return _message_attachment_rows(reply), reply.get("capped") is True
