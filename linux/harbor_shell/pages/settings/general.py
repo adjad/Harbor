@@ -169,15 +169,16 @@ class GeneralPart(Part):
             return ()
         ready = state.get("installed") and state.get("enabled")
         button = spec.Button("Turn on" if state.get("installed") else "Install", ("general_extension",))
+        remove = (spec.Button("Remove", ("general_extension_remove",)),) if state.get("installed") else ()
         if self.installing:
             detail, controls = "Installing…", (spec.Spinner("Installing"),)
         elif state.get("needs_logout"):
-            detail, controls = "Installed. Log out and back in to start using it.", ()
+            detail, controls = "Installed. Log out and back in to start using it.", remove
         elif ready:
-            detail, controls = "On. Harbor opens at the top of your screen, over your other windows.", ()
+            detail, controls = "On. Harbor opens at the top of your screen, over your other windows.", remove
         else:
             detail = "Lets Harbor open at the top of your screen, over your other windows."
-            controls = (button,)
+            controls = (button, *remove)
         return (spec.Row("GNOME extension", detail, controls=controls), *self.note("extension"))
 
     def do_general_extension(self) -> None:
@@ -187,6 +188,23 @@ class GeneralPart(Part):
         self.problems.pop("extension", None)
         self.changed()
         self.ctx.shell.install_extension(self._installed)
+
+    def do_general_extension_remove(self) -> None:
+        """Turns it off and deletes it from the home folder. No logging out: Harbor opens in its own window
+        straight away, and the line saying how it opens is read again once GNOME has let go of it."""
+        if self.installing:
+            return
+        self.problems.pop("extension", None)
+        problem = self.ctx.shell.remove_extension()
+        if problem:
+            self.problems["extension"] = problem
+        self.extension = self.ctx.shell.extension()
+        self.changed()
+        self.ctx.after(1.0, self._reread_surface)
+
+    def _reread_surface(self) -> None:
+        self.surface = self.ctx.shell.surface().get("sentence", "")
+        self.changed()
 
     def _installed(self, problem: str) -> None:
         self.installing = False

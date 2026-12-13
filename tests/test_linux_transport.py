@@ -340,22 +340,27 @@ def test_the_choice_is_kept_and_a_damaged_file_means_closed(tmp_path, monkeypatc
     class Fake:
         port = None
         taken = False
+        phone = False
         def port_open(self): return self.port
         async def open_port(self, port):
             if self.taken:
                 raise OSError(errno.EADDRINUSE, "in use")
             self.port = port
         async def close_port(self): self.port = None
+        def phone_open(self): return self.phone
+        async def open_phone(self): self.phone = True
+        async def close_phone(self): self.phone = False
 
     async def run():
         monkeypatch.setattr("service.identity.is_sandbox", lambda: False)
         fake = Fake()
         await local_port.bind(fake)
         assert fake.port is None
-        assert (await local_port.set_wanted("phone", True))["listening"] and fake.port == 8765
+        said = await local_port.set_wanted("phone", True)
+        assert not said["listening"] and fake.port is None and fake.phone   # a phone has its own socket
         await local_port.set_wanted("developer", True)
         await local_port.set_wanted("phone", False)
-        assert fake.port == 8765                        # still wanted by the other
+        assert fake.port == 8765 and not fake.phone
         assert local_port.wanted() == {"developer": True, "phone": False}
         again = Fake()
         await local_port.bind(again)

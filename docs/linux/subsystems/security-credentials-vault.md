@@ -319,13 +319,16 @@ is locked, silent or failing to start is "unavailable", and the file is not offe
    worked out. The sandbox is what stops those.
 4. Putting back a whole older `secrets.v1` is not detected: each copy is sound by itself.
 
-The other four were accepted when this store was added, to be closed later:
+The other four were accepted when this store was added, to be closed later. Two are closed:
 
 5. The passphrase can't be changed yet.
-6. Reset Harbor on Linux. `erase_all()` here clears both stores. This closes once the reset calls it
-   (`capabilities.forget()`).
-7. A `gmail.json` copied from a Mac that still holds a token is neither moved nor refused.
-8. A wildcard in a command is not worked out when `XDG_DATA_HOME` points somewhere else.
+6. Closed: Reset Harbor calls `capabilities.forget()`, and this part's `forget()` runs `erase_all()`,
+   which clears both stores.
+7. A `gmail.json` copied from a Mac that still holds a token is not moved at start-up. Its token
+   goes into the password store at the next Google sign-in or disconnect (`gmail_source._move_plain`),
+   and Reset Harbor ends it at Google; until then it stays in the 0600 file.
+8. Closed: a wildcard in a command is worked out wherever `XDG_DATA_HOME` points
+   (`policy._linux_glob_reaches_passwords`).
 
 What the user is told, in setup and on the permissions page: the Linux keyring has no per-program
 access rule and no prompt per read. Any program running as the user can ask for any item. That is
@@ -545,8 +548,9 @@ Reset still leaves the engine key and the provisioning folder alone.
 ### Shell and skill sandbox
 
 Main design section 8 is the authority. `harbor-jail` has two forms. Form A is bubblewrap, where
-unprivileged user namespaces work (Ubuntu 24.04 and later need an AppArmor profile; the `.deb`
-installs it and the per-user archive cannot). Form B is used where bubblewrap cannot start: Landlock
+unprivileged user namespaces work. Ubuntu 24.04 and later need an AppArmor profile for that, and no
+package carries one (`SHIP_APPARMOR_PROFILE = False` until the profile has had its own review), so
+there Form B is used. Form B is used wherever bubblewrap cannot start: Landlock
 for files plus a seccomp filter, with `no_new_privs`. If neither works, skill tools and document
 readers are refused and every shell command asks; there is never a silent unsandboxed fallback.
 This section adds the rules for the two forms and for the policy tables.
@@ -698,8 +702,9 @@ State of each feature, assuming a native package.
   desktop installs), `python3-gi`, `gir1.2-atspi-2.0`, `libsecret-tools` (diagnostic only),
   `bubblewrap`. Ubuntu 24.04 and later turn on the AppArmor restriction on unprivileged user
   namespaces (23.10 added the `kernel.apparmor_restrict_unprivileged_userns` sysctl but left it
-  off), so bubblewrap fails its probe unless the AppArmor profile is installed. The `.deb` installs it
-  (Form A); the per-user archive cannot, so there Form B is used.
+  off), so bubblewrap fails its probe unless an AppArmor profile allows it. No package carries one
+  (`SHIP_APPARMOR_PROFILE = False`), so Form B is used there, from the `.deb` and the per-user
+  archive alike.
 - **Fedora:** the same names without `gir1.2-`; `python3-gobject`, `at-spi2-core`. Fedora 45 has an
   accepted change to switch the default Secret Service provider to oo7; a report says gnome-keyring
   still owned the bus name on a beta. Test both. SELinux in enforcing mode can deny memory
