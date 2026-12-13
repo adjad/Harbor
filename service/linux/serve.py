@@ -20,9 +20,10 @@ import argparse
 import os
 import socket
 import stat
+import struct
 import sys
 
-from service.linux import data_lock, peers
+from service.linux import data_lock, peers, phone_socket
 
 
 class StartRefused(SystemExit):
@@ -92,6 +93,27 @@ def _server_classes():
             self.opened.add(transport)
             super().connection_made(transport)
 
+    class PhoneProtocol(PortProtocol):
+        """A connection on the phone's socket (service/linux/phone_socket.py): only one this
+        person's own program opened, and it never carries the card's mark either."""
+
+        _refused = False
+
+        def connection_made(self, transport) -> None:
+            if not _same_person(transport.get_extra_info("socket")):
+                self._refused = True
+                transport.abort()
+                return
+            super().connection_made(transport)
+
+        def data_received(self, data: bytes) -> None:
+            if not self._refused:
+                super().data_received(data)
+
+        def connection_lost(self, exc) -> None:
+            if not self._refused:
+                super().connection_lost(exc)
+
     class HarborServer(Server):
         def __init__(self, config, unix_socket: socket.socket, shell: peers.ShellIdentity):
             super().__init__(config)
@@ -99,6 +121,9 @@ def _server_classes():
             self.shell = shell
             self._port_server = None
             self._port_connections: set = set()
+            self._phone_server = None
+            self._phone_connections: set = set()
+            self._phone_made: tuple[str, int, int] | None = None    # (path, device, inode) of ours
 
         def _factory(self, protocol, **attributes):
             def create(_loop=None):
@@ -124,6 +149,7 @@ def _server_classes():
         async def shutdown(self, sockets=None) -> None:
             from service.linux import local_port
             await local_port.bind(None)
+            await self.close_phone()        # a socket left behind would look like a running Harbor
             await super().shutdown(sockets=sockets)
 
         # -- the local port (service/linux/local_port.Listener) ----------------------------
@@ -160,7 +186,119 @@ def _server_classes():
                 transport.abort()
             self._port_connections.clear()
 
+        # -- the phone's socket (service/linux/phone_socket.py) ------------------------------
+
+        def phone_open(self) -> bool:
+            return self._phone_server is not None
+
+        async def open_phone(self) -> None:
+            """Make the folder, then bind beside the socket's name and move it into place, so
+            the name is only ever a socket that is listening. OSError with a sentence."""
+            import asyncio
+            if self._phone_server is not None:
+                return
+            where = phone_socket.make_folder()
+            _remove_stale(where)
+            spare = phone_socket.spare(where)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                try:
+                    os.unlink(spare)
+                except FileNotFoundError:
+                    pass
+                _bind_private(sock, spare)
+                sock.listen(self.config.backlog)
+                os.rename(spare, where)
+                info = os.lstat(where)
+                self._phone_made = (os.fspath(where), info.st_dev, info.st_ino)
+                self._phone_server = await asyncio.get_running_loop().create_unix_server(
+                    self._factory(PhoneProtocol, opened=self._phone_connections), sock=sock)
+            except OSError:
+                sock.close()
+                for name in (spare, where):
+                    _remove_ours(name, self._phone_made)
+                self._phone_made = None
+                raise
+            self.servers.append(self._phone_server)
+
+        async def close_phone(self) -> None:
+            """Closed at once, with what is open on it, and its name removed."""
+            server, self._phone_server = self._phone_server, None
+            made, self._phone_made = self._phone_made, None
+            if server is not None:
+                server.close()
+                if server in self.servers:
+                    self.servers.remove(server)
+            for transport in list(self._phone_connections):
+                transport.abort()
+            self._phone_connections.clear()
+            if made is not None:
+                _remove_ours(made[0], made)
+
+    HarborServer.phone_protocol = PhoneProtocol      # for tests of who it refuses
     return HarborServer
+
+
+def _same_person(sock) -> bool:
+    try:
+        return peers.peer_credentials(sock)[1] == os.getuid()
+    except (OSError, struct.error, AttributeError):
+        return False
+
+
+def _bind_private(sock: socket.socket, name) -> None:
+    """Bind with the socket's file born 0600: a chmod afterwards would follow a link put in its
+    place. The umask is the process's own, so it is changed only around the one call; a file
+    another thread makes in that moment comes out more private, never less. Checked after."""
+    previous = os.umask(0o177)
+    try:
+        sock.bind(os.fspath(name))
+    finally:
+        os.umask(previous)
+    info = os.lstat(name)
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o177:
+        raise OSError(f"{name} didn't come out private.")
+
+
+def _remove_stale(where) -> None:
+    """A socket of this person's left by a Harbor that ended without closing it, removed. The
+    service holds its data folder's lock from before the app loads (main), and only the real
+    data folder's service opens this socket; but two homes can share one runtime folder, so a
+    socket that still answers is another Harbor's and is left alone. Any other kind of file, or
+    one of another account's, is left alone too, and refused."""
+    try:
+        info = os.lstat(where)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError(f"Something that isn't Harbor's is at {where}.")
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(1)
+    try:
+        probe.connect(os.fspath(where))
+    except OSError:
+        pass                                # nobody answers: left behind
+    else:
+        raise OSError(f"Another Harbor is answering phones at {where}.")
+    finally:
+        probe.close()
+    os.unlink(where)
+
+
+def _remove_ours(name, made) -> None:
+    """Remove `name` only if it is still the socket this service made, or a spare of its own."""
+    try:
+        info = os.lstat(name)
+    except OSError:
+        return
+    ours = made is not None and (info.st_dev, info.st_ino) == made[1:]
+    spare = os.path.basename(os.fspath(name)).startswith(".") and stat.S_ISSOCK(info.st_mode) \
+        and info.st_uid == os.getuid()
+    if ours or spare:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
 
 
 def build_config(app="service.main:app"):
