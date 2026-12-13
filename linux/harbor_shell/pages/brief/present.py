@@ -457,7 +457,9 @@ def cloud_note(settings: Any) -> str | None:
     """The footnote under the Brief while a cloud model does everything, in Settings › Models' words
     (cloud_words.in_background). `settings` is the service's answer to CLOUD_PATH. None while Harbor runs
     on this computer: no cloud, cloud only for other kinds of work, Everything saved but waiting for a
-    restart, or an answer that can't be read. The Brief's mail summary goes to the cloud only then."""
+    restart, or an answer that can't be read. The Brief's mail summary goes to the cloud only then.
+    Everything turned off but not yet restarted shows nothing, though the cloud is still in use until the
+    restart: the answer says what is saved, not what runs. Use the running mode if CLOUD_PATH ever reports it."""
     if not isinstance(settings, dict) or settings.get("everything") is not True \
             or settings.get("restart_required") is not False:
         return None
