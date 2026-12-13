@@ -14,8 +14,11 @@ IMPORTANT rules:
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
+
+from .. import SETTLE_SECONDS
 
 Action = tuple
 TONES = ("plain", "muted", "good", "warn", "bad")
@@ -263,7 +266,8 @@ class Model:
         self.ctx = ctx
         self.drafts: dict[str, str] = {}
         self.open: set[str] = set()             # which More blocks are open
-        self._asking: dict[str, str] = {"what": ""}
+        self._asking: dict[str, Any] = {"what": "", "drawn": None}     # drawn: (what, when it was painted)
+        self._now: Callable[[], float] = time.monotonic
         self.notice: str = ""                   # one line about the last thing that failed
         self.parts: list[Model] = []
         self._changed: Callable[[], None] = lambda: None
@@ -303,7 +307,23 @@ class Model:
         if verb == "draft":
             self.drafts[args[0]] = value[0]
             return
+        if verb == "confirm_drawn":         # the renderer: this question (its title) is on screen now
+            self._asking["drawn"] = (args[0], self._now())
+            return
+        if verb == "confirm_moved":         # a question is new, moved or came back into sight: wait again
+            self._asking["drawn"] = None
+            return
+        if verb == "confirm_yes":           # the renderer: Yes was pressed on this question
+            if self.settled(args[0]):
+                self.act(args[1], *args[2:], *value)
+            return
         self._doer(verb)(*args, *value)
+
+    def settled(self, title: str) -> bool:
+        """The question `title` has been in sight for SETTLE_SECONDS, unmoved, so a press on its Yes was
+        meant for it and not for what was there a moment before."""
+        drawn = self._asking.get("drawn")
+        return drawn is not None and drawn[0] == title and self._now() - drawn[1] >= SETTLE_SECONDS
 
     def _doer(self, verb: str) -> Callable[..., None]:
         for model in (self, *self.parts):

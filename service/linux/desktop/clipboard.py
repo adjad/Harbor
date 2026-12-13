@@ -10,8 +10,9 @@ from service.linux.desktop import proc, shell, wayland_globals
 from service.linux.desktop import session as sessions
 
 # Reading can happen in the background on every desktop but GNOME's card, so a read must ask
-# the person first. That rule is not in this build yet: until it is, reading is off.
-READ_ASKS = False
+# the person first. service/safety/policy.py (linux_always_asks) confirms every clipboard_read
+# on Linux, whatever the mode or grant. False turns reading off here as well.
+READ_ASKS = True
 
 LIMIT = 4000
 NOT_ON = "Reading the clipboard isn't turned on in this build yet."

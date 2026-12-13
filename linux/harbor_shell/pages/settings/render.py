@@ -17,6 +17,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from ...kit import theme, widgets as kit  # noqa: E402
+from .. import SETTLE_SECONDS  # noqa: E402
 from . import spec  # noqa: E402
 from .layout import FILLS, Beside, Body, Wrap  # noqa: E402
 
@@ -352,15 +353,38 @@ class _Note(Piece):
 
 
 class _Confirm(Piece):
+    """Its Yes counts only once the question has been in sight for SETTLE_SECONDS and hasn't moved since,
+    so a press meant for what was there before can't answer it. The model decides (`confirm_yes`)."""
+
     def make(self, node):
         line = Wrap()
-        self.buttons = Pieces(line, self.act)
+        self.buttons = Pieces(line, self._press)
         self.buttons.show((node.yes, node.no))
         box = kit.vbox(kit.label(node.title, "callout", weight="medium"),
                        kit.label(node.message, "body", tone="secondary"), line, spacing=8, css="pg-cell")
         # The question is on screen to be answered: the safe answer has the keyboard.
         box.connect("map", lambda _b: GLib.idle_add(self._focus))
+        self._cancel: Callable[[], None] = lambda: None
+        box.connect("unrealize", lambda _b: self._cancel())
+        live = getattr(self.act, "confirms", None)
+        if live is not None:
+            live.add(self)
+        self.widget = box
+        self.arm()
         return box
+
+    def arm(self) -> None:
+        """Wait again from the next time it is painted: it is new, has moved, or came back into sight."""
+        self._cancel()
+        self.act(("confirm_moved",))
+        self._cancel = kit.when_settled(self.widget, [self.buttons.drawn[0][1].widget], SETTLE_SECONDS,
+                                        lambda: self.act(("confirm_drawn", self.node.title)))
+
+    def _press(self, action: tuple, *value: Any) -> None:
+        if action == self.node.yes.action:
+            self.act(("confirm_yes", self.node.title, action, *value))
+        else:
+            self.act(action, *value)
 
     def _focus(self):
         self.buttons.drawn[-1][1].widget.grab_focus()
@@ -647,6 +671,7 @@ class _Act:
 
     def __init__(self, ctx: Any, model: spec.Model):
         self.ctx, self.model = ctx, model
+        self.confirms: set = set()          # the questions on screen, to wait again after a move
 
     def __call__(self, action: tuple, *value: Any) -> None:
         self.model.act(action, *value)
@@ -676,7 +701,17 @@ class Mounted(Gtk.Box):
         bar.connect("value-changed", self._scrolled)
         bar.connect("changed", self._grew)
         model.on_change(self._later)
+        self._act = act
+        ctx.events.on("moved", lambda _event: self._rearm())
+        ctx.on_show(self._rearm)
         self.draw()
+
+    def _rearm(self) -> None:
+        for confirm in list(self._act.confirms):
+            if confirm.widget.get_root() is None:       # taken off the page: a changed question is made anew
+                self._act.confirms.discard(confirm)
+            else:
+                confirm.arm()
 
     def _later(self) -> None:
         if not self._due:
