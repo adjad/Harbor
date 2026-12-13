@@ -1,0 +1,3 @@
+# packages: tests whose real branch needs what Simulation QA's sandbox refuses.
+tests/test_linux_packaging.py                  # install.sh and the shell tools it runs (readlink, dirname, rm)
+tests/linux/packages/test_build_packages.py    # postinstall.sh with cp, chmod and cut
