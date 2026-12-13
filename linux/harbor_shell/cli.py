@@ -114,7 +114,8 @@ def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
                 "the model", asset.size / 1e9):
             raise ModelMissing(asset.size / 1e9)
         ensure_model(layout, environ, say)
-    launcher = Launcher(settings, say=say)
+    # A terminal has no window to ask the vault's question in: it keeps waiting (VAULT_WAITING).
+    launcher = Launcher(settings, say=say, vault="later")
     launcher.start()
     return launcher
 
@@ -170,10 +171,15 @@ def _ask(client: Client, question: str, on_event, **session) -> TurnState:
     return state
 
 
-def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ) -> Launcher:
+def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ, *,
+                     vault: str | None = None) -> Launcher:
     """As `_start`, but opening a window is not a yes to a download of gigabytes: without
     `agreed` a missing model raises ModelMissing. Where the service runs the engine itself it
-    starts without one, and Harbor's setup offers the download."""
+    starts without one, and Harbor's setup offers the download.
+
+    A turn-on or turn-off of the vault that waits raises VaultQuestion, with `vault_question`
+    for the window to show; `vault` is the person's answer, "yes" or "no", from its two buttons
+    only. A move's progress goes to `say(line, part)`."""
     settings = settings_from_layout(layout, environ, service_umask=_started_umask)
     if not getattr(settings, "service_owns_engine", False):
         lock = layout.lock()
@@ -182,7 +188,7 @@ def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: boo
             raise ModelMissing(asset.size / 1e9)
         ensure_model(layout, environ, say, lambda part: say(
             f"Downloading the model, {int(part * 100)}% of {asset.size / 1e9:.1f} GB", int(part * 100) / 100))
-    launcher = Launcher(settings, say=say)
+    launcher = Launcher(settings, say=say, vault=vault, progress=say)
     launcher.start()
     return launcher
 

@@ -264,8 +264,9 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     class _Launcher:
         service_address, app_key = 1, "invented-key"
 
-        def __init__(self, settings, say):
+        def __init__(self, settings, say, **how):
             seen["settings"] = settings
+            seen["how"] = how
 
         def start(self):
             raise LaunchError("stop here")
@@ -274,7 +275,8 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
     monkeypatch.setattr(cli, "Launcher", _Launcher)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
     assert masks == [0o077]
-    assert seen == {"service_umask": 0o002, "settings": made}
+    # A terminal has no window for the vault's question: a waiting change keeps waiting.
+    assert seen == {"service_umask": 0o002, "settings": made, "how": {"vault": "later"}}
     # A second main() in the same process reads back its own 077; the first mask stays.
     monkeypatch.setattr(os, "umask", lambda mask: 0o077)
     assert cli.main(["ask", "a question"]) == EXIT_START_FAILED
@@ -292,14 +294,14 @@ def test_main_keeps_the_umask_it_was_started_with_for_the_service(monkeypatch):
 @pytest.fixture
 def window_start(monkeypatch, tmp_path):
     """cli.start_for_window with nothing real behind it: (start, what happened)."""
-    happened = []
+    happened, given = [], []
     asset = types.SimpleNamespace(name="m.gguf", size=3_300_000_000)
     lock = types.SimpleNamespace(model_asset=lambda: asset, allowed_urls=lambda: [])
     settings = types.SimpleNamespace(service_owns_engine=False)
 
     class _Launcher:
-        def __init__(self, _settings, say):
-            pass
+        def __init__(self, _settings, say, **how):
+            given.append(how)
 
         def start(self):
             happened.append("started")
@@ -315,9 +317,19 @@ def window_start(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.fetch, "fetch", fetched)
     said = []
 
-    def start(agreed):
-        return cli.start_for_window(types.SimpleNamespace(lock=lambda: lock), lambda *a: said.append(a), agreed, {})
-    return types.SimpleNamespace(start=start, happened=happened, said=said, settings=settings)
+    def start(agreed, **more):
+        return cli.start_for_window(types.SimpleNamespace(lock=lambda: lock), say, agreed, {}, **more)
+
+    def say(*a):
+        said.append(a)
+    return types.SimpleNamespace(start=start, happened=happened, said=said, settings=settings, say=say, given=given)
+
+
+@pytest.mark.parametrize("vault", [None, "yes", "no"])
+def test_the_window_passes_on_only_its_own_answer_about_the_vault(window_start, vault):
+    window_start.settings.service_owns_engine = True
+    window_start.start(False, **({"vault": vault} if vault else {}))
+    assert window_start.given == [{"vault": vault, "progress": window_start.say}]
 
 
 def test_opening_the_window_never_starts_the_download_by_itself(window_start):
