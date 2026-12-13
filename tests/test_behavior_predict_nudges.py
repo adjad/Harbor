@@ -78,13 +78,13 @@ def test_demo_nudges_fire_with_actions(eng, persona):
     conflict_ts = at(14, 7)
     assert remind.params["when_ts"] == conflict_ts - 12 * 3600       # 12h before (later than now)
     assert draft.type == "open_prompt" and not draft.auto
-    assert draft.params["prompt"] == "Draft a note to Tessa Cole asking to move Quaysideline SSO check-in to after 7:45am"
+    assert draft.params["prompt"] == "Draft a note to “Tessa Cole” asking to move “Quaysideline SSO check-in” to after 7:45am"
     assert hc.expires_at == conflict_ts and persona.expected["conflict_event_id"] in hc.evidence
     cl = by_kind["cancel_likely"]
     hold, resched = cl.actions
     assert hold.type == "add_hold" and hold.auto and hold.params["title"] == "Schedule may change: Ops standup"
     assert hold.params["when_ts"] == at(13, 15, 45) and hold.params["end_ts"] == at(13, 16, 15)
-    assert resched.params["prompt"] == "Draft a reschedule note for Ops standup" and not resched.auto
+    assert resched.params["prompt"] == "Draft a reschedule note for “Ops standup”" and not resched.auto
     assert by_kind["day_preview"].body.startswith("Likely today:")
     assert [n.seq for n in made] == list(range(1, len(made) + 1))
     assert all(0 <= n.priority <= 1 and n.because for n in made)
@@ -141,7 +141,7 @@ def test_contact_window_needs_an_unanswered_message(tmp_path, persona):
     ask = Observation(id="m:in", kind="message_in", ts=at(13, 12, 10), subject="Dev Malik", source="messages")
     (cw,) = run([ask], at(13, 14, 45))
     assert cw.title == "Reply to Dev Malik?" and "2h ago" in cw.body
-    assert cw.actions == (Action("open_prompt", {"prompt": "Draft a message to Dev Malik"},
+    assert cw.actions == (Action("open_prompt", {"prompt": "Draft a message to “Dev Malik”"},
                                  label="Draft a message to Dev Malik"),)
     assert cw.expires_at == at(13, 17)
     reply = Observation(id="m:out", kind="message_out", ts=at(13, 12, 30), subject="Dev Malik", source="messages")

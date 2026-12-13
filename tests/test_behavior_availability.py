@@ -1175,6 +1175,7 @@ _PUBLIC_PLANNING_SOURCES = (
     # Which mailboxes there are, on Linux: read from a list in Harbor's folder. No provider's code.
     'service/providers/mail/accounts.py',
     'service/providers/mail/base.py',
+    'service/providers/mail/identity.py',  # the Day plan email's own addresses; imported by reader, effects only when called
     'service/providers/mail/publish.py',
     'service/providers/mail/reader.py',
     'service/providers/mail/wording.py',  # email_tools' sentences for Linux; text only, no effects

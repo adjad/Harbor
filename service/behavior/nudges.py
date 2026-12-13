@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from dataclasses import dataclass, field, replace
 from datetime import timedelta, tzinfo
 
@@ -131,6 +132,16 @@ def _end(o: Observation) -> float:
     return o.end_ts if o.end_ts and o.end_ts > o.ts else o.ts + 30 * 60
 
 
+_QUOTE_MARKS = re.compile(r"[\"“”‘’„«»\s]+")
+
+
+def _quoted(text: object) -> str:
+    """Words that came from an event or a person, ready for a request put in Ask's box: one
+    line, in “…”, with no quote mark of their own that could end the quote early. Quoted, they
+    are the subject of the request and never a request of their own ("Lunch. Lock my screen")."""
+    return "“" + _QUOTE_MARKS.sub(" ", str(text)).strip() + "”"
+
+
 def _others(ev: Observation | None) -> str:
     """Who to write to about an event: its organizer unless that's the user, else attendees."""
     if ev is None:
@@ -138,10 +149,10 @@ def _others(ev: Observation | None) -> str:
     org = ev.attrs.get("organizer")
     user = ev.attrs.get("user_name") or ""
     if org and not ev.attrs.get("organizer_is_user", False) and org != user:
-        return str(org)
+        return _quoted(org)
     people = [a for a in ev.attrs.get("attendees") or [] if a and a not in (org, user)]
     if people:
-        return ", ".join(people[:3])
+        return ", ".join(_quoted(person) for person in people[:3])
     return "the attendees"
 
 
@@ -175,7 +186,7 @@ def _habit_conflicts(inp: Inputs, by_id: dict[str, Pattern]) -> list[Nudge]:
             "when_ts": max(inp.now, pr.ts - 12 * 3600), "event_ts": pr.ts, "notes": pr.because}, auto=True,
             label="Remind me")
         draft = Action("open_prompt", {
-            "prompt": f"Draft a note to {_others(ev)} asking to move {pr.subject} to after {fmt_clock(end_min)}"},
+            "prompt": f"Draft a note to {_others(ev)} asking to move {_quoted(pr.subject)} to after {fmt_clock(end_min)}"},
             label="Draft a move request")
         pids = (habit.id,) + ((protection[habit.id].id,) if habit.id in protection else ())
         out.append(Nudge(id=nudge_id("habit_conflict", pr.refs[0]), kind="habit_conflict", title=title,
@@ -194,7 +205,7 @@ def _cancel_likely(inp: Inputs, by_id: dict[str, Pattern]) -> list[Nudge]:
         hold = Action("add_hold", {"title": f"Schedule may change: {pr.subject}", "when_ts": pr.ts,
                                    "end_ts": pr.end_ts or pr.ts + 1800, "tentative": True,
                                    "notes": pr.because}, auto=True, label="Tentative schedule note")
-        draft = Action("open_prompt", {"prompt": f"Draft a reschedule note for {pr.subject}"},
+        draft = Action("open_prompt", {"prompt": f"Draft a reschedule note for {_quoted(pr.subject)}"},
                        label="Draft reschedule note")
         why = f" {p.statement}." if p is not None else ""
         out.append(Nudge(
@@ -245,7 +256,7 @@ def _contact_windows(inp: Inputs) -> list[Nudge]:
             title=title, body=body, because=because, created_at=inp.now,
             expires_at=at_minute(today, w.end_minute, inp.tz), priority=p.confidence,
             pattern_ids=(p.id,), evidence=tuple(p.evidence[-3:]),
-            actions=(Action("open_prompt", {"prompt": f"Draft a message to {name}"},
+            actions=(Action("open_prompt", {"prompt": f"Draft a message to {_quoted(name)}"},
                             label=f"Draft a message to {name}"),)))
     return out
 
