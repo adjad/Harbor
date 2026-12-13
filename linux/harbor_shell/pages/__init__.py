@@ -164,9 +164,11 @@ class Shell(Protocol):
     def set_autostart(self, on: bool) -> str:
         """"" when it worked, else one sentence, with the config line where the desktop needs one."""
 
-    def restart_service(self, done: Callable[[str], Any], download: bool = False, vault: str | None = None) -> None:
+    def restart_service(self, done: Callable[[str], Any], download: bool = False, vault: str | None = None,
+                        question: dict | None = None) -> None:
         """`download=True` only from a button that names the download and its size; `vault="yes"` or
-        `"no"` only from the vault question's own two buttons. No command, setting or timer answers it."""
+        `"no"` only from the vault question's own two buttons, with `question`, the question they were
+        shown with. No command, setting or timer answers it."""
 
     def look(self, region: str, done: Callable[[dict], Any]) -> None:
         """A picture of the screen without Harbor's card on it, which closes for the moment.

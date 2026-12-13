@@ -262,16 +262,22 @@ class Service:
     def begin(self) -> None:
         self.thread.start()
 
-    def restart(self, done: Callable[[str], Any], *, download: bool = False, vault: str | None = None) -> None:
+    def restart(self, done: Callable[[str], Any], *, download: bool = False, vault: str | None = None,
+                question: dict | None = None) -> None:
         """`download` and `vault` only when the person has just pressed a button that says so: `vault` is
-        "yes" or "no" to the vault question the card shows, and goes with this one start only."""
+        "yes" or "no" to `question`, the vault question as the card showed it, and goes with this one
+        start only. An answer to any other question than the one Harbor is waiting on is refused."""
         if vault not in (None, "yes", "no"):
             raise ValueError(f"vault is yes or no, not {vault!r}")
         if self._again is not None or self._state["state"] == "starting":
             done("Harbor is already starting.")
             return
-        if vault is not None and not self._state.get("vault_question"):
+        waiting = self._state.get("vault_question")
+        if vault is not None and not waiting:
             done("There is no vault question to answer.")
+            return
+        if vault is not None and question != waiting:
+            done("The vault question changed. Look at it again before you answer.")
             return
         self._agreed, self._vault = download, vault
         self._again = done

@@ -206,9 +206,69 @@ def test_while_a_vault_change_waits_a_question_waits_too_and_says_so():
     model.submit()
     assert not ctx.api.streams and str(ctx.notices[-1]).startswith("Harbor is waiting for your answer about the vault")
     model.service_changed("starting", "Moving your data into the vault, 10%")
-    assert model.vault_question is None
+    assert model.vault is None
     model.service_changed("ready")
     assert asked(model) == ["What is due?"]
+
+
+VAULT_ON = {"pending": "on", "title": "Turn on the vault?", "text": "Invented words.", "yes": "Turn on", "no": "Not now"}
+
+
+def vault_waits(clock):
+    ctx = FakeContext()
+    ctx.show()
+    model = AskModel(ctx, now=clock)
+    model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
+    return ctx, model
+
+
+def test_a_vault_answer_counts_only_once_the_question_has_been_in_sight_for_a_moment():
+    clock = Clock()
+    ctx, model = vault_waits(clock)
+    shown = model.vault
+    model.answer_vault(True, of=shown)
+    assert ctx.shell.vault_answers == [], "nobody has seen it yet"
+    model.drawn(shown)
+    clock.t += 0.1
+    model.answer_vault(True, of=shown)
+    model.answer_vault(False, of=shown)
+    assert ctx.shell.vault_answers == [], "a press this soon may have been meant for what was there before"
+    clock.t += 0.3
+    model.answer_vault(True, of=shown)
+    assert ctx.shell.vault_answers == [("yes", "on")]
+
+
+def test_a_press_on_a_question_that_was_replaced_answers_nothing():
+    clock = Clock()
+    ctx, model = vault_waits(clock)
+    old = model.vault
+    model.drawn(old)
+    clock.t += 1
+    model.service_changed("down", "Turn off the vault?", None, {**VAULT_ON, "pending": "off", "yes": "Turn off"})
+    assert model.vault is not old
+    model.answer_vault(True, of=old)
+    model.answer_vault(True, of=model.vault)
+    assert ctx.shell.vault_answers == [], "the new question has not been seen"
+    model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
+    model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
+    same = model.vault
+    model.service_changed("down", "Turn on the vault?", None, dict(VAULT_ON))
+    assert model.vault is same, "the same question said again is the one already on the screen"
+
+
+def test_while_harbor_answers_a_second_press_counts_for_nothing():
+    clock = Clock()
+    ctx, model = vault_waits(clock)
+    held = []
+    ctx.shell.restart_service = lambda done, **more: held.append((done, more))
+    model.drawn(model.vault)
+    clock.t += 1
+    model.answer_vault(True, of=model.vault)
+    model.answer_vault(True, of=model.vault)
+    model.answer_vault(False, of=model.vault)
+    assert [more for _done, more in held] == [{"vault": "yes", "question": VAULT_ON}]
+    held[0][0]("Harbor is already starting.")
+    assert "already starting" in str(ctx.notices[-1])
 
 
 def test_another_pages_words_never_replace_the_persons_own(ask):

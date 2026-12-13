@@ -668,12 +668,35 @@ def test_a_vault_change_waits_for_the_cards_own_yes_and_one_answer_is_for_one_st
     assert calls == [{}, {}], "starting again is no answer, and a launcher without the question is never sent one"
     with pytest.raises(ValueError):
         service.restart(answers.append, vault="maybe")
-    service.restart(answers.append, vault="yes")
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
     loop.until(lambda: len(answers) == 2)
     assert answers[1] == "" and service.state() == {"state": "ready", "detail": ""}
     service.restart(answers.append)
     loop.until(lambda: len(answers) == 3)
     assert calls == [{}, {}, {"vault": "yes"}, {}], "the yes went with one start only"
+    service.close()
+
+
+def test_an_answer_to_another_question_than_the_one_waiting_is_refused(server):
+    """Settings turned it off again between the card showing "Turn on" and the press."""
+    loop, calls = Loop(), []
+    off = {**VAULT_ON, "pending": "off", "title": "Turn off the vault?", "yes": "Turn off"}
+
+    class Waiting(Exception):
+        vault_question = off
+
+    def start(say, agreed, **more):
+        calls.append(more)
+        raise Waiting("Turn off the vault?")
+
+    service = Service(start, loop.post)
+    service.begin()
+    loop.until(lambda: service.state()["state"] == "down")
+    answers = []
+    service.restart(answers.append, vault="yes", question=dict(VAULT_ON))
+    service.restart(answers.append, vault="yes")
+    loop.until(lambda: len(answers) == 2)
+    assert answers == ["The vault question changed. Look at it again before you answer."] * 2 and calls == [{}]
     service.close()
 
 

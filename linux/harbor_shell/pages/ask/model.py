@@ -77,6 +77,15 @@ class Turn:
     draft: int = 0
 
 
+@dataclass(eq=False)
+class VaultAsk:
+    """A vault change waiting for the person's yes (docs/linux/vault.md), as the launcher worded it.
+    A new question is a new one of these, so a press meant for the last one never answers it."""
+    question: dict
+    drawn: float | None = None
+    """When it came into sight, or None while it is not: see `_settled`."""
+
+
 @dataclass
 class Confirm:
     session: str
@@ -146,7 +155,8 @@ class AskModel:
         self.name = ""
         self.service = "starting"
         self.download_gb: float | None = None       # the model is missing, and this is its size
-        self.vault_question: dict | None = None     # a vault change waits for the person's yes
+        self.vault: VaultAsk | None = None          # a vault change waits for the person's yes
+        self._vault_answering = False
         self.service_detail = ""
         self.pending: Confirm | None = None
         self.draft: Draft | None = None
@@ -263,7 +273,11 @@ class AskModel:
 
     def service_changed(self, state: str, detail: str = "", download_gb: float | None = None,
                         vault_question: dict | None = None) -> None:
-        self.download_gb, self.vault_question = download_gb, vault_question
+        self.download_gb = download_gb
+        if not vault_question:
+            self.vault = None
+        elif self.vault is None or self.vault.question != vault_question:
+            self.vault = VaultAsk(dict(vault_question))
         was, self.service, self.service_detail = self.service, state, detail
         if state == "ready" and was != "ready":
             self.refresh()
@@ -311,7 +325,7 @@ class AskModel:
             self.ctx.notice("Harbor is still starting. I'll send this as soon as it's ready."
                             if self.service == "starting" else
                             "Harbor is waiting for your answer about the vault. I'll send this after."
-                            if self.vault_question else
+                            if self.vault else
                             "Harbor has no model yet. I'll send this once you've downloaded it."
                             if self.download_gb else
                             "Harbor's service isn't running. I'll send this when it's back.")
@@ -618,11 +632,27 @@ class AskModel:
         self._answer(card, allow, always, retried=False)
         self.changed()
 
-    def drawn(self, card: "Confirm | Draft", *, in_sight: bool = True) -> None:
+    def answer_vault(self, yes: bool, *, of: VaultAsk) -> None:
+        """Only the question's own two buttons call this. A press counts once the question has been in
+        sight for a moment, only for the question it was shown with, and only once until Harbor answers."""
+        if of is not self.vault or not self._settled(of) or self._vault_answering:
+            return
+        self._vault_answering = True
+
+        def done(problem: str) -> None:
+            self._vault_answering = False
+            if problem:
+                self.ctx.notice(problem, bad=True)
+            self.changed()
+
+        self.ctx.shell.restart_service(done, vault="yes" if yes else "no", question=dict(of.question))
+        self.changed()
+
+    def drawn(self, card: "Confirm | Draft | VaultAsk", *, in_sight: bool = True) -> None:
         """The view says when this card came into sight, and when it left it or moved."""
         card.drawn = self._now() if in_sight else None
 
-    def _settled(self, card: "Confirm | Draft") -> bool:
+    def _settled(self, card: "Confirm | Draft | VaultAsk") -> bool:
         """False while nobody has seen the card, or a press may still have been meant for what was
         there before it."""
         return card.drawn is not None and self._now() - card.drawn >= SETTLE_SECONDS

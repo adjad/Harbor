@@ -377,21 +377,63 @@ def test_retry_is_offered_only_when_the_service_is_down(view):
     assert view.ctx.shell.restarts == 1
 
 
-def test_the_vault_question_has_its_own_words_and_only_its_two_buttons_answer_it(view):
-    question = {"pending": "off", "title": "Turn off the vault?", "yes": "Turn off", "no": "Not now",
-                "text": "This moves your data out of the encrypted vault and can take minutes. Harbor starts when it's done."}
-    view.ctx.events.emit("service", state="down", detail="Turn off the vault?", vault_question=question)
-    shot.settle(150)
-    assert view.state.get_text() == "Turn off the vault?" and view.vault_text.get_text() == question["text"]
-    assert view.vault_text.get_mapped() and view.decline.get_visible()
-    press(view, "Not now")
-    press(view, "Turn off")
-    assert view.ctx.shell.vault_answers == ["no", "yes"] and view.ctx.shell.downloads == 0
+VAULT_OFF = {"pending": "off", "title": "Turn off the vault?", "yes": "Turn off", "no": "Not now",
+             "text": "This moves your data out of the encrypted vault and can take minutes. Harbor starts when it's done."}
+
+
+def vault_asks(view, question=VAULT_OFF):
+    view.ctx.events.emit("service", state="down", detail=question["title"], vault_question=dict(question))
+
+
+def test_the_vault_question_is_its_own_card_and_waits_before_a_press_counts(view):
+    vault_asks(view)
+    press_at_once(view.vault_slot, "Turn off")
+    press_at_once(view.vault_slot, "Not now")
+    assert view.ctx.shell.vault_answers == [], "pressed before anybody could read it"
+    assert appears(view, "Turn off the vault?") and appears(view, VAULT_OFF["text"])
+    assert not view.retry.get_visible() and view.state.get_text() == "Harbor is waiting for your answer"
+    yes = buttons(view.vault_slot, "Turn off")[0]
+    assert becomes_ready(view, yes, view.model.vault)
+    press(view.vault_slot, "Not now")
+    assert view.ctx.shell.vault_answers == [("no", "off")] and view.ctx.shell.downloads == 0
+
+
+def test_a_click_meant_for_retry_never_answers_the_question_that_replaces_it(view):
     view.ctx.events.emit("service", state="down", detail="")
     shot.settle(150)
-    assert not view.decline.get_visible() and not view.vault_text.get_visible()
+    retry = view.retry
     press(view, "Retry")
-    assert view.ctx.shell.vault_answers == ["no", "yes"], "Retry is no answer"
+    vault_asks(view)
+    retry.emit("clicked")                       # the second of a double click, on the same spot
+    press_at_once(view.vault_slot, "Turn off")
+    assert view.ctx.shell.vault_answers == [] and not retry.get_visible()
+    assert buttons(view.vault_slot, "Turn off")[0] is not retry
+
+
+def test_return_never_reaches_the_vaults_yes(view):
+    vault_asks(view)
+    assert counts(view, view.model.vault)
+    view.composer.focus()
+    view.model.box = ""
+    view.composer._key(None, Gdk.KEY_Return, 0, Gdk.ModifierType(0))
+    window = view.get_root()
+    assert window.get_default_widget() is None
+    window.activate_default()                   # what Return does where nothing takes it
+    window.activate_focus()
+    shot.settle(150)
+    assert not any(b.has_focus() for b in buttons(view.vault_slot, "Turn off") + buttons(view.vault_slot, "Not now"))
+    assert view.ctx.shell.vault_answers == []
+
+
+def test_a_new_question_gets_new_buttons_that_wait_again(view):
+    vault_asks(view, {**VAULT_OFF, "pending": "on", "title": "Turn on the vault?", "yes": "Turn on"})
+    assert counts(view, view.model.vault)
+    vault_asks(view)
+    press_at_once(view.vault_slot, "Turn off")
+    assert view.ctx.shell.vault_answers == []
+    assert becomes_ready(view, buttons(view.vault_slot, "Turn off")[0], view.model.vault)
+    press(view.vault_slot, "Turn off")
+    assert view.ctx.shell.vault_answers == [("yes", "off")]
 
 
 def test_every_button_has_a_name_for_a_screen_reader(view):
