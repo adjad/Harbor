@@ -11,9 +11,9 @@ SUPPORT = ROOT / "build-support"
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.MULTILINE)
 APPLE_ONLY = {"laya-coreml", "coremltools"}
 # The Linux keyring and encrypted password file (service/linux/secrets.py), where a Mac uses
-# Keychain, the time zones zoneinfo reads, where a Mac has its own, and speech (service/linux/voice),
-# where a Mac has Apple's frameworks.
-LINUX_ONLY = {"secretstorage", "jeepney", "cryptography", "tzdata", "sherpa-onnx"}
+# Keychain, the time zones zoneinfo reads, where a Mac has its own, speech (service/linux/voice),
+# where a Mac has Apple's frameworks, and phone numbers in texts (service/providers/messages).
+LINUX_ONLY = {"secretstorage", "jeepney", "cryptography", "tzdata", "phonenumbers", "sherpa-onnx"}
 PAIRS = [("requirements-linux-runtime.lock", "requirements-runtime.lock"),
          ("requirements-linux-test.lock", "requirements-test.lock")]
 
