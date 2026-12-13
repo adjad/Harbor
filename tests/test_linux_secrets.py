@@ -876,16 +876,51 @@ def test_changes_at_the_same_time_derive_their_keys_one_at_a_time(no_ring, crypt
 
 
 def test_a_change_waiting_too_long_to_derive_says_busy(no_ring, crypto, monkeypatch):
-    _file_with_two(monkeypatch)
+    before = _file_with_two(monkeypatch)
     monkeypatch.setattr(S, "CALL_S", 0.05)
     assert S._DERIVING.acquire(timeout=1)
     try:
         with pytest.raises(S.SecretsUnavailable) as caught:
             S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)
         assert str(caught.value) == S.BUSY
+        assert S.file_path().read_bytes() == before                 # not a byte written
     finally:
         S._DERIVING.release()
+    _both_there()
     S.change_passphrase(PASSPHRASE, NEW_PASSPHRASE)                 # nothing was changed or held
+
+
+def test_a_passphrase_changed_meanwhile_by_another_process_is_derived_again_one_at_a_time(
+        no_ring, crypto, monkeypatch):
+    """Between this change's first look at the file and its lock, another process changes the
+    passphrase. The old one asked for is then derived again for the new salt, also one at a time."""
+    _file_with_two(monkeypatch)
+    real_derive, real_exclusive = S._passphrase_key, S._File._exclusive
+    held, ours = [], S._FILE
+
+    def derive(passphrase, salt):
+        held.append(S._DERIVING._value == 0)                        # the semaphore is taken
+        return real_derive(passphrase, salt)
+
+    def exclusive(self, limit):
+        if self is ours and not getattr(exclusive, "done", False):
+            exclusive.done = True
+            other = S._File()                                       # another process, its own lock and file handle
+            other.change(PASSPHRASE, NEW_PASSPHRASE)
+            held.append("other")
+        return real_exclusive(self, limit)
+    monkeypatch.setattr(S, "_passphrase_key", derive)
+    monkeypatch.setattr(S._File, "_exclusive", exclusive)
+    third = NEW_PASSPHRASE + " and a third"
+    S.change_passphrase(NEW_PASSPHRASE, third)        # wrong for the salt it first saw, right for the new one
+    mine = held[held.index("other") + 1:]
+    assert held.count("other") == 1 and len(mine) == 1 and mine == [True]      # the second _deriving()
+    assert all(step is True for step in held if step != "other")
+    monkeypatch.setattr(S, "_FILE", S._File())
+    with pytest.raises(S.SecretsLocked):
+        S.unlock(NEW_PASSPHRASE)
+    S.unlock(third)
+    _both_there()
 
 
 def test_a_keyring_has_no_passphrase_of_harbor_s_to_change(ring):
