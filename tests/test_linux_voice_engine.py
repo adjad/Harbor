@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -265,34 +266,84 @@ def test_the_speech_process_runs_in_the_sandbox_with_no_network(monkeypatch, tmp
     from service import hostplatform
     from service.linux import sandbox
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
-    monkeypatch.setattr(engine, "running_bare", "")
     monkeypatch.setattr(sandbox, "_found", sandbox.Form("landlock", "/usr/bin/bwrap", True, False))
     pack = tmp_path / "home" / "models" / "kokoro-v1"
     model = {"kind": "kokoro", "model": str(pack / "model.onnx"), "lexicons": {"us": str(pack / "lexicon-us-en.txt")}}
     argv = [sys.executable, "-I", "-B", "-c", "pass"]
-    command, given = engine._launch(argv, model)
-    assert isinstance(command, sandbox.Command) and given == command.given
+    command, given, bare = engine._launch(argv, model)
+    assert isinstance(command, sandbox.Command) and given == command.given and not bare
     policy = _order(command)["policy"]
     assert policy["net"] == "none" and policy["write"] == [] and policy["work"] == [] and policy["view"] == "empty"
     assert os.path.realpath(pack) in policy["give"] and str(tmp_path / "home") not in policy["give"]
     assert policy["cpu"] == 0 and policy["memory"] > 0
-    assert _order(command)["argv"] == argv and engine.running_bare == ""
+    assert _order(command)["argv"] == argv
 
 
-def test_without_a_sandbox_it_runs_as_it_is_and_doctor_says_so(monkeypatch):
+@pytest.fixture
+def no_sandbox(monkeypatch):
+    """Linux where no form of the sandbox works; each check takes a while, as a real one can."""
     from service import hostplatform
     from service.linux import sandbox
-    from service.linux.features import voice as feature
     monkeypatch.setattr(hostplatform, "IS_LINUX", True)
-    monkeypatch.setattr(engine, "running_bare", "")
 
     def none_here():
+        time.sleep(0.4)
         raise sandbox.Unavailable(sandbox.NOT_HERE)
     monkeypatch.setattr(sandbox, "_form", none_here)
-    argv = [sys.executable, "-I", "-c", "pass"]
-    assert engine._launch(argv, {}) == (argv, {}) and engine.running_bare == engine.UNSANDBOXED
+    monkeypatch.setattr(sandbox, "_found", None)
+    monkeypatch.setattr(sandbox, "_checked_at", None)        # still checking, as far as anyone knows
+
+
+def _started(name: str) -> Engine:
+    """An engine as the service makes it, but that starts the stand-in model."""
+    made = Engine(name)
+    made._command = [sys.executable, "-I", "-B", "-c", STANDIN]
+    return made
+
+
+def test_without_a_sandbox_each_process_says_so_for_itself(no_sandbox, monkeypatch):
+    """Hearing that runs bare is said even after speaking started, and the other way round."""
+    from service.linux.features import voice as feature
+    hearing, speaking = _started("hearing"), _started("speaking")
+    monkeypatch.setattr(engine, "ears", hearing)
+    monkeypatch.setattr(engine, "mouth", speaking)
+
+    async def work():
+        try:
+            await hearing.warm(EARS)
+            assert engine.unsealed() == {"hearing": engine.NOT_SEALED["hearing"], "speaking": ""}
+            monkeypatch.setattr(engine, "_launch", lambda argv, model: (argv, {}, False))   # sealed this time
+            await speaking.warm(MOUTH)
+        finally:
+            await hearing.close()
+            await speaking.close()
+    asyncio.run(work())
+    assert engine.unsealed() == {"hearing": engine.NOT_SEALED["hearing"], "speaking": ""}
     rows = {name: (state, text) for name, state, text in feature.doctor()}
-    assert rows["speech sandbox"] == ("limited", engine.UNSANDBOXED)
+    assert rows["hearing sandbox"] == ("limited", engine.NOT_SEALED["hearing"])
+    assert rows["speaking sandbox"][1] != engine.NOT_SEALED["speaking"]
+
+
+def test_checking_the_sandbox_never_holds_up_the_service(no_sandbox):
+    """The check runs in a thread: everything else on the event loop goes on meanwhile."""
+    made = _started("hearing")
+
+    async def work():
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.02)
+                ticks += 1
+        ticking = asyncio.create_task(tick())
+        try:
+            await made.warm(EARS)
+        finally:
+            ticking.cancel()
+            await made.close()
+        return ticks
+    assert asyncio.run(work()) >= 10 and made.bare
 
 
 def test_a_speech_process_is_started_the_way_launch_says(monkeypatch):
@@ -301,7 +352,7 @@ def test_a_speech_process_is_started_the_way_launch_says(monkeypatch):
 
     def launch(argv, model):
         asked.append((argv[:3], model))
-        return [sys.executable, "-I", "-B", "-c", STANDIN], {}
+        return [sys.executable, "-I", "-B", "-c", STANDIN], {}, False
     monkeypatch.setattr(engine, "_launch", launch)
 
     async def work():

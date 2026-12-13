@@ -29,13 +29,15 @@ def doctor() -> list[tuple[str, str, str]]:
         rows.append(("read aloud", "missing", speaking.NO_VOICE))
     from service.linux import sandbox
     from service.linux.voice import engine
-    state = sandbox.known()[0]
-    if engine.running_bare or state == "missing":
-        rows.append(("speech sandbox", "limited", engine.UNSANDBOXED))
-    elif state == "checking":
-        rows.append(("speech sandbox", "limited", sandbox.NOT_YET))
-    else:
-        rows.append(("speech sandbox", "ok", "Harbor's speech models run in its sandbox, with no network."))
+    checking = sandbox.known()[0] == "checking"
+    for process in (engine.ears, engine.mouth):
+        if sentence := process.unsealed():
+            rows.append((f"{process.name} sandbox", "limited", sentence))
+        elif checking and not process.loaded:
+            rows.append((f"{process.name} sandbox", "limited", sandbox.NOT_YET))
+        else:
+            rows.append((f"{process.name} sandbox", "ok",
+                         f"Harbor's {process.name} process runs in its sandbox, with no network."))
     from service.linux.voice import lock
     if lock.unseen:
         rows.append(("lock screen", "limited", lock.UNSEEN))
