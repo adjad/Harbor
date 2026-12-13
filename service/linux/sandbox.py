@@ -380,6 +380,42 @@ def reader(argv: list[str], workdir: str | None, *, read: list[Path] = ()) -> Co
                     memory=_memory(0.25, 2048), tasks=64, cpu=300)
 
 
+def speech(argv: list[str], *, read: list[Path | str] = ()) -> Command:
+    """`argv` as a speech worker (service/linux/voice): the system and Harbor's program files to
+    read, and `read`, the folders of the model it loads. Nothing to write, no network of any
+    kind, at most half this computer's memory up to 4 GiB, and no limit on processor time: a
+    meeting is heard for hours (reader's 300 s would end it). Unavailable when no form works;
+    ValueError for a folder that is not absolute, or would show it Harbor's or the desktop's
+    saved passwords or keys."""
+    folders = [_speech_folder(each) for each in read]
+    return _command(_form(), argv, give=[*_runtime(), *folders],
+                    memory=_memory(0.5, 4096), tasks=64)
+
+
+def _speech_folder(path: Path | str) -> str:
+    from service.safety.policy import _credential_roots
+    if not os.path.isabs(str(path)):
+        raise ValueError(f"a model folder must be absolute: {path!r}")
+    real = Path(_real(path))
+    if real == Path("/") or real == Path(_real(Path.home())):
+        raise ValueError(f"too wide for a speech model: {real}")
+    secrets = [Path(_real(each)) for each in (*_credential_roots(), *_password_stores())]
+    wide = [Path(_real(each)) for each in data_roots()]
+    if any(real.is_relative_to(each) or each.is_relative_to(real) for each in secrets) \
+            or any(each.is_relative_to(real) for each in wide):
+        raise ValueError(f"a speech model can't read {real}: it holds saved passwords or keys")
+    return str(real)
+
+
+def _password_stores() -> list[Path]:
+    """The folders inside data_roots() that hold passwords: Harbor's file and the keyrings."""
+    home = Path.home()
+    share = _xdg("XDG_DATA_HOME", ".local/share")
+    return [share / "harbor", share / "keyrings", share / "kwalletd", home / ".local" / "share" / "harbor",
+            home / ".local" / "share" / "keyrings", home / ".local" / "share" / "kwalletd",
+            home / ".kde" / "share" / "apps" / "kwallet"]
+
+
 def _real(path) -> str:
     return os.path.realpath(path)
 
