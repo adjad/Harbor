@@ -10,6 +10,7 @@ address in lower case.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import threading
@@ -95,8 +96,62 @@ def google() -> dict[str, Account]:
 
 
 def everyone() -> dict[str, Account]:
-    """Every connected mailbox by address."""
-    return {**own(), **google()}
+    """Every connected mailbox by address. An address belongs to one account only: one that is a
+    connected account's own address is never also another's alias (hidden_aliases)."""
+    return _owned({**own(), **google()})
+
+
+def _owned(found: dict[str, Account]) -> dict[str, Account]:
+    taken = set(found)
+    return {address: dataclasses.replace(account, aliases=tuple(a for a in account.aliases if a not in taken))
+            if any(a in taken for a in account.aliases) else account for address, account in found.items()}
+
+
+def hidden_aliases() -> dict[str, tuple[str, ...]]:
+    """Aliases saved on an account that are left out because another account was connected with
+    that address since. The person sees them, so they know why they no longer count."""
+    found = {**own(), **google()}
+    return {address: hidden for address, account in found.items()
+            if (hidden := tuple(a for a in account.aliases if a in found))}
+
+
+MOST_ALIASES = 20
+NOT_AN_ADDRESS = "One of those isn't an email address."
+TOO_MANY_ALIASES = f"An account can have at most {MOST_ALIASES} other addresses."
+ALIAS_TAKEN = "{alias} already belongs to another of your connected accounts."
+
+
+def set_aliases(address: str, aliases: list[str]) -> tuple[str, ...]:
+    """Replace an account's other addresses, Google ones included. No address can belong to two
+    accounts: the check and the write are one step under `_lock`, so two changes at once can't
+    both claim one. MailError: "invalid", "too_many", "not_connected" or "taken". Blocks."""
+    from service import gmail_source
+    address = clean_address(address)
+    cleaned = [clean_address(a) for a in aliases]
+    if not all(cleaned):
+        raise MailError(NOT_AN_ADDRESS, "invalid")
+    wanted = list(dict.fromkeys(a for a in cleaned if a != address))
+    if len(wanted) > MOST_ALIASES:
+        raise MailError(TOO_MANY_ALIASES, "too_many")
+    # Read before `_lock`: gmail_source takes its own lock, and may call in here holding it.
+    google_now = set(gmail_source.connected_accounts())
+    with _lock:
+        data = _read()
+        listed = {**{a: data["google"].get(a) or {} for a in google_now}, **data["accounts"]}
+        if address not in listed:
+            raise MailError("That account isn't connected.", "not_connected")
+        others = {a for a in listed if a != address} | {
+            clean_address(alias) for other, item in listed.items() if other != address
+            for alias in (item.get("aliases") or [])}
+        if taken := next((a for a in wanted if a in others), None):
+            raise MailError(ALIAS_TAKEN.format(alias=taken), "taken")
+        item = data["accounts"].get(address)
+        if item is None:
+            item = data["google"].setdefault(address, {})
+        item["aliases"] = wanted
+        _write(data)
+        _providers.pop(address, None)
+    return tuple(wanted)
 
 
 def locked() -> set[str]:
