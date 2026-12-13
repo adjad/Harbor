@@ -23,11 +23,38 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from service import hostplatform
 from service.build_features import whatsapp_enabled
 
-# WhatsApp is listed only in a build that includes it (service/build_features.py).
-PLATFORM_IDS = ("whatsapp", "slack", "discord") if whatsapp_enabled() else ("slack", "discord")
+# WhatsApp is listed only in a build that includes it (service/build_features.py), and never
+# on Linux: Harbor reads and sends through WhatsApp's Mac app, which Linux does not have.
+PLATFORM_IDS = (("whatsapp", "slack", "discord") if whatsapp_enabled() and not hostplatform.IS_LINUX
+                else ("slack", "discord"))
 APP_LABELS = {"whatsapp": "WhatsApp", "slack": "Slack", "discord": "Discord"}
+
+
+# What the Mac's sentences call things, and what Linux calls them. The longest come first.
+_LINUX_WORDS = (
+    ("Harbor's notch \u203a Settings \u203a Apps", "Harbor's Settings"),
+    ("Open Settings \u203a Apps", "Open Harbor's Settings"),
+    ("Settings \u203a Apps", "Harbor's Settings"),
+    ("Harbor's notch", "Harbor's Settings"),
+    ("your Keychain", "your keyring"),
+    ("the Mac's internet connection", "your internet connection"),
+)
+
+
+NO_WHATSAPP = ("WhatsApp isn't part of this build of Harbor" if not hostplatform.IS_LINUX else
+               "Harbor can't use WhatsApp on Linux, because it works through WhatsApp's Mac app")
+
+
+def words(text: str) -> str:
+    """A sentence about the chat apps, for the system Harbor is running on. Unchanged on a
+    Mac; on Linux it names Linux's places and not the notch or the Keychain."""
+    if hostplatform.IS_LINUX:
+        for mac, linux in _LINUX_WORDS:
+            text = text.replace(mac, linux)
+    return text
 
 
 def chat_app_labels() -> tuple[str, ...]:
@@ -115,7 +142,7 @@ class Setup:
 
     def to_dict(self) -> dict:
         return {"kind": self.kind, "fields": [f.to_dict() for f in self.fields],
-                "steps": list(self.steps)}
+                "steps": [words(step) for step in self.steps]}
 
 
 @dataclass(frozen=True)

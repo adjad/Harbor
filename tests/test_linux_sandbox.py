@@ -325,6 +325,41 @@ def test_a_reader_gets_its_work_folder_and_no_network(ready):
     assert policy["memory"] and policy["tasks"] and policy["cpu"]
 
 
+def test_a_speech_worker_reads_its_model_and_nothing_else_and_has_no_time_limit(ready):
+    """For voice's speech models (service/linux/voice/engine.py): a meeting is heard for hours."""
+    from service.paths import MOE_DIR
+    model = Path(MOE_DIR) / "models" / "invented-speech"
+    model.mkdir(parents=True)
+    (model.parent / "link").symlink_to(model)
+    command = S.speech(["/bin/true"], read=[model, model.parent / "link"])
+    policy, argv = policy_of(command)
+    assert argv == ["/bin/true"]
+    assert (policy["view"], policy["net"], policy["ports"]) == ("empty", "none", [])
+    assert (policy["write"], policy["work"], policy["read"], policy["cwd"]) == ([], [], [], "/")
+    assert policy["cpu"] == 0 and 512 <= policy["memory"] <= 4096 and policy["tasks"] == 64
+    assert policy["give"] == [*S._runtime(), str(model.resolve()), str(model.resolve())]
+    assert not any(Path(path) in (ready, Path(MOE_DIR), Path("/")) for path in policy["give"])
+
+
+def test_a_speech_worker_is_never_run_without_a_sandbox(none_works):
+    with pytest.raises(S.Unavailable):
+        S.speech(["/bin/true"], read=[])
+
+
+@pytest.mark.parametrize("where", [
+    "/", "~", "~/.moe", "~/.local/share", "~/.local/share/harbor", "~/.local/share/keyrings/x", "~/.ssh",
+    "~/.ssh/keys", "~/.config/gh", "relative/models", "~/link-to-ssh", "~/link-to-home"])
+def test_a_speech_worker_is_never_shown_passwords_or_keys(ready, where):
+    from service.paths import MOE_DIR
+    Path(MOE_DIR).mkdir(parents=True, exist_ok=True)
+    (ready / ".ssh").mkdir(exist_ok=True)
+    (ready / "link-to-ssh").symlink_to(ready / ".ssh")
+    (ready / "link-to-home").symlink_to(ready)
+    path = where.replace("~", str(ready), 1) if where.startswith("~") else where
+    with pytest.raises(ValueError):
+        S.speech(["/bin/true"], read=[path])
+
+
 # -- what a command leaves behind ------------------------------------------------------------------
 
 def test_a_new_startup_file_is_moved_aside(ready):

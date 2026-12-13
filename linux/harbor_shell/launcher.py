@@ -18,12 +18,14 @@ run beside a service an earlier one left behind.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import fcntl
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import signal
@@ -362,6 +364,93 @@ def service_environment(*, engine_port: int, key_file: Path, model_id: str, cont
     return env
 
 
+def vault_command(python: Path, *arguments: str) -> list[str]:
+    """The vault helper (service/linux/vault.py, docs/linux/vault.md), on the service's Python."""
+    return [str(python), "-m", "service.linux.vault", *arguments]
+
+
+def vault_environment(environ, site_packages: Path | None) -> dict:
+    env = {key: value for key, value in environ.items() if key not in _NOT_INHERITED}
+    env.update({"PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+    if site_packages is not None:
+        env["PYTHONPATH"] = str(site_packages)
+    return env
+
+
+# The vault (docs/linux/vault.md). A request to turn it on or off waits for the person's yes,
+# which only Harbor's window may give: these are the window's question and the move's words.
+VAULT_STEP = "HARBOR_VAULT_STEP"
+VAULT_QUESTIONS = {
+    "on": {"pending": "on", "title": "Turn on the vault?",
+           "text": "This moves your data into an encrypted vault and can take minutes. Harbor starts when it's done.",
+           "yes": "Turn on", "no": "Not now"},
+    "off": {"pending": "off", "title": "Turn off the vault?",
+            "text": "This moves your data out of the encrypted vault and can take minutes. Harbor starts when it's done.",
+            "yes": "Turn off", "no": "Not now"},
+}
+VAULT_WAITING = "A change to the vault is waiting for your answer. Open Harbor's window to answer it."
+VAULT_BUSY = "Harbor is still moving your data for the vault. Try again in a minute."
+VAULT_LOCKED = {
+    "keyring": "Harbor's vault is locked. Unlock your keyring, then start Harbor again.",
+    "passphrase": "Enter your password file's passphrase to open Harbor's vault.",
+    "recovery": "Enter Harbor's recovery key to open its vault.",
+}
+# After an unlock that didn't open it. Always these: the helper's own sentence could quote it.
+VAULT_WRONG = {
+    "passphrase": "That passphrase didn't open your password file.",
+    "recovery": "That recovery key didn't open Harbor's vault.",
+}
+VAULT_UNLOCK_SHAPE = "That can't be used to open Harbor's vault. Type it again."
+# Far above any passphrase or key, and small enough that writing it to the helper never waits.
+UNLOCK_MAX_BYTES = 4096
+VAULT_FAILED = "Harbor couldn't open its vault."
+STOPPED = "Harbor was closed while it was starting."
+# How long stop() waits for `unmount`, which it runs holding _stop_lock. Past it the helper is
+# left to finish by itself (its own session) and the next start opens or closes the vault.
+UNMOUNT_TIMEOUT = 30.0
+_MOVING = {"on": "Moving your data into the vault", "off": "Moving your data out of the vault"}
+
+
+class VaultQuestion(LaunchError):
+    """A turn-on or turn-off waits for the person's yes. The window shows `vault_question` and
+    starts again with vault="yes" or "no"; the service was not started."""
+
+    def __init__(self, pending: str):
+        self.vault_question = dict(VAULT_QUESTIONS[pending])
+        super().__init__(self.vault_question["title"])
+
+
+class VaultLocked(LaunchError):
+    """The vault stays shut until the person types something: `vault_locked` is exactly
+    {"needs": "passphrase" | "recovery" | "keyring", "recovery": bool, "passphrase_too": bool}.
+    "recovery": the recovery key may be offered instead; "passphrase_too", only with needs
+    "recovery": the password file's passphrase must come with the key. The window answers with
+    `unlock` for one start: ("passphrase", text) or ("recovery", key, passphrase or None)."""
+
+    def __init__(self, message: str, needs: str, *, recovery: bool, passphrase_too: bool = False):
+        self.vault_locked = {"needs": needs, "recovery": bool(recovery),
+                             "passphrase_too": bool(passphrase_too) and needs == "recovery"}
+        super().__init__(message)
+
+
+def _unlock_lines(unlock) -> tuple[str, tuple[str, ...]]:
+    """What the vault helper is run with for an unlock, and the lines for its standard input:
+    `recover` reads the key and then, with --passphrase, the passphrase; `mount` the passphrase
+    alone. Raises VaultLocked, never with what was typed, for anything else."""
+    def typed(value) -> bool:
+        return (isinstance(value, str) and bool(value.strip()) and "\n" not in value and "\r" not in value
+                and len(value.encode("utf-8", "replace")) <= UNLOCK_MAX_BYTES)
+    if isinstance(unlock, tuple) and len(unlock) == 2 and unlock[0] == "passphrase" and typed(unlock[1]):
+        return "mount", (unlock[1],)
+    if (isinstance(unlock, tuple) and len(unlock) == 3 and unlock[0] == "recovery" and typed(unlock[1])
+            and (unlock[2] is None or typed(unlock[2]))):
+        return "recover", tuple(value for value in unlock[1:] if value is not None)
+    kind = unlock[0] if isinstance(unlock, tuple) and unlock and unlock[0] in VAULT_WRONG else "passphrase"
+    too = kind == "recovery" and isinstance(unlock, tuple) and len(unlock) == 3 and unlock[2] is not None
+    unlock = None                           # not left in this frame, which the error's traceback keeps
+    raise VaultLocked(VAULT_UNLOCK_SHAPE, kind, recovery=kind == "recovery", passphrase_too=too)
+
+
 INNER_LOCK = ".harbor-lock"     # Reset Harbor keeps it (service/linux/data_lock.py)
 _LOCK_FLAGS = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -498,6 +587,7 @@ class Settings:
     service_owns_engine: bool = False
     engine_command: Callable[..., list[str]] = engine_command
     service_command: Callable[[Path, int, int, int], list[str]] = service_command
+    vault_command: Callable[..., list[str]] = vault_command
 
 
 def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
@@ -507,16 +597,44 @@ def settings_from_layout(layout: paths.Layout, environ=os.environ, *,
         engine_server=layout.engine_server, model=paths.model_path(lock, environ),
         model_id=lock.model_id, context=lock.model_context, python=layout.python,
         backend_root=layout.backend_root, site_packages=layout.site_packages,
-        runtime=paths.runtime_dir(environ), logs=paths.private_dir(paths.logs_dir(environ)),
+        # Made by start(), once the vault is open: ~/.moe may be its mount point.
+        runtime=paths.runtime_dir(environ), logs=paths.logs_dir(environ),
         environ=dict(environ), temperature=engine_temperature(environ),
         service_umask=service_umask,
         service_owns_engine=(environ.get(ENGINE_OWNER) or "service") == "service")
 
 
 class Launcher:
-    def __init__(self, settings: Settings, *, say: Callable[[str], None] = lambda _: None):
+    """`vault` answers a waiting turn-on or turn-off: None raises VaultQuestion for the window
+    to ask; "yes" and "no" are the person's answer, from the window's own buttons only, and come
+    with `vault_pending`, the change the question that was shown named ("on" or "off"): when the
+    change waiting now is another one, it is asked again. "later" leaves it waiting and says so
+    (a terminal, which has no window to ask in). `progress(line, part)` hears how far a move is,
+    part 0 to 1; without it the lines go to `say`. `prepare_model(path)`, where this launcher runs
+    the engine, makes sure the model is at `path` once the vault is open (cli: the download).
+
+    A vault that needs something typed raises VaultLocked. `start(unlock=...)` answers it for
+    that one start; the value goes to the vault helper on its standard input only, never in its
+    arguments, its environment, a file or a log, and is not kept on the Launcher."""
+
+    def __init__(self, settings: Settings, *, say: Callable[[str], None] = lambda _: None,
+                 vault: str | None = None, vault_pending: str | None = None,
+                 progress: Callable[[str, float], None] | None = None,
+                 prepare_model: Callable[[Path], None] | None = None):
+        if vault not in (None, "yes", "no", "later"):
+            raise ValueError(vault)
+        if (vault in ("yes", "no")) != (vault_pending in VAULT_QUESTIONS):
+            raise ValueError("an answer about the vault names the change it answers, and only an answer does")
         self.s = settings
         self.say = say
+        self.vault = vault
+        self.vault_pending = vault_pending
+        self._progress = progress or (lambda line, part: say(line))
+        self._prepare_model = prepare_model
+        # Read and written under _stop_lock: stop() may run on another thread during a move.
+        self._stopped = False
+        self._vault_open = False            # this launcher opened it, so it closes it
+        self._vault_moving = False          # the helper may be opening or moving: never closed under it
         self.engine: subprocess.Popen | None = None
         self.service: subprocess.Popen | None = None
         self.engine_port = 0
@@ -556,15 +674,25 @@ class Launcher:
 
     # -- start ---------------------------------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, *, unlock: tuple | None = None) -> None:
         if not self.s.engine_server.is_file():
             raise LaunchError(f"llama-server not found at {self.s.engine_server}")
-        if not self.s.service_owns_engine and not self.s.model.is_file():
-            raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
         try:
             close_to_debuggers()                # before there is a key to find
             self._take_data_lock()
             self._take_runtime_lock()
+            # Before anything reads or writes ~/.moe. An unlock is passed only when there is one.
+            self._open_vault(*(() if unlock is None else (unlock,)))
+            unlock = None
+            if not self.s.service_owns_engine:
+                if self._prepare_model is not None:
+                    with self._stop_lock:
+                        self._refuse_if_stopped()       # no download after a stop
+                    self._prepare_model(self.s.model)
+                if not self.s.model.is_file():
+                    raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
+            with self._stop_lock:
+                self._refuse_if_stopped()
             paths.private_dir(self.s.logs)      # Reset Harbor deletes it
             if not self.s.service_owns_engine:
                 self._start_engine()
@@ -572,6 +700,180 @@ class Launcher:
         except BaseException:
             self.stop()
             raise
+        finally:
+            unlock = None                       # not left in this frame, which an error's traceback keeps
+
+    def _refuse_if_stopped(self) -> None:
+        """Called under _stop_lock, right before anything is made or started."""
+        if self._stopped:
+            raise LaunchError(STOPPED)
+
+    # -- the vault (docs/linux/vault.md) -----------------------------------------------------
+
+    def _vault_applies(self) -> bool:
+        return not self.s.environ.get("HARBOR_HOME")        # another data folder has no vault
+
+    def _open_vault(self, unlock: tuple | None = None) -> None:
+        if not self._vault_applies():
+            return                                  # nothing to unlock either
+        try:
+            command, typed = ("mount", ()) if unlock is None else _unlock_lines(unlock)
+        finally:
+            unlock = None
+        # The passphrase, kept only for this call: every run of the helper is a new process, and
+        # Harbor's password file is locked again in each.
+        passphrase = typed[-1] if command == "mount" and typed else typed[1] if len(typed) == 2 else None
+        try:
+            answer = self._mounted(self._run_vault(command, "--prompt", *(("--passphrase",) if passphrase else ()),
+                                                   lines=typed), sent=(command, passphrase is not None))
+            typed = ()
+            pending = answer.get("pending")
+            if pending in VAULT_QUESTIONS:
+                if self.vault is None or (self.vault != "later" and self.vault_pending != pending):
+                    raise VaultQuestion(pending)        # nothing asked, or the answer was to another change
+                if self.vault == "later":
+                    self.say(VAULT_WAITING)
+                elif self.vault == "no":
+                    self._check(self._run_vault("decline"))
+                elif answer.get("needs") == "passphrase" and not passphrase:
+                    raise VaultLocked(VAULT_LOCKED["passphrase"], "passphrase", recovery=False)
+                else:
+                    with_passphrase = ("--passphrase",) if passphrase else ()
+                    answer = self._mounted(self._run_vault("mount", "--prompt", *with_passphrase, "--progress",
+                                                           f"--agreed-{pending}", moving=pending,
+                                                           lines=(passphrase,) if passphrase else ()),
+                                           sent=("mount", passphrase is not None))
+        finally:
+            typed = passphrase = None
+        models = answer.get("models")
+        if (isinstance(models, str) and os.path.isabs(models) and answer.get("state") not in ("migrating", "disabling")
+                and not self.s.environ.get("HARBOR_MODEL_DIR")):
+            self.s.model = Path(models) / self.s.model.name
+
+    def _mounted(self, answer: dict, sent: tuple[str, bool] = ("mount", False)) -> dict:
+        """A mount's answer, checked. Fails closed: a vault that is on but not open (a move cut
+        short that wasn't finished, say) starts nothing."""
+        try:
+            self._check(answer, sent)
+        except LaunchError:
+            answer = None                       # the helper's text may quote what was typed
+            raise
+        opened = answer.get("open") is True
+        with self._stop_lock:
+            self._vault_open = self._vault_open or opened
+        if answer.get("state") != "off" and not opened:      # no state at all is not "off"
+            raise LaunchError(VAULT_FAILED)
+        return answer
+
+    @staticmethod
+    def _check(answer: dict, sent: tuple[str, bool] = ("mount", False)) -> dict:
+        """The helper's answer when it may start, else LaunchError in plain words. `sent`: the
+        command run and whether a passphrase went with it, which say whether what was typed was
+        wrong. The helper's answer never carries a secret (service/linux/vault.py main)."""
+        if answer.get("ok") is True:
+            return answer
+        if answer.get("code") == "busy":
+            raise LaunchError(VAULT_BUSY)
+        needs, recovery = answer.get("needs"), answer.get("recovery") is True
+        if needs not in VAULT_LOCKED and recovery:
+            needs = "recovery"
+        if needs in VAULT_LOCKED:
+            command, with_passphrase = sent
+            # What was typed didn't open it: a passphrase that was sent and is asked for again,
+            # or a recovery key that was. A recovery key after a passphrase lock needs the
+            # passphrase with it again, since the next helper is a new process.
+            wrong = (needs == "passphrase" and with_passphrase) or (needs == "recovery" and command == "recover")
+            answer = None                       # not kept in the error's traceback: it may quote what was typed
+            raise VaultLocked(VAULT_WRONG[needs] if wrong else VAULT_LOCKED[needs],
+                              needs, recovery=recovery or needs == "recovery",
+                              passphrase_too=needs == "recovery" and with_passphrase)
+        message = answer.get("message")
+        raise LaunchError(message if isinstance(message, str) and message.strip() else VAULT_FAILED)
+
+    def _run_vault(self, *arguments: str, moving: str | None = None, lines: tuple[str, ...] = ()) -> dict:
+        """Run the helper and return its last answer. It runs in a session of its own, with no
+        signal when Harbor ends: a move is never cut off. While a mount runs (it may open the
+        vault or move data) stop() leaves the vault alone; if `progress` raises (the window is
+        closing) or stop() came meanwhile, it stays left alone and nothing else is done. `lines`,
+        what the person typed, go to its standard input and nowhere else."""
+        log = self.s.runtime / "vault.log"     # not in ~/.moe, which may not be open yet
+        mounting = arguments[0] == "mount"
+        if arguments[0] != "unmount":           # unmount runs from stop(), under _stop_lock already
+            with self._stop_lock:
+                self._refuse_if_stopped()
+                self._vault_moving = self._vault_moving or mounting
+        try:
+            with _open_log(log) as sink:
+                child = subprocess.Popen(self.s.vault_command(self.s.python, *arguments),
+                                         stdin=subprocess.PIPE if lines else subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=sink, cwd=self.s.backend_root,
+                                         env=vault_environment(self.s.environ, self.s.site_packages),
+                                         close_fds=True, start_new_session=True, umask=PRIVATE_UMASK)
+        except OSError as error:
+            self._settled(mounting)
+            lines = ()
+            # strerror only: str(error) may name the command it ran.
+            raise LaunchError(f"{VAULT_FAILED} ({error.strerror})" if error.strerror else VAULT_FAILED) from None
+        if lines:
+            # A few short lines fit the pipe whole, so this never waits on the helper.
+            with contextlib.suppress(OSError):
+                child.stdin.write("".join(line + "\n" for line in lines).encode())
+            with contextlib.suppress(OSError):
+                child.stdin.close()
+            lines = ()
+        answers: queue.Queue = queue.Queue()
+
+        def read() -> None:
+            for raw in child.stdout:
+                answers.put(raw)
+            answers.put(None)
+            child.stdout.close()
+        threading.Thread(target=read, name="harbor-vault", daemon=True).start()
+        answer: dict = {}
+        deadline = time.monotonic() + UNMOUNT_TIMEOUT if arguments[0] == "unmount" else None
+        while True:
+            try:
+                raw = answers.get(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                return {}                           # left running: it ends by itself
+            if raw is None:
+                break
+            try:
+                doc = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(doc, dict):
+                continue
+            if "ok" in doc:
+                answer = doc
+            elif moving and isinstance(doc.get("done"), int) and isinstance(doc.get("total"), int):
+                part = min(1.0, doc["done"] / doc["total"]) if doc["total"] > 0 else 0.0
+                self._progress(f"{_MOVING[moving]}, {int(part * 100)}%", part)    # raising: left moving
+        try:
+            child.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return answer                           # it ends by itself
+        self._settled(mounting)
+        return answer
+
+    def _settled(self, mounting: bool) -> None:
+        """The helper has ended: stop() may close the vault again, unless it already ran."""
+        if mounting:
+            with self._stop_lock:
+                if not self._stopped:
+                    self._vault_moving = False
+
+    def _close_vault(self) -> None:
+        """After the service and the engine have stopped, by the launcher that opened it and only
+        while it still holds the locks (called under _stop_lock). A mount or move still running is
+        not touched; "busy" and any other answer are left as they are."""
+        if not self._vault_open or self._vault_moving or self._data_lock_fd is None:
+            return
+        self._vault_open = False
+        try:
+            self._run_vault("unmount")
+        except Exception:  # noqa: BLE001 - the next start opens or finishes it
+            pass
 
     def _take_data_lock(self) -> None:
         """One Harbor per data folder. The runtime folder depends on XDG_RUNTIME_DIR, which cron
@@ -630,8 +932,10 @@ class Launcher:
         self.say(f"Starting the engine on 127.0.0.1:{self.engine_port}…")
         # The engine writes nothing for the user: whatever it creates is owner-only,
         # whatever umask the launcher itself runs under.
-        self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ),
-                                  umask=PRIVATE_UMASK)
+        with self._stop_lock:               # a stop now kills it; a stop before means none starts
+            self._refuse_if_stopped()
+            self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ),
+                                      umask=PRIVATE_UMASK)
         self._wait("engine", self.engine, self.engine_log, self.s.engine_timeout,
                    lambda: get_json(self.engine_port, "/health")[0] == 200)
         # On Linux, also prove the listener is our child's own socket: a stranger that
@@ -658,6 +962,7 @@ class Launcher:
                                   generation=generation, site_packages=self.s.site_packages,
                                   launch_nonce=self._launch_nonce, environ=self.s.environ)
         env.pop(ENGINE_OWNER, None)
+        env[VAULT_STEP] = "1"                   # this launcher opens and closes the vault
         if self.s.service_owns_engine:
             env = {name: value for name, value in env.items()
                    if name not in ("HARBOR_ENGINE_URL", "HARBOR_ENGINE_KEY_FILE", "HARBOR_ENGINE_MODEL",
@@ -669,7 +974,9 @@ class Launcher:
         try:
             fds = (listener.fileno(), self._lock_fd, self._data_lock_fd)
             command = self.s.service_command(self.s.python, *fds)
-            self.service = self._spawn_with_frame(command, env, generation, umask, fds)
+            with self._stop_lock:
+                self._refuse_if_stopped()
+                self.service = self._spawn_with_frame(command, env, generation, umask, fds)
             self.service_address = ServiceAddress(path, self.service)
         finally:
             # Only the service listens from here on: once it ends, a request fails at once
@@ -763,6 +1070,7 @@ class Launcher:
     def stop(self) -> None:
         """Service first (it may still be talking to the engine), then the engine."""
         with self._stop_lock:
+            self._stopped = True
             self._stop()
 
     def _stop(self) -> None:
@@ -784,6 +1092,7 @@ class Launcher:
             except FileNotFoundError:
                 pass
         self._secrets.clear()
+        self._close_vault()                     # while this launcher still holds the locks
         for attr in ("_lock_fd", "_data_lock_fd"):
             fd = getattr(self, attr)
             if fd is not None:

@@ -1,0 +1,3 @@
+# connect: tests whose real branch needs what Simulation QA's sandbox refuses.
+tests/test_linux_phone_gateway.py  # the gateway and a stand-in service on Unix sockets in /tmp
+tests/test_linux_phone_link.py     # the real service's phone socket in /tmp

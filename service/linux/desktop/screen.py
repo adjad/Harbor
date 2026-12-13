@@ -141,7 +141,8 @@ def _x11(region: str, dest: Path, target: Window | None) -> None:
         what = target.id
         if not _X11_ID.match(what):
             raise _Failure("The window's number wasn't one Harbor could use, so nothing was saved.")
-    done = proc.run([sys.executable, "-I", str(_X11_HELPER), "grab", what, str(dest)], timeout=30)
+    done = proc.run([sys.executable, "-I", str(_X11_HELPER), "grab", what, str(dest)], timeout=30,
+                    clean_env=proc.helper_env())
     try:
         answer = json.loads(done.out)
     except ValueError:

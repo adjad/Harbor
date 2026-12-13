@@ -133,6 +133,10 @@ def _privacy(ctx, kinds, secrets=KEYRING, vault=VAULT, full=""):
     ctx.save_setting("harbor.quickSettings.section", "privacy")
     ctx.api.reply("GET", "/setup/accounts", {"kinds": kinds})
     ctx.api.reply("GET", "/linux/secrets", secrets)
+    mail = [a["label"] for k in kinds if k["id"] in ("imap", "google") for a in k["accounts"]]
+    ctx.api.reply("GET", "/providers/mail/aliases", {"accounts": [
+        {"account": label, "aliases": ["help@example.test"] if i == 0 else [], "can_send": True}
+        for i, label in enumerate(mail)], "most": 20})
     ctx.api.reply("GET", "/linux/calendar/target", {"value": "a", "choices": [
         {"value": "a", "label": "Home", "detail": "sam@example.test"}, {"value": "b", "label": "Work", "detail": ""}]})
     ctx.api.reply("GET", "/linux/calendar/day", {"value": "", "choices": [
@@ -162,6 +166,15 @@ def vault_waiting(ctx):
     _privacy(ctx, [], vault={**VAULT, "pending": "on"})
 
 
+FILE = {"backend": "file", "state": "ready", "detail": "Passwords are kept in an encrypted file, opened with your passphrase."}
+
+
+def passphrase(ctx):
+    """Harbor's own password file, with the boxes for a new passphrase open."""
+    _privacy(ctx, [], secrets=FILE)
+    return lambda page: page.model.act(("secrets_change_open",))
+
+
 def accounts(ctx):
     """One account fine, one behind a locked keyring, one to sign in to again, and a form being filled in."""
     calendar = {"id": "calendar", "label": "Calendar", "kind": "switch", "value": True, "choices": [], "detail": ""}
@@ -175,6 +188,20 @@ def accounts(ctx):
             _account("sam@calendar.example.test", "reconnect", "The password changed.")])],
         {"backend": "keyring", "state": "locked", "detail": "Your keyring is locked."})
     return lambda page: page.model.act(("account_connect", "imap"))
+
+
+def accounts_paste(ctx):
+    """A Google sign-in waiting in the browser, with the box for pasting its address open."""
+    google = _kind("google", "Google", "Mail and calendar.", connect="browser")
+    _privacy(ctx, [google])
+    ctx.api.reply("POST", "/setup/accounts/google", {"kinds": [google], "result": {
+        "state": "open", "detail": "Sign in to Google in your browser.", "open_url": "https://accounts.example.test/go",
+        "code": "", "qr": "", "expires_in": None}})
+
+    def after(page):
+        page.model.act(("account_connect", "google"))
+        page.model.act(("more", "account_paste_open"), True)
+    return after
 
 
 def accounts_pair(ctx):
@@ -202,7 +229,9 @@ def keyring_leave(ctx):
 
 
 SCENES = {**whole({"models-everything": models_everything, "vault-key": vault_key, "vault-waiting": vault_waiting,
+                   "passphrase": passphrase,
                    "keyring-gone": keyring_gone, "keyring-leave": keyring_leave,
                    "general": general, "general-gnome": general_gnome, "brief": brief, "brief-act": brief_act,
                    "advanced": advanced, "models": models, "models-new": models_new, "models-none": models_none,
-                   "privacy": privacy, "accounts": accounts, "accounts-pair": accounts_pair}), "brief-short": short(brief)}
+                   "privacy": privacy, "accounts": accounts, "accounts-pair": accounts_pair,
+                   "accounts-paste": accounts_paste}), "brief-short": short(brief)}

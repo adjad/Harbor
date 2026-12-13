@@ -437,7 +437,7 @@ after a clear yes for exactly what will go.**
 
   This removes the command, the menu entry, the D-Bus file, the icons, Harbor's start-at-login
   file and every installed version. Before it does, it checks that each one belongs to Harbor.
-  Then it lists what it left: `~/.moe` and, where present, `~/.config/harbor`,
+  Then it lists what it left: `~/.moe`, `~/.moe.harbor-lock` and, where present, `~/.config/harbor`,
   `~/.local/state/harbor` and `~/.local/share/harbor`.
 
 - **The GNOME extension**, if it was added. `install.sh --uninstall` turns it off and deletes it
@@ -446,4 +446,6 @@ after a clear yes for exactly what will go.**
 - **Start at login**: after a system package is removed, a `~/.config/autostart/com.harbor.assistant.desktop`
   file may stay. The desktop skips it once Harbor is gone. Ask before deleting it.
 - **Data:** `~/.moe` holds the person's memory, chats, settings and the downloaded models (several
-  GB). Only on their explicit yes: `rm -rf ~/.moe`. Say first that it cannot be undone.
+  GB). Beside it, `~/.moe.harbor-lock` is an empty file that lets only one Harbor at a time use
+  that data. Only on their explicit yes, and only while Harbor isn't running:
+  `rm -rf ~/.moe ~/.moe.harbor-lock`. Say first that it cannot be undone.
