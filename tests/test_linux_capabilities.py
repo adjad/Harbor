@@ -10,6 +10,7 @@ import asyncio
 import dis
 import importlib
 import inspect
+import itertools
 import pkgutil
 import subprocess
 import sys
@@ -163,6 +164,31 @@ def test_every_tool_has_at_most_one_owner_and_every_hidden_one_exactly_one():
     assert hostplatform.LINUX_ONLY_TOOLS <= set(owned)
     capabilities.features()                 # a file may register its own tools when it loads
     assert set(owned) - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS == set(), "no such tool"
+
+
+def test_every_registered_tool_is_in_one_of_the_four_states():
+    """docs/linux/BUILD_PLAN.md, L3: works, works with a stated limit, hidden with a reason
+    or dropped with a reason. Each tool is placed by name, so a new one can't reach Linux
+    without a state."""
+    owned = {tool for tools in capabilities.OWNERS.values() for tool in tools}
+    groups = {"an area": owned, "dropped": set(hostplatform.DROPPED_TOOLS),
+              "everywhere": set(capabilities.EVERYWHERE)}
+    for (one, these), (other, those) in itertools.combinations(groups.items(), 2):
+        assert not these & those, f"{one} and {other} both hold {sorted(these & those)}"
+    placed = set().union(*groups.values())
+    assert set(REGISTRY) - placed == set(), (
+        "no state on Linux: put it in an area's OWNERS, capabilities.EVERYWHERE or hostplatform.DROPPED_TOOLS")
+    assert placed - set(REGISTRY) - hostplatform.LINUX_ONLY_TOOLS == set(), "no such tool"
+    assert not capabilities.EVERYWHERE & set(hostplatform.MAC_ONLY_TOOLS)
+    capabilities.use_features(None)                  # the real feature files, on this machine
+    hostplatform.hide_mac_only_tools()
+    offered = set(routable_tool_names())
+    for name, tool in REGISTRY.items():
+        why = tool.unavailable_reason
+        assert why == "" or (why[0].isupper() and why.endswith(".")), f"{name}: {why!r}"
+        assert not (why and name in offered), f"{name} is offered and hidden"
+    for name in hostplatform.DROPPED_TOOLS:
+        assert REGISTRY[name].unavailable_reason and name not in offered
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("invented"), SystemExit(3), {"get_upcoming": None},
