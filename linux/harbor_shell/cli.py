@@ -58,13 +58,13 @@ class ModelMissing(LaunchError):
 
 
 def ensure_model(layout: paths.Layout, environ=os.environ, say=_err,
-                 watch: Callable[[float], None] | None = None) -> Path:
-    """Download the pinned model if it is not already in place and verified. `watch` is told
-    after every piece how much is done, 0 to 1; raising from it stops the download, which
-    continues from there the next time."""
+                 watch: Callable[[float], None] | None = None, *, dest: Path | None = None) -> Path:
+    """Download the pinned model to `dest` (by default where the settings say) if it is not
+    already in place and verified. `watch` is told after every piece how much is done, 0 to 1;
+    raising from it stops the download, which continues from there the next time."""
     lock = layout.lock()
     asset = lock.model_asset()
-    dest = paths.model_path(lock, environ)
+    dest = dest or paths.model_path(lock, environ)
     if fetch.verified(dest, asset):
         return dest
     say(f"Downloading the model ({asset.size / 1e9:.1f} GB) to {dest.parent} …")
@@ -108,13 +108,15 @@ def _start(layout: paths.Layout, environ=os.environ, say=_err) -> Launcher:
     """Where the service runs the engine itself it starts without a model: whether one is
     needed shows with the first question (_ask), since a cloud provider may answer."""
     settings = settings_from_layout(layout, environ, service_umask=_started_umask)
-    if not settings.service_owns_engine:
+
+    def prepare_model(dest: Path) -> None:
+        """Once the vault is open (Launcher.start): the model's folder may be inside it."""
         asset = layout.lock().model_asset()
-        if not fetch.verified(paths.model_path(layout.lock(), environ), asset) and not _agreed(
-                "the model", asset.size / 1e9):
+        if not fetch.verified(dest, asset) and not _agreed("the model", asset.size / 1e9):
             raise ModelMissing(asset.size / 1e9)
-        ensure_model(layout, environ, say)
-    launcher = Launcher(settings, say=say)
+        ensure_model(layout, environ, say, dest=dest)
+    # A terminal has no window to ask the vault's question in: it keeps waiting (VAULT_WAITING).
+    launcher = Launcher(settings, say=say, vault="later", prepare_model=prepare_model)
     launcher.start()
     return launcher
 
@@ -170,19 +172,28 @@ def _ask(client: Client, question: str, on_event, **session) -> TurnState:
     return state
 
 
-def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ) -> Launcher:
+def start_for_window(layout: paths.Layout, say: Callable[..., None], agreed: bool, environ=os.environ, *,
+                     vault: str | None = None, vault_pending: str | None = None) -> Launcher:
     """As `_start`, but opening a window is not a yes to a download of gigabytes: without
     `agreed` a missing model raises ModelMissing. Where the service runs the engine itself it
-    starts without one, and Harbor's setup offers the download."""
+    starts without one, and Harbor's setup offers the download.
+
+    A turn-on or turn-off of the vault that waits raises VaultQuestion, with `vault_question`
+    for the window to show; `vault` is the person's answer, "yes" or "no", from its two buttons
+    only, with `vault_pending`, the "pending" of the question it answers: when another change
+    waits by then, VaultQuestion asks again. A move's progress goes to `say(line, part)`."""
     settings = settings_from_layout(layout, environ, service_umask=_started_umask)
-    if not getattr(settings, "service_owns_engine", False):
-        lock = layout.lock()
-        asset = lock.model_asset()
-        if not agreed and not fetch.verified(paths.model_path(lock, environ), asset):
+
+    def prepare_model(dest: Path) -> None:
+        """Once the vault is open (Launcher.start): the model's folder may be inside it."""
+        asset = layout.lock().model_asset()
+        if not agreed and not fetch.verified(dest, asset):
             raise ModelMissing(asset.size / 1e9)
         ensure_model(layout, environ, say, lambda part: say(
-            f"Downloading the model, {int(part * 100)}% of {asset.size / 1e9:.1f} GB", int(part * 100) / 100))
-    launcher = Launcher(settings, say=say)
+            f"Downloading the model, {int(part * 100)}% of {asset.size / 1e9:.1f} GB", int(part * 100) / 100),
+            dest=dest)
+    launcher = Launcher(settings, say=say, vault=vault, vault_pending=vault_pending, progress=say,
+                        prepare_model=prepare_model)
     launcher.start()
     return launcher
 
