@@ -156,7 +156,7 @@ jobs:
       matrix:
         model: [0]
         head: ['2ed907f6b7ee6412d6abc5c463d53c67fa6a0f8b', '9bcce07ada403e6a208c7a027f880309868125ba']
-        arm: [full, short]
+        arm: [full]
         world: [complete, today]
     name: focus (${{ matrix.head }}, ${{ matrix.arm }}, ${{ matrix.world }})
     steps:

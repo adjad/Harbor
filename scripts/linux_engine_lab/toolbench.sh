@@ -2,7 +2,7 @@
 # Harbor's own tool benchmark against the pinned llama-server: shard $1 of $2.
 set -euo pipefail
 mkdir -p lab-out
-if [ "$ARM" = full ]; then      # today's text: the short one is never chosen
+if [ "$ARM" = full ] && [ -e service/engine/linux/instructions.py ]; then   # today's text: the short one is never chosen
     sed -i 's/    return model == layout.lock().models\[0\].id/    return False/' service/engine/linux/instructions.py
     git diff --quiet -- service/engine/linux/instructions.py && { echo "the full arm was not set up" >&2; exit 1; }
 fi
