@@ -1868,6 +1868,12 @@ _DIRECT_LEADS = (
     (re.compile(r"\b(?:set|start|put)\s+(?:a|an|the|another)?\s*(?:[\w-]+\s+){0,3}?timer\b"
                 r"|\btimer\s+for\b|\b(?:set|wake)\b.*\balarm\b|\balarm\s+(?:for|at)\b", re.I),
      ("set_timer", "manage_timers"), "timer"),
+    # "schedule a text to mom at 9pm", typos too (service/safety/intent_guard._SCHEDULE_ASK): the
+    # scheduled send leads. Without it, a request with no other sign of writing put five reads
+    # ahead of it, and one more read left it out of the head start.
+    (re.compile(r"\b(?:schedule|scedule|shedule)\s+(?:a|an|the|this|that|my|it|me)?\s*"
+                r"(?:text|e-?mail|message|send|it|this)\b", re.I),
+     ("schedule_send",), "instruction"),
     (re.compile(r"\b(?:do\s+i\s+have|any|show|list|what\s+are)\b.*\breminders?\b|\bwhat(?:'s|\s+is)\s+overdue\b", re.I),
      ("search_reminders",)),
     # An index by name. The price tool only: a web search leads through
