@@ -111,6 +111,10 @@ LEFT_IN_FILE = "The encrypted file with Harbor's saved passwords could not be re
 LEFT_FOR_VAULT = ("Harbor's saved passwords are locked, and the key to its encrypted folder may be among "
                   "them, so they were kept. Enter your passphrase in Settings, then reset Harbor again.")
 BAD_VALUE = "That password is empty or too long to save."
+SAME_PASSPHRASE = "That is the passphrase Harbor's saved passwords already use. Choose a new one."
+NO_PASSPHRASE = "Your passwords are in your keyring, which has no passphrase of Harbor's to change."
+CHANGE_UNCHECKED = ("Harbor changed the passphrase but couldn't check the file afterwards. Unlock it with the "
+                    "new passphrase; if that fails, try the old one.")
 
 
 # --- names ----------------------------------------------------------------------------
@@ -460,6 +464,38 @@ def _passphrase(value) -> bytes:
     return raw
 
 
+# After a wrong passphrase, this process waits before it answers: 0.5 s, then twice as long
+# each time, up to 4 s, until a right one. It slows guessing through the routes; the file
+# itself is guarded by scrypt.
+WRONG_WAIT_S = 0.5
+WRONG_WAIT_MAX_S = 4.0
+_wrong_lock = threading.Lock()
+_wrong_count = 0
+_pause = time.sleep
+
+
+def _after_wrong() -> None:
+    global _wrong_count
+    with _wrong_lock:
+        _wrong_count += 1
+        wait = min(WRONG_WAIT_S * 2 ** (_wrong_count - 1), WRONG_WAIT_MAX_S)
+    _pause(wait)
+
+
+def _after_right() -> None:
+    global _wrong_count
+    with _wrong_lock:
+        _wrong_count = 0
+
+
+def _new_passphrase(value) -> bytes:
+    """A passphrase the person is choosing: long enough and not the same few characters."""
+    raw = _passphrase(value)
+    if len(value.strip()) < MIN_PASSPHRASE or len(frozenset(value)) < MIN_DISTINCT:
+        raise SecretsError(WEAK)
+    return raw
+
+
 def _passphrase_key(passphrase: bytes, salt: bytes) -> bytes:
     return hashlib.scrypt(passphrase, salt=salt, n=_SCRYPT["n"], r=_SCRYPT["r"], p=_SCRYPT["p"],
                           maxmem=192 * 1024 * 1024, dklen=32)
@@ -568,9 +604,9 @@ class _File:
         except (InvalidTag, ValueError, RecursionError):
             raise SecretsUnavailable(DAMAGED) from None
 
-    def _write(self, data: dict, key: bytes, items: dict) -> None:
+    def _sealed(self, data: dict, key: bytes, items: dict) -> bytes:
+        """The whole file's bytes for `items`, under `key` and the wrapping in `data`."""
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        from service.paths import private_write_bytes
         nonce = os.urandom(12)
         box = AESGCM(key).encrypt(nonce, json.dumps(items).encode("utf-8"),
                                   self._header(data["salt"]) + b":items:" + data["wrapped"])
@@ -580,21 +616,33 @@ class _File:
         raw = json.dumps(body).encode("ascii")
         if len(raw) > _FILE_LIMIT:
             raise SecretsError(FULL)      # _read would refuse it, and everything in it
+        return raw
+
+    @staticmethod
+    def _replace(raw: bytes) -> None:
+        """The file is `raw` from here, or, when this raises, still what it was."""
+        from service.paths import private_write_bytes
+        private_write_bytes(file_path(), raw)
+
+    @staticmethod
+    def _sync_folder() -> None:
+        fd = os.open(data_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
-            private_write_bytes(file_path(), raw)
-            fd = os.open(data_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-            try:
-                os.fsync(fd)      # the rename itself must survive a power cut
-            finally:
-                os.close(fd)
+            os.fsync(fd)          # the rename itself must survive a power cut
+        finally:
+            os.close(fd)
+
+    def _write(self, data: dict, key: bytes, items: dict) -> None:
+        raw = self._sealed(data, key, items)
+        try:
+            self._replace(raw)
+            self._sync_folder()
         except OSError:
             raise SecretsUnavailable(NOT_SAVED) from None
 
     def create(self, passphrase: str) -> None:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        raw = _passphrase(passphrase)
-        if len(passphrase.strip()) < MIN_PASSPHRASE or len(frozenset(passphrase)) < MIN_DISTINCT:
-            raise SecretsError(WEAK)
+        raw = _new_passphrase(passphrase)
         with self._exclusive(CALL_S):
             if self.present():
                 raise SecretsError("Harbor already has an encrypted password file here.")
@@ -613,13 +661,68 @@ class _File:
                 key = AESGCM(_passphrase_key(raw, data["salt"])).decrypt(
                     data["wrap_nonce"], data["wrapped"], self._header(data["salt"]))
             except InvalidTag:
-                raise SecretsLocked(WRONG_PASSPHRASE) from None
-            self._open_box(data, key)
-            self._key, self._salt = key, data["salt"]
+                key = None
+            if key is not None:
+                self._open_box(data, key)
+                self._key, self._salt = key, data["salt"]
+        if key is None:
+            _after_wrong()                  # outside the lock, so nobody else waits for it
+            raise SecretsLocked(WRONG_PASSPHRASE)
+        _after_right()
 
     def forget(self) -> None:
         with self._held(CALL_S):
             self._key = self._salt = None
+
+    def change(self, old: str, new: str) -> None:
+        """The same items under a new passphrase and a new random key, in one atomic replace
+        of the file: a passphrase or key learned before opens nothing written after. The old
+        passphrase is asked for even while the file is open, and is checked against the file
+        on the disk, not against what this run holds. Both slow key derivations run before
+        the file's lock is taken; only the unwrap, the write and the check run under it."""
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        old_raw, new_raw = _passphrase(old), _new_passphrase(new)
+        if hmac.compare_digest(old_raw, new_raw):
+            raise SecretsError(SAME_PASSPHRASE)
+        seen = self._read()["salt"]
+        old_wrap = _passphrase_key(old_raw, seen)
+        salt, key, wrap_nonce = os.urandom(16), os.urandom(32), os.urandom(12)
+        new_wrap = _passphrase_key(new_raw, salt)
+        wrapped = AESGCM(new_wrap).encrypt(wrap_nonce, key, self._header(salt))
+        with self._exclusive(CALL_S):
+            data = self._read()
+            if data["salt"] != seen:       # changed meanwhile by another process
+                old_wrap = _passphrase_key(old_raw, data["salt"])
+            try:
+                old_key = AESGCM(old_wrap).decrypt(data["wrap_nonce"], data["wrapped"],
+                                                   self._header(data["salt"]))
+            except InvalidTag:
+                old_key = None
+            if old_key is not None:
+                items = self._open_box(data, old_key)
+                raw = self._sealed({"salt": salt, "wrap_nonce": wrap_nonce, "wrapped": wrapped}, key, items)
+                try:
+                    self._replace(raw)
+                except OSError:
+                    raise SecretsUnavailable(NOT_SAVED) from None     # the old file is still there
+                # From here the file on the disk is the new one, whatever else goes wrong.
+                self._key, self._salt = key, salt
+                try:
+                    self._sync_folder()
+                    written = self._read()
+                    checked = (written["salt"] == salt and self._open_box(written, key) == items
+                               and AESGCM(new_wrap).decrypt(written["wrap_nonce"], written["wrapped"],
+                                                            self._header(salt)) == key)
+                except (OSError, InvalidTag, SecretsError):
+                    checked = False
+                if not checked:
+                    self._key = self._salt = None
+                    raise SecretsUnavailable(CHANGE_UNCHECKED)
+        if old_key is None:
+            _after_wrong()
+            raise SecretsLocked(WRONG_PASSPHRASE)
+        _after_right()
 
     def _unlocked(self) -> tuple[dict, bytes, dict]:
         data = self._read()
@@ -863,6 +966,21 @@ def create_file(passphrase: str, *, leave_keyring: bool = False) -> dict[str, st
             raise SecretsError(LEAVES_KEYRING)
     _FILE.create(passphrase)
     _changed()
+    return status(fresh=True)
+
+
+def change_passphrase(old: str, new: str) -> dict[str, str]:
+    """The person's own button: the encrypted file's passphrase from `old` to `new`. Every
+    saved password stays; the file stays open in this run. Only for the file: a keyring's
+    password is the desktop's."""
+    if _on_loop():
+        raise SecretsError("The passphrase can't be changed from here.")
+    if not _FILE.present():
+        raise SecretsError(NO_PASSPHRASE)
+    try:
+        _FILE.change(old, new)
+    finally:
+        _changed()
     return status(fresh=True)
 
 

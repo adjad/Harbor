@@ -125,14 +125,19 @@ Rules every source follows, taken from how the consumers parse the feed:
 
 ### KDE Connect SMS: read
 
-Library: `dbus-fast` (MIT, Python 3.11 or newer) on the session bus. Bus name
+Library: `jeepney` through `service/linux/bus.py`, on the session bus. Bus name
 `org.kde.kdeconnect`. The daemon object is `/modules/kdeconnect`
 (`org.kde.kdeconnect.daemon.devices(onlyReachable, onlyPaired)` lists device ids). A device is
 `/modules/kdeconnect/devices/<id>` (`org.kde.kdeconnect.device`: `isPaired()`, `loadedPlugins()`,
 `setPluginEnabled(name, enabled)`, `requestPairing()`; `isReachable` is a property). The SMS
-interfaces are on the plugin object `/modules/kdeconnect/devices/<id>/sms`
-(`org.kde.kdeconnect.device.sms`). The `org.kde.kdeconnect.device.conversations` interface is
-believed to be on the same object; check by introspection.
+interface is on the plugin object `/modules/kdeconnect/devices/<id>/sms`
+(`org.kde.kdeconnect.device.sms`). The `org.kde.kdeconnect.device.conversations` interface is on
+the device object itself (read in the upstream source; the code looks at both).
+
+The daemon announces only the newest text of a conversation. It keeps the older ones silently and
+says how many with `conversationLoaded`, after which `conversations.requestConversation(id, 0, n)`
+has it announce them. Asking for more than it holds makes a daemon thread wait without limit. It
+never announces a known text again when its state changes.
 
 1. List devices. Pick the one that is paired, reachable, and has the SMS plugin loaded (its plugin
    id is expected to be `kdeconnect_sms`; read it from `loadedPlugins()`).
@@ -198,17 +203,31 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
 
 1. Resolve the channel for the recipient. SMS goes to KDE Connect. (After v1, a Signal recipient goes to
    `signal-cli` when that is set up.)
-2. Normalise the number with `phonenumbers`.
+2. Normalise the number with `phonenumbers`. `numbers.dialable()` refuses anything under seven
+   digits (short codes and emergency numbers) and, where `phonenumbers` knows them, premium-rate
+   and short numbers. A number written locally, with no `+` or `00`, is checked for premium-rate and
+   short numbers only when the locale (`LC_ALL`, `LC_TELEPHONE` or `LANG`) gives a country;
+   otherwise only the seven-digit rule applies to it. The card shows the number exactly as
+   `dialable()` returns it. A contact name is settled on one number before the card
+   (`resolved_to`), and the approved text goes to that number even if the contact changes.
 3. Check, before calling anything that sends: the device is paired, `isReachable` is true and the
    SMS plugin is loaded. If not, return `not_attempted` with refusal `phone_unavailable`.
 4. Call `org.kde.kdeconnect.device.sms.sendSms(addresses, text, attachmentUrls, subID)` with
    `[to]`, the text, `[]` and `-1`. Upstream declares it as `QVariantList, QString, QVariantList,
-   qint64`, so the D-Bus signature is expected to be `avsavx`, with each address a string variant.
+   qint64`, so the D-Bus signature is `avsavx`. Each address is a variant holding the
+   struct `(s)`: a plain string is accepted and arrives as an empty address.
    `subID` is set only when the phone has several SIMs and the user chose a default. Check the
    signature by introspection before first use; the method is on the `sms` interface, not on
    `conversations`.
-5. Watch `conversationUpdated` and `conversationCreated` for up to 30 seconds for a new outgoing
-   message with the same text in that thread. That is the closest thing to the `chat.db`
+   Right before this call, read that person's newest texts again, so that what is already on the
+   phone is known and cannot be taken for the new one. The call goes to the unique bus name of the
+   daemon whose texts were read, and is refused when `org.kde.kdeconnect` now belongs to another
+   program: after the daemon stops, any program of the user could take the name. The name counts
+   only while the process holding it (`GetConnectionUnixProcessID`, then `/proc/<pid>/exe`) is
+   `kdeconnectd`; otherwise Harbor treats KDE Connect as not running. This stops a stray program,
+   not one that runs a copy named `kdeconnectd`.
+5. Watch `conversationUpdated` and `conversationCreated` for about 22 seconds for a new outgoing
+   message with the same text to that number, dated no earlier than the sending. That is the closest thing to the `chat.db`
    read-back. Whether the phone pushes its own sent message back to the desktop is not proven.
 
 `sendSms` returns nothing. KDE Connect raises no D-Bus error when the phone is unreachable or the
@@ -404,6 +423,11 @@ only then asks the phone; `sms.requestAttachment` always asks the phone), wait u
 Whether `attachmentReceived` also fires for a cache hit was not checked. The no-symlink-inside-root
 rule applies to the cache root Harbor chooses. Attachments are not fetched ahead of time (battery,
 Wi-Fi, privacy).
+
+KDE Connect saves each fetched file in its own cache folder and sets no size limit there, so a large
+video someone texted is downloaded whole, and kept, when it is asked for. Harbor limits only what it
+reads: it refuses a file over `attachments.MAX_BYTES` and never copies one out of that folder. The
+folder belongs to KDE Connect; Harbor neither caps nor clears it.
 
 OCR: Tesseract inside the sandboxed reader, per [DESIGN.md](../DESIGN.md) section 6, or the local
 vision model. Attachments in RCS threads are not visible.
@@ -604,8 +628,8 @@ Open questions:
   signature was not read. Needs introspection on 23.08, 25.04, 25.12 and 26.08 with a real phone.
 - Whether the phone pushes the sent message back after `sendSms` (the read-back in "send" depends
   on it), whether a newer release reports send failures to the desktop (bug 509132 was fixed by
-  merge requests in an unnamed release), and whether `conversations` shares the `.../sms` object
-  path with `sms`.
+  merge requests in an unnamed release). If a phone announces its copy first as waiting to go out,
+  the daemon never announces that it was sent, and Harbor reports the outcome as not confirmed.
 - Whether an SMS the phone sends to its own number arrives and alerts the person (Text me depends
   on it), on the phones and carriers tried.
 - The plugin id string (`kdeconnect_sms`) and whether Android's vCard export is version 2.1 or 3.0
