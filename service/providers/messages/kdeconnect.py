@@ -6,6 +6,7 @@ address is sent as the struct KDE Connect expects: as a plain string it would ar
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import Callable
@@ -22,6 +23,7 @@ DEVICE = "org.kde.kdeconnect.device"
 SMS = "org.kde.kdeconnect.device.sms"
 CONVERSATIONS = "org.kde.kdeconnect.device.conversations"
 PLUGIN = "kdeconnect_sms"
+PROGRAMS = frozenset({"kdeconnectd"})      # the daemon's program, as /proc/<pid>/exe names it
 
 MISSING, NOT_PAIRED, OFFLINE, PLUGIN_OFF, NO_PERMISSION, TOO_OLD = (
     "kdeconnect_missing", "not_paired", "phone_offline", "plugin_disabled", "permission_missing",
@@ -114,9 +116,20 @@ class KdeConnect:
             return out
 
     def owner(self) -> str:
-        """The bus name of the daemon now running; a new one has forgotten every text."""
+        """The bus name of the daemon now running; a new one has forgotten every text. Raises
+        Unavailable(MISSING) when the program holding KDE Connect's name isn't kdeconnectd:
+        any program of this user can take the name while the daemon is stopped."""
         with self._connect() as link:
-            return link.call(bus.DBUS, "/org/freedesktop/DBus", bus.DBUS, "GetNameOwner", "s", (SERVICE,))[0]
+            name = link.call(bus.DBUS, "/org/freedesktop/DBus", bus.DBUS, "GetNameOwner", "s", (SERVICE,))[0]
+            try:
+                pid = int(link.call(bus.DBUS, "/org/freedesktop/DBus", bus.DBUS,
+                                    "GetConnectionUnixProcessID", "s", (name,))[0])
+                program = os.path.basename(os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)"))
+            except (bus.BusError, OSError, ValueError, TypeError, IndexError):
+                program = ""
+        if program not in PROGRAMS:
+            raise Unavailable(MISSING)
+        return name
 
     def check(self, device: str) -> None:
         """Returns when texts can be read and sent now, else raises Unavailable."""

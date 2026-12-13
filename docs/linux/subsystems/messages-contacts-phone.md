@@ -205,7 +205,11 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
    `signal-cli` when that is set up.)
 2. Normalise the number with `phonenumbers`. `numbers.dialable()` refuses anything under seven
    digits (short codes and emergency numbers) and, where `phonenumbers` knows them, premium-rate
-   and short numbers. The card shows the number exactly as `dialable()` returns it.
+   and short numbers. A number written locally, with no `+` or `00`, is checked for premium-rate and
+   short numbers only when the locale (`LC_ALL`, `LC_TELEPHONE` or `LANG`) gives a country;
+   otherwise only the seven-digit rule applies to it. The card shows the number exactly as
+   `dialable()` returns it. A contact name is settled on one number before the card
+   (`resolved_to`), and the approved text goes to that number even if the contact changes.
 3. Check, before calling anything that sends: the device is paired, `isReachable` is true and the
    SMS plugin is loaded. If not, return `not_attempted` with refusal `phone_unavailable`.
 4. Call `org.kde.kdeconnect.device.sms.sendSms(addresses, text, attachmentUrls, subID)` with
@@ -218,7 +222,10 @@ timeout is 45 seconds, so the read-back wait must stay well under it.
    Right before this call, read that person's newest texts again, so that what is already on the
    phone is known and cannot be taken for the new one. The call goes to the unique bus name of the
    daemon whose texts were read, and is refused when `org.kde.kdeconnect` now belongs to another
-   program: after the daemon stops, any program of the user could take the name.
+   program: after the daemon stops, any program of the user could take the name. The name counts
+   only while the process holding it (`GetConnectionUnixProcessID`, then `/proc/<pid>/exe`) is
+   `kdeconnectd`; otherwise Harbor treats KDE Connect as not running. This stops a stray program,
+   not one that runs a copy named `kdeconnectd`.
 5. Watch `conversationUpdated` and `conversationCreated` for about 22 seconds for a new outgoing
    message with the same text to that number, dated no earlier than the sending. That is the closest thing to the `chat.db`
    read-back. Whether the phone pushes its own sent message back to the desktop is not proven.

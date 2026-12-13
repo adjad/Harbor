@@ -1069,3 +1069,63 @@ def test_text_in_a_picture_is_read_on_this_computer_and_never_asked_of_the_app(m
     monkeypatch.setattr(memory, "recognize_text", read)
     monkeypatch.setattr(bridge, "_ask", app)
     assert asyncio.run(bridge.recognize_text(b"\xff\xd8\xff\xe0" + b"0" * 32)) == ("invented words", 0.9)
+
+
+def test_the_text_goes_to_the_number_the_card_showed_after_the_contact_changes(monkeypatch):
+    from service.tools import action_tools, registry
+    saved, later = "+1 (202) 555-0188", "+12025550199"
+    monkeypatch.setattr(imessage_tools, "_name_handles", {"ben ito": [saved]})
+    monkeypatch.setattr(imessage_tools, "_contacts", {saved: "Ben Ito"})
+    args, problem = action_tools.prepare_send_recipient(registry.REGISTRY["send_message"],
+                                                        {"to": "Ben Ito", "text": "hi"})
+    assert problem is None and args["to"] == "Ben Ito" and str(args["resolved_to"]) == saved
+    assert action_tools.confirm_preview("send_message", args).startswith(f"To: Ben Ito ({BEN})")
+    # Between the card and the tap, the contact is edited to another number.
+    monkeypatch.setattr(imessage_tools, "_name_handles", {"ben ito": [later]})
+    monkeypatch.setattr(imessage_tools, "_contacts", {later: "Ben Ito"})
+    asked = {}
+
+    async def request(kind, fields):
+        asked.update(fields)
+        return {"ok": True, "status": "succeeded"}
+    monkeypatch.setattr(action_tools, "app_request", request)
+    asyncio.run(action_tools.send_message(**args))
+    assert numbers.dialable(asked["to"]) == BEN                 # the number on the card, not `later`
+    assert action_tools.confirm_preview("send_message", args).startswith(f"To: Ben Ito ({BEN})")
+
+
+
+# -- which program answers as KDE Connect ---------------------------------------------------
+
+def test_the_name_counts_only_when_kdeconnectd_holds_it(monkeypatch):
+    link = Link(GetNameOwner=(":1.7",), GetConnectionUnixProcessID=(4242,))
+    seen = []
+
+    def exe(path):
+        seen.append(path)
+        return programs[path]
+    monkeypatch.setattr(kdeconnect.os, "readlink", exe)
+    programs = {"/proc/4242/exe": "/usr/bin/kdeconnectd"}
+    assert kde(link).owner() == ":1.7" and seen == ["/proc/4242/exe"]
+    assert link.calls[-1][1:] == ("GetConnectionUnixProcessID", "s", (":1.7",))
+    programs["/proc/4242/exe"] = "/usr/lib/x86_64-linux-gnu/libexec/kdeconnectd (deleted)"   # after an upgrade
+    assert kde(link).owner() == ":1.7"
+    for other in ("/usr/bin/python3.12", "/home/someone/kdeconnectd.sh", "/tmp/x/kdeconnect"):
+        programs["/proc/4242/exe"] = other
+        with pytest.raises(Unavailable) as why:
+            kde(link).owner()
+        assert why.value.kind == kdeconnect.MISSING
+
+
+@pytest.mark.parametrize("fault", [OSError(13, "denied"), "bus"])
+def test_a_program_that_cannot_be_told_is_not_trusted(monkeypatch, fault):
+    if fault == "bus":
+        link = Link(GetNameOwner=(":1.7",), GetConnectionUnixProcessID=bus.BusError("x.Failed", "no"))
+    else:
+        link = Link(GetNameOwner=(":1.7",), GetConnectionUnixProcessID=(4242,))
+
+        def denied(path):
+            raise fault
+        monkeypatch.setattr(kdeconnect.os, "readlink", denied)
+    with pytest.raises(Unavailable):
+        kde(link).owner()

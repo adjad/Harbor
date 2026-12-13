@@ -23,6 +23,10 @@ def daemon(session_bus, on_linux, monkeypatch, tmp_path):
         import json
         session_bus._start(kdeconnect.SERVICE, ["--template", str(TEMPLATE), "--parameters",
                                                 json.dumps({"echo": True, **parameters})], "kdeconnect")
+    from tests.linux.harness.buses import SYSTEM_PYTHON
+    import os
+    # The stand-in daemon is a Python program, not kdeconnectd: let that program count.
+    monkeypatch.setattr(kdeconnect, "PROGRAMS", kdeconnect.PROGRAMS | {os.path.basename(os.path.realpath(SYSTEM_PYTHON))})
     monkeypatch.setattr("service.paths.moe_dir", lambda: tmp_path)
     monkeypatch.setattr("service.linux.capabilities.changed", lambda area: None)
     monkeypatch.setattr(source, "SOURCE", source.Source())
