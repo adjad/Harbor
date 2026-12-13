@@ -9,3 +9,5 @@ tests/test_linux_voice_g2p.py
 tests/test_linux_voice_audio.py
 tests/test_linux_voice_engine.py
 tests/test_linux_voice_talk.py
+# Meetings: a stand-in microphone, speaker, speech model and notifier; tmp_path as the home folder.
+tests/test_linux_voice_meeting.py

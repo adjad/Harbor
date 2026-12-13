@@ -50,7 +50,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from service import idle, paths, vision, voice
+from service import hostplatform, idle, paths, vision, voice
 from service.inference import throughput
 from service.inference.throughput import EngineBusy, LocalTooSlow
 from service.tools import untrusted
@@ -84,12 +84,15 @@ _MAX_KEPT = 200
 _ID = re.compile(r"^[a-z0-9]{12}$")
 
 _lock = asyncio.Lock()
+recorded_here: set[str] = set()            # being recorded by this process (Linux), so never abandoned
 _writing: set[str] = set()                 # meetings this process is writing up right now
 _reminding: set[tuple[str, int]] = set()   # action items whose reminder is being added right now
 _INTERRUPTED = "Harbor was interrupted while writing the notes. The transcript is saved; try again."
+_CUT_SHORT = "The recording ended early, before the notes were written. The transcript is saved; try again."
 _BUSY = ("Harbor was busy with something else and couldn't write the notes. "
          "The transcript is saved; try again in a moment.")
-_TOO_SLOW = "This Mac couldn't finish the notes in time. The transcript is saved"
+_TOO_SLOW = (("This computer" if hostplatform.IS_LINUX else "This Mac")
+             + " couldn't finish the notes in time. The transcript is saved")
 _TOO_SLOW_RESUME = ", and Write again continues from where it stopped."
 _TOO_SLOW_NONE = " and can be read in full."
 _CLOUD_TOO_SLOW = ("The cloud model took too long to write the notes. "
@@ -119,6 +122,13 @@ _NOTES_SYSTEM = (
 
 class MeetingError(Exception):
     """A meeting request that cannot be done; the message is for the person."""
+
+
+DESTINATION_CHANGED = "Where the audio goes has changed. Check it, then start again."
+
+
+class SentElsewhere(MeetingError):
+    """The audio would go somewhere other than the person was told."""
 
 
 def _dir() -> Path:
@@ -164,7 +174,8 @@ def _all() -> list[dict[str, Any]]:
 def _close_abandoned(now: float) -> None:
     """A meeting still "recording" with no recent window was cut off; keep what was heard."""
     for meeting in _all():
-        if meeting.get("status") == "recording" and now - (meeting.get("touched_at") or 0) > _STALE_RECORDING_S:
+        if (meeting.get("status") == "recording" and meeting.get("id") not in recorded_here
+                and now - (meeting.get("touched_at") or 0) > _STALE_RECORDING_S):
             meeting["status"] = "stopped"
             meeting["ended_at"] = meeting.get("touched_at") or now
             _save(meeting)
@@ -214,11 +225,42 @@ def _prune() -> None:
             pass
 
 
-async def add_window(meeting_id: str, seq: int, data: bytes) -> dict[str, Any]:
+async def add_missed(meeting_id: str, seq: int, seconds: float) -> dict[str, Any]:
+    """Count a window nothing could hear in time (Linux's recorder, too far behind)."""
+    async with _lock:
+        meeting = _load(meeting_id)
+        if meeting.get("status") != "recording":
+            raise MeetingError("That meeting has already ended.")
+        if not any(s.get("seq") == seq for s in meeting["segments"]):
+            meeting["segments"].append({"seq": seq, "seconds": seconds, "text": "", "heard": False})
+            meeting["missed_s"] += seconds
+            meeting["touched_at"] = time.time()
+            _save(meeting)
+        return _progress(meeting, "", False)
+
+
+async def cut_short(meeting_id: str, missed: dict[int, float]) -> None:
+    """Linux's recorder ended without a write-up (Harbor quit, or a problem): keep what was
+    heard, count the windows in `missed` (seq -> seconds), and let the notes be written later."""
+    async with _lock:
+        meeting = _load(meeting_id)
+        if meeting.get("status") != "recording":
+            return
+        for seq, seconds in missed.items():
+            if not any(s.get("seq") == seq for s in meeting["segments"]):
+                meeting["segments"].append({"seq": seq, "seconds": seconds, "text": "", "heard": False})
+                meeting["missed_s"] += seconds
+        meeting["status"], meeting["ended_at"], meeting["error"] = "stopped", time.time(), _CUT_SHORT
+        _save(meeting)
+
+
+async def add_window(meeting_id: str, seq: int, data: bytes, *, allowed=None) -> dict[str, Any]:
     """Transcribe one window and add it to the meeting. Returns {text, heard, heard_s, missed_s}.
 
     A busy engine or an unreadable window is counted as missed, not raised: the
-    recording keeps going and the notes say what was missed.
+    recording keeps going and the notes say what was missed. `allowed()` is asked after the
+    model is chosen, with nothing in between: when it says no, the sound goes nowhere and
+    SentElsewhere is raised.
     """
     if type(seq) is not int or seq < 0:
         raise MeetingError("Harbor couldn't read that recording.")
@@ -239,10 +281,14 @@ async def add_window(meeting_id: str, seq: int, data: bytes) -> dict[str, Any]:
     text, heard = "", True
     try:
         client, model = voice._resolve()
+        if allowed is not None and not allowed():
+            raise SentElsewhere(DESTINATION_CHANGED)
         text = await voice.transcribe_wav(data, client=client, model=model,
                                           deadline=time.monotonic() + _WINDOW_TIMEOUT_S)
     except (TimeoutError, asyncio.TimeoutError, voice.VoiceUnavailable):
         heard = False
+    except SentElsewhere:
+        raise
     except ValueError:
         raise MeetingError("Harbor couldn't read that recording.") from None
     except Exception:  # noqa: BLE001 — an engine failure is a missed window, never a lost meeting
@@ -505,7 +551,7 @@ async def _write_up(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
         error = "Harbor heard no speech in that meeting, so there are no notes."
     else:
         try:
-            client, model = voice._resolve()
+            client, model = voice.writer()
             timeout = (_CLOUD_NOTES_TIMEOUT_S if _cloud_notes(client)
                        else local_notes_budget(text, set(saved)))
             notes = await write_notes(text, client=client, model=model,
