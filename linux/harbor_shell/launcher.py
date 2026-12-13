@@ -396,6 +396,9 @@ VAULT_LOCKED = {
 }
 VAULT_FAILED = "Harbor couldn't open its vault."
 STOPPED = "Harbor was closed while it was starting."
+# How long stop() waits for `unmount`, which it runs holding _stop_lock. Past it the helper is
+# left to finish by itself (its own session) and the next start opens or closes the vault.
+UNMOUNT_TIMEOUT = 30.0
 _MOVING = {"on": "Moving your data into the vault", "off": "Moving your data out of the vault"}
 
 
@@ -637,12 +640,13 @@ class Launcher:
             self._open_vault()                  # before anything reads or writes ~/.moe
             if not self.s.service_owns_engine:
                 if self._prepare_model is not None:
+                    with self._stop_lock:
+                        self._refuse_if_stopped()       # no download after a stop
                     self._prepare_model(self.s.model)
                 if not self.s.model.is_file():
                     raise LaunchError(f"the model is not downloaded yet ({self.s.model}); run `harbor setup`")
             with self._stop_lock:
-                if self._stopped:
-                    raise LaunchError(STOPPED)
+                self._refuse_if_stopped()
             paths.private_dir(self.s.logs)      # Reset Harbor deletes it
             if not self.s.service_owns_engine:
                 self._start_engine()
@@ -650,6 +654,11 @@ class Launcher:
         except BaseException:
             self.stop()
             raise
+
+    def _refuse_if_stopped(self) -> None:
+        """Called under _stop_lock, right before anything is made or started."""
+        if self._stopped:
+            raise LaunchError(STOPPED)
 
     # -- the vault (docs/linux/vault.md) -----------------------------------------------------
 
@@ -685,7 +694,7 @@ class Launcher:
         opened = answer.get("open") is True
         with self._stop_lock:
             self._vault_open = self._vault_open or opened
-        if answer.get("state") not in ("off", None) and not opened:
+        if answer.get("state") != "off" and not opened:      # no state at all is not "off"
             raise LaunchError(VAULT_FAILED)
         return answer
 
@@ -713,8 +722,7 @@ class Launcher:
         mounting = arguments[0] == "mount"
         if arguments[0] != "unmount":           # unmount runs from stop(), under _stop_lock already
             with self._stop_lock:
-                if self._stopped:
-                    raise LaunchError(STOPPED)
+                self._refuse_if_stopped()
                 self._vault_moving = self._vault_moving or mounting
         try:
             with _open_log(log) as sink:
@@ -734,7 +742,14 @@ class Launcher:
             child.stdout.close()
         threading.Thread(target=read, name="harbor-vault", daemon=True).start()
         answer: dict = {}
-        while (raw := lines.get()) is not None:
+        deadline = time.monotonic() + UNMOUNT_TIMEOUT if arguments[0] == "unmount" else None
+        while True:
+            try:
+                raw = lines.get(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                return {}                           # left running: it ends by itself
+            if raw is None:
+                break
             try:
                 doc = json.loads(raw)
             except ValueError:
@@ -746,7 +761,10 @@ class Launcher:
             elif moving and isinstance(doc.get("done"), int) and isinstance(doc.get("total"), int):
                 part = min(1.0, doc["done"] / doc["total"]) if doc["total"] > 0 else 0.0
                 self._progress(f"{_MOVING[moving]}, {int(part * 100)}%", part)    # raising: left moving
-        child.wait()
+        try:
+            child.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return answer                           # it ends by itself
         self._settled(mounting)
         return answer
 
@@ -826,8 +844,10 @@ class Launcher:
         self.say(f"Starting the engine on 127.0.0.1:{self.engine_port}…")
         # The engine writes nothing for the user: whatever it creates is owner-only,
         # whatever umask the launcher itself runs under.
-        self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ),
-                                  umask=PRIVATE_UMASK)
+        with self._stop_lock:               # a stop now kills it; a stop before means none starts
+            self._refuse_if_stopped()
+            self.engine = self._spawn(command, log=self.engine_log, env=engine_environment(self.s.environ),
+                                      umask=PRIVATE_UMASK)
         self._wait("engine", self.engine, self.engine_log, self.s.engine_timeout,
                    lambda: get_json(self.engine_port, "/health")[0] == 200)
         # On Linux, also prove the listener is our child's own socket: a stranger that
@@ -866,7 +886,9 @@ class Launcher:
         try:
             fds = (listener.fileno(), self._lock_fd, self._data_lock_fd)
             command = self.s.service_command(self.s.python, *fds)
-            self.service = self._spawn_with_frame(command, env, generation, umask, fds)
+            with self._stop_lock:
+                self._refuse_if_stopped()
+                self.service = self._spawn_with_frame(command, env, generation, umask, fds)
             self.service_address = ServiceAddress(path, self.service)
         finally:
             # Only the service listens from here on: once it ends, a request fails at once

@@ -1339,3 +1339,61 @@ def test_a_launcher_run_engine_reads_and_fetches_its_model_only_once_the_vault_i
     with Launcher(settings, prepare_model=prepare):
         pass
     assert seen == [(tmp / "vaulted" / "model.gguf", [["mount", "--prompt"]])]
+
+
+def test_a_stop_just_before_the_engine_starts_means_no_engine_starts(setup, monkeypatch):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    running = Launcher(settings)
+    made = paths.private_dir
+
+    def logs_then_stopped(folder):              # the last step before the engine: a stop comes now
+        made(folder)
+        stopper = threading.Thread(target=running.stop)
+        stopper.start()
+        stopper.join()
+        return folder
+    monkeypatch.setattr(launcher.paths, "private_dir", logs_then_stopped)
+    with pytest.raises(LaunchError) as refused:
+        running.start()
+    assert str(refused.value) == launcher.STOPPED
+    assert not (record / "engine.json").exists() and not (record / "service.json").exists()
+    assert running.engine is None and running.service is None
+    assert [call["args"][0] for call in _calls(record)] == ["mount", "unmount"]     # closed once, by the stop
+
+
+@pytest.mark.parametrize("answer", [{"ok": True, "open": False}, {"ok": True}])
+def test_an_answer_with_no_state_is_not_taken_as_off(setup, answer):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [answer]}})
+    with pytest.raises(LaunchError) as refused:
+        Launcher(settings).start()
+    assert str(refused.value) == launcher.VAULT_FAILED
+    assert not (record / "service.json").exists()
+
+
+def test_a_hung_unmount_does_not_hold_up_stop(setup, monkeypatch):
+    monkeypatch.setattr(launcher, "UNMOUNT_TIMEOUT", 1.0)
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [], "after": 20}})
+    running = Launcher(settings)
+    running.start()
+    began = time.monotonic()
+    running.stop()
+    assert time.monotonic() - began < 10
+    assert running._lock_fd is None and running._data_lock_fd is None
+    assert "vault-unmount" in _events(record) and "vault-unmount-done" not in _events(record)
+
+
+def test_no_download_starts_after_a_stop(setup, monkeypatch):
+    settings, record, _ = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    fetched = []
+    running = Launcher(settings, prepare_model=fetched.append)
+    real = launcher.Launcher._open_vault
+
+    def opened_then_stopped(self):
+        real(self)
+        stopper = threading.Thread(target=self.stop)
+        stopper.start()
+        stopper.join()
+    monkeypatch.setattr(launcher.Launcher, "_open_vault", opened_then_stopped)
+    with pytest.raises(LaunchError, match="closed while it was starting"):
+        running.start()
+    assert fetched == []
