@@ -26,6 +26,8 @@
   any of its words, and the recording sign is sent again when the screen unlocks. The three-hour limit stays. Harbor
   stops the recording instead if it began less than ten seconds before the lock, if nothing has shown its sign, or if
   the desktop doesn't take the notification. Whether it is shown on the lock screen itself is the desktop's choice.
+  Going on through a lock is what the Mac app does too. "Shown its sign" means Harbor's window is connected and
+  listening for Harbor's events (`/assistant/events`); it doesn't prove the window is on screen.
 - **What is stored.** A meeting's transcript and notes, in a private file in Harbor's data folder (the newest 200
   meetings), and your voice choices.
 - **Where the sound goes.** With the speech model downloaded, a spoken question or a meeting's sound stays on this
@@ -34,7 +36,10 @@
   start a meeting if this has changed since the page told you, and it stops a recording before any sound goes to a
   provider you weren't told about at the start.
 - **Where a meeting's words go.** The notes are written by the model that answers you. If you chose a cloud model for
-  everything, the transcript goes to that provider even when the sound stays on this computer.
+  everything, the transcript goes to that provider even when the sound stays on this computer. If that changed during
+  the meeting, so that the transcript would go to a provider you weren't told about at the start, Harbor sends it
+  nowhere: the meeting stops without notes and says why, and the transcript stays on this computer. Writing the notes
+  again then uses where notes go now, as the Meet page shows.
 - **Downloads.** Speech models and voices come from Hugging Face, and Tesseract's language data from GitHub, only when
   you press Download. Those sites see your internet address, as with any download. Each file is checked before use.
 - **The speech models** run in a process of their own, in Harbor's sandbox: it reads only Python, Harbor's program and

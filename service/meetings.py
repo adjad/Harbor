@@ -131,6 +131,11 @@ class SentElsewhere(MeetingError):
     """The audio would go somewhere other than the person was told."""
 
 
+NOTES_MOVED = ("Where meeting notes are written has changed since the meeting began, so Harbor sent "
+               "its words nowhere. The transcript is kept on this computer: check where notes go, "
+               "then write them again.")
+
+
 def _dir() -> Path:
     return paths.moe_dir() / "meetings"
 
@@ -500,8 +505,10 @@ async def write_notes(text: str, *, client, model: str, deadline: float,
     return notes
 
 
-async def finish(meeting_id: str) -> dict[str, Any]:
-    """End the meeting and write its notes. The transcript is kept even if the notes fail."""
+async def finish(meeting_id: str, *, notes_allowed=None) -> dict[str, Any]:
+    """End the meeting and write its notes. The transcript is kept even if the notes fail.
+    `notes_allowed()` is asked after the notes' model is chosen, with nothing in between: when
+    it says no, the transcript goes nowhere and the meeting stops with NOTES_MOVED."""
     async with _lock:
         meeting = _load(meeting_id)
         # "summarizing" with nothing here writing it is left over from a crash: write it again.
@@ -513,7 +520,7 @@ async def finish(meeting_id: str) -> dict[str, Any]:
         _save(meeting)
         _writing.add(meeting_id)
     try:
-        return await _write_up(meeting_id, meeting)
+        return await _write_up(meeting_id, meeting, notes_allowed)
     except BaseException:
         # Cancelled or failed between the two saves: never leave it "summarizing".
         try:
@@ -528,7 +535,7 @@ async def finish(meeting_id: str) -> dict[str, Any]:
         _writing.discard(meeting_id)
 
 
-async def _write_up(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
+async def _write_up(meeting_id: str, meeting: dict[str, Any], notes_allowed=None) -> dict[str, Any]:
     text = transcript(meeting)
     notes, error = None, ""
     saved = meeting.get("partial_notes") if isinstance(meeting.get("partial_notes"), dict) else {}
@@ -552,6 +559,8 @@ async def _write_up(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
     else:
         try:
             client, model = voice.writer()
+            if notes_allowed is not None and not notes_allowed():
+                raise SentElsewhere(NOTES_MOVED)
             timeout = (_CLOUD_NOTES_TIMEOUT_S if _cloud_notes(client)
                        else local_notes_budget(text, set(saved)))
             notes = await write_notes(text, client=client, model=model,
@@ -560,6 +569,8 @@ async def _write_up(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
                                       saved=saved, on_part=keep)
         except voice.VoiceUnavailable as unavailable:
             error = str(unavailable)
+        except SentElsewhere as moved:
+            error = str(moved)
         except vision.CloudTimeout:
             error = _CLOUD_TOO_SLOW
         except LocalTooSlow:

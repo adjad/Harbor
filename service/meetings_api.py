@@ -31,6 +31,23 @@ def _native_only(request: Request) -> None:
         raise HTTPException(415, "Content-Type must be application/json.")
 
 
+RECORDED_HERE = "On this computer Harbor records meetings itself. Start one from the Meet page."
+
+
+def _not_on_linux() -> None:
+    """The Mac app's own way of recording, which Linux's card never uses (it uses
+    /meetings/record, in service/linux/voice/meeting_api.py)."""
+    if hostplatform.IS_LINUX:
+        raise HTTPException(403, RECORDED_HERE)
+
+
+def _card_on_linux(request: Request) -> None:
+    """On Linux, the kernel's proof that the card itself asked (as /voice/listen needs)."""
+    if hostplatform.IS_LINUX:
+        from service.linux.voice.api import from_the_card
+        from_the_card(request)
+
+
 class Start(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: StrictStr = ""
@@ -99,7 +116,7 @@ async def get_meeting(meeting_id: str) -> dict:
         raise HTTPException(404, str(error)) from None
 
 
-@router.post("/meetings", dependencies=[Depends(_native_only)])
+@router.post("/meetings", dependencies=[Depends(_native_only), Depends(_not_on_linux)])
 async def start_meeting(body: Start) -> dict:
     try:
         return await meetings.start(body.title)
@@ -107,7 +124,7 @@ async def start_meeting(body: Start) -> dict:
         raise _refuse(error) from None
 
 
-@router.post("/meetings/{meeting_id}/windows", dependencies=[Depends(_native_only)])
+@router.post("/meetings/{meeting_id}/windows", dependencies=[Depends(_native_only), Depends(_not_on_linux)])
 async def add_window(meeting_id: str, body: Window) -> dict:
     if len(body.audio) > _MAX_B64:
         raise HTTPException(400, "Harbor couldn't read that recording.")
@@ -121,7 +138,7 @@ async def add_window(meeting_id: str, body: Window) -> dict:
         raise _refuse(error) from None
 
 
-@router.post("/meetings/{meeting_id}/finish", dependencies=[Depends(_native_only)])
+@router.post("/meetings/{meeting_id}/finish", dependencies=[Depends(_native_only), Depends(_card_on_linux)])
 async def finish_meeting(meeting_id: str, body: Empty) -> dict:
     try:
         return await meetings.finish(meeting_id)

@@ -764,3 +764,164 @@ def test_only_the_card_may_start_a_meeting(client, monkeypatch, check):
     assert refused.status_code == 403 and refused.json()["detail"] == api.NOT_THE_CARD
     assert not opened and not sign.claimed and sign.recording is None
     assert client.post("/meetings/record/stop", json={}).status_code == 200
+
+
+# --- where the notes are written, as the person was told ------------------------------------
+
+
+@pytest.fixture
+def switch(monkeypatch):
+    """Cloud-everything that can be turned on mid-meeting; what the notes writer was asked."""
+    from service.inference import remote_policy
+    profile = type("Profile", (), {"base_url": "https://openrouter.ai", "provider": "openai-compatible",
+                                   "model_id": "example/writes"})()
+    now = {"cloud": False}
+    monkeypatch.setattr(remote_policy, "remote_only_profile", lambda: profile if now["cloud"] else None)
+    monkeypatch.setattr(remote_policy, "remote_parity", lambda: True)
+    monkeypatch.setattr(remote_policy, "remote_input_modalities", lambda _model: ("audio",))
+    from service.tools import imessage_tools
+    provider = type("Provider", (), {"managed": False})()
+    monkeypatch.setattr(imessage_tools, "_c", lambda: provider)
+    heard_away, ask = [], voice._ask_model
+
+    async def asked_to_hear(data, client, model, deadline):
+        if client is not provider:
+            return await ask(data, client, model, deadline)
+        heard_away.append(len(data))
+        return "Heard far away."
+    monkeypatch.setattr(voice, "_ask_model", asked_to_hear)
+    asked: list[str] = []
+
+    async def write(text, **_):
+        asked.append(text)
+        return {"title": "Plans", "summary": text, "decisions": [], "action_items": [], "follow_up": ""}
+    monkeypatch.setattr(meetings, "write_notes", write)
+    monkeypatch.setattr(voice, "writer", lambda: (None, "chat"))
+    monkeypatch.setattr(meetings, "_cloud_notes", lambda client: False)
+    return type("Switch", (), {"now": now, "asked": asked, "heard_away": heard_away})
+
+
+async def _turned_on_midway(switch, monkeypatch, *, ears: bool):
+    """Record a little here, then turn cloud-everything on (and the speech model off when
+    not `ears`), and let the meeting end."""
+    await meeting.start(told=None)
+    session = meeting._now
+    await until(lambda: session.heard)
+    switch.now["cloud"] = True
+    if not ears:
+        monkeypatch.setattr(models, "ears_ready", lambda: False)
+    await meeting.stop()
+    await session.task
+    return session, await meetings.get(session.id)
+
+
+@pytest.mark.parametrize("ears", [True, False], ids=["notes-only", "cloud-everything"])
+def test_notes_are_not_sent_where_the_person_was_not_told(switch, monkeypatch, ears):
+    """Begun with everything here, the notes are not written by a provider turned on later:
+    the transcript stays on this computer and the meeting says why."""
+    Microphone.frames = [LOUD] * 400
+    session, kept = run(_turned_on_midway(switch, monkeypatch, ears=ears))
+    assert not switch.asked and not switch.heard_away and kept["status"] == "stopped" and kept["error"] == meetings.NOTES_MOVED
+    assert kept["notes"] is None and kept["heard_s"] > 0 and "hello there" in meetings.transcript(
+        meetings._load(session.id))
+    assert session.detail in (meetings.NOTES_MOVED, meeting.MOVED) and Microphone.open_now == 0
+
+
+def test_notes_go_where_they_went_at_the_start_or_back_here(switch, monkeypatch):
+    Microphone.frames = [LOUD] * 400
+
+    async def work(cloud_at_start: bool, cloud_at_end: bool):
+        switch.now["cloud"] = cloud_at_start
+        await meeting.start()
+        session = meeting._now
+        await until(lambda: session.heard)
+        switch.now["cloud"] = cloud_at_end
+        await meeting.stop()
+        await session.task
+        return await meetings.get(session.id)
+    for start, end in ((True, True), (True, False), (False, False)):
+        assert run(work(start, end))["status"] == "done"
+    assert len(switch.asked) == 3
+
+
+def test_the_check_comes_after_the_notes_model_is_chosen(switch, monkeypatch):
+    """Choosing the model is what could change where the words go: nothing between the two."""
+    Microphone.frames = [LOUD] * 400
+
+    def chosen():
+        switch.now["cloud"] = True
+        return None, "chat"
+    monkeypatch.setattr(voice, "writer", chosen)
+
+    async def work():
+        await meeting.start(told=None)
+        session = meeting._now
+        await until(lambda: session.heard)
+        await meeting.stop()
+        await session.task
+        return await meetings.get(session.id)
+    assert run(work())["error"] == meetings.NOTES_MOVED and not switch.asked
+
+
+# --- the Mac app's own meeting routes, on Linux ---------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/meetings", "/meetings/abc/windows"])
+def test_the_mac_apps_way_of_recording_is_refused_here(client, monkeypatch, path):
+    """Linux records in the service (/meetings/record); nothing may feed it windows."""
+    began = []
+    monkeypatch.setattr(meetings, "start", lambda *_a, **_k: began.append(1))
+    monkeypatch.setattr(meetings, "add_window", lambda *_a, **_k: began.append(1))
+    body = {"seq": 0, "audio": ""} if path.endswith("windows") else {}
+    refused = client.post(path, json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == meetings_api.RECORDED_HERE and not began
+
+
+@pytest.mark.parametrize("check", ["unproven", "fails"])
+def test_only_the_card_may_write_up_a_meeting_again(client, monkeypatch, check):
+    """Writing the notes again sends the transcript to the notes' model: the card's proof."""
+    def proof(_request):
+        if check == "fails":
+            raise OSError("the socket table could not be read")
+        return False
+    written = []
+    monkeypatch.setattr(meetings, "finish", lambda *a, **_k: written.append(a))
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", proof)
+    refused = client.post("/meetings/abc/finish", json={})
+    assert refused.status_code == 403 and refused.json()["detail"] == api.NOT_THE_CARD and not written
+
+
+def test_the_card_may_write_up_a_meeting_again(client, monkeypatch):
+    async def finish(meeting_id, **_):
+        return {"id": meeting_id, "status": "done"}
+    monkeypatch.setattr(meetings, "finish", finish)
+    assert client.post("/meetings/abc/finish", json={}).json() == {"id": "abc", "status": "done"}
+
+
+def test_on_a_mac_the_routes_and_their_words_are_unchanged(client, monkeypatch):
+    """The Mac app records through POST /meetings and its windows, and its words name the notch."""
+    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
+    monkeypatch.setattr(harbor_reset, "caller_is_shell", lambda _request: False)     # never asked on a Mac
+    web = {"Origin": "https://example.invalid"}
+    assert client.post("/meetings", json={}, headers=web).json()["detail"] == "Start meetings from the notch."
+    assert client.delete("/meetings/abc", headers=web).json()["detail"] == "Delete meetings from the notch."
+
+    async def start(title=""):
+        return {"id": "m1", "title": title}
+
+    async def finish(meeting_id, **_):
+        return {"id": meeting_id, "status": "done"}
+    monkeypatch.setattr(meetings, "start", start)
+    monkeypatch.setattr(meetings, "finish", finish)
+    assert client.post("/meetings", json={"title": "Weekly"}).json() == {"id": "m1", "title": "Weekly"}
+    assert client.post("/meetings/abc/finish", json={}).json() == {"id": "abc", "status": "done"}
+
+
+def test_the_mac_too_slow_words_name_the_mac(monkeypatch):
+    """_TOO_SLOW is chosen when the module loads: a fresh one on a Mac names the Mac."""
+    code = ("from service import hostplatform; hostplatform.IS_LINUX = False\n"
+            "from service import meetings; print(meetings._TOO_SLOW)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                          cwd=Path(__file__).parents[1])
+    assert done.returncode == 0, done.stderr[-500:]
+    assert done.stdout.startswith("This Mac couldn't finish the notes in time.")

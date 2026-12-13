@@ -5,7 +5,8 @@ window never loses a meeting. The same rules hold: the microphone, and the compu
 sound only when asked for; windows of at most 25 s; three hours at most; no sound on disk;
 Harbor itself says nothing aloud meanwhile. It stops when nothing can show that it is
 recording (sign.out_of_sight), and what was heard by then is kept. It also stops, sending
-nothing, when the audio would go to a provider the person was not told of at the start.
+nothing, when the audio would go to a provider the person was not told of at the start; and
+its notes are not written, the transcript staying here, when they would be written by one.
 A recording goes on when the screen locks, as on a Mac: computers lock themselves in the
 middle of a meeting nobody is typing in. A notification says so, and the sign is sent again
 when the screen unlocks. It stops instead when it had only just begun, or when nothing has
@@ -59,6 +60,7 @@ IN_ASK = "Harbor is listening to a question. Try again when it is done."
 class Session:
     id: str
     destination: str | None = None  # who hears the audio, as it was at the start; None: nobody else
+    notes_to: str | None = None     # who reads the transcript for the notes, as it was at the start
     stopping: asyncio.Event = field(default_factory=asyncio.Event)
     began: float = field(default_factory=time.monotonic)
     state: str = "recording"
@@ -102,7 +104,7 @@ async def start(title: str = "", system_audio: bool = False, told: object = _UNS
     global _now
     if await lock.locked():
         raise meetings.MeetingError(LOCKED)
-    destination = meetings_api.audio_destination()
+    destination, notes_to = meetings_api.audio_destination(), meetings_api.notes_destination()
     if told is not _UNSAID and told != destination:
         raise meetings.SentElsewhere(meetings.DESTINATION_CHANGED)
     if _now is not None and _now.state == "writing" and not _now.heard_out:
@@ -126,7 +128,7 @@ async def start(title: str = "", system_audio: bool = False, told: object = _UNS
         finally:
             sign.release()
         raise
-    session = _now = Session(made["id"], destination)
+    session = _now = Session(made["id"], destination, notes_to)
     meetings.recorded_here.add(session.id)
     # Cancelled when Harbor quits; _run then keeps what it can.
     session.task = capabilities.background(_run(session, microphone, system_audio), "record a meeting")
@@ -161,7 +163,9 @@ async def _run(session: Session, microphone: capture.Recorder, system_audio: boo
             await meetings.add_missed(session.id, seq, seconds)
             del session.unheard[seq]
         session.heard_out = True
-        await meetings.finish(session.id)
+        written = await meetings.finish(session.id, notes_allowed=lambda: _notes_as_told(session))
+        if written.get("error") == meetings.NOTES_MOVED:
+            session.detail = session.detail or meetings.NOTES_MOVED
     except asyncio.CancelledError:                      # Harbor is quitting
         await asyncio.wait({hearing}, timeout=_QUIT_S)
         raise
@@ -316,6 +320,11 @@ async def _listen_to_computer(session: Session, call: bytearray) -> None:
 def _as_told(session: Session) -> bool:
     """The audio stays here, or goes where it went at the start."""
     return meetings_api.audio_destination() in (None, session.destination)
+
+
+def _notes_as_told(session: Session) -> bool:
+    """The notes are written here, or by whom they would have been at the start."""
+    return meetings_api.notes_destination() in (None, session.notes_to)
 
 
 async def _hear(session: Session, windows: asyncio.Queue) -> None:
