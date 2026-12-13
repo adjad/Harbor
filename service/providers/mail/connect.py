@@ -14,7 +14,7 @@ import time
 
 from service import gmail_source as G
 from service.providers import microsoft
-from service.providers.mail import accounts, autoconfig, imap, publish, reader, smtp, tls
+from service.providers.mail import accounts, autoconfig, identity, imap, publish, reader, smtp, tls
 from service.providers.mail.base import MODIFY, PARTS, READ, SEND, Account, AuthError, MailError
 
 CHECK_TIMEOUT_S = 45.0
@@ -37,6 +37,7 @@ def _background(coro) -> None:
 
 def _changed() -> None:
     """Tell the rest of Harbor that the mail tools may now work, or no longer do."""
+    identity.publish()
     try:
         from service.linux import capabilities
         for area in ("mail", "contacts"):
@@ -47,6 +48,7 @@ def _changed() -> None:
 
 def google_changed() -> None:
     """The same for a Google account, which the calendar and reminders also use."""
+    identity.publish()
     try:
         from service.linux import capabilities
         capabilities.changed()
