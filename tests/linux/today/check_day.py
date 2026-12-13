@@ -101,11 +101,12 @@ def test_the_daily_email_is_turned_on_only_after_its_example(day):
 
 
 def test_cancel_pressed_twice_on_a_reminder_deletes_nothing(day):
-    """Delete comes up about where Cancel was."""
+    """Delete comes up about where Cancel was. Cancel is pressed on the page itself, so it is there to press."""
     page = day("reminders")
-    ask = next(a for a in page.page.p.page().lead.agenda.rows if getattr(a, "title", "") and any(
-        b.do[0] == "ask_cancel" for b in a.buttons))
-    page.page.act(next(b.do for b in ask.buttons if b.do[0] == "ask_cancel"))
+    cancels = [b for b in page.buttons("Cancel") if (b.get_tooltip_text() or "").startswith("Delete this reminder")]
+    assert cancels, "no Cancel on a reminder"
+    cancels[0].emit("clicked")
+    page.settle()
     changed = lambda: [c for c in page.ctx.api.calls  # noqa: E731
                        if c.method in ("POST", "DELETE") and "call-bank" in f"{c.path} {c.body}"]
     before = len(changed())
