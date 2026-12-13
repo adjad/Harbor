@@ -141,12 +141,6 @@ def test_another_accounts_program_is_hung_up_on_before_a_byte_is_sent(run, monke
     assert said == backend.NOT_YOURS and heard == b""
 
 
-def test_the_mac_keeps_its_own_transport(monkeypatch, tmp_path):
-    monkeypatch.setattr(hostplatform, "IS_LINUX", False)
-    plain = backend.CheckedUnixTransport(os.fspath(tmp_path / "b.sock"))
-    assert not isinstance(plain._inner._pool._network_backend, backend._OwnPeer)
-
-
 # -- what is checked before connecting -----------------------------------------------------------
 
 def test_only_harbors_phone_socket_is_ever_the_backend(run, tmp_path):
@@ -386,3 +380,97 @@ def test_a_build_without_the_socket_offers_no_phone_and_wants_no_socket(area, mo
     screens.register = lambda kind: pytest.fail("the phone link was offered")
     monkeypatch.setitem(sys.modules, "service.setup.connections", screens)
     connection.register()
+
+
+def _watch(monkeypatch, at_each_look) -> list:
+    """Run the watcher; at_each_look(n) runs during its n-th wait and returns True to stop it."""
+    looks = []
+
+    async def look(seconds):
+        looks.append(seconds)
+        if at_each_look(len(looks)):
+            raise asyncio.CancelledError
+    monkeypatch.setattr(connection.asyncio, "sleep", look)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(connection.watch_port())
+    return looks
+
+
+def test_a_phone_removed_in_a_terminal_closes_the_socket_at_the_next_look(area, monkeypatch):
+    """`python -m service.phone_gateway revoke` is another program: Harbor sees it at its next
+    look, two seconds at most, not a minute later."""
+    from service.phone_gateway import __main__ as cli
+    from service.phone_gateway.store import DeviceStore, state_dir
+    asked = _record_wanted(monkeypatch)
+    phone = DeviceStore(state_dir()).add("Test phone", new_token())
+
+    def at(n):
+        if n == 1:
+            assert asked == [("phone", True)]
+            assert cli.main(["revoke", phone["id"]]) == 0
+            return False
+        assert asked == [("phone", True), ("phone", False)]
+        return True
+    looks = _watch(monkeypatch, at)
+    assert looks == [connection._PORT_LOOK_S] * 2 and connection._PORT_LOOK_S <= 2
+
+
+def test_a_code_that_runs_out_closes_the_socket_before_the_sweep(area, monkeypatch):
+    from service.phone_gateway.store import DeviceStore, state_dir
+    asked = _record_wanted(monkeypatch)
+    clock = [1_000_000.0]
+    monkeypatch.setattr(linux_setup, "_wall", lambda: clock[0])
+    waiting = DeviceStore(state_dir()).add("Test phone", new_token())
+    with linux_setup._locked() as directory:
+        linux_setup._save_pending(directory, {waiting["id"]: clock[0] + linux_setup.PAIR_WINDOW_S})
+    assert linux_setup.saved_devices()[0]["waiting"]
+
+    def at(n):
+        if n == 1:
+            assert asked == [("phone", True)]           # the code is still good
+            clock[0] += linux_setup.PAIR_WINDOW_S
+            return False
+        assert asked == [("phone", True), ("phone", False)]
+        assert linux_setup.saved_devices()            # not swept yet, and closed anyway
+        return True
+    _watch(monkeypatch, at)
+    asyncio.run(connection.keep_port())               # and asking again doesn't open it
+    assert asked[-1] == ("phone", False)
+
+
+# -- a socket swapped after a request that worked ------------------------------------------------
+
+@pytest.mark.parametrize("swap", ["a plain file", "a folder others can open", "another account's program"])
+def test_a_socket_swapped_after_a_good_request_is_refused_at_the_next(run, monkeypatch, swap):
+    where = phone_socket.path()
+
+    async def go():
+        transport = backend.CheckedUnixTransport(os.fspath(where))
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:8765", transport=transport,
+                                     headers={"X-Harbor-Gateway-Key": KEY}, trust_env=False) as client:
+            async with Listener(where):
+                assert (await client.get("/mode")).status_code == 200
+            if swap == "a plain file":
+                where.unlink(missing_ok=True)
+                where.write_text("invented")
+                stand_in = None
+            else:
+                stand_in = Listener(where)
+                await stand_in.__aenter__()
+                if swap == "a folder others can open":
+                    os.chmod(where.parent, 0o755)
+                else:
+                    monkeypatch.setattr(phone_socket, "peer_uid", lambda sock: os.getuid() + 1)
+            try:
+                with pytest.raises(httpx.ConnectError) as refused:
+                    await client.get("/mode")
+                await asyncio.sleep(0.2)
+                return str(refused.value), stand_in.heard if stand_in else b""
+            finally:
+                if stand_in:
+                    await stand_in.__aexit__(None, None, None)
+    said, heard = asyncio.run(go())
+    assert heard == b""
+    expected = {"a plain file": "isn't Harbor's", "a folder others can open": "can be changed by other accounts",
+                "another account's program": backend.NOT_YOURS}[swap]
+    assert expected in said

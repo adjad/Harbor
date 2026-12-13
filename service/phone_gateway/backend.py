@@ -1,9 +1,5 @@
-"""Where the gateway forwards to: Harbor's loopback http URL, or a Unix socket.
-
-A socket is given as `unix:/absolute/path`. It is accepted only when it is a socket
-this user owns, inside a folder this user owns that no one else can open. Every check
-uses lstat, so a link is refused rather than followed. The folder check is what keeps
-another account from putting its own socket in the place of Harbor's.
+"""Where the gateway forwards to: on a Mac Harbor's loopback http URL, as it always has; on
+Linux Harbor's phone socket, `unix:/absolute/path`.
 
 On Linux only Harbor's own phone socket is accepted (service/linux/phone_socket.py, which
 the service opens while a phone is paired). Harbor's port there is for developers, and another
@@ -19,7 +15,6 @@ needs one, and http carries it anyway.
 from __future__ import annotations
 
 import os
-import stat
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -65,73 +60,30 @@ class Backend:
 
 
 def parse_backend(backend: str) -> Backend:
-    """Validate the --backend value. Raises ValueError with a plain sentence."""
-    if hostplatform.IS_LINUX:
-        own = default_backend()
-        if backend != own:
-            raise ValueError(ONLY_A_SOCKET.format(path=own[len(UNIX_PREFIX):]))
-    if backend.startswith(UNIX_PREFIX):
-        path = backend[len(UNIX_PREFIX):]
-        problem = _path_problem(path)
-        if problem:
-            raise ValueError(problem)
-        return Backend(url=DEFAULT_BACKEND, socket_path=path)
-    parts = urlsplit(backend)
-    if parts.scheme != "http" or (parts.hostname or "") not in LOOPBACK_HOSTS:
-        raise ValueError(f"backend must be an http loopback URL or unix:/absolute/path, got {backend!r}")
-    return Backend(url=backend.rstrip("/"), socket_path=None)
+    """Validate the --backend value. Raises ValueError with a plain sentence.
 
-
-def _path_problem(path: str) -> str | None:
-    if not path or "\0" in path or not os.path.isabs(path) or os.path.normpath(path) != path:
-        return "A backend socket must be a plain absolute path, like unix:/run/user/1000/harbor/backend.sock."
-    if path == "/":
-        return "A backend socket must be a plain absolute path, like unix:/run/user/1000/harbor/backend.sock."
-    return None
+    On a Mac only an http loopback URL, exactly as before the Linux build. On Linux only
+    Harbor's phone socket."""
+    if not hostplatform.IS_LINUX:
+        parts = urlsplit(backend)
+        if parts.scheme != "http" or (parts.hostname or "") not in LOOPBACK_HOSTS:
+            raise ValueError(f"backend must be an http loopback URL, got {backend!r}")
+        return Backend(url=backend.rstrip("/"), socket_path=None)
+    own = default_backend()
+    if backend != own:
+        raise ValueError(ONLY_A_SOCKET.format(path=own[len(UNIX_PREFIX):]))
+    return Backend(url=DEFAULT_BACKEND, socket_path=own[len(UNIX_PREFIX):])
 
 
 def check_unix_socket(path: str, *, allow_missing: bool = False) -> None:
-    """Raise ValueError unless `path` is this user's own socket in this user's private folder.
-
-    With allow_missing, a socket or a folder that is not there yet passes: the service makes
-    both, may start after the gateway, and the folder is gone after a restart. One that is
-    there is still checked, and every request checks again without allow_missing.
-    """
-    problem = _path_problem(path)
-    if problem:
-        raise ValueError(problem)
-    if hostplatform.IS_LINUX:
-        _check_phone_socket(path, allow_missing)
-        return
-    me = os.getuid()
-    folder = os.path.dirname(path)
-    try:
-        info = os.lstat(folder)
-    except FileNotFoundError:
-        if allow_missing:
-            return
-        raise ValueError("The backend socket isn't there yet.") from None
-    except OSError:
-        raise ValueError("The backend socket's folder can't be read.") from None
-    if not stat.S_ISDIR(info.st_mode):
-        raise ValueError("The backend socket's folder is a link or not a folder; links are refused.")
-    if info.st_uid != me or info.st_mode & 0o077:
-        raise ValueError("The backend socket's folder must belong to you and be closed to everyone else.")
-    # Any link higher up would make the checks above describe some other folder.
-    if os.path.realpath(folder) != folder:
-        raise ValueError("The backend socket's path goes through a link; links are refused.")
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        if allow_missing:
-            return
-        raise ValueError("The backend socket isn't there yet.") from None
-    except OSError:
-        raise ValueError("The backend socket can't be read.") from None
-    if not stat.S_ISSOCK(info.st_mode):
-        raise ValueError("The backend path is not a socket.")
-    if info.st_uid != me:
-        raise ValueError("The backend socket belongs to someone else.")
+    """Linux: raise ValueError unless `path` is Harbor's phone socket and can be trusted
+    (_check_phone_socket). With allow_missing, a socket or a folder that is not there yet
+    passes: the service makes both, may start after the gateway, and the folder is gone after
+    a restart. One that is there is still checked, and every request checks again without
+    allow_missing. A Mac has no socket backend."""
+    if not hostplatform.IS_LINUX:
+        raise ValueError(f"backend must be an http loopback URL, got {UNIX_PREFIX + path!r}")
+    _check_phone_socket(path, allow_missing)
 
 
 def _check_phone_socket(path: str, allow_missing: bool) -> None:
@@ -182,20 +134,19 @@ class _OwnPeer(httpcore.AsyncNetworkBackend):
 
 
 class CheckedUnixTransport(httpx.AsyncBaseTransport):
-    """httpx's Unix-socket transport, re-checking the socket before every request, so a
-    socket swapped in after start-up is refused (as a failed connection). On Linux every
-    new connection is also checked for whose it is (_OwnPeer); a kept-alive one stays with
-    the program it was checked against."""
+    """Linux: httpx's Unix-socket transport, re-checking the socket before every request, so
+    a socket swapped in after start-up is refused (as a failed connection). Every new
+    connection is also checked for whose it is (_OwnPeer); a kept-alive one stays with the
+    program it was checked against."""
 
     def __init__(self, path: str):
         self.path = path
         self._inner = httpx.AsyncHTTPTransport(uds=path)
-        if hostplatform.IS_LINUX:
-            # httpx has no place for a network backend, so its pool is replaced with one of
-            # the same settings that has one. A test sends through httpx to prove it is used.
-            self._inner._pool = httpcore.AsyncConnectionPool(
-                uds=path, network_backend=_OwnPeer(), max_connections=100,
-                max_keepalive_connections=20, keepalive_expiry=5.0)
+        # httpx has no place for a network backend, so its pool is replaced with one of the
+        # same settings that has one. A test sends through httpx to prove it is used.
+        self._inner._pool = httpcore.AsyncConnectionPool(
+            uds=path, network_backend=_OwnPeer(), max_connections=100,
+            max_keepalive_connections=20, keepalive_expiry=5.0)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:

@@ -14,7 +14,7 @@ from typing import Any
 from . import backend, linux_setup, qr
 
 KIND = "harbor_phone"
-_PORT_LOOK_S = 60
+_PORT_LOOK_S = 2.0        # two small files read: a phone removed in a terminal closes the socket at once
 log = logging.getLogger(__name__)
 _DAY = 86400
 
@@ -35,6 +35,14 @@ def _seen(at: float | None) -> str:
     return "Used today." if days < 1 else "Last used yesterday." if days == 1 else f"Last used {days} days ago."
 
 
+def paired_now() -> bool:
+    """Whether a phone is paired, leaving out one whose code ran out with no phone scanning it
+    (the sweep that removes it may not have run yet). Runs nothing."""
+    pending, now = linux_setup._read_pending(), linux_setup._wall()
+    return any(not (phone.get("waiting") and pending.get(phone["id"], now + 1) <= now)
+               for phone in linux_setup.saved_devices())
+
+
 async def keep_port() -> None:
     """The gateway reaches the service on the phone's own Unix socket
     (service/linux/phone_socket.py), which the service opens only while a phone is paired:
@@ -42,18 +50,19 @@ async def keep_port() -> None:
     if importlib.util.find_spec("service.linux.local_port") is None:
         return
     from service.linux import local_port
-    paired = bool(await asyncio.to_thread(linux_setup.saved_devices))
+    paired = await asyncio.to_thread(paired_now)
     await local_port.set_wanted("phone", paired and not backend.linux_problem())
 
 
 async def watch_port() -> None:
     """keep_port whenever the answer changes by itself: a code that ran out with no phone, or
-    a phone paired or removed in a terminal. Harbor asks at start too, so a phone paired
-    before it started has its socket."""
+    a phone paired or removed in a terminal (another program, so Harbor can only look; it
+    looks every _PORT_LOOK_S). Harbor asks at start too, so a phone paired before it started
+    has its socket."""
     before = None
     while True:
         try:
-            now = bool(await asyncio.to_thread(linux_setup.saved_devices))
+            now = await asyncio.to_thread(paired_now)
             if now != before:
                 await keep_port()
                 before = now

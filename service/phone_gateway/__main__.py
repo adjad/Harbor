@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode
 
 from service import gateway_link, hostplatform
 
-from . import DEFAULT_PORT
+from . import DEFAULT_BACKEND, DEFAULT_PORT
 from . import qr as qrmod
 from . import tailscale
 from .backend import default_backend, linux_problem, parse_backend
@@ -160,7 +160,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="run the gateway on the Tailscale address")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument("--host", default=None, help="127.0.0.1 or ::1 only (tests/debugging)")
-    serve.add_argument("--backend", default=None, help="loopback backend URL, or unix:/absolute/path to a private socket (on Linux only Harbor's phone socket, the default)")
+    serve.add_argument("--backend", default=None if hostplatform.IS_LINUX else DEFAULT_BACKEND,
+                       help="Harbor's phone socket, unix:/absolute/path (the default)" if hostplatform.IS_LINUX
+                       else "loopback backend URL")
     serve.add_argument("--model", action="append", default=[], metavar="DIR",
                        help="model bundle directory to offer the phone (repeatable)")
     serve.set_defaults(func=cmd_serve)

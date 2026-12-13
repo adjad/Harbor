@@ -61,7 +61,7 @@ def linux(tmp_path, monkeypatch):
 
 @pytest.fixture
 def mac(monkeypatch):
-    """The Mac's socket rules, which these tests describe, also on Linux."""
+    """The Mac's rules, also on Linux."""
     monkeypatch.setattr(hostplatform, "IS_LINUX", False)
 
 
@@ -359,102 +359,39 @@ def make_socket(directory: Path, mode=0o700) -> str:
     return path
 
 
-def test_parse_backend_forms(mac):
-    assert backend_mod.parse_backend("http://127.0.0.1:8765/").url == "http://127.0.0.1:8765"
-    parsed = backend_mod.parse_backend("unix:/run/user/1000/harbor/backend.sock")
-    assert parsed.socket_path == "/run/user/1000/harbor/backend.sock" and parsed.url == "http://127.0.0.1:8765"
-    for bad in ("unix:", "unix:relative.sock", "unix:/a/../b.sock", "unix:/a//b.sock", "http://example.com",
-                "unix:/a\0b"):
-        with pytest.raises(ValueError):
+def test_the_mac_takes_only_a_loopback_url_as_before(mac, tmp_path, monkeypatch, capsys):
+    """The Mac is unchanged by the Linux build: the same backends and the same words as before
+    (service/phone_gateway/app.py's _check_backend before the Linux work)."""
+    assert backend_mod.parse_backend("http://127.0.0.1:8765/") == backend_mod.Backend("http://127.0.0.1:8765", None)
+    assert backend_mod.parse_backend("http://localhost:9000").url == "http://localhost:9000"
+    sock = make_socket(tmp_path.resolve() / "run")      # even this person's own private socket
+    for bad in (f"unix:{sock}", "unix:/run/user/1000/harbor/backend.sock", "unix:", "http://example.com",
+                "https://127.0.0.1:8765", "ftp://127.0.0.1"):
+        with pytest.raises(ValueError) as refused:
             backend_mod.parse_backend(bad)
+        assert str(refused.value) == f"backend must be an http loopback URL, got {bad!r}"
+        with pytest.raises(ValueError, match="^backend must be an http loopback URL, got "):
+            create_app(state=tmp_path / "pg", backend=bad)
+    with pytest.raises(ValueError, match="^backend must be an http loopback URL"):
+        backend_mod.check_unix_socket(sock)
+    assert backend_mod.default_backend() == backend_mod.DEFAULT_BACKEND
+    assert cli.build_parser().parse_args(["serve"]).backend == backend_mod.DEFAULT_BACKEND
+    assert "loopback backend URL" in cli.build_parser().format_help() + _serve_help()
+    import uvicorn
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, *a, **k: pytest.fail("started"))
+    assert cli.main(["serve", "--backend", f"unix:{sock}"]) == 2
+    assert f"backend must be an http loopback URL, got 'unix:{sock}'" in capsys.readouterr().err
 
 
-def test_good_socket_is_accepted(mac, tmp_path):
-    path = make_socket(tmp_path.resolve() / "run")
-    backend_mod.check_unix_socket(path)
-    create_app(state=tmp_path / "pg", backend=f"unix:{path}", transport=httpx.MockTransport(lambda r: None))
+def _serve_help() -> str:
+    parser = cli.build_parser()
+    action = next(a for a in parser._actions if a.dest == "command")
+    return action.choices["serve"].format_help()
 
 
-def test_socket_in_an_open_folder_is_refused(mac, tmp_path):
-    for mode in (0o750, 0o705, 0o755):
-        path = make_socket(tmp_path.resolve() / f"d{mode}", mode)
-        with pytest.raises(ValueError, match="folder"):
-            backend_mod.check_unix_socket(path)
-        with pytest.raises(ValueError):
-            create_app(state=tmp_path / "pg", backend=f"unix:{path}")
-
-
-def test_a_link_or_a_plain_file_is_not_a_socket(mac, tmp_path):
-    base = tmp_path.resolve()
-    good = make_socket(base / "run")
-    link = base / "run" / "link.sock"
-    link.symlink_to(good)
-    with pytest.raises(ValueError, match="not a socket"):
-        backend_mod.check_unix_socket(str(link))
-    plain = base / "run" / "plain"
-    plain.write_text("x")
-    with pytest.raises(ValueError, match="not a socket"):
-        backend_mod.check_unix_socket(str(plain))
-
-
-def test_a_linked_folder_is_refused(mac, tmp_path):
-    base = tmp_path.resolve()
-    make_socket(base / "real")
-    (base / "alias").symlink_to(base / "real")
-    with pytest.raises(ValueError, match="link"):
-        backend_mod.check_unix_socket(str(base / "alias" / "b.sock"))
-
-
-def test_a_socket_owned_by_someone_else_is_refused(mac, tmp_path, monkeypatch):
-    path = make_socket(tmp_path.resolve() / "run")
-    monkeypatch.setattr(os, "getuid", lambda: os.stat(path).st_uid + 1)
-    with pytest.raises(ValueError):
-        backend_mod.check_unix_socket(path)
-
-
-def test_a_missing_socket_waits_for_the_service(mac, tmp_path):
-    folder = tmp_path.resolve() / "run"
-    folder.mkdir(mode=0o700)
-    path = str(folder / "b.sock")
-    create_app(state=tmp_path / "pg", backend=f"unix:{path}")            # allowed at start
-    with pytest.raises(ValueError, match="isn't there"):
-        backend_mod.check_unix_socket(path)
-
-
-def test_a_missing_folder_waits_too_and_one_made_by_someone_else_is_refused(mac, tmp_path):
-    """After a restart the folder isn't there until Harbor runs."""
-    folder = tmp_path.resolve() / "run" / "harbor-phone"
-    path = str(folder / "b.sock")
-    create_app(state=tmp_path / "pg", backend=f"unix:{path}")
-    transport = backend_mod.CheckedUnixTransport(path)
-    request = httpx.Request("GET", "http://127.0.0.1:8765/mode")
-
-    def ask():
-        with pytest.raises(httpx.ConnectError) as refused:
-            asyncio.run(transport.handle_async_request(request))
-        return str(refused.value)
-    assert "isn't there yet" in ask()
-    folder.parent.mkdir()
-    make_socket(folder, 0o755)                      # it turned up, but others can open it
-    assert "closed to everyone else" in ask()
-    with pytest.raises(ValueError, match="closed to everyone else"):
-        create_app(state=tmp_path / "pg", backend=f"unix:{path}")
-
-
-def test_transport_rechecks_before_each_request(mac, tmp_path):
-    path = make_socket(tmp_path.resolve() / "run")
-    transport = backend_mod.CheckedUnixTransport(path)
-    os.unlink(path)
-    _FAKE_SOCKETS.discard(path)
-    Path(path).write_text("not a socket")
-    request = httpx.Request("GET", "http://127.0.0.1:8765/mode")
-    with pytest.raises(httpx.ConnectError, match="not a socket"):
-        asyncio.run(transport.handle_async_request(request))
-
-
-def test_unix_backend_keeps_host_header_and_link_key(mac, tmp_path, monkeypatch):
-    monkeypatch.setenv("HARBOR_HOME", str(tmp_path / "moe"))
-    path = make_socket(tmp_path.resolve() / "run")
+def test_unix_backend_keeps_host_header_and_link_key(linux, monkeypatch):
+    monkeypatch.setenv("HARBOR_HOME", str(linux / "moe"))
+    make_phone_socket()
     seen = []
 
     def handler(request):
@@ -462,7 +399,7 @@ def test_unix_backend_keeps_host_header_and_link_key(mac, tmp_path, monkeypatch)
         return httpx.Response(200, json={"mode": "production"})
 
     link = "ab" * 32
-    app = create_app(state=None, backend=f"unix:{path}", transport=httpx.MockTransport(handler),
+    app = create_app(state=None, backend=own(), transport=httpx.MockTransport(handler),
                      mac_name="Test Mac", link_key=link)
     token = new_token()
     app.state.devices.add("Test phone", token)

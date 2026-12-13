@@ -465,7 +465,10 @@ The code runs on Linux with three swaps and a service unit.
   is `$XDG_RUNTIME_DIR/harbor-phone/phone.sock`, or `$XDG_STATE_HOME/harbor/phone/phone.sock` when
   the first folder isn't private or isn't there. The service opens it only while
   `local_port.set_wanted("phone", True)` holds, which the phone area asks for exactly while a phone
-  is paired (`connection.keep_port`, checked at start and every minute). The service makes the
+  is paired (`connection.keep_port`). Harbor asks when a phone is paired or removed in Settings,
+  and looks every 2 seconds for the rest (`connection.watch_port`): a phone removed with the
+  gateway's own `revoke` in a terminal, and a code that ran out with no phone scanning it, close
+  the socket at the next look, before the sweep removes that pairing. The service makes the
   folders 0700 and the socket 0600, refuses another account's program, and never treats a
   connection on it as the card's.
 - `backend.default_backend()` is that path on Linux, and any other `--backend` is refused there.
@@ -478,6 +481,9 @@ The code runs on Linux with three swaps and a service unit.
   does not start it, and without it the gateway's hello answers `backend.reachable: false`.
 - Reset Harbor stops and removes the unit (the `phone` area's `forget()`); the paired phones go
   with Harbor's own folder. `harbor doctor` has a "phone app" row saying how many phones are paired.
+- A phone unused for 90 days stays paired and keeps the socket open, as on a Mac: its token is
+  refused (`store.idle_expired`) and Settings shows it as needing to be paired again, but it is
+  removed only when the person removes it.
 - The gateway still refuses any bind address outside Tailscale's `100.64.0.0/10`. The pairing URL
   `harbor-pair://v1?host&ip&port&token&mac` and the rule that an approval answers once are
   unchanged. In the URL, `host` is already the MagicDNS name and `mac` is the computer name. The
