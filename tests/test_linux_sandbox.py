@@ -861,6 +861,7 @@ def test_full_access_never_waits_for_the_sandbox_to_be_proven(linux, monkeypatch
 
 def test_the_card_for_a_new_tool_says_what_it_can_reach_here(linux, monkeypatch):
     from service.skills import scopes
+    monkeypatch.setattr(S, "_found", BWRAP)                          # the internet only with port rules
     for given in (([], []), ([linux / "In"], [])):
         said = scopes.describe(*given)
         assert "on this computer" in said and "53, 80 or 443" in said and "nothing else" not in said
@@ -910,8 +911,7 @@ def test_the_feature_says_what_works(linux, monkeypatch):
     assert set(security.tools()) == {"run_shell", "use_skill", "create_tool", "harbor_skills"}
     assert set(security.tools().values()) == {S.NOT_YET}
     monkeypatch.setattr(S, "_found", BWRAP)
-    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "",
-                                "create_tool": security.NO_NEW_TOOLS}         # its folder lists come later
+    assert security.tools() == {"run_shell": "", "use_skill": "", "harbor_skills": "", "create_tool": ""}
     assert security.doctor()[1][1] == "ok"
     monkeypatch.setattr(S, "_found", LANDLOCK)
     assert security.doctor()[1][1] == "limited" and "home folder" in security.doctor()[1][2]

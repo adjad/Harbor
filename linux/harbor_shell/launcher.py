@@ -787,7 +787,10 @@ class Launcher:
             raise VaultLocked(VAULT_WRONG[needs] if wrong else VAULT_LOCKED[needs],
                               needs, recovery=recovery or needs == "recovery",
                               passphrase_too=needs == "recovery" and with_passphrase)
-        message = answer.get("message")
+        # After an unlock the helper's own text could quote what was typed: it is neither shown nor
+        # kept in this frame, which the error's traceback keeps.
+        message = None if sent[0] == "recover" or sent[1] else answer.get("message")
+        answer = None
         raise LaunchError(message if isinstance(message, str) and message.strip() else VAULT_FAILED)
 
     def _run_vault(self, *arguments: str, moving: str | None = None, lines: tuple[str, ...] = ()) -> dict:
