@@ -145,21 +145,41 @@ class Engine:
         return {"choices": [{"finish_reason": "stop", "message": {"content": "Ola asked to move the review."}}]}
 
 
+def _knows_the_person(monkeypatch):
+    """What Harbor learned about the person, where the inbox summary's prompt is built from
+    (memory.identity reads profile.load): their chosen name, and facts it learned from their mail."""
+    from service.memory import identity, profile
+    monkeypatch.setattr(identity, "user_name", lambda: "R. Vale")                  # the account's own name
+    monkeypatch.setattr(identity, "user_emails", lambda: ["r.vale@example.test"])
+    monkeypatch.setattr(profile, "load", lambda: {**profile.empty(),
+                                                  "name": "Robin", "about": LEARNED, "goals": [LEARNED],
+                                                  "facts": [{"text": LEARNED, "origin": "mail"}]})
+
+
 @pytest.mark.parametrize("setting", SETTINGS)
 def test_the_inbox_summary_reaches_a_cloud_model_only_with_everything(monkeypatch, setting):
+    """The background tick (mail_gists.refresh) as it runs with no window open, from its prompt to its call."""
     _cloud(monkeypatch, setting)
+    _knows_the_person(monkeypatch)
     everything = setting == "everything"
     engine = Engine(managed=not everything)                 # brief._c(): the cloud client only with Everything
     monkeypatch.setattr(brief, "_c", lambda: engine)
     monkeypatch.setattr(idle, "_foreground_turns", 0)
     from service.proactive import ask_gate
     monkeypatch.setattr(ask_gate, "wait_for_ask", AsyncMock(return_value=ask_gate.CLEAR))
-    material = "From Ola Brandt: Can we move Thursday's review?"
-    reply = asyncio.run(mail_gists._resident_reply("Summarize.", material, lambda: False, local_only=True))
-    assert reply == "Ola asked to move the review."
+    job = {"kind": "summary", "key": "k1", "rules": "Summarize the inbox in one sentence.",
+           "lines": ["From Ola Brandt: Can we move Thursday's review?"], "ok": lambda _gist: True}
+    monkeypatch.setattr(mail_gists, "_jobs", lambda now, force=False: [job])
+    cache = {}
+    monkeypatch.setattr(mail_gists, "_load", lambda: cache)
+    monkeypatch.setattr(mail_gists, "_save", lambda: None)
+    for name, value in (("_attempts", {}), ("_retry_at", {}), ("_next_call_at", 0.0)):
+        monkeypatch.setattr(mail_gists, name, value)
+    assert asyncio.run(mail_gists.refresh(force=True)) is True
     [(model, local, sent)] = engine.calls
     assert (model == CLOUD) is everything and local is not everything
-    assert LEARNED not in sent
+    assert "Robin" in sent and "Ola Brandt" in sent             # the profile was there to be read
+    assert LEARNED not in sent                                  # and what it learned stayed out
 
 
 def test_a_cloud_client_without_everything_is_refused(monkeypatch):

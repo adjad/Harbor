@@ -44,6 +44,7 @@ def _service(monkeypatch, *, summary=False):
                  *(() if summary else ("_start_daily_brief",))):
         monkeypatch.setattr(scheduler, name, lambda: None)
     monkeypatch.setattr(scheduler, "due_reminders", lambda _store: [])
+    monkeypatch.setattr(scheduler, "_saving_power", lambda: False)     # plugged in, whatever runs the tests
     monkeypatch.setattr(text_me, "recover", lambda: None)
     monkeypatch.setattr(text_me, "start_flush", lambda: None)
 

@@ -30,9 +30,13 @@
   it, and never stops one that is answering (service/engine/linux/runtime.py, `ensure_chat` and `Runtime._clear`).
   It doesn't rely on `idle.foreground_busy`, which only sees Harbor's own questions.
 - **Leaves this computer:** nothing with a model on this computer. If you chose a cloud model for everything, the Brief's
-  material goes to that provider, as on the Mac, and now also while the window is closed. With a cloud model for
+  material goes to that provider, as on the Mac, and now also while the window is closed: the background summary of your
+  inbox sends your recent emails to it with no window open, as the owner decided for Everything. With a cloud model for
   reasoning, coding, research or the Super Model only, the Brief's mail summary stays on this computer. The Daily
   Summary run itself sends nothing anywhere and carries nothing out: it only saves the summary for your next window.
+- **Reading before a summary:** when your mail, calendar or reminders aren't current, the Daily Summary first asks for
+  them to be read again, also with the window closed. That is a read from your own accounts, nothing is sent, and it
+  leaves one more request in Harbor's queue for the next window, which does no harm.
 - **What Harbor learned about you:** facts it found only in your mail, and how you write, are never given to a cloud
   model. Your routines are different: with "Learn my routines" on, a short list of them can go with your question when
   a cloud model answers it, as on the Mac.

@@ -137,6 +137,11 @@ def test_one_that_is_there_but_not_ready_says_why(linux, monkeypatch):
     result = asyncio.run(autoadd.create_event(plan))
     assert result == {"ok": False, "status": "blocked", "error": host.NO_CALENDAR_TO_CHANGE} and made == []
     assert host.cannot_write_reason("create_reminder") == host.NOT_READY
+    _executors(monkeypatch, "cancel_calendar_event", "move_calendar_event")
+    for kind in ("cancel_calendar_event", "move_calendar_event"):
+        assert host.cannot_write_reason(kind) == host.NO_CALENDAR_TO_CHANGE and "added" not in host.NO_CALENDAR_TO_CHANGE
+    _executors(monkeypatch, "add_calendar_event_note")
+    assert host.cannot_write_reason("add_calendar_event_note") == host.NOT_READY       # only the four changes
     assert host.cannot_write_reason("send_email") == executors.NOTHING_SET_UP     # not registered here
     for sentence in (host.NO_CALENDAR_TO_CHANGE, host.NOT_READY):
         assert not any(word in sentence for word in ("Mac", "notch", "System Settings", "app isn't"))
