@@ -425,6 +425,8 @@ Let me know if you'd like me to dig into any of these or draft a reply."""
 LOCAL_ONLY = {"enabled": False, "provider": "openrouter", "base_url": "https://openrouter.ai", "roles": [],
               "everything": False, "restart_required": False}
 EVERYTHING = {**LOCAL_ONLY, "enabled": True, "roles": ["everything"], "everything": True}
+# Everything turned off in Settings, with the service still running it until a restart.
+UNTIL_RESTART = {**EVERYTHING, "everything": False, "restart_required": True}
 
 
 class FixtureApi(FakeApi):
@@ -443,6 +445,11 @@ class FixtureApi(FakeApi):
         self.reply("POST", "/assistant/email_reply/draft", REPLY)
         self.reply("POST", "/assistant/email_reply/send", {"ok": True, "status": "sent"})
         self.reply("POST", "/assistant/hours/offer", {"offer": None})
+
+    def answer_instead(self, method: str, path: str, body: Any, status: int = 200) -> None:
+        """From the next read on, `path` is answered with `body` in place of what was queued for it."""
+        self._replies.pop((method.upper(), path), None)
+        self.reply(method, path, body, status)
 
     def _call(self, method, path, body, done):
         parts = urlsplit("/" + path.lstrip("/"))
@@ -574,6 +581,11 @@ def without(day: dict[str, Any], thread: str) -> dict[str, Any]:
     return day
 
 
+def _cloud(ctx: Any, settings: dict[str, Any]) -> None:
+    """Settings › Models answers with `settings` from the first read on, in place of LOCAL_ONLY."""
+    ctx.api.answer_instead("GET", "/inference/cloud", settings)
+
+
 SCENES = {
     "draft-open": _panel("draft_open", "card-ed", dana_today=True), "reply": _reply, "reply-left": _reply_left,
     "working": _panel("", working=True), "accounts": _panel("", many=True), "all-ready": _panel("show_all"),
@@ -582,5 +594,6 @@ SCENES = {
     "blocked": _blocked, "blocked-tiles": lambda ctx: use(ctx, variant("blocked", proactive=False)) and None,
     "building": lambda ctx: use(ctx, variant("building")) and None,
     "empty": lambda ctx: use(ctx, variant("empty")) and None,
-    "cloud": lambda ctx: _ready(ctx) or ctx.api.reply("GET", "/inference/cloud", EVERYTHING),
+    "cloud": lambda ctx: _ready(ctx) or _cloud(ctx, EVERYTHING),
+    "cloud-until-restart": lambda ctx: _ready(ctx) or _cloud(ctx, UNTIL_RESTART),
 }

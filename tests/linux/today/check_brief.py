@@ -242,6 +242,12 @@ def test_the_cloud_footnote_is_there_only_with_everything_on_a_cloud_model(brief
     assert in_background("OpenRouter") not in brief("ready").words()
 
 
+def test_turned_off_but_not_restarted_the_footnote_says_so(brief):
+    from harbor_shell.logic.cloud_words import in_background, until_restart
+    words = brief("cloud-until-restart").words()
+    assert until_restart("OpenRouter") in words and in_background("OpenRouter") not in words
+
+
 def test_what_an_email_said_is_drawn_as_plain_text():
     """Words from someone's email in Found in your mail are shown exactly as written: no label reads them
     as markup, so a tag or a link in them is only text (the shell's label uses set_text)."""

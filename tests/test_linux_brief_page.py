@@ -239,3 +239,16 @@ def test_the_cloud_footnote_shows_only_while_a_cloud_model_does_everything():
                   {**on, "restart_required": True},                             # saved, not running yet
                   {**on, "everything": "yes"}, {"detail": "Not Found"}, None, []):
         assert present.cloud_note(quiet) is None, quiet
+
+
+def test_turned_off_but_not_restarted_the_footnote_says_the_cloud_is_still_in_use():
+    """`restart_required` means the running service differs from what is saved: Everything turned off but not
+    restarted still sends to the cloud, and the Brief says so until Harbor restarts."""
+    from harbor_shell.logic.cloud_words import until_restart
+    still = {**preview.EVERYTHING, "everything": False, "restart_required": True}
+    assert present.cloud_note(still) == until_restart("OpenRouter")
+    assert present.cloud_note({**still, "provider": "gemini"}) == until_restart("Gemini API")
+    words = until_restart("OpenRouter")
+    assert "until Harbor restarts" in words and "quit Harbor from its tray icon and start it again" in words
+    for unread in ({**still, "restart_required": "yes"}, {**still, "everything": None}, {"restart_required": True}):
+        assert present.cloud_note(unread) is None, unread

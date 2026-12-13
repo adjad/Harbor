@@ -13,7 +13,7 @@ from ...logic import proactive_actions as pa
 from ...logic import proactive_models as pm
 from ...logic.brief_content import day_clock, long_date
 from ...logic.brief_summary import BriefLists, BriefMail, BriefPlate
-from ...logic.cloud_words import in_background
+from ...logic.cloud_words import in_background, until_restart
 from ...logic.day_plan import TodayPlan
 from ...logic.day_sources import LINUX_KINDS, SourceState
 from ...logic.day_study import due_short
@@ -455,13 +455,18 @@ _PROVIDER_WORDS = {"openrouter": "OpenRouter", "gemini": "Gemini API"}     # as 
 
 def cloud_note(settings: Any) -> str | None:
     """The footnote under the Brief while a cloud model does everything, in Settings › Models' words
-    (cloud_words.in_background). `settings` is the service's answer to CLOUD_PATH. None while Harbor runs
-    on this computer: no cloud, cloud only for other kinds of work, Everything saved but waiting for a
-    restart, or an answer that can't be read. The Brief's mail summary goes to the cloud only then.
-    Everything turned off but not yet restarted shows nothing, though the cloud is still in use until the
-    restart: the answer says what is saved, not what runs. Use the running mode if CLOUD_PATH ever reports it."""
-    if not isinstance(settings, dict) or settings.get("everything") is not True \
-            or settings.get("restart_required") is not False:
+    (cloud_words). `settings` is the service's answer to CLOUD_PATH: `everything` is what is saved and
+    `restart_required` says the running service differs from it (config.cloud_provider_settings), so the cloud does
+    everything right now exactly when the two differ.
+    - Running, as saved: what the provider gets in the background (in_background).
+    - Running, though turned off: the same, until Harbor restarts (until_restart).
+    - Not running (no cloud, cloud only for other kinds of work, or turned on but not yet restarted): None.
+    - An answer that can't be read: None. Nothing on the Brief then says the work stays on this computer."""
+    if not isinstance(settings, dict) or not isinstance(settings.get("everything"), bool) \
+            or not isinstance(settings.get("restart_required"), bool):
+        return None
+    saved, pending = settings["everything"], settings["restart_required"]
+    if saved == pending:
         return None
     name = _PROVIDER_WORDS.get(str(settings.get("provider") or ""))
     if name is None:
@@ -469,4 +474,5 @@ def cloud_note(settings: Any) -> str | None:
             name = urlsplit(str(settings.get("base_url") or "")).hostname
         except ValueError:
             name = None
-    return in_background(name or "your cloud provider")
+    name = name or "your cloud provider"
+    return in_background(name) if saved else until_restart(name)
