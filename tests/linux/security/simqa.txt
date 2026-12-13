@@ -1,0 +1,3 @@
+# Security's tests (tests/linux/README.md). Invented values, temporary folders, no network, no accounts.
+# A calendar nudge's prompts with the title and names quoted: plain strings, no model, no calendar.
+tests/test_nudge_prompts_quoted.py

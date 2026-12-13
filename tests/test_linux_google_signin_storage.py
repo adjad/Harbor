@@ -639,7 +639,8 @@ def test_a_failed_sign_in_is_never_ended_at_google_and_says_so(world):
     """Ending it would also end this person's sign-in on a Mac, which Harbor can't see."""
     world.google.profile = declined
     shown = sign_in(world)
-    assert "Gmail API is off" in shown and G.GRANT_LEFT in shown and "other computers" in shown
+    assert G.PROFILE_REFUSED in shown and "is off." not in shown          # Harbor's words, not Google's
+    assert G.GRANT_LEFT in shown and "other computers" in shown
     assert world.google.asked_to_end == [] and not G.CONFIG_PATH.exists()
     assert G.status()["last_error"] == G.GRANT_LEFT
     world.google.profile = lambda: httpx.Response(200, json={"emailAddress": ME})
@@ -896,15 +897,18 @@ def test_the_writers_refuse_a_secret_themselves(world):
 
 def test_the_event_loop_never_calls_the_store(world, monkeypatch):
     plain(world)
-    real = S._store
+    real, looked = S._store, threading.Event()
 
     def off_loop():
         assert not T.on_loop(), "the password store was called on the event loop"
+        # The read waits until the first answer has been taken, so that answer can't race it.
+        assert looked.wait(20), "the first answer was never taken"
         return real()
     monkeypatch.setattr(S, "_store", off_loop)
 
     async def go():
         first = tokens()
+        looked.set()
         await asyncio.to_thread(wait)
         return first, tokens()
     assert asyncio.run(go()) == ({}, {ME: (OLD, SECRET)})

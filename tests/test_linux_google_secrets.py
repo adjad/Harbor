@@ -7,6 +7,7 @@ way service/linux/secrets.py does; Google is a MockTransport."""
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import subprocess
 import sys
@@ -151,12 +152,15 @@ class Google:
         self.scopes, self.email, self.token, self.posts = scopes, email, NEW, []
         self.asked: list[str] = []
         self.token_status, self.token_body, self.during = 200, None, None
+        self.profile = None                 # (status, json) to answer the profile request with
         real = httpx.AsyncClient
         monkeypatch.setattr(G.httpx, "AsyncClient",
                             lambda **k: real(transport=httpx.MockTransport(self.answer), **k))
 
     def answer(self, request):
         if request.url.path.endswith("/profile"):
+            if self.profile is not None:
+                return httpx.Response(self.profile[0], json=self.profile[1])
             return httpx.Response(200, json={"emailAddress": self.email})
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
         self.posts.append((str(request.url), form))
@@ -724,6 +728,66 @@ def test_the_listener_finishes_the_same_sign_in_and_then_the_paste_is_over(world
             await G.complete_from_pasted_url(good)
         return writer.data
     assert b"Google connected" in asyncio.run(go()) and G.connected_accounts()[ME]["refresh_token"] == NEW
+
+
+class Page:
+    """What the listener writes back to the browser."""
+    data = b""
+
+    def write(self, data):
+        self.data += data
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        pass
+
+
+async def _listener_page(google) -> bytes:
+    _, good = await begin(google)
+    reader = asyncio.StreamReader()
+    reader.feed_data(f"GET {good.split('45678', 1)[1]} HTTP/1.1\r\n\r\n".encode())
+    page = Page()
+    await G.handler(reader, page)
+    return page.data
+
+
+GOOGLE_SAID = {"error": {"code": 403, "message": "Request quoted invented-code back"}}
+
+
+def test_googles_own_words_never_reach_the_sign_in_page_or_the_log(world, google, capsys):
+    google.profile = (403, GOOGLE_SAID)
+    page = asyncio.run(_listener_page(google))
+    shown = page + capsys.readouterr().out.encode()
+    assert html.escape(G.PROFILE_REFUSED).encode() in page and b"invented-code" not in shown and b"quoted" not in shown
+    assert G._authorization["error"].startswith(G.PROFILE_REFUSED) and not G.connected_accounts()
+
+
+def test_googles_own_words_never_reach_the_pasted_answer_either(world, google, capsys):
+    google.profile = (403, GOOGLE_SAID)
+
+    async def go():
+        _, good = await begin(google)
+        await G.complete_from_pasted_url(good)
+    with pytest.raises(G.GmailError) as raised:
+        asyncio.run(go())
+    assert str(raised.value).startswith(G.PROFILE_REFUSED) and "invented-code" not in capsys.readouterr().out
+
+
+def test_googles_token_words_are_replaced_too(capsys):
+    """The Linux exchange already refuses in Harbor's words; anything still in Google's is replaced."""
+    said = G._harbors_words(G.GmailError("token exchange failed: invalid_grant invented-code"))
+    assert said == G.NOT_FINISHED and "invented-code" not in capsys.readouterr().out
+
+
+def test_an_unexpected_failure_on_the_sign_in_page_shows_a_fixed_sentence(world, google, monkeypatch, capsys):
+    async def broken(flow, query):
+        raise RuntimeError(f"broke on {query}")
+    monkeypatch.setattr(G, "_settle", broken)
+    page = asyncio.run(_listener_page(google))
+    shown = page + capsys.readouterr().out.encode()
+    assert html.escape(G.SIGNIN_NOT_SAVED).encode() in page and b"invented-code" not in shown and b"broke on" not in shown
 
 
 # --- wording -------------------------------------------------------------------------------------
