@@ -489,6 +489,10 @@ openpyxl==3.1.5 \
     # via
     #   -c build-support/requirements-test.lock
     #   -r build-support/requirements-linux-runtime.in
+phonenumbers==9.0.45 \
+    --hash=sha256:2bfce602d4256317daedaf54749d09c37dca6013f2d35b6c640b763206f93b80 \
+    --hash=sha256:965de6fdf10f5f6f2278154ad461713204f75e197f9fa8244710c52808a48794
+    # via -r build-support/requirements-linux-runtime.in
 pillow==13.0.0 \
     --hash=sha256:02464da86f561f410e13b061ec37c3068a9cb557a095494157742d07b3c24a27 \
     --hash=sha256:04a63720f79e22fd54d897c233a68314c50ca0603360f54ce2bd5db8f0f43782 \
