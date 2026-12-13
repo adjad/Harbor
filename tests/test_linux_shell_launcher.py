@@ -1397,3 +1397,33 @@ def test_no_download_starts_after_a_stop(setup, monkeypatch):
     with pytest.raises(LaunchError, match="closed while it was starting"):
         running.start()
     assert fetched == []
+
+
+def test_stop_is_not_held_up_while_the_engine_is_still_loading(setup):
+    """Only the spawn runs under the stop lock, never the wait for the engine to be ready."""
+    settings, record, tmp = _vault(setup, {"mount": {"lines": [OPEN]}, "unmount": {"lines": [OPEN]}})
+    (tmp / "slow_engine.py").write_text("import time\ntime.sleep(60)\n")      # a model that takes long to load
+    settings.engine_command = lambda *a, **kw: [sys.executable, str(tmp / "slow_engine.py")]
+    settings.engine_timeout = 60
+    running = Launcher(settings)
+    failed = []
+
+    def start():
+        try:
+            running.start()
+        except LaunchError as error:
+            failed.append(error)
+    starter = threading.Thread(target=start)
+    starter.start()
+    deadline = time.monotonic() + 30
+    while running.engine is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert running.engine is not None
+    time.sleep(0.5)                             # well inside the wait for /health
+    began = time.monotonic()
+    running.stop()
+    assert time.monotonic() - began < 5
+    starter.join(15)
+    assert not starter.is_alive() and failed
+    assert running.engine.poll() is not None
+    assert not (record / "service.json").exists()
