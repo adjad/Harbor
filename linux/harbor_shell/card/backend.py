@@ -355,35 +355,35 @@ class Service:
         if unlock is not None and (vault is not None or not unlock_shape(unlock)):
             raise ValueError("unlock is (\"passphrase\", text) or (\"recovery\", key, passphrase or None), alone")
         with self._asking:
-            self._restart(done, download, vault, question, unlock)
+            refused = self._restart(done, download, vault, question, unlock)
+        if refused:
+            done(refused)       # outside the lock: `done` may ask again
 
     def _restart(self, done: Callable[[str], Any], download: bool, vault: str | None, question: dict | None,
-                 unlock: tuple | None) -> None:
+                 unlock: tuple | None) -> str:
+        """"" once the start is asked for, else why not. Under `_asking`."""
         if self._again is not None or self._state["state"] == "starting":
-            done("Harbor is already starting.")
-            return
+            return "Harbor is already starting."
         waiting = self._state.get("vault_question")
         if vault is not None and not waiting:
-            done("There is no vault question to answer.")
-            return
+            return "There is no vault question to answer."
         if vault is not None and question != waiting:
-            done("The vault question changed. Look at it again before you answer.")
-            return
+            return "The vault question changed. Look at it again before you answer."
         locked = self._state.get("vault_locked")
         if unlock is not None and (locked or {}).get("needs") not in ("passphrase", "recovery"):
-            done("Harbor's vault isn't waiting to be unlocked.")
-            return
+            return "Harbor's vault isn't waiting to be unlocked."
         if unlock is not None and not unlock_fits(unlock, locked):
-            done("That isn't what Harbor's vault is waiting for. Look at it again.")
-            return
+            return "That isn't what Harbor's vault is waiting for. Look at it again."
         self._agreed = download
         self._vault = (vault, waiting["pending"]) if vault is not None else None
         self._unlock = unlock
         self._again = done
         self._wake.set()
+        return ""
 
     def close(self, timeout: float = 15) -> None:
         self._closing = True
+        self._typed = ()
         self._wake.set()
         if self._listening:
             self._listening.cancel()
@@ -416,6 +416,8 @@ class Service:
                 self._post(again, problem)
             if not problem:
                 self._watch()
+            # Nothing of that start can be said any more, but by a `say` it kept, which scrubs on its own.
+            self._typed = ()
             while self._again is None and not self._closing:
                 self._wake.wait()
                 self._wake.clear()

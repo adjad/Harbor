@@ -937,6 +937,50 @@ def test_the_recovery_key_offered_on_a_passphrase_lock_goes_with_the_passphrase(
     service.close()
 
 
+def test_a_refusal_may_ask_again_from_inside_its_own_answer(server):
+    """`done` is called outside restart's lock, so it can call restart itself without hanging."""
+    loop, service, _heard = locked_service(server, lambda say, agreed, **more: (_ for _ in ()).throw(Locked("Locked.")))
+    answers = []
+
+    def again(problem):
+        answers.append(problem)
+        if len(answers) == 1:
+            service.restart(answers.append, unlock=("recovery", RECOVERY, None))
+
+    asker = threading.Thread(target=service.restart, args=(again,), kwargs={"unlock": ("recovery", RECOVERY, None)})
+    asker.start()
+    asker.join(5)
+    assert not asker.is_alive(), "restart hung on its own lock"
+    assert answers == ["That isn't what Harbor's vault is waiting for. Look at it again."] * 2
+    service.close()
+
+
+def test_what_was_typed_is_forgotten_once_nothing_of_that_start_can_be_said(server):
+    launched = []
+
+    def start(say, agreed, **more):
+        if more.get("unlock", ("",))[0] == "passphrase":
+            launched.append(FakeLauncher(server.server_port))
+            return launched[-1]
+        raise Locked("Enter the passphrase.", recovery=True)
+
+    loop, service, _heard = locked_service(server, start)
+    answers = []
+    service.restart(answers.append, unlock=("recovery", RECOVERY, PASSPHRASE))
+    loop.until(lambda: answers)
+    loop.until(lambda: service._typed == ())          # a failed start keeps nothing
+    service.restart(answers.append, unlock=("passphrase", PASSPHRASE))
+    loop.until(lambda: len(answers) == 2)
+    assert service._typed == (PASSPHRASE,), "kept while the service it started may still end"
+    launched[0].dead = Exited("The service exited", "")
+    service._wake.set()
+    loop.until(lambda: service.state()["state"] == "down")
+    loop.until(lambda: service._typed == ())
+    service._typed = ("left over",)
+    service.close()
+    assert service._typed == ()
+
+
 @pytest.mark.parametrize("unlock", [
     ("passphrase",), ("passphrase", ""), ("passphrase", "  "), ("passphrase", PASSPHRASE, None), ("recovery", RECOVERY),
     ("recovery", "", None), ("recovery", RECOVERY, ""), ("keyring", PASSPHRASE), ["passphrase", PASSPHRASE], PASSPHRASE])
