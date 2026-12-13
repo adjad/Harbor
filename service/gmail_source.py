@@ -3169,6 +3169,10 @@ async def begin_authorization(client_id: str, client_secret: str = "",
         except Exception as exc:  # noqa: BLE001
             message = (str(exc) if isinstance(exc, StoreRefused) else
                        f"Harbor could not connect Gmail: {str(exc)[:120]}")
+            if _linux() and not isinstance(exc, StoreRefused):
+                # Its text could quote the address the browser came back to, code included.
+                print(f"[gmail] sign-in page failed: {type(exc).__name__}", flush=True)
+                message = SIGNIN_NOT_SAVED
             if _linux() and _signin_note:
                 message += f" {_signin_note}"
             if generation == _flow_generation:
@@ -3233,6 +3237,18 @@ SIGNIN_OVER = "That Google sign-in has ended. Start it again."
 WRONG_PAGE = ("That isn't the address Harbor is waiting for. Copy the whole address of the page "
               "Google sent you to, then paste it again.")
 GOOGLE_UNREACHABLE = "Harbor couldn't reach Google to finish the sign-in. Check your connection, then try again."
+# Linux: a failed exchange is said in Harbor's words. Google's own (its error text, a profile
+# answer) can quote what was sent, the one-time code included, so they are never shown or logged.
+NOT_FINISHED = "Google didn't finish the sign-in. Start it again."
+_GOOGLES_WORDS = ("token exchange failed", "Google refused the Gmail profile request")
+
+
+def _harbors_words(exc: GmailError) -> str:
+    message = str(exc)
+    if message.startswith(_GOOGLES_WORDS):
+        print("[gmail] sign-in failed: GmailError (Google's answer left out)", flush=True)
+        return NOT_FINISHED
+    return message
 
 
 async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
@@ -3260,7 +3276,7 @@ async def _settle(flow: dict, query: dict) -> tuple[bool, str, str] | None:
         else:
             message = "Google sign-in was declined or cancelled. Your existing accounts were kept."
     except GmailError as exc:
-        message = str(exc)
+        message = _harbors_words(exc)
     except httpx.HTTPError:
         message = GOOGLE_UNREACHABLE
     except Exception as exc:  # noqa: BLE001 - its text could quote Google's answer
